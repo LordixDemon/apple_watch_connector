@@ -39,7 +39,8 @@ final class HealthSyncStateStore {
     }
     static boolean isSupportedProfile(String product, String build) {
         return ("Watch7,5".equals(product) && "23S303".equals(build))
-                || ("Watch6,9".equals(product) && "23S620".equals(build));
+                || ("Watch6,9".equals(product) && "23S620".equals(build))
+                || ("Watch7,13".equals(product) && "23S620".equals(build));
     }
     /** Exact verified target profiles only. Unknown firmware never inherits this contract. */
     State initialize(UUID pair, UUID local, UUID peer, UUID nativePairing, String product, String build, Supplier<UUID> healthUuid) throws IOException {
