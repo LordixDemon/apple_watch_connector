@@ -47,6 +47,16 @@ shared Rust crates **0.1.1**. No public stable release is declared.
 - Replace activation captures with deterministic synthetic serializer fixtures;
   remove personal device/network identifiers and repository-local AI tooling.
 - Refresh English/Russian README and release instructions for all four platforms.
+- Add Watch7,13 / 23S620 Android measurements: one owned face reads back as a 162-batch
+  whole-collection session in 64.2 s, and no partial read request has been observed;
+  slot layouts are compiled in the face class, and internal families 100/101/104/106
+  have no published provider, which is why a native `date` slot offers only None; the
+  built-in AIDL HCI interface exposes no sharing hook, so only a second radio leaves
+  stock Bluetooth usable. See
+  [clock-face measurements](docs/WATCH713_23S620_CLOCKFACE_SYNC_MEASUREMENTS.md),
+  [slot geometry](docs/WATCH_FACES_23S620_SLOT_GEOMETRY.md) and
+  [HCI exclusivity](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md). These are measurements
+  and open questions, not implemented behaviour.
 
 macOS pairing/IDS, desktop Watch application services, complete Health and
 Watch.app parity remain incomplete. Distribution signing, CI, package audits
