@@ -364,6 +364,22 @@ final class NormalLinkIdsSessionBridge
         }
     }
 
+    /** Explicitly opts in to AirTraffic dedicated raw-stream channels (off by default). */
+    void enableAirTrafficChannel(java.util.function.Consumer<String> log) {
+        requireUsable();
+        ids.setEncryptedChannelPolicy(IdsEncryptedChannelPolicy.composite(
+                ids.encryptedChannelPolicy(),
+                IdsEncryptedChannelPolicy.airTraffic()));
+        if (log != null) {
+            log.accept("IDS AIRTRAFFIC: opted in to com.apple.private.alloy.airtraffic raw-stream channel (off by default).");
+        }
+    }
+
+    Output sendRawStreamBytes(String connectorService, byte[] rawBytes) {
+        requireUsable();
+        return route(ids.sendRawStreamBytes(connectorService, rawBytes));
+    }
+
     boolean hasActiveInternetRelayFlows() {
         return !poisoned && !closed && internetRelay != null && internetRelay.hasActiveFlows();
     }

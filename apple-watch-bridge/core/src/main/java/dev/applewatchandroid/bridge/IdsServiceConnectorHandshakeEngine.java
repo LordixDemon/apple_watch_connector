@@ -72,7 +72,8 @@ final class IdsServiceConnectorHandshakeEngine {
         } else if (state.phase
                 == IdsServiceConnectorCoordinator.ConnectionPhase.ACTIVE_SERVICE
                 || state.prelude.completed()) {
-            if (feedbackFrame) {
+            boolean dedicatedRawStream = state.route != null && state.route.dedicatedService;
+            if (feedbackFrame && !dedicatedRawStream) {
                 IdsServiceConnectorCoordinator.diagnose("drop late 44-byte Feedback on "
                         + state.phase
                         + " tcp="
@@ -401,7 +402,8 @@ final class IdsServiceConnectorHandshakeEngine {
                 IdsServiceConnectorCoordinator.routeForIncoming(
                         normalRequest.serviceName,
                         state.connector,
-                        state.dataClass);
+                        state.dataClass,
+                        coordinator.encryptedChannelPolicy());
         try (NwServiceConnectorHandshake.IncomingResult decision =
                      state.connector.handshake(state.dataClass)
                              .receiveIncomingRequest(

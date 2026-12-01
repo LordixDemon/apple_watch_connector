@@ -38,6 +38,49 @@ final class ModernIdsOutputProcessor {
 
             for (IdsModernSessionCoordinator.SessionEvent event
                     : output.idsEvents()) {
+                if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED
+                        || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED
+                        || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT
+                        || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED) {
+                    if (runner.airTrafficSession != null
+                            && IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE.equals(event.topic)) {
+                        if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED) {
+                            runner.airTrafficSession.onChannelJoined(event.service);
+                            log("IDS AIRTRAFFIC JOINED: connId=" + event.connectionId + "; " + runner.airTrafficSession.summary());
+                        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED) {
+                            runner.airTrafficSession.onChannelSuperseded(event.service);
+                            log("IDS AIRTRAFFIC SUPERSEDED: oldConnId=" + event.connectionId + "; " + runner.airTrafficSession.summary());
+                        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) {
+                            byte[] rawPayload = event.payload();
+                            List<byte[]> responses = null;
+                            try {
+                                responses = runner.airTrafficSession.onRawBytes(event.service, rawPayload);
+                                if (responses != null && runner.activeIdsBridge != null) {
+                                    for (byte[] reply : responses) {
+                                        try (NormalLinkIdsSessionBridge.Output sent =
+                                                     runner.activeIdsBridge.sendRawStreamBytes(event.service, reply)) {
+                                            session.normalLink.sendNormalFrames(
+                                                    remoteCid,
+                                                    sent.ertmFrames(),
+                                                    "AIRTRAFFIC TX");
+                                        }
+                                    }
+                                    if (!responses.isEmpty()) {
+                                        runner.flushPendingIdsFrames(remoteCid);
+                                    }
+                                }
+                            } finally {
+                                HalTransportSession.wipe(rawPayload);
+                                if (responses != null) {
+                                    for (byte[] reply : responses) {
+                                        HalTransportSession.wipe(reply);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if (event.type == IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED) {
                     OPERATIONAL_REQUESTS.appAck(event.topic, event.peerResponseIdentifier, BridgeClock.elapsedRealtime());
                     if (!runner.initialWifiReceiptLogged && runner.initialWifiMessageUuid != null
@@ -883,6 +926,9 @@ final class ModernIdsOutputProcessor {
                 .equals(
                         service)) {
             return "nano-class-c";
+        }
+        if (service.contains("/" + IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE + "/")) {
+            return "airtraffic";
         }
         int slash =
                 service.lastIndexOf(

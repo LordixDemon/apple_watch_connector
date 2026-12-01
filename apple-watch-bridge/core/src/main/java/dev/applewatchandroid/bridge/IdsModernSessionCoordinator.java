@@ -54,7 +54,11 @@ final class IdsModernSessionCoordinator
         UNKNOWN_COMMAND_IGNORED,
         HANDSHAKE_SENT,
         HANDSHAKE_RECEIVED,
-        TRANSPORT_EVENT
+        TRANSPORT_EVENT,
+        RAW_STREAM_JOINED,
+        RAW_STREAM_RECEIVED,
+        RAW_STREAM_SENT,
+        RAW_STREAM_SUPERSEDED
     }
 
     /** Bounded reopen budget for a control service the peer defers. */
@@ -83,6 +87,39 @@ final class IdsModernSessionCoordinator
             new ArrayList<>();
     final PairedSyncCapabilityState pairedSyncCapability =
             new PairedSyncCapabilityState();
+    IdsEncryptedChannelPolicy encryptedChannelPolicy =
+            IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT;
+
+    synchronized void setEncryptedChannelPolicy(IdsEncryptedChannelPolicy policy) {
+        requireUsable();
+        this.encryptedChannelPolicy =
+                policy == null ? IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT : policy;
+        transport.setEncryptedChannelPolicy(this.encryptedChannelPolicy);
+    }
+
+    synchronized IdsEncryptedChannelPolicy encryptedChannelPolicy() {
+        return encryptedChannelPolicy;
+    }
+
+    synchronized Output sendRawStreamBytes(
+            String connectorService,
+            byte[] rawBytes) {
+        requireUsable();
+        if (connectorService == null || connectorService.isEmpty()) {
+            throw new IllegalArgumentException("Raw stream connector service is absent");
+        }
+        if (rawBytes == null || rawBytes.length == 0) {
+            throw new IllegalArgumentException("Raw stream payload is empty");
+        }
+        try (OutputBuilder output = new OutputBuilder()) {
+            dataChannelEngine.sendRawStreamBytes(connectorService, rawBytes, output);
+            drainDeferredPackets(output);
+            return output.build();
+        } catch (RuntimeException failure) {
+            fail(failure);
+            throw failure;
+        }
+    }
 
     IdsDataChannelJoinState<DataTransport> dataJoins;
     IdsControlChannelSession control;
@@ -455,9 +492,14 @@ final class IdsModernSessionCoordinator
 
     synchronized Snapshot snapshot() {
         requireUsable();
+        int dataSessions = 0;
         int joined = 0;
         for (DataState state :
                 dataByService.values()) {
+            if (state.isRawStream()) {
+                continue;
+            }
+            dataSessions++;
             if (state.connection != null) {
                 joined++;
             }
@@ -466,7 +508,7 @@ final class IdsModernSessionCoordinator
                 controlConnectionId != 0,
                 control != null
                         && control.remoteHelloReceived(),
-                dataByService.size(),
+                dataSessions,
                 joined,
                 setupPorts.dynamicAllocatedCount(),
                 ssrcs.allocatedCount(),
@@ -484,6 +526,7 @@ final class IdsModernSessionCoordinator
         boolean classC = false;
         for (DataState state : dataByService.values()) {
             if (state.stateClosed
+                    || state.isRawStream()
                     || state.connection == null
                     || state.connection.transportGone) {
                 continue;
@@ -524,6 +567,7 @@ final class IdsModernSessionCoordinator
             boolean wantClassD) {
         for (DataState state : dataByService.values()) {
             if (state.stateClosed
+                    || state.isRawStream()
                     || state.connection == null
                     || state.connection.transportGone) {
                 continue;
@@ -559,8 +603,14 @@ final class IdsModernSessionCoordinator
         DataState state =
                 dataByService.get(
                         route.serviceConnectorName.encode());
+        if (state != null && state.isRawStream()) {
+            state = null;
+        }
         if (state == null && !dataByService.isEmpty()) {
             for (DataState candidate : dataByService.values()) {
+                if (candidate.isRawStream()) {
+                    continue;
+                }
                 if (serviceMatches(route.serviceConnectorName.encode(), candidate.service)
                         || serviceMatches(topic, candidate.service)) {
                     state = candidate;
@@ -806,7 +856,7 @@ final class IdsModernSessionCoordinator
                         SessionEvent.transport(
                                 event));
                 DataState state = dataByConnection.get(event.connectionId);
-                if (state != null && !state.pendingFrames.isEmpty()) {
+                if (state != null && !state.isRawStream() && !state.pendingFrames.isEmpty()) {
                     List<PendingFrame> queued = new ArrayList<>(state.pendingFrames);
                     state.pendingFrames.clear();
                     for (PendingFrame queuedFrame : queued) {
@@ -816,7 +866,7 @@ final class IdsModernSessionCoordinator
                     }
                 }
                 for (DataState other : dataByService.values()) {
-                    if (other != state && (other.connection == null || other.connection.connectionId == event.connectionId)) {
+                    if (other != state && !other.isRawStream() && (other.connection == null || other.connection.connectionId == event.connectionId)) {
                         if (!other.pendingFrames.isEmpty()) {
                             List<PendingFrame> queued = new ArrayList<>(other.pendingFrames);
                             other.pendingFrames.clear();
@@ -985,12 +1035,13 @@ final class IdsModernSessionCoordinator
         DataState state =
                 dataByService.get(
                         service);
-        if (state != null && state.stateClosed) {
+        if (state != null && (state.stateClosed || state.isRawStream())) {
             state = null;
         }
         if (state == null) {
             for (DataState candidate : dataByService.values()) {
                 if (!candidate.stateClosed
+                        && !candidate.isRawStream()
                         && serviceMatches(service, candidate.service)) {
                     state = candidate;
                     break;
@@ -1689,6 +1740,30 @@ final class IdsModernSessionCoordinator
                     null);
         }
 
+        static SessionEvent rawStream(
+                EventType type,
+                long connectionId,
+                String service,
+                String topic,
+                byte[] payload) {
+            return new SessionEvent(
+                    type,
+                    connectionId,
+                    service,
+                    topic,
+                    null,
+                    null,
+                    0,
+                    0,
+                    -1,
+                    0,
+                    -1,
+                    false,
+                    null,
+                    null,
+                    payload);
+        }
+
         SessionEvent copy() {
             if (closed) throw new IllegalStateException("IDS session event is closed");
             return new SessionEvent(type, connectionId, service, topic, transportEvent,
@@ -1963,6 +2038,7 @@ final class IdsModernSessionCoordinator
         final String service;
         final IdsIpsecServiceRoute route;
         final IdsEncryptedDataChannelSession setup;
+        final IdsEncryptedChannelPolicy.FramingMode framingMode;
         final IdsSocketPairCodec.StreamDecoder decoder =
                 new IdsSocketPairCodec.StreamDecoder();
         final IdsSocketPairCodec.FragmentReassembler fragments =
@@ -1981,10 +2057,26 @@ final class IdsModernSessionCoordinator
                 String service,
                 IdsIpsecServiceRoute route,
                 IdsEncryptedDataChannelSession setup) {
+            this(owner, service, route, setup, IdsEncryptedChannelPolicy.FramingMode.SOCKET_PAIR);
+        }
+
+        DataState(
+                IdsModernSessionCoordinator owner,
+                String service,
+                IdsIpsecServiceRoute route,
+                IdsEncryptedDataChannelSession setup,
+                IdsEncryptedChannelPolicy.FramingMode framingMode) {
             this.owner = owner;
             this.service = service;
             this.route = route;
             this.setup = setup;
+            this.framingMode = framingMode == null
+                    ? IdsEncryptedChannelPolicy.FramingMode.SOCKET_PAIR
+                    : framingMode;
+        }
+
+        boolean isRawStream() {
+            return framingMode == IdsEncryptedChannelPolicy.FramingMode.RAW_STREAM;
         }
 
         void resetTransport() {

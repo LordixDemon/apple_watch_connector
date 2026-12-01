@@ -134,6 +134,15 @@ final class IdsEncryptedDataChannelSession
             SecureRandom random,
             IdsControlChannelCodec
                     .SetupEncryptedChannelMessage request) {
+        return respondToInitialRequest(ssrcMap, random, request, null);
+    }
+
+    static ResponderStart respondToInitialRequest(
+            IdsSsrcMap ssrcMap,
+            SecureRandom random,
+            IdsControlChannelCodec
+                    .SetupEncryptedChannelMessage request,
+            IdsIpsecServiceRoute dedicatedRoute) {
         if (request == null) {
             throw new IllegalArgumentException(
                     "Incoming IDS encrypted Setup is absent");
@@ -145,8 +154,16 @@ final class IdsEncryptedDataChannelSession
                 ssrcMap,
                 random,
                 connectorName);
-        requireTargetRoute(
-                connectorName);
+        if (dedicatedRoute != null) {
+            if (!dedicatedRoute.dedicatedService
+                    || !dedicatedRoute.service.equals(connectorName.encode())) {
+                throw new IllegalArgumentException(
+                        "Dedicated IDS route does not match Setup connector");
+            }
+        } else {
+            requireTargetRoute(
+                    connectorName);
+        }
         requireInitialRequest(
                 request);
 

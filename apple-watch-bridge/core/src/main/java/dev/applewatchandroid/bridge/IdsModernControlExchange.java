@@ -584,6 +584,50 @@ final class IdsModernControlExchange {
                 incoming.name,
                 isReply);
 
+        IdsServiceConnectorName parsedConnector = null;
+        IdsEncryptedChannelPolicy.ChannelSpec optedInSpec = null;
+        if (incoming.account != null && incoming.service != null && incoming.name != null) {
+            try {
+                parsedConnector = IdsServiceConnectorName.of(
+                        incoming.account,
+                        incoming.service,
+                        incoming.name);
+                optedInSpec = coord.encryptedChannelPolicy.match(parsedConnector);
+            } catch (IllegalArgumentException ignored) {
+                parsedConnector = null;
+                optedInSpec = null;
+            }
+        }
+
+        if (state != null
+                && !isReply
+                && optedInSpec != null
+                && optedInSpec.allowSupersedeOnReSetup()
+                && state.isRawStream()) {
+            if (state.setup.established()) {
+                IdsSetupGuidReconciler.Decision decision = IdsSetupGuidReconciler.reconcile(
+                        state.setup.localGuid(),
+                        true,
+                        incoming);
+                if (decision.action != IdsSetupGuidReconciler.Action.REPLACE_STALE_CONNECTION_AND_REPLY) {
+                    return;
+                }
+            }
+            long supersededConnId = state.connection != null ? state.connection.connectionId : 0;
+            String supersededService = state.service;
+            coord.dataByService.remove(supersededService);
+            state.close();
+            coord.dataJoins.clearPendingSetup(parsedConnector);
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.rawStream(
+                            IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED,
+                            supersededConnId,
+                            supersededService,
+                            parsedConnector.service,
+                            null));
+            state = null;
+        }
+
         if (state == null) {
             if (incoming.forLocalGuid != null) {
                 // A stale or retransmitted reply must not tear down the
@@ -598,44 +642,70 @@ final class IdsModernControlExchange {
                 return;
             }
             IdsServiceConnectorName connectorName =
-                    IdsServiceConnectorName.of(
-                            incoming.account,
-                            incoming.service,
-                            incoming.name);
+                    parsedConnector != null
+                            ? parsedConnector
+                            : IdsServiceConnectorName.of(
+                                    incoming.account,
+                                    incoming.service,
+                                    incoming.name);
             IdsIpsecServiceRoute route = null;
-            try {
-                route =
-                        IdsIpsecServiceRoute.localDelivery(
-                                connectorName);
-            } catch (IllegalArgumentException notLocalDelivery) {
-                // watchOS 26.6 buddy can open a new encrypted data channel
-                // under a non-localdelivery account/service late in setup
-                // (live 0.2.190 16:44: the Watch's new channel killed the
-                // whole session with "IDS IPsec data route requires
-                // localdelivery" and pairing stalled). Route by the UTun
-                // runtime identifier instead of dying.
-                try {
-                    route =
-                            IdsIpsecServiceRoute.localDelivery(
-                                    IdsServiceConnectorName.localDelivery(
-                                            connectorName.name));
-                } catch (IllegalArgumentException unknownIdentifier) {
+            IdsIpsecServiceRoute dedicatedRoute = null;
+            IdsEncryptedChannelPolicy.FramingMode framingMode =
+                    IdsEncryptedChannelPolicy.FramingMode.SOCKET_PAIR;
+            boolean passiveAwaitPeer = false;
+
+            if (optedInSpec != null) {
+                if (optedInSpec.requireControlReady()
+                        && (coord.control == null || !coord.control.remoteHelloReceived())) {
                     java.util.function.Consumer<String> logger =
                             IdsModernSessionCoordinator.diagnosticLogger;
                     if (logger != null) {
                         logger.accept(
-                                "IDS ENCRYPTED SETUP IGNORED: unroutable connector="
-                                        + connectorName.encode());
+                                "IDS ENCRYPTED SETUP DEFERRED: control Hello incomplete for opted-in service="
+                                        + connectorName.service);
                     }
                     return;
                 }
-                java.util.function.Consumer<String> logger =
-                        IdsModernSessionCoordinator.diagnosticLogger;
-                if (logger != null) {
-                    logger.accept(
-                            "IDS ENCRYPTED SETUP: non-localdelivery connector="
-                                    + connectorName.encode()
-                                    + " routed by UTun identifier");
+                route = optedInSpec.route();
+                dedicatedRoute = route;
+                framingMode = optedInSpec.framingMode();
+                passiveAwaitPeer =
+                        optedInSpec.direction() == IdsEncryptedChannelPolicy.ConnectorDirection.PASSIVE_AWAIT_PEER;
+            } else {
+                try {
+                    route =
+                            IdsIpsecServiceRoute.localDelivery(
+                                    connectorName);
+                } catch (IllegalArgumentException notLocalDelivery) {
+                    // watchOS 26.6 buddy can open a new encrypted data channel
+                    // under a non-localdelivery account/service late in setup
+                    // (live 0.2.190 16:44: the Watch's new channel killed the
+                    // whole session with "IDS IPsec data route requires
+                    // localdelivery" and pairing stalled). Route by the UTun
+                    // runtime identifier instead of dying.
+                    try {
+                        route =
+                                IdsIpsecServiceRoute.localDelivery(
+                                        IdsServiceConnectorName.localDelivery(
+                                                connectorName.name));
+                    } catch (IllegalArgumentException unknownIdentifier) {
+                        java.util.function.Consumer<String> logger =
+                                IdsModernSessionCoordinator.diagnosticLogger;
+                        if (logger != null) {
+                            logger.accept(
+                                    "IDS ENCRYPTED SETUP IGNORED: unroutable connector="
+                                            + connectorName.encode());
+                        }
+                        return;
+                    }
+                    java.util.function.Consumer<String> logger =
+                            IdsModernSessionCoordinator.diagnosticLogger;
+                    if (logger != null) {
+                        logger.accept(
+                                "IDS ENCRYPTED SETUP: non-localdelivery connector="
+                                        + connectorName.encode()
+                                        + " routed by UTun identifier");
+                    }
                 }
             }
             String service =
@@ -645,7 +715,8 @@ final class IdsModernControlExchange {
                             .respondToInitialRequest(
                                     coord.ssrcs,
                                     coord.random,
-                                    incoming);
+                                    incoming,
+                                    dedicatedRoute);
             byte[] replyFrame = null;
             IdsEncryptedDataChannelSession session = null;
             try {
@@ -656,9 +727,11 @@ final class IdsModernControlExchange {
                         route.networkRelayDataClass == IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D
                                 ? OrdinaryIkeAuth.DataClass.CLASS_D
                                 : OrdinaryIkeAuth.DataClass.CLASS_C;
-                coord.transport.listenDataPort(
-                        dc,
-                        responder.reply.localPort);
+                if (responder.reply.localPort != 0) {
+                    coord.transport.listenDataPort(
+                            dc,
+                            responder.reply.localPort);
+                }
                 coord.sendApplication(
                         activeControlConnection(),
                         replyFrame,
@@ -666,10 +739,12 @@ final class IdsModernControlExchange {
                 session =
                         responder.takeSession();
                 state =
-                        new IdsModernSessionCoordinator.DataState(coord, 
+                        new IdsModernSessionCoordinator.DataState(coord,
                                 service,
                                 route,
-                                session);
+                                session,
+                                framingMode);
+                state.awaitIncomingConnector = passiveAwaitPeer;
                 session = null;
                 coord.dataByService.put(
                         service,
@@ -718,6 +793,7 @@ final class IdsModernControlExchange {
         if (state == null && isReply) {
             if (name != null) {
                 for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                    if (candidate.isRawStream()) continue;
                     if (IdsModernSessionCoordinator.serviceMatches(name, candidate.service)
                             || IdsModernSessionCoordinator.serviceMatches(candidate.service, name)) {
                         state = candidate;
@@ -727,6 +803,7 @@ final class IdsModernControlExchange {
             }
             if (state == null && service != null) {
                 for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                    if (candidate.isRawStream()) continue;
                     if (IdsModernSessionCoordinator.serviceMatches(service, candidate.service)
                             || IdsModernSessionCoordinator.serviceMatches(candidate.service, service)) {
                         state = candidate;
@@ -736,13 +813,19 @@ final class IdsModernControlExchange {
             }
             if (state == null) {
                 for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                    if (candidate.isRawStream()) continue;
                     if (!candidate.setup.established() || candidate.connection == null) {
                         state = candidate;
                         break;
                     }
                 }
-                if (state == null && !coord.dataByService.isEmpty()) {
-                    state = coord.dataByService.values().iterator().next();
+                if (state == null) {
+                    for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                        if (!candidate.isRawStream()) {
+                            state = candidate;
+                            break;
+                        }
+                    }
                 }
             }
         }

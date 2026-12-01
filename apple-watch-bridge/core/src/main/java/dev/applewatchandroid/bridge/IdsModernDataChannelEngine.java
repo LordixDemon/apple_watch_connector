@@ -89,11 +89,15 @@ final class IdsModernDataChannelEngine {
                         serviceName,
                         null));
 
+        boolean optedInDedicated = isOptedInDedicatedService(serviceName);
         IdsModernSessionCoordinator.DataState existing =
                 coord.dataByService.get(
                         serviceName);
-        if (existing == null && !coord.dataByService.isEmpty()) {
+        if (existing == null && !optedInDedicated && !coord.dataByService.isEmpty()) {
             for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                if (candidate.isRawStream()) {
+                    continue;
+                }
                 if (IdsModernSessionCoordinator.serviceMatches(serviceName, candidate.service)) {
                     existing = candidate;
                     break;
@@ -121,14 +125,21 @@ final class IdsModernDataChannelEngine {
                 if (state == null && joined.connectorService != null) {
                     state = coord.dataByService.get(joined.connectorService);
                 }
-                if (state == null && !coord.dataByService.isEmpty()) {
+                if (state == null && !optedInDedicated && !coord.dataByService.isEmpty()) {
                     for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                        if (candidate.isRawStream()) {
+                            continue;
+                        }
                         if (IdsModernSessionCoordinator.serviceMatches(serviceName, candidate.service)
                                 || (joined.connectorService != null && IdsModernSessionCoordinator.serviceMatches(joined.connectorService, candidate.service))) {
                             state = candidate;
                             break;
                         }
                     }
+                }
+                if (state == null && optedInDedicated) {
+                    joined.connection.release();
+                    return;
                 }
                 if (state == null) {
                     IdsServiceConnectorName parsed =
@@ -151,6 +162,10 @@ final class IdsModernDataChannelEngine {
             } else if (joined.action
                     != IdsDataChannelJoinState
                     .Action.CACHED_FOR_LATER_SETUP) {
+                if (optedInDedicated) {
+                    connection.release();
+                    return;
+                }
                 // Reaching here means no registered lane matched, so one has to
                 // be created. Attaching an unregistered lane would strand the
                 // transport: senders resolve lanes through dataByService only,
@@ -178,12 +193,40 @@ final class IdsModernDataChannelEngine {
                         output);
             }
         } catch (IllegalArgumentException notCanonicalConnector) {
-            for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
-                if (candidate.connection == null && (IdsModernSessionCoordinator.serviceMatches(serviceName, candidate.service) || candidate.service.contains(serviceName))) {
-                    attachDataTransport(candidate, connection, output);
-                    break;
+            if (!optedInDedicated) {
+                for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                    if (candidate.isRawStream()) {
+                        continue;
+                    }
+                    if (candidate.connection == null && (IdsModernSessionCoordinator.serviceMatches(serviceName, candidate.service) || candidate.service.contains(serviceName))) {
+                        attachDataTransport(candidate, connection, output);
+                        break;
+                    }
                 }
             }
+        }
+    }
+
+    private boolean isOptedInDedicatedService(String serviceName) {
+        if (serviceName == null
+                || coord.encryptedChannelPolicy == null
+                || coord.encryptedChannelPolicy == IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT) {
+            return false;
+        }
+        try {
+            return coord.encryptedChannelPolicy.match(
+                    IdsServiceConnectorName.parseCanonical(serviceName)) != null;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    static String connectorServiceTopic(String serviceName) {
+        if (serviceName == null) return null;
+        try {
+            return IdsServiceConnectorName.parseCanonical(serviceName).service;
+        } catch (IllegalArgumentException ignored) {
+            return serviceName;
         }
     }
 
@@ -214,6 +257,17 @@ final class IdsModernDataChannelEngine {
         coord.dataByConnection.put(
                 connection.connectionId,
                 state);
+        if (state.isRawStream()) {
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.rawStream(
+                            IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED,
+                            connection.connectionId,
+                            state.service,
+                            connectorServiceTopic(state.service),
+                            null));
+            flushPendingRawStream(state, output);
+            return;
+        }
         output.events.add(
                 IdsModernSessionCoordinator.SessionEvent.simple(
                         IdsModernSessionCoordinator.EventType.DATA_CHANNEL_JOINED,
@@ -322,11 +376,67 @@ final class IdsModernDataChannelEngine {
             IdsModernSessionCoordinator.DataState joined,
             IdsModernSessionCoordinator.OutputBuilder output) {
         for (IdsModernSessionCoordinator.DataState other : new ArrayList<>(coord.dataByService.values())) {
-            if (other == joined || other.stateClosed || other.pendingFrames.isEmpty()) {
+            if (other == joined || other.stateClosed || other.isRawStream() || other.pendingFrames.isEmpty()) {
                 continue;
             }
             flushPendingApplication(other, output);
         }
+    }
+
+    void flushPendingRawStream(
+            IdsModernSessionCoordinator.DataState state,
+            IdsModernSessionCoordinator.OutputBuilder output) {
+        if (state == null || state.stateClosed || !state.isRawStream() || state.pendingFrames.isEmpty()) {
+            return;
+        }
+        if (state.connection == null || state.connection.transportGone
+                || !coord.transport.isServiceActive(state.connection.connectionId)) {
+            return;
+        }
+        List<IdsModernSessionCoordinator.PendingFrame> queued = new ArrayList<>(state.pendingFrames);
+        state.pendingFrames.clear();
+        for (IdsModernSessionCoordinator.PendingFrame queuedFrame : queued) {
+            try {
+                coord.sendApplication(state.connection.connectionId, queuedFrame.bytes, output);
+                output.events.add(
+                        IdsModernSessionCoordinator.SessionEvent.rawStream(
+                                IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT,
+                                state.connection.connectionId,
+                                state.service,
+                                connectorServiceTopic(state.service),
+                                null));
+            } finally {
+                queuedFrame.close();
+            }
+        }
+    }
+
+    void sendRawStreamBytes(
+            String connectorService,
+            byte[] rawBytes,
+            IdsModernSessionCoordinator.OutputBuilder output) {
+        IdsModernSessionCoordinator.DataState state = coord.dataByService.get(connectorService);
+        if (state == null || state.stateClosed || !state.isRawStream()) {
+            throw new IllegalStateException("Opt-in raw stream channel is not active for " + connectorService);
+        }
+        long connectionId = state.connection != null && !state.connection.transportGone
+                ? state.connection.connectionId : 0;
+        if (connectionId != 0 && coord.transport.isServiceActive(connectionId)) {
+            coord.sendApplication(connectionId, rawBytes, output);
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.rawStream(
+                            IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT,
+                            connectionId,
+                            state.service,
+                            connectorServiceTopic(state.service),
+                            null));
+            return;
+        }
+        long queuedBytes = state.pendingFrames.stream().mapToLong(item -> item.bytes.length).sum();
+        if (state.pendingFrames.size() >= 256 || queuedBytes + rawBytes.length > 4L * 1024 * 1024) {
+            throw new IllegalStateException("IDS raw stream pending queue exceeded its capacity");
+        }
+        state.pendingFrames.add(new IdsModernSessionCoordinator.PendingFrame(rawBytes, null));
     }
 
     void flushPendingLinkControl(
@@ -461,21 +571,48 @@ final class IdsModernDataChannelEngine {
             if (state == null) {
                 OrdinaryIkeAuth.DataClass dc = coord.transport.dataClassOf(connectionId);
                 String connService = coord.transport.serviceNameOf(connectionId);
-                for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
-                    if (candidate.connection == null) {
-                        boolean matches = (connService != null && IdsModernSessionCoordinator.serviceMatches(connService, candidate.service))
-                                || (dc == OrdinaryIkeAuth.DataClass.CLASS_C && IdsModernSessionCoordinator.isRelayLaneC(candidate.service))
-                                || (dc == OrdinaryIkeAuth.DataClass.CLASS_D && IdsModernSessionCoordinator.isRelayLaneD(candidate.service));
-                        if (matches) {
-                            attachDataTransport(candidate, new IdsModernSessionCoordinator.DataTransport(coord, connectionId, candidate.service), output);
-                            state = candidate;
-                            break;
+                if (isOptedInDedicatedService(connService)) {
+                    IdsModernSessionCoordinator.DataState exact = coord.dataByService.get(connService);
+                    if (exact != null && exact.isRawStream() && exact.connection == null) {
+                        attachDataTransport(exact, new IdsModernSessionCoordinator.DataTransport(coord, connectionId, exact.service), output);
+                        state = exact;
+                    } else {
+                        return;
+                    }
+                } else {
+                    for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
+                        if (candidate.isRawStream()) {
+                            continue;
+                        }
+                        if (candidate.connection == null) {
+                            boolean matches = (connService != null && IdsModernSessionCoordinator.serviceMatches(connService, candidate.service))
+                                    || (dc == OrdinaryIkeAuth.DataClass.CLASS_C && IdsModernSessionCoordinator.isRelayLaneC(candidate.service))
+                                    || (dc == OrdinaryIkeAuth.DataClass.CLASS_D && IdsModernSessionCoordinator.isRelayLaneD(candidate.service));
+                            if (matches) {
+                                attachDataTransport(candidate, new IdsModernSessionCoordinator.DataTransport(coord, connectionId, candidate.service), output);
+                                state = candidate;
+                                break;
+                            }
                         }
                     }
                 }
             }
         }
+        if (state != null && state.isRawStream()) {
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.rawStream(
+                            IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED,
+                            connectionId,
+                            state.service,
+                            connectorServiceTopic(state.service),
+                            bytes));
+            return;
+        }
         if (state == null) {
+            String connService = coord.transport.serviceNameOf(connectionId);
+            if (isOptedInDedicatedService(connService)) {
+                return;
+            }
             OrdinaryIkeAuth.DataClass dc = coord.transport.dataClassOf(connectionId);
             boolean isClassC = dc == OrdinaryIkeAuth.DataClass.CLASS_C;
             String serviceName = isClassC
@@ -895,7 +1032,7 @@ final class IdsModernDataChannelEngine {
         }
         if (connectionId == 0) {
             for (IdsModernSessionCoordinator.DataState candidate : coord.dataByService.values()) {
-                if (candidate.connection == null || candidate.connection.transportGone || !coord.transport.isServiceActive(candidate.connection.connectionId)) {
+                if (candidate.isRawStream() || candidate.connection == null || candidate.connection.transportGone || !coord.transport.isServiceActive(candidate.connection.connectionId)) {
                     continue;
                 }
                 if (!IdsModernSessionCoordinator.serviceMatches(state.service, candidate.service)) {

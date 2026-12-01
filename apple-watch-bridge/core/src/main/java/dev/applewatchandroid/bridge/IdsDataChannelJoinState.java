@@ -125,6 +125,14 @@ final class IdsDataChannelJoinState<T>
         return cachedConnections.size();
     }
 
+    /** Clears a pending setup entry when superseding a channel before its NWSC transport joined. */
+    synchronized void clearPendingSetup(IdsServiceConnectorName key) {
+        if (closed || key == null) {
+            return;
+        }
+        pendingSetups.remove(key);
+    }
+
     synchronized Result<T> receiveSetup(
             IdsServiceConnectorName key) {
         T cached =

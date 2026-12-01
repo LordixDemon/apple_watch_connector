@@ -63,6 +63,7 @@ final class ModernIdsSessionRunner {
     int ertmStallSends;
     long ertmStallNextMs;
     volatile boolean modernIdsReady;
+    AirTrafficSessionController airTrafficSession;
 
     final ModernIdsAppServiceBridge appServices;
     final ModernIdsOutputProcessor outputProcessor;
@@ -89,6 +90,11 @@ final class ModernIdsSessionRunner {
         if (activeIdsBootstrap != null) {
             activeIdsBootstrap.close();
             activeIdsBootstrap = null;
+        }
+        if (airTrafficSession != null) {
+            log("IDS AIRTRAFFIC FINAL: " + airTrafficSession.summary());
+            airTrafficSession.close();
+            airTrafficSession = null;
         }
         if (activeIdsBridge != null) {
             try {
@@ -131,6 +137,10 @@ final class ModernIdsSessionRunner {
             activeIdsBridge = null;
         }
         clearClockFaceDeltaOnDisconnect();
+        if (airTrafficSession != null) {
+            airTrafficSession.close();
+            airTrafficSession = null;
+        }
         if (session.postCommit.pendingActivationPayload != null) {
             HalTransportSession.wipe(session.postCommit.pendingActivationPayload);
             session.postCommit.pendingActivationPayload = null;
@@ -385,6 +395,10 @@ final class ModernIdsSessionRunner {
             ids = null;
             if (!"false".equalsIgnoreCase(System.getProperty("watch.internet.relay"))) {
                 bridge.enableInternetRelay(ProtocolHost::log);
+            }
+            if ("true".equalsIgnoreCase(System.getProperty("watch.airtraffic.enabled"))) {
+                bridge.enableAirTrafficChannel(ProtocolHost::log);
+                airTrafficSession = new AirTrafficSessionController();
             }
             activeIdsBridge =
                     bridge;

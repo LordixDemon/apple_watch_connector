@@ -37,13 +37,15 @@ final class IdsIpsecServiceRoute {
     final int listenerPort;
     final int networkRelayDataClass;
     final boolean allowsQuickRelay;
+    final boolean dedicatedService;
 
     private IdsIpsecServiceRoute(
             String service,
             Connector connector,
             int listenerPort,
             int networkRelayDataClass,
-            boolean allowsQuickRelay) {
+            boolean allowsQuickRelay,
+            boolean dedicatedService) {
         this.service =
                 service;
         this.connector =
@@ -54,6 +56,8 @@ final class IdsIpsecServiceRoute {
                 networkRelayDataClass;
         this.allowsQuickRelay =
                 allowsQuickRelay;
+        this.dedicatedService =
+                dedicatedService;
     }
 
     static IdsIpsecServiceRoute control() {
@@ -62,6 +66,30 @@ final class IdsIpsecServiceRoute {
                 Connector.CLOUD,
                 CLOUD_LISTENER_PORT,
                 NETWORK_RELAY_CLASS_D,
+                true,
+                false);
+    }
+
+    static IdsIpsecServiceRoute dedicatedService(
+            IdsServiceConnectorName service,
+            Connector connector,
+            int networkRelayDataClass) {
+        if (service == null || connector == null) {
+            throw new IllegalArgumentException(
+                    "Dedicated IDS IPsec route requires canonical service and connector");
+        }
+        if (networkRelayDataClass != NETWORK_RELAY_CLASS_C
+                && networkRelayDataClass != NETWORK_RELAY_CLASS_D) {
+            throw new IllegalArgumentException(
+                    "Dedicated IDS IPsec route requires Class C or Class D");
+        }
+        boolean cloud = connector == Connector.CLOUD;
+        return new IdsIpsecServiceRoute(
+                service.encode(),
+                connector,
+                cloud ? CLOUD_LISTENER_PORT : NORMAL_LISTENER_PORT,
+                networkRelayDataClass,
+                cloud,
                 true);
     }
 
@@ -113,7 +141,8 @@ final class IdsIpsecServiceRoute {
                         ? CLOUD_LISTENER_PORT
                         : NORMAL_LISTENER_PORT,
                 dataClass,
-                cloud);
+                cloud,
+                false);
     }
 
     static Set<Integer> listenerPorts() {

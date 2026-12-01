@@ -77,6 +77,17 @@ final class IdsServiceConnectorCoordinator
     IdsServiceConnectorState.ConnectorContext cloud;
     final Map<Long, IdsServiceConnectorState.ConnectionState> connections =
             new LinkedHashMap<>();
+    private IdsEncryptedChannelPolicy encryptedChannelPolicy =
+            IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT;
+
+    synchronized void setEncryptedChannelPolicy(IdsEncryptedChannelPolicy policy) {
+        this.encryptedChannelPolicy =
+                policy == null ? IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT : policy;
+    }
+
+    synchronized IdsEncryptedChannelPolicy encryptedChannelPolicy() {
+        return encryptedChannelPolicy;
+    }
 
     private boolean closed;
 
@@ -550,7 +561,8 @@ final class IdsServiceConnectorCoordinator
         requireUsable();
         IdsIpsecServiceRoute route =
                 requireCanonicalRoute(
-                        requestedRoute);
+                        requestedRoute,
+                        encryptedChannelPolicy);
         IdsServiceConnectorState.ConnectorContext connector =
                 connector(
                         route.connector);
@@ -1193,8 +1205,38 @@ final class IdsServiceConnectorCoordinator
             String serviceName,
             IdsServiceConnectorState.ConnectorContext connector,
             OrdinaryIkeAuth.DataClass dataClass) {
+        return routeForIncoming(
+                serviceName,
+                connector,
+                dataClass,
+                IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT);
+    }
+
+    static IdsIpsecServiceRoute routeForIncoming(
+            String serviceName,
+            IdsServiceConnectorState.ConnectorContext connector,
+            OrdinaryIkeAuth.DataClass dataClass,
+            IdsEncryptedChannelPolicy policy) {
         if (serviceName == null) {
             return null;
+        }
+        if (policy != null && policy != IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT
+                && !IdsIpsecServiceRoute.CONTROL_SERVICE.equals(serviceName)) {
+            try {
+                IdsServiceConnectorName parsed =
+                        IdsServiceConnectorName.parseCanonical(serviceName);
+                IdsEncryptedChannelPolicy.ChannelSpec spec = policy.match(parsed);
+                if (spec != null) {
+                    if (spec.route().connector == connector.connector
+                            && dataClass(spec.route()) == dataClass) {
+                        return spec.route();
+                    }
+                    // Opted-in dedicated service arrived on wrong connector or data class: fail closed.
+                    return null;
+                }
+            } catch (IllegalArgumentException ignored) {
+                // Fall through to standard canonical / legacy handling.
+            }
         }
         IdsIpsecServiceRoute candidate = null;
         try {
@@ -1229,6 +1271,12 @@ final class IdsServiceConnectorCoordinator
 
     static IdsIpsecServiceRoute requireCanonicalRoute(
             IdsIpsecServiceRoute route) {
+        return requireCanonicalRoute(route, IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT);
+    }
+
+    static IdsIpsecServiceRoute requireCanonicalRoute(
+            IdsIpsecServiceRoute route,
+            IdsEncryptedChannelPolicy policy) {
         if (route == null) {
             throw new IllegalArgumentException(
                     "IDS service route is absent");
@@ -1238,6 +1286,17 @@ final class IdsServiceConnectorCoordinator
                 route.service)) {
             canonical =
                     IdsIpsecServiceRoute.control();
+        } else if (route.dedicatedService
+                && policy != null
+                && policy != IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT) {
+            IdsServiceConnectorName parsed =
+                    IdsServiceConnectorName.parseCanonical(route.service);
+            IdsEncryptedChannelPolicy.ChannelSpec spec = policy.match(parsed);
+            if (spec == null) {
+                throw new IllegalArgumentException(
+                        "Dedicated IDS service route is not opted in");
+            }
+            canonical = spec.route();
         } else {
             canonical =
                     IdsIpsecServiceRoute.localDelivery(
@@ -1252,6 +1311,8 @@ final class IdsServiceConnectorCoordinator
                 != route.networkRelayDataClass
                 || canonical.allowsQuickRelay
                 != route.allowsQuickRelay
+                || canonical.dedicatedService
+                != route.dedicatedService
                 || !canonical.service.equals(
                 route.service)) {
             throw new IllegalArgumentException(
