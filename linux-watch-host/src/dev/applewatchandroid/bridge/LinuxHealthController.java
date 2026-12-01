@@ -3,18 +3,16 @@ package dev.applewatchandroid.bridge;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.time.LocalDate;
+import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executors;
@@ -25,28 +23,32 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Desktop HealthDaemon & NanoSystemSettings read-only telemetry controller.
- * - Drives Restore -> Changes pulls (on connect, every 5 minutes, and on-demand via PULL_HEALTH)
- *   without advancing native sync anchors.
- * - Queries REQUEST_DEVICE_ABOUT for watch battery percentage and charging state.
- * - Decodes Quantity samples (latest + today's cumulative totals by UUID), Category samples,
- *   and Workout sample counts.
- * - Publishes an atomic JSON snapshot to health/health-latest.json (mode 0600 on POSIX).
- * Contributed by Nocehi.
+ *
+ * <ul>
+ *   <li>Drives Restore -> incremental Changes pulls (on connect, every 5 minutes, and on-demand
+ *       via {@code PULL_HEALTH}) with durable per-entity NanoSync anchors and bounded multi-batch
+ *       continuation.</li>
+ *   <li>Queries {@code REQUEST_DEVICE_ABOUT} for watch battery percentage and charging state.</li>
+ *   <li>Decodes Quantity, Category, Workout (field 5), ActivityCache (field 7), GPS LocationSeries
+ *       (field 10), 512 Hz ECG (field 22), and Deleted tombstone samples into the shared
+ *       {@link HealthSampleDeduplicator} + {@link HealthDashboardProjector}.</li>
+ *   <li>Persists a bounded 90-day, pair-scoped, SHA-256-verified sample cache
+ *       ({@code health/sample-cache.bin}) so reconnects and restarts retain cached Health data
+ *       instead of wiping {@code health/health-latest.json}.</li>
+ *   <li>Publishes an atomic, owner-private JSON snapshot to {@code health/health-latest.json}.</li>
+ * </ul>
  */
 final class LinuxHealthController implements AutoCloseable {
     private static final double APPLE_EPOCH_OFFSET_SEC = 978_307_200.0;
     private static final long PERIODIC_PULL_MINUTES = 5L;
     private static final long MIN_PULL_GAP_MS = 10_000L;
-    private static final Set<String> CUMULATIVE_TODAY_TYPES = Set.of(
-            "HKQuantityTypeIdentifierStepCount",
-            "HKQuantityTypeIdentifierActiveEnergyBurned",
-            "HKQuantityTypeIdentifierBasalEnergyBurned",
-            "HKQuantityTypeIdentifierDistanceWalkingRunning",
-            "HKQuantityTypeIdentifierAppleExerciseTime",
-            "HKQuantityTypeIdentifierAppleStandTime"
-    );
+    private static final long CACHE_SAVE_DEBOUNCE_MS = 2_000L;
+    private static final int MAX_CONTINUATION_HOPS = 8;
+    private static final long CONTINUATION_DELAY_MS = 500L;
 
     private final Path healthDir;
+    private final Path snapshotFile;
+    private final Path cacheFile;
     private final DesktopSecretStore secrets;
     private final LinuxIdentityStore identityStore;
     private final BlockingQueue<ProtocolHost.OutboundAppMessage> outbound;
@@ -59,11 +61,15 @@ final class LinuxHealthController implements AutoCloseable {
 
     private final HealthPeerIdentityStore peerStore;
     private final HealthSyncStateStore syncStore;
+    private final HealthSyncAnchorStore anchorStore;
 
+    private String pairId;
     private UUID currentEpoch;
     private UUID peerEpoch;
     private HealthRegistryObservationCodec.Observation registryObservation;
     private ScheduledFuture<?> periodicTask;
+    private ScheduledFuture<?> continuationTask;
+    private int continuationHopsRemaining;
     private long lastPullAtMs;
     private String product;
     private String build;
@@ -75,6 +81,9 @@ final class LinuxHealthController implements AutoCloseable {
     private int quantitySamples;
     private int categorySamples;
     private int workoutSamples;
+    private int activityCacheSamples;
+    private int ecgSamplesCount;
+    private int routeSamplesCount;
     private int deletedSamples;
     private int unknownFields;
 
@@ -83,14 +92,11 @@ final class LinuxHealthController implements AutoCloseable {
     private long batteryUpdatedAtMs;
 
     private final HealthSampleDeduplicator sampleDeduplicator = new HealthSampleDeduplicator();
-    private final Map<String, MetricSample> latestMetrics = new LinkedHashMap<>();
-    private final Map<String, CategorySample> latestCategories = new LinkedHashMap<>();
-    private final Map<String, Map<UUID, CumulativeSample>> cumulativeByType = new LinkedHashMap<>();
+    private final Map<UUID, Long> tombstoneTypeMap = new LinkedHashMap<>();
+    private boolean cacheDirty;
+    private long lastCacheSaveMs;
 
     private record HealthContext(UUID pair, UUID local, UUID peer, UUID nrUuid, String peerBuild) {}
-    private record MetricSample(String identifier, double value, String unit, long timestampMs, double endRefSec) {}
-    private record CategorySample(String identifier, long value, long timestampMs, double endRefSec) {}
-    private record CumulativeSample(double value, String unit, long timestampMs) {}
 
     LinuxHealthController(
             Path stateDir,
@@ -99,18 +105,128 @@ final class LinuxHealthController implements AutoCloseable {
             BlockingQueue<ProtocolHost.OutboundAppMessage> outbound,
             AtomicBoolean stop) {
         this.healthDir = stateDir.resolve("health");
+        this.snapshotFile = healthDir.resolve("health-latest.json");
+        this.cacheFile = healthDir.resolve("sample-cache.bin");
         this.secrets = secrets;
         this.identityStore = identityStore;
         this.outbound = outbound;
         this.stop = stop;
         this.peerStore = new HealthPeerIdentityStore(healthDir.resolve("peer-identity"));
         this.syncStore = new HealthSyncStateStore(healthDir.resolve("sync-state"));
+        this.anchorStore = new HealthSyncAnchorStore(healthDir.resolve("sync-anchors"));
         ProtocolHost.setHealthPullHandler(this::triggerPull);
-        writeSnapshotQuietly();
+
+        boolean restored = hydrateFromCacheAtStartup();
+        if (restored || !Files.exists(snapshotFile, LinkOption.NOFOLLOW_LINKS)) {
+            writeSnapshotQuietly();
+        }
+    }
+
+    private boolean hydrateFromCacheAtStartup() {
+        try {
+            HealthContext ctx = readContext();
+            this.pairId = ctx.pair().toString();
+            this.build = ctx.peerBuild();
+        } catch (Exception ignored) {
+            return false;
+        }
+        HealthDesktopSampleCache.State cached = HealthDesktopSampleCache.load(cacheFile, pairId);
+        if (cached == null) {
+            // Pair exists but no valid cache for this pair — do not keep an older pair's snapshot.
+            return false;
+        }
+        this.product = cached.product();
+        if (cached.build() != null && !cached.build().isBlank()) {
+            this.build = cached.build();
+        }
+        if (cached.restorePhase() != null) this.restorePhase = cached.restorePhase();
+        if (cached.changesPhase() != null) this.changesPhase = cached.changesPhase();
+        this.batteryPercentage = cached.batteryPercentage();
+        this.batteryCharging = cached.batteryCharging();
+        this.batteryUpdatedAtMs = cached.batteryUpdatedAtMs();
+        this.inboundFrames = cached.inboundFrames();
+        this.decodedObjects = cached.decodedObjects();
+        this.quantitySamples = cached.quantitySamples();
+        this.categorySamples = cached.categorySamples();
+        this.workoutSamples = cached.workoutSamples();
+        this.activityCacheSamples = cached.activityCacheSamples();
+        this.ecgSamplesCount = cached.ecgSamplesCount();
+        this.routeSamplesCount = cached.routeSamplesCount();
+        this.deletedSamples = cached.deletedSamples();
+        this.unknownFields = cached.unknownFields();
+
+        for (HealthSampleDeduplicator.QuantityObservation q : cached.quantities()) {
+            sampleDeduplicator.addQuantity(
+                    q.uuid(), q.dataType(), q.startReferenceSeconds(), q.endReferenceSeconds(),
+                    q.canonicalValue(), q.originalValue(), q.originalUnit());
+        }
+        for (HealthSampleDeduplicator.CategoryObservation c : cached.categories()) {
+            sampleDeduplicator.addCategory(
+                    c.uuid(), c.dataType(), c.startReferenceSeconds(), c.endReferenceSeconds(),
+                    c.categoryValue());
+        }
+        for (HealthSampleDeduplicator.WorkoutObservation w : cached.workouts()) {
+            sampleDeduplicator.addWorkout(
+                    w.uuid(), w.dataType(), w.startReferenceSeconds(), w.endReferenceSeconds(),
+                    w.activityType(), w.activityLabel(), w.durationSeconds(),
+                    w.totalEnergyBurnedKcal(), w.totalDistanceMeters(), w.totalBasalEnergyBurnedKcal());
+        }
+        for (HealthSampleDeduplicator.ActivityCacheObservation ac : cached.activityCaches()) {
+            sampleDeduplicator.addActivityCache(
+                    ac.uuid(), ac.dataType(), ac.startReferenceSeconds(), ac.endReferenceSeconds(),
+                    ac.dateIso(), ac.energyBurnedKcal(), ac.energyBurnedGoalKcal(),
+                    ac.briskMinutes(), ac.briskMinutesGoal(), ac.activeHours(), ac.activeHoursGoal(),
+                    ac.moveMinutes(), ac.moveMinutesGoal(), ac.stepCount(),
+                    ac.walkingAndRunningDistanceMeters(), ac.flightsClimbed(), ac.paused());
+        }
+        for (HealthSampleDeduplicator.EcgObservation e : cached.ecgSamples()) {
+            sampleDeduplicator.addEcg(
+                    e.uuid(), e.dataType(), e.startReferenceSeconds(), e.endReferenceSeconds(),
+                    e.classificationCode(), e.classificationLabel(), e.averageHeartRateBpm(),
+                    e.symptomsStatus(), e.samplingFrequencyHz(), e.totalVoltageSamples(),
+                    e.waveformPreviewUv());
+        }
+        for (HealthSampleDeduplicator.RouteObservation r : cached.routes()) {
+            sampleDeduplicator.addRoute(
+                    r.uuid(), r.dataType(), r.startReferenceSeconds(), r.endReferenceSeconds(),
+                    r.totalPoints(), r.elevationGainMeters(), r.minAltitudeMeters(),
+                    r.maxAltitudeMeters(), r.points());
+        }
+        for (HealthDesktopSampleCache.TombstoneEntry t : cached.tombstones()) {
+            sampleDeduplicator.addDeleted(t.uuid(), t.dataType());
+            tombstoneTypeMap.put(t.uuid(), t.dataType());
+        }
+        this.lastEvent = "CACHE_RESTORED";
+        ProtocolHost.log("LINUX HEALTH restored cached observations; values/UUIDs logged=false.");
+        return true;
     }
 
     void triggerPull() {
-        executor.execute(() -> pullNow(true));
+        if (!executor.isShutdown()) {
+            executor.execute(() -> pullNow(true));
+        }
+    }
+
+    void onTransportDown() {
+        if (executor.isShutdown()) return;
+        executor.execute(() -> {
+            if (periodicTask != null) {
+                periodicTask.cancel(false);
+                periodicTask = null;
+            }
+            if (continuationTask != null) {
+                continuationTask.cancel(false);
+                continuationTask = null;
+            }
+            continuationHopsRemaining = 0;
+            currentEpoch = null;
+            peerEpoch = null;
+            registryObservation = null;
+            lastEvent = "TRANSPORT_DOWN";
+            flushCacheQuietly(true);
+            writeSnapshotQuietly();
+            ProtocolHost.log("LINUX HEALTH transport down; cached observations retained.");
+        });
     }
 
     /**
@@ -121,6 +237,7 @@ final class LinuxHealthController implements AutoCloseable {
      * forwards battery/settings/app state to Rust/Flutter.
      */
     boolean handleLine(String line) {
+        if (executor.isShutdown()) return false;
         if (line.startsWith(HealthPeerIdentityCodec.PREFIX)) {
             String encoded = line.substring(HealthPeerIdentityCodec.PREFIX.length());
             executor.execute(() -> onPeerIdentity(encoded));
@@ -171,7 +288,9 @@ final class LinuxHealthController implements AutoCloseable {
                     }
                     batteryUpdatedAtMs = System.currentTimeMillis();
                     lastEvent = "BATTERY_OBSERVED";
+                    cacheDirty = true;
                     ProtocolHost.log("LINUX HEALTH battery observed: percent=" + batteryPercentage + " charging=" + batteryCharging);
+                    flushCacheQuietly(false);
                     writeSnapshotQuietly();
                 }
             }
@@ -211,10 +330,12 @@ final class LinuxHealthController implements AutoCloseable {
         }
         try {
             var ctx = readContext();
+            pairId = ctx.pair().toString();
             var profile = syncStore.read(ctx.pair, ctx.local, ctx.peer);
             requestDeviceAbout();
             if (profile != null && profile.phase() == HealthSyncStateStore.Phase.REMOTE_FINISHED) {
-                sendChangesPull(ctx, profile);
+                continuationHopsRemaining = MAX_CONTINUATION_HOPS;
+                sendChangesPull(ctx, profile, false);
             } else {
                 beginInitialHealthRestore();
             }
@@ -228,10 +349,10 @@ final class LinuxHealthController implements AutoCloseable {
         PairingSessionRecord record = null;
         try {
             record = PairingSessionRecord.parse(bytes);
-            String pairId = OperationalSessionPolicy.pairingId(record);
-            OperationalSessionPolicy.requireMatchingActivatedPair(record, pairId);
+            String id = OperationalSessionPolicy.pairingId(record);
+            OperationalSessionPolicy.requireMatchingActivatedPair(record, id);
             return new HealthContext(
-                    UUID.fromString(pairId),
+                    UUID.fromString(id),
                     UUID.fromString(record.localIdsDeviceUuid()),
                     UUID.fromString(record.peerIdsDeviceId()),
                     UUID.fromString(record.nrUuid()),
@@ -248,6 +369,7 @@ final class LinuxHealthController implements AutoCloseable {
             if (stop.get() || encoded.length() > ((HealthPeerIdentityCodec.MAX_FRAME + 2) / 3) * 4) return;
             bytes = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
             var ctx = readContext();
+            pairId = ctx.pair().toString();
             try (var identity = HealthPeerIdentityCodec.decode(bytes)) {
                 peerStore.store(identity, ctx.pair, identity.epoch, ctx.local, ctx.peer);
                 currentEpoch = identity.epoch;
@@ -272,12 +394,14 @@ final class LinuxHealthController implements AutoCloseable {
             frame = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
             var observation = HealthRegistryObservationCodec.decode(frame);
             var ctx = readContext();
+            pairId = ctx.pair().toString();
             observation.requireContext(ctx.pair, observation.epoch(), ctx.local, ctx.peer);
             registryObservation = observation;
             currentEpoch = observation.epoch();
             product = observation.product();
             build = observation.build() != null ? observation.build() : ctx.peerBuild;
             lastEvent = "REGISTRY_OBSERVED";
+            cacheDirty = true;
             ProtocolHost.log("LINUX HEALTH registry observed: product=" + product + " build=" + build);
             writeSnapshotQuietly();
             requestDeviceAbout();
@@ -295,6 +419,7 @@ final class LinuxHealthController implements AutoCloseable {
             if (stop.get() || currentEpoch == null || peerEpoch == null || registryObservation == null) return;
             if (!currentEpoch.equals(peerEpoch) || !currentEpoch.equals(registryObservation.epoch())) return;
             var ctx = readContext();
+            pairId = ctx.pair().toString();
             var binding = NativeHealthRegistryBinding.bind(
                     ctx.pair, currentEpoch, ctx.local, ctx.peer, registryObservation, ctx.nrUuid, ctx.peerBuild);
             peerKey = peerStore.read(ctx.pair, ctx.local, ctx.peer);
@@ -305,7 +430,8 @@ final class LinuxHealthController implements AutoCloseable {
             if (existing.phase() == HealthSyncStateStore.Phase.REMOTE_FINISHED) {
                 ensurePeriodicPullScheduled();
                 writeSnapshotQuietly();
-                sendChangesPull(ctx, existing);
+                continuationHopsRemaining = MAX_CONTINUATION_HOPS;
+                sendChangesPull(ctx, existing, false);
                 return;
             }
             if (existing.epoch() != null && existing.epoch().equals(currentEpoch)) {
@@ -333,15 +459,16 @@ final class LinuxHealthController implements AutoCloseable {
         } finally { wipe(peerKey); wipe(plaintext); wipe(encrypted); }
     }
 
-    private void sendChangesPull(HealthContext ctx, HealthSyncStateStore.State profile) {
+    private void sendChangesPull(HealthContext ctx, HealthSyncStateStore.State profile, boolean isContinuation) {
         byte[] peerKey = null, plaintext = null, encrypted = null;
         try {
             if (stop.get() || currentEpoch == null || peerEpoch == null || registryObservation == null) return;
             if (!currentEpoch.equals(peerEpoch) || !currentEpoch.equals(registryObservation.epoch())) return;
             long now = System.currentTimeMillis();
-            if ((now - lastPullAtMs) < MIN_PULL_GAP_MS) return;
+            if (!isContinuation && (now - lastPullAtMs) < MIN_PULL_GAP_MS) return;
             peerKey = peerStore.read(ctx.pair, ctx.local, ctx.peer);
             if (peerKey == null) return;
+            Map<Long, Long> anchors = anchorStore.read(ctx.pair, ctx.local, ctx.peer);
             long deadline = BridgeClock.elapsedRealtime() + 60_000L;
             var prepared = new HealthChangesSessionStore.State(
                     ctx.pair, ctx.local, ctx.peer, profile.identity(),
@@ -350,15 +477,21 @@ final class LinuxHealthController implements AutoCloseable {
                     deadline, HealthChangesSessionStore.Phase.PREPARED, null, 0);
             lastPullAtMs = now;
             changesPhase = prepared.phase().name();
-            plaintext = NativeHealthInitialChangesCodec.encode(prepared);
+            int statusCode = isContinuation
+                    ? NativeHealthInitialChangesCodec.STATUS_CONTINUE
+                    : NativeHealthInitialChangesCodec.STATUS_CHANGES_REQUESTED;
+            plaintext = NativeHealthInitialChangesCodec.encodeWithAnchors(prepared, anchors, statusCode);
             encrypted = identityStore.encryptHealthData(plaintext, peerKey);
             var header = new HealthOutboundIpcCodec.Header(
                     ctx.pair, ctx.local, ctx.peer, prepared.epoch(), prepared.message(), prepared.deadline());
             var outgoing = new ProtocolHost.OutboundAppMessage(
                     IdsApplicationRoute.HEALTH_SYNC_SERVICE, 1, encrypted, true, null, header);
             boolean queued = ProtocolHost.offerOutbound(outbound, outgoing);
-            lastEvent = queued ? "CHANGES_QUEUED" : "CHANGES_QUEUE_FULL";
-            ProtocolHost.log("LINUX HEALTH Changes pull queued=" + queued);
+            lastEvent = queued
+                    ? (isContinuation ? "CHANGES_CONT_QUEUED" : "CHANGES_QUEUED")
+                    : "CHANGES_QUEUE_FULL";
+            ProtocolHost.log("LINUX HEALTH Changes pull queued=" + queued
+                    + " anchors=" + anchors.size() + " cont=" + isContinuation);
             writeSnapshotQuietly();
         } catch (Exception e) {
             lastEvent = "CHANGES_ERR:" + e.getClass().getSimpleName() + ":" + safeReason(e.getMessage());
@@ -367,12 +500,34 @@ final class LinuxHealthController implements AutoCloseable {
         } finally { wipe(peerKey); wipe(plaintext); wipe(encrypted); }
     }
 
+    private void scheduleContinuationPull() {
+        if (stop.get() || executor.isShutdown() || continuationHopsRemaining <= 0) return;
+        if (continuationTask != null) {
+            continuationTask.cancel(false);
+        }
+        continuationTask = executor.schedule(() -> {
+            continuationTask = null;
+            if (stop.get() || continuationHopsRemaining <= 0) return;
+            continuationHopsRemaining--;
+            try {
+                var ctx = readContext();
+                var profile = syncStore.read(ctx.pair, ctx.local, ctx.peer);
+                if (profile != null && profile.phase() == HealthSyncStateStore.Phase.REMOTE_FINISHED) {
+                    sendChangesPull(ctx, profile, true);
+                }
+            } catch (Exception e) {
+                ProtocolHost.log("LINUX HEALTH continuation skipped: " + e.getClass().getSimpleName());
+            }
+        }, CONTINUATION_DELAY_MS, TimeUnit.MILLISECONDS);
+    }
+
     private void onSendStatus(String encoded) {
         byte[] bytes = null;
         try {
             if (encoded.length() > 128) return;
             bytes = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
             var ctx = readContext();
+            pairId = ctx.pair().toString();
             var receipt = BridgeCommandCodec.decodeStatus(bytes);
             var state = syncStore.receipt(ctx.pair, ctx.local, ctx.peer, receipt);
             restorePhase = state.phase().name();
@@ -390,6 +545,8 @@ final class LinuxHealthController implements AutoCloseable {
             if (encoded.length() > ((HealthDataEventCodec.MAX_FRAME + 2) / 3) * 4) return;
             frameBytes = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
             var ctx = readContext();
+            pairId = ctx.pair().toString();
+            if (build == null) build = ctx.peerBuild();
             try (var event = HealthDataEventCodec.decode(frameBytes)) {
                 inboundFrames++;
                 encrypted = event.encrypted();
@@ -413,29 +570,45 @@ final class LinuxHealthController implements AutoCloseable {
                                             ctx.pair, ctx.local, ctx.peer, event.epoch, event.responseTo,
                                             BridgeClock.elapsedRealtime(), identity, header);
                                     restorePhase = state.phase().name();
+                                    cacheDirty = true;
                                     ProtocolHost.log("LINUX HEALTH Restore response phase=" + restorePhase + " status=" + header.status());
                                     if (state.phase() == HealthSyncStateStore.Phase.REMOTE_FINISHED) {
                                         ensurePeriodicPullScheduled();
-                                        sendChangesPull(ctx, state);
+                                        continuationHopsRemaining = MAX_CONTINUATION_HOPS;
+                                        sendChangesPull(ctx, state, false);
                                     }
                                 }
                             }
                             try (var changes = envelope.changeSet(); var status = envelope.status()) {
                                 if (changes != null) {
-                                    extractChanges(changes, ctx.peerBuild);
+                                    extractChanges(changes, build != null ? build : ctx.peerBuild);
+                                    boolean anchorsAdvanced = anchorStore.advanceFromChangeSet(
+                                            ctx.pair, ctx.local, ctx.peer, changes);
+                                    if (anchorsAdvanced && continuationHopsRemaining > 0) {
+                                        scheduleContinuationPull();
+                                    }
                                 }
                                 if (status != null && nativeFrame.messageId == 2 && nativeFrame.response
                                         && NativeHealthInitialChangesCodec.statusOnly(envelope)) {
+                                    if (continuationTask != null) {
+                                        continuationTask.cancel(false);
+                                        continuationTask = null;
+                                    }
+                                    continuationHopsRemaining = 0;
                                     changesPhase = "REMOTE_STATUS";
+                                    cacheDirty = true;
                                 }
                             }
                         }
                     }
                     ProtocolHost.log("LINUX HEALTH decoded frame=" + nativeFrame.messageId
                             + " qty=" + quantitySamples + " cat=" + categorySamples
-                            + " workouts=" + workoutSamples + " metrics=" + latestMetrics.size());
+                            + " workouts=" + workoutSamples + " cache=" + activityCacheSamples
+                            + " ecg=" + ecgSamplesCount + " routes=" + routeSamplesCount
+                            + " del=" + deletedSamples + "; values/UUIDs logged=false.");
                 }
             }
+            flushCacheQuietly(false);
             writeSnapshotQuietly();
         } catch (Exception e) {
             lastEvent = "DATA_ERR:" + e.getClass().getSimpleName();
@@ -446,6 +619,27 @@ final class LinuxHealthController implements AutoCloseable {
             wipe(encrypted);
             wipe(peerKey);
             wipe(plaintext);
+        }
+    }
+
+    /** Package-private test hook for ingesting an {@code OBJECT_COLLECTION} directly. */
+    void ingestObjectCollectionForTest(String testPairId, String testBuild, byte[] collectionBytes) {
+        if (testPairId != null) this.pairId = testPairId;
+        if (testBuild != null) this.build = testBuild;
+        try (var object = NativeHealthChangesCodec.decode(
+                NativeHealthChangesCodec.Schema.OBJECT_COLLECTION, collectionBytes)) {
+            extractObjectCollection(object, this.build);
+        }
+        flushCacheQuietly(true);
+        writeSnapshotQuietly();
+    }
+
+    /** Package-private test hook to flush queued executor work synchronously. */
+    void awaitIdleForTest() {
+        try {
+            executor.submit(() -> { }).get(5, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new IllegalStateException("Health controller executor did not settle", e);
         }
     }
 
@@ -464,21 +658,47 @@ final class LinuxHealthController implements AutoCloseable {
                     deletedSamples += counts.deletedSamples();
                     unknownFields += counts.unknownFields();
                     if (schema == NativeHealthChangesCodec.Schema.OBJECT_COLLECTION) {
-                        for (var qty : object.children(4)) {
-                            extractQuantity(qty, peerBuild);
-                        }
-                        for (var cat : object.children(3)) {
-                            extractCategory(cat, peerBuild);
-                        }
-                        for (var del : object.children(9)) {
-                            extractDeleted(del);
-                        }
+                        extractObjectCollection(object, peerBuild);
                     }
                 } catch (IllegalArgumentException ignored) {
                     // Unsupported/opaque object; skip safely without failing other objects.
                 } finally { wipe(data); }
             }
         }
+    }
+
+    private void extractObjectCollection(NativeHealthChangesCodec.Node object, String peerBuild) {
+        for (var qty : object.children(4)) {
+            extractQuantity(qty, peerBuild);
+        }
+        for (var cat : object.children(3)) {
+            extractCategory(cat, peerBuild);
+        }
+        for (var workout : object.children(5)) {
+            extractWorkout(workout, peerBuild);
+        }
+        for (int i = 0; i < object.byteCount(7); i++) {
+            byte[] raw = object.bytesAt(7, i);
+            try {
+                extractActivityCache(raw, peerBuild);
+            } finally { wipe(raw); }
+        }
+        for (int i = 0; i < object.byteCount(10); i++) {
+            byte[] raw = object.bytesAt(10, i);
+            try {
+                extractRoute(raw, peerBuild);
+            } finally { wipe(raw); }
+        }
+        for (int i = 0; i < object.byteCount(22); i++) {
+            byte[] raw = object.bytesAt(22, i);
+            try {
+                extractEcg(raw, peerBuild);
+            } finally { wipe(raw); }
+        }
+        for (var del : object.children(9)) {
+            extractDeleted(del);
+        }
+        cacheDirty = true;
     }
 
     private void extractQuantity(NativeHealthChangesCodec.Node qty, String peerBuild) {
@@ -492,47 +712,36 @@ final class LinuxHealthController implements AutoCloseable {
         Double canonical = qty.doubleValue(2);
         Double originalVal = qty.doubleValue(3);
         String originalUnit = qty.string(4);
-        Double value = null;
-        String unit = null;
-        if (canonical != null && Double.isFinite(canonical)) {
-            value = canonical;
-            unit = def.canonicalUnit();
-        } else if (originalVal != null && Double.isFinite(originalVal)) {
-            value = originalVal;
-            unit = originalUnit != null ? originalUnit : def.canonicalUnit();
-        } else {
+        if ((canonical == null || !Double.isFinite(canonical))
+                && (originalVal == null || !Double.isFinite(originalVal))) {
             var series = qty.children(12);
             if (!series.isEmpty()) {
-                Double last = series.get(series.size() - 1).doubleValue(2);
-                if (last != null && Double.isFinite(last)) {
-                    value = last;
-                    unit = def.canonicalUnit();
+                boolean cumulative = "HKCumulativeQuantitySample".equals(def.sampleClass());
+                if (cumulative) {
+                    double sum = 0.0;
+                    boolean any = false;
+                    for (var datum : series) {
+                        Double v = datum.doubleValue(2);
+                        if (v != null && Double.isFinite(v)) {
+                            sum += v;
+                            any = true;
+                        }
+                    }
+                    if (any) canonical = sum;
+                } else {
+                    for (int i = series.size() - 1; i >= 0; i--) {
+                        Double v = series.get(i).doubleValue(2);
+                        if (v != null && Double.isFinite(v)) {
+                            canonical = v;
+                            break;
+                        }
+                    }
                 }
             }
         }
-        if (value == null) return;
-
-        double displayVal = value;
-        String displayUnit = unit != null ? unit : "";
-        if ("count/s".equals(displayUnit)) {
-            displayVal = value * 60.0;
-            displayUnit = def.identifier().contains("HeartRate") ? "bpm" : "count/min";
-        } else if ("count/min".equals(displayUnit) && def.identifier().contains("HeartRate")) {
-            displayUnit = "bpm";
-        } else if ("%".equals(displayUnit) && value >= 0.0 && value <= 1.0) {
-            displayVal = value * 100.0;
-        }
-
-        long tsMs = Math.round((header.endReferenceSeconds() + APPLE_EPOCH_OFFSET_SEC) * 1000.0);
-        MetricSample prev = latestMetrics.get(def.identifier());
-        if (prev == null || header.endReferenceSeconds() >= prev.endRefSec) {
-            latestMetrics.put(def.identifier(), new MetricSample(
-                    def.identifier(), displayVal, displayUnit, tsMs, header.endReferenceSeconds()));
-        }
-        if (CUMULATIVE_TODAY_TYPES.contains(def.identifier())) {
-            cumulativeByType
-                    .computeIfAbsent(def.identifier(), k -> new HashMap<>())
-                    .put(header.uuid(), new CumulativeSample(displayVal, displayUnit, tsMs));
+        if ((canonical == null || !Double.isFinite(canonical))
+                && (originalVal == null || !Double.isFinite(originalVal))) {
+            return;
         }
         sampleDeduplicator.addQuantity(
                 header.uuid(), header.dataType(),
@@ -553,12 +762,73 @@ final class LinuxHealthController implements AutoCloseable {
                 header.uuid(), header.dataType(),
                 header.startReferenceSeconds(), header.endReferenceSeconds(),
                 catVal);
-        long tsMs = Math.round((header.endReferenceSeconds() + APPLE_EPOCH_OFFSET_SEC) * 1000.0);
-        CategorySample prev = latestCategories.get(def.identifier());
-        if (prev == null || header.endReferenceSeconds() >= prev.endRefSec) {
-            latestCategories.put(def.identifier(), new CategorySample(
-                    def.identifier(), catVal, tsMs, header.endReferenceSeconds()));
+    }
+
+    private void extractWorkout(NativeHealthChangesCodec.Node workout, String peerBuild) {
+        try {
+            var summary = NativeHealthWorkoutCatalog.summarize(workout);
+            var header = summary.sample();
+            if (header == null || !header.structurallyComplete()) return;
+            var def = NativeHealthTypeCatalog.lookup(peerBuild, header.dataType());
+            if (def == null || !def.workout()) return;
+            sampleDeduplicator.addWorkout(
+                    header.uuid(), header.dataType(),
+                    header.startReferenceSeconds(), header.endReferenceSeconds(),
+                    summary.activityType(), summary.activityLabel(),
+                    summary.durationSeconds(), summary.totalEnergyBurnedKcal(),
+                    summary.totalDistanceMeters(), summary.totalBasalEnergyBurnedKcal());
+        } catch (IllegalArgumentException ignored) {
+            // Invalid workout payload; skip safely.
         }
+    }
+
+    private void extractActivityCache(byte[] raw, String peerBuild) {
+        var cache = NativeHealthActivityCacheCodec.decode(raw);
+        if (cache == null || cache.sample() == null || !cache.sample().structurallyComplete()) return;
+        var header = cache.sample();
+        var def = NativeHealthTypeCatalog.lookup(peerBuild, header.dataType());
+        if (def == null || def.code() != NativeHealthTypeCatalog.CODE_ACTIVITY_CACHE) return;
+        activityCacheSamples++;
+        sampleDeduplicator.addActivityCache(
+                header.uuid(), header.dataType(),
+                header.startReferenceSeconds(), header.endReferenceSeconds(),
+                cache.dateIso(),
+                cache.energyBurnedKcal(), cache.energyBurnedGoalKcal(),
+                cache.briskMinutes(), cache.briskMinutesGoal(),
+                cache.activeHours(), cache.activeHoursGoal(),
+                cache.moveMinutes(), cache.moveMinutesGoal(),
+                cache.stepCount(), cache.walkingAndRunningDistanceMeters(),
+                cache.flightsClimbed(), cache.paused());
+    }
+
+    private void extractRoute(byte[] raw, String peerBuild) {
+        var series = NativeHealthLocationSeriesCodec.decode(raw);
+        if (series == null || series.sample() == null || !series.sample().structurallyComplete()) return;
+        var header = series.sample();
+        var def = NativeHealthTypeCatalog.lookup(peerBuild, header.dataType());
+        if (def == null || def.code() != NativeHealthTypeCatalog.CODE_WORKOUT_ROUTE) return;
+        routeSamplesCount++;
+        sampleDeduplicator.addRoute(
+                header.uuid(), header.dataType(),
+                header.startReferenceSeconds(), header.endReferenceSeconds(),
+                series.totalPoints(), series.elevationGainMeters(),
+                series.minAltitudeMeters(), series.maxAltitudeMeters(), series.points());
+    }
+
+    private void extractEcg(byte[] raw, String peerBuild) {
+        var ecg = NativeHealthEcgCodec.decode(raw);
+        if (ecg == null || ecg.sample() == null || !ecg.sample().structurallyComplete()) return;
+        var header = ecg.sample();
+        var def = NativeHealthTypeCatalog.lookup(peerBuild, header.dataType());
+        if (def == null || def.code() != NativeHealthTypeCatalog.CODE_ECG) return;
+        ecgSamplesCount++;
+        sampleDeduplicator.addEcg(
+                header.uuid(), header.dataType(),
+                header.startReferenceSeconds(), header.endReferenceSeconds(),
+                ecg.classificationCode(), ecg.classificationLabel(),
+                ecg.averageHeartRateBpm(), ecg.symptomsStatus(),
+                ecg.samplingFrequencyHz(), ecg.totalVoltageSamples(),
+                ecg.waveformPreviewUv());
     }
 
     private void extractDeleted(NativeHealthChangesCodec.Node del) {
@@ -567,36 +837,69 @@ final class LinuxHealthController implements AutoCloseable {
         var header = NativeHealthObjectCodec.header(samples.get(0));
         if (!header.deletionStructurallyComplete()) return;
         sampleDeduplicator.addDeleted(header.uuid(), header.dataType());
-        for (var map : cumulativeByType.values()) {
-            map.remove(header.uuid());
-        }
+        tombstoneTypeMap.put(header.uuid(), header.dataType());
+    }
+
+    private void flushCacheQuietly(boolean force) {
+        if (!cacheDirty || pairId == null || pairId.isBlank()) return;
+        long nowMs = System.currentTimeMillis();
+        if (!force && (nowMs - lastCacheSaveMs) < CACHE_SAVE_DEBOUNCE_MS) return;
+        try {
+            HealthSampleDeduplicator.Result dedup = sampleDeduplicator.finish();
+            List<HealthDesktopSampleCache.TombstoneEntry> tombs = new ArrayList<>(tombstoneTypeMap.size());
+            for (Map.Entry<UUID, Long> e : tombstoneTypeMap.entrySet()) {
+                tombs.add(new HealthDesktopSampleCache.TombstoneEntry(e.getKey(), e.getValue()));
+            }
+            HealthDesktopSampleCache.State state = new HealthDesktopSampleCache.State(
+                    pairId, product, build, restorePhase, changesPhase, nowMs,
+                    batteryPercentage, batteryCharging, batteryUpdatedAtMs,
+                    inboundFrames, decodedObjects, quantitySamples, categorySamples,
+                    workoutSamples, activityCacheSamples, ecgSamplesCount, routeSamplesCount,
+                    deletedSamples, unknownFields,
+                    dedup.quantities(), dedup.categories(), dedup.workouts(),
+                    dedup.activityCaches(), dedup.ecgSamples(), dedup.routes(), tombs
+            );
+            HealthDesktopSampleCache.save(cacheFile, state, Instant.ofEpochMilli(nowMs));
+            cacheDirty = false;
+            lastCacheSaveMs = nowMs;
+        } catch (IOException ignored) { }
     }
 
     private void writeSnapshotQuietly() {
         try {
-            Files.createDirectories(healthDir);
-            if (Files.getFileStore(healthDir).supportsFileAttributeView("posix")) {
-                Files.setPosixFilePermissions(healthDir, PosixFilePermissions.fromString("rwx------"));
-            }
             ZoneId zone = ZoneId.systemDefault();
-            long startOfTodayMs = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli();
+            Instant now = Instant.now();
             HealthSampleDeduplicator.Result dedup = sampleDeduplicator.finish();
-            HealthSleepAggregator.SleepSessionSummary sleep =
-                    HealthSleepAggregator.aggregate(dedup.sleepCategories(), zone);
+            HealthDashboardProjector.Snapshot dashboard =
+                    HealthDashboardProjector.project(dedup, build, zone, now);
+            HealthSleepAggregator.SleepSessionSummary sleep = dashboard.sleep();
+            boolean live = currentEpoch != null && peerEpoch != null && registryObservation != null;
 
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder(4096);
             sb.append('{');
-            sb.append("\"updatedAtMs\":").append(System.currentTimeMillis());
-            sb.append(",\"product\":").append(jsonStr(product));
-            sb.append(",\"build\":").append(jsonStr(build));
-            sb.append(",\"restorePhase\":").append(jsonStr(restorePhase));
-            sb.append(",\"changesPhase\":").append(jsonStr(changesPhase));
-            sb.append(",\"lastEvent\":").append(jsonStr(lastEvent));
+            sb.append("\"schemaVersion\":").append(HealthDashboardProjector.SCHEMA_VERSION);
+            sb.append(",\"updatedAtMs\":").append(now.toEpochMilli());
+            sb.append(",\"pairId\":");
+            HealthDashboardJsonCodec.appendJsonString(sb, pairId);
+            sb.append(",\"live\":").append(live);
+            sb.append(",\"product\":");
+            HealthDashboardJsonCodec.appendJsonString(sb, product);
+            sb.append(",\"build\":");
+            HealthDashboardJsonCodec.appendJsonString(sb, build);
+            sb.append(",\"restorePhase\":");
+            HealthDashboardJsonCodec.appendJsonString(sb, restorePhase);
+            sb.append(",\"changesPhase\":");
+            HealthDashboardJsonCodec.appendJsonString(sb, changesPhase);
+            sb.append(",\"lastEvent\":");
+            HealthDashboardJsonCodec.appendJsonString(sb, lastEvent);
             sb.append(",\"inboundFrames\":").append(inboundFrames);
             sb.append(",\"decodedObjects\":").append(decodedObjects);
             sb.append(",\"quantitySamples\":").append(quantitySamples);
             sb.append(",\"categorySamples\":").append(categorySamples);
             sb.append(",\"workoutSamples\":").append(workoutSamples);
+            sb.append(",\"activityCacheSamples\":").append(activityCacheSamples);
+            sb.append(",\"ecgSamples\":").append(ecgSamplesCount);
+            sb.append(",\"routeSamples\":").append(routeSamplesCount);
             sb.append(",\"deletedSamples\":").append(deletedSamples);
             sb.append(",\"unknownFields\":").append(unknownFields);
             sb.append(",\"deduplication\":{")
@@ -628,16 +931,29 @@ final class LinuxHealthController implements AutoCloseable {
                         .append(",\"uncoveredMinutes\":").append(sleep.uncoveredMinutes())
                         .append(",\"overlapMinutes\":").append(sleep.overlapMinutes())
                         .append(",\"sleepDayBoundaryHour\":").append(sleep.sleepDayBoundaryHour())
-                        .append(",\"wakeDate\":").append(jsonStr(sleep.wakeDateIso()))
-                        .append(",\"boundaryStartDate\":").append(jsonStr(sleep.boundaryStartDateIso()))
-                        .append(",\"stageRuns\":{");
+                        .append(",\"wakeDate\":");
+                HealthDashboardJsonCodec.appendJsonString(sb, sleep.wakeDateIso());
+                sb.append(",\"boundaryStartDate\":");
+                HealthDashboardJsonCodec.appendJsonString(sb, sleep.boundaryStartDateIso());
+                sb.append(",\"stageRuns\":{");
                 boolean firstRun = true;
                 for (var run : HealthSleepAggregator.stageRunsByName(sleep).entrySet()) {
                     if (!firstRun) sb.append(',');
                     firstRun = false;
-                    sb.append(jsonStr(run.getKey())).append(':').append(run.getValue());
+                    HealthDashboardJsonCodec.appendJsonString(sb, run.getKey());
+                    sb.append(':').append(run.getValue());
                 }
-                sb.append("}}");
+                sb.append("},\"segments\":[");
+                List<HealthSleepAggregator.StageSegment> segs = sleep.segments();
+                for (int i = 0; i < segs.size(); i++) {
+                    if (i > 0) sb.append(',');
+                    var seg = segs.get(i);
+                    sb.append("{\"stage\":").append(seg.stageCode())
+                            .append(",\"startMs\":").append(seg.startMs())
+                            .append(",\"endMs\":").append(seg.endMs())
+                            .append('}');
+                }
+                sb.append("]}");
             } else {
                 sb.append("{\"present\":false}");
             }
@@ -655,71 +971,50 @@ final class LinuxHealthController implements AutoCloseable {
 
             sb.append(",\"todayTotals\":{");
             boolean firstTot = true;
-            for (var entry : cumulativeByType.entrySet()) {
-                double sum = 0.0;
-                int count = 0;
-                String unit = "";
-                for (var s : entry.getValue().entrySet()) {
-                    if (dedup.tombstonedUuids().contains(s.getKey())) continue;
-                    CumulativeSample sample = s.getValue();
-                    if (sample.timestampMs >= startOfTodayMs) {
-                        sum += sample.value;
-                        count++;
-                        if (unit.isEmpty()) unit = sample.unit;
-                    }
-                }
-                if (count == 0) continue;
+            for (var entry : dashboard.meta().todayTotals().entrySet()) {
                 if (!firstTot) sb.append(',');
                 firstTot = false;
-                sb.append(jsonStr(entry.getKey())).append(":{")
-                        .append("\"value\":").append(String.format(Locale.ROOT, "%.2f", sum))
-                        .append(",\"unit\":").append(jsonStr(unit))
-                        .append(",\"samples\":").append(count)
-                        .append('}');
+                var tot = entry.getValue();
+                HealthDashboardJsonCodec.appendJsonString(sb, entry.getKey());
+                sb.append(":{\"value\":").append(String.format(Locale.ROOT, "%.2f", tot.total()))
+                        .append(",\"unit\":");
+                HealthDashboardJsonCodec.appendJsonString(sb, tot.unit());
+                sb.append(",\"samples\":").append(tot.sampleCount()).append('}');
             }
             sb.append('}');
 
             sb.append(",\"metrics\":{");
             boolean first = true;
-            for (var entry : latestMetrics.entrySet()) {
+            for (var entry : dashboard.meta().latestMetrics().entrySet()) {
                 if (!first) sb.append(',');
                 first = false;
-                MetricSample m = entry.getValue();
-                sb.append(jsonStr(m.identifier())).append(":{")
-                        .append("\"value\":").append(String.format(Locale.ROOT, "%.2f", m.value()))
-                        .append(",\"unit\":").append(jsonStr(m.unit()))
-                        .append(",\"timestampMs\":").append(m.timestampMs())
-                        .append('}');
+                var m = entry.getValue();
+                HealthDashboardJsonCodec.appendJsonString(sb, m.identifier());
+                sb.append(":{\"value\":").append(String.format(Locale.ROOT, "%.2f", m.value()))
+                        .append(",\"unit\":");
+                HealthDashboardJsonCodec.appendJsonString(sb, m.unit());
+                sb.append(",\"timestampMs\":").append(m.timestampMs()).append('}');
             }
             sb.append('}');
 
             sb.append(",\"categories\":{");
             boolean firstCat = true;
-            for (var entry : latestCategories.entrySet()) {
+            for (var entry : dashboard.meta().latestCategories().entrySet()) {
                 if (!firstCat) sb.append(',');
                 firstCat = false;
-                CategorySample c = entry.getValue();
-                sb.append(jsonStr(c.identifier())).append(":{")
-                        .append("\"value\":").append(c.value())
-                        .append(",\"timestampMs\":").append(c.timestampMs())
-                        .append('}');
+                var c = entry.getValue();
+                HealthDashboardJsonCodec.appendJsonString(sb, c.identifier());
+                sb.append(":{\"value\":").append(c.value())
+                        .append(",\"timestampMs\":").append(c.timestampMs()).append('}');
             }
-            sb.append("}}\n");
+            sb.append('}');
 
-            Path tmp = healthDir.resolve("health-latest.json.tmp");
-            Path dst = healthDir.resolve("health-latest.json");
-            Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
-            if (Files.getFileStore(tmp).supportsFileAttributeView("posix")) {
-                Files.setPosixFilePermissions(tmp, PosixFilePermissions.fromString("rw-------"));
-            }
-            Files.move(tmp, dst, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            sb.append(",\"dashboard\":").append(HealthDashboardJsonCodec.encode(dashboard));
+            sb.append("}\n");
+
+            HealthDesktopSampleCache.writePrivateAtomic(
+                    snapshotFile, sb.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException ignored) { }
-    }
-
-    private static String jsonStr(String value) {
-        if (value == null) return "null";
-        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     private static String safeReason(String msg) {
@@ -735,7 +1030,19 @@ final class LinuxHealthController implements AutoCloseable {
     @Override
     public void close() {
         ProtocolHost.setHealthPullHandler(null);
-        if (periodicTask != null) periodicTask.cancel(true);
-        executor.shutdownNow();
+        if (periodicTask != null) periodicTask.cancel(false);
+        if (continuationTask != null) continuationTask.cancel(false);
+        try {
+            if (!executor.isShutdown()) {
+                executor.submit(() -> flushCacheQuietly(true));
+                executor.shutdown();
+                if (!executor.awaitTermination(500L, TimeUnit.MILLISECONDS)) {
+                    executor.shutdownNow();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            executor.shutdownNow();
+        }
     }
 }

@@ -224,8 +224,10 @@ final class ModernIdsMaintenanceController {
                 }
             }
         }
-        if (!runner.activeIdsBridge.hasPendingApplicationFrames()) {
-            session.postCommit.completePendingPostCommitSends(remoteCid);
+        if (!runner.activeIdsBridge.hasPendingIdsApplicationFrames()) {
+            if (!runner.activeIdsBridge.hasDeferredIpv6()) {
+                session.postCommit.completePendingPostCommitSends(remoteCid);
+            }
             return;
         }
         for (int attempt = 0; attempt < 8; attempt++) {
@@ -255,8 +257,10 @@ final class ModernIdsMaintenanceController {
                         flushed.ertmFrames(),
                         "POST-COMMIT PENDING FLUSH");
             }
-            if (!runner.activeIdsBridge.hasPendingApplicationFrames()) {
-                session.postCommit.completePendingPostCommitSends(remoteCid);
+            if (!runner.activeIdsBridge.hasPendingIdsApplicationFrames()) {
+                if (!runner.activeIdsBridge.hasDeferredIpv6()) {
+                    session.postCommit.completePendingPostCommitSends(remoteCid);
+                }
                 return;
             }
         }

@@ -39,9 +39,9 @@ final class ShoesProxyCodec {
     };
 
     private static final Pattern HOST_PATTERN =
-            Pattern.compile("[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?");
+            Pattern.compile("[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9_])?");
     private static final Pattern SERVICE_PATTERN =
-            Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+            Pattern.compile("[A-Za-z0-9][A-Za-z0-9._:/ -]{0,127}");
 
     private ShoesProxyCodec() {
     }
@@ -121,15 +121,30 @@ final class ShoesProxyCodec {
                 || hostLength == 0 || hostEnd + 3 > totalHeaderBytes) {
             return ParseResult.invalid();
         }
-        int type = buffer[hostEnd] & 0xff;
-        int serviceLength = be16(buffer, hostEnd + 1);
-        int serviceEnd = hostEnd + 3 + serviceLength;
-        if (type != SERVICE_TLV_TYPE || serviceLength < 1 || serviceLength > MAX_SERVICE_LENGTH
-                || serviceEnd != totalHeaderBytes) {
-            return ParseResult.invalid();
+        int offset = hostEnd;
+        String service = null;
+        while (offset < totalHeaderBytes) {
+            if (offset + 3 > totalHeaderBytes) {
+                return ParseResult.invalid();
+            }
+            int type = buffer[offset] & 0xff;
+            int valueLength = be16(buffer, offset + 1);
+            int valueEnd = offset + 3 + valueLength;
+            if (valueEnd > totalHeaderBytes) {
+                return ParseResult.invalid();
+            }
+            if (type == SERVICE_TLV_TYPE) {
+                if (valueLength < 1 || valueLength > MAX_SERVICE_LENGTH) {
+                    return ParseResult.invalid();
+                }
+                service = decodeAscii(buffer, offset + 3, valueLength);
+                if (service == null) {
+                    return ParseResult.invalid();
+                }
+            }
+            offset = valueEnd;
         }
         String host = decodeAscii(buffer, 6, hostLength);
-        String service = decodeAscii(buffer, hostEnd + 3, serviceLength);
         if (host == null || service == null
                 || !HOST_PATTERN.matcher(host).matches()
                 || !SERVICE_PATTERN.matcher(service).matches()) {
@@ -139,6 +154,36 @@ final class ShoesProxyCodec {
                 ? Arrays.copyOfRange(buffer, totalHeaderBytes, buffer.length)
                 : new byte[0];
         return ParseResult.complete(new Header(host, port, service, trailing));
+    }
+
+    /** Returns non-secret structural summary for invalid headers (zero host/service/payload bytes). */
+    static String describeInvalid(byte[] buffer) {
+        if (buffer == null || buffer.length < 2) {
+            return "short=" + (buffer == null ? 0 : buffer.length);
+        }
+        int headerLength = be16(buffer, 0);
+        int totalHeaderBytes = 2 + headerLength;
+        if (buffer.length < 6) {
+            return "len=" + buffer.length + ",hlen=" + headerLength;
+        }
+        int version = buffer[2] & 0xff;
+        int port = be16(buffer, 3);
+        int hostLength = buffer[5] & 0xff;
+        int hostEnd = 6 + hostLength;
+        int rem = totalHeaderBytes - hostEnd;
+        StringBuilder sb = new StringBuilder();
+        sb.append("len=").append(buffer.length)
+                .append(",hlen=").append(headerLength)
+                .append(",ver=").append(version)
+                .append(",port=").append(port)
+                .append(",hostLen=").append(hostLength)
+                .append(",rem=").append(rem);
+        if (hostEnd + 3 <= Math.min(buffer.length, totalHeaderBytes)) {
+            int tlvType = buffer[hostEnd] & 0xff;
+            int tlvLen = be16(buffer, hostEnd + 1);
+            sb.append(",tlv0=").append(tlvType).append(':').append(tlvLen);
+        }
+        return sb.toString();
     }
 
     static byte[] encodeHeader(String host, int port, String service) {

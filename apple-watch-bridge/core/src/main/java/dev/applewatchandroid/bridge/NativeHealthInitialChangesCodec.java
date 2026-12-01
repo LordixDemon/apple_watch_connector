@@ -3,22 +3,45 @@ package dev.applewatchandroid.bridge;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.UUID;
 
-/** Native final empty outgoing session + ChangesRequested4, with no acknowledged anchors. */
+/** Native final outgoing Changes session + NanoSyncStatus (initial or incremental with anchors). */
 final class NativeHealthInitialChangesCodec {
+    static final int STATUS_CONTINUE = 1;
+    static final int STATUS_CHANGES_REQUESTED = 4;
+
     private NativeHealthInitialChangesCodec() { }
     /** A Watch response may include its child sync identity; read-only status inspection never adopts it. */
     static boolean statusOnly(NativeHealthSyncCodec.Envelope envelope) {
         return envelope.has(8) && !envelope.has(7) && !envelope.has(9);
     }
     static byte[] encode(HealthChangesSessionStore.State state) {
+        return encodeWithAnchors(state, null, STATUS_CHANGES_REQUESTED);
+    }
+    static byte[] encodeWithAnchors(HealthChangesSessionStore.State state,
+                                    Map<Long, Long> anchors, int statusCode) {
         if(state.phase()!=HealthChangesSessionStore.Phase.PREPARED)throw new IllegalArgumentException("Changes not durably prepared");
+        if(statusCode!=STATUS_CONTINUE && statusCode!=STATUS_CHANGES_REQUESTED)
+            throw new IllegalArgumentException("Unsupported Health sync status code");
         var changes=new ByteArrayOutputStream();bytes(changes,2,uuid(state.session()));
         varint(changes,(3<<3)|1);long bits=Double.doubleToRawLongBits(state.startDate());
         for(int i=0;i<8;i++)changes.write((int)(bits>>>(8*i))&255);
         number(changes,5,2); // Native ChangeSet.Finished, not completion of incoming data.
-        var status=new ByteArrayOutputStream();number(status,1,4); // ChangesRequested, no anchors fabricated.
+        var status=new ByteArrayOutputStream();
+        number(status,1,statusCode);
+        if(anchors!=null && !anchors.isEmpty()) {
+            for(Map.Entry<Long,Long> e:anchors.entrySet()) {
+                Long entityId=e.getKey(), anchorVal=e.getValue();
+                if(entityId==null || entityId<=0 || anchorVal==null || anchorVal<0)continue;
+                var entityMsg=new ByteArrayOutputStream();
+                number(entityMsg,2,entityId);
+                var anchorMsg=new ByteArrayOutputStream();
+                number(anchorMsg,2,anchorVal);
+                bytes(anchorMsg,3,entityMsg.toByteArray());
+                bytes(status,2,anchorMsg.toByteArray());
+            }
+        }
         var frame=new ByteArrayOutputStream();frame.write(2);frame.write(0);frame.write(0);
         number(frame,2,state.identity().version());bytes(frame,3,uuid(state.identity().persistent()));bytes(frame,4,uuid(state.identity().health()));
         bytes(frame,7,changes.toByteArray());bytes(frame,8,status.toByteArray());return frame.toByteArray();

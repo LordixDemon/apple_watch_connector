@@ -76,6 +76,29 @@ final class NotificationMirrorStore {
             }
         } catch (Exception ignored) { }
     }
+    static void purgeAll(Context context) {
+        if (context == null) return;
+        File dir = context.getNoBackupFilesDir();
+        if (dir != null) {
+            File[] files = dir.listFiles((ignored, name) -> name.startsWith(FILE_PREFIX));
+            if (files != null) {
+                for (File stale : files) {
+                    try { stale.delete(); } catch (SecurityException ignored) { }
+                }
+            }
+        }
+        try {
+            KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+            keys.load(null);
+            var aliases = keys.aliases();
+            while (aliases.hasMoreElements()) {
+                String alias = aliases.nextElement();
+                if (alias.startsWith(ALIAS_PREFIX)) {
+                    try { keys.deleteEntry(alias); } catch (Exception ignored) { }
+                }
+            }
+        } catch (Exception ignored) { }
+    }
     private SecretKey key(boolean create) throws Exception {
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore"); keys.load(null);
         if (keys.getKey(alias, null) instanceof SecretKey existing) return existing;

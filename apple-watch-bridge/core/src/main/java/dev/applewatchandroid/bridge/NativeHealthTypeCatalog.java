@@ -4,11 +4,79 @@ package dev.applewatchandroid.bridge;
 final class NativeHealthTypeCatalog {
     static final String BUILD="23S303";
     static final String BUILD_23S620="23S620";
+    static final long CODE_BMI=0L;
+    static final long CODE_BODY_FAT=1L;
+    static final long CODE_HEIGHT=2L;
+    static final long CODE_BODY_MASS=3L;
+    static final long CODE_LEAN_BODY_MASS=4L;
+    static final long CODE_HEART_RATE=5L;
+    static final long CODE_STEP_COUNT=7L;
+    static final long CODE_DISTANCE_WALKING_RUNNING=8L;
+    static final long CODE_BASAL_ENERGY=9L;
+    static final long CODE_ACTIVE_ENERGY=10L;
+    static final long CODE_FLIGHTS_CLIMBED=12L;
+    static final long CODE_OXYGEN_SATURATION=14L;
+    static final long CODE_BP_SYSTOLIC=16L;
+    static final long CODE_BP_DIASTOLIC=17L;
+    static final long CODE_RESPIRATORY_RATE=61L;
+    static final long CODE_BODY_TEMPERATURE=62L;
     static final long CODE_SLEEP_ANALYSIS=63L;
+    static final long CODE_CALORIE_GOAL=67L;
+    static final long CODE_APPLE_STAND_HOUR=70L;
+    static final long CODE_APPLE_EXERCISE_TIME=75L;
+    static final long CODE_ACTIVITY_CACHE=76L;
+    static final long CODE_WORKOUT=79L;
+    static final long CODE_DISTANCE_CYCLING=83L;
+    static final long CODE_DIETARY_WATER=87L;
+    static final long CODE_MINDFUL_SESSION=99L;
+    static final long CODE_WORKOUT_ROUTE=102L;
+    static final long CODE_STAND_HOUR_GOAL=104L;
+    static final long CODE_EXERCISE_GOAL=105L;
+    static final long CODE_DISTANCE_SWIMMING=110L;
+    static final long CODE_RESTING_HEART_RATE=118L;
+    static final long CODE_VO2_MAX=124L;
+    static final long CODE_WALKING_HEART_RATE_AVG=137L;
+    static final long CODE_HRV_SDNN=139L;
+    static final long CODE_HIGH_HR_EVENT=140L;
+    static final long CODE_ECG=144L;
+    static final long CODE_LOW_HR_EVENT=147L;
+    static final long CODE_IRREGULAR_RHYTHM_EVENT=156L;
+    static final long CODE_ENV_AUDIO_EXPOSURE=172L;
+    static final long CODE_HEADPHONE_AUDIO_EXPOSURE=173L;
+    static final long CODE_APPLE_MOVE_TIME=179L;
+    static final long CODE_MOVE_TIME_GOAL=180L;
+    static final long CODE_WALKING_DOUBLE_SUPPORT=182L;
+    static final long CODE_SIX_MINUTE_WALK=183L;
+    static final long CODE_APPLE_STAND_TIME=186L;
+    static final long CODE_WALKING_SPEED=187L;
+    static final long CODE_WALKING_STEP_LENGTH=188L;
+    static final long CODE_WALKING_ASYMMETRY=194L;
+    static final long CODE_SLEEP_DURATION_GOAL=197L;
+    static final long CODE_AFIB_BURDEN=248L;
+    static final long CODE_WALKING_STEADINESS=249L;
+    static final long CODE_WRIST_TEMPERATURE=256L;
+    static final long CODE_RUNNING_STRIDE_LENGTH=258L;
+    static final long CODE_RUNNING_VERTICAL_OSCILLATION=259L;
+    static final long CODE_RUNNING_GROUND_CONTACT_TIME=260L;
+    static final long CODE_HR_RECOVERY_1MIN=266L;
+    static final long CODE_UNDERWATER_DEPTH=269L;
+    static final long CODE_RUNNING_POWER=270L;
+    static final long CODE_RUNNING_SPEED=274L;
+    static final long CODE_BREATHING_DISTURBANCES=275L;
+    static final long CODE_SLEEP_APNEA_EVENT=276L;
+    static final long CODE_WATER_TEMPERATURE=277L;
+    static final long CODE_TIME_IN_DAYLIGHT=279L;
+    static final long CODE_CYCLING_POWER=280L;
+    static final long CODE_CYCLING_SPEED=281L;
+    static final long CODE_CYCLING_CADENCE=282L;
+    static final long CODE_CYCLING_FTP=283L;
+    static final long CODE_ESTIMATED_WORKOUT_EFFORT=298L;
+    static final long CODE_WORKOUT_EFFORT=304L;
     static final String IMAGE_SHA256="9fc7eb9ef066d2d35ef41f48f703557667bcdbc36d79be369bd0aa3674e63253";
     record Definition(int code,String identifier,String typeClass,String sampleClass,String canonicalUnit) {
         boolean quantity() { return "HKQuantityType".equals(typeClass); }
         boolean category() { return "HKCategoryType".equals(typeClass); }
+        boolean workout() { return "HKWorkoutType".equals(typeClass); }
     }
     private NativeHealthTypeCatalog() { }
     static boolean isSupportedBuild(String build) {

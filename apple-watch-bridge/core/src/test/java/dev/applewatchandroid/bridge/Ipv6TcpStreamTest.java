@@ -1193,6 +1193,44 @@ public final class Ipv6TcpStreamTest {
         }
     }
 
+    @Test
+    public void avoidsSillyWindowTinySegmentsWhileDataIsInFlight() {
+        try (Ipv6TcpStream stream = Ipv6TcpStream.passiveEstablished(
+                ANDROID, WATCH, 62742, 49217, 1000L, 7000L)) {
+            byte[] initialWindow = Ipv6TcpPacketCodec.encode(WATCH, ANDROID, 49217, 62742,
+                    7000L, 1000L, Ipv6TcpPacketCodec.FLAG_ACK, 4096, 0,
+                    new byte[0], new byte[0]);
+            try (var ignored = stream.accept(initialWindow)) { }
+            // Queue 6000 bytes: sends 3 full 1200-byte segments (3600); holds the 496-byte remainder by SWS.
+            List<byte[]> initial = stream.send(sequence(0x10, 6000));
+            assertEquals(3, initial.size());
+            for (byte[] pkt : initial) {
+                wipe(pkt);
+            }
+            assertEquals(4600L, stream.sendNext());
+
+            // Peer frees only 28 bytes while 4068 bytes remain in flight: SWS avoidance holds tiny segment.
+            byte[] tinyAck = Ipv6TcpPacketCodec.encode(WATCH, ANDROID, 49217, 62742,
+                    7000L, 1028L, Ipv6TcpPacketCodec.FLAG_ACK, 4096, 0,
+                    new byte[0], new byte[0]);
+            try (var res = stream.accept(tinyAck)) {
+                assertTrue("Must not emit a 28-byte SWS segment while full window is in flight",
+                        res.outboundPackets().isEmpty());
+            }
+
+            // Once peer opens >= 1 MSS (1200 bytes), stream immediately sends a full 1200-byte segment.
+            byte[] mssAck = Ipv6TcpPacketCodec.encode(WATCH, ANDROID, 49217, 62742,
+                    7000L, 2200L, Ipv6TcpPacketCodec.FLAG_ACK, 4096, 0,
+                    new byte[0], new byte[0]);
+            try (var res = stream.accept(mssAck)) {
+                assertEquals(1, res.outboundPackets().size());
+                try (var decoded = Ipv6TcpPacketCodec.decode(res.outboundPackets().get(0))) {
+                    assertEquals(1200, decoded.payload.length);
+                }
+            }
+        }
+    }
+
     private static byte[] hex(
             String value) {
         String compact =

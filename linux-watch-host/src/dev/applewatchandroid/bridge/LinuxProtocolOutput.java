@@ -69,6 +69,9 @@ final class LinuxProtocolOutput implements AutoCloseable {
             }
             if ("BRIDGE_TRANSPORT_V1:DOWN".equals(text)) {
                 projector.reset();
+                if (health != null) {
+                    health.onTransportDown();
+                }
             }
             if (health != null && health.handleLine(text)) {
                 // Consume raw Health IPC frames inside JVM without exposing key/ciphertext to stdout or journal.

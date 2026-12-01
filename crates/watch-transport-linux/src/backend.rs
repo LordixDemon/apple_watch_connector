@@ -19,6 +19,7 @@ pub struct LinuxBackend {
     resume_after_stop: bool,
     stop_deadline: Option<Instant>,
     adapters: crate::adapters::AdapterRegistry,
+    health: crate::health::HealthSnapshotCache,
     active_strategies: Vec<u8>,
 }
 impl Default for LinuxBackend {
@@ -69,6 +70,7 @@ impl LinuxBackend {
             protocol,
             helper,
             adapters: crate::adapters::AdapterRegistry::new(state_dir.clone()),
+            health: crate::health::HealthSnapshotCache::default(),
             state_dir,
             resume_after_stop: false,
             stop_deadline: None,
@@ -403,8 +405,10 @@ impl LinuxBackend {
             "capabilities":{"platform":if cfg!(target_os="windows") {"windows"} else {"linux"},"backend":if cfg!(target_os="windows") {"usb_hci_shared_protocol"} else {"hci_user_channel_shared_protocol"},
                 "adapterSelection":true,"discovery":available,"bluetoothLink":available,"fixedL2cap":available,"pairing":available,
                 "strategies":strategy_capabilities(),
-                "features":{"softwareUpdates":available,"telemetry":available,"watchSettings":available},
+                "features":{"health":available,"softwareUpdates":available,"telemetry":available,"watchSettings":available},
                 "operationalIds":available,"ownerConfirmation":true,"wifi":false,"pairingUnavailableReason":if available {None} else {Some(if cfg!(target_os="windows") {"WINDOWS_RAW_HCI_REQUIRED"} else {"LINUX_BACKEND_NOT_INSTALLED"})}}});
+        let pair_id_for_health = state.pair_id.clone();
+        let live_connected = self.child.is_some() && state.ready;
         if let Some(obj) = snapshot.as_object_mut() {
             if let Some(ch) = &state.activation_challenge {
                 obj.insert("activationChallengeId".into(), json!(ch.id));
@@ -444,6 +448,18 @@ impl LinuxBackend {
                         );
                     }
                 }
+            }
+        }
+        drop(state);
+        if let Some(mut health) =
+            self.health
+                .read(&self.state_dir, pair_id_for_health.as_deref(), true)
+        {
+            if let Some(hobj) = health.as_object_mut() {
+                hobj.insert("live".into(), json!(live_connected));
+            }
+            if let Some(obj) = snapshot.as_object_mut() {
+                obj.insert("health".into(), health);
             }
         }
         snapshot
@@ -691,14 +707,16 @@ impl LinuxBackend {
                     "watchReady":self.child.is_some() && state.ready})
             }
             Some("healthStatus") => {
-                let state = self.state.lock().unwrap();
-                let path = self.state_dir.join("health/health-latest.json");
-                let health: Value = std::fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s).ok())
+                let (phase, ready, pair_id) = {
+                    let state = self.state.lock().unwrap();
+                    (state.phase.clone(), state.ready, state.pair_id.clone())
+                };
+                let health = self
+                    .health
+                    .read(&self.state_dir, pair_id.as_deref(), false)
                     .unwrap_or(Value::Null);
-                json!({"status":"OK","phase":state.phase,
-                    "watchReady":self.child.is_some() && state.ready,
+                json!({"status":"OK","phase":phase,
+                    "watchReady":self.child.is_some() && ready,
                     "health":health})
             }
             Some("pullHealth") => {
@@ -706,6 +724,47 @@ impl LinuxBackend {
                     return json!({"status":"WATCH_NOT_READY"});
                 }
                 self.send("PULL_HEALTH")
+            }
+            Some("unpairWatch") => {
+                if self.child.is_some() {
+                    return json!({"status":"BUSY"});
+                }
+                let mut state = self.state.lock().unwrap();
+                let expected = request["pairId"].as_str();
+                if let (Some(actual), Some(exp)) = (state.pair_id.as_deref(), expected)
+                    && !exp.is_empty()
+                    && actual != exp
+                {
+                    return json!({"status":"REJECTED"});
+                }
+                let identity_dir = self.state_dir.join("identity");
+                for name in [
+                    "pair-public.json",
+                    "pairing.sealed",
+                    "bond.sealed",
+                    "owner-confirmed.sealed",
+                ] {
+                    let path = identity_dir.join(name);
+                    if let Ok(meta) = std::fs::symlink_metadata(&path)
+                        && meta.is_file()
+                    {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+                state.pair_id = None;
+                state.pairing_strategy = None;
+                state.product = None;
+                state.activated = false;
+                state.verified = false;
+                state.ready = false;
+                state.phase = "IDLE".into();
+                state.update = None;
+                state.about = None;
+                state.watch_settings.clear();
+                state.activation_challenge = None;
+                state.transport_epoch = None;
+                state.pending_initial_about_epoch = None;
+                json!({"status":"APPLIED"})
             }
             Some("stop") => {
                 self.resume_after_stop = false;
@@ -1166,5 +1225,52 @@ mod tests {
         assert!(paired["productType"].is_null());
         assert_eq!(paired["devices"][0]["strategy"], 1);
         assert_eq!(paired["devices"][0]["experimental"], true);
+    }
+
+    #[test]
+    fn snapshot_exposes_health_feature_and_pair_scoped_cached_dashboard() {
+        let dir = std::env::temp_dir().join(format!(
+            "watch-backend-health-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("health")).unwrap();
+        let mut backend = LinuxBackend::new();
+        backend.state_dir = dir.clone();
+
+        // Unpaired snapshot must NOT attach health even if a file exists on disk.
+        std::fs::write(
+            dir.join("health/health-latest.json"),
+            json!({
+                "schemaVersion": 2,
+                "pairId": "11111111-1111-4111-8111-111111111111",
+                "dashboard": {"schemaVersion": 2, "vitals": {"heartRate": {"tsMs": 1000, "v": 72}}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let unpaired = backend.command(json!({"method":"snapshot"}));
+        assert!(unpaired["capabilities"]["features"]["health"].is_boolean());
+        assert!(unpaired.get("health").is_none());
+
+        // Matching pairId attaches health inside snapshot() with zero extra FFI calls.
+        {
+            let mut state = backend.state.lock().unwrap();
+            state.pair_id = Some("11111111-1111-4111-8111-111111111111".into());
+        }
+        let paired = backend.command(json!({"method":"snapshot"}));
+        assert_eq!(paired["health"]["schemaVersion"], 2);
+        assert_eq!(paired["health"]["live"], false);
+        assert_eq!(paired["health"]["dashboard"]["vitals"]["heartRate"]["v"], 72);
+
+        // Cross-pair switch must hide previous watch's health snapshot.
+        {
+            let mut state = backend.state.lock().unwrap();
+            state.pair_id = Some("22222222-2222-4222-8222-222222222222".into());
+        }
+        let switched = backend.command(json!({"method":"snapshot"}));
+        assert!(switched.get("health").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

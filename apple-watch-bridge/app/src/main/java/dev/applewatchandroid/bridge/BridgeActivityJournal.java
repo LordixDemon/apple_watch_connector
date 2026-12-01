@@ -106,13 +106,7 @@ final class BridgeActivityJournal implements AutoCloseable {
     }
 
     private static boolean isHighFrequencyNoise(String line) {
-        return line.contains("HCI COMPLETED PACKETS")
-                || line.contains("[ERTM RX] supervisory")
-                || line.contains("PAIRED NORMAL ERTM RX: kind=S")
-                || line.contains("[ERTM TX] RR")
-                || line.contains("[NormalLink] push")
-                || line.contains("payloadBytes=2; bytes logged=false")
-                || line.contains("HCI ACL DATA fragment=");
+        return BridgeJournal.isHighFrequencyNoise(line);
     }
 
     void appendLog(String line) {

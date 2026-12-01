@@ -11,26 +11,48 @@ import java.util.Objects;
  * Bounded wire codec for Apple AirTraffic ({@code com.apple.private.alloy.airtraffic})
  * length-delimited protobuf streams ({@code [unsigned varint32 len][ATMessage protobuf]}).
  *
- * <p>Supports {@code Ping} / {@code Pong}, {@code BeginSyncSession}, {@code EndSyncSession},
- * optional binary-plist parameters, and structured {@code ATError} payloads without any
- * external protobuf runtime dependency. All message buffers and stream decoders wipe bytes
- * on {@link AutoCloseable#close()} and fail closed on malformed framing or size overflow.</p>
+ * <p>Follows the live wire layout measured on Watch6,1 / watchOS 26.6.1 ({@code 23U95}) in
+ * {@code docs/WATCH61_23U95_AIRTRAFFIC_MEDIA_SYNC.md}:</p>
+ * <ul>
+ *   <li>Field 1 (varint): message type ({@code 0} = request, {@code 1} = response)</li>
+ *   <li>Field 2 (varint): message ID (echoed in response)</li>
+ *   <li>Field 3 (varint): session ID</li>
+ *   <li>Field 4 (bytes): parameters (binary plist)</li>
+ *   <li>Field 20 (message): request {@code {1: command, 2: dataClass}}</li>
+ *   <li>Field 21 (message): response {@code {1: ATError{1: domain, 3: code, 4: description}}}</li>
+ * </ul>
+ *
+ * <p>All message buffers and stream decoders wipe bytes on {@link AutoCloseable#close()}
+ * and fail closed on malformed framing or size overflow.</p>
  */
 final class AirTrafficWireCodec {
     static final int MAX_FRAME_LENGTH = 4 * 1024 * 1024;
     static final int MAX_BUFFER_BYTES = MAX_FRAME_LENGTH + 5;
     static final int MAX_FIELDS = 512;
     static final int MAX_STRING_BYTES = 16 * 1024;
+    static final int MAX_ERROR_BYTES = 64 * 1024;
+
+    /** IDS wakeup message observed on {@code com.apple.private.alloy.airtraffic}. */
+    static final int WAKEUP_PROTOBUF_TYPE = 0;
+    static final String WAKEUP_PAYLOAD_ASCII = "wakeup";
 
     static final String CMD_PING = "Ping";
     static final String CMD_BEGIN_SYNC_SESSION = "BeginSyncSession";
     static final String CMD_END_SYNC_SESSION = "EndSyncSession";
+    static final String CMD_SYNC = "Sync";
+    static final String DATA_CLASS_MEDIA = "Media";
+
+    static final String ERROR_DOMAIN = "ATError";
+    static final long ERROR_NO_HANDLER = 21L;
+    static final long ERROR_REQUEST_NOT_VALID = 23L;
+
+    static byte[] wakeupPayload() {
+        return WAKEUP_PAYLOAD_ASCII.getBytes(StandardCharsets.US_ASCII);
+    }
 
     enum MessageKind {
         REQUEST(0),
         RESPONSE(1),
-        PING(2),
-        PONG(3),
         UNKNOWN(-1);
 
         final int wireValue;
@@ -43,13 +65,12 @@ final class AirTrafficWireCodec {
             return switch (value) {
                 case 0 -> REQUEST;
                 case 1 -> RESPONSE;
-                case 2 -> PING;
-                case 3 -> PONG;
                 default -> UNKNOWN;
             };
         }
     }
 
+    /** Nested response error message: {@code {1: domain, 3: code, 4: localizedDescription}}. */
     record ATError(String domain, long code, String localizedDescription) {
         ATError {
             if (domain == null || domain.isEmpty() || domain.length() > 256) {
@@ -63,15 +84,15 @@ final class AirTrafficWireCodec {
         byte[] encode() {
             ByteArrayOutputStream out = new ByteArrayOutputStream(64);
             writeBytesField(out, 1, domain.getBytes(StandardCharsets.UTF_8));
-            writeVarintField(out, 2, code);
+            writeVarintField(out, 3, code);
             if (localizedDescription != null && !localizedDescription.isEmpty()) {
-                writeBytesField(out, 3, localizedDescription.getBytes(StandardCharsets.UTF_8));
+                writeBytesField(out, 4, localizedDescription.getBytes(StandardCharsets.UTF_8));
             }
             return out.toByteArray();
         }
 
         static ATError decode(byte[] payload) {
-            if (payload == null || payload.length == 0 || payload.length > 64 * 1024) {
+            if (payload == null || payload.length == 0 || payload.length > MAX_ERROR_BYTES) {
                 throw new IllegalArgumentException("Invalid AirTraffic error payload size");
             }
             String domain = null;
@@ -95,14 +116,14 @@ final class AirTrafficWireCodec {
                     case 0 -> {
                         VarintResult val = readVarint64(payload, pos);
                         pos = val.nextOffset;
-                        if (fieldNumber == 2) code = val.value;
+                        if (fieldNumber == 3) code = val.value;
                     }
                     case 2 -> {
                         BytesResult bytes = readLengthDelimited(payload, pos, MAX_STRING_BYTES);
                         pos = bytes.nextOffset;
                         if (fieldNumber == 1) {
                             domain = new String(bytes.bytes, StandardCharsets.UTF_8);
-                        } else if (fieldNumber == 3) {
+                        } else if (fieldNumber == 4) {
                             description = new String(bytes.bytes, StandardCharsets.UTF_8);
                         }
                     }
@@ -153,40 +174,52 @@ final class AirTrafficWireCodec {
             this.error = error;
         }
 
-        static ATMessage ping(int messageId, int sessionId) {
-            return new ATMessage(MessageKind.PING, MessageKind.PING.wireValue,
-                    messageId, sessionId, CMD_PING, null, null, null);
+        static ATMessage request(int messageId, int sessionId, String command,
+                                 String dataClass, byte[] parametersPlist) {
+            if (command == null || command.isEmpty()) {
+                throw new IllegalArgumentException("AirTraffic request requires a command");
+            }
+            return new ATMessage(MessageKind.REQUEST, MessageKind.REQUEST.wireValue,
+                    messageId, sessionId, command, dataClass, parametersPlist, null);
         }
 
-        static ATMessage pong(int messageId, int sessionId) {
-            return new ATMessage(MessageKind.PONG, MessageKind.PONG.wireValue,
-                    messageId, sessionId, CMD_PING, null, null, null);
+        static ATMessage ping(int messageId, int sessionId) {
+            return request(messageId, sessionId, CMD_PING, null, null);
         }
 
         static ATMessage beginSyncSession(int messageId, int sessionId, String dataClass, byte[] parametersPlist) {
-            return new ATMessage(MessageKind.REQUEST, MessageKind.REQUEST.wireValue,
-                    messageId, sessionId, CMD_BEGIN_SYNC_SESSION, dataClass, parametersPlist, null);
+            return request(messageId, sessionId, CMD_BEGIN_SYNC_SESSION, dataClass, parametersPlist);
         }
 
         static ATMessage endSyncSession(int messageId, int sessionId, String dataClass, byte[] parametersPlist) {
-            return new ATMessage(MessageKind.REQUEST, MessageKind.REQUEST.wireValue,
-                    messageId, sessionId, CMD_END_SYNC_SESSION, dataClass, parametersPlist, null);
+            return request(messageId, sessionId, CMD_END_SYNC_SESSION, dataClass, parametersPlist);
         }
 
-        static ATMessage response(int messageId, int sessionId, String command,
-                                  String dataClass, byte[] parametersPlist, ATError error) {
+        static ATMessage okResponse(int messageId, int sessionId, byte[] parametersPlist) {
             return new ATMessage(MessageKind.RESPONSE, MessageKind.RESPONSE.wireValue,
-                    messageId, sessionId, command, dataClass, parametersPlist, error);
+                    messageId, sessionId, null, null, parametersPlist, null);
+        }
+
+        static ATMessage errorResponse(int messageId, int sessionId, ATError error) {
+            Objects.requireNonNull(error, "error");
+            return new ATMessage(MessageKind.RESPONSE, MessageKind.RESPONSE.wireValue,
+                    messageId, sessionId, null, null, null, error);
+        }
+
+        boolean isRequest() {
+            return kind == MessageKind.REQUEST;
+        }
+
+        boolean isResponse() {
+            return kind == MessageKind.RESPONSE;
+        }
+
+        boolean isOkResponse() {
+            return kind == MessageKind.RESPONSE && error == null;
         }
 
         boolean isPing() {
-            return kind == MessageKind.PING
-                    || (kind == MessageKind.REQUEST && CMD_PING.equals(command));
-        }
-
-        boolean isPong() {
-            return kind == MessageKind.PONG
-                    || (kind == MessageKind.RESPONSE && CMD_PING.equals(command));
+            return kind == MessageKind.REQUEST && CMD_PING.equals(command);
         }
 
         boolean isBeginSyncSession() {
@@ -247,19 +280,23 @@ final class AirTrafficWireCodec {
         if (message.parameters != null && message.parameters.length > 0) {
             writeBytesField(out, 4, message.parameters);
         }
-        if (message.command != null && !message.command.isEmpty()) {
-            writeBytesField(out, 5, message.command.getBytes(StandardCharsets.UTF_8));
-        }
-        if (message.error != null) {
-            byte[] encodedError = message.error.encode();
+        boolean hasCommand = message.command != null && !message.command.isEmpty();
+        boolean hasDataClass = message.dataClass != null && !message.dataClass.isEmpty();
+        if (hasCommand || hasDataClass) {
+            byte[] encodedRequest = encodeRequestSubmessage(message.command, message.dataClass);
             try {
-                writeBytesField(out, 6, encodedError);
+                writeBytesField(out, 20, encodedRequest);
             } finally {
-                Arrays.fill(encodedError, (byte) 0);
+                Arrays.fill(encodedRequest, (byte) 0);
             }
         }
-        if (message.dataClass != null && !message.dataClass.isEmpty()) {
-            writeBytesField(out, 7, message.dataClass.getBytes(StandardCharsets.UTF_8));
+        if (message.error != null) {
+            byte[] encodedResponse = encodeResponseErrorSubmessage(message.error);
+            try {
+                writeBytesField(out, 21, encodedResponse);
+            } finally {
+                Arrays.fill(encodedResponse, (byte) 0);
+            }
         }
         byte[] payload = out.toByteArray();
         if (payload.length == 0 || payload.length > MAX_FRAME_LENGTH) {
@@ -290,8 +327,8 @@ final class AirTrafficWireCodec {
         int sessionId = 0;
         byte[] parameters = null;
         String command = null;
-        ATError error = null;
         String dataClass = null;
+        ATError error = null;
 
         int pos = 0;
         int fields = 0;
@@ -317,18 +354,27 @@ final class AirTrafficWireCodec {
                         else if (fieldNumber == 3) sessionId = (int) val.value;
                     }
                     case 2 -> {
-                        int limit = (fieldNumber == 4) ? MAX_FRAME_LENGTH : MAX_STRING_BYTES;
+                        int limit = switch (fieldNumber) {
+                            case 4 -> MAX_FRAME_LENGTH;
+                            case 20 -> MAX_STRING_BYTES * 2;
+                            case 21 -> MAX_ERROR_BYTES;
+                            default -> MAX_FRAME_LENGTH;
+                        };
                         BytesResult bytes = readLengthDelimited(payload, pos, limit);
                         pos = bytes.nextOffset;
                         if (fieldNumber == 4) {
                             if (parameters != null) Arrays.fill(parameters, (byte) 0);
                             parameters = bytes.bytes;
-                        } else if (fieldNumber == 5) {
-                            command = new String(bytes.bytes, StandardCharsets.UTF_8);
-                        } else if (fieldNumber == 6) {
-                            error = ATError.decode(bytes.bytes);
-                        } else if (fieldNumber == 7) {
-                            dataClass = new String(bytes.bytes, StandardCharsets.UTF_8);
+                        } else if (fieldNumber == 20) {
+                            RequestFields req = decodeRequestSubmessage(bytes.bytes);
+                            command = req.command;
+                            dataClass = req.dataClass;
+                            Arrays.fill(bytes.bytes, (byte) 0);
+                        } else if (fieldNumber == 21) {
+                            error = decodeResponseErrorSubmessage(bytes.bytes);
+                            Arrays.fill(bytes.bytes, (byte) 0);
+                        } else {
+                            Arrays.fill(bytes.bytes, (byte) 0);
                         }
                     }
                     case 1 -> pos = skipFixed(payload, pos, 8);
@@ -336,7 +382,7 @@ final class AirTrafficWireCodec {
                     default -> throw new IllegalArgumentException("Unsupported AirTraffic protobuf wire type");
                 }
             }
-            ATMessage msg = new ATMessage(
+            return new ATMessage(
                     MessageKind.fromWire(rawKind),
                     rawKind,
                     messageId,
@@ -345,10 +391,108 @@ final class AirTrafficWireCodec {
                     dataClass,
                     parameters,
                     error);
-            return msg;
         } finally {
             if (parameters != null) Arrays.fill(parameters, (byte) 0);
         }
+    }
+
+    private record RequestFields(String command, String dataClass) { }
+
+    private static byte[] encodeRequestSubmessage(String command, String dataClass) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+        if (command != null && !command.isEmpty()) {
+            writeBytesField(out, 1, command.getBytes(StandardCharsets.UTF_8));
+        }
+        if (dataClass != null && !dataClass.isEmpty()) {
+            writeBytesField(out, 2, dataClass.getBytes(StandardCharsets.UTF_8));
+        }
+        return out.toByteArray();
+    }
+
+    private static RequestFields decodeRequestSubmessage(byte[] payload) {
+        String command = null;
+        String dataClass = null;
+        int pos = 0;
+        int fields = 0;
+        while (pos < payload.length) {
+            if (++fields > MAX_FIELDS) {
+                throw new IllegalArgumentException("AirTraffic request field limit exceeded");
+            }
+            VarintResult tagRes = readVarint64(payload, pos);
+            pos = tagRes.nextOffset;
+            long tag = tagRes.value;
+            int fieldNumber = (int) (tag >>> 3);
+            int wireType = (int) (tag & 0x07L);
+            if (fieldNumber <= 0) {
+                throw new IllegalArgumentException("Invalid AirTraffic request field number");
+            }
+            switch (wireType) {
+                case 0 -> pos = readVarint64(payload, pos).nextOffset;
+                case 2 -> {
+                    BytesResult bytes = readLengthDelimited(payload, pos, MAX_STRING_BYTES);
+                    pos = bytes.nextOffset;
+                    if (fieldNumber == 1) {
+                        command = new String(bytes.bytes, StandardCharsets.UTF_8);
+                    } else if (fieldNumber == 2) {
+                        dataClass = new String(bytes.bytes, StandardCharsets.UTF_8);
+                    }
+                }
+                case 1 -> pos = skipFixed(payload, pos, 8);
+                case 5 -> pos = skipFixed(payload, pos, 4);
+                default -> throw new IllegalArgumentException("Unsupported AirTraffic request wire type");
+            }
+        }
+        return new RequestFields(command, dataClass);
+    }
+
+    private static byte[] encodeResponseErrorSubmessage(ATError error) {
+        byte[] inner = error.encode();
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(inner.length + 8);
+            writeBytesField(out, 1, inner);
+            return out.toByteArray();
+        } finally {
+            Arrays.fill(inner, (byte) 0);
+        }
+    }
+
+    private static ATError decodeResponseErrorSubmessage(byte[] payload) {
+        ATError error = null;
+        int pos = 0;
+        int fields = 0;
+        while (pos < payload.length) {
+            if (++fields > MAX_FIELDS) {
+                throw new IllegalArgumentException("AirTraffic response field limit exceeded");
+            }
+            VarintResult tagRes = readVarint64(payload, pos);
+            pos = tagRes.nextOffset;
+            long tag = tagRes.value;
+            int fieldNumber = (int) (tag >>> 3);
+            int wireType = (int) (tag & 0x07L);
+            if (fieldNumber <= 0) {
+                throw new IllegalArgumentException("Invalid AirTraffic response field number");
+            }
+            switch (wireType) {
+                case 0 -> pos = readVarint64(payload, pos).nextOffset;
+                case 2 -> {
+                    BytesResult bytes = readLengthDelimited(payload, pos, MAX_ERROR_BYTES);
+                    pos = bytes.nextOffset;
+                    if (fieldNumber == 1) {
+                        try {
+                            error = ATError.decode(bytes.bytes);
+                        } finally {
+                            Arrays.fill(bytes.bytes, (byte) 0);
+                        }
+                    } else {
+                        Arrays.fill(bytes.bytes, (byte) 0);
+                    }
+                }
+                case 1 -> pos = skipFixed(payload, pos, 8);
+                case 5 -> pos = skipFixed(payload, pos, 4);
+                default -> throw new IllegalArgumentException("Unsupported AirTraffic response wire type");
+            }
+        }
+        return error;
     }
 
     /** Incremental bounded `[varint32 len][protobuf]` stream decoder for raw TCP chunks. */

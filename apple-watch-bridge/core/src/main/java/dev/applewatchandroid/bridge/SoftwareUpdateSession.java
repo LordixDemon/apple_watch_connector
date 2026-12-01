@@ -106,8 +106,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
                     .contains(type == null ? "" : type)) return false;
             SoftwareUpdateCodec.ErrorInfo nextErrorInfo = SoftwareUpdateCodec.errorInfo(message.get("Error"));
             Long nextError = nextErrorInfo == null ? null : nextErrorInfo.code();
-            if ((stateReply || "ScanResult".equals(type)) && !(message.get("Descriptor") instanceof byte[])
-                    || message.containsKey("Descriptor") && !(message.get("Descriptor") instanceof byte[])
+            if (message.containsKey("Descriptor") && !(message.get("Descriptor") instanceof byte[])
                     || message.containsKey("Download") && !(message.get("Download") instanceof byte[]))
                 throw new IllegalArgumentException("Invalid native update object envelope");
             if (message.get("Descriptor") instanceof byte[] data) next = SoftwareUpdateCodec.descriptorOrNull(data);
@@ -127,7 +126,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 if (descriptor != null) descriptor.close();
                 descriptor = next; next = null;
                 targetVersion = descriptor.version(); targetBuild = descriptor.build();
-            } else if (message.containsKey("Descriptor")) {
+            } else if (message.containsKey("Descriptor") || stateReply || "ScanResult".equals(type)) {
                 if (descriptor != null) descriptor.close(); descriptor = null;
                 if (!installAttempted) { targetVersion = null; targetBuild = null; }
             }

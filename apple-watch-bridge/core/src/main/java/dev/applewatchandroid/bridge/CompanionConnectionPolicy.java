@@ -3,7 +3,7 @@ package dev.applewatchandroid.bridge;
 /** Replacement requires an explicit optical request bound to the saved identity;
  * setup commands cannot enter an operational session. */
 final class CompanionConnectionPolicy {
-    enum Decision { START_OPERATIONAL, START_SETUP, FORWARD_SETUP, STOP_SESSION,
+    enum Decision { START_OPERATIONAL, START_SETUP, FORWARD_SETUP, STOP_SESSION, FORGET_PAIR,
         PERMISSION_REQUIRED, UNAVAILABLE, BUSY, REJECTED }
     record State(boolean permission, boolean identityKnown, boolean hasPair, boolean activated,
             boolean operationalEligible, boolean matchingPair, boolean operationalOwner, boolean setupOwner) {}
@@ -11,6 +11,11 @@ final class CompanionConnectionPolicy {
         if ("finishSetup".equals(method)) return Decision.REJECTED;
         if ("disconnectWatch".equals(method)) {
             return state.operationalOwner || state.setupOwner ? Decision.STOP_SESSION : Decision.REJECTED;
+        }
+        if ("unpairWatch".equals(method)) {
+            if (state.operationalOwner || state.setupOwner) return Decision.BUSY;
+            if (!state.identityKnown) return Decision.FORGET_PAIR;
+            return state.hasPair && state.matchingPair ? Decision.FORGET_PAIR : Decision.REJECTED;
         }
         if (!state.permission) return Decision.PERMISSION_REQUIRED;
         if (java.util.Set.of("submitPin", "selectDiscoveredWatch", "activationResponse").contains(method)) {

@@ -23,6 +23,10 @@ import java.util.List;
  */
 final class NormalLinkIdsSessionBridge
         implements AutoCloseable {
+    /** Reserve 8 ERTM slots so Shoes bulk downloads never starve IDS/Health/Control. */
+    private static final int INTERNET_RELAY_ERTM_CEILING =
+            L2capErtmSession.TARGET_TX_WINDOW - 8;
+
     private final NormalLinkPipeSession normalLink;
     private final IdsModernSessionCoordinator ids;
     private final List<DeferredIpv6> deferredIpv6 =
@@ -256,6 +260,12 @@ final class NormalLinkIdsSessionBridge
                 && (ids.hasPendingApplicationFrames() || !deferredIpv6.isEmpty());
     }
 
+    boolean hasPendingIdsApplicationFrames() {
+        return !poisoned
+                && !closed
+                && ids.hasPendingApplicationFrames();
+    }
+
     Output flushPendingApplicationFrames() {
         requireUsable();
         return route(
@@ -343,9 +353,28 @@ final class NormalLinkIdsSessionBridge
     List<byte[]> pollLinkDirectorAnnouncements(long nowMillis) {
         requireUsable();
         List<byte[]> frames = new ArrayList<>(normalLink.pollLinkDirectorAnnouncements(nowMillis));
+        drainDeferredIpv6Into(frames);
         if (nativeQuic != null) frames.addAll(nativeQuic.poll(normalLink));
-        if (internetRelay != null) frames.addAll(internetRelay.poll(normalLink));
+        pollInternetRelayInto(frames);
         return frames;
+    }
+
+    private void pollInternetRelayInto(List<byte[]> ertmFrames) {
+        drainDeferredIpv6Into(ertmFrames);
+        if (internetRelay == null || !deferredIpv6.isEmpty() || ids.hasPendingApplicationFrames()) {
+            return;
+        }
+        internetRelay.pollPackets((dataClass, clearIpv6) -> {
+            if (normalLink.ertmOutstandingCount() >= INTERNET_RELAY_ERTM_CEILING) {
+                return false;
+            }
+            byte[] frame = normalLink.sendIpv6(dataClass, clearIpv6);
+            if (frame == null) {
+                return false;
+            }
+            ertmFrames.add(frame);
+            return true;
+        });
     }
 
     void enableInternetRelay(java.util.function.Consumer<String> log) {
@@ -480,7 +509,7 @@ final class NormalLinkIdsSessionBridge
             return;
         }
         if (internetRelay != null && internetRelay.accept(packet)) {
-            ertmFrames.addAll(internetRelay.poll(normalLink));
+            pollInternetRelayInto(ertmFrames);
             return;
         }
         byte[] icmpReply =
@@ -554,6 +583,8 @@ final class NormalLinkIdsSessionBridge
                     normal.controlMessages());
             delivered.addAll(
                     normal.deliveredIp());
+            drainDeferredIpv6Into(
+                    ertmFrames);
             for (NormalLinkPipeSession.DeliveredIp packet :
                     delivered) {
                 if (isIdsPacket(

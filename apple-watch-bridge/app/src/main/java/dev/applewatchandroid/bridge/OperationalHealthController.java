@@ -1,7 +1,6 @@
 package dev.applewatchandroid.bridge;
 
 import android.content.Context;
-import android.os.SystemClock;
 import android.util.Base64;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -51,8 +50,91 @@ final class OperationalHealthController implements AutoCloseable {
     private HealthChangesSessionStore healthChangesStore() {
         return new HealthChangesSessionStore(new java.io.File(host.context().getFilesDir(),"health-changes-state").toPath());
     }
+    private HealthSyncAnchorStore healthAnchorStore() {
+        return new HealthSyncAnchorStore(new java.io.File(host.context().getFilesDir(),"health-sync-anchors").toPath());
+    }
     private HealthRegistryObservationCodec.Observation healthRegistryObservation;
     private java.util.UUID healthPeerEpoch;
+    private static final long MIN_MANUAL_PULL_GAP_MS = 10_000L;
+    private static final int MAX_PULL_CONTINUATION_HOPS = 4;
+    private volatile long lastManualPullElapsedMs = -MIN_MANUAL_PULL_GAP_MS;
+    private volatile int pullContinuationHopsRemaining = 0;
+
+    /** Rate-limited on-demand incremental Health Changes pull using persisted per-entity anchors. */
+    boolean requestHealthPull() {
+        pullContinuationHopsRemaining = MAX_PULL_CONTINUATION_HOPS;
+        return submitChangesPull(false);
+    }
+
+    private boolean submitChangesPull(boolean isContinuation) {
+        byte[] peer=null,plaintext=null,encrypted=null,frame=null;
+        try {
+            if(host.stopping() || !host.connected() || host.input()==null || host.epoch()==null
+                    || !host.epoch().equals(healthPeerEpoch) || healthRegistryObservation==null
+                    || !host.epoch().equals(healthRegistryObservation.epoch())) {
+                return false;
+            }
+            long nowElapsed=BridgeClock.elapsedRealtime();
+            if(!isContinuation && (nowElapsed - lastManualPullElapsedMs) < MIN_MANUAL_PULL_GAP_MS) {
+                return false;
+            }
+            var context=healthContext();
+            var profile=healthSyncStore().read(context.pair,context.local,context.peer);
+            if(profile==null || profile.phase()!=HealthSyncStateStore.Phase.REMOTE_FINISHED) {
+                if(isContinuation) return false;
+                boolean started=beginInitialHealthRestore(true);
+                if(started) lastManualPullElapsedMs=nowElapsed;
+                return started;
+            }
+            peer=savedHealthPeerKey();
+            if(peer==null) return false;
+            var anchors=healthAnchorStore().read(context.pair,context.local,context.peer);
+            long deadline=nowElapsed + 60_000L;
+            var prepared=new HealthChangesSessionStore.State(
+                    context.pair,context.local,context.peer,profile.identity(),
+                    java.util.UUID.randomUUID(),java.util.UUID.randomUUID(),host.epoch(),
+                    System.currentTimeMillis()/1000.0 - 978307200.0,
+                    deadline,HealthChangesSessionStore.Phase.PREPARED,null,0);
+            int statusCode=isContinuation
+                    ? NativeHealthInitialChangesCodec.STATUS_CONTINUE
+                    : NativeHealthInitialChangesCodec.STATUS_CHANGES_REQUESTED;
+            plaintext=NativeHealthInitialChangesCodec.encodeWithAnchors(prepared,anchors,statusCode);
+            encrypted=host.identities().encryptHealthData(plaintext,peer);
+            var header=new HealthOutboundIpcCodec.Header(
+                    context.pair,context.local,context.peer,prepared.epoch(),prepared.message(),prepared.deadline());
+            try(var request=new HealthOutboundIpcCodec.Request(header,encrypted)) {
+                frame=HealthOutboundIpcCodec.encode(request);
+            }
+            lastManualPullElapsedMs=nowElapsed;
+            final byte[] outgoing=frame;
+            final int anchorCount=anchors.size();
+            final java.util.UUID expectedEpoch=prepared.epoch();
+            final BufferedWriter session=host.input();
+            host.commands().execute(() -> {
+                try {
+                    synchronized(session) {
+                        if(host.stopping() || !host.connected() || host.input()!=session
+                                || !expectedEpoch.equals(host.epoch())
+                                || BridgeClock.elapsedRealtime()>=deadline) {
+                            throw new IOException("Health pull epoch ended");
+                        }
+                        session.write(HealthOutboundIpcCodec.PREFIX);
+                        session.write(Base64.encodeToString(outgoing,Base64.NO_WRAP));
+                        session.write('\n');
+                        session.flush();
+                    }
+                    log("HEALTH on-demand Changes pull submitted; anchors="+anchorCount+" cont="+isContinuation+"; values/UUIDs logged=false.");
+                } catch(Exception failure) {
+                    log("HEALTH on-demand Changes pull send failed; identities/inbox retained.");
+                } finally { wipe(outgoing); }
+            });
+            frame=null;
+            return true;
+        } catch(Exception unavailable) {
+            log("HEALTH on-demand Changes pull unavailable; identities/inbox retained.");
+            return false;
+        } finally { wipe(peer);wipe(plaintext);wipe(encrypted);wipe(frame); }
+    }
     void handleHealthRegistryObservation(String encoded) {
         byte[] frame=null;java.nio.file.Path temporary=null;
         try {
@@ -85,11 +167,14 @@ final class OperationalHealthController implements AutoCloseable {
         PairingSessionRecord record=host.identities().readRecord();
         try { return healthContext(record); }finally { record.destroy(); }
     }
-    private void beginInitialHealthRestore() {
+    private boolean beginInitialHealthRestore() {
+        return beginInitialHealthRestore(false);
+    }
+    private boolean beginInitialHealthRestore(boolean allowSameEpochRetry) {
         byte[] peer=null,plaintext=null,encrypted=null,frame=null;
         HealthContext owner=null;HealthSyncStateStore.State prepared=null;
         try {
-            if(host.stopping() || !host.connected() || host.epoch()==null || host.input()==null)return;
+            if(host.stopping() || !host.connected() || host.epoch()==null || host.input()==null)return false;
             PairingSessionRecord record=host.identities().readRecord();
             try {
                 owner=healthContext(record);
@@ -97,19 +182,24 @@ final class OperationalHealthController implements AutoCloseable {
                 var observed=healthRegistryObservation;
                 if(observed==null || !observed.epoch().equals(host.epoch()) || !host.epoch().equals(healthPeerEpoch)) {
                     log("HEALTH initial Restore held: fresh registry model not available; existing data retained.");
-                    return;
+                    return false;
                 }
                 var binding=NativeHealthRegistryBinding.bind(owner.pair,host.epoch(),owner.local,owner.peer,observed,
                         java.util.UUID.fromString(record.nrUuid()),record.peerBuildVersion());
                 // A validated persisted peer key is required before even preparing a new native session.
-                peer=savedHealthPeerKey();if(peer==null)return;
+                peer=savedHealthPeerKey();if(peer==null)return false;
                 var existing=store.initialize(owner.pair,owner.local,owner.peer,binding.registry(),binding.product(),binding.build(),java.util.UUID::randomUUID);
                 if(existing.phase()==HealthSyncStateStore.Phase.REMOTE_FINISHED) {
-                    beginInitialHealthChanges(owner,existing);return;
+                    return beginInitialHealthChanges(owner,existing);
                 }
-                if(existing.epoch()!=null && existing.epoch().equals(host.epoch()))return;
-                prepared=store.prepare(owner.pair,owner.local,owner.peer,host.epoch(),SystemClock.elapsedRealtime()+60_000,
-                        java.util.UUID.randomUUID(),java.util.UUID.randomUUID());
+                boolean sameEpoch=existing.epoch()!=null && existing.epoch().equals(host.epoch());
+                if(sameEpoch && (!allowSameEpochRetry || existing.pending()))return false;
+                long deadline=BridgeClock.elapsedRealtime()+60_000L;
+                prepared=sameEpoch
+                        ? store.prepareRetry(owner.pair,owner.local,owner.peer,host.epoch(),deadline,
+                                java.util.UUID.randomUUID(),java.util.UUID.randomUUID())
+                        : store.prepare(owner.pair,owner.local,owner.peer,host.epoch(),deadline,
+                                java.util.UUID.randomUUID(),java.util.UUID.randomUUID());
             } finally { record.destroy(); }
             plaintext=NativeHealthInitialRestoreCodec.encode(prepared);
             encrypted=host.identities().encryptHealthData(plaintext,peer);
@@ -121,7 +211,7 @@ final class OperationalHealthController implements AutoCloseable {
                 try {
                     synchronized(session) {
                         if(host.stopping() || !host.connected() || host.input()!=session || !state.epoch().equals(host.epoch())
-                                || SystemClock.elapsedRealtime()>=state.deadline())throw new IOException("Health epoch ended");
+                                || BridgeClock.elapsedRealtime()>=state.deadline())throw new IOException("Health epoch ended");
                         session.write(HealthOutboundIpcCodec.PREFIX);session.write(Base64.encodeToString(outgoing,Base64.NO_WRAP));
                         session.write('\n');session.flush();
                     }
@@ -133,13 +223,15 @@ final class OperationalHealthController implements AutoCloseable {
             log("HEALTH identities/session durably prepared; separate NR/Health UUID roles; no samples/anchors committed.");
             host.handler().postDelayed(() -> {
                 try {
-                    var expired=healthSyncStore().expire(context.pair,context.local,context.peer,state.epoch(),state.message(),SystemClock.elapsedRealtime());
-                    if(expired.phase()==HealthSyncStateStore.Phase.EXPIRED)log("HEALTH native Restore response deadline expired; identities/inbox retained; no retry in same epoch.");
+                    var expired=healthSyncStore().expire(context.pair,context.local,context.peer,state.epoch(),state.message(),BridgeClock.elapsedRealtime());
+                    if(expired.phase()==HealthSyncStateStore.Phase.EXPIRED)log("HEALTH native Restore response deadline expired; identities/inbox retained; manual Sync may retry.");
                 } catch(Exception unavailable) { log("HEALTH deadline state unavailable; native completion unconfirmed."); }
-            },Math.max(1,state.deadline()-SystemClock.elapsedRealtime()));
+            },Math.max(1,state.deadline()-BridgeClock.elapsedRealtime()));
+            return true;
         } catch(Exception failure) {
             if(owner!=null && prepared!=null)failHealthSend(owner,prepared);
             log("HEALTH initial Restore unavailable: profile/key/store/epoch mismatch; no identity regeneration or data deletion.");
+            return false;
         } finally { wipe(peer);wipe(plaintext);wipe(encrypted);wipe(frame); }
     }
     private void failHealthSend(HealthContext context,HealthSyncStateStore.State state) {
@@ -148,18 +240,18 @@ final class OperationalHealthController implements AutoCloseable {
         catch(Exception failure) { log("HEALTH send state storage unavailable; remote result unknown."); }
     }
     /** Invoked only after fresh registry/key binding and accepted Restore; encrypted inbox precedes inspection. */
-    private void beginInitialHealthChanges(HealthContext context,HealthSyncStateStore.State profile) {
+    private boolean beginInitialHealthChanges(HealthContext context,HealthSyncStateStore.State profile) {
         byte[] peer=null,plaintext=null,encrypted=null,frame=null;
         HealthChangesSessionStore.State prepared=null;
         try {
             if(host.stopping() || !host.connected() || host.input()==null || host.epoch()==null
                     || !host.epoch().equals(healthPeerEpoch) || healthRegistryObservation==null
-                    || !host.epoch().equals(healthRegistryObservation.epoch()))return;
+                    || !host.epoch().equals(healthRegistryObservation.epoch()))return false;
             var store=healthChangesStore();
-            if(store.read(context.pair,context.local,context.peer,profile.identity())!=null)return;
-            peer=savedHealthPeerKey();if(peer==null)return;
+            if(store.read(context.pair,context.local,context.peer,profile.identity())!=null)return false;
+            peer=savedHealthPeerKey();if(peer==null)return false;
             prepared=store.prepare(profile,host.epoch(),java.util.UUID.randomUUID(),java.util.UUID.randomUUID(),
-                    System.currentTimeMillis()/1000.0-978307200.0,SystemClock.elapsedRealtime()+60_000);
+                    System.currentTimeMillis()/1000.0-978307200.0,BridgeClock.elapsedRealtime()+60_000);
             plaintext=NativeHealthInitialChangesCodec.encode(prepared);
             encrypted=host.identities().encryptHealthData(plaintext,peer);
             var header=new HealthOutboundIpcCodec.Header(context.pair,context.local,context.peer,prepared.epoch(),prepared.message(),prepared.deadline());
@@ -169,7 +261,7 @@ final class OperationalHealthController implements AutoCloseable {
                 try {
                     synchronized(session) {
                         if(host.stopping() || !host.connected() || host.input()!=session || !state.epoch().equals(host.epoch())
-                                || SystemClock.elapsedRealtime()>=state.deadline())throw new IOException("Health Changes epoch ended");
+                                || BridgeClock.elapsedRealtime()>=state.deadline())throw new IOException("Health Changes epoch ended");
                         session.write(HealthOutboundIpcCodec.PREFIX);session.write(Base64.encodeToString(outgoing,Base64.NO_WRAP));
                         session.write('\n');session.flush();
                     }
@@ -181,13 +273,15 @@ final class OperationalHealthController implements AutoCloseable {
             log("HEALTH Changes session durably prepared; initial pull only; samples/anchors not committed.");
             host.handler().postDelayed(() -> {
                 try {
-                    var ended=healthChangesStore().end(profile,state.epoch(),state.message(),SystemClock.elapsedRealtime(),false);
+                    var ended=healthChangesStore().end(profile,state.epoch(),state.message(),BridgeClock.elapsedRealtime(),false);
                     if(ended!=null && ended.phase()==HealthChangesSessionStore.Phase.EXPIRED)log("HEALTH Changes native status deadline expired; encrypted inbox retained; no automatic resend.");
                 } catch(Exception failure) { log("HEALTH Changes deadline state unavailable; result unconfirmed."); }
-            },Math.max(1,state.deadline()-SystemClock.elapsedRealtime()));
+            },Math.max(1,state.deadline()-BridgeClock.elapsedRealtime()));
+            return true;
         } catch(Exception failure) {
             if(prepared!=null)failHealthChangesSend(profile,prepared);
             log("HEALTH initial Changes unavailable; native Restore/identities/inbox retained.");
+            return false;
         } finally { wipe(peer);wipe(plaintext);wipe(encrypted);wipe(frame); }
     }
     private void failHealthChangesSend(HealthSyncStateStore.State profile,HealthChangesSessionStore.State state) {
@@ -213,7 +307,7 @@ final class OperationalHealthController implements AutoCloseable {
             var state=healthSyncStore().disconnected(context.pair,context.local,context.peer,host.epoch());
             if(state!=null && state.phase()==HealthSyncStateStore.Phase.UNKNOWN)log("HEALTH pending session disconnected; identities retained; native outcome unknown.");
             if(state!=null) {
-                var changes=healthChangesStore().end(state,host.epoch(),null,SystemClock.elapsedRealtime(),true);
+                var changes=healthChangesStore().end(state,host.epoch(),null,BridgeClock.elapsedRealtime(),true);
                 if(changes!=null && changes.phase()==HealthChangesSessionStore.Phase.UNKNOWN)log("HEALTH Changes disconnected; original ciphertext retained; no automatic resend.");
             }
         } catch(Exception failure) { log("HEALTH disconnect state unavailable; no identity reset."); }
@@ -222,7 +316,7 @@ final class OperationalHealthController implements AutoCloseable {
                                              NativeHealthRestoreCodec.Header header) throws Exception {
         var context=healthContext();if(!context.pair.equals(event.pair))throw new IllegalArgumentException("Foreign Health response");
         var state=healthSyncStore().response(context.pair,context.local,context.peer,event.epoch,event.responseTo,
-                SystemClock.elapsedRealtime(),identity,header);
+                BridgeClock.elapsedRealtime(),identity,header);
         log("HEALTH native Restore response inspected: session="+state.phase()+"; sample/database/anchor acceptance remains separate.");
         if(state.phase()==HealthSyncStateStore.Phase.REMOTE_FINISHED)host.handler().post(this::beginInitialHealthRestore);
     }
@@ -305,15 +399,31 @@ final class OperationalHealthController implements AutoCloseable {
                                 }
                                 envelopeSummary+=" changes="+changes.children(1).size()+" objectDataCount="+objects
                                         +" requiredAnchors="+requiredAnchors+" changeSetStatus="+changes.int32(5);
+                                try {
+                                    var ctx=healthContext();
+                                    if(ctx.pair.equals(event.pair)) {
+                                        boolean advanced=healthAnchorStore().advanceFromChangeSet(ctx.pair,ctx.local,ctx.peer,changes);
+                                        if(advanced) {
+                                            log("HEALTH sync anchors advanced; persisted locally; values/UUIDs logged=false.");
+                                        }
+                                        if(advanced && replayKey==null && event.epoch.equals(host.epoch()) && pullContinuationHopsRemaining>0) {
+                                            pullContinuationHopsRemaining--;
+                                            host.handler().postDelayed(() -> submitChangesPull(true), 500L);
+                                        }
+                                    }
+                                } catch(Exception anchorErr) {
+                                    log("HEALTH sync anchor update failed: " + anchorErr.getClass().getSimpleName() + "; existing anchors retained.");
+                                }
                             }
                             if(status!=null) {
                                 envelopeSummary+=" syncStatus="+status.int32(1)+" reportedAnchors="+status.children(2).size();
                                 if(nativeFrame.messageId==2 && nativeFrame.response && NativeHealthInitialChangesCodec.statusOnly(envelope)) {
+                                    pullContinuationHopsRemaining = 0;
                                     var context=healthContext();
                                     if(!context.pair.equals(event.pair))throw new IllegalArgumentException("Foreign Health Changes response");
                                     var profile=healthSyncStore().read(context.pair,context.local,context.peer);
                                     if(profile!=null) {
-                                        var observed=healthChangesStore().response(profile,event.epoch,event.responseTo,SystemClock.elapsedRealtime(),envelope.requireIdentity(),status);
+                                        var observed=healthChangesStore().response(profile,event.epoch,event.responseTo,BridgeClock.elapsedRealtime(),envelope.requireIdentity(),status);
                                         envelopeSummary+=" initialChanges="+(observed==null ? "NONE" : observed.phase());
                                     }
                                 }
@@ -419,7 +529,9 @@ final class OperationalHealthController implements AutoCloseable {
             var readScope=new HealthReadScope(context,identity);
             if(result.inserted()>0 || !readScope.equals(lastHealthReadScope)) {
                 try {
-                    var read=database.readSummary(context.pair,context.local,context.peer,identity,context.peerBuild);
+                    var projected=database.readSummaryAndDashboard(context.pair,context.local,context.peer,identity,
+                            context.peerBuild,java.time.ZoneId.systemDefault());
+                    var read=projected.summary();
                     log("HEALTH authenticated query: records="+read.records()+" quantityDefinitions="+read.quantityDefinitions()
                             +" categoryDefinitions="+read.categoryDefinitions()+" canonicalUnits="+read.canonicalUnits()
                             +" finiteCanonicalValues="+read.canonicalValues()+" finiteOriginalValues="+read.originalValues()
@@ -427,12 +539,12 @@ final class OperationalHealthController implements AutoCloseable {
                             +" unrecognizedSamples="+read.unrecognizedSamples()
                             +" pairingBuildMatchesSchema="+NativeHealthTypeCatalog.isSupportedBuild(context.peerBuild)
                             +"; original observations only; units not converted; values/UUIDs logged=false; no grants/anchors.");
-                    if(NativeHealthTypeCatalog.isSupportedBuild(context.peerBuild)) {
-                        var projection=database.summarize(context.pair,context.local,context.peer,identity,
-                                context.peerBuild,java.time.ZoneId.systemDefault());
-                        log(projection.toLogLine());
+                    if(projected.dashboard()!=null) {
+                        var dashboard=projected.dashboard();
+                        log(dashboard.observationSummary().toLogLine());
+                        log(dashboard.toLogLine());
                         if(host.connected() && epoch.equals(host.epoch())) {
-                            BridgeIpcDispatcher.getInstance().observeHealthSummary(context.pair,epoch,projection);
+                            BridgeIpcDispatcher.getInstance().observeHealthDashboard(context.pair,epoch,dashboard);
                         }
                     }
                     if(host.context().getDatabasePath("health-defaults-mirror-v1.db").isFile()) {
@@ -500,6 +612,7 @@ final class OperationalHealthController implements AutoCloseable {
     }
 
     void disconnect() {
+        pullContinuationHopsRemaining = 0;
         BridgeIpcDispatcher.getInstance().clearHealthSummary();
         disconnectHealthSession();
         healthRegistryObservation = null;

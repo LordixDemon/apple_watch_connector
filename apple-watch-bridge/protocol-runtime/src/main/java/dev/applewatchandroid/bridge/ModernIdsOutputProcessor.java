@@ -46,6 +46,23 @@ final class ModernIdsOutputProcessor {
                             && IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE.equals(event.topic)) {
                         if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED) {
                             runner.airTrafficSession.onChannelJoined(event.service);
+                            // Per live Watch6,1/23U95 measurements, the Watch waits silently after
+                            // accept (~45s FIN) until the host sends the first ATMessage (Ping).
+                            if (runner.activeIdsBridge != null) {
+                                byte[] initialPing = runner.airTrafficSession.createHostPing(event.service);
+                                if (initialPing != null) {
+                                    try (NormalLinkIdsSessionBridge.Output sent =
+                                                 runner.activeIdsBridge.sendRawStreamBytes(event.service, initialPing)) {
+                                        session.normalLink.sendNormalFrames(
+                                                remoteCid,
+                                                sent.ertmFrames(),
+                                                "AIRTRAFFIC PING TX");
+                                        runner.flushPendingIdsFrames(remoteCid);
+                                    } finally {
+                                        HalTransportSession.wipe(initialPing);
+                                    }
+                                }
+                            }
                             log("IDS AIRTRAFFIC JOINED: connId=" + event.connectionId + "; " + runner.airTrafficSession.summary());
                         } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED) {
                             runner.airTrafficSession.onChannelSuperseded(event.service);
@@ -69,6 +86,7 @@ final class ModernIdsOutputProcessor {
                                         runner.flushPendingIdsFrames(remoteCid);
                                     }
                                 }
+                                log("IDS AIRTRAFFIC RX: connId=" + event.connectionId + "; " + runner.airTrafficSession.summary());
                             } finally {
                                 HalTransportSession.wipe(rawPayload);
                                 if (responses != null) {
@@ -281,7 +299,8 @@ final class ModernIdsOutputProcessor {
                             runner.appServices.publishSoftwareUpdate();
                         }
                     } catch (IllegalArgumentException invalid) {
-                        log("SOFTWARE UPDATE observation rejected; native payload logged=false.");
+                        log("SOFTWARE UPDATE observation rejected: reason=" + invalid.getMessage()
+                                + "; native payload logged=false.");
                     } finally { HalTransportSession.wipe(updatePayload); }
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DIRECT_MESSAGING_INFO_SENT) {

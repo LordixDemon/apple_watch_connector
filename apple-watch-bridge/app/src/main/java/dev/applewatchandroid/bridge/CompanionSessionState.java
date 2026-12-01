@@ -33,6 +33,19 @@ final class CompanionSessionState {
     static synchronized void softwareUpdate(String observation) { softwareUpdateJson = observation; changed(); }
     static synchronized void connection(String status) { connection = status; changed(); }
     static synchronized void setup(Bundle state) { setup = new Bundle(state); changed(); }
+    static synchronized void clearForUnpair() {
+        Bundle clearedIdentity = new Bundle();
+        clearedIdentity.putBoolean("identityKnown", true);
+        clearedIdentity.putBoolean("hasPair", false);
+        identity = clearedIdentity;
+        Bundle clearedSetup = new Bundle();
+        clearedSetup.putString("setupPhase", "IDLE");
+        clearedSetup.putBoolean("setupRunning", false);
+        setup = clearedSetup;
+        connection = "DISCONNECTED";
+        softwareUpdateJson = null;
+        changed();
+    }
     static synchronized void journal(CharSequence value) {
         String text = value.toString();
         journal = text.substring(Math.max(0, text.length() - 24_000));
@@ -40,9 +53,7 @@ final class CompanionSessionState {
     }
     static synchronized void log(String entry) {
         // The operational transport is very noisy. Keep a bounded, redacted diagnostic tail.
-        if (entry.contains("HCI COMPLETED PACKETS") || entry.contains("[ERTM")
-                || entry.contains(" ERTM ") || entry.contains("payloadBytes=2; bytes logged=false")
-                || entry.contains("HCI ACL DATA") || entry.contains("[NormalLink]")) return;
+        if (BridgeJournal.isHighFrequencyNoise(entry)) return;
         journal(journal + entry + "\n");
     }
     private static synchronized void changed() {

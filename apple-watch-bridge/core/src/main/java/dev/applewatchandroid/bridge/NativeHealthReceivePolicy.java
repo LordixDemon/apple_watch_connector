@@ -38,7 +38,7 @@ final class NativeHealthReceivePolicy {
     static Plan prepare(NativeHealthChangesCodec.Node change,String build,Long expectedSequence,ReceivedAnchors anchors) {
         if(change==null || change.schema!=NativeHealthChangesCodec.Schema.CHANGE || anchors==null)
             throw new IllegalArgumentException("Missing Health receive control/context");
-        if(!NativeHealthTypeCatalog.BUILD.equals(build))return held(Reason.FOREIGN_BUILD);
+        if(!NativeHealthTypeCatalog.isSupportedBuild(build))return held(Reason.FOREIGN_BUILD);
         if(change.unknownFields()!=0)return held(Reason.UNSUPPORTED_SCHEMA_ENTITY);
         Entity entity=entity(change,1,9);
         if(entity==null)return held(Reason.UNSUPPORTED_SCHEMA_ENTITY);

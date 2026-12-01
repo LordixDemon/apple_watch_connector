@@ -27,6 +27,7 @@ final class HealthObservationDatabase {
     record Result(int inserted,int duplicate,int uniqueQuantity,int uniqueCategory,int sampleVariants,int variants) { }
     record ReadSummary(int records,int quantityDefinitions,int categoryDefinitions,int canonicalUnits,
                        int canonicalValues,int originalValues,int originalUnits,int categoryValues,int unrecognizedSamples) { }
+    record ReadAndDashboard(ReadSummary summary, HealthDashboardProjector.Snapshot dashboard) { }
     @FunctionalInterface interface Visitor { void visit(HealthObservationRecord record) throws Exception; }
     private record Row(String kind,String object,String variant,byte[] sealed) { }
     HealthObservationDatabase(Context context) { file=context.getDatabasePath("health-observations-v1.db"); }
@@ -59,6 +60,42 @@ final class HealthObservationDatabase {
         var builder=new HealthObservationSummary.Builder(build,zone);
         visit(pair,local,peer,identity,builder::accept);
         return builder.build();
+    }
+
+    /** Full unified dashboard projection (vitals, activity, sleep hypnogram, workouts). */
+    HealthDashboardProjector.Snapshot projectDashboard(UUID pair,UUID local,UUID peer,
+                                                       NativeHealthSyncCodec.Identity identity,
+                                                       String build,java.time.ZoneId zone) throws Exception {
+        var builder=new HealthDashboardProjector.Builder(build,zone,java.time.Instant.now());
+        visit(pair,local,peer,identity,builder::accept);
+        return builder.build();
+    }
+
+    /** Single-pass summary + dashboard projection to avoid decrypting every SQLite row twice. */
+    ReadAndDashboard readSummaryAndDashboard(UUID pair,UUID local,UUID peer,
+                                             NativeHealthSyncCodec.Identity identity,
+                                             String build,java.time.ZoneId zone) throws Exception {
+        int[] counts=new int[9];
+        boolean supportedBuild=NativeHealthTypeCatalog.isSupportedBuild(build);
+        var builder=supportedBuild ? new HealthDashboardProjector.Builder(build,zone,java.time.Instant.now()) : null;
+        visit(pair,local,peer,identity,record-> {
+            counts[0]++;
+            var definition=record.definition(build);
+            if(record.kind().equals("QUANTITY")) {
+                if(definition!=null) { counts[1]++;if(definition.canonicalUnit()!=null)counts[3]++; }
+                else counts[8]++;
+                Double canonical=record.canonicalValue(),original=record.originalValue();
+                if(canonical!=null && Double.isFinite(canonical))counts[4]++;
+                if(original!=null && Double.isFinite(original))counts[5]++;
+                if(record.originalUnit()!=null)counts[6]++;
+            } else if(record.kind().equals("CATEGORY")) {
+                if(definition!=null)counts[2]++;else counts[8]++;
+                if(record.categoryValue()!=null)counts[7]++;
+            }
+            if(builder!=null)builder.accept(record);
+        });
+        var summary=new ReadSummary(counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],counts[7],counts[8]);
+        return new ReadAndDashboard(summary,builder!=null ? builder.build() : null);
     }
 
     /** Callback record lifetime ends on return. Consumers publish only after this method succeeds. */
@@ -126,10 +163,13 @@ final class HealthObservationDatabase {
                     byte[] original=change.bytesAt(4,i);
                     try(var object=NativeHealthChangesCodec.decode(schema,original)) {
                         var counts=NativeHealthObjectCodec.counts(object);
-                        if(counts.unknownFields()!=0 || counts.opaqueChildren()!=0)
+                        int handledBinaryChildren=schema==NativeHealthChangesCodec.Schema.OBJECT_COLLECTION
+                                ? object.byteCount(7)+object.byteCount(10)+object.byteCount(22)
+                                : 0;
+                        if(counts.unknownFields()!=0 || (counts.opaqueChildren()-handledBinaryChildren)!=0)
                             throw new IllegalArgumentException("Incomplete Health observation schema");
                         if(schema==NativeHealthChangesCodec.Schema.OBJECT_COLLECTION) {
-                            for(int field:new int[]{3,4,9})for(int item=0;item<object.children(field).size();item++) {
+                            for(int field:new int[]{3,4,5,9})for(int item=0;item<object.children(field).size();item++) {
                                 var sample=object.children(field).get(item).children(1);
                                 if(sample.isEmpty())throw new IllegalArgumentException("Missing Health sample");
                                 var header=NativeHealthObjectCodec.header(sample.get(0));
@@ -137,8 +177,40 @@ final class HealthObservationDatabase {
                                         ? header.deletionStructurallyComplete()
                                         : header.structurallyComplete();
                                 if(!complete)throw new IllegalArgumentException("Incomplete Health sample header");
-                                add(rows,cipher,scope,field==3 ? "CATEGORY" : field==4 ? "QUANTITY" : "DELETED",
-                                        uuid(header.uuid()),original,field,item);
+                                String kind=switch(field) {
+                                    case 3 -> "CATEGORY";
+                                    case 4 -> "QUANTITY";
+                                    case 5 -> "WORKOUT";
+                                    default -> "DELETED";
+                                };
+                                add(rows,cipher,scope,kind,uuid(header.uuid()),original,field,item);
+                            }
+                            for(int item=0;item<object.byteCount(7);item++) {
+                                byte[] raw=object.bytesAt(7,item);
+                                try {
+                                    var cache=NativeHealthActivityCacheCodec.decode(raw);
+                                    if(cache==null || cache.sample()==null || !cache.sample().structurallyComplete())
+                                        throw new IllegalArgumentException("Incomplete Health activity cache");
+                                    add(rows,cipher,scope,"ACTIVITY_CACHE",uuid(cache.sample().uuid()),original,7,item);
+                                } finally { wipe(raw); }
+                            }
+                            for(int item=0;item<object.byteCount(10);item++) {
+                                byte[] raw=object.bytesAt(10,item);
+                                try {
+                                    var series=NativeHealthLocationSeriesCodec.decode(raw);
+                                    if(series==null || series.sample()==null || !series.sample().structurallyComplete())
+                                        throw new IllegalArgumentException("Incomplete Health location series");
+                                    add(rows,cipher,scope,"ROUTE",uuid(series.sample().uuid()),original,10,item);
+                                } finally { wipe(raw); }
+                            }
+                            for(int item=0;item<object.byteCount(22);item++) {
+                                byte[] raw=object.bytesAt(22,item);
+                                try {
+                                    var ecg=NativeHealthEcgCodec.decode(raw);
+                                    if(ecg==null || ecg.sample()==null || !ecg.sample().structurallyComplete())
+                                        throw new IllegalArgumentException("Incomplete Health ECG sample");
+                                    add(rows,cipher,scope,"ECG",uuid(ecg.sample().uuid()),original,22,item);
+                                } finally { wipe(raw); }
                             }
                         } else {
                             byte[] key;

@@ -11,8 +11,10 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.os.SystemClock;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -22,6 +24,13 @@ import java.util.Set;
 /** Persistent phone-side forwarding policy and content-free Companion projection. */
 final class NotificationRelaySettings {
     private static final String COMPANION_PACKAGE = "dev.applewatchandroid.companion.apple_watch_companion";
+    private static final long APP_CACHE_TTL_MS = 60_000L;
+    private static final String MISSING_LABEL = "";
+    private static final Object APP_CACHE_LOCK = new Object();
+    private static Map<String, String> cachedLauncherApps = Collections.emptyMap();
+    private static final Map<String, String> cachedPackageLabels = new HashMap<>();
+    private static long launcherCacheUpdatedAtMs = -APP_CACHE_TTL_MS;
+
     private final Context context;
     private final SharedPreferences preferences;
 
@@ -80,33 +89,21 @@ final class NotificationRelaySettings {
 
         var blocked = preferences.getStringSet("blocked", Set.of());
         Set<String> seen = new HashSet<>(preferences.getStringSet("applications", Set.of()));
-        Map<String, String> resolvedNames = new HashMap<>();
+        PackageManager pm = context.getPackageManager();
+        Map<String, String> resolvedNames = launcherAppsSnapshot(pm);
         Set<String> packages = new HashSet<>(seen);
         packages.addAll(blocked);
-
-        PackageManager pm = context.getPackageManager();
-        try {
-            List<ResolveInfo> launcherApps = pm.queryIntentActivities(
-                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
-            for (ResolveInfo info : launcherApps) {
-                if (info == null || info.activityInfo == null) continue;
-                String pkg = info.activityInfo.packageName;
-                if (!NotificationRelayPolicy.validPackage(pkg) || excludedPackage(pkg)) continue;
-                if (packages.size() >= NotificationRelayPolicy.MAX_APPS && !packages.contains(pkg)) continue;
-                packages.add(pkg);
-                CharSequence label = info.loadLabel(pm);
-                if (label != null && !label.toString().isBlank()) {
-                    resolvedNames.put(pkg, NotificationTextContent.limitUtf8(label.toString(), 256));
-                }
-            }
-        } catch (RuntimeException ignored) { }
+        for (String pkg : resolvedNames.keySet()) {
+            if (packages.size() >= NotificationRelayPolicy.MAX_APPS && !packages.contains(pkg)) continue;
+            packages.add(pkg);
+        }
 
         ArrayList<Bundle> applications = new ArrayList<>();
         for (String pkg : packages) {
             if (!NotificationRelayPolicy.validPackage(pkg) || excludedPackage(pkg)) continue;
             if (applications.size() >= NotificationRelayPolicy.MAX_APPS) break;
             String label = resolvedNames.get(pkg);
-            if (label == null || label.equals(pkg)) label = resolvePackageLabel(pm, pkg);
+            if (label == null || label.isBlank() || label.equals(pkg)) label = resolvePackageLabelCached(pm, pkg);
             if (label == null || label.isBlank()) label = preferences.getString("name." + pkg, pkg);
             Bundle row = new Bundle();
             row.putString("packageName", pkg);
@@ -117,6 +114,50 @@ final class NotificationRelaySettings {
         }
         applications.sort((a, b) -> a.getString("name", "").compareToIgnoreCase(b.getString("name", "")));
         state.putParcelableArrayList("notificationApps", applications);
+    }
+
+    private Map<String, String> launcherAppsSnapshot(PackageManager pm) {
+        long now = SystemClock.elapsedRealtime();
+        synchronized (APP_CACHE_LOCK) {
+            if (now - launcherCacheUpdatedAtMs < APP_CACHE_TTL_MS && !cachedLauncherApps.isEmpty()) {
+                return cachedLauncherApps;
+            }
+        }
+        Map<String, String> discovered = new HashMap<>();
+        try {
+            List<ResolveInfo> launcherApps = pm.queryIntentActivities(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+            for (ResolveInfo info : launcherApps) {
+                if (info == null || info.activityInfo == null) continue;
+                String pkg = info.activityInfo.packageName;
+                if (!NotificationRelayPolicy.validPackage(pkg) || excludedPackage(pkg)) continue;
+                if (discovered.size() >= NotificationRelayPolicy.MAX_APPS && !discovered.containsKey(pkg)) continue;
+                CharSequence label = info.loadLabel(pm);
+                String text = label != null && !label.toString().isBlank()
+                        ? NotificationTextContent.limitUtf8(label.toString(), 256)
+                        : MISSING_LABEL;
+                discovered.put(pkg, text);
+            }
+        } catch (RuntimeException ignored) { }
+        Map<String, String> frozen = Collections.unmodifiableMap(discovered);
+        synchronized (APP_CACHE_LOCK) {
+            cachedLauncherApps = frozen;
+            cachedPackageLabels.clear();
+            launcherCacheUpdatedAtMs = SystemClock.elapsedRealtime();
+            return cachedLauncherApps;
+        }
+    }
+
+    private static String resolvePackageLabelCached(PackageManager pm, String pkg) {
+        synchronized (APP_CACHE_LOCK) {
+            String cached = cachedPackageLabels.get(pkg);
+            if (cached != null) return cached.isEmpty() ? null : cached;
+        }
+        String resolved = resolvePackageLabel(pm, pkg);
+        synchronized (APP_CACHE_LOCK) {
+            cachedPackageLabels.put(pkg, resolved == null ? MISSING_LABEL : resolved);
+        }
+        return resolved;
     }
 
     byte[] loadSectionIconPng(String packageName) {

@@ -1,0 +1,310 @@
+package dev.applewatchandroid.bridge;
+
+import static org.junit.Assert.*;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+import org.junit.Test;
+
+public final class HealthDashboardProjectorTest {
+    private static final ZoneId UTC = ZoneId.of("UTC");
+    private static final Instant NOW = Instant.parse("2026-12-01T15:00:00Z");
+    private static final double TODAY_START_REF =
+            Instant.parse("2026-12-01T00:00:00Z").getEpochSecond()
+                    - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+
+    @Test
+    public void normalizesAllVitalsUnitsAndRetiresTombstonedMetrics() {
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+
+        // Heart rate: count/s -> bpm (1.2 count/s = 72 bpm, 1.5 count/s = 90 bpm)
+        UUID hr1 = UUID.randomUUID();
+        UUID hr2 = UUID.randomUUID();
+        UUID hrDeleted = UUID.randomUUID();
+        builder.addQuantity(hr1, 5L, TODAY_START_REF + 3600, TODAY_START_REF + 3605, 1.2, null, null);
+        builder.addQuantity(hr2, 5L, TODAY_START_REF + 7200, TODAY_START_REF + 7205, 1.5, null, null);
+        // Tombstoned newer HR (180 bpm) MUST NOT appear as latest or affect today max!
+        builder.addQuantity(hrDeleted, 5L, TODAY_START_REF + 10800, TODAY_START_REF + 10805, 3.0, null, null);
+        builder.addDeleted(hrDeleted, 5L);
+
+        // Resting HR (118) is already count/min -> MUST NOT multiply by 60!
+        builder.addQuantity(UUID.randomUUID(), 118L, TODAY_START_REF + 3600, TODAY_START_REF + 3600, 56.0, null, null);
+        // Walking HR avg (137) is already count/min
+        builder.addQuantity(UUID.randomUUID(), 137L, TODAY_START_REF + 5000, TODAY_START_REF + 5000, 98.0, null, null);
+        // HR recovery (266) is count/min
+        builder.addQuantity(UUID.randomUUID(), 266L, TODAY_START_REF + 6000, TODAY_START_REF + 6000, 34.0, null, null);
+        // HRV SDNN (139) is ms
+        builder.addQuantity(UUID.randomUUID(), 139L, TODAY_START_REF + 4000, TODAY_START_REF + 4000, 64.5, null, null);
+        // SpO2 (14) stored 0..1 -> x100 = 98%
+        builder.addQuantity(UUID.randomUUID(), 14L, TODAY_START_REF + 3600, TODAY_START_REF + 3600, 0.96, null, null);
+        builder.addQuantity(UUID.randomUUID(), 14L, TODAY_START_REF + 7200, TODAY_START_REF + 7200, 0.98, null, null);
+        // Respiratory rate (61) stored count/s -> x60 = 15 breaths/min
+        builder.addQuantity(UUID.randomUUID(), 61L, TODAY_START_REF + 3600, TODAY_START_REF + 3600, 0.25, null, null);
+        // Wrist temp (256) degC, VO2Max (124), BP (16/17), Breathing Disturbances (275), Audio (172)
+        builder.addQuantity(UUID.randomUUID(), 256L, TODAY_START_REF + 3000, TODAY_START_REF + 3000, 36.4, null, null);
+        builder.addQuantity(UUID.randomUUID(), 124L, TODAY_START_REF + 3000, TODAY_START_REF + 3000, 48.2, null, null);
+        builder.addQuantity(UUID.randomUUID(), 16L, TODAY_START_REF + 3000, TODAY_START_REF + 3000, 118.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 17L, TODAY_START_REF + 3000, TODAY_START_REF + 3000, 76.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 275L, TODAY_START_REF + 3000, TODAY_START_REF + 3000, 3.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 172L, TODAY_START_REF + 3000, TODAY_START_REF + 3000, 62.5, null, null);
+        // Body mass (3) kg & body fat (1) fraction 0.175 -> 17.5%
+        builder.addQuantity(UUID.randomUUID(), 3L, TODAY_START_REF + 2000, TODAY_START_REF + 2000, 78.4, null, null);
+        builder.addQuantity(UUID.randomUUID(), 1L, TODAY_START_REF + 2000, TODAY_START_REF + 2000, 0.175, null, null);
+        // Alerts: 1 High HR event today
+        builder.addCategory(UUID.randomUUID(), 140L, TODAY_START_REF + 8000, TODAY_START_REF + 8600, 0L);
+
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        HealthDashboardProjector.VitalsSummary v = snap.vitals();
+
+        assertEquals(90.0, v.heartRateLatest().value(), 1e-6);
+        assertEquals(72.0, v.heartRateTodayMin(), 1e-6);
+        assertEquals(90.0, v.heartRateTodayMax(), 1e-6);
+        assertEquals(81.0, v.heartRateTodayAvg(), 1e-6);
+        assertEquals(2, v.heartRateRecentSeries().size());
+        assertEquals(56.0, v.restingHeartRateBpm().value(), 1e-6);
+        assertEquals(98.0, v.walkingHeartRateAvgBpm().value(), 1e-6);
+        assertEquals(34.0, v.heartRateRecoveryBpm().value(), 1e-6);
+        assertEquals(64.5, v.hrvSdnnMs().value(), 1e-6);
+        assertEquals(98.0, v.oxygenSaturationPct().value(), 1e-6);
+        assertEquals(96.0, v.oxygenSaturationTodayMin(), 1e-6);
+        assertEquals(98.0, v.oxygenSaturationTodayMax(), 1e-6);
+        assertEquals(15.0, v.respiratoryRateBpm().value(), 1e-6);
+        assertEquals(36.4, v.wristTemperatureC().value(), 1e-6);
+        assertEquals(48.2, v.vo2Max().value(), 1e-6);
+        assertEquals(118.0, v.bloodPressureSystolicMmHg().value(), 1e-6);
+        assertEquals(76.0, v.bloodPressureDiastolicMmHg().value(), 1e-6);
+        assertEquals(3.0, v.breathingDisturbances().value(), 1e-6);
+        assertEquals(62.5, v.environmentalAudioDb().value(), 1e-6);
+        assertEquals(78.4, v.bodyMassKg().value(), 1e-6);
+        assertEquals(17.5, v.bodyFatPct().value(), 1e-6);
+        assertEquals(1, v.highHeartRateEvents7d());
+        assertEquals(0, v.sleepApneaEvents7d());
+
+        // Compatibility latestMetrics must NOT contain the tombstoned 180 bpm sample
+        assertEquals(90.0, snap.meta().latestMetrics().get("HKQuantityTypeIdentifierHeartRate").value(), 1e-6);
+        assertEquals(1, snap.meta().retiredSamples());
+    }
+
+    @Test
+    public void projectsActivityRingsDistinctStandHoursObservedOnlyGoalsAndSevenDayTrend() {
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S303", UTC, NOW);
+
+        // Today cumulative samples (with a duplicate UUID that must collapse)
+        UUID stepsDup = UUID.randomUUID();
+        builder.addQuantity(stepsDup, 7L, TODAY_START_REF + 3600, TODAY_START_REF + 3900, 1200.0, null, null);
+        builder.addQuantity(stepsDup, 7L, TODAY_START_REF + 3600, TODAY_START_REF + 3900, 1200.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 7L, TODAY_START_REF + 7200, TODAY_START_REF + 7500, 3300.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 10L, TODAY_START_REF + 3600, TODAY_START_REF + 7200, 420.5, null, null);
+        builder.addQuantity(UUID.randomUUID(), 9L, TODAY_START_REF + 0, TODAY_START_REF + 3600, 950.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 75L, TODAY_START_REF + 3600, TODAY_START_REF + 5400, 28.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 8L, TODAY_START_REF + 3600, TODAY_START_REF + 7200, 3450.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 12L, TODAY_START_REF + 3600, TODAY_START_REF + 3900, 6.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 279L, TODAY_START_REF + 3600, TODAY_START_REF + 5400, 35.0, null, null);
+        builder.addCategory(UUID.randomUUID(), 99L, TODAY_START_REF + 10000, TODAY_START_REF + 10600, 0L); // 10 min mindful
+
+        // AppleStandHour (70): 0 = Stood, 1 = Idle. Duplicate stood rows in hour 8 count once!
+        builder.addCategory(UUID.randomUUID(), 70L, TODAY_START_REF + 8 * 3600, TODAY_START_REF + 9 * 3600, 0L);
+        builder.addCategory(UUID.randomUUID(), 70L, TODAY_START_REF + 8 * 3600 + 60, TODAY_START_REF + 9 * 3600, 0L);
+        builder.addCategory(UUID.randomUUID(), 70L, TODAY_START_REF + 9 * 3600, TODAY_START_REF + 10 * 3600, 1L); // Idle
+        builder.addCategory(UUID.randomUUID(), 70L, TODAY_START_REF + 11 * 3600, TODAY_START_REF + 12 * 3600, 0L);
+
+        // Yesterday activity for 7-day trend
+        double yesterdayRef = TODAY_START_REF - 86400.0;
+        builder.addQuantity(UUID.randomUUID(), 10L, yesterdayRef + 3600, yesterdayRef + 7200, 610.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 7L, yesterdayRef + 3600, yesterdayRef + 7200, 8200.0, null, null);
+
+        // Observed goals: calorie (67) + sleep duration (197 in seconds -> min). Exercise/Stand goals intentionally absent!
+        builder.addQuantity(UUID.randomUUID(), 67L, yesterdayRef, yesterdayRef, 600.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), 197L, yesterdayRef, yesterdayRef, 28800.0, null, null); // 8h = 480m
+
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        HealthDashboardProjector.ActivitySummary a = snap.activity();
+
+        assertEquals("2026-12-01", a.dateIso());
+        assertEquals(4500.0, a.steps(), 1e-6);
+        assertEquals(420.5, a.activeEnergyKcal(), 1e-6);
+        assertEquals(950.0, a.basalEnergyKcal(), 1e-6);
+        assertEquals(28.0, a.exerciseMinutes(), 1e-6);
+        assertEquals(3450.0, a.distanceWalkingRunningMeters(), 1e-6);
+        assertEquals(6.0, a.flightsClimbed(), 1e-6);
+        assertEquals(35.0, a.timeInDaylightMinutes(), 1e-6);
+        assertEquals(10.0, a.mindfulMinutes(), 1e-6);
+        assertEquals(Integer.valueOf(2), a.standHours());
+        assertEquals(List.of(8, 11), a.stoodHourIndices());
+
+        // Observed goals present; unobserved goals MUST stay null
+        assertEquals(600.0, a.activeEnergyGoalKcal(), 1e-6);
+        assertEquals(480.0, a.sleepDurationGoalMinutes(), 1e-6);
+        assertNull(a.exerciseGoalMinutes());
+        assertNull(a.standHourGoal());
+        assertNull(a.moveTimeGoalMinutes());
+
+        assertEquals(7, a.sevenDayTrend().size());
+        assertEquals("2026-11-30", a.sevenDayTrend().get(5).dateIso());
+        assertEquals(610.0, a.sevenDayTrend().get(5).activeEnergyKcal(), 1e-6);
+        assertEquals(8200.0, a.sevenDayTrend().get(5).steps(), 1e-6);
+        assertEquals("2026-12-01", a.sevenDayTrend().get(6).dateIso());
+        assertEquals(2, a.sevenDayTrend().get(6).standHours());
+    }
+
+    @Test
+    public void decodesWorkoutsViaRecordCorrelatesHeartRateAndProducesSleepHypnogramSegments() {
+        UUID workoutUuid = UUID.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        UUID retiredWorkoutUuid = UUID.fromString("11111111-2222-3333-4444-555555555555");
+        double wStart = TODAY_START_REF + 9 * 3600;
+        double wEnd = TODAY_START_REF + 9 * 3600 + 1800; // 30m
+
+        byte[] workoutCollection = encodeWorkoutCollection(workoutUuid, 52L, wStart, wEnd, 1800.0, 210.5, 2850.0, true);
+        byte[] cell = ByteBuffer.allocate(8 + workoutCollection.length)
+                .putInt(5).putInt(0).put(workoutCollection).array();
+
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+        try (HealthObservationRecord record = HealthObservationRecord.decode("WORKOUT", cell)) {
+            assertEquals("WORKOUT", record.kind());
+            assertTrue(record.definition("23S620").workout());
+            assertEquals("Indoor Walk", record.workoutSummary().activityLabel());
+            builder.accept(record);
+        }
+
+        // Retired workout must not appear
+        builder.addWorkout(retiredWorkoutUuid, 79L, wStart - 7200, wStart - 5400, 37L, "Running",
+                1800.0, 320.0, 5000.0, null);
+        builder.addDeleted(retiredWorkoutUuid, 79L);
+
+        // Heart rate points: two inside workout (120 bpm, 150 bpm) and one outside (60 bpm)
+        builder.addQuantity(UUID.randomUUID(), 5L, wStart + 300, wStart + 305, 2.0, null, null);   // 120 bpm
+        builder.addQuantity(UUID.randomUUID(), 5L, wStart + 900, wStart + 905, 2.5, null, null);   // 150 bpm
+        builder.addQuantity(UUID.randomUUID(), 5L, wEnd + 600, wEnd + 605, 1.0, null, null);       // 60 bpm outside
+
+        // Sleep stages producing hypnogram segments: Core (30m) -> Deep (20m) -> Awake (5m) -> REM (25m)
+        double nightStart = TODAY_START_REF + 3600;
+        builder.addCategory(UUID.randomUUID(), 63L, nightStart, nightStart + 30 * 60, 3L);
+        builder.addCategory(UUID.randomUUID(), 63L, nightStart + 30 * 60, nightStart + 50 * 60, 4L);
+        builder.addCategory(UUID.randomUUID(), 63L, nightStart + 50 * 60, nightStart + 55 * 60, 2L);
+        builder.addCategory(UUID.randomUUID(), 63L, nightStart + 55 * 60, nightStart + 80 * 60, 5L);
+
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        assertEquals(1, snap.workouts().size());
+        HealthDashboardProjector.WorkoutItem w = snap.workouts().get(0);
+        assertEquals(Long.valueOf(52L), w.activityType());
+        assertEquals("Indoor Walk", w.activityLabel());
+        assertEquals(1800.0, w.durationSeconds(), 1e-6);
+        assertEquals(210.5, w.totalEnergyBurnedKcal(), 1e-6);
+        assertEquals(2850.0, w.totalDistanceMeters(), 1e-6);
+        assertEquals(135.0, w.avgHeartRateBpm(), 1e-6);
+        assertEquals(150.0, w.maxHeartRateBpm(), 1e-6);
+
+        assertTrue(snap.sleep().sleepPresent());
+        assertEquals(4, snap.sleep().segments().size());
+        assertEquals(3, snap.sleep().segments().get(0).stageCode());
+        assertEquals(4, snap.sleep().segments().get(1).stageCode());
+        assertEquals(2, snap.sleep().segments().get(2).stageCode());
+        assertEquals(5, snap.sleep().segments().get(3).stageCode());
+
+        // Encode JSON & verify size cap and privacy (no UUIDs ever emitted!)
+        String json = HealthDashboardJsonCodec.encode(snap);
+        assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= HealthDashboardJsonCodec.MAX_JSON_BYTES);
+        assertTrue(json.contains("\"schemaVersion\":2"));
+        assertTrue(json.contains("\"activityLabel\":\"Indoor Walk\""));
+        assertTrue(json.contains("\"avgHeartRateBpm\":135"));
+        assertTrue(json.contains("\"segments\":["));
+        assertFalse(json.contains(workoutUuid.toString()));
+        assertFalse(snap.toString().contains("Indoor Walk"));
+        assertFalse(snap.toLogLine().contains("210.5"));
+        assertTrue(snap.toLogLine().contains("values/UUIDs logged=false"));
+    }
+
+    @Test
+    public void workoutAadAcceptedByCipherAndJsonBudgetStaysBoundedUnderHighCardinality() {
+        byte[] aad = HealthObservationCipher.aad("1".repeat(64), "WORKOUT", "2".repeat(64), "3".repeat(64));
+        assertNotNull(aad);
+
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+        for (int i = 0; i < 400; i++) {
+            builder.addQuantity(UUID.randomUUID(), 5L, TODAY_START_REF + i * 60.0, TODAY_START_REF + i * 60.0 + 5,
+                    1.1 + (i % 40) * 0.02, null, null);
+        }
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        assertEquals(HealthDashboardProjector.MAX_HR_SERIES_POINTS, snap.vitals().heartRateRecentSeries().size());
+        String json = HealthDashboardJsonCodec.encode(snap);
+        assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= HealthDashboardJsonCodec.MAX_JSON_BYTES);
+    }
+
+    // --- Minimal protobuf fixture builder for WORKOUT in OBJECT_COLLECTION (field 5) ---
+
+    private static byte[] encodeWorkoutCollection(UUID uuid, long activityType,
+                                                  double startRef, double endRef,
+                                                  double durationSec, double kcal, double distanceM,
+                                                  boolean indoor) {
+        byte[] uuidBytes = ByteBuffer.allocate(16)
+                .putLong(uuid.getMostSignificantBits())
+                .putLong(uuid.getLeastSignificantBits())
+                .array();
+        byte[] pair = concat(
+                encodeBytesField(1, "HKIndoorWorkout".getBytes(StandardCharsets.UTF_8)),
+                encodeVarintField(4, indoor ? 1L : 0L)
+        );
+        byte[] metaDict = encodeBytesField(1, pair);
+        byte[] healthObj = concat(
+                encodeBytesField(1, uuidBytes),
+                encodeBytesField(2, metaDict)
+        );
+        byte[] sample = concat(
+                encodeBytesField(1, healthObj),
+                encodeVarintField(2, NativeHealthTypeCatalog.CODE_WORKOUT),
+                encodeDoubleField(3, startRef),
+                encodeDoubleField(4, endRef)
+        );
+        byte[] workout = concat(
+                encodeBytesField(1, sample),
+                encodeVarintField(2, activityType),
+                encodeDoubleField(4, durationSec),
+                encodeDoubleField(5, kcal),
+                encodeDoubleField(6, distanceM)
+        );
+        return encodeBytesField(5, workout);
+    }
+
+    private static byte[] encodeVarintField(int field, long value) {
+        return concat(encodeVarint((long) field << 3), encodeVarint(value));
+    }
+
+    private static byte[] encodeBytesField(int field, byte[] bytes) {
+        return concat(encodeVarint(((long) field << 3) | 2), encodeVarint(bytes.length), bytes);
+    }
+
+    private static byte[] encodeDoubleField(int field, double value) {
+        byte[] raw = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putDouble(value).array();
+        return concat(encodeVarint(((long) field << 3) | 1), raw);
+    }
+
+    private static byte[] encodeVarint(long value) {
+        byte[] tmp = new byte[10];
+        int pos = 0;
+        long v = value;
+        while ((v & ~0x7FL) != 0) {
+            tmp[pos++] = (byte) ((v & 0x7F) | 0x80);
+            v >>>= 7;
+        }
+        tmp[pos++] = (byte) v;
+        return Arrays.copyOf(tmp, pos);
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        int len = 0;
+        for (byte[] p : parts) len += p.length;
+        byte[] out = new byte[len];
+        int pos = 0;
+        for (byte[] p : parts) {
+            System.arraycopy(p, 0, out, pos, p.length);
+            pos += p.length;
+        }
+        return out;
+    }
+}

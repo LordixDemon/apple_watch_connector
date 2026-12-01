@@ -118,7 +118,10 @@ final class NativeHealthWorkoutCatalog {
             Double durationSeconds,
             Double totalEnergyBurnedKcal,
             Double totalDistanceMeters,
-            Double totalBasalEnergyBurnedKcal) {
+            Double totalBasalEnergyBurnedKcal,
+            Double totalSwimmingStrokeCount,
+            Double totalFlightsClimbed,
+            int eventCount) {
         @Override
         public String toString() {
             return "Health workout summary (values withheld)";
@@ -193,6 +196,9 @@ final class NativeHealthWorkoutCatalog {
         Double energy = requireNonNegativeFinite(workout.doubleValue(5), "energy");
         Double distance = requireNonNegativeFinite(workout.doubleValue(6), "distance");
         Double basalEnergy = requireNonNegativeFinite(workout.doubleValue(9), "basal energy");
+        Double swimmingStrokes = requireNonNegativeFinite(workout.doubleValue(10), "swimming strokes");
+        Double flightsClimbed = requireNonNegativeFinite(workout.doubleValue(11), "flights climbed");
+        int eventCount = workout.byteCount(3);
         return new Summary(
                 header,
                 activityType,
@@ -200,7 +206,10 @@ final class NativeHealthWorkoutCatalog {
                 duration,
                 energy,
                 distance,
-                basalEnergy);
+                basalEnergy,
+                swimmingStrokes,
+                flightsClimbed,
+                eventCount);
     }
 
     private static Double requireNonNegativeFinite(Double value, String name) {

@@ -65,5 +65,15 @@ public class CompanionConnectionPolicyTest {
         var denied = new CompanionConnectionPolicy.State(false, true, true, true, true, true, true, false);
         assertEquals(STOP_SESSION, CompanionConnectionPolicy.decide("disconnectWatch", denied));
         assertEquals(PERMISSION_REQUIRED, CompanionConnectionPolicy.decide("connectWatch", denied));
+        assertEquals(BUSY, CompanionConnectionPolicy.decide("unpairWatch", denied));
+
+        // Saved or unreadable pairs can be removed while idle even without Bluetooth permission.
+        var idleNoPerm = new CompanionConnectionPolicy.State(false, true, true, true, true, true, false, false);
+        assertEquals(FORGET_PAIR, CompanionConnectionPolicy.decide("unpairWatch", idleNoPerm));
+        assertEquals(REJECTED, CompanionConnectionPolicy.decide("unpairWatch", state(true, true, true, false, false, false)));
+        assertEquals(REJECTED, CompanionConnectionPolicy.decide("unpairWatch", state(false, false, false, false, false, false)));
+        assertEquals(BUSY, CompanionConnectionPolicy.decide("unpairWatch", state(true, true, true, true, false, true)));
+        var corruptIdle = new CompanionConnectionPolicy.State(false, false, false, false, false, false, false, false);
+        assertEquals(FORGET_PAIR, CompanionConnectionPolicy.decide("unpairWatch", corruptIdle));
     }
 }

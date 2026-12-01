@@ -265,13 +265,19 @@ final class WatchInternetRelaySession implements AutoCloseable {
                 return;
             }
             flow.headerBuffer.writeBytes(chunk);
-            ShoesProxyCodec.ParseResult parsed = ShoesProxyCodec.parse(flow.headerBuffer.toByteArray());
-            if (parsed.status == ShoesProxyCodec.ParseStatus.NEED_MORE) {
-                return;
-            }
-            if (parsed.status == ShoesProxyCodec.ParseStatus.INVALID || parsed.header == null) {
-                flow.failUpstream("header_invalid", null);
-                return;
+            byte[] rawHeader = flow.headerBuffer.toByteArray();
+            ShoesProxyCodec.ParseResult parsed;
+            try {
+                parsed = ShoesProxyCodec.parse(rawHeader);
+                if (parsed.status == ShoesProxyCodec.ParseStatus.NEED_MORE) {
+                    return;
+                }
+                if (parsed.status == ShoesProxyCodec.ParseStatus.INVALID || parsed.header == null) {
+                    flow.failUpstreamWithDetail("header_invalid", ShoesProxyCodec.describeInvalid(rawHeader));
+                    return;
+                }
+            } finally {
+                wipe(rawHeader);
             }
             try (ShoesProxyCodec.Header header = parsed.header) {
                 flow.host = header.host;
@@ -517,12 +523,12 @@ final class WatchInternetRelaySession implements AutoCloseable {
         if (flow.flowOpenSent
                 && (state == Ipv6TcpStream.State.ESTABLISHED || state == Ipv6TcpStream.State.CLOSE_WAIT)) {
             while (!flow.fromUpstream.isEmpty()
+                    && flow.outboundIpv6.size() < 4
                     && flow.stream.unacknowledgedSendBytes() < MAX_TCP_IN_FLIGHT_BYTES) {
-                byte[] chunk = flow.fromUpstream.pollFirst();
+                byte[] chunk = pollCoalescedUpstreamChunk(flow, 4096);
                 if (chunk == null) {
                     break;
                 }
-                flow.fromUpstreamBytes.addAndGet(-chunk.length);
                 try {
                     for (byte[] pkt : flow.stream.send(chunk)) {
                         flow.outboundIpv6.addLast(pkt);
@@ -547,6 +553,34 @@ final class WatchInternetRelaySession implements AutoCloseable {
                 flow.outboundIpv6.addLast(pkt);
             }
         }
+    }
+
+    private static byte[] pollCoalescedUpstreamChunk(RelayFlow flow, int maxBytes) {
+        byte[] first = flow.fromUpstream.pollFirst();
+        if (first == null) {
+            return null;
+        }
+        flow.fromUpstreamBytes.addAndGet(-first.length);
+        if (first.length >= maxBytes || flow.fromUpstream.isEmpty()) {
+            return first;
+        }
+        ByteArrayOutputStream combined = new ByteArrayOutputStream(Math.min(maxBytes, first.length * 2));
+        combined.writeBytes(first);
+        wipe(first);
+        while (combined.size() < maxBytes) {
+            byte[] next = flow.fromUpstream.peekFirst();
+            if (next == null || combined.size() + next.length > maxBytes) {
+                break;
+            }
+            byte[] taken = flow.fromUpstream.pollFirst();
+            if (taken == null) {
+                break;
+            }
+            flow.fromUpstreamBytes.addAndGet(-taken.length);
+            combined.writeBytes(taken);
+            wipe(taken);
+        }
+        return combined.toByteArray();
     }
 
     private void drainOutboundIntoSink(RelayFlow flow, PacketSink sink) {
@@ -719,12 +753,16 @@ final class WatchInternetRelaySession implements AutoCloseable {
         }
 
         void failUpstream(String phaseName, Throwable error) {
+            failUpstreamWithDetail(phaseName, error == null ? null : error.getClass().getSimpleName());
+        }
+
+        void failUpstreamWithDetail(String phaseName, String detail) {
             if (failed) {
                 return;
             }
             failed = true;
             failPhase = phaseName;
-            failError = error == null ? null : error.getClass().getSimpleName();
+            failError = detail;
             closeUpstreamQuietly();
         }
 

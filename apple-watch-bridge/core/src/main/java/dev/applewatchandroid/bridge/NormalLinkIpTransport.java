@@ -198,48 +198,46 @@ final class NormalLinkIpTransport {
                         packet);
         if (!isLinkLocalOrMulticast(clear)
                 && (clear[6] & 0xff) == 6) {
-            byte[] swapped = clear.clone();
-            byte[] classCPacket = clear.clone();
-            byte[] classCSwapped = clear.clone();
-            try {
-                System.arraycopy(clear, 24, swapped, 8, 16);
-                System.arraycopy(clear, 8, swapped, 24, 16);
-                classCPacket[17] = AppleNetworkRelayInnerAddresses.CLASS_C_MARKER;
-                classCPacket[33] = AppleNetworkRelayInnerAddresses.CLASS_C_MARKER;
-                System.arraycopy(classCPacket, 24, classCSwapped, 8, 16);
-                System.arraycopy(classCPacket, 8, classCSwapped, 24, 16);
-                boolean parsedChecksum = tcpChecksumMatches(clear);
-                boolean swappedChecksum = tcpChecksumMatches(swapped);
-                boolean classCChecksum = tcpChecksumMatches(classCPacket);
-                boolean classCSwappedChecksum = tcpChecksumMatches(classCSwapped);
-                long espSequence = packet.length >= 48
-                        ? ((packet[44] & 0xffL) << 24)
-                        | ((packet[45] & 0xffL) << 16)
-                        | ((packet[46] & 0xffL) << 8)
-                        | (packet[47] & 0xffL)
-                        : 0L;
-                int espClass = (int) (espSequence >>> 30);
-                lastInboundEspTrafficClass = espClass;
-                if (NormalLinkPipeSession.diagnosticLogger != null) {
-                    NormalLinkPipeSession.diagnosticLogger.accept(
-                            "TCP CHECKSUM: "
-                                    + Ipv6TcpPacketCodec.checksumFacts(clear)
-                                    + " espClass="
-                                    + espClass
-                                    + " espLow="
-                                    + (espSequence & 0x3fffffffL));
+            long espSequence = packet.length >= 48
+                    ? ((packet[44] & 0xffL) << 24)
+                    | ((packet[45] & 0xffL) << 16)
+                    | ((packet[46] & 0xffL) << 8)
+                    | (packet[47] & 0xffL)
+                    : 0L;
+            int espClass = (int) (espSequence >>> 30);
+            lastInboundEspTrafficClass = espClass;
+            if (NormalLinkPipeSession.diagnosticLogger != null) {
+                NormalLinkPipeSession.diagnosticLogger.accept(
+                        "TCP CHECKSUM: "
+                                + Ipv6TcpPacketCodec.checksumFacts(clear)
+                                + " espClass="
+                                + espClass
+                                + " espLow="
+                                + (espSequence & 0x3fffffffL));
+            }
+            if (!tcpChecksumMatches(clear)) {
+                byte[] swapped = clear.clone();
+                byte[] classCPacket = clear.clone();
+                byte[] classCSwapped = clear.clone();
+                try {
+                    System.arraycopy(clear, 24, swapped, 8, 16);
+                    System.arraycopy(clear, 8, swapped, 24, 16);
+                    classCPacket[17] = AppleNetworkRelayInnerAddresses.CLASS_C_MARKER;
+                    classCPacket[33] = AppleNetworkRelayInnerAddresses.CLASS_C_MARKER;
+                    System.arraycopy(classCPacket, 24, classCSwapped, 8, 16);
+                    System.arraycopy(classCPacket, 8, classCSwapped, 24, 16);
+                    if (tcpChecksumMatches(swapped)) {
+                        System.arraycopy(swapped, 8, clear, 8, 32);
+                    } else if (tcpChecksumMatches(classCPacket)) {
+                        System.arraycopy(classCPacket, 8, clear, 8, 32);
+                    } else if (tcpChecksumMatches(classCSwapped)) {
+                        System.arraycopy(classCSwapped, 8, clear, 8, 32);
+                    }
+                } finally {
+                    wipe(swapped);
+                    wipe(classCPacket);
+                    wipe(classCSwapped);
                 }
-                if (!parsedChecksum && swappedChecksum) {
-                    System.arraycopy(swapped, 8, clear, 8, 32);
-                } else if (!parsedChecksum && classCChecksum) {
-                    System.arraycopy(classCPacket, 8, clear, 8, 32);
-                } else if (!parsedChecksum && classCSwappedChecksum) {
-                    System.arraycopy(classCSwapped, 8, clear, 8, 32);
-                }
-            } finally {
-                wipe(swapped);
-                wipe(classCPacket);
-                wipe(classCSwapped);
             }
         } else if (!isLinkLocalOrMulticast(clear)) {
             byte[] expectedRemote = dataClass == OrdinaryIkeAuth.DataClass.CLASS_D ? remoteClassD : remoteClassC;

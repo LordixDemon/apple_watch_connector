@@ -26,20 +26,46 @@ public final class AirTrafficChannelTest {
             AIRTRAFFIC_ACCOUNT + "/" + AIRTRAFFIC_SERVICE + "/" + AIRTRAFFIC_DOMAIN;
 
     @Test
-    public void wireCodecRoundTripsMessagesHandlesSplitAndCoalescedChunksAndFailsClosedOnMalformed() throws Exception {
+    public void wireCodecMatchesLiveWatch61ProtobufFieldsAndFailsClosedOnMalformed() throws Exception {
         byte[] params = AppleBinaryPropertyList.encode(Map.of("HostInfo", "AndroidCompanion", "LibraryID", "lib-1"));
         byte[] framedPing;
         byte[] framedBegin;
         byte[] framedErr;
         try (var ping = AirTrafficWireCodec.ATMessage.ping(1, 0);
-             var begin = AirTrafficWireCodec.ATMessage.beginSyncSession(2, 42, "Media", params);
-             var errResp = AirTrafficWireCodec.ATMessage.response(
-                     3, 42, AirTrafficWireCodec.CMD_END_SYNC_SESSION, "Media", null,
-                     new AirTrafficWireCodec.ATError("ATError", -12, "Sync declined"))) {
+             var begin = AirTrafficWireCodec.ATMessage.beginSyncSession(2, 42, AirTrafficWireCodec.DATA_CLASS_MEDIA, params);
+             var errResp = AirTrafficWireCodec.ATMessage.errorResponse(
+                     3, 42,
+                     new AirTrafficWireCodec.ATError(
+                             AirTrafficWireCodec.ERROR_DOMAIN,
+                             AirTrafficWireCodec.ERROR_REQUEST_NOT_VALID,
+                             "request not valid"))) {
+            assertTrue(ping.isRequest());
             assertTrue(ping.isPing());
+            assertEquals(0, ping.kind.wireValue);
             assertTrue(begin.isBeginSyncSession());
+            assertTrue(errResp.isResponse());
             assertTrue(errResp.hasError());
             assertTrue(begin.toString().contains("paramsWithheld=true"));
+
+            // Verify exact Watch6,1 / 23U95 field tags from docs/WATCH61_23U95_AIRTRAFFIC_MEDIA_SYNC.md §2:
+            // Ping = {1: 0, 2: 1, 20: {1: "Ping"}} -> tags 0x08 (f1), 0x10 (f2), 0xa2 0x01 (f20)
+            byte[] rawPing = AirTrafficWireCodec.encodePayload(ping);
+            assertArrayEquals(
+                    new byte[]{
+                            0x08, 0x00,             // field 1 = 0 (REQUEST)
+                            0x10, 0x01,             // field 2 = 1 (messageId)
+                            (byte) 0xa2, 0x01, 0x06, // field 20 (request submessage, len 6)
+                            0x0a, 0x04, 'P', 'i', 'n', 'g' // sub-field 1 = "Ping"
+                    },
+                    rawPing);
+
+            // Response error = {1: 1, 2: 3, 3: 42, 21: {1: {1: "ATError", 3: 23, 4: "request not valid"}}}
+            byte[] rawErr = AirTrafficWireCodec.encodePayload(errResp);
+            // Field 21 wire tag is (21 << 3) | 2 = 0xaa 0x01
+            assertEquals(0x08, rawErr[0] & 0xff);
+            assertEquals(0x01, rawErr[1] & 0xff);
+            assertTrue(containsSubsequence(rawErr, new byte[]{(byte) 0xaa, 0x01}));
+            assertArrayEquals("wakeup".getBytes(StandardCharsets.US_ASCII), AirTrafficWireCodec.wakeupPayload());
 
             framedPing = AirTrafficWireCodec.encodeFramed(ping);
             framedBegin = AirTrafficWireCodec.encodeFramed(begin);
@@ -64,10 +90,11 @@ public final class AirTrafficChannelTest {
             assertEquals(42, decoded.get(1).sessionId);
             assertEquals("Media", decoded.get(1).dataClass);
             assertArrayEquals(params, decoded.get(1).parameters());
+            assertTrue(decoded.get(2).isResponse());
             assertTrue(decoded.get(2).hasError());
             assertEquals("ATError", decoded.get(2).error.domain());
-            assertEquals(-12L, decoded.get(2).error.code());
-            assertEquals("Sync declined", decoded.get(2).error.localizedDescription());
+            assertEquals(23L, decoded.get(2).error.code());
+            assertEquals("request not valid", decoded.get(2).error.localizedDescription());
         } finally {
             for (var m : decoded) m.close();
         }
@@ -173,6 +200,26 @@ public final class AirTrafficChannelTest {
                 }
             }
             phoneAt.onChannelJoined(AIRTRAFFIC_CONNECTOR);
+            // Host-speaks-first probe: createHostPing encodes a live Ping request and never loops on Watch OK response.
+            byte[] hostPing = phoneAt.createHostPing(AIRTRAFFIC_CONNECTOR);
+            assertNotNull(hostPing);
+            try (var watchPingDecoder = new AirTrafficWireCodec.StreamDecoder()) {
+                List<AirTrafficWireCodec.ATMessage> probed = watchPingDecoder.push(hostPing);
+                try {
+                    assertEquals(1, probed.size());
+                    assertTrue(probed.get(0).isPing());
+                    assertEquals(1, probed.get(0).messageId);
+                } finally {
+                    for (var m : probed) m.close();
+                }
+            }
+            byte[] watchOkForHostPing;
+            try (var ok = AirTrafficWireCodec.ATMessage.okResponse(1, 0, null)) {
+                watchOkForHostPing = AirTrafficWireCodec.encodeFramed(ok);
+            }
+            assertTrue(phoneAt.onRawBytes(AIRTRAFFIC_CONNECTOR, watchOkForHostPing).isEmpty());
+            assertEquals(1, phoneAt.responsesReceived());
+            assertEquals(0, phoneAt.errorResponsesReceived());
 
             // Even with "-d" suffix domain, AirTraffic must NEVER satisfy NanoRegistry lane readiness!
             assertFalse(phone.dataLanesReadyForApplication());
@@ -220,10 +267,12 @@ public final class AirTrafficChannelTest {
                 }
                 try {
                     assertEquals(2, receivedByWatch.size());
-                    assertTrue(receivedByWatch.get(0).isPong());
+                    assertTrue(receivedByWatch.get(0).isOkResponse());
                     assertEquals(10, receivedByWatch.get(0).messageId);
-                    assertEquals(AirTrafficWireCodec.CMD_BEGIN_SYNC_SESSION, receivedByWatch.get(1).command);
+                    assertTrue(receivedByWatch.get(1).isResponse());
+                    assertEquals(11, receivedByWatch.get(1).messageId);
                     assertTrue(receivedByWatch.get(1).hasError());
+                    assertEquals(AirTrafficWireCodec.ERROR_NO_HANDLER, receivedByWatch.get(1).error.code());
                 } finally {
                     for (var msg : receivedByWatch) msg.close();
                 }
@@ -275,11 +324,23 @@ public final class AirTrafficChannelTest {
             assertEquals(1, endReplies.size());
             assertEquals(1, phoneAt.channelsSuperseded());
             assertEquals(2, phoneAt.channelsJoined());
-            assertEquals(3, phoneAt.framesDecoded());
-            assertEquals(3, phoneAt.framesSent());
+            assertEquals(4, phoneAt.framesDecoded());
+            assertEquals(4, phoneAt.framesSent());
+            assertEquals(1, phoneAt.responsesReceived());
             assertFalse(phoneAt.summary().contains(AIRTRAFFIC_ACCOUNT));
             assertFalse(phoneAt.summary().contains(AIRTRAFFIC_DOMAIN));
         }
+    }
+
+    private static boolean containsSubsequence(byte[] haystack, byte[] needle) {
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
     }
 
     // --- Test harness helpers ---

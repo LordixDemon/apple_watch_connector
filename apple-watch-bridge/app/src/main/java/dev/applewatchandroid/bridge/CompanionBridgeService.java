@@ -125,6 +125,11 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             OperationalWatchService.stopPhonePing() ? "STOPPED" : "UNAVAILABLE"));
                     return;
                 }
+                if ("pullHealth".equals(method)) {
+                    reply(message.replyTo, RESPONSE, response(requestId,
+                            OperationalWatchService.pullHealth() ? "QUEUED" : "UNAVAILABLE"));
+                    return;
+                }
                 String command;
                 UUID expectedCommandEpoch = null;
                 String nativeFaceTarget = null;
@@ -353,29 +358,38 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 if (pigments.names() != null) state.putStringArrayList("pigmentPreferenceNames", new java.util.ArrayList<>(pigments.names()));
             }
             var health = dispatcher.healthSummary(UUID.fromString(pair), epoch);
-            if (health != null && health.snapshot().sleep().sleepPresent()) {
-                var sleep = health.snapshot().sleep();
-                state.putBoolean("sleepPresent", true);
-                state.putLong("sleepObservedAt", health.observedAt());
-                state.putLong("sleepSessionStartMs", sleep.sessionStartMs());
-                state.putLong("sleepSessionEndMs", sleep.sessionEndMs());
-                state.putInt("sleepAsleepMinutes", sleep.asleepMinutes());
-                state.putInt("sleepAwakeMinutes", sleep.awakeMinutes());
-                state.putInt("sleepCoreMinutes", sleep.coreMinutes());
-                state.putInt("sleepDeepMinutes", sleep.deepMinutes());
-                state.putInt("sleepRemMinutes", sleep.remMinutes());
-                state.putInt("sleepUnspecifiedMinutes", sleep.asleepUnspecifiedMinutes());
-                state.putBoolean("sleepInBedPresent", sleep.inBedPresent());
-                if (sleep.inBedPresent() && sleep.inBedMinutes() != null) {
-                    state.putInt("sleepInBedMinutes", sleep.inBedMinutes());
+            if (health != null) {
+                if (health.dashboard() != null && health.dashboard().hasAnyData()
+                        && health.dashboardJson() != null
+                        && health.dashboardJson().length() <= HealthDashboardJsonCodec.MAX_JSON_BYTES) {
+                    state.putBoolean("healthPresent", true);
+                    state.putLong("healthObservedAt", health.observedAt());
+                    state.putString("healthDashboardJson", health.dashboardJson());
                 }
-                state.putInt("sleepWindowMinutes", sleep.windowMinutes());
-                state.putInt("sleepMaskedUnionMinutes", sleep.maskedUnionMinutes());
-                state.putInt("sleepWindowUncoveredMinutes", sleep.uncoveredMinutes());
-                state.putInt("sleepStageOverlapMinutes", sleep.overlapMinutes());
-                state.putInt("sleepDayBoundaryHour", sleep.sleepDayBoundaryHour());
-                if (sleep.wakeDateIso() != null) state.putString("sleepWakeDate", sleep.wakeDateIso());
-                if (sleep.boundaryStartDateIso() != null) state.putString("sleepBoundaryStartDate", sleep.boundaryStartDateIso());
+                if (health.snapshot().sleep().sleepPresent()) {
+                    var sleep = health.snapshot().sleep();
+                    state.putBoolean("sleepPresent", true);
+                    state.putLong("sleepObservedAt", health.observedAt());
+                    state.putLong("sleepSessionStartMs", sleep.sessionStartMs());
+                    state.putLong("sleepSessionEndMs", sleep.sessionEndMs());
+                    state.putInt("sleepAsleepMinutes", sleep.asleepMinutes());
+                    state.putInt("sleepAwakeMinutes", sleep.awakeMinutes());
+                    state.putInt("sleepCoreMinutes", sleep.coreMinutes());
+                    state.putInt("sleepDeepMinutes", sleep.deepMinutes());
+                    state.putInt("sleepRemMinutes", sleep.remMinutes());
+                    state.putInt("sleepUnspecifiedMinutes", sleep.asleepUnspecifiedMinutes());
+                    state.putBoolean("sleepInBedPresent", sleep.inBedPresent());
+                    if (sleep.inBedPresent() && sleep.inBedMinutes() != null) {
+                        state.putInt("sleepInBedMinutes", sleep.inBedMinutes());
+                    }
+                    state.putInt("sleepWindowMinutes", sleep.windowMinutes());
+                    state.putInt("sleepMaskedUnionMinutes", sleep.maskedUnionMinutes());
+                    state.putInt("sleepWindowUncoveredMinutes", sleep.uncoveredMinutes());
+                    state.putInt("sleepStageOverlapMinutes", sleep.overlapMinutes());
+                    state.putInt("sleepDayBoundaryHour", sleep.sleepDayBoundaryHour());
+                    if (sleep.wakeDateIso() != null) state.putString("sleepWakeDate", sleep.wakeDateIso());
+                    if (sleep.boundaryStartDateIso() != null) state.putString("sleepBoundaryStartDate", sleep.boundaryStartDateIso());
+                }
             }
         }
         for (var entry : dispatcher.watchSettings().entrySet()) {
@@ -451,7 +465,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     }
 
     private boolean handleConnectionCommand(String method, Bundle data, String id, Messenger client) {
-        if (!java.util.Set.of("connectWatch", "disconnectWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch",
+        if (!java.util.Set.of("connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch",
                 "activationResponse", "finishSetup", "confirmSetup", "auditStockBond", "importStockBond",
                 "alignStockIdentity", "probeStockReconnect").contains(method == null ? "" : method)) return false;
         Bundle observed = CompanionSessionState.snapshot();
@@ -492,6 +506,22 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             case STOP_SESSION -> {
                 if (OperationalWatchService.hasOwner()) { OperationalWatchService.stop(); status = "QUEUED"; }
                 else status = BridgeSetupService.command(method, data) ? "QUEUED" : "UNAVAILABLE";
+            }
+            case FORGET_PAIR -> {
+                if (OperationalWatchService.hasOwner() || BridgeSetupService.busy()) {
+                    status = "BUSY";
+                } else {
+                    boolean cleared = new BridgeIdentityStore(this, CompanionSessionState::log)
+                            .forgetPairing(data.getString("pairId"));
+                    if (cleared) {
+                        BridgeIpcDispatcher.getInstance().clearHealthSummary();
+                        CompanionSessionState.clearForUnpair();
+                        publishState();
+                        status = "APPLIED";
+                    } else {
+                        status = "REJECTED";
+                    }
+                }
             }
             case FORWARD_SETUP -> status = BridgeSetupService.command(method, data) ? "QUEUED" : "REJECTED";
             case START_OPERATIONAL -> {
@@ -558,6 +588,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
 
     private void publishState() {
         main.post(() -> {
+            if (clients.isEmpty()) return;
             Bundle snapshot = state();
             for (Client client : new java.util.ArrayList<>(clients.values())) reply(client.messenger, STATE, snapshot);
         });

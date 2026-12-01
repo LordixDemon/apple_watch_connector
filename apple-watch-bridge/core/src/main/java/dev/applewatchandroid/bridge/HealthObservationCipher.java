@@ -29,7 +29,7 @@ final class HealthObservationCipher {
     static byte[] aad(String scope,String kind,String object,String variant) {
         for(String token:new String[]{scope,object,variant})
             if(token==null || !token.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid Health observation index");
-        if(kind==null || !kind.matches("SOURCE|DEVICE|DEFAULTS|PROTECTED_DEFAULTS|CATEGORY|QUANTITY|DELETED"))
+        if(kind==null || !kind.matches("SOURCE|DEVICE|DEFAULTS|PROTECTED_DEFAULTS|CATEGORY|QUANTITY|WORKOUT|ACTIVITY_CACHE|ROUTE|ECG|DELETED"))
             throw new IllegalArgumentException("Invalid Health observation kind");
         return ("AWHealthObserved1\n"+scope+"\n"+kind+"\n"+object+"\n"+variant).getBytes(StandardCharsets.US_ASCII);
     }

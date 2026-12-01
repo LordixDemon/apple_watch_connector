@@ -510,12 +510,14 @@ final class NormalLinkLifecycleManager {
                 finally { HalTransportSession.wipe(l2cap.payload); }
                 continue;
             }
-            log(String.format(
-                    Locale.US,
-                    "NORMAL RX: cid=0x%04X payloadBytes=%d; "
-                            + "bytes logged=false.",
-                    destinationCid,
-                    l2cap.payload.length));
+            if (ModernIdsSessionRunner.WIRE_VERBOSE) {
+                log(String.format(
+                        Locale.US,
+                        "NORMAL RX: cid=0x%04X payloadBytes=%d; "
+                                + "bytes logged=false.",
+                        destinationCid,
+                        l2cap.payload.length));
+            }
             return l2cap;
         }
         throw new HostException(

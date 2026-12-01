@@ -81,6 +81,57 @@ final class BridgeIdentityStore {
     boolean storeBond(String encoded) {
         synchronized (FILE_LOCK) { return persistEncryptedBondSecret(encoded); }
     }
+    boolean forgetPairing(String expectedPairId) {
+        synchronized (FILE_LOCK) {
+            if (encryptedPairingSessionFile.isFile()
+                    && expectedPairId != null && !expectedPairId.isEmpty()) {
+                PairingSessionRecord existing = null;
+                try {
+                    existing = readRecord();
+                    String actual = OperationalSessionPolicy.pairingId(existing);
+                    if (actual != null && !actual.equals(expectedPairId)) {
+                        return false;
+                    }
+                } catch (Exception unreadable) {
+                    // Allow owner to clear a corrupted or undecryptable pairing record.
+                } finally {
+                    if (existing != null) existing.destroy();
+                }
+            }
+            boolean removed = deleteIfPresent(encryptedPairingSessionFile);
+            deleteIfPresent(new File(encryptedPairingSessionFile.getPath() + ".bak"));
+            deleteIfPresent(encryptedBondFile);
+            deleteIfPresent(new File(encryptedBondFile.getPath() + ".bak"));
+            context.getSharedPreferences("watch_operating_mode", Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("owner_confirmed_pairing")
+                    .remove("owner_confirmed_at")
+                    .putBoolean("operational_service_enabled", false)
+                    .commit();
+            NotificationMirrorStore.purgeAll(context);
+            if (!removed) return false;
+            appendLog("PAIRING REMOVED: saved watch pairing cleared by owner.");
+            return true;
+        }
+    }
+    private static boolean deleteIfPresent(File file) {
+        if (!file.exists()) return true;
+        try {
+            long len = file.length();
+            if (len > 0 && len <= PairingSessionEnvelope.MAX_CONTAINER_LENGTH) {
+                try (RandomAccessFile raf = new RandomAccessFile(file, "rw")) {
+                    byte[] zeros = new byte[4096];
+                    long remaining = len;
+                    while (remaining > 0) {
+                        int chunk = (int) Math.min(zeros.length, remaining);
+                        raf.write(zeros, 0, chunk);
+                        remaining -= chunk;
+                    }
+                } catch (IOException ignored) { }
+            }
+        } catch (SecurityException ignored) { }
+        return file.delete() || !file.exists();
+    }
     byte[] decryptBond() throws Exception {
         synchronized (FILE_LOCK) { return decryptStoredBondSecret(); }
     }

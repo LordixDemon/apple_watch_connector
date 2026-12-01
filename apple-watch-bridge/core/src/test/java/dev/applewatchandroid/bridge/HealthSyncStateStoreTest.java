@@ -138,4 +138,18 @@ public final class HealthSyncStateStoreTest {
         }
         assertThrows(IllegalArgumentException.class,()->NativeHealthInitialRestoreCodec.encode(state.phase(HealthSyncStateStore.Phase.IDS_QUEUED)));
     }
+    @Test public void manualRetryInSameEpochRecoversFromExpiredAndRefusesPendingOrFinished() throws Exception {
+        var store=store();var first=prepared(store);
+        assertThrows(IllegalStateException.class,()->store.prepareRetry(PAIR,LOCAL,PEER,first.epoch(),120000,UUID.randomUUID(),UUID.randomUUID()));
+        var expired=store.expire(PAIR,LOCAL,PEER,first.epoch(),first.message(),60000);
+        assertEquals(HealthSyncStateStore.Phase.EXPIRED,expired.phase());
+        var retried=store.prepareRetry(PAIR,LOCAL,PEER,first.epoch(),180000,UUID.randomUUID(),UUID.randomUUID());
+        assertEquals(first.epoch(),retried.epoch());
+        assertEquals(first.identity(),retried.identity());
+        assertNotEquals(first.message(),retried.message());
+        assertEquals(HealthSyncStateStore.Phase.PREPARED,retried.phase());
+        var finished=response(store,retried,2,1);
+        assertEquals(HealthSyncStateStore.Phase.REMOTE_FINISHED,finished.phase());
+        assertThrows(IllegalStateException.class,()->store.prepareRetry(PAIR,LOCAL,PEER,first.epoch(),240000,UUID.randomUUID(),UUID.randomUUID()));
+    }
 }

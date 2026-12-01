@@ -14,7 +14,6 @@ import android.content.pm.ServiceInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.util.Base64;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -94,6 +93,10 @@ public final class OperationalWatchService extends Service implements Operationa
         OperationalWatchService service = active;
         return expectedEpoch != null && service != null && service.enqueueCommand(command, requestId, expectedEpoch);
     }
+    static boolean pullHealth() {
+        OperationalWatchService service = active;
+        return service != null && service.health != null && service.health.requestHealthPull();
+    }
 
     private boolean enqueueCommand(String command) {
         return enqueueCommand(command, java.util.UUID.randomUUID());
@@ -108,14 +111,14 @@ public final class OperationalWatchService extends Service implements Operationa
         if (epoch == null || sessionInput == null || requestId == null) return false;
         if (expectedEpoch != null && !expectedEpoch.equals(epoch)) return false;
         BridgeCommandCodec.Request request = new BridgeCommandCodec.Request(requestId, epoch,
-                SystemClock.elapsedRealtime() + 60_000, command);
+                BridgeClock.elapsedRealtime() + 60_000, command);
         try {
             commandExecutor.execute(() -> {
                 byte[] frame = BridgeCommandCodec.encode(request);
                 try {
                     synchronized (sessionInput) {
                         if (stopping || !connected || rootInput != sessionInput || !epoch.equals(transportEpoch)
-                                || SystemClock.elapsedRealtime() >= request.deadlineMs()) {
+                                || BridgeClock.elapsedRealtime() >= request.deadlineMs()) {
                             operationStatus(new BridgeCommandCodec.Status(requestId, epoch, BridgeCommandCodec.Stage.EXPIRED));
                             return;
                         }
@@ -533,7 +536,7 @@ public final class OperationalWatchService extends Service implements Operationa
                 var request = new FindMyPhoneIpcCodec.Request(epoch,
                         java.util.UUID.nameUUIDFromBytes(token.getBytes(StandardCharsets.UTF_8)).toString(), 1,
                         new FindMyLocalDeviceCodec.PlaySoundRequest(unixMs / 1000.0, behavior),
-                        SystemClock.elapsedRealtime() + 10_000);
+                        BridgeClock.elapsedRealtime() + 10_000);
                 if (!service.phone.phonePingAllowed(request, service.rootInput)) return;
                 String probePair = java.util.UUID.nameUUIDFromBytes(
                         ("PROBE:" + service.sessionPairing).getBytes(StandardCharsets.UTF_8)).toString();
@@ -603,9 +606,10 @@ public final class OperationalWatchService extends Service implements Operationa
 
     @Override public void log(String line) {
         String entry = BridgeJournal.entry(line);
-        CompanionSessionState.log(entry);
         try { BridgeJournal.append(this, entry); }
         catch (IOException error) { android.util.Log.e("WatchBridge", "Journal write failed"); }
+        if (BridgeJournal.isHighFrequencyNoise(entry)) return;
+        CompanionSessionState.log(entry);
         // No Activity reference is retained by the service.
         sendBroadcast(new Intent(UI_EVENT).setPackage(getPackageName()).putExtra("entry", entry)
                 .putExtra("running", !stopping).putExtra("connected", connected));

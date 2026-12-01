@@ -1207,15 +1207,23 @@ final class HalTransportSession {
                 if (waited) log("HCI ACL CREDIT RESUMED: " + aclCredits.summary());
                 byte[] acl = fragments.get(index);
                 if (suppressPacketBytes(label)) {
-                    log(String.format(
-                            Locale.US,
-                            "%s TX: cid=0x%04X fragment=%d/%d "
-                                    + "aclBytes=%d; bytes logged=false",
-                            label,
-                            cid,
-                            index + 1,
-                            fragments.size(),
-                            acl.length));
+                    boolean routineNormalTx = !ModernIdsSessionRunner.WIRE_VERBOSE
+                            && label != null
+                            && (label.startsWith("NORMAL IDS RX")
+                                    || label.startsWith("NORMAL ERTM KEEPALIVE")
+                                    || label.startsWith("NORMAL LINK DIRECTOR CONTROL")
+                                    || label.startsWith("STALE FLOW RESET"));
+                    if (!routineNormalTx) {
+                        log(String.format(
+                                Locale.US,
+                                "%s TX: cid=0x%04X fragment=%d/%d "
+                                        + "aclBytes=%d; bytes logged=false",
+                                label,
+                                cid,
+                                index + 1,
+                                fragments.size(),
+                                acl.length));
+                    }
                 } else {
                     log(String.format(
                             Locale.US,
@@ -1256,7 +1264,8 @@ final class HalTransportSession {
         return label != null
                 && (label.contains("PRIVATE-NOTIFIES")
                 || label.contains("SMP")
-                || label.contains("NORMAL"));
+                || label.contains("NORMAL")
+                || label.contains("STALE FLOW RESET"));
     }
 
     HciCodec.CommandComplete sendCommandComplete(

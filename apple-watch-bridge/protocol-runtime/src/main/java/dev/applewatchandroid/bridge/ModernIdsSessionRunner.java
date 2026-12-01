@@ -15,6 +15,8 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
  * over the authenticated normal-link ERTM pipe.
  */
 final class ModernIdsSessionRunner {
+    static final boolean WIRE_VERBOSE =
+            "true".equalsIgnoreCase(System.getProperty("watch.wire.verbose"));
     private final HalTransportSession session;
     NormalLinkIdsSessionBridge activeIdsBridge;
     IdsBootstrapState activeIdsBootstrap;
@@ -402,18 +404,27 @@ final class ModernIdsSessionRunner {
             }
             activeIdsBridge =
                     bridge;
-            L2capErtmSession.diagnosticLogger =
-                    ProtocolHost::log;
-            NormalLinkPipeSession.diagnosticLogger =
-                    ProtocolHost::log;
-            NetworkRelayPacketCodec.diagnosticLogger =
-                    ProtocolHost::log;
-            IdsIpv6TcpRouter.diagnosticLogger =
-                    ProtocolHost::log;
-            Ipv6TcpStream.diagnosticLogger =
-                    ProtocolHost::log;
-            IdsPortMap.diagnosticLogger =
-                    ProtocolHost::log;
+            if (WIRE_VERBOSE) {
+                L2capErtmSession.diagnosticLogger =
+                        ProtocolHost::log;
+                NormalLinkPipeSession.diagnosticLogger =
+                        ProtocolHost::log;
+                NetworkRelayPacketCodec.diagnosticLogger =
+                        ProtocolHost::log;
+                IdsIpv6TcpRouter.diagnosticLogger =
+                        ProtocolHost::log;
+                Ipv6TcpStream.diagnosticLogger =
+                        ProtocolHost::log;
+                IdsPortMap.diagnosticLogger =
+                        ProtocolHost::log;
+            } else {
+                L2capErtmSession.diagnosticLogger = null;
+                NormalLinkPipeSession.diagnosticLogger = null;
+                NetworkRelayPacketCodec.diagnosticLogger = null;
+                IdsIpv6TcpRouter.diagnosticLogger = null;
+                Ipv6TcpStream.diagnosticLogger = null;
+                IdsPortMap.diagnosticLogger = null;
+            }
             IdsServiceConnectorCoordinator.diagnosticLogger =
                     ProtocolHost::log;
             PairedSyncCodec.diagnosticLogger =
@@ -725,11 +736,12 @@ final class ModernIdsSessionRunner {
             session.postCommit.pollActivationProxy(remoteCid);
             pollInitialWifiSync(remoteCid);
             session.postCommit.pumpStoredTwoWayPreferences(remoteCid);
+            drainOutboundAppMessages(remoteCid);
             if (activeIdsBridge != null) {
+                flushPendingIdsFrames(remoteCid);
                 session.normalLink.sendNormalFrames(remoteCid, activeIdsBridge.pollLinkDirectorAnnouncements(
                         System.nanoTime() / 1_000_000L), "NORMAL LINK DIRECTOR CONTROL");
             }
-            drainOutboundAppMessages(remoteCid);
             long sliceMs =
                     pendingNanoSetup
                             ? 80L
@@ -908,7 +920,7 @@ final class ModernIdsSessionRunner {
                 NormalLinkIdsSessionBridge.Output output =
                         activeIdsBridge.acceptErtmFrame(
                                 l2cap.payload);
-                if (!output.ertmFrames().isEmpty() || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
+                if (WIRE_VERBOSE || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
                     log(String.format(
                             java.util.Locale.US,
                             "[LiveIds] acceptFrame: rxPayload=%d -> ertmFrames=%d idsEvents=%d passthroughIp=%d",

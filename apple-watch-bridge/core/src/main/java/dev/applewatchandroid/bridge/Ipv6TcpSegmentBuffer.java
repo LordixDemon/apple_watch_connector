@@ -93,7 +93,7 @@ final class Ipv6TcpSegmentBuffer {
         pendingSendBytes += bytes.length;
     }
 
-    /** Keep application byte ordering while the peer's advertised window is full. */
+    /** Keep application byte ordering while avoiding sender-side silly window syndrome. */
     long drainPendingSend(
             long sendUnacknowledged,
             long sendNext,
@@ -102,26 +102,34 @@ final class Ipv6TcpSegmentBuffer {
             int peerMss,
             List<byte[]> output) {
         while (!pendingSend.isEmpty()) {
-            long available = Math.max(0L, (long) peerWindow
-                    - distance32(sendUnacknowledged, sendNext));
+            long inFlight = distance32(sendUnacknowledged, sendNext);
+            long available = Math.max(0L, (long) peerWindow - inFlight);
             if (available == 0) {
                 return sendNext;
             }
-            byte[] bytes = pendingSend.peekFirst();
-            int length =
-                    (int) Math.min(available, Math.min(
-                            peerMss,
-                            bytes.length - pendingSendOffset));
-            byte[] payload =
-                    Arrays.copyOfRange(
-                            bytes,
-                            pendingSendOffset,
-                            pendingSendOffset + length);
-            long segmentEnd =
-                    add32(
-                            sendNext,
-                            length);
+            if (inFlight > 0
+                    && pendingSendBytes > available
+                    && available < peerMss
+                    && available < (peerWindow / 2)) {
+                return sendNext;
+            }
+            int targetLength = (int) Math.min(available, Math.min(peerMss, pendingSendBytes));
+            byte[] payload = new byte[targetLength];
+            int copied = 0;
             try {
+                while (copied < targetLength && !pendingSend.isEmpty()) {
+                    byte[] head = pendingSend.peekFirst();
+                    int take = Math.min(targetLength - copied, head.length - pendingSendOffset);
+                    System.arraycopy(head, pendingSendOffset, payload, copied, take);
+                    copied += take;
+                    pendingSendOffset += take;
+                    pendingSendBytes -= take;
+                    if (pendingSendOffset == head.length) {
+                        wipe(pendingSend.removeFirst());
+                        pendingSendOffset = 0;
+                    }
+                }
+                long segmentEnd = add32(sendNext, copied);
                 output.add(
                         encodeAndRetain(
                                 sendNext,
@@ -132,15 +140,8 @@ final class Ipv6TcpSegmentBuffer {
                                 payload,
                                 segmentEnd));
                 sendNext = segmentEnd;
-                pendingSendOffset += length;
-                pendingSendBytes -= length;
-                if (pendingSendOffset == bytes.length) {
-                    wipe(pendingSend.removeFirst());
-                    pendingSendOffset = 0;
-                }
             } finally {
-                wipe(
-                        payload);
+                wipe(payload);
             }
         }
         return sendNext;

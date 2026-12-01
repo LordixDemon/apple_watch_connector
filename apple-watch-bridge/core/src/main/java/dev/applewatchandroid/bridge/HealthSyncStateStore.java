@@ -37,10 +37,22 @@ final class HealthSyncStateStore {
     static String sourceFor(UUID persistent) {
         return "com.apple.health."+persistent.toString().toUpperCase(Locale.ROOT);
     }
+    private static final java.util.Set<String> PRODUCTS_23S620 = java.util.Set.of(
+            "Watch6,6", "Watch6,7", "Watch6,8", "Watch6,9",
+            "Watch6,10", "Watch6,11", "Watch6,12", "Watch6,13",
+            "Watch6,14", "Watch6,15", "Watch6,16", "Watch6,17", "Watch6,18",
+            "Watch7,1", "Watch7,2", "Watch7,3", "Watch7,4", "Watch7,5",
+            "Watch7,8", "Watch7,9", "Watch7,10", "Watch7,11", "Watch7,12", "Watch7,13"
+    );
+
     static boolean isSupportedProfile(String product, String build) {
-        return ("Watch7,5".equals(product) && "23S303".equals(build))
-                || ("Watch6,9".equals(product) && "23S620".equals(build))
-                || ("Watch7,13".equals(product) && "23S620".equals(build));
+        if ("23S303".equals(build)) {
+            return "Watch7,5".equals(product);
+        }
+        if (NativeHealthTypeCatalog.BUILD_23S620.equals(build)) {
+            return product != null && PRODUCTS_23S620.contains(product);
+        }
+        return false;
     }
     /** Exact verified target profiles only. Unknown firmware never inherits this contract. */
     State initialize(UUID pair, UUID local, UUID peer, UUID nativePairing, String product, String build, Supplier<UUID> healthUuid) throws IOException {
@@ -63,6 +75,18 @@ final class HealthSyncStateStore {
             State old=require(pair,local,peer);
             if(old.phase==Phase.REMOTE_FINISHED || old.epoch!=null && old.epoch.equals(epoch)) {
                 throw new IllegalStateException("Health Restore already prepared in this epoch or remotely finished");
+            }
+            State next=new State(pair,local,peer,old.registry,old.version,old.persistent,old.health,old.source,
+                    Math.addExact(old.revision,1),Phase.PREPARED,session,message,epoch,1,deadline);
+            save(next); return next;
+        }
+    }
+    /** Explicit manual retry after a terminal non-finished outcome (EXPIRED/UNKNOWN/REMOTE_ABORT) in the same epoch. */
+    State prepareRetry(UUID pair, UUID local, UUID peer, UUID epoch, long deadline, UUID session, UUID message) throws IOException {
+        synchronized(LOCK) {
+            State old=require(pair,local,peer);
+            if(old.phase==Phase.REMOTE_FINISHED || old.pending()) {
+                throw new IllegalStateException("Health Restore is already pending or remotely finished");
             }
             State next=new State(pair,local,peer,old.registry,old.version,old.persistent,old.health,old.source,
                     Math.addExact(old.revision,1),Phase.PREPARED,session,message,epoch,1,deadline);

@@ -235,4 +235,15 @@ public class SoftwareUpdateSessionTest {
             assertEquals("MADownloadNotConnectedToInternet", maInfo.diagnostic());
         }
     }
+
+    @Test public void stateReplyWithoutDescriptorKeyClearsDescriptorAndReportsIdle() throws Exception {
+        try (var session = session(temporary.newFolder().toPath(), "23S303")) {
+            state(session, 3, descriptor("24R365", true), NOW);
+            String id = UUID.randomUUID().toString();
+            session.queued(id, session.prepare("UPDATE_QUERY", NOW + 1));
+            assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of("ManagerState", 1L)), id, NOW + 1));
+            assertEquals("IDLE", snapshot(session).get("phase"));
+            assertNull(snapshot(session).get("targetBuild"));
+        }
+    }
 }

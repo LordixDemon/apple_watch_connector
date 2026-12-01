@@ -31,7 +31,9 @@ final class NativeHealthObjectCodec {
             if(identifier.unknownFields()!=0 || identifier.string(1)!=null || entity==null)return null;
             if(entity==11)return NativeHealthChangesCodec.Schema.SOURCE;
             if(entity==13)return NativeHealthChangesCodec.Schema.DEVICE;
-            if(entity==2 || entity==4 || entity==5 || entity==19)return NativeHealthChangesCodec.Schema.OBJECT_COLLECTION;
+            if(entity==1 || entity==2 || entity==4 || entity==5 || entity==18
+                    || entity==19 || entity==52 || entity==53 || entity==69)
+                return NativeHealthChangesCodec.Schema.OBJECT_COLLECTION;
             if(entity==16 || entity==17)return NativeHealthChangesCodec.Schema.DOMAIN_DICTIONARY;
             return null;
         }

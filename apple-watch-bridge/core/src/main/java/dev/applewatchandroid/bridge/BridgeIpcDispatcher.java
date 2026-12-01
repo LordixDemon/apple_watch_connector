@@ -245,7 +245,9 @@ public final class BridgeIpcDispatcher {
         }
     }
     record HealthSummaryObservation(UUID pair, UUID epoch, long observedAt,
-                                    HealthObservationSummary.Snapshot snapshot) {
+                                    HealthObservationSummary.Snapshot snapshot,
+                                    HealthDashboardProjector.Snapshot dashboard,
+                                    String dashboardJson) {
         @Override public String toString() { return "Health summary observation (values withheld)"; }
     }
     interface OnHealthSummaryListener { void onHealthSummaryChanged(); }
@@ -259,7 +261,16 @@ public final class BridgeIpcDispatcher {
     void removeHealthSummaryListener(OnHealthSummaryListener listener) { healthSummaryListeners.remove(listener); }
     void observeHealthSummary(UUID pair, UUID epoch, HealthObservationSummary.Snapshot snapshot) {
         if (!isConnected || pair == null || epoch == null || snapshot == null) return;
-        healthSummary = new HealthSummaryObservation(pair, epoch, System.currentTimeMillis(), snapshot);
+        healthSummary = new HealthSummaryObservation(pair, epoch, System.currentTimeMillis(), snapshot, null, null);
+        for (OnHealthSummaryListener listener : healthSummaryListeners) {
+            try { listener.onHealthSummaryChanged(); } catch (RuntimeException ignored) { }
+        }
+    }
+    void observeHealthDashboard(UUID pair, UUID epoch, HealthDashboardProjector.Snapshot dashboard) {
+        if (!isConnected || pair == null || epoch == null || dashboard == null) return;
+        String json = HealthDashboardJsonCodec.encode(dashboard);
+        healthSummary = new HealthSummaryObservation(
+                pair, epoch, System.currentTimeMillis(), dashboard.observationSummary(), dashboard, json);
         for (OnHealthSummaryListener listener : healthSummaryListeners) {
             try { listener.onHealthSummaryChanged(); } catch (RuntimeException ignored) { }
         }

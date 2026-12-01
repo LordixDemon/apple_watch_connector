@@ -37,6 +37,10 @@ final class HealthSleepAggregator {
         @Override public String toString() { return "Health sleep day window (values withheld)"; }
     }
 
+    record StageSegment(int stageCode, long startMs, long endMs) {
+        @Override public String toString() { return "Health sleep segment (values withheld)"; }
+    }
+
     record SleepSessionSummary(
             boolean sleepPresent,
             boolean inBedPresent,
@@ -61,7 +65,8 @@ final class HealthSleepAggregator {
             Map<Long, Integer> stageRuns,
             int sleepDayBoundaryHour,
             String wakeDateIso,
-            String boundaryStartDateIso
+            String boundaryStartDateIso,
+            List<StageSegment> segments
     ) {
         boolean corePresent() { return coreMinutes > 0 || stageRuns.getOrDefault(3L, 0) > 0; }
         boolean deepPresent() { return deepMinutes > 0 || stageRuns.getOrDefault(4L, 0) > 0; }
@@ -105,7 +110,8 @@ final class HealthSleepAggregator {
                     0, totalRows, unclassifiedRows,
                     Collections.emptyMap(), Collections.emptyMap(),
                     NativeHealthSleepCatalog.SLEEP_DAY_BOUNDARY_HOUR,
-                    null, null
+                    null, null,
+                    Collections.emptyList()
             );
         }
     }
@@ -200,6 +206,10 @@ final class HealthSleepAggregator {
         int overlapMinutes = 0;
         Map<Long, Integer> stageRuns = new TreeMap<>();
         NativeHealthSleepCatalog.Stage previousPrevailing = null;
+        List<StageSegment> segments = new ArrayList<>();
+        int curSegStage = -1;
+        long curSegStartMs = 0L;
+        long curSegEndMs = 0L;
 
         List<Span> minuteAllSpans = new ArrayList<>();
         @SuppressWarnings("unchecked")
@@ -240,6 +250,10 @@ final class HealthSleepAggregator {
             if (minuteAllSpans.isEmpty()) {
                 uncoveredMinutes++;
                 previousPrevailing = null;
+                if (curSegStage >= 1 && curSegEndMs > curSegStartMs) {
+                    segments.add(new StageSegment(curSegStage, curSegStartMs, curSegEndMs));
+                }
+                curSegStage = -1;
                 continue;
             }
 
@@ -270,10 +284,32 @@ final class HealthSleepAggregator {
                     stageRuns.merge(prevailing.code(), 1, Integer::sum);
                 }
                 previousPrevailing = prevailing;
+                long slotStartMs = NativeHealthSleepCatalog.toEpochMillis(slotStart);
+                long slotEndMs = NativeHealthSleepCatalog.toEpochMillis(slotEnd);
+                if (curSegStage == bestCode && slotStartMs <= curSegEndMs + 1000L) {
+                    curSegEndMs = Math.max(curSegEndMs, slotEndMs);
+                } else {
+                    if (curSegStage >= 1 && curSegEndMs > curSegStartMs) {
+                        segments.add(new StageSegment(curSegStage, curSegStartMs, curSegEndMs));
+                    }
+                    curSegStage = bestCode;
+                    curSegStartMs = slotStartMs;
+                    curSegEndMs = slotEndMs;
+                }
             } else {
                 uncoveredMinutes++;
                 previousPrevailing = null;
+                if (curSegStage >= 1 && curSegEndMs > curSegStartMs) {
+                    segments.add(new StageSegment(curSegStage, curSegStartMs, curSegEndMs));
+                }
+                curSegStage = -1;
             }
+        }
+        if (curSegStage >= 1 && curSegEndMs > curSegStartMs) {
+            segments.add(new StageSegment(curSegStage, curSegStartMs, curSegEndMs));
+        }
+        if (segments.size() > 256) {
+            segments = new ArrayList<>(segments.subList(segments.size() - 256, segments.size()));
         }
 
         // Compute InBed union independently for any InBed interval intersecting the session window.
@@ -335,7 +371,8 @@ final class HealthSleepAggregator {
                 Collections.unmodifiableMap(stageRuns),
                 NativeHealthSleepCatalog.SLEEP_DAY_BOUNDARY_HOUR,
                 wakeDateIso,
-                boundaryDateIso
+                boundaryDateIso,
+                Collections.unmodifiableList(segments)
         );
     }
 

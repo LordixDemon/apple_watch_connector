@@ -71,4 +71,31 @@ public final class ShoesProxyCodecTest {
         assertEquals("com.apple.private.alloy.appsyncconduit.v2",
                 AppSyncConduitCodec.TOPIC);
     }
+
+    @Test
+    public void parsesMultiTlvShoesHeaderAndDescribesInvalidWithoutLeakingNames() {
+        byte[] base = ShoesProxyCodec.encodeHeader("updates.cdn-apple.com", 443, "com.apple.mobileassetd");
+        byte[] extraTlv = new byte[]{0x04, 0x00, 0x02, 0x01, 0x02};
+        int newHeaderLen = (((base[0] & 0xff) << 8) | (base[1] & 0xff)) + extraTlv.length;
+        byte[] extended = new byte[base.length + extraTlv.length];
+        System.arraycopy(base, 0, extended, 0, base.length);
+        System.arraycopy(extraTlv, 0, extended, base.length, extraTlv.length);
+        extended[0] = (byte) ((newHeaderLen >>> 8) & 0xff);
+        extended[1] = (byte) (newHeaderLen & 0xff);
+
+        ShoesProxyCodec.ParseResult result = ShoesProxyCodec.parse(extended);
+        assertEquals(ShoesProxyCodec.ParseStatus.COMPLETE, result.status);
+        try (ShoesProxyCodec.Header parsed = result.header) {
+            assertEquals("updates.cdn-apple.com", parsed.host);
+            assertEquals(443, parsed.port);
+            assertEquals("com.apple.mobileassetd", parsed.service);
+        }
+
+        byte[] wrongVersion = base.clone();
+        wrongVersion[2] = 9;
+        String summary = ShoesProxyCodec.describeInvalid(wrongVersion);
+        assertTrue(summary.contains("ver=9"));
+        assertFalse(summary.contains("apple"));
+        assertFalse(summary.contains("mobileassetd"));
+    }
 }
