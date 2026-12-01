@@ -244,6 +244,33 @@ public final class BridgeIpcDispatcher {
             try { listener.onPhoneFindStateChanged(); } catch (RuntimeException ignored) { }
         }
     }
+    record HealthSummaryObservation(UUID pair, UUID epoch, long observedAt,
+                                    HealthObservationSummary.Snapshot snapshot) {
+        @Override public String toString() { return "Health summary observation (values withheld)"; }
+    }
+    interface OnHealthSummaryListener { void onHealthSummaryChanged(); }
+    private final CopyOnWriteArrayList<OnHealthSummaryListener> healthSummaryListeners = new CopyOnWriteArrayList<>();
+    private volatile HealthSummaryObservation healthSummary;
+    HealthSummaryObservation healthSummary(UUID pair, UUID epoch) {
+        var value = healthSummary;
+        return isConnected && value != null && value.pair().equals(pair) && value.epoch().equals(epoch) ? value : null;
+    }
+    void addHealthSummaryListener(OnHealthSummaryListener listener) { healthSummaryListeners.addIfAbsent(listener); }
+    void removeHealthSummaryListener(OnHealthSummaryListener listener) { healthSummaryListeners.remove(listener); }
+    void observeHealthSummary(UUID pair, UUID epoch, HealthObservationSummary.Snapshot snapshot) {
+        if (!isConnected || pair == null || epoch == null || snapshot == null) return;
+        healthSummary = new HealthSummaryObservation(pair, epoch, System.currentTimeMillis(), snapshot);
+        for (OnHealthSummaryListener listener : healthSummaryListeners) {
+            try { listener.onHealthSummaryChanged(); } catch (RuntimeException ignored) { }
+        }
+    }
+    void clearHealthSummary() {
+        if (healthSummary == null) return;
+        healthSummary = null;
+        for (OnHealthSummaryListener listener : healthSummaryListeners) {
+            try { listener.onHealthSummaryChanged(); } catch (RuntimeException ignored) { }
+        }
+    }
 
     private BridgeIpcDispatcher() {
     }
@@ -345,6 +372,7 @@ public final class BridgeIpcDispatcher {
         if (!connected) watchSettings.clear();
         if (!connected) { pigments.clear(); pigmentMirror = null; }
         if (!connected) { monograms.clear(); monogramMirror = null; }
+        if (!connected) { healthSummary = null; }
         for (OnDeviceStateListener l : stateListeners) {
             try {
                 l.onConnectionStateChanged(connected, deviceName);

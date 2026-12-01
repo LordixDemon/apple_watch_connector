@@ -3,15 +3,20 @@ package dev.applewatchandroid.bridge;
 /** Generated from Watch7,5 23S303 HealthKit; type/unit schema, not grants or support. */
 final class NativeHealthTypeCatalog {
     static final String BUILD="23S303";
+    static final String BUILD_23S620="23S620";
+    static final long CODE_SLEEP_ANALYSIS=63L;
     static final String IMAGE_SHA256="9fc7eb9ef066d2d35ef41f48f703557667bcdbc36d79be369bd0aa3674e63253";
     record Definition(int code,String identifier,String typeClass,String sampleClass,String canonicalUnit) {
         boolean quantity() { return "HKQuantityType".equals(typeClass); }
         boolean category() { return "HKCategoryType".equals(typeClass); }
     }
     private NativeHealthTypeCatalog() { }
+    static boolean isSupportedBuild(String build) {
+        return BUILD.equals(build) || BUILD_23S620.equals(build);
+    }
     /** Preserve full-width code; holes/foreign builds are unknown, never narrowed or defaulted. */
     static Definition lookup(String build,Long code) {
-        if((!BUILD.equals(build) && !"23S620".equals(build)) || code==null || code<0 || code>=TYPES.length)return null;
+        if(!isSupportedBuild(build) || code==null || code<0 || code>=TYPES.length)return null;
         return TYPES[code.intValue()];
     }
     private static final Definition[] TYPES=new Definition[342];

@@ -31,7 +31,7 @@ final class NativeHealthObjectCodec {
             if(identifier.unknownFields()!=0 || identifier.string(1)!=null || entity==null)return null;
             if(entity==11)return NativeHealthChangesCodec.Schema.SOURCE;
             if(entity==13)return NativeHealthChangesCodec.Schema.DEVICE;
-            if(entity==2 || entity==4 || entity==5)return NativeHealthChangesCodec.Schema.OBJECT_COLLECTION;
+            if(entity==2 || entity==4 || entity==5 || entity==19)return NativeHealthChangesCodec.Schema.OBJECT_COLLECTION;
             if(entity==16 || entity==17)return NativeHealthChangesCodec.Schema.DOMAIN_DICTIONARY;
             return null;
         }
@@ -50,6 +50,14 @@ final class NativeHealthObjectCodec {
     record SampleHeader(UUID uuid,Long dataType,Double startReferenceSeconds,Double endReferenceSeconds) {
         boolean structurallyComplete() {
             return uuid!=null && dataType!=null && startReferenceSeconds!=null && endReferenceSeconds!=null
+                    && Double.isFinite(startReferenceSeconds) && Double.isFinite(endReferenceSeconds)
+                    && startReferenceSeconds<=endReferenceSeconds;
+        }
+        /** Tombstones (entity 19 / HDCodableDeletedSample) always require a UUID; timestamps are optional. */
+        boolean deletionStructurallyComplete() {
+            if(uuid==null)return false;
+            if(startReferenceSeconds==null && endReferenceSeconds==null)return true;
+            return startReferenceSeconds!=null && endReferenceSeconds!=null
                     && Double.isFinite(startReferenceSeconds) && Double.isFinite(endReferenceSeconds)
                     && startReferenceSeconds<=endReferenceSeconds;
         }
@@ -77,7 +85,10 @@ final class NativeHealthObjectCodec {
         int complete=0,opaque=0;
         for(int field:new int[]{3,4,5,9})for(var value:object.children(field)) {
             var samples=value.children(1);
-            if(!samples.isEmpty() && header(samples.get(0)).structurallyComplete())complete++;
+            if(!samples.isEmpty()) {
+                var header=header(samples.get(0));
+                if(field==9 ? header.deletionStructurallyComplete() : header.structurallyComplete())complete++;
+            }
         }
         for(int field:OPAQUE_COLLECTION_FIELDS)opaque+=object.byteCount(field);
         byte[] generated=object.bytes(18);

@@ -52,6 +52,15 @@ final class HealthObservationDatabase {
         return new ReadSummary(counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],counts[7],counts[8]);
     }
 
+    /** Deduplicated, tombstone-retired projection including sleep-stage aggregation. */
+    HealthObservationSummary.Snapshot summarize(UUID pair,UUID local,UUID peer,
+                                                NativeHealthSyncCodec.Identity identity,
+                                                String build,java.time.ZoneId zone) throws Exception {
+        var builder=new HealthObservationSummary.Builder(build,zone);
+        visit(pair,local,peer,identity,builder::accept);
+        return builder.build();
+    }
+
     /** Callback record lifetime ends on return. Consumers publish only after this method succeeds. */
     void visit(UUID pair,UUID local,UUID peer,NativeHealthSyncCodec.Identity identity,Visitor visitor) throws Exception {
         validateScope(pair,local,peer,identity);
@@ -124,7 +133,10 @@ final class HealthObservationDatabase {
                                 var sample=object.children(field).get(item).children(1);
                                 if(sample.isEmpty())throw new IllegalArgumentException("Missing Health sample");
                                 var header=NativeHealthObjectCodec.header(sample.get(0));
-                                if(!header.structurallyComplete())throw new IllegalArgumentException("Incomplete Health sample header");
+                                boolean complete=field==9
+                                        ? header.deletionStructurallyComplete()
+                                        : header.structurallyComplete();
+                                if(!complete)throw new IllegalArgumentException("Incomplete Health sample header");
                                 add(rows,cipher,scope,field==3 ? "CATEGORY" : field==4 ? "QUANTITY" : "DELETED",
                                         uuid(header.uuid()),original,field,item);
                             }

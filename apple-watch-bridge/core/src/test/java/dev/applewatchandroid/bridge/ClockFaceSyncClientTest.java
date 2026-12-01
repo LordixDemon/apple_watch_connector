@@ -116,6 +116,69 @@ public final class ClockFaceSyncClientTest {
         assertTrue(OperationalCommandPolicy.isAllowed("REQUEST_FACE_COLLECTION"));
         assertFalse(OperationalCommandPolicy.isAllowed("REQUEST_FACE_COLLECTION\nRESET"));
     }
+
+    @Test public void mutationReadbackBypassesFullRequestCooldownExactlyOnceAndPreservesManualCooldown() throws Exception {
+        Path root = temporary.newFolder().toPath();
+        ClockFaceSyncClient client = new ClockFaceSyncClient(root, PAIR);
+        var initial = ClockFaceSyncHeaderCodec.decode(client.reserveHeader(NOW, true));
+        assertEquals(1, initial.sequence());
+        // Manual full request within 60s must still be blocked.
+        assertThrows(IllegalArgumentException.class, () -> client.reserveHeader(NOW + 5_000, true));
+
+        UUID watch = UUID.randomUUID();
+        UUID epoch = UUID.randomUUID();
+        var plan = ClockFaceDeltaPlan.duplicate(ClockFaceDeltaPlanTest.baseline(),
+                ClockFaceDeltaProtocolTest.FACE, ClockFaceDeltaProtocolTest.NEW_FACE);
+        try (var delta = new ClockFaceDeltaSession(UUID.fromString(PAIR), epoch, watch, "P2026-10-06T04:30:00.000", plan, 0)) {
+            // Cannot reserve readback before wire phases reach READBACK_WAIT.
+            assertThrows(IllegalStateException.class, () -> client.reserveMutationReadbackHeader(NOW + 5_000, delta, 0));
+
+            // Advance delta through 0x66 -> 0x67 -> 0x69 to READBACK_WAIT.
+            byte[] hStart = client.reserveHeader(NOW + 1_000, false);
+            delta.prepare(hStart, 1);
+            UUID idStart = UUID.randomUUID();
+            delta.sent(idStart, 2);
+            assertTrue(delta.response(IdsApplicationRoute.CLOCKFACE_SYNC_SERVICE, 4, idStart,
+                    ClockFaceDeltaProtocolTest.reply(0x66, "P2026-10-06T04:30:00.000", watch, true, false, false, 0), NOW + 1_000, 3));
+
+            byte[] hBatch = client.reserveHeader(NOW + 2_000, false);
+            delta.prepare(hBatch, 4);
+            UUID idBatch = UUID.randomUUID();
+            delta.sent(idBatch, 5);
+            assertTrue(delta.response(IdsApplicationRoute.CLOCKFACE_SYNC_SERVICE, 4, idBatch,
+                    ClockFaceDeltaProtocolTest.reply(0x67, "P2026-10-06T04:30:00.000", watch, true, false, false, 0), NOW + 2_000, 6));
+
+            byte[] hEnd = client.reserveHeader(NOW + 3_000, false);
+            delta.prepare(hEnd, 7);
+            UUID idEnd = UUID.randomUUID();
+            delta.sent(idEnd, 8);
+            assertTrue(delta.response(IdsApplicationRoute.CLOCKFACE_SYNC_SERVICE, 4, idEnd,
+                    ClockFaceDeltaProtocolTest.reply(0x69, "P2026-10-06T04:30:00.000", watch, true, false, false, 0), NOW + 3_000, 9));
+            assertEquals(ClockFaceDeltaSession.Stage.READBACK_WAIT, delta.stage());
+
+            // Foreign pair client must be rejected.
+            ClockFaceSyncClient foreignClient = new ClockFaceSyncClient(root, UUID.randomUUID().toString());
+            assertThrows(IllegalStateException.class, () -> foreignClient.reserveMutationReadbackHeader(NOW + 5_000, delta, 10));
+
+            // Single post-mutation confirmation readback succeeds inside the 60s window!
+            var readback = ClockFaceSyncHeaderCodec.decode(
+                    new ClockFaceSyncClient(root, PAIR).reserveMutationReadbackHeader(NOW + 5_000, delta, 10));
+            assertEquals(5, readback.sequence());
+            assertEquals(initial.peer(), readback.peer());
+            assertEquals(NOW + 5_000 + 60_000, new ClockFaceSyncClient(root, PAIR).earliestFullRequestMs());
+
+            // Second readback reservation for the same delta session is refused (strictly single-shot).
+            assertThrows(IllegalStateException.class,
+                    () -> new ClockFaceSyncClient(root, PAIR).reserveMutationReadbackHeader(NOW + 6_000, delta, 11));
+
+            // Subsequent manual full request must wait full 60s from the readback timestamp.
+            assertThrows(IllegalArgumentException.class,
+                    () -> new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 64_999, true));
+            var manualAfterCooldown = ClockFaceSyncHeaderCodec.decode(
+                    new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 65_000, true));
+            assertEquals(6, manualAfterCooldown.sequence());
+        }
+    }
     private static byte[] fixture() throws Exception {
         try (var input = ClockFaceSyncClientTest.class.getResourceAsStream("/clockface-353-start.bin")) { return input.readAllBytes(); }
     }

@@ -1564,5 +1564,63 @@
         "type": "String"
       }
     }
+  },
+  "nativeFaceBuiltInSlot": "Built-in",
+  "@nativeFaceBuiltInSlot": {
+    "description": "Trailing label for an internal-only watch face complication slot that has no published providers."
+  },
+  "nativeFaceBuiltInSlotHint": "Set on Apple Watch",
+  "@nativeFaceBuiltInSlotHint": {
+    "description": "Subtitle explaining that an internal-only watch face complication slot cannot be changed from Companion."
+  },
+  "sleepStages": "SLEEP STAGES",
+  "@sleepStages": {
+    "description": "Section header for the observed sleep stage breakdown card."
+  },
+  "sleepAsleep": "Time Asleep",
+  "@sleepAsleep": {
+    "description": "Label for total asleep duration."
+  },
+  "sleepAwake": "Awake",
+  "@sleepAwake": {
+    "description": "Sleep analysis stage label for Awake."
+  },
+  "sleepCore": "Core",
+  "@sleepCore": {
+    "description": "Sleep analysis stage label for Core sleep."
+  },
+  "sleepDeep": "Deep",
+  "@sleepDeep": {
+    "description": "Sleep analysis stage label for Deep sleep."
+  },
+  "sleepRem": "REM",
+  "@sleepRem": {
+    "description": "Sleep analysis stage label for REM sleep."
+  },
+  "sleepUnspecified": "Asleep (Unspecified)",
+  "@sleepUnspecified": {
+    "description": "Sleep analysis stage label for AsleepUnspecified."
+  },
+  "sleepInBed": "In Bed",
+  "@sleepInBed": {
+    "description": "Label for In Bed duration union."
+  },
+  "sleepCoverageGapNote": "{minutes} min uncovered in session window",
+  "@sleepCoverageGapNote": {
+    "description": "Transparency note showing uncovered minutes inside the sleep session window.",
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "sleepOverlapNote": "{minutes} min overlapping stage rows resolved",
+  "@sleepOverlapNote": {
+    "description": "Transparency note showing overlapping stage minutes resolved via prevailing stage.",
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
   }
 }

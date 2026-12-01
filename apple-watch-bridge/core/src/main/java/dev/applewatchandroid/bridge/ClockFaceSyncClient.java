@@ -17,13 +17,31 @@ final class ClockFaceSyncClient {
         this.pair = pair; file = root.resolve(pair).resolve("client-state.bplist");
     }
     synchronized byte[] reserveHeader(long unixMs, boolean fullRequest) throws IOException {
+        return reserveHeader(unixMs, fullRequest, false);
+    }
+    /**
+     * Reserves a single post-mutation confirmation readback header for an active delta session
+     * that has already reached {@link ClockFaceDeltaSession.Stage#READBACK_WAIT}.
+     * Bypasses only the 60-second spacing gate between full collection requests while preserving
+     * monotonic sequence numbers, client-state schema v1, and cooldown for subsequent manual reads.
+     */
+    synchronized byte[] reserveMutationReadbackHeader(long unixMs, ClockFaceDeltaSession delta, long elapsedMs) throws IOException {
+        if (delta == null || !pair.equals(delta.pair.toString()) || !delta.canReserveReadback(elapsedMs)) {
+            throw new IllegalStateException("Mutation readback requires active READBACK_WAIT delta for same pair");
+        }
+        byte[] header = reserveHeader(unixMs, true, true);
+        delta.markReadbackReserved();
+        return header;
+    }
+    private byte[] reserveHeader(long unixMs, boolean fullRequest, boolean mutationReadback) throws IOException {
         State state = read();
         if (unixMs <= ClockFaceSyncHeaderCodec.APPLE_EPOCH_MS || state.sequence == Long.MAX_VALUE
-                || fullRequest && state.lastRequest != 0 && (unixMs < state.lastRequest || unixMs - state.lastRequest < 60_000)) {
+                || (fullRequest && !mutationReadback && state.lastRequest != 0
+                        && (unixMs < state.lastRequest || unixMs - state.lastRequest < 60_000))) {
             throw new IllegalArgumentException("Clockface request rate/time/counter limit");
         }
         state.sequence++;
-        if (fullRequest) state.lastRequest = unixMs;
+        if (fullRequest) state.lastRequest = Math.max(state.lastRequest, unixMs);
         byte[] header = ClockFaceSyncHeaderCodec.header(state.peer, state.generation, state.sequence, unixMs, state.clocks);
         save(state);
         return header;

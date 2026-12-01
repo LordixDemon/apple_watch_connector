@@ -764,4 +764,45 @@ void main() {
       expect(malformed.complicationCatalog, isEmpty);
     },
   );
+  test(
+    'Internal-only slot families (100/101/106) are distinguished from mixed editable slots like [104, 3]',
+    () async {
+      final templates = await NativeFaceGallery.load();
+      final modular = templates.firstWhere(
+        (t) => t.family == 'type:whistler-digital',
+      );
+      final california = templates.firstWhere(
+        (t) => t.family == 'type:california',
+      );
+      final memoji = templates.firstWhere(
+        (t) => t.family == 'bundle:com.apple.NTKCollieFaceBundle',
+      );
+      expect(
+        NativeFaceOptions.isInternalOnlySlot('date', template: modular),
+        true,
+      );
+      expect(
+        NativeFaceOptions.isInternalOnlySlot('top left', template: modular),
+        false,
+      );
+      expect(
+        NativeFaceOptions.isInternalOnlySlot(
+          'subdial top',
+          template: california,
+        ),
+        true,
+      );
+      // Mixed [104, 3] bottom slot accepts published family 3 providers.
+      expect(
+        NativeFaceOptions.isInternalOnlySlot('bottom', template: memoji),
+        false,
+      );
+      expect(
+        NativeFaceOptions.isInternalOnlySlot('date', template: memoji),
+        true,
+      );
+      // Legacy faces without declared slotFamilies remain editable.
+      expect(NativeFaceOptions.isInternalOnlySlot('date'), false);
+    },
+  );
 }

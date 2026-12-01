@@ -562,5 +562,17 @@
   "watchConnectionSubtitle": "配对、重连以及查看 Bridge 连接状态",
   "includeLegacyWatches": "包含旧款 Apple Watch (watchOS 1–9)",
   "includeLegacyWatchesSubtitle": "实验性支持旧款手表的配对策略 1–3。",
-  "legacyStrategyBadge": "旧版 {strategy}"
+  "legacyStrategyBadge": "旧版 {strategy}",
+  "nativeFaceBuiltInSlot": "内置",
+  "nativeFaceBuiltInSlotHint": "在 Apple Watch 上设置",
+  "sleepStages": "睡眠阶段",
+  "sleepAsleep": "睡眠时长",
+  "sleepAwake": "清醒",
+  "sleepCore": "核心睡眠",
+  "sleepDeep": "深度睡眠",
+  "sleepRem": "快速动眼 (REM)",
+  "sleepUnspecified": "睡眠（未分级）",
+  "sleepInBed": "卧床时间",
+  "sleepCoverageGapNote": "睡眠时段内有 {minutes} 分钟无记录",
+  "sleepOverlapNote": "已合并 {minutes} 分钟重叠阶段记录"
 }

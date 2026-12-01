@@ -63,6 +63,28 @@ abstract final class NativeFaceOptions {
         _ => slot,
       };
 
+  /// Internal NanoTimeKit complication families (100=date, 101=monogram,
+  /// 104=internal large utility, 106=subdial-top) that watchOS never publishes
+  /// through the WidgetComplications catalog.
+  static const Set<int> internalOnlyFamilies = {100, 101, 104, 106};
+
+  /// True when a slot declares one or more families and every declared family
+  /// is internal-only (no published provider family). Mixed slots such as
+  /// `bottom: [104, 3]` return false because family 3 accepts published
+  /// complication providers.
+  static bool isInternalOnlySlot(
+    String slot, {
+    NativeWatchFace? face,
+    NativeFaceTemplate? template,
+  }) {
+    final families = template != null
+        ? template.slotFamilies[slot]
+        : (face == null ? null : slotFamilies(face.bundle, slot, face: face));
+    return families != null &&
+        families.isNotEmpty &&
+        families.every(internalOnlyFamilies.contains);
+  }
+
   /// NTKLeghornFace._complicationSlotDescriptors, 23S303, 0x2113c4928–0x2113c49b8.
   /// The center uses a multi-family descriptor and needs separate evidence.
   static List<int>? slotFamilies(

@@ -562,5 +562,17 @@
   "watchConnectionSubtitle": "Сопряжение, переподключение и статус Bridge",
   "includeLegacyWatches": "Старые часы Apple Watch (watchOS 1–9)",
   "includeLegacyWatchesSubtitle": "Экспериментальная поддержка стратегий 1–3 для ранних моделей.",
-  "legacyStrategyBadge": "Устаревшая {strategy}"
+  "legacyStrategyBadge": "Устаревшая {strategy}",
+  "nativeFaceBuiltInSlot": "Встроенный",
+  "nativeFaceBuiltInSlotHint": "Настраивается на Apple Watch",
+  "sleepStages": "ФАЗЫ СНА",
+  "sleepAsleep": "Время во сне",
+  "sleepAwake": "Бодрствование",
+  "sleepCore": "Основной",
+  "sleepDeep": "Глубокий",
+  "sleepRem": "Быстрый (REM)",
+  "sleepUnspecified": "Сон (без фаз)",
+  "sleepInBed": "В постели",
+  "sleepCoverageGapNote": "{minutes} мин без данных внутри окна сна",
+  "sleepOverlapNote": "{minutes} мин пересечений фаз разрешено"
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/watch_device.dart';
 import '../models/health_metrics.dart';
+import '../models/sleep_summary.dart';
 import '../models/phone_find_state.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
@@ -20,6 +21,7 @@ class WatchObservationController extends ChangeNotifier {
   WatchDevice _device;
   HealthMetrics _health = HealthMetrics.initial();
   bool _hasHealthObservation = false;
+  SleepSummary? _sleep;
   PhoneFindState _phoneFind = const PhoneFindState();
   NotificationRelayState _notifications = const NotificationRelayState();
   SoftwareUpdateState _softwareUpdate = const SoftwareUpdateState();
@@ -39,6 +41,7 @@ class WatchObservationController extends ChangeNotifier {
     _phoneFind = bridge.phoneFindState;
     _notifications = bridge.notifications;
     _softwareUpdate = bridge.softwareUpdate;
+    _sleep = bridge.sleepSummary;
     _nativeSettings = bridge.nativeSettings;
     _monogram = bridge.monogramPreferences;
     _pigmentPreferences = bridge.pigmentPreferences;
@@ -50,6 +53,8 @@ class WatchObservationController extends ChangeNotifier {
   WatchDevice get device => _device;
   HealthMetrics get health => _health;
   bool get hasHealthObservation => _hasHealthObservation;
+  SleepSummary? get sleep => _sleep;
+  bool get hasSleepObservation => _sleep != null;
   PhoneFindState get phoneFind => _phoneFind;
   NotificationRelayState get notifications => _notifications;
   SoftwareUpdateState get softwareUpdate => _softwareUpdate;
@@ -67,6 +72,7 @@ class WatchObservationController extends ChangeNotifier {
     _device = _device.copyWith(isConnected: false);
     _notifications = _notifications.disconnected();
     _softwareUpdate = const SoftwareUpdateState();
+    _sleep = null;
     _pigmentPreferences = const NativePigmentPreferences.unknown();
     _monogram = const NativeMonogramPreferences.unknown();
     _pigmentMirror = null;
@@ -89,7 +95,8 @@ class WatchObservationController extends ChangeNotifier {
             _pigmentMirror != state.pigmentMirror ||
             _phoneFind != state.phoneFind ||
             _notifications != state.notifications ||
-            _softwareUpdate != state.softwareUpdate;
+            _softwareUpdate != state.softwareUpdate ||
+            _sleep != state.sleep;
         if (!changed) return;
         _device = state.device;
         _faceCollection = state.faces;
@@ -101,6 +108,7 @@ class WatchObservationController extends ChangeNotifier {
         _phoneFind = state.phoneFind;
         _notifications = state.notifications;
         _softwareUpdate = state.softwareUpdate;
+        _sleep = state.sleep;
         _changed();
       }),
     );

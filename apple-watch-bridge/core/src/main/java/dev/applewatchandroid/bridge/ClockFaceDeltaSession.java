@@ -19,6 +19,7 @@ final class ClockFaceDeltaSession implements AutoCloseable {
     private int batchIndex;
     private long deadline, lastNow, endUnixMs;
     private boolean packetPrepared;
+    private boolean readbackReserved;
     private boolean closed;
 
     ClockFaceDeltaSession(UUID pair, UUID epoch, UUID watchPeer, String session, ClockFaceDeltaPlan plan, long elapsedMs) {
@@ -33,6 +34,16 @@ final class ClockFaceDeltaSession implements AutoCloseable {
     String face() { return plan.face; }
     ClockFaceDeltaPlan.Kind kind() { return plan.kind; }
     boolean terminal() { return stage == Stage.APPLIED || stage == Stage.REJECTED || stage == Stage.UNKNOWN; }
+
+    boolean canReserveReadback(long elapsedMs) {
+        tick(elapsedMs);
+        return !closed && stage == Stage.READBACK_WAIT && !readbackReserved;
+    }
+
+    void markReadbackReserved() {
+        if (closed || stage != Stage.READBACK_WAIT || readbackReserved) throw invalid();
+        readbackReserved = true;
+    }
 
     byte[] prepare(byte[] header, long elapsedMs) {
         tick(elapsedMs);

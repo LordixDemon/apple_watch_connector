@@ -17,6 +17,7 @@ import '../services/native_face_gallery.dart';
 import '../services/native_pigment_favorites.dart';
 
 import '../models/health_metrics.dart';
+import '../models/sleep_summary.dart';
 import '../models/phone_find_state.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
@@ -178,6 +179,8 @@ class WatchProvider extends ChangeNotifier {
   WatchSettings get settings => _settings;
   HealthMetrics get health => _observations.health;
   bool get hasHealthObservation => _observations.hasHealthObservation;
+  SleepSummary? get sleep => _observations.sleep;
+  bool get hasSleepObservation => _observations.hasSleepObservation;
   List<WatchFace> get localFaceDesigns => _faces.designs;
   List<WatchFace> get remoteFaces => _faces.remote;
   bool get isLoading => _isLoading;

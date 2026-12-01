@@ -354,9 +354,9 @@ final class ModernIdsAppServiceBridge {
                     }
                 } finally { HalTransportSession.wipe(header); HalTransportSession.wipe(packet); }
             } else if (stage == ClockFaceDeltaSession.Stage.READBACK_WAIT && !runner.clockFaceDeltaReadRequested
-                    && clockFaceReceiver().unfinishedSessionForRecovery() == null
-                    && System.currentTimeMillis() >= clockFaceClient().earliestFullRequestMs()) {
-                byte[] header = clockFaceClient().reserveHeader(System.currentTimeMillis(), true);
+                    && clockFaceReceiver().unfinishedSessionForRecovery() == null) {
+                byte[] header = clockFaceClient().reserveMutationReadbackHeader(
+                        System.currentTimeMillis(), runner.clockFaceDelta, BridgeClock.elapsedRealtime());
                 byte[] packet = null;
                 try {
                     packet = ClockFaceSyncHeaderCodec.fullRequest(header);

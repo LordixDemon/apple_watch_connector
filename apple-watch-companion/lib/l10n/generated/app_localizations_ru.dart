@@ -1911,4 +1911,44 @@ class AppLocalizationsRu extends AppLocalizations {
   String legacyStrategyBadge(String strategy) {
     return 'Устаревшая $strategy';
   }
+
+  @override
+  String get nativeFaceBuiltInSlot => 'Встроенный';
+
+  @override
+  String get nativeFaceBuiltInSlotHint => 'Настраивается на Apple Watch';
+
+  @override
+  String get sleepStages => 'ФАЗЫ СНА';
+
+  @override
+  String get sleepAsleep => 'Время во сне';
+
+  @override
+  String get sleepAwake => 'Бодрствование';
+
+  @override
+  String get sleepCore => 'Основной';
+
+  @override
+  String get sleepDeep => 'Глубокий';
+
+  @override
+  String get sleepRem => 'Быстрый (REM)';
+
+  @override
+  String get sleepUnspecified => 'Сон (без фаз)';
+
+  @override
+  String get sleepInBed => 'В постели';
+
+  @override
+  String sleepCoverageGapNote(int minutes) {
+    return '$minutes мин без данных внутри окна сна';
+  }
+
+  @override
+  String sleepOverlapNote(int minutes) {
+    return '$minutes мин пересечений фаз разрешено';
+  }
 }

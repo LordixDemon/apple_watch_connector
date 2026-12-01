@@ -425,8 +425,16 @@ final class OperationalHealthController implements AutoCloseable {
                             +" finiteCanonicalValues="+read.canonicalValues()+" finiteOriginalValues="+read.originalValues()
                             +" originalUnits="+read.originalUnits()+" categoryValues="+read.categoryValues()
                             +" unrecognizedSamples="+read.unrecognizedSamples()
-                            +" pairingBuildMatchesSchema="+NativeHealthTypeCatalog.BUILD.equals(context.peerBuild)
+                            +" pairingBuildMatchesSchema="+NativeHealthTypeCatalog.isSupportedBuild(context.peerBuild)
                             +"; original observations only; units not converted; values/UUIDs logged=false; no grants/anchors.");
+                    if(NativeHealthTypeCatalog.isSupportedBuild(context.peerBuild)) {
+                        var projection=database.summarize(context.pair,context.local,context.peer,identity,
+                                context.peerBuild,java.time.ZoneId.systemDefault());
+                        log(projection.toLogLine());
+                        if(host.connected() && epoch.equals(host.epoch())) {
+                            BridgeIpcDispatcher.getInstance().observeHealthSummary(context.pair,epoch,projection);
+                        }
+                    }
                     if(host.context().getDatabasePath("health-defaults-mirror-v1.db").isFile()) {
                         var defaults=new HealthDefaultsDatabase(host.context()).visit(context.pair,context.local,context.peer,
                                 identity,context.peerBuild,record->{ });
@@ -492,6 +500,7 @@ final class OperationalHealthController implements AutoCloseable {
     }
 
     void disconnect() {
+        BridgeIpcDispatcher.getInstance().clearHealthSummary();
         disconnectHealthSession();
         healthRegistryObservation = null;
         healthPeerEpoch = null;

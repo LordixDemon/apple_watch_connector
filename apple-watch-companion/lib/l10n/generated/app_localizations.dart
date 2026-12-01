@@ -3484,6 +3484,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Legacy {strategy}'**
   String legacyStrategyBadge(String strategy);
+
+  /// Trailing label for an internal-only watch face complication slot that has no published providers.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get nativeFaceBuiltInSlot;
+
+  /// Subtitle explaining that an internal-only watch face complication slot cannot be changed from Companion.
+  ///
+  /// In en, this message translates to:
+  /// **'Set on Apple Watch'**
+  String get nativeFaceBuiltInSlotHint;
+
+  /// Section header for the observed sleep stage breakdown card.
+  ///
+  /// In en, this message translates to:
+  /// **'SLEEP STAGES'**
+  String get sleepStages;
+
+  /// Label for total asleep duration.
+  ///
+  /// In en, this message translates to:
+  /// **'Time Asleep'**
+  String get sleepAsleep;
+
+  /// Sleep analysis stage label for Awake.
+  ///
+  /// In en, this message translates to:
+  /// **'Awake'**
+  String get sleepAwake;
+
+  /// Sleep analysis stage label for Core sleep.
+  ///
+  /// In en, this message translates to:
+  /// **'Core'**
+  String get sleepCore;
+
+  /// Sleep analysis stage label for Deep sleep.
+  ///
+  /// In en, this message translates to:
+  /// **'Deep'**
+  String get sleepDeep;
+
+  /// Sleep analysis stage label for REM sleep.
+  ///
+  /// In en, this message translates to:
+  /// **'REM'**
+  String get sleepRem;
+
+  /// Sleep analysis stage label for AsleepUnspecified.
+  ///
+  /// In en, this message translates to:
+  /// **'Asleep (Unspecified)'**
+  String get sleepUnspecified;
+
+  /// Label for In Bed duration union.
+  ///
+  /// In en, this message translates to:
+  /// **'In Bed'**
+  String get sleepInBed;
+
+  /// Transparency note showing uncovered minutes inside the sleep session window.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes} min uncovered in session window'**
+  String sleepCoverageGapNote(int minutes);
+
+  /// Transparency note showing overlapping stage minutes resolved via prevailing stage.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes} min overlapping stage rows resolved'**
+  String sleepOverlapNote(int minutes);
 }
 
 class _AppLocalizationsDelegate

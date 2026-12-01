@@ -21,7 +21,8 @@ import java.util.UUID;
 public final class CompanionBridgeService extends Service implements BridgeIpcDispatcher.OnDeviceStateListener,
         BridgeIpcDispatcher.OnOperationStatusListener, BridgeIpcDispatcher.OnPhoneFindStateListener,
         BridgeIpcDispatcher.OnWatchSettingsListener, BridgeIpcDispatcher.OnClockFacesListener,
-        BridgeIpcDispatcher.OnPigmentPreferencesListener, BridgeIpcDispatcher.OnMonogramPreferencesListener {
+        BridgeIpcDispatcher.OnPigmentPreferencesListener, BridgeIpcDispatcher.OnMonogramPreferencesListener,
+        BridgeIpcDispatcher.OnHealthSummaryListener {
     private static final String COMPANION = "dev.applewatchandroid.companion.apple_watch_companion";
     private static final int SUBSCRIBE = 1, GET_STATE = 2, COMMAND = 3;
     private static final int RESPONSE = 101, STATE = 102;
@@ -55,6 +56,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().addClockFacesListener(this);
         BridgeIpcDispatcher.getInstance().addPigmentPreferencesListener(this);
         BridgeIpcDispatcher.getInstance().addMonogramPreferencesListener(this);
+        BridgeIpcDispatcher.getInstance().addHealthSummaryListener(this);
     }
 
     @Override public IBinder onBind(Intent intent) { return endpoint.getBinder(); }
@@ -350,6 +352,31 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 state.putLong("pigmentPreferenceObservedAt", pigments.observedAt());
                 if (pigments.names() != null) state.putStringArrayList("pigmentPreferenceNames", new java.util.ArrayList<>(pigments.names()));
             }
+            var health = dispatcher.healthSummary(UUID.fromString(pair), epoch);
+            if (health != null && health.snapshot().sleep().sleepPresent()) {
+                var sleep = health.snapshot().sleep();
+                state.putBoolean("sleepPresent", true);
+                state.putLong("sleepObservedAt", health.observedAt());
+                state.putLong("sleepSessionStartMs", sleep.sessionStartMs());
+                state.putLong("sleepSessionEndMs", sleep.sessionEndMs());
+                state.putInt("sleepAsleepMinutes", sleep.asleepMinutes());
+                state.putInt("sleepAwakeMinutes", sleep.awakeMinutes());
+                state.putInt("sleepCoreMinutes", sleep.coreMinutes());
+                state.putInt("sleepDeepMinutes", sleep.deepMinutes());
+                state.putInt("sleepRemMinutes", sleep.remMinutes());
+                state.putInt("sleepUnspecifiedMinutes", sleep.asleepUnspecifiedMinutes());
+                state.putBoolean("sleepInBedPresent", sleep.inBedPresent());
+                if (sleep.inBedPresent() && sleep.inBedMinutes() != null) {
+                    state.putInt("sleepInBedMinutes", sleep.inBedMinutes());
+                }
+                state.putInt("sleepWindowMinutes", sleep.windowMinutes());
+                state.putInt("sleepMaskedUnionMinutes", sleep.maskedUnionMinutes());
+                state.putInt("sleepWindowUncoveredMinutes", sleep.uncoveredMinutes());
+                state.putInt("sleepStageOverlapMinutes", sleep.overlapMinutes());
+                state.putInt("sleepDayBoundaryHour", sleep.sleepDayBoundaryHour());
+                if (sleep.wakeDateIso() != null) state.putString("sleepWakeDate", sleep.wakeDateIso());
+                if (sleep.boundaryStartDateIso() != null) state.putString("sleepBoundaryStartDate", sleep.boundaryStartDateIso());
+            }
         }
         for (var entry : dispatcher.watchSettings().entrySet()) {
             var value = entry.getValue();
@@ -544,6 +571,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     @Override public void onClockFacesChanged() { publishState(); }
     @Override public void onPigmentPreferencesChanged() { publishState(); }
     @Override public void onMonogramPreferencesChanged() { publishState(); }
+    @Override public void onHealthSummaryChanged() { publishState(); }
     @Override public void onOperationStatus(BridgeCommandCodec.Status status) {
         main.post(() -> {
             Bundle receipt = response(status.id().toString(), status.stage().name());
@@ -562,6 +590,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().removeClockFacesListener(this);
         BridgeIpcDispatcher.getInstance().removePigmentPreferencesListener(this);
         BridgeIpcDispatcher.getInstance().removeMonogramPreferencesListener(this);
+        BridgeIpcDispatcher.getInstance().removeHealthSummaryListener(this);
         for (IBinder binder : new java.util.ArrayList<>(clients.keySet())) remove(binder);
         main.removeCallbacksAndMessages(null);
         super.onDestroy();

@@ -1910,4 +1910,44 @@ class AppLocalizationsEn extends AppLocalizations {
   String legacyStrategyBadge(String strategy) {
     return 'Legacy $strategy';
   }
+
+  @override
+  String get nativeFaceBuiltInSlot => 'Built-in';
+
+  @override
+  String get nativeFaceBuiltInSlotHint => 'Set on Apple Watch';
+
+  @override
+  String get sleepStages => 'SLEEP STAGES';
+
+  @override
+  String get sleepAsleep => 'Time Asleep';
+
+  @override
+  String get sleepAwake => 'Awake';
+
+  @override
+  String get sleepCore => 'Core';
+
+  @override
+  String get sleepDeep => 'Deep';
+
+  @override
+  String get sleepRem => 'REM';
+
+  @override
+  String get sleepUnspecified => 'Asleep (Unspecified)';
+
+  @override
+  String get sleepInBed => 'In Bed';
+
+  @override
+  String sleepCoverageGapNote(int minutes) {
+    return '$minutes min uncovered in session window';
+  }
+
+  @override
+  String sleepOverlapNote(int minutes) {
+    return '$minutes min overlapping stage rows resolved';
+  }
 }

@@ -42,7 +42,11 @@ final class HealthObservationRecord implements AutoCloseable {
                 if(item>=children.size())throw new IllegalArgumentException("Invalid Health observation item");
                 selected=children.get(item);
                 var samples=selected.children(1);
-                if(samples.size()!=1 || !NativeHealthObjectCodec.header(samples.get(0)).structurallyComplete())
+                var header=samples.size()==1 ? NativeHealthObjectCodec.header(samples.get(0)) : null;
+                boolean complete=header!=null && ("DELETED".equals(kind)
+                        ? header.deletionStructurallyComplete()
+                        : header.structurallyComplete());
+                if(!complete)
                     throw new IllegalArgumentException("Incomplete Health observation sample");
             }
             var record=new HealthObservationRecord(kind,root,selected);

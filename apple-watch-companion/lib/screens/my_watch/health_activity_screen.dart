@@ -1,6 +1,7 @@
 import '../../l10n/strings.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
+import '../../models/sleep_summary.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
@@ -16,13 +17,23 @@ class HealthActivityScreen extends StatelessWidget {
     return ratio.clamp(0.0, 1.0).toDouble();
   }
 
+  static String _formatMinutes(int minutes) {
+    if (minutes <= 0) return '0m';
+    final hours = minutes ~/ 60;
+    final rem = minutes % 60;
+    if (hours == 0) return '${rem}m';
+    if (rem == 0) return '${hours}h';
+    return '${hours}h ${rem}m';
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<WatchProvider>();
     final settings = provider.settings;
+    final sleep = provider.sleep;
     final s = Strings.of(context);
 
-    if (!provider.hasHealthObservation) {
+    if (!provider.hasHealthObservation && sleep == null) {
       return CupertinoPageScaffold(
         navigationBar: CupertinoNavigationBar(middle: Text(s.activityHealth)),
         child: SafeArea(
@@ -51,9 +62,10 @@ class HealthActivityScreen extends StatelessWidget {
           children: [
             const SizedBox(height: 12),
 
-            // --- Live Health & Activity Rings Telemetry Card ---
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+            if (provider.hasHealthObservation) ...[
+              // --- Live Health & Activity Rings Telemetry Card ---
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Container(
                 padding: const EdgeInsets.all(18),
                 decoration: BoxDecoration(
@@ -251,7 +263,12 @@ class HealthActivityScreen extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+              const SizedBox(height: 16),
+            ],
+            if (sleep != null) ...[
+              _buildSleepStagesCard(context, sleep, s),
+              const SizedBox(height: 16),
+            ],
             IosListSection(
               header: s.activityRings,
               children: [
@@ -356,6 +373,141 @@ class HealthActivityScreen extends StatelessWidget {
                 ),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSleepStagesCard(
+    BuildContext context,
+    SleepSummary sleep,
+    AppLocalizations s,
+  ) {
+    final totalStageMinutes =
+        sleep.deepMinutes +
+        sleep.coreMinutes +
+        sleep.remMinutes +
+        sleep.awakeMinutes +
+        sleep.unspecifiedMinutes;
+    final denominator = totalStageMinutes > 0 ? totalStageMinutes : 1;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: IosColors.secondaryGroupedBackground,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: IosColors.separator.withValues(alpha: 0.5),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  s.sleepStages,
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                Text(
+                  '${s.sleepAsleep}: ${_formatMinutes(sleep.asleepMinutes)}',
+                  style: const TextStyle(
+                    color: IosColors.label,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            _buildRingBar(
+              s.sleepDeep,
+              _formatMinutes(sleep.deepMinutes),
+              _safeProgress(sleep.deepMinutes, denominator),
+              IosColors.systemIndigo,
+            ),
+            const SizedBox(height: 10),
+            _buildRingBar(
+              s.sleepCore,
+              _formatMinutes(sleep.coreMinutes),
+              _safeProgress(sleep.coreMinutes, denominator),
+              IosColors.systemBlue,
+            ),
+            const SizedBox(height: 10),
+            _buildRingBar(
+              s.sleepRem,
+              _formatMinutes(sleep.remMinutes),
+              _safeProgress(sleep.remMinutes, denominator),
+              IosColors.systemTeal,
+            ),
+            const SizedBox(height: 10),
+            _buildRingBar(
+              s.sleepAwake,
+              _formatMinutes(sleep.awakeMinutes),
+              _safeProgress(sleep.awakeMinutes, denominator),
+              IosColors.systemOrange,
+            ),
+            if (sleep.unspecifiedMinutes > 0) ...[
+              const SizedBox(height: 10),
+              _buildRingBar(
+                s.sleepUnspecified,
+                _formatMinutes(sleep.unspecifiedMinutes),
+                _safeProgress(sleep.unspecifiedMinutes, denominator),
+                IosColors.systemPurple,
+              ),
+            ],
+            if (sleep.inBedMinutes case final inBed?) ...[
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    s.sleepInBed,
+                    style: const TextStyle(
+                      color: IosColors.secondaryLabel,
+                      fontSize: 13,
+                    ),
+                  ),
+                  Text(
+                    _formatMinutes(inBed),
+                    style: const TextStyle(
+                      color: IosColors.label,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            if (sleep.uncoveredMinutes > 0) ...[
+              const SizedBox(height: 10),
+              Text(
+                s.sleepCoverageGapNote(sleep.uncoveredMinutes),
+                style: const TextStyle(
+                  color: IosColors.systemOrange,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+            if (sleep.overlapMinutes > 0) ...[
+              const SizedBox(height: 4),
+              Text(
+                s.sleepOverlapNote(sleep.overlapMinutes),
+                style: const TextStyle(
+                  color: IosColors.secondaryLabel,
+                  fontSize: 12,
+                ),
+              ),
+            ],
           ],
         ),
       ),

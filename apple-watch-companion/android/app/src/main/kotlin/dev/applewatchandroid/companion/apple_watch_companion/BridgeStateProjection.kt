@@ -10,7 +10,7 @@ internal object BridgeStateProjection {
         put("features", mapOf(
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
-            "health" to false, "appManagement" to false))
+            "health" to data.getBoolean("sleepPresent", false), "appManagement" to false))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
         put("wifiAvailable", true)
@@ -118,6 +118,20 @@ internal object BridgeStateProjection {
         }
         data.getStringArrayList("pigmentPreferenceNames")?.let {
             if (it.size <= 1023) put("pigmentPreferenceNames", it.toList())
+        }
+        if (data.containsKey("sleepPresent")) put("sleepPresent", data.getBoolean("sleepPresent"))
+        if (data.containsKey("sleepInBedPresent")) put("sleepInBedPresent", data.getBoolean("sleepInBedPresent"))
+        for (key in listOf("sleepObservedAt", "sleepSessionStartMs", "sleepSessionEndMs")) {
+            if (data.containsKey(key)) put(key, data.getLong(key))
+        }
+        for (key in listOf("sleepAsleepMinutes", "sleepAwakeMinutes", "sleepCoreMinutes",
+                "sleepDeepMinutes", "sleepRemMinutes", "sleepUnspecifiedMinutes", "sleepInBedMinutes",
+                "sleepWindowMinutes", "sleepMaskedUnionMinutes", "sleepWindowUncoveredMinutes",
+                "sleepStageOverlapMinutes", "sleepDayBoundaryHour")) {
+            if (data.containsKey(key)) put(key, data.getInt(key))
+        }
+        for (key in listOf("sleepWakeDate", "sleepBoundaryStartDate")) {
+            data.getString(key)?.let { put(key, it) }
         }
     }
 

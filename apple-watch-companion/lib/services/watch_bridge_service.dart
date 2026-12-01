@@ -12,6 +12,7 @@ import '../models/health_metrics.dart';
 import '../models/phone_find_state.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
+import '../models/sleep_summary.dart';
 import '../models/native_watch_settings.dart';
 import '../models/native_pigment_preferences.dart';
 import '../models/native_pigment_mirror.dart';
@@ -45,6 +46,8 @@ class WatchBridgeService with BridgeCommands {
   SoftwareUpdateState _softwareUpdate = const SoftwareUpdateState();
   @override
   SoftwareUpdateState get softwareUpdate => _softwareUpdate;
+  SleepSummary? _sleepSummary;
+  SleepSummary? get sleepSummary => _sleepSummary;
   final StreamController<NativeWatchSettings> _nativeSettingsController =
       StreamController<NativeWatchSettings>.broadcast();
   NativeWatchSettings _nativeSettings = const NativeWatchSettings();
@@ -162,6 +165,7 @@ class WatchBridgeService with BridgeCommands {
     _phoneFindState = observation.phoneFind;
     _notifications = observation.notifications;
     _softwareUpdate = observation.softwareUpdate;
+    _sleepSummary = observation.sleep;
     if (pigmentsChanged) _pigmentPreferences = observation.pigments;
     _pigmentMirror = observation.pigmentMirror;
     _connectionController.add(_connectionState);

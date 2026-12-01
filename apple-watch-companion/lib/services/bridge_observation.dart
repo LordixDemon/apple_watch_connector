@@ -11,6 +11,7 @@ import '../models/watch_connection_state.dart';
 import '../models/watch_model_catalog.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
+import '../models/sleep_summary.dart';
 
 /// One connection publication decoded before any of its projections are emitted.
 final class BridgeObservation {
@@ -24,6 +25,7 @@ final class BridgeObservation {
   final PhoneFindState phoneFind;
   final NotificationRelayState notifications;
   final SoftwareUpdateState softwareUpdate;
+  final SleepSummary? sleep;
 
   const BridgeObservation(
     this.device,
@@ -36,6 +38,7 @@ final class BridgeObservation {
     this.monogramMirror,
     this.notifications = const NotificationRelayState(),
     this.softwareUpdate = const SoftwareUpdateState(),
+    this.sleep,
   ]);
 
   factory BridgeObservation.decode(Map data, {NativeFaceCollection? faces}) {
@@ -82,6 +85,7 @@ final class BridgeObservation {
       NativeMonogramMirror.fromBridge(data),
       NotificationRelayState.fromBridge(data),
       softwareUpdate,
+      SleepSummary.fromBridge(data),
     );
   }
 }

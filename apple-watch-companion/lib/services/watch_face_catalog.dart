@@ -3,6 +3,11 @@ import 'package:flutter/cupertino.dart';
 import '../models/watch_face.dart';
 import '../theme/ios_colors.dart';
 
+/// Static showcase previews for the local Watch Face gallery.
+///
+/// Preview fills such as [ComplicationItem.battery] are visual placeholders
+/// only and do not represent published watchOS complication providers
+/// (`WidgetComplications`); see `docs/WATCH_FACES_23S620_SLOT_GEOMETRY.md`.
 class WatchFaceCatalog {
   WatchFaceCatalog._();
 

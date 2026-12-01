@@ -1802,4 +1802,44 @@ class AppLocalizationsZh extends AppLocalizations {
   String legacyStrategyBadge(String strategy) {
     return '旧版 $strategy';
   }
+
+  @override
+  String get nativeFaceBuiltInSlot => '内置';
+
+  @override
+  String get nativeFaceBuiltInSlotHint => '在 Apple Watch 上设置';
+
+  @override
+  String get sleepStages => '睡眠阶段';
+
+  @override
+  String get sleepAsleep => '睡眠时长';
+
+  @override
+  String get sleepAwake => '清醒';
+
+  @override
+  String get sleepCore => '核心睡眠';
+
+  @override
+  String get sleepDeep => '深度睡眠';
+
+  @override
+  String get sleepRem => '快速动眼 (REM)';
+
+  @override
+  String get sleepUnspecified => '睡眠（未分级）';
+
+  @override
+  String get sleepInBed => '卧床时间';
+
+  @override
+  String sleepCoverageGapNote(int minutes) {
+    return '睡眠时段内有 $minutes 分钟无记录';
+  }
+
+  @override
+  String sleepOverlapNote(int minutes) {
+    return '已合并 $minutes 分钟重叠阶段记录';
+  }
 }

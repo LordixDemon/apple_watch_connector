@@ -75,12 +75,14 @@ final class LinuxHealthController implements AutoCloseable {
     private int quantitySamples;
     private int categorySamples;
     private int workoutSamples;
+    private int deletedSamples;
     private int unknownFields;
 
     private Integer batteryPercentage;
     private Boolean batteryCharging;
     private long batteryUpdatedAtMs;
 
+    private final HealthSampleDeduplicator sampleDeduplicator = new HealthSampleDeduplicator();
     private final Map<String, MetricSample> latestMetrics = new LinkedHashMap<>();
     private final Map<String, CategorySample> latestCategories = new LinkedHashMap<>();
     private final Map<String, Map<UUID, CumulativeSample>> cumulativeByType = new LinkedHashMap<>();
@@ -459,6 +461,7 @@ final class LinuxHealthController implements AutoCloseable {
                     quantitySamples += counts.quantitySamples();
                     categorySamples += counts.categorySamples();
                     workoutSamples += counts.workoutSamples();
+                    deletedSamples += counts.deletedSamples();
                     unknownFields += counts.unknownFields();
                     if (schema == NativeHealthChangesCodec.Schema.OBJECT_COLLECTION) {
                         for (var qty : object.children(4)) {
@@ -466,6 +469,9 @@ final class LinuxHealthController implements AutoCloseable {
                         }
                         for (var cat : object.children(3)) {
                             extractCategory(cat, peerBuild);
+                        }
+                        for (var del : object.children(9)) {
+                            extractDeleted(del);
                         }
                     }
                 } catch (IllegalArgumentException ignored) {
@@ -528,6 +534,10 @@ final class LinuxHealthController implements AutoCloseable {
                     .computeIfAbsent(def.identifier(), k -> new HashMap<>())
                     .put(header.uuid(), new CumulativeSample(displayVal, displayUnit, tsMs));
         }
+        sampleDeduplicator.addQuantity(
+                header.uuid(), header.dataType(),
+                header.startReferenceSeconds(), header.endReferenceSeconds(),
+                canonical, originalVal, originalUnit);
     }
 
     private void extractCategory(NativeHealthChangesCodec.Node cat, String peerBuild) {
@@ -539,11 +549,26 @@ final class LinuxHealthController implements AutoCloseable {
         if (def == null || !def.category()) return;
         Long catVal = cat.int64(2);
         if (catVal == null) return;
+        sampleDeduplicator.addCategory(
+                header.uuid(), header.dataType(),
+                header.startReferenceSeconds(), header.endReferenceSeconds(),
+                catVal);
         long tsMs = Math.round((header.endReferenceSeconds() + APPLE_EPOCH_OFFSET_SEC) * 1000.0);
         CategorySample prev = latestCategories.get(def.identifier());
         if (prev == null || header.endReferenceSeconds() >= prev.endRefSec) {
             latestCategories.put(def.identifier(), new CategorySample(
                     def.identifier(), catVal, tsMs, header.endReferenceSeconds()));
+        }
+    }
+
+    private void extractDeleted(NativeHealthChangesCodec.Node del) {
+        var samples = del.children(1);
+        if (samples.isEmpty()) return;
+        var header = NativeHealthObjectCodec.header(samples.get(0));
+        if (!header.deletionStructurallyComplete()) return;
+        sampleDeduplicator.addDeleted(header.uuid(), header.dataType());
+        for (var map : cumulativeByType.values()) {
+            map.remove(header.uuid());
         }
     }
 
@@ -555,6 +580,9 @@ final class LinuxHealthController implements AutoCloseable {
             }
             ZoneId zone = ZoneId.systemDefault();
             long startOfTodayMs = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli();
+            HealthSampleDeduplicator.Result dedup = sampleDeduplicator.finish();
+            HealthSleepAggregator.SleepSessionSummary sleep =
+                    HealthSleepAggregator.aggregate(dedup.sleepCategories(), zone);
 
             StringBuilder sb = new StringBuilder();
             sb.append('{');
@@ -569,7 +597,50 @@ final class LinuxHealthController implements AutoCloseable {
             sb.append(",\"quantitySamples\":").append(quantitySamples);
             sb.append(",\"categorySamples\":").append(categorySamples);
             sb.append(",\"workoutSamples\":").append(workoutSamples);
+            sb.append(",\"deletedSamples\":").append(deletedSamples);
             sb.append(",\"unknownFields\":").append(unknownFields);
+            sb.append(",\"deduplication\":{")
+                    .append("\"uniqueSamples\":").append(dedup.uniqueActiveSamples())
+                    .append(",\"storedRowDuplicates\":").append(dedup.storedRowDuplicates())
+                    .append(",\"sleepRowDuplicates\":").append(dedup.sleepRowDuplicates())
+                    .append(",\"tombstones\":").append(dedup.tombstones())
+                    .append(",\"tombstoneSleepRows\":").append(dedup.tombstoneSleepRows())
+                    .append(",\"retiredStoredSamples\":").append(dedup.retiredStoredSamples())
+                    .append(",\"retiredSleepSamples\":").append(dedup.retiredSleepSamples())
+                    .append('}');
+
+            sb.append(",\"sleep\":");
+            if (sleep.sleepPresent()) {
+                sb.append('{')
+                        .append("\"present\":true")
+                        .append(",\"sessionStartMs\":").append(sleep.sessionStartMs())
+                        .append(",\"sessionEndMs\":").append(sleep.sessionEndMs())
+                        .append(",\"asleepMinutes\":").append(sleep.asleepMinutes())
+                        .append(",\"awakeMinutes\":").append(sleep.awakeMinutes())
+                        .append(",\"coreMinutes\":").append(sleep.coreMinutes())
+                        .append(",\"deepMinutes\":").append(sleep.deepMinutes())
+                        .append(",\"remMinutes\":").append(sleep.remMinutes())
+                        .append(",\"unspecifiedMinutes\":").append(sleep.asleepUnspecifiedMinutes())
+                        .append(",\"inBedPresent\":").append(sleep.inBedPresent())
+                        .append(",\"inBedMinutes\":").append(sleep.inBedMinutes() == null ? "null" : sleep.inBedMinutes())
+                        .append(",\"windowMinutes\":").append(sleep.windowMinutes())
+                        .append(",\"maskedUnionMinutes\":").append(sleep.maskedUnionMinutes())
+                        .append(",\"uncoveredMinutes\":").append(sleep.uncoveredMinutes())
+                        .append(",\"overlapMinutes\":").append(sleep.overlapMinutes())
+                        .append(",\"sleepDayBoundaryHour\":").append(sleep.sleepDayBoundaryHour())
+                        .append(",\"wakeDate\":").append(jsonStr(sleep.wakeDateIso()))
+                        .append(",\"boundaryStartDate\":").append(jsonStr(sleep.boundaryStartDateIso()))
+                        .append(",\"stageRuns\":{");
+                boolean firstRun = true;
+                for (var run : HealthSleepAggregator.stageRunsByName(sleep).entrySet()) {
+                    if (!firstRun) sb.append(',');
+                    firstRun = false;
+                    sb.append(jsonStr(run.getKey())).append(':').append(run.getValue());
+                }
+                sb.append("}}");
+            } else {
+                sb.append("{\"present\":false}");
+            }
 
             sb.append(",\"battery\":");
             if (batteryPercentage != null || batteryCharging != null) {
@@ -588,11 +659,13 @@ final class LinuxHealthController implements AutoCloseable {
                 double sum = 0.0;
                 int count = 0;
                 String unit = "";
-                for (var s : entry.getValue().values()) {
-                    if (s.timestampMs >= startOfTodayMs) {
-                        sum += s.value;
+                for (var s : entry.getValue().entrySet()) {
+                    if (dedup.tombstonedUuids().contains(s.getKey())) continue;
+                    CumulativeSample sample = s.getValue();
+                    if (sample.timestampMs >= startOfTodayMs) {
+                        sum += sample.value;
                         count++;
-                        if (unit.isEmpty()) unit = s.unit;
+                        if (unit.isEmpty()) unit = sample.unit;
                     }
                 }
                 if (count == 0) continue;

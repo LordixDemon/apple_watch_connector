@@ -245,11 +245,30 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
     return _presentation!;
   }
 
+  bool _isFixedBuiltInSlot(String slot, NativeFaceController controller) {
+    if (!NativeFaceOptions.isInternalOnlySlot(
+      slot,
+      template: widget.template,
+    )) {
+      return false;
+    }
+    final current = (_configuration['complications'] as Map?)?[slot];
+    final choices = _sameTarget(controller)
+        ? NativeComplicationChoices.forTemplateSlot(
+            widget.template,
+            slot,
+            controller.collection,
+            template: current,
+          )
+        : const <NativeComplicationChoice>[];
+    return choices.isEmpty;
+  }
+
   Future<void> _chooseComplication(
     String slot,
     NativeFaceController controller,
   ) async {
-    if (!_slotAvailable(slot)) return;
+    if (!_slotAvailable(slot) || _isFixedBuiltInSlot(slot, controller)) return;
     final current = (_configuration['complications'] as Map?)?[slot];
     final choices = _sameTarget(controller)
         ? NativeComplicationChoices.forTemplateSlot(
@@ -530,18 +549,41 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
                           ),
                           children: [
                             for (final slot in slots) ...[
-                              IosListTile(
-                                title: _slotTitle(slot),
-                                enabled: !unavailable.contains(slot),
-                                trailingText: _complicationTitle(
-                                  (_configuration['complications']
-                                      as Map?)?[slot],
-                                  catalog,
-                                ),
-                                onTap: _adding || unavailable.contains(slot)
-                                    ? null
-                                    : () =>
-                                          _chooseComplication(slot, controller),
+                              Builder(
+                                builder: (context) {
+                                  final fixedBuiltIn = _isFixedBuiltInSlot(
+                                    slot,
+                                    controller,
+                                  );
+                                  final currentValue =
+                                      (_configuration['complications']
+                                          as Map?)?[slot];
+                                  return IosListTile(
+                                    title: _slotTitle(slot),
+                                    subtitle: fixedBuiltIn
+                                        ? Strings
+                                              .current
+                                              .nativeFaceBuiltInSlotHint
+                                        : null,
+                                    enabled: !unavailable.contains(slot),
+                                    trailingText:
+                                        fixedBuiltIn && currentValue == null
+                                        ? Strings.current.nativeFaceBuiltInSlot
+                                        : _complicationTitle(
+                                            currentValue,
+                                            catalog,
+                                          ),
+                                    onTap:
+                                        _adding ||
+                                            unavailable.contains(slot) ||
+                                            fixedBuiltIn
+                                        ? null
+                                        : () => _chooseComplication(
+                                            slot,
+                                            controller,
+                                          ),
+                                  );
+                                },
                               ),
                               if (_parametersFor(
                                     (_configuration['complications']

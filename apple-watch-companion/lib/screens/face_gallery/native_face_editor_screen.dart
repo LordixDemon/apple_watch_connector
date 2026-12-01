@@ -537,12 +537,38 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
     }
   }
 
+  bool _isFixedBuiltInSlot(
+    Map<String, dynamic> section,
+    String slot,
+    NativeFaceController controller,
+  ) {
+    if (!NativeFaceOptions.isInternalOnlySlot(slot, face: widget.face)) {
+      return false;
+    }
+    final template =
+        section[slot] ??
+        (widget.face.configuration?['complications'] as Map?)?[slot];
+    return NativeComplicationChoices.forFaceSlot(
+      widget.face,
+      slot,
+      controller.collection,
+      template: template,
+      titleForObserved: (value) => _complicationTitle(
+        value,
+        controller.collection.complicationCatalog,
+        slot: slot,
+      ),
+    ).isEmpty;
+  }
+
   Future<void> _complication(
     Map<String, dynamic> section,
     String slot,
     NativeFaceController controller,
   ) async {
-    if (!_slotAvailable(slot)) return;
+    if (!_slotAvailable(slot) || _isFixedBuiltInSlot(section, slot, controller)) {
+      return;
+    }
     final revision = _draftRevision;
     final choices = <String, Object?>{};
     final titles = <String, String>{};
@@ -979,19 +1005,40 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
                 ),
                 children: [
                   for (final slot in slots) ...[
-                    IosListTile(
-                      title: _slotTitle(slot),
-                      enabled: !unavailable.contains(slot),
-                      trailingText: complications.containsKey(slot)
-                          ? _complicationTitle(
-                              complications[slot],
-                              catalog,
-                              slot: slot,
-                            )
-                          : Strings.current.nativeFaceNoComplication,
-                      onTap: enabled && !unavailable.contains(slot)
-                          ? () => _complication(complications, slot, controller)
-                          : null,
+                    Builder(
+                      builder: (context) {
+                        final fixedBuiltIn = _isFixedBuiltInSlot(
+                          complications,
+                          slot,
+                          controller,
+                        );
+                        return IosListTile(
+                          title: _slotTitle(slot),
+                          subtitle: fixedBuiltIn
+                              ? Strings.current.nativeFaceBuiltInSlotHint
+                              : null,
+                          enabled: !unavailable.contains(slot),
+                          trailingText: complications.containsKey(slot)
+                              ? _complicationTitle(
+                                  complications[slot],
+                                  catalog,
+                                  slot: slot,
+                                )
+                              : (fixedBuiltIn
+                                    ? Strings.current.nativeFaceBuiltInSlot
+                                    : Strings.current.nativeFaceNoComplication),
+                          onTap:
+                              enabled &&
+                                  !unavailable.contains(slot) &&
+                                  !fixedBuiltIn
+                              ? () => _complication(
+                                  complications,
+                                  slot,
+                                  controller,
+                                )
+                              : null,
+                        );
+                      },
                     ),
                     if (_parametersFor(complications[slot])
                         case final parameters?)

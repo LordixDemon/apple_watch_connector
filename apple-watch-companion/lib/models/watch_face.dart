@@ -45,6 +45,11 @@ class ComplicationItem {
     this.tintColor = IosColors.label,
   });
 
+  /// Local gallery preview fill only (`88%`). On watchOS, Battery is rendered
+  /// internally by NanoTimeKit (`NTKBatteryTimelineEntryModel`) and is not
+  /// published in the `WidgetComplications` catalog, so it cannot currently be
+  /// authored from Companion via a published complication provider.
+  /// See `docs/WATCH_FACES_23S620_SLOT_GEOMETRY.md`.
   static ComplicationItem get battery => ComplicationItem(
     id: 'battery',
     title: Strings.current.battery,

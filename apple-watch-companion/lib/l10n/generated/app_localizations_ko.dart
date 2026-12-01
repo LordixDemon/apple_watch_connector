@@ -1847,4 +1847,44 @@ class AppLocalizationsKo extends AppLocalizations {
   String legacyStrategyBadge(String strategy) {
     return '레거시 $strategy';
   }
+
+  @override
+  String get nativeFaceBuiltInSlot => '내장';
+
+  @override
+  String get nativeFaceBuiltInSlotHint => 'Apple Watch에서 설정';
+
+  @override
+  String get sleepStages => '수면 단계';
+
+  @override
+  String get sleepAsleep => '수면 시간';
+
+  @override
+  String get sleepAwake => '깨어 있음';
+
+  @override
+  String get sleepCore => '코어 수면';
+
+  @override
+  String get sleepDeep => '깊은 수면';
+
+  @override
+  String get sleepRem => 'REM 수면';
+
+  @override
+  String get sleepUnspecified => '수면(단계 미지정)';
+
+  @override
+  String get sleepInBed => '침대에 누워 있음';
+
+  @override
+  String sleepCoverageGapNote(int minutes) {
+    return '수면 구간 내 $minutes분 데이터 공백';
+  }
+
+  @override
+  String sleepOverlapNote(int minutes) {
+    return '겹치는 수면 단계 $minutes분 병합됨';
+  }
 }
