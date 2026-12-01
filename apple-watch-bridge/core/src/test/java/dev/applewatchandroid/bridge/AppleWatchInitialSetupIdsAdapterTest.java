@@ -1,8 +1,8 @@
 package dev.applewatchandroid.bridge;
 
-import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -251,8 +251,11 @@ public final class AppleWatchInitialSetupIdsAdapterTest {
                     IosCompanionProfile26_6.MODEL,
                     phone.properties.get(
                             20).value.stringValue);
-            assertArrayEquals(
-                    staticRandomMac(),
+            assertEquals(
+                    "c6:55:44:33:22:11",
+                    phone.properties.get(
+                            16).value.stringValue);
+            assertNull(
                     phone.properties.get(
                             16).value.dataValue);
             assertEquals(
@@ -600,6 +603,13 @@ public final class AppleWatchInitialSetupIdsAdapterTest {
             assertEquals(
                     60,
                     response.properties.size());
+            assertEquals(
+                    "c6:55:44:33:22:11",
+                    response.properties.get(
+                            16).value.stringValue);
+            assertNull(
+                    response.properties.get(
+                            16).value.dataValue);
             java.util.Set<String> capabilities =
                     NanoRegistryUuidSetCodec.decode(
                             response.properties.get(

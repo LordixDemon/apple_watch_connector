@@ -13,7 +13,9 @@ import 'package:apple_watch_companion/services/watch_face_api_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:apple_watch_companion/screens/connection/watch_connection_screen.dart';
 import 'package:apple_watch_companion/widgets/bluetooth_adapter_section.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _id = '125C3D32-ADF0-4D49-BC7C-6ED0F7B8A999';
@@ -805,6 +807,55 @@ void main() {
           'LE link: LE LINK NEGOTIATION DONE: handle=0x0040 phyObserved=true(status=0x00,tx=2,rx=2) dleObserved=true(tx=251B,rx=251B).',
         ),
       );
+    },
+  );
+
+  testWidgets(
+    'Desktop Connect Watch button stays enabled after Disconnect when adapterSelectionStatus is READY and adapterState is UNKNOWN',
+    (tester) async {
+      adapters(status: 'READY');
+      api.state.addAll({
+        'phase': 'IDLE',
+        'adapterState': 'UNKNOWN',
+        'pairId': _token,
+        'activationConfirmed': true,
+        'operationalEligible': true,
+      });
+      await tester.runAsync(observe);
+      api.calls.clear();
+
+      expect(connection.state.bluetoothPermission, isFalse);
+      expect(connection.state.bluetoothReady, isTrue);
+      expect(connection.state.canConnect, isTrue);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<WatchConnectionProvider>.value(
+          value: connection,
+          child: const CupertinoApp(home: WatchConnectionScreen()),
+        ),
+      );
+      await tester.pump();
+
+      final connectFinder = find.text('Connect');
+      expect(connectFinder, findsOneWidget);
+      await tester.ensureVisible(connectFinder);
+      await tester.tap(connectFinder);
+      await tester.pump();
+      expect(api.commands.last, {'method': 'resume'});
+
+      // When adapter becomes MISSING, Connect Watch must disable again.
+      api.state['adapterSelectionStatus'] = 'MISSING';
+      await tester.runAsync(observe);
+      await tester.pump();
+      expect(connection.state.bluetoothReady, isFalse);
+      expect(connection.state.canConnect, isFalse);
+      final button = tester.widget<CupertinoButton>(
+        find.ancestor(
+          of: connectFinder,
+          matching: find.byType(CupertinoButton),
+        ),
+      );
+      expect(button.onPressed, isNull);
     },
   );
 }

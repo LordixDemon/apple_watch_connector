@@ -303,14 +303,14 @@ final class WatchConnectionState {
         'STOPPED',
         'BLUETOOTH_LINK',
       }.contains(effectiveSetupPhase);
-  bool get _bluetoothReady =>
+  bool get bluetoothReady =>
       adapterSelectionAvailable ? adapterConnectionAllowed : bluetoothPermission;
   bool get needsWatchConfirmation =>
       hasPair && activationConfirmed && !operationalEligible;
   bool get canConfirmSetup =>
       bridgeAvailable &&
       identityKnown &&
-      _bluetoothReady &&
+      bluetoothReady &&
       needsWatchConfirmation &&
       setupPhase != 'STOPPING' &&
       status != 'STOPPING' &&
@@ -318,7 +318,7 @@ final class WatchConnectionState {
   bool get canResumeSetup =>
       bridgeAvailable &&
       identityKnown &&
-      _bluetoothReady &&
+      bluetoothReady &&
       hasPair &&
       !operationalEligible &&
       !busy &&

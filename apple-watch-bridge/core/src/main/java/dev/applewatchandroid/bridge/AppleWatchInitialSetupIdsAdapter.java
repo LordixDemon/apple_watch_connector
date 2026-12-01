@@ -1059,15 +1059,31 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
         }
     }
 
+    static String formatBluetoothMacAddress(byte[] hciLittleEndianAddress) {
+        BluetoothLocalIdentity.requireStaticRandomAddress(hciLittleEndianAddress);
+        return String.format(
+                java.util.Locale.ROOT,
+                "%02x:%02x:%02x:%02x:%02x:%02x",
+                hciLittleEndianAddress[5] & 0xff,
+                hciLittleEndianAddress[4] & 0xff,
+                hciLittleEndianAddress[3] & 0xff,
+                hciLittleEndianAddress[2] & 0xff,
+                hciLittleEndianAddress[1] & 0xff,
+                hciLittleEndianAddress[0] & 0xff);
+    }
+
     private static Map<String, NanoRegistryPropertyCodec.PropertyValue>
             companionPropertyValues(
                     byte[] bluetoothMacAddress, CompanionProtocolProfile profile) {
         Map<String, NanoRegistryPropertyCodec.PropertyValue> props =
                 new HashMap<>();
+        // iOS publishes bluetoothMACAddress as a lowercase big-endian NSString ("aa:bb:cc:dd:ee:ff").
+        // Sending raw NSData crashes watchOS NanoBluetoothSettings with
+        // -[_NSInlineData lowercaseString]: unrecognized selector.
         props.put(
                 "bluetoothMACAddress",
-                NanoRegistryPropertyCodec.PropertyValue.data(
-                        bluetoothMacAddress));
+                NanoRegistryPropertyCodec.PropertyValue.string(
+                        formatBluetoothMacAddress(bluetoothMacAddress)));
         props.put(
                 PRODUCT_TYPE,
                 NanoRegistryPropertyCodec.PropertyValue.string(

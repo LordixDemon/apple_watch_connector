@@ -43,9 +43,13 @@ public final class HealthSyncStateStoreTest {
         assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,4","23S303",unused));
         assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,5","23S304",unused));
         assertNull(store.read(PAIR,LOCAL,PEER));
-        // Watch6,9 / 23S620 is also a verified Health profile.
+        // Watch6,9 / 23S620 and Watch7,13 / 23S620 are verified Health profiles.
         var w69=store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch6,9","23S620",()->HEALTH);
         assertEquals(NATIVE,w69.persistent());
+        var w713Store=new HealthSyncStateStore(Files.createTempDirectory("health-w713"));
+        assertThrows(IllegalArgumentException.class,()->w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,13","23S303",unused));
+        var w713=w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,13","23S620",()->HEALTH);
+        assertEquals(NATIVE,w713.persistent());
         assertNotNull(NativeHealthTypeCatalog.lookup("23S620",5L));
     }
     @Test public void corruptOversizedSymlinkAndTruncatedFilesNeverRegenerate() throws Exception {

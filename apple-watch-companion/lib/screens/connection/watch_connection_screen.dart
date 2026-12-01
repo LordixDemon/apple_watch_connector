@@ -286,7 +286,7 @@ class WatchConnectionScreen extends StatelessWidget {
                       onPressed:
                           enabled &&
                               state.canConnect &&
-                              state.bluetoothPermission
+                              state.bluetoothReady
                           ? connection.connect
                           : null,
                       child: Text(s.connectWatch),
@@ -308,7 +308,7 @@ class WatchConnectionScreen extends StatelessWidget {
                   else
                     CupertinoButton.filled(
                       onPressed:
-                          enabled && state.canPair && state.bluetoothPermission
+                          enabled && state.canPair && state.bluetoothReady
                           ? connection.pair
                           : null,
                       child: Text(s.pairAppleWatch),
