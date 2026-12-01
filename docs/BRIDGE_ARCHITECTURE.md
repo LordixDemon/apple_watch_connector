@@ -83,7 +83,8 @@ are compile boundaries, not separate Android sandboxes.
 | OperationalHealthController | Health inbox, peer/registry binding, pending session receipts and observation worker lifetime |
 | OperationalPhoneFinder | Main-thread phone effects, durable duplicate claims, correlated result delivery and alarm lifetime |
 | BridgeConnectionNotification | Native notification presentation; receives state values without process ownership |
-| RootBluetoothHalHost | Invocation validation, exclusive HAL lease, startup/exit and process-local command state |
+| RootBluetoothHalHost | Invocation validation, exclusive built-in `IBluetoothHci` HAL lease (stock Android Bluetooth must stay OFF; see `docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md`), startup/exit and process-local command state |
+| UsbHciProtocolHost / UsbBluetoothController | No-root USB-OTG coexistence transport running `HalTransportSession` over an external USB Bluetooth adapter in `:hci`, leaving stock phone Bluetooth untouched (see `docs/NO_ROOT_USB.md`) |
 | HalCommandReader | stdin framing/dispatch into existing queues; no HCI lease ownership |
 | HalTransportSession | HCI callbacks/packet queue, ordered handshake, live transport and idempotent cleanup |
 | WatchDiscoverySelection | Bounded live candidate tokens, explicit user selection and stale-advertisement rejection |

@@ -35,6 +35,7 @@
 <h2 align="center">⚠️ TESTED ONLY ON watchOS 26.2 (23S303)</h2>
 
 **Android Magisk module:** [Download Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Installation](#en-android-install)
+**Android no-root / Bluetooth coexistence:** [USB-OTG Bluetooth adapter guide](docs/NO_ROOT_USB.md) *(use this route if you need stock phone Bluetooth — earbuds, car kits — active alongside the Watch; see [built-in HCI exclusivity](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
 
 **Connect Apple Watch to Android, Linux and Windows through native Bluetooth/IDS protocols and a shared Flutter Companion. macOS uses the same interface with a limited Bluetooth backend.**
 
@@ -1088,6 +1089,11 @@ Native captures/builders have `tools/test_native_*.py` checks and documented fix
 <a id="en-android-install"></a>
 ### Android installation and first run
 
+Android supports **two Bluetooth transport paths** — choose before setting up:
+
+- **No-root USB-OTG mode (Bluetooth coexistence path):** Drives an external USB Bluetooth adapter (e.g. Realtek RTL8761B/BU) via Android USB Host API. Requires **no root/Magisk/KernelSU** and leaves the phone's built-in Bluetooth untouched so earbuds, car kits, and other wearables keep working simultaneously. See **[docs/NO_ROOT_USB.md](docs/NO_ROOT_USB.md)**.
+- **Root built-in HAL mode (below):** Claims **exclusive ownership** of the phone's built-in `IBluetoothHci` controller (AIDL or HIDL). Android's `IBluetoothHci` interface has no controller-sharing API, so **stock Bluetooth must remain OFF** while a Watch session is active (see [docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md)). Root mode adds camera pairing, initial Wi-Fi credential sync, and stock-bond tools.
+
 The root HAL implementation currently accepts **OnePlus CPH2653 only** and
 requires an already rooted, supported phone. This guide does not root the phone.
 Enable USB debugging, unlock it, and approve the computer's ADB key. From the
@@ -1626,6 +1632,7 @@ Third-party tree/binary licenses and provenance remain in their own `LICENSE`/`N
 <h2 align="center">⚠️ ТЕСТИРОВАЛОСЬ ТОЛЬКО НА watchOS 26.2 (23S303)</h2>
 
 **Magisk-модуль Android:** [Скачать ZIP Bridge 0.2.427](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Установка](#ru-android-install)
+**Android без root / одновременная работа с Bluetooth:** [Инструкция по USB-OTG Bluetooth-адаптеру](docs/NO_ROOT_USB.md) *(выбирайте этот путь, если встроенный Bluetooth телефона — наушники, авто — должен работать параллельно с часами; см. [эксклюзивность встроенного HCI](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
 
 <p align="center">
   <a href="#english"><img src="docs/assets/language-en.svg" alt="English" width="136" height="42"></a>
@@ -2689,6 +2696,11 @@ Native captures/builders имеют свои `tools/test_native_*.py` прове
 
 <a id="ru-android-install"></a>
 ### Установка Android и первый запуск
+
+На Android есть **два режима Bluetooth-транспорта** — выберите нужный до начала настройки:
+
+- **Режим без root через USB-OTG (путь совместной работы с Bluetooth):** использует внешний USB Bluetooth-адаптер (например, Realtek RTL8761B/BU) через Android USB Host API. **Root/Magisk/KernelSU не требуются**, а встроенный Bluetooth телефона остаётся свободным — наушники, гарнитуры и авто продолжают работать параллельно с часами. Подробности: **[docs/NO_ROOT_USB.md](docs/NO_ROOT_USB.md)**.
+- **Режим встроенного HAL через root (ниже):** монопольно захватывает встроенный контроллер `IBluetoothHci` (AIDL или HIDL). Интерфейс `IBluetoothHci` в Android не поддерживает разделение контроллера, поэтому **штатный Bluetooth должен быть выключен** на время сессии с часами (см. [docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md)). Root-режим даёт сопряжение по камере, начальную синхронизацию Wi-Fi и инструменты системных ключей.
 
 Текущая реализация root HAL допускает **только OnePlus CPH2653** и требует
 уже подготовленный rooted-телефон. Получение root не входит в эту инструкцию.

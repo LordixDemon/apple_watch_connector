@@ -35,6 +35,7 @@
 <h2 align="center">⚠️ watchOS 26.2 (23S303)에서만 테스트되었습니다</h2>
 
 **Android Magisk 모듈:** [Bridge 0.2.427 ZIP 다운로드](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [설치 방법](#ko-android-install)
+**Android 무루트 / Bluetooth 공존 경로:** [USB-OTG Bluetooth 어댑터 안내](docs/NO_ROOT_USB.md) *(워치 연결 중에도 휴대폰 기본 Bluetooth(이어폰, 차량 등)를 계속 사용해야 한다면 이 경로를 사용하세요. [내장 HCI 단독 점유 분석](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md) 참고)*
 
 **네이티브 Bluetooth/IDS 프로토콜과 공통 Flutter Companion으로 Apple Watch를 Android, Linux, Windows에 연결합니다. macOS도 같은 인터페이스를 사용하지만 Bluetooth 백엔드 기능은 제한적입니다.**
 
@@ -1040,6 +1041,11 @@ flutter build apk --release --no-pub
 <a id="ko-android-install"></a>
 
 ### Android 설치 및 첫 실행
+
+Android에서는 **두 가지 Bluetooth 전송 경로**를 지원합니다. 설정 전에 필요한 방식을 선택하세요.
+
+- **무루트 USB-OTG 모드(Bluetooth 공존 경로):** Android USB Host API로 외장 USB Bluetooth 어댑터(예: Realtek RTL8761B/BU)를 직접 구동합니다. **루트·Magisk·KernelSU가 필요 없으며**, 휴대폰 내장 Bluetooth를 건드리지 않으므로 이어폰·차량용 오디오 등을 워치와 동시에 계속 사용할 수 있습니다. 자세한 내용은 **[docs/NO_ROOT_USB.md](docs/NO_ROOT_USB.md)**를 참고하세요.
+- **루트 내장 HAL 모드(아래 절차):** 내장 `IBluetoothHci` 컨트롤러(AIDL 또는 HIDL)를 **단독 점유**합니다. Android `IBluetoothHci` 인터페이스에는 컨트롤러 공유 API가 없으므로 워치 세션 중 **기본 Bluetooth를 꺼 두어야 합니다**([docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md) 참고). 루트 모드에서는 카메라 페어링, 초기 Wi-Fi 자격 증명 동기화, 시스템 본드 도구를 사용할 수 있습니다.
 
 현재 루트 HAL 구현은 **OnePlus CPH2653만 허용**하며 이미 루팅된 지원 휴대폰이 필요합니다. 이 안내는 루팅 방법을 다루지 않습니다. USB 디버깅을 켜고 휴대폰 잠금을 해제한 뒤 컴퓨터의 ADB 키를 승인하세요. 프로젝트 루트에서 `adb devices`에 표시된 일련번호로 휴대폰을 선택하세요.
 
