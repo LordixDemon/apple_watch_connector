@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import '../theme/ios_colors.dart';
 import '../theme/companion_spacing.dart';
 
-/// Grouped iOS list tile matching iOS Settings / Watch.app style.
-class IosListTile extends StatelessWidget {
+/// Grouped iOS list tile matching native iOS Settings / Watch.app cells:
+/// 16px horizontal padding, 17pt SF-style typography, glossy 29x29 squircle
+/// icon badges, and debounced tactile `#2C2C2E` highlight on tap without
+/// flickering while scrolling.
+class IosListTile extends StatefulWidget {
   final String title;
   final String? subtitle;
   final Widget? leading;
@@ -34,98 +38,154 @@ class IosListTile extends StatelessWidget {
   });
 
   @override
+  State<IosListTile> createState() => _IosListTileState();
+}
+
+class _IosListTileState extends State<IosListTile> {
+  bool _pressed = false;
+  Timer? _highlightTimer;
+  Offset? _downPosition;
+
+  @override
+  void dispose() {
+    _highlightTimer?.cancel();
+    super.dispose();
+  }
+
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    if (mounted) setState(() => _pressed = value);
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _downPosition = event.position;
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(milliseconds: 50), () {
+      if (_downPosition != null) _setPressed(true);
+    });
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    final start = _downPosition;
+    if (start != null && (event.position - start).distanceSquared > 36.0) {
+      _cancelHighlight();
+    }
+  }
+
+  void _cancelHighlight() {
+    _downPosition = null;
+    _highlightTimer?.cancel();
+    _highlightTimer = null;
+    _setPressed(false);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final content = ConstrainedBox(
-      constraints: const BoxConstraints(
-        minHeight: CompanionSpacing.minimumTapExtent,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(
-          children: [
-            if (leading != null) ...[
-              leading!,
-              const SizedBox(width: 12),
-            ] else if (icon != null) ...[
-              Container(
-                width: 29,
-                height: 29,
-                decoration: BoxDecoration(
-                  color: iconBackgroundColor,
-                  borderRadius: BorderRadius.circular(7),
+    final interactive = widget.enabled && widget.onTap != null;
+    final content = AnimatedContainer(
+      duration: const Duration(milliseconds: 80),
+      curve: Curves.easeOut,
+      color: interactive && _pressed
+          ? IosColors.cellHighlight
+          : CupertinoColors.transparent,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minHeight: CompanionSpacing.minimumTapExtent,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            children: [
+              if (widget.leading != null) ...[
+                widget.leading!,
+                const SizedBox(width: 14),
+              ] else if (widget.icon != null) ...[
+                _IosIconBadge(
+                  icon: widget.icon!,
+                  iconColor: widget.iconColor ?? CupertinoColors.white,
+                  backgroundColor:
+                      widget.iconBackgroundColor ?? IosColors.systemBlue,
+                  enabled: widget.enabled,
                 ),
-                child: Icon(icon, color: iconColor, size: 18),
-              ),
-              const SizedBox(width: 12),
+                const SizedBox(width: 15),
+              ],
+              Expanded(child: _labels(context)),
+              if (widget.trailing != null) ...[
+                const SizedBox(width: 8),
+                widget.trailing!,
+              ] else if (interactive && widget.showChevron) ...[
+                const SizedBox(width: 6),
+                const Icon(
+                  CupertinoIcons.chevron_forward,
+                  color: IosColors.systemGray2,
+                  size: 14,
+                ),
+              ],
             ],
-            Expanded(child: _labels(context)),
-            if (trailing != null) ...[
-              const SizedBox(width: 8),
-              trailing!,
-            ] else if (enabled && showChevron && onTap != null) ...[
-              const SizedBox(width: 8),
-              const Icon(
-                CupertinoIcons.chevron_forward,
-                color: IosColors.systemGray2,
-                size: 16,
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );
-    // Read-only rows need no ink controller, gesture recognizer or Material
-    // subtree. Interactive rows use the same Cupertino press/focus behavior
-    // as the surrounding app instead of nesting a second component system.
-    if (!enabled) return Semantics(enabled: false, child: content);
-    if (onTap == null) return content;
-    return CupertinoButton(
-      onPressed: onTap,
-      padding: EdgeInsets.zero,
-      minimumSize: const Size.square(CompanionSpacing.minimumTapExtent),
-      child: content,
+    if (!widget.enabled) return Semantics(enabled: false, child: content);
+    if (widget.onTap == null) return content;
+    return Listener(
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: (_) => _cancelHighlight(),
+      onPointerCancel: (_) => _cancelHighlight(),
+      child: CupertinoButton(
+        onPressed: widget.onTap,
+        padding: EdgeInsets.zero,
+        pressedOpacity: 1.0,
+        minimumSize: const Size.square(CompanionSpacing.minimumTapExtent),
+        child: content,
+      ),
     );
   }
 
   Widget _labels(BuildContext context) {
     final titleStyle = TextStyle(
-      color: !enabled
-          ? IosColors.tertiaryLabel
-          : isDestructive
+      color: !widget.enabled
+          ? IosColors.systemGray2
+          : widget.isDestructive
           ? IosColors.systemRed
           : IosColors.label,
-      fontSize: 16,
+      fontSize: 17,
       fontWeight: FontWeight.w400,
-      letterSpacing: -0.3,
+      letterSpacing: -0.41,
+      height: 1.24,
     );
     final valueStyle = TextStyle(
-      color: enabled ? IosColors.secondaryLabel : IosColors.tertiaryLabel,
-      fontSize: 16,
-      letterSpacing: -0.3,
+      color: widget.enabled ? IosColors.secondaryLabel : IosColors.systemGray2,
+      fontSize: 17,
+      fontWeight: FontWeight.w400,
+      letterSpacing: -0.41,
+      height: 1.24,
     );
     Widget labels({bool valueBelow = false}) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: titleStyle),
-        if (subtitle != null) ...[
+        Text(widget.title, style: titleStyle),
+        if (widget.subtitle != null) ...[
           const SizedBox(height: 2),
           Text(
-            subtitle!,
+            widget.subtitle!,
             style: const TextStyle(
               color: IosColors.secondaryLabel,
               fontSize: 13,
-              letterSpacing: -0.1,
+              letterSpacing: -0.08,
+              height: 1.3,
             ),
           ),
         ],
         if (valueBelow) ...[
           const SizedBox(height: 2),
-          Text(trailingText!, style: valueStyle),
+          Text(widget.trailingText!, style: valueStyle),
         ],
       ],
     );
-    if (trailingText == null) return labels();
+    if (widget.trailingText == null) return labels();
     return LayoutBuilder(
       builder: (context, constraints) {
         double textWidth(String value, TextStyle style) {
@@ -144,19 +204,59 @@ class IosListTile extends StatelessWidget {
 
         // Reflow the value rather than squeezing the title or clipping either.
         final fits =
-            textWidth(title, titleStyle) +
+            textWidth(widget.title, titleStyle) +
                 8 +
-                textWidth(trailingText!, valueStyle) <=
+                textWidth(widget.trailingText!, valueStyle) <=
             constraints.maxWidth;
         if (!fits) return labels(valueBelow: true);
         return Row(
           children: [
             Expanded(child: labels()),
             const SizedBox(width: 8),
-            Text(trailingText!, style: valueStyle),
+            Text(widget.trailingText!, style: valueStyle),
           ],
         );
       },
+    );
+  }
+}
+
+class _IosIconBadge extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final Color backgroundColor;
+  final bool enabled;
+
+  const _IosIconBadge({
+    required this.icon,
+    required this.iconColor,
+    required this.backgroundColor,
+    required this.enabled,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final topColor = Color.lerp(backgroundColor, CupertinoColors.white, 0.16)!;
+    final bottomColor = Color.lerp(
+      backgroundColor,
+      CupertinoColors.black,
+      0.12,
+    )!;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.45,
+      child: Container(
+        width: 29,
+        height: 29,
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [topColor, bottomColor],
+          ),
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Icon(icon, color: iconColor, size: 17),
+      ),
     );
   }
 }

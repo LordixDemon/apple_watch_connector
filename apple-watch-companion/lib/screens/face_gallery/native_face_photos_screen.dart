@@ -1,21 +1,21 @@
-import 'dart:ui' as ui;
 import 'dart:convert';
+import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
-import '../../l10n/strings.dart';
-import '../../providers/watch_provider.dart';
 import '../../controllers/native_face_controller.dart';
+import '../../l10n/strings.dart';
 import '../../models/native_face_collection.dart';
+import '../../providers/watch_provider.dart';
 import '../../services/native_face_gallery.dart';
 import '../../services/native_face_photos.dart';
 import '../../services/native_photo_crop.dart';
 import '../../services/watch_face_files.dart';
 import '../../theme/ios_colors.dart';
-import '../../widgets/ios_list_tile.dart';
-import '../../widgets/native_photo_crop_view.dart';
+import '../../widgets/ios_nav_bar.dart';
 import 'native_face_editor_screen.dart';
 import 'native_face_presentation.dart';
-import 'native_face_value_picker.dart';
+import 'widgets/native_face_dialogs.dart';
+import 'widgets/native_face_photo_controls.dart';
 
 /// Photo drafts own their decoded images and are tied to one connection epoch.
 class NativeFacePhotosScreen extends StatefulWidget {
@@ -23,6 +23,7 @@ class NativeFacePhotosScreen extends StatefulWidget {
   final String pair, epoch;
   final WatchFaceFiles? files;
   final NativeWatchFace? face;
+
   const NativeFacePhotosScreen({
     super.key,
     required this.template,
@@ -31,6 +32,7 @@ class NativeFacePhotosScreen extends StatefulWidget {
     this.files,
     this.face,
   });
+
   @override
   State<NativeFacePhotosScreen> createState() => _NativeFacePhotosScreenState();
 }
@@ -48,6 +50,7 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
   bool _allowLeave = false, _askingToLeave = false;
   final _crop = ValueNotifier(const NativePhotoCrop());
   int _alignment = 0, _scale = 1;
+
   @override
   void initState() {
     super.initState();
@@ -79,25 +82,33 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
       setState(() {
         _album = album;
         _photos.addAll(album.photos);
-        final preferred =
-            (album.manifest['imageList'] as List).first['preferredTimeLayout'];
-        if (preferred is Map) {
-          if (preferred['alignment'] is int &&
-              preferred['alignment'] >= 0 &&
-              preferred['alignment'] <= 1) {
-            _alignment = preferred['alignment'] as int;
-          }
-          if (preferred['scale'] is int &&
-              preferred['scale'] >= 0 &&
-              preferred['scale'] <= 3) {
-            _scale = preferred['scale'] as int;
-          }
-        }
+        _applyInitialPreferredLayout(album);
       });
     } catch (error) {
       if (mounted) await showFaceFileError(context, error);
     } finally {
       if (mounted) setState(() => _processing = false);
+    }
+  }
+
+  void _applyInitialPreferredLayout(NativePhotoAlbum album) {
+    final imageList = album.manifest['imageList'];
+    final firstEntry = imageList is List && imageList.isNotEmpty
+        ? imageList.first
+        : null;
+    final preferred = firstEntry is Map
+        ? firstEntry['preferredTimeLayout']
+        : null;
+    if (preferred is! Map) return;
+    if (preferred['alignment'] is int &&
+        preferred['alignment'] >= 0 &&
+        preferred['alignment'] <= 1) {
+      _alignment = preferred['alignment'] as int;
+    }
+    if (preferred['scale'] is int &&
+        preferred['scale'] >= 0 &&
+        preferred['scale'] <= 3) {
+      _scale = preferred['scale'] as int;
     }
   }
 
@@ -112,23 +123,7 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
     if (_processing || _askingToLeave) return;
     _askingToLeave = true;
     try {
-      final discard = await showCupertinoDialog<bool>(
-        context: context,
-        builder: (ctx) => CupertinoAlertDialog(
-          title: Text(Strings.current.nativeFaceUnsaved),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(Strings.current.cancel),
-            ),
-            CupertinoDialogAction(
-              isDestructiveAction: true,
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(Strings.current.nativeFaceDiscard),
-            ),
-          ],
-        ),
-      );
+      final discard = await showDiscardFaceDraftDialog(context);
       if (discard == true && mounted) {
         setState(() => _allowLeave = true);
         await WidgetsBinding.instance.endOfFrame;
@@ -149,6 +144,22 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
         c.canMutate;
   }
 
+  Future<void> _replaceSource(
+    ui.Image? next, {
+    int? editingIndex,
+    NativePhotoCrop? nextCrop,
+  }) async {
+    final old = _source;
+    setState(() {
+      _source = next;
+      _editingPhoto = editingIndex;
+      if (nextCrop != null) _crop.value = nextCrop;
+    });
+    // Let the previous paint complete before releasing its image.
+    await WidgetsBinding.instance.endOfFrame;
+    old?.dispose();
+  }
+
   Future<void> _pick() async {
     if (_processing) return;
     setState(() => _processing = true);
@@ -160,15 +171,11 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
         source.dispose();
         return;
       }
-      final old = _source;
-      setState(() {
-        _source = source;
-        _editingPhoto = null;
-        _crop.value = NativePhotoCrop(aspect: _crop.value.aspect);
-      });
-      // Let the previous paint complete before releasing its image.
-      await WidgetsBinding.instance.endOfFrame;
-      old?.dispose();
+      await _replaceSource(
+        source,
+        editingIndex: null,
+        nextCrop: NativePhotoCrop(aspect: _crop.value.aspect),
+      );
     } catch (error) {
       if (mounted) await showFaceFileError(context, error);
     } finally {
@@ -188,11 +195,14 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
         _source!,
         _crop.value.rect(_source!.width, _source!.height),
       );
-      if (_photos.fold<int>(0, (sum, p) => sum + p.jpeg.length) -
-              (_editingPhoto == null
-                  ? 0
-                  : _photos[_editingPhoto!].jpeg.length) +
-              photo.jpeg.length >
+      final currentBytes = _photos.fold<int>(
+        0,
+        (sum, p) => sum + p.jpeg.length,
+      );
+      final replacedBytes = _editingPhoto == null
+          ? 0
+          : _photos[_editingPhoto!].jpeg.length;
+      if (currentBytes - replacedBytes + photo.jpeg.length >
           NativeFacePhotos.maxTotalPhotoBytes) {
         throw const FormatException('Selected photos exceed 12 MiB.');
       }
@@ -227,16 +237,13 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
         source.dispose();
         return;
       }
-      final old = _source;
-      setState(() {
-        _source = source;
-        _editingPhoto = index;
-        _crop.value = NativePhotoCrop(
+      await _replaceSource(
+        source,
+        editingIndex: index,
+        nextCrop: NativePhotoCrop(
           aspect: (source.width / source.height).clamp(.65, 1.0),
-        );
-      });
-      await WidgetsBinding.instance.endOfFrame;
-      old?.dispose();
+        ),
+      );
     } catch (error) {
       if (mounted) await showFaceFileError(context, error);
     } finally {
@@ -252,10 +259,23 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
     });
   }
 
+  void _removePhoto(int index) {
+    setState(() {
+      _photos.removeAt(index);
+      _changed = true;
+    });
+  }
+
   Future<void> _install() async {
     if (_processing || _unresolved || !_sameConnection) return;
-    if (widget.face != null && (_album == null || !_changed)) return;
-    if (_photos.isEmpty && _source != null) await _keepCrop();
+    if (widget.face != null &&
+        (_album == null || (!_changed && _source == null))) {
+      return;
+    }
+    if (_source != null) {
+      await _keepCrop();
+      if (!mounted || _source != null) return;
+    }
     if (!mounted || _photos.isEmpty || !_sameConnection) return;
     setState(() {
       _processing = true;
@@ -344,8 +364,12 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
         !_processing &&
         _sameConnection &&
         (widget.face == null || _album != null);
-    final s = Strings.current;
+    final s = Strings.of(context);
     final source = _source;
+    final statusText = nativeFaceStatus(
+      _resultIsRefresh ? c.result : _result,
+      refresh: _resultIsRefresh,
+    );
     return PopScope<Object?>(
       canPop: !_processing && (_allowLeave || _source == null && !_changed),
       onPopInvokedWithResult: (didPop, _) {
@@ -353,229 +377,124 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
       },
       child: CupertinoPageScaffold(
         backgroundColor: IosColors.systemBackground,
-        navigationBar: CupertinoNavigationBar(middle: Text(s.photos)),
+        navigationBar: iosNavigationBar(title: s.photos),
         child: SafeArea(
           child: ListView(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.symmetric(vertical: 16),
             children: [
-              if (!enabled && !_processing) Text(s.nativeFaceConflict),
-              CupertinoButton.filled(
-                onPressed: enabled ? _pick : null,
-                child: Text(s.nativePhotoChoose),
-              ),
-              if (source != null) ...[
-                const SizedBox(height: 16),
-                Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 250),
-                    child: NativePhotoCropView(
-                      source: source,
-                      controller: _crop,
-                      enabled: enabled,
+              if (!enabled && !_processing)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text(
+                    s.nativeFaceConflict,
+                    style: const TextStyle(
+                      color: IosColors.systemOrange,
+                      fontSize: 13,
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  s.nativePhotoCropHint,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: IosColors.secondaryLabel),
-                ),
-                ValueListenableBuilder<NativePhotoCrop>(
-                  valueListenable: _crop,
-                  builder: (_, crop, _) => Column(
-                    children: [
-                      Semantics(
-                        label: s.nativePhotoZoom,
-                        child: CupertinoSlider(
-                          value: crop.zoom,
-                          min: 1,
-                          max: 4,
-                          onChanged: enabled
-                              ? (v) => _crop.value = crop.copyWith(zoom: v)
-                              : null,
-                        ),
-                      ),
-                      Text(s.nativePhotoAspect),
-                      Semantics(
-                        label: s.nativePhotoAspect,
-                        child: CupertinoSlider(
-                          value: crop.aspect,
-                          min: .65,
-                          max: 1,
-                          onChanged: enabled
-                              ? (v) => _crop.value = crop.copyWith(aspect: v)
-                              : null,
-                        ),
-                      ),
-                    ],
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: CupertinoButton.filled(
+                  borderRadius: BorderRadius.circular(14),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 14,
+                    horizontal: 20,
+                  ),
+                  onPressed: enabled ? _pick : null,
+                  child: Text(
+                    s.nativePhotoChoose,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.41,
+                    ),
                   ),
                 ),
-                CupertinoButton(
+              ),
+              if (source != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: NativeFacePhotoCropPanel(
+                    source: source,
+                    crop: _crop,
+                    enabled: enabled,
+                    canKeepCrop:
+                        enabled &&
+                        (_editingPhoto != null ||
+                            _photos.length < NativeFacePhotos.maxPhotos),
+                    onKeepCrop: _keepCrop,
+                  ),
+                ),
+              if (_photos.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  child: NativeFacePhotoStrip(
+                    photos: _photos,
+                    canMutateItems: enabled && _source == null,
+                    onEditPhoto: _editPhoto,
+                    onMovePhoto: _movePhoto,
+                    onRemovePhoto: _removePhoto,
+                  ),
+                ),
+              NativeFacePhotoTimeLayoutControls(
+                alignment: _alignment,
+                scale: _scale,
+                enabled: enabled,
+                onAlignmentChanged: (v) => setState(() {
+                  _alignment = v;
+                  _changed = _layoutChanged = true;
+                }),
+                onScaleChanged: (v) => setState(() {
+                  _scale = v;
+                  _changed = _layoutChanged = true;
+                }),
+              ),
+              const SizedBox(height: 16),
+              if (_processing || c.busy)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 10),
+                  child: CupertinoActivityIndicator(),
+                ),
+              if (statusText.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Text(
+                    statusText,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: IosColors.secondaryLabel,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: CupertinoButton.filled(
+                  borderRadius: BorderRadius.circular(14),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 15,
+                    horizontal: 20,
+                  ),
                   onPressed:
-                      !_processing &&
-                          (_editingPhoto != null ||
-                              _photos.length < NativeFacePhotos.maxPhotos)
-                      ? _keepCrop
+                      enabled &&
+                          !_unresolved &&
+                          (widget.face == null
+                              ? source != null || _photos.isNotEmpty
+                              : (_changed && _photos.isNotEmpty) ||
+                                    source != null)
+                      ? _install
                       : null,
-                  child: Text(s.nativePhotoKeepCrop),
-                ),
-              ],
-              if (_photos.isNotEmpty) ...[
-                Text(s.nativePhotoSelected(_photos.length)),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 112,
-                  child: ListView.builder(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: _photos.length,
-                    itemBuilder: (_, i) => Padding(
-                      padding: const EdgeInsets.only(right: 12),
-                      child: Column(
-                        children: [
-                          GestureDetector(
-                            onTap: !_processing && _source == null
-                                ? () => _editPhoto(i)
-                                : null,
-                            child: Image.memory(
-                              _photos[i].jpeg,
-                              width: 60,
-                              height: 72,
-                              fit: BoxFit.cover,
-                              cacheWidth: 180,
-                            ),
-                          ),
-                          Row(
-                            children: [
-                              for (final offset in [-1, 1])
-                                CupertinoButton(
-                                  sizeStyle: CupertinoButtonSize.small,
-                                  padding: EdgeInsets.zero,
-                                  onPressed:
-                                      !_processing &&
-                                          _source == null &&
-                                          i + offset >= 0 &&
-                                          i + offset < _photos.length
-                                      ? () => _movePhoto(i, offset)
-                                      : null,
-                                  child: Semantics(
-                                    label: offset < 0
-                                        ? s.nativeFaceMoveEarlier
-                                        : s.nativeFaceMoveLater,
-                                    child: Icon(
-                                      offset < 0
-                                          ? CupertinoIcons.chevron_left
-                                          : CupertinoIcons.chevron_right,
-                                      size: 16,
-                                    ),
-                                  ),
-                                ),
-                              CupertinoButton(
-                                sizeStyle: CupertinoButtonSize.small,
-                                padding: EdgeInsets.zero,
-                                onPressed: !_processing && _source == null
-                                    ? () => setState(() {
-                                        _photos.removeAt(i);
-                                        _changed = true;
-                                      })
-                                    : null,
-                                child: Semantics(
-                                  label: s.nativePhotoRemove,
-                                  child: const Icon(
-                                    CupertinoIcons.delete,
-                                    size: 16,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                  child: Text(
+                    widget.face == null
+                        ? s.nativeFaceAddToWatch
+                        : s.nativeFaceApply,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.41,
                     ),
                   ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Text(s.nativePhotoTimeAlignment),
-              const SizedBox(height: 8),
-              CupertinoSlidingSegmentedControl<int>(
-                groupValue: _alignment,
-                children: {
-                  0: Text(s.nativePhotoLeading),
-                  1: Text(s.nativePhotoTrailing),
-                },
-                onValueChanged: (v) {
-                  if (!_processing) {
-                    if (v != null && v != _alignment) {
-                      setState(() {
-                        _alignment = v;
-                        _changed = _layoutChanged = true;
-                      });
-                    }
-                  }
-                },
-              ),
-              const SizedBox(height: 12),
-              Text(s.nativePhotoTimeSize),
-              const SizedBox(height: 8),
-              IosListTile(
-                title: [
-                  s.nativePhotoSmall,
-                  s.nativePhotoMedium,
-                  s.nativePhotoLarge,
-                  s.nativePhotoXLarge,
-                ][_scale],
-                onTap: !_processing
-                    ? () async {
-                        final values = [
-                          s.nativePhotoSmall,
-                          s.nativePhotoMedium,
-                          s.nativePhotoLarge,
-                          s.nativePhotoXLarge,
-                        ];
-                        final chosen = await Navigator.of(context).push<String>(
-                          CupertinoPageRoute(
-                            builder: (_) => NativeFaceValuePicker(
-                              title: s.nativePhotoTimeSize,
-                              selected: '$_scale',
-                              values: const ['0', '1', '2', '3'],
-                              label: (key) => values[int.parse(key)],
-                            ),
-                          ),
-                        );
-                        if (mounted &&
-                            chosen != null &&
-                            _scale != int.parse(chosen)) {
-                          setState(() {
-                            _scale = int.parse(chosen);
-                            _changed = _layoutChanged = true;
-                          });
-                        }
-                      }
-                    : null,
-              ),
-              const SizedBox(height: 20),
-              if (_processing || c.busy) const CupertinoActivityIndicator(),
-              Text(
-                nativeFaceStatus(
-                  _resultIsRefresh ? c.result : _result,
-                  refresh: _resultIsRefresh,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              CupertinoButton.filled(
-                onPressed:
-                    enabled &&
-                        !_unresolved &&
-                        (widget.face == null
-                            ? source != null || _photos.isNotEmpty
-                            : _changed && _photos.isNotEmpty)
-                    ? _install
-                    : null,
-                child: Text(
-                  widget.face == null
-                      ? s.nativeFaceAddToWatch
-                      : s.nativeFaceApply,
                 ),
               ),
             ],

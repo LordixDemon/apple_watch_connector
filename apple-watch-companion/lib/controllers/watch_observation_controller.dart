@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/watch_device.dart';
 import '../models/health_metrics.dart';
+import '../models/health_dashboard.dart';
 import '../models/sleep_summary.dart';
 import '../models/phone_find_state.dart';
 import '../models/notification_relay_state.dart';
@@ -22,6 +23,7 @@ class WatchObservationController extends ChangeNotifier {
   HealthMetrics _health = HealthMetrics.initial();
   bool _hasHealthObservation = false;
   SleepSummary? _sleep;
+  HealthDashboard? _healthDashboard;
   PhoneFindState _phoneFind = const PhoneFindState();
   NotificationRelayState _notifications = const NotificationRelayState();
   SoftwareUpdateState _softwareUpdate = const SoftwareUpdateState();
@@ -42,6 +44,7 @@ class WatchObservationController extends ChangeNotifier {
     _notifications = bridge.notifications;
     _softwareUpdate = bridge.softwareUpdate;
     _sleep = bridge.sleepSummary;
+    _healthDashboard = bridge.healthDashboard;
     _nativeSettings = bridge.nativeSettings;
     _monogram = bridge.monogramPreferences;
     _pigmentPreferences = bridge.pigmentPreferences;
@@ -55,6 +58,8 @@ class WatchObservationController extends ChangeNotifier {
   bool get hasHealthObservation => _hasHealthObservation;
   SleepSummary? get sleep => _sleep;
   bool get hasSleepObservation => _sleep != null;
+  HealthDashboard? get healthDashboard => _healthDashboard;
+  bool get hasHealthDashboard => _healthDashboard != null;
   PhoneFindState get phoneFind => _phoneFind;
   NotificationRelayState get notifications => _notifications;
   SoftwareUpdateState get softwareUpdate => _softwareUpdate;
@@ -70,9 +75,15 @@ class WatchObservationController extends ChangeNotifier {
 
   void disconnectLocally() {
     _device = _device.copyWith(isConnected: false);
+    _health = HealthMetrics.initial();
+    _hasHealthObservation = false;
+    _faceCollection = const NativeFaceCollection();
+    _nativeSettings = const NativeWatchSettings();
+    _phoneFind = const PhoneFindState();
     _notifications = _notifications.disconnected();
     _softwareUpdate = const SoftwareUpdateState();
     _sleep = null;
+    _healthDashboard = null;
     _pigmentPreferences = const NativePigmentPreferences.unknown();
     _monogram = const NativeMonogramPreferences.unknown();
     _pigmentMirror = null;
@@ -85,9 +96,13 @@ class WatchObservationController extends ChangeNotifier {
     // to each stream separately exposed partial states and notified five times.
     _subscriptions.add(
       _bridge.observationStream.listen((state) {
+        final clearLegacyHealth =
+            _hasHealthObservation &&
+            (!state.device.isConnected ||
+                (state.device.id.isNotEmpty && state.device.id != _device.id));
         final changed =
+            clearLegacyHealth ||
             _device != state.device ||
-            _faceCollection != state.faces ||
             _nativeSettings != state.settings ||
             _monogram != state.monogram ||
             _monogramMirror != state.monogramMirror ||
@@ -96,8 +111,14 @@ class WatchObservationController extends ChangeNotifier {
             _phoneFind != state.phoneFind ||
             _notifications != state.notifications ||
             _softwareUpdate != state.softwareUpdate ||
-            _sleep != state.sleep;
+            _sleep != state.sleep ||
+            _healthDashboard != state.healthDashboard;
+        _faceCollection = state.faces;
         if (!changed) return;
+        if (clearLegacyHealth) {
+          _health = HealthMetrics.initial();
+          _hasHealthObservation = false;
+        }
         _device = state.device;
         _faceCollection = state.faces;
         _nativeSettings = state.settings;
@@ -109,6 +130,7 @@ class WatchObservationController extends ChangeNotifier {
         _notifications = state.notifications;
         _softwareUpdate = state.softwareUpdate;
         _sleep = state.sleep;
+        _healthDashboard = state.healthDashboard;
         _changed();
       }),
     );

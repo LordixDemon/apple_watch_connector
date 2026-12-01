@@ -1,16 +1,25 @@
 package dev.applewatchandroid.companion.apple_watch_companion
 
+import android.os.Build
 import android.os.Bundle
 
 /** Bundle projection retains native presence and observation timestamps. */
 internal object BridgeStateProjection {
+    internal fun getBundleList(data: Bundle, key: String): ArrayList<Bundle>? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            data.getParcelableArrayList(key, Bundle::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            data.getParcelableArrayList(key)
+        }
+
     fun from(data: Bundle): Map<String, Any> = buildMap {
         put("connected", data.getBoolean("connected", false))
         put("bridgeAvailable", true)
         put("features", mapOf(
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
-            "health" to data.getBoolean("sleepPresent", false), "appManagement" to false))
+            "health" to true, "appManagement" to false))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
         put("wifiAvailable", true)
@@ -19,7 +28,7 @@ internal object BridgeStateProjection {
             if (data.containsKey(key)) put(key, data.getBoolean(key))
         }
         if (data.containsKey("notificationPendingCount")) put("notificationPendingCount", data.getInt("notificationPendingCount"))
-        val notificationApps = data.getParcelableArrayList<Bundle>("notificationApps")
+        val notificationApps = getBundleList(data, "notificationApps")
         if (notificationApps != null && notificationApps.size <= 1024) {
             put("notificationApps", notificationApps.map { row -> mapOf(
                 "packageName" to row.getString("packageName"), "name" to row.getString("name"),
@@ -38,7 +47,7 @@ internal object BridgeStateProjection {
         data.getIntArray("supportedStrategies")?.let { put("supportedStrategies", it.toList()) }
         if (data.containsKey("activationChallengeId")) put("activationChallengeId", data.getInt("activationChallengeId"))
         data.getStringArray("activationFields")?.let { put("activationFields", it.toList()) }
-        val candidates = data.getParcelableArrayList<Bundle>("discoveredWatches") ?: arrayListOf()
+        val candidates = getBundleList(data, "discoveredWatches") ?: arrayListOf()
         put("discoveredWatches", candidates.map { row -> buildMap<String, Any?> {
             put("token", row.getString("token"))
             put("productType", row.getString("productType"))
@@ -72,7 +81,6 @@ internal object BridgeStateProjection {
                 "numberOfApps", "numberOfSongs", "numberOfPhotos", "purgeableSpaceBytes", "userDeletableSpaceBytes")) {
             if (data.containsKey(key)) put(key, data.getLong(key))
         }
-        data.getString("activeFaceId")?.let { put("activeFaceId", it) }
         putAll(NativeFaceIpcProjection.from(data))
         for (key in listOf("monogramPreferencePair", "monogramPreferenceEpoch", "monogramPreferenceText")) {
             data.getString(key)?.let { put(key, it) }
@@ -118,6 +126,11 @@ internal object BridgeStateProjection {
         }
         data.getStringArrayList("pigmentPreferenceNames")?.let {
             if (it.size <= 1023) put("pigmentPreferenceNames", it.toList())
+        }
+        if (data.containsKey("healthPresent")) put("healthPresent", data.getBoolean("healthPresent"))
+        if (data.containsKey("healthObservedAt")) put("healthObservedAt", data.getLong("healthObservedAt"))
+        data.getString("healthDashboardJson")?.let {
+            if (it.length <= 131_072) put("healthDashboardJson", it)
         }
         if (data.containsKey("sleepPresent")) put("sleepPresent", data.getBoolean("sleepPresent"))
         if (data.containsKey("sleepInBedPresent")) put("sleepInBedPresent", data.getBoolean("sleepInBedPresent"))

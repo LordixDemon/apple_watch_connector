@@ -439,13 +439,13 @@ void main() {
       expect(find.text('Continue setup'), findsNothing);
       expect(find.text('Finish setup'), findsNothing);
       expect(find.text('Stop setup'), findsNothing);
-      expect(find.text('Disconnect'), findsOneWidget);
       expect(find.byType(WatchSetupPanel), findsNothing);
       tester
           .state<ScrollableState>(find.byType(Scrollable).first)
           .position
           .jumpTo(0);
       await tester.pump();
+      expect(find.text('Disconnect'), findsOneWidget);
       expect(WatchConnectionCard.statusText(connection.state), 'Connected');
       expect(find.text('Connected'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());

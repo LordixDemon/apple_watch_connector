@@ -23,11 +23,11 @@ void main() {
     expect(find.byType(CupertinoButton), findsNothing);
     expect(
       tester.widget<Text>(find.text('Sub-dial Top')).style!.color,
-      IosColors.tertiaryLabel,
+      IosColors.systemGray2,
     );
     expect(
       tester.widget<Text>(find.text('Stored complication')).style!.color,
-      IosColors.tertiaryLabel,
+      IosColors.systemGray2,
     );
     await tester.tap(find.text('Sub-dial Top'));
     expect(taps, 0);

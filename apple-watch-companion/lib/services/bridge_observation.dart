@@ -12,6 +12,7 @@ import '../models/watch_model_catalog.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
 import '../models/sleep_summary.dart';
+import '../models/health_dashboard.dart';
 
 /// One connection publication decoded before any of its projections are emitted.
 final class BridgeObservation {
@@ -26,6 +27,7 @@ final class BridgeObservation {
   final NotificationRelayState notifications;
   final SoftwareUpdateState softwareUpdate;
   final SleepSummary? sleep;
+  final HealthDashboard? healthDashboard;
 
   const BridgeObservation(
     this.device,
@@ -39,12 +41,22 @@ final class BridgeObservation {
     this.notifications = const NotificationRelayState(),
     this.softwareUpdate = const SoftwareUpdateState(),
     this.sleep,
+    this.healthDashboard,
   ]);
 
-  factory BridgeObservation.decode(Map data, {NativeFaceCollection? faces}) {
+  factory BridgeObservation.decode(
+    Map data, {
+    NativeFaceCollection? faces,
+    SoftwareUpdateState? softwareUpdate,
+    HealthDashboard? healthDashboard,
+    bool healthDashboardResolved = false,
+  }) {
     faces ??= NativeFaceCollection.fromBridge(data);
     final connected = data['connected'] == true;
-    final softwareUpdate = SoftwareUpdateState.fromBridge(data);
+    softwareUpdate ??= SoftwareUpdateState.fromBridge(data);
+    final resolvedHealthDashboard = healthDashboardResolved
+        ? healthDashboard
+        : HealthDashboard.fromBridge(data);
     final buildVersion = data['buildVersion'] as String?;
     final installedVersion = softwareUpdate.installedVersion;
     final installedBuild = softwareUpdate.installedBuild;
@@ -56,20 +68,25 @@ final class BridgeObservation {
         : (buildVersion != null && buildVersion.isNotEmpty
               ? buildVersion
               : '—');
+    final rawProduct = data['productType'] is String
+        ? (data['productType'] as String).trim()
+        : '';
+    final hasProduct = rawProduct.isNotEmpty;
+    final rawDeviceName = data['deviceName'] is String
+        ? (data['deviceName'] as String).trim()
+        : '';
     return BridgeObservation(
       WatchDevice.unknown().copyWith(
         id: data['pairId'] as String? ?? '',
         isConnected: connected,
-        name: data['productType'] is String
-            ? WatchConnectionState.nameForProduct(data['productType'] as String)
-            : data['deviceName'] as String?,
-        model: data['productType'] is String
-            ? WatchConnectionState.nameForProduct(data['productType'] as String)
+        name: hasProduct
+            ? WatchConnectionState.nameForProduct(rawProduct)
+            : (rawDeviceName.isNotEmpty ? rawDeviceName : null),
+        model: hasProduct
+            ? WatchConnectionState.nameForProduct(rawProduct)
             : '—',
-        modelIdentifier: data['productType'] as String? ?? '—',
-        caseSize: WatchModelCatalog.caseSizeForProduct(
-          data['productType'] as String? ?? '',
-        ),
+        modelIdentifier: hasProduct ? rawProduct : '—',
+        caseSize: WatchModelCatalog.caseSizeForProduct(rawProduct),
         watchOsVersion: watchOsVersion,
         batteryLevel: connected ? data['batteryLevel'] as int? ?? -1 : -1,
         isCharging: connected && data['isCharging'] == true,
@@ -86,6 +103,7 @@ final class BridgeObservation {
       NotificationRelayState.fromBridge(data),
       softwareUpdate,
       SleepSummary.fromBridge(data),
+      resolvedHealthDashboard,
     );
   }
 }

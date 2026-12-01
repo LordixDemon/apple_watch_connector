@@ -243,7 +243,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get notificationMirroring => '通知镜像';
 
   @override
-  String get setUpSmsCallsAndMessagingApps => '设置短信、通话和各类即时通讯应用';
+  String get setUpSmsCallsAndMessagingApps => '选择要同步提醒到手表的应用';
 
   @override
   String get resources => '资源';
@@ -1842,4 +1842,277 @@ class AppLocalizationsZh extends AppLocalizations {
   String sleepOverlapNote(int minutes) {
     return '已合并 $minutes 分钟重叠阶段记录';
   }
+
+  @override
+  String get healthSyncNow => '立即同步';
+
+  @override
+  String get healthSyncQueued => '已向 Apple Watch 请求同步健康数据。';
+
+  @override
+  String get healthSyncUnavailable => '请连接 Apple Watch 以同步最新健康数据。';
+
+  @override
+  String get healthExport => '导出';
+
+  @override
+  String get healthExportTitle => '导出健康数据';
+
+  @override
+  String get healthExportJson => '导出 JSON';
+
+  @override
+  String get healthExportCsv => '导出 CSV';
+
+  @override
+  String get healthExportSaved => '健康数据已保存。';
+
+  @override
+  String get healthExportFailed => '无法保存健康数据导出。';
+
+  @override
+  String get healthCached => '缓存';
+
+  @override
+  String get healthToday => '今天';
+
+  @override
+  String get healthSevenDays => '7天';
+
+  @override
+  String get healthActivitySection => '健身记录';
+
+  @override
+  String get healthVitalsSection => '体征';
+
+  @override
+  String get healthWorkoutsSection => '最近体能训练';
+
+  @override
+  String get healthRestingHr => '静息心率';
+
+  @override
+  String get healthWalkingHr => '步行平均心率';
+
+  @override
+  String get healthHrRecovery => '心率恢复';
+
+  @override
+  String get healthHrv => '心率变异性';
+
+  @override
+  String get healthRespiratoryRate => '呼吸频率';
+
+  @override
+  String get healthWristTemp => '手腕温度';
+
+  @override
+  String get healthBodyTemp => '体温';
+
+  @override
+  String get healthVo2Max => '有氧适能';
+
+  @override
+  String get healthBloodPressure => '血压';
+
+  @override
+  String get healthBreathingDisturbances => '呼吸紊乱';
+
+  @override
+  String get healthAudioExposure => '环境音量';
+
+  @override
+  String get healthHeadphoneAudio => '耳机音量';
+
+  @override
+  String get healthBodyMass => '体重';
+
+  @override
+  String get healthBodyFat => '体脂率';
+
+  @override
+  String get healthFlights => '已爬楼层';
+
+  @override
+  String get healthDistance => '距离';
+
+  @override
+  String get healthBasalEnergy => '静息能量';
+
+  @override
+  String get healthDaylight => '日光照射';
+
+  @override
+  String get healthMindful => '正念分钟';
+
+  @override
+  String get healthWater => '饮水量';
+
+  @override
+  String get healthStandHoursStrip => '站立小时（24小时）';
+
+  @override
+  String healthTodayRange(String min, String max, String avg) {
+    return '今天：$min–$max · 平均 $avg';
+  }
+
+  @override
+  String get healthAlertsSevenDays => '健康提醒（7天）';
+
+  @override
+  String healthAvgMaxHr(String avg, String max) {
+    return '平均 $avg · 最高 $max 次/分';
+  }
+
+  @override
+  String healthLastUpdated(String time, int samples) {
+    return '更新于 $time · $samples 条记录';
+  }
+
+  @override
+  String get healthGoalUnobserved => '未报告目标';
+
+  @override
+  String get healthThirtyDays => '30天';
+
+  @override
+  String get healthRingsPaused => '已暂停';
+
+  @override
+  String get healthEcgSection => '心电图记录';
+
+  @override
+  String healthEcgLeadLabel(String hz) {
+    return 'I 导联 · $hz Hz';
+  }
+
+  @override
+  String get healthPerformanceSection => 'ULTRA 与运动表现';
+
+  @override
+  String get healthRunningPower => '跑步功率';
+
+  @override
+  String get healthRunningSpeed => '跑步速度';
+
+  @override
+  String get healthStrideLength => '步幅长度';
+
+  @override
+  String get healthVerticalOscillation => '垂直振幅';
+
+  @override
+  String get healthGroundContact => '触地时间';
+
+  @override
+  String get healthCyclingPower => '骑行功率';
+
+  @override
+  String get healthCyclingSpeed => '骑行速度';
+
+  @override
+  String get healthCyclingCadence => '踏频';
+
+  @override
+  String get healthCyclingFtp => '骑行 FTP';
+
+  @override
+  String get healthUnderwaterDepth => '水下深度';
+
+  @override
+  String get healthWaterTemp => '水温';
+
+  @override
+  String get healthWalkingSpeed => '步行速度';
+
+  @override
+  String get healthStepLength => '步长';
+
+  @override
+  String get healthWalkingSteadiness => '步行稳定性';
+
+  @override
+  String get healthWalkingAsymmetry => '步行不对称性';
+
+  @override
+  String get healthDoubleSupport => '双脚支撑';
+
+  @override
+  String get healthSixMinWalk => '六分钟步行';
+
+  @override
+  String get healthAfibBurden => '房颤负荷';
+
+  @override
+  String get healthWorkoutEffort => '训练强度';
+
+  @override
+  String get healthExportGpx => '导出 GPX';
+
+  @override
+  String healthRoutePoints(int count) {
+    return '$count 个 GPS 点';
+  }
+
+  @override
+  String healthElevationGain(String meters) {
+    return '↑ $meters 米';
+  }
+
+  @override
+  String get healthHeight => '身高';
+
+  @override
+  String get healthBmi => '身体质量指数';
+
+  @override
+  String get healthLeanBodyMass => '去脂体重';
+
+  @override
+  String get healthMoveTime => '活动时间';
+
+  @override
+  String get healthCyclingDistance => '骑行距离';
+
+  @override
+  String get healthSwimmingDistance => '游泳距离';
+
+  @override
+  String healthAlertHighHr(int count) {
+    return '高心率 ×$count';
+  }
+
+  @override
+  String healthAlertLowHr(int count) {
+    return '低心率 ×$count';
+  }
+
+  @override
+  String healthAlertIrregularRhythm(int count) {
+    return '心律不齐 ×$count';
+  }
+
+  @override
+  String healthAlertSleepApnea(int count) {
+    return '睡眠呼吸暂停 ×$count';
+  }
+
+  @override
+  String get noMatchingApps => '未找到匹配的应用';
+
+  @override
+  String get noMatchingWatchFaces => '未找到匹配的表盘';
+
+  @override
+  String get noMatchingItems => '未找到匹配的选项';
+
+  @override
+  String get forgetSavedWatch => '移除已保存的手表';
+
+  @override
+  String get forgetSavedWatchDetail =>
+      '将从此设备移除已保存的手表配对记录和密钥，以便重新配对。如果手表端仍显示已配对，请在手表上也取消配对或抹掉。';
+
+  @override
+  String get forgetSavedWatchAction => '移除';
 }

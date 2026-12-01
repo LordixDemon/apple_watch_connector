@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../l10n/strings.dart';
 import 'package:flutter/cupertino.dart';
 import '../models/native_watch_settings.dart';
@@ -23,14 +24,27 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
   String? _receipt;
   NativeWatchSetting? _pendingSetting;
   DateTime? _pendingBaselineObservedAt;
+  Timer? _pendingTimeout;
+
+  @override
+  void dispose() {
+    _pendingTimeout?.cancel();
+    super.dispose();
+  }
+
+  void _clearPending({bool clearReceipt = true}) {
+    _pendingTimeout?.cancel();
+    _pendingTimeout = null;
+    _pendingSetting = null;
+    _pendingBaselineObservedAt = null;
+    if (clearReceipt) _receipt = null;
+  }
 
   @override
   void didUpdateWidget(NativeWatchSettingsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.settings.connected) {
-      _receipt = null;
-      _pendingSetting = null;
-      _pendingBaselineObservedAt = null;
+      _clearPending();
       return;
     }
     final pending = _pendingSetting;
@@ -41,9 +55,7 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
           (_pendingBaselineObservedAt == null ||
               currentObs.observedAt.isAfter(_pendingBaselineObservedAt!));
       if (confirmed) {
-        _receipt = null;
-        _pendingSetting = null;
-        _pendingBaselineObservedAt = null;
+        _clearPending();
       }
     }
   }
@@ -51,6 +63,7 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
   Future<void> _send(NativeWatchSetting setting, bool value) async {
     if (!mounted || _busy || !widget.settings.connected) return;
     final baseline = widget.settings.values[setting]?.observedAt;
+    _pendingTimeout?.cancel();
     setState(() {
       _busy = true;
       _receipt = null;
@@ -69,9 +82,13 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
       _busy = false;
       if (status == 'QUEUED') {
         _receipt = s.commandSentWaitingForTheWatchResult;
+        _pendingTimeout = Timer(const Duration(seconds: 30), () {
+          if (mounted && _pendingSetting == setting) {
+            setState(() => _clearPending());
+          }
+        });
       } else {
-        _pendingSetting = null;
-        _pendingBaselineObservedAt = null;
+        _clearPending(clearReceipt: false);
         _receipt = s.commandNotSentCheckTheConnection;
       }
     });
@@ -115,32 +132,37 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
           Builder(
             builder: (context) {
               final obs = widget.settings.values[setting];
+              final isRowBusy = _busy && _pendingSetting == setting;
               if (obs != null) {
                 return IosListTile(
                   title: setting.localizedTitle(s),
-                  trailing: CupertinoSwitch(
-                    value: obs.value,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: widget.settings.connected && !_busy
-                        ? (next) => _send(setting, next)
-                        : null,
-                  ),
+                  trailing: isRowBusy
+                      ? const CupertinoActivityIndicator(
+                          color: IosColors.systemOrange,
+                        )
+                      : CupertinoSwitch(
+                          value: obs.value,
+                          activeTrackColor: IosColors.systemGreen,
+                          onChanged: widget.settings.connected && !_busy
+                              ? (next) => _send(setting, next)
+                              : null,
+                        ),
                   showChevron: false,
                 );
               }
               return IosListTile(
                 title: setting.localizedTitle(s),
-                trailingText: s.notReceived,
+                trailing: isRowBusy
+                    ? const CupertinoActivityIndicator(
+                        color: IosColors.systemOrange,
+                      )
+                    : null,
+                trailingText: isRowBusy ? null : s.notReceived,
                 onTap: widget.settings.connected && !_busy
                     ? () => _choose(setting)
                     : null,
               );
             },
-          ),
-        if (_busy)
-          const Padding(
-            padding: EdgeInsets.all(12),
-            child: CupertinoActivityIndicator(color: IosColors.systemOrange),
           ),
       ],
     );

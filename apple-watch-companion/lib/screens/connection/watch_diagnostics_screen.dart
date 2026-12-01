@@ -1,12 +1,14 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart' show SelectableText;
+import 'package:flutter/material.dart' show SelectableText, Theme, ThemeData;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
+import '../../models/watch_connection_state.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/watch_features_panel.dart';
 import 'optical_pairing_lab_screen.dart';
 
@@ -77,9 +79,14 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final connection = context.watch<WatchConnectionProvider>(),
-        state = connection.state,
-        s = Strings.of(context);
+    final slice = context
+        .select<
+          WatchConnectionProvider,
+          ({WatchConnectionState state, bool sending})
+        >((c) => (state: c.state, sending: c.sending));
+    final connection = context.read<WatchConnectionProvider>();
+    final state = slice.state;
+    final s = Strings.of(context);
     final tools = {
       'auditStockBond': s.stockBondAudit,
       'importStockBond': s.stockBondImport,
@@ -91,21 +98,24 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
         state.identityKnown &&
         !state.connected &&
         !state.busy &&
-        !connection.sending;
+        !slice.sending;
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
-      navigationBar: CupertinoNavigationBar(middle: Text(s.watchDiagnostics)),
+      navigationBar: iosNavigationBar(title: s.watchDiagnostics),
       child: SafeArea(
         child: ListView(
           controller: _scroll,
           children: [
+            const SizedBox(height: 8),
             WatchFeaturesPanel(state: state),
             if (connection.platform.opticalPairing)
               IosListSection(
                 children: [
                   IosListTile(
+                    icon: CupertinoIcons.viewfinder,
+                    iconBackgroundColor: IosColors.systemOrange,
                     title: s.opticalPairingLab,
-                    onTap: () => Navigator.of(context).push(
+                    onTap: () => Navigator.of(context, rootNavigator: true).push(
                       CupertinoPageRoute<void>(
                         builder: (_) => const OpticalPairingLabScreen(),
                       ),
@@ -120,7 +130,10 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
                 children: [
                   for (final tool in tools.entries)
                     IosListTile(
+                      icon: CupertinoIcons.wrench_fill,
+                      iconBackgroundColor: IosColors.systemGray,
                       title: tool.value,
+                      enabled: ready,
                       onTap: ready
                           ? () =>
                                 _run(context, connection, tool.key, tool.value)
@@ -132,85 +145,132 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
               valueListenable: connection.journalListenable,
               builder: (context, journal, _) {
                 final filtered = _filteredJournal(journal);
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              s.bridgeJournal,
-                              style: const TextStyle(
-                                color: IosColors.label,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          if (journal.isNotEmpty)
-                            CupertinoButton(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                              onPressed: _jumpToBottom,
-                              child: Text(s.jumpToBottom),
-                            ),
-                          CupertinoButton(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            onPressed: journal.isEmpty
-                                ? null
-                                : () async {
-                                    await Clipboard.setData(
-                                      ClipboardData(text: journal),
-                                    );
-                                    if (context.mounted) {
-                                      await showCupertinoDialog<void>(
-                                        context: context,
-                                        builder: (ctx) => CupertinoAlertDialog(
-                                          content: Text(s.journalCopied),
-                                          actions: [
-                                            CupertinoDialogAction(
-                                              onPressed: () =>
-                                                  Navigator.pop(ctx),
-                                              child: Text(s.ok),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                    }
-                                  },
-                            child: Text(s.copyBridgeJournal),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (journal.isNotEmpty)
+                final copyPayload = _filter.trim().isEmpty ? journal : filtered;
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                        child: CupertinoSearchTextField(
-                          controller: _filterController,
-                          placeholder: s.filterJournal,
-                          onChanged: (value) => setState(() => _filter = value),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            Text(
+                              s.bridgeJournal.toUpperCase(),
+                              style: const TextStyle(
+                                color: IosColors.secondaryLabel,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                letterSpacing: -0.08,
+                              ),
+                            ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (journal.isNotEmpty)
+                                  CupertinoButton(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    minimumSize: const Size(44, 44),
+                                    onPressed: _jumpToBottom,
+                                    child: Text(
+                                      s.jumpToBottom,
+                                      style: const TextStyle(fontSize: 14),
+                                    ),
+                                  ),
+                                CupertinoButton(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  minimumSize: const Size(44, 44),
+                                  onPressed: copyPayload.isEmpty
+                                      ? null
+                                      : () async {
+                                          HapticFeedback.selectionClick();
+                                          await Clipboard.setData(
+                                            ClipboardData(text: copyPayload),
+                                          );
+                                          if (context.mounted) {
+                                            await showCupertinoDialog<void>(
+                                              context: context,
+                                              builder: (ctx) =>
+                                                  CupertinoAlertDialog(
+                                                    content: Text(
+                                                      s.journalCopied,
+                                                    ),
+                                                    actions: [
+                                                      CupertinoDialogAction(
+                                                        onPressed: () =>
+                                                            Navigator.pop(ctx),
+                                                        child: Text(s.ok),
+                                                      ),
+                                                    ],
+                                                  ),
+                                            );
+                                          }
+                                        },
+                                  child: Text(
+                                    s.copyBridgeJournal,
+                                    style: const TextStyle(fontSize: 14),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
-                    Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: SelectableText(
-                        journal.isEmpty
-                            ? '—'
-                            : filtered.isEmpty
-                            ? s.noMatchingJournalLines
-                            : filtered,
-                        style: const TextStyle(
-                          color: IosColors.secondaryLabel,
-                          fontFamily: 'monospace',
-                          fontSize: 11,
-                          height: 1.4,
+                      if (journal.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6, bottom: 10),
+                          child: CupertinoSearchTextField(
+                            controller: _filterController,
+                            placeholder: s.filterJournal,
+                            backgroundColor:
+                                IosColors.secondarySystemBackground,
+                            style: const TextStyle(
+                              color: IosColors.label,
+                              fontSize: 15,
+                            ),
+                            placeholderStyle: const TextStyle(
+                              color: IosColors.secondaryLabel,
+                              fontSize: 15,
+                            ),
+                            itemColor: IosColors.secondaryLabel,
+                            borderRadius: BorderRadius.circular(10),
+                            onChanged: (value) =>
+                                setState(() => _filter = value),
+                          ),
+                        ),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: IosColors.secondaryGroupedBackground,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Theme(
+                          data: ThemeData.dark(),
+                          child: SelectableText(
+                            journal.isEmpty
+                                ? '—'
+                                : filtered.isEmpty
+                                ? s.noMatchingJournalLines
+                                : filtered,
+                            style: const TextStyle(
+                              color: IosColors.secondaryLabel,
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              height: 1.4,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 );
               },
             ),

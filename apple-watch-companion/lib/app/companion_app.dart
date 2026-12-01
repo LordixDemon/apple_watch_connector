@@ -1,8 +1,20 @@
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import '../l10n/strings.dart';
 import '../theme/ios_theme.dart';
 import '../screens/main_navigation_screen.dart';
+
+class _CompanionScrollBehavior extends CupertinoScrollBehavior {
+  const _CompanionScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+    ...super.dragDevices,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+  };
+}
 
 class AppleWatchCompanionApp extends StatelessWidget {
   const AppleWatchCompanionApp({super.key});
@@ -18,6 +30,7 @@ class AppleWatchCompanionApp extends StatelessWidget {
         GlobalWidgetsLocalizations.delegate,
       ],
       supportedLocales: Strings.supportedLocales,
+      scrollBehavior: const _CompanionScrollBehavior(),
       debugShowCheckedModeBanner: false,
       theme: IosTheme.cupertinoDarkTheme,
       builder: (context, child) => LayoutBuilder(

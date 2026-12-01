@@ -2,46 +2,51 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
-import '../../l10n/strings.dart';
-import '../../models/native_face_collection.dart';
+import '../../controllers/native_face_autosave_controller.dart';
 import '../../controllers/native_face_controller.dart';
 import '../../controllers/native_face_transient_preview.dart';
-import '../../controllers/native_face_autosave_controller.dart';
+import '../../controllers/native_monogram_sync_controller.dart';
+import '../../l10n/strings.dart';
+import '../../models/native_face_collection.dart';
 import '../../providers/watch_provider.dart';
-import '../../services/watch_face_files.dart';
-import '../../services/native_watch_face_archive.dart';
 import '../../services/native_complication_choices.dart';
 import '../../services/native_complication_presentation.dart';
-import '../../services/native_intent_parameters.dart';
-import '../../services/native_intent_variants.dart';
-import '../../services/native_face_options.dart';
-import '../../services/native_face_gallery.dart';
 import '../../services/native_face_controls.dart';
 import '../../services/native_face_edit_metadata.dart';
+import '../../services/native_face_gallery.dart';
+import '../../services/native_face_options.dart';
+import '../../services/native_intent_parameters.dart';
+import '../../services/native_intent_variants.dart';
+import '../../services/native_watch_face_archive.dart';
+import '../../services/watch_face_files.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import 'native_face_presentation.dart';
-import 'native_face_value_picker.dart';
-import 'native_face_option_section.dart';
 import 'native_face_monogram_section.dart';
-import 'native_monogram_editor_screen.dart';
-import '../../controllers/native_monogram_sync_controller.dart';
-import 'native_face_pigment_section.dart';
 import 'native_face_photos_screen.dart';
+import 'native_face_presentation.dart';
 import 'native_face_preview.dart';
-import 'native_complication_settings_screen.dart';
+import 'native_monogram_editor_screen.dart';
+import 'widgets/native_face_complications_section.dart';
+import 'widgets/native_face_customization_section.dart';
+import 'widgets/native_face_dialogs.dart';
+import 'widgets/native_face_editor_sections.dart';
+import 'widgets/native_face_pickers.dart';
+import 'widgets/native_face_preview_header.dart';
+import 'widgets/native_face_raw_editor_screen.dart';
 
 /// Edits the actual NTK dictionary; opaque descriptors and intents survive every save.
 class NativeFaceEditorScreen extends StatefulWidget {
   final NativeWatchFace face;
   final String pair, epoch;
+
   const NativeFaceEditorScreen({
     super.key,
     required this.face,
     required this.pair,
     required this.epoch,
   });
+
   @override
   State<NativeFaceEditorScreen> createState() => _NativeFaceEditorScreenState();
 }
@@ -50,7 +55,6 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
   final _preview = NativeFaceTransientPreview();
   late Map<String, dynamic>? _config = widget.face.configuration;
   late String? _original = widget.face.configurationJson;
-  final _json = TextEditingController();
   bool _dirty = false;
   bool _localUnstaged = false;
   String? _staged;
@@ -60,6 +64,8 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
   final _parameters = NativeIntentParameterIndex();
   final _variants = NativeIntentVariantIndex();
   final _editMetadata = NativeFaceEditMetadata();
+  Map<String, dynamic>? _presentationCatalog;
+  NativeComplicationPresentation? _presentation;
 
   NativeFaceAutosaveController get _autosave =>
       context.read<WatchProvider>().nativeFaceAutosave;
@@ -110,6 +116,11 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
   bool _canEdit(NativeFaceController controller) =>
       _samePair(controller) &&
       _autosave.canEdit(widget.pair, widget.epoch, widget.face.id);
+
+  bool _samePair(NativeFaceController controller) =>
+      controller.collection.pair == widget.pair &&
+      controller.collection.epoch == widget.epoch &&
+      controller.collection.face(widget.face.id) != null;
 
   String _draftJson() {
     final value = Map<String, dynamic>.from(_config!);
@@ -194,6 +205,7 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
 
   String _slotTitle(String slot) =>
       NativeFaceOptions.slotTitle(slot, face: widget.face);
+
   bool _slotAvailable(String slot) => NativeFaceOptions.slotAvailable(
     slot,
     _config?['customization'],
@@ -203,30 +215,28 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
   Future<void> _editParameters(
     Map<String, dynamic> section,
     String slot,
-    NativeFaceController controller,
-  ) async {
+    NativeFaceController controller, {
+    bool editVariants = false,
+  }) async {
     if (!_slotAvailable(slot)) return;
     final value = section[slot];
-    final parameters = _parametersFor(value);
-    final variants = _variantsFor(slot, value, controller);
+    final parameters = editVariants ? null : _parametersFor(value);
+    final variants = editVariants ? _variantsFor(slot, value, controller) : null;
     if (value is! Map<String, dynamic> ||
         parameters == null && variants == null) {
       return;
     }
     final before = jsonEncode(value);
     final revision = _draftRevision;
-    final edited = await Navigator.of(context).push<Map<String, dynamic>>(
-      CupertinoPageRoute(
-        builder: (_) => NativeComplicationSettingsScreen(
-          title: Strings.current.nativeIntentSettings(_slotTitle(slot)),
-          value: value,
-          parameters: parameters,
-          variants: variants,
-        ),
-      ),
+    final edited = await openNativeComplicationSettings(
+      context,
+      slotTitle: _slotTitle(slot),
+      value: value,
+      parameters: parameters,
+      variants: variants,
     );
-    if (!mounted ||
-        edited == null ||
+    if (!mounted) return;
+    if (edited == null ||
         !_canEdit(controller) ||
         !_slotAvailable(slot) ||
         revision != _draftRevision ||
@@ -269,23 +279,7 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
     }
     _leaving = true;
     try {
-      final discard = await showCupertinoDialog<bool>(
-        context: context,
-        builder: (ctx) => CupertinoAlertDialog(
-          title: Text(Strings.current.nativeFaceUnsaved),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(Strings.current.cancel),
-            ),
-            CupertinoDialogAction(
-              isDestructiveAction: true,
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(Strings.current.nativeFaceDiscard),
-            ),
-          ],
-        ),
-      );
+      final discard = await showDiscardFaceDraftDialog(context);
       if (discard != true || !mounted) return;
       setState(() {
         _dirty = false;
@@ -301,14 +295,8 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
   @override
   void dispose() {
     _preview.dispose();
-    _json.dispose();
     super.dispose();
   }
-
-  bool _samePair(NativeFaceController controller) =>
-      controller.collection.pair == widget.pair &&
-      controller.collection.epoch == widget.epoch &&
-      controller.collection.face(widget.face.id) != null;
 
   void _selectField(
     Map<String, dynamic> values,
@@ -365,49 +353,27 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
       controller.collection,
     );
     final selected = choices.length > 16
-        ? await Navigator.of(context).push<String>(
-            CupertinoPageRoute(
-              builder: (_) => NativeFaceValuePicker(
-                title: NativeFaceOptions.fieldTitle(field, face: widget.face),
-                selected: values[field].toString(),
-                values: choices,
-                label: (value) => NativeFaceOptions.valueTitle(
-                  field,
-                  value,
-                  face: widget.face,
-                ),
-                preview: switch (NativeFaceOptions.profile(widget.face)) {
-                  final template? => (value) => NativeFacePreview.option(
-                    template,
-                    _config,
-                    field,
-                    value,
-                  ),
-                  _ => null,
-                },
-              ),
-            ),
+        ? await pushNativeFaceValuePicker(
+            context,
+            title: NativeFaceOptions.fieldTitle(field, face: widget.face),
+            selected: values[field].toString(),
+            values: choices,
+            label: (value) =>
+                NativeFaceOptions.valueTitle(field, value, face: widget.face),
+            preview: switch (NativeFaceOptions.profile(widget.face)) {
+              final template? => (value) =>
+                  NativeFacePreview.option(template, _config, field, value),
+              _ => null,
+            },
           )
-        : await showCupertinoModalPopup<String>(
-            context: context,
-            builder: (ctx) => CupertinoActionSheet(
-              title: Text(
-                NativeFaceOptions.fieldTitle(field, face: widget.face),
-              ),
-              actions: [
-                for (final value in choices)
-                  CupertinoActionSheetAction(
-                    onPressed: () => Navigator.pop(ctx, value),
-                    child: Text(
-                      '${value == values[field] ? '✓ ' : ''}${NativeFaceOptions.valueTitle(field, value, face: widget.face)}',
-                    ),
-                  ),
-              ],
-              cancelButton: CupertinoActionSheetAction(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(Strings.current.cancel),
-              ),
-            ),
+        : await showNativeFaceActionSheet(
+            context,
+            title: NativeFaceOptions.fieldTitle(field, face: widget.face),
+            selected: values[field].toString(),
+            values: choices,
+            markSelected: true,
+            label: (value) =>
+                NativeFaceOptions.valueTitle(field, value, face: widget.face),
           );
     if (selected != null &&
         selected != values[field] &&
@@ -434,15 +400,12 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
     final group = control.group(configuration);
     if (group == null) return;
     final revision = _draftRevision;
-    final selected = await Navigator.of(context).push<String>(
-      CupertinoPageRoute(
-        builder: (_) => NativeFaceValuePicker(
-          title: control.title(Strings.current.localeName),
-          selected: control.value(configuration) ?? '',
-          values: List.unmodifiable(group.labels.keys),
-          label: (value) => group.title(value, Strings.current.localeName),
-        ),
-      ),
+    final selected = await pushNativeFaceValuePicker(
+      context,
+      title: control.title(Strings.current.localeName),
+      selected: control.value(configuration) ?? '',
+      values: List.unmodifiable(group.labels.keys),
+      label: (value) => group.title(value, Strings.current.localeName),
     );
     if (!mounted || selected == null) return;
     final controller = context.read<WatchProvider>().nativeFaces;
@@ -473,64 +436,17 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
 
   Future<void> _edit(Map<String, dynamic> section, String key) async {
     final revision = _draftRevision;
-    final stringValue = section[key] is String;
-    final input = TextEditingController(
-      text: stringValue ? section[key] as String : jsonEncode(section[key]),
+    final result = await showEditFaceFieldDialog(
+      context,
+      fieldKey: key,
+      currentValue: section[key],
     );
-    String? error;
-    final accepted = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => CupertinoAlertDialog(
-          title: Text(key),
-          content: Column(
-            children: [
-              if (!stringValue) Text(Strings.current.nativeFaceValueHint),
-              const SizedBox(height: 8),
-              CupertinoTextField(
-                controller: input,
-                maxLines: 4,
-                style: const TextStyle(color: IosColors.label),
-              ),
-              if (error != null)
-                Text(
-                  error!,
-                  style: const TextStyle(color: IosColors.systemRed),
-                ),
-            ],
-          ),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(Strings.current.cancel),
-            ),
-            CupertinoDialogAction(
-              onPressed: () {
-                try {
-                  if (!stringValue) jsonDecode(input.text);
-                  Navigator.pop(ctx, true);
-                } on FormatException {
-                  update(() {
-                    error = Strings.current.nativeFaceInvalidValue;
-                  });
-                }
-              },
-              child: Text(Strings.current.save),
-            ),
-          ],
-        ),
-      ),
-    );
-    final text = input.text;
-    // Dialog route transitions can still use the controller until their animation ends.
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    input.dispose();
-    if (accepted == true &&
+    if (result.accepted &&
         mounted &&
         revision == _draftRevision &&
         _canEdit(context.read<WatchProvider>().nativeFaces)) {
       setState(() {
-        section[key] = stringValue ? text : jsonDecode(text);
+        section[key] = result.value;
         _dirty = true;
         _stage();
       });
@@ -589,44 +505,25 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
       titles[key] = choice.title;
     }
     final selected = choices.length > 16
-        ? await Navigator.of(context).push<String>(
-            CupertinoPageRoute(
-              builder: (_) => NativeFaceValuePicker(
-                title: _slotTitle(slot),
-                selected: section.containsKey(slot)
-                    ? jsonEncode(section[slot])
-                    : '',
-                values: ['', ...choices.keys],
-                label: (key) => key.isEmpty
-                    ? Strings.current.nativeFaceNoComplication
-                    : titles[key] ?? _complicationTitle(choices[key], catalog),
-              ),
-            ),
+        ? await pushNativeFaceValuePicker(
+            context,
+            title: _slotTitle(slot),
+            selected: section.containsKey(slot)
+                ? jsonEncode(section[slot])
+                : '',
+            values: ['', ...choices.keys],
+            label: (key) => key.isEmpty
+                ? Strings.current.nativeFaceNoComplication
+                : titles[key] ?? _complicationTitle(choices[key], catalog),
           )
-        : await showCupertinoModalPopup<String>(
-            context: context,
-            builder: (ctx) => CupertinoActionSheet(
-              title: Text(_slotTitle(slot)),
-              message: Text(Strings.current.nativeFaceComplicationHint),
-              actions: [
-                CupertinoActionSheetAction(
-                  onPressed: () => Navigator.pop(ctx, ''),
-                  child: Text(Strings.current.nativeFaceNoComplication),
-                ),
-                for (final entry in choices.entries)
-                  CupertinoActionSheetAction(
-                    onPressed: () => Navigator.pop(ctx, entry.key),
-                    child: Text(
-                      titles[entry.key] ??
-                          _complicationTitle(entry.value, catalog),
-                    ),
-                  ),
-              ],
-              cancelButton: CupertinoActionSheetAction(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(Strings.current.cancel),
-              ),
-            ),
+        : await showNativeFaceActionSheet(
+            context,
+            title: _slotTitle(slot),
+            message: Strings.current.nativeFaceComplicationHint,
+            values: ['', ...choices.keys],
+            label: (key) => key.isEmpty
+                ? Strings.current.nativeFaceNoComplication
+                : titles[key] ?? _complicationTitle(choices[key], catalog),
           );
     if (selected != null &&
         mounted &&
@@ -664,28 +561,8 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
     return _presentation!;
   }
 
-  Map<String, dynamic>? _presentationCatalog;
-  NativeComplicationPresentation? _presentation;
-
   Future<void> _delete(NativeFaceController controller) async {
-    final accepted = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(Strings.current.nativeFaceDeleteQuestion),
-        content: Text(Strings.current.nativeFaceDeleteDetail),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(Strings.current.cancel),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(Strings.current.nativeFaceDelete),
-          ),
-        ],
-      ),
-    );
+    final accepted = await showDeleteFaceDialog(context);
     if (accepted == true &&
         mounted &&
         _samePair(controller) &&
@@ -711,42 +588,37 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
         '${widget.face.id}.watchface',
       );
       if (saved && mounted) {
-        await showCupertinoDialog<void>(
-          context: context,
-          builder: (ctx) => CupertinoAlertDialog(
-            title: Text(Strings.current.nativeFaceFileSaved),
-            actions: [
-              CupertinoDialogAction(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(Strings.current.ok),
-              ),
-            ],
-          ),
-        );
+        await showFaceSavedDialog(context);
       }
     } catch (error) {
       if (mounted) await showFaceFileError(context, error);
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final controller = context.select<WatchProvider, NativeFaceController>(
-      (provider) => provider.nativeFaces,
+  Future<void> _editRaw() async {
+    final baseConfig = _config ?? widget.face.configuration;
+    if (baseConfig == null) return;
+    final revision = _draftRevision;
+    final updated = await showNativeFaceRawEditor(
+      context,
+      baseConfig: baseConfig,
     );
-    final autosave = context
-        .select<WatchProvider, NativeFaceAutosaveController>(
-          (provider) => provider.nativeFaceAutosave,
-        );
-    return ListenableBuilder(
-      listenable: Listenable.merge([controller, autosave]),
-      builder: (context, _) => _buildEditor(context, controller),
-    );
+    if (updated != null &&
+        mounted &&
+        revision == _draftRevision &&
+        _canEdit(context.read<WatchProvider>().nativeFaces)) {
+      setState(() {
+        _config = updated;
+        _dirty = true;
+        _stage();
+      });
+    }
   }
 
-  Widget _buildEditor(BuildContext context, NativeFaceController controller) {
-    final current = controller.collection.face(widget.face.id);
-    final edit = _autosave.edit(widget.pair, widget.face.id);
+  void _syncDraftFromAutosave(
+    NativeWatchFace? current,
+    NativeFaceEdit? edit,
+  ) {
     if (edit != null && !_localUnstaged) {
       // Status publications share the immutable draft string. Decode only when
       // the draft changed, not on every queue/receipt notification.
@@ -768,6 +640,104 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
       _original = current.configurationJson;
       _draftRevision++;
     }
+  }
+
+  String _resolveStatus(
+    NativeFaceController controller,
+    NativeFaceEdit? edit,
+  ) {
+    final saveState = edit?.state;
+    if (_localUnstaged) return Strings.current.nativeFaceDraft;
+    if (edit != null &&
+        !_autosave.canLeave(widget.pair, widget.face.id) &&
+        saveState != NativeFaceSaveState.storageFailure) {
+      return Strings.current.nativeFaceSaving;
+    }
+    return switch (saveState) {
+      NativeFaceSaveState.pending => Strings.current.nativeFaceEditPending,
+      NativeFaceSaveState.sending => Strings.current.nativeFaceWaiting,
+      NativeFaceSaveState.storageFailure =>
+        Strings.current.nativeFaceSaveFailed,
+      NativeFaceSaveState.uncertain => Strings.current.nativeFaceEditUncertain,
+      NativeFaceSaveState.conflict => Strings.current.nativeFaceConflict,
+      NativeFaceSaveState.failed => Strings.current.nativeFaceRejected,
+      null => nativeFaceStatus(
+        controller.result,
+        refresh: controller.lastOperationWasRefresh,
+      ),
+    };
+  }
+
+  List<NativeComplicationSlotItem> _buildComplicationItems(
+    Map<String, dynamic> complications,
+    Set<String> slots,
+    Set<String> unavailable,
+    Map<String, dynamic> catalog,
+    NativeFaceController controller,
+    bool enabled,
+  ) {
+    return [
+      for (final slot in slots)
+        () {
+          final fixedBuiltIn = _isFixedBuiltInSlot(
+            complications,
+            slot,
+            controller,
+          );
+          final available = !unavailable.contains(slot);
+          final parameters = _parametersFor(complications[slot]);
+          final variants = _variantsFor(slot, complications[slot], controller);
+          return NativeComplicationSlotItem(
+            title: _slotTitle(slot),
+            fixedBuiltIn: fixedBuiltIn,
+            available: available,
+            trailingText: complications.containsKey(slot)
+                ? _complicationTitle(complications[slot], catalog, slot: slot)
+                : (fixedBuiltIn
+                      ? Strings.current.nativeFaceBuiltInSlot
+                      : Strings.current.nativeFaceNoComplication),
+            onTapSlot: enabled && available && !fixedBuiltIn
+                ? () => _complication(complications, slot, controller)
+                : null,
+            parameters: parameters,
+            parametersEnabled: available,
+            onTapParameters: enabled && available
+                ? () => _editParameters(complications, slot, controller)
+                : null,
+            variants: variants,
+            variantsEnabled: enabled && available,
+            onTapVariants: enabled && available
+                ? () => _editParameters(
+                    complications,
+                    slot,
+                    controller,
+                    editVariants: true,
+                  )
+                : null,
+          );
+        }(),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = context.select<WatchProvider, NativeFaceController>(
+      (provider) => provider.nativeFaces,
+    );
+    final autosave = context
+        .select<WatchProvider, NativeFaceAutosaveController>(
+          (provider) => provider.nativeFaceAutosave,
+        );
+    return ListenableBuilder(
+      listenable: Listenable.merge([controller, autosave]),
+      builder: (context, _) => _buildEditor(context, controller),
+    );
+  }
+
+  Widget _buildEditor(BuildContext context, NativeFaceController controller) {
+    final current = controller.collection.face(widget.face.id);
+    final edit = _autosave.edit(widget.pair, widget.face.id);
+    _syncDraftFromAutosave(current, edit);
     final enabled = _canEdit(controller);
     _preview.bind(_config, (
       controller.collection.pair,
@@ -781,27 +751,7 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
         saveState != null &&
             saveState != NativeFaceSaveState.pending &&
             saveState != NativeFaceSaveState.sending;
-    final status = _localUnstaged
-        ? Strings.current.nativeFaceDraft
-        : edit != null &&
-              !_autosave.canLeave(widget.pair, widget.face.id) &&
-              saveState != NativeFaceSaveState.storageFailure
-        ? Strings.current.nativeFaceSaving
-        : switch (saveState) {
-            NativeFaceSaveState.pending =>
-              Strings.current.nativeFaceEditPending,
-            NativeFaceSaveState.sending => Strings.current.nativeFaceWaiting,
-            NativeFaceSaveState.storageFailure =>
-              Strings.current.nativeFaceSaveFailed,
-            NativeFaceSaveState.uncertain =>
-              Strings.current.nativeFaceEditUncertain,
-            NativeFaceSaveState.conflict => Strings.current.nativeFaceConflict,
-            NativeFaceSaveState.failed => Strings.current.nativeFaceRejected,
-            null => nativeFaceStatus(
-              controller.result,
-              refresh: controller.lastOperationWasRefresh,
-            ),
-          };
+    final status = _resolveStatus(controller, edit);
     if (NativeFaceOptions.slotNames(widget.face).isNotEmpty) {
       _config?.putIfAbsent('complications', () => <String, dynamic>{});
     }
@@ -809,7 +759,8 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
     final complications = _config?['complications'];
     final catalog = controller.collection.complicationCatalog;
     final originalComplications = widget.face.configuration?['complications'];
-    final layout = NativeFaceOptions.profile(widget.face)?.complicationLayout;
+    final profile = NativeFaceOptions.profile(widget.face);
+    final layout = profile?.complicationLayout;
     final unavailable = layout?.unavailable(customization) ?? const <String>{};
     final slots = <String>{
       ...NativeFaceOptions.slotNames(widget.face),
@@ -825,21 +776,36 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
       return controller.reorder(order);
     }
 
+    final photoProfile = NativeFaceGallery.profile(
+      widget.face.bundle.isEmpty
+          ? NativeWatchFaceArchive.familyIdentity(_config ?? {})
+          : 'bundle:${widget.face.bundle}',
+    );
+    final hasPhotosAction =
+        photoProfile != null && photoProfile.requiresPhotos;
+
     final page = CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: CupertinoNavigationBar(
-        // Content is below SafeArea; an opaque bar avoids reblurring it.
-        backgroundColor: IosColors.systemBackground,
-        middle: Text(nativeFaceTitle(current ?? widget.face)),
+        backgroundColor: IosColors.barBackground,
+        border: const Border(
+          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+        ),
+        middle: Text(
+          nativeFaceTitle(current ?? widget.face),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         trailing: saveState == NativeFaceSaveState.sending
             ? const CupertinoActivityIndicator()
             : retry
             ? CupertinoButton(
                 padding: EdgeInsets.zero,
+                minimumSize: const Size(44, 44),
                 onPressed: _samePair(controller) && controller.canMutate
                     ? _retry
                     : null,
-                child: Text(Strings.current.nativeFaceRetry),
+                child: Text(Strings.of(context).nativeFaceRetry),
               )
             : null,
       ),
@@ -848,38 +814,10 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
           children: [
             if (NativeFaceOptions.profile(current ?? widget.face)
                 case final template? when !template.requiresPhotos)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: ListenableBuilder(
-                  listenable: _preview,
-                  builder: (context, _) => Column(
-                    children: [
-                      NativeFacePreview(
-                        template: template,
-                        configuration: _preview.configuration,
-                        width: 132,
-                      ),
-                      const SizedBox(height: 8),
-                      NativeFacePreviewCaption(
-                        template: template,
-                        configuration: _preview.configuration,
-                        style: const TextStyle(
-                          color: IosColors.secondaryLabel,
-                          fontSize: 13,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        Strings.current.nativeFaceStylePreviewHint,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: IosColors.secondaryLabel,
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              NativeFacePreviewHeader(
+                template: template,
+                preview: _preview,
+                previewWidth: 132,
               ),
             if (_config == null)
               Padding(
@@ -887,64 +825,56 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
                 child: Text(Strings.current.nativeFaceConfigurationUnavailable),
               ),
             if (customization is Map<String, dynamic>) ...[
-              for (final field
-                  in NativeFaceOptions.profile(widget.face)?.editableFields ??
-                      customization.keys)
+              for (final field in profile?.editableFields ?? customization.keys)
                 if (NativeFaceOptions.choices(
                       widget.face,
                       field,
                       controller.collection,
                     ).length >
                     1)
-                  if (NativeFaceOptions.profile(
-                        widget.face,
-                      )?.pigmentSection(field)
-                      case final section?
-                      when section.accepts(customization[field].toString()))
-                    NativeFacePigmentSectionView(
-                      key: ValueKey('native-pigment-$field'),
-                      section: section,
-                      favorites: context.read<WatchProvider>().pigmentFavorites,
-                      canCommit: () => _canEdit(controller),
+                  () {
+                    final rawPigment = profile?.pigmentSection(field);
+                    final pigmentSection =
+                        rawPigment != null &&
+                            rawPigment.accepts(customization[field].toString())
+                        ? rawPigment
+                        : null;
+                    return NativeFaceFieldSection(
+                      field: field,
                       title: NativeFaceOptions.fieldTitle(
                         field,
                         face: widget.face,
                       ),
-                      selected: customization[field].toString(),
-                      label: (token) => NativeFaceOptions.valueTitle(
+                      selectedToken: customization[field].toString(),
+                      selectedLabel: NativeFaceOptions.valueTitle(
+                        field,
+                        customization[field],
+                        face: widget.face,
+                      ),
+                      valueLabel: (token) => NativeFaceOptions.valueTitle(
                         field,
                         token,
                         face: widget.face,
                       ),
-                      onSelected: enabled
+                      pigmentSection: pigmentSection,
+                      editSection: profile?.editSection(field),
+                      pigmentFavorites: context
+                          .read<WatchProvider>()
+                          .pigmentFavorites,
+                      canCommitPigment: () => _canEdit(controller),
+                      onSelectPigment: enabled
                           ? (token) => _selectPigment(field, token, controller)
                           : null,
-                      onPreviewSelected: (token) {
-                        if (_canEdit(controller) &&
-                            _samePair(controller) &&
-                            section.accepts(token)) {
-                          _preview.show(field, token);
-                        }
-                      },
-                    )
-                  else if (NativeFaceOptions.profile(
-                        widget.face,
-                      )?.editSection(field)
-                      case final section?)
-                    NativeFaceOptionSection(
-                      key: ValueKey('native-option-$field'),
-                      section: section,
-                      title: NativeFaceOptions.fieldTitle(
-                        field,
-                        face: widget.face,
-                      ),
-                      selected: customization[field].toString(),
-                      label: (token) => NativeFaceOptions.valueTitle(
-                        field,
-                        token,
-                        face: widget.face,
-                      ),
-                      onSelected: enabled
+                      onPreviewPigment: pigmentSection == null
+                          ? null
+                          : (token) {
+                              if (_canEdit(controller) &&
+                                  _samePair(controller) &&
+                                  pigmentSection.accepts(token)) {
+                                _preview.show(field, token);
+                              }
+                            },
+                      onSelectOption: enabled
                           ? (token) => _selectField(
                               customization,
                               field,
@@ -952,142 +882,69 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
                               controller,
                             )
                           : null,
-                    )
-                  else
-                    IosListSection(
-                      children: [
-                        IosListTile(
-                          title: NativeFaceOptions.fieldTitle(
-                            field,
-                            face: widget.face,
-                          ),
-                          trailingText: NativeFaceOptions.valueTitle(
-                            field,
-                            customization[field],
-                            face: widget.face,
-                          ),
-                          onTap: enabled
-                              ? () => _choose(customization, field, controller)
-                              : null,
-                        ),
-                      ],
-                    ),
-              if (NativeFaceOptions.profile(widget.face)?.controls.isNotEmpty ==
-                  true)
-                IosListSection(
-                  header: Strings.current.nativeFaceCustomization,
-                  footer: _dirty ? status : Strings.current.nativeFaceEditHint,
-                  children: [
-                    for (final control
-                        in NativeFaceOptions.profile(widget.face)?.controls ??
-                            const <NativeFaceControl>[])
+                      onChoosePicker: enabled
+                          ? () => _choose(customization, field, controller)
+                          : null,
+                    );
+                  }(),
+              if (profile != null)
+                () {
+                  final visibleControls = [
+                    for (final control in profile.controls)
                       if (control.group(_config!)?.labels.length != null &&
                           control.group(_config!)!.labels.length > 1)
+                        control,
+                  ];
+                  if (visibleControls.isEmpty) return const SizedBox.shrink();
+                  return IosListSection(
+                    header: Strings.of(context).nativeFaceCustomization,
+                    footer: _dirty
+                        ? status
+                        : Strings.of(context).nativeFaceEditHint,
+                    children: [
+                      for (final control in visibleControls)
                         IosListTile(
-                          title: control.title(Strings.current.localeName),
+                          title: control.title(Strings.of(context).localeName),
                           trailingText: control
                               .group(_config!)!
                               .title(
                                 control.value(_config!) ?? '',
-                                Strings.current.localeName,
+                                Strings.of(context).localeName,
                               ),
                           onTap: enabled ? () => _chooseControl(control) : null,
                         ),
-                  ],
-                ),
+                    ],
+                  );
+                }(),
             ],
             if (complications is Map<String, dynamic>)
-              IosListSection(
-                header: Strings.current.nativeFaceComplications,
+              NativeFaceComplicationsSection(
                 footer: _names(catalog).catalogNotice(
                   controller.collection.complicationCatalogComplete,
                   controller.collection.faces.map((face) => face.configuration),
                 ),
-                children: [
-                  for (final slot in slots) ...[
-                    Builder(
-                      builder: (context) {
-                        final fixedBuiltIn = _isFixedBuiltInSlot(
-                          complications,
-                          slot,
-                          controller,
-                        );
-                        return IosListTile(
-                          title: _slotTitle(slot),
-                          subtitle: fixedBuiltIn
-                              ? Strings.current.nativeFaceBuiltInSlotHint
-                              : null,
-                          enabled: !unavailable.contains(slot),
-                          trailingText: complications.containsKey(slot)
-                              ? _complicationTitle(
-                                  complications[slot],
-                                  catalog,
-                                  slot: slot,
-                                )
-                              : (fixedBuiltIn
-                                    ? Strings.current.nativeFaceBuiltInSlot
-                                    : Strings.current.nativeFaceNoComplication),
-                          onTap:
-                              enabled &&
-                                  !unavailable.contains(slot) &&
-                                  !fixedBuiltIn
-                              ? () => _complication(
-                                  complications,
-                                  slot,
-                                  controller,
-                                )
-                              : null,
-                        );
-                      },
-                    ),
-                    if (_parametersFor(complications[slot])
-                        case final parameters?)
-                      IosListTile(
-                        title: Strings.current.nativeIntentSettings(
-                          _slotTitle(slot),
-                        ),
-                        enabled: !unavailable.contains(slot),
-                        trailingText: parameters.durations
-                            .map((p) => p.summary)
-                            .join(' · '),
-                        onTap: enabled && !unavailable.contains(slot)
-                            ? () => _editParameters(
-                                complications,
-                                slot,
-                                controller,
-                              )
-                            : null,
-                      ),
-                    if (_variantsFor(slot, complications[slot], controller)
-                        case final variants?)
-                      IosListTile(
-                        title: Strings.current.nativeIntentSettings(
-                          _slotTitle(slot),
-                        ),
-                        enabled: !unavailable.contains(slot),
-                        trailingText: variants.summary,
-                        onTap: enabled && !unavailable.contains(slot)
-                            ? () => _editParameters(
-                                complications,
-                                slot,
-                                controller,
-                              )
-                            : null,
-                      ),
-                  ],
-                ],
+                items: _buildComplicationItems(
+                  complications,
+                  slots,
+                  unavailable,
+                  catalog,
+                  controller,
+                  enabled,
+                ),
               ),
-            if (layout?.monogram case final monogram?)
+            if (_config != null && layout?.monogram != null)
               ListenableBuilder(
                 listenable: context.read<WatchProvider>().monogramSync,
                 builder: (context, _) {
+                  final monogram = layout!.monogram!;
+                  final config = _config!;
                   final watch = context.read<WatchProvider>();
                   final owned =
                       watch.monogramMirror?.pair == widget.pair &&
                       watch.monogramMirror?.epoch == widget.epoch;
                   return NativeFaceMonogramSection(
                     monogram: monogram,
-                    configuration: _config!,
+                    configuration: config,
                     text: owned ? watch.monogramSync.text : null,
                     status: owned
                         ? _monogramStatus(watch.monogramSync.state)
@@ -1098,7 +955,7 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
                         ? (value) {
                             if (!_canEdit(controller)) return;
                             setState(() {
-                              if (monogram.select(_config!, value)) {
+                              if (monogram.select(config, value)) {
                                 _dirty = true;
                                 _stage();
                               }
@@ -1113,6 +970,9 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
               children: [
                 IosListTile(
                   title: Strings.current.nativeFaceSetActive,
+                  enabled:
+                      actionable &&
+                      controller.collection.selected != widget.face.id,
                   trailingText: controller.collection.selected == widget.face.id
                       ? Strings.current.selectedOnWatch
                       : null,
@@ -1125,100 +985,53 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
               ],
             ),
             if (_config != null)
-              IosListSection(
-                children: [
-                  IosListTile(
-                    title: Strings.current.nativeFaceAdvanced,
-                    onTap: () => setState(() => _advanced = !_advanced),
-                    trailing: Icon(
-                      _advanced
-                          ? CupertinoIcons.chevron_up
-                          : CupertinoIcons.chevron_down,
-                      color: IosColors.secondaryLabel,
-                      size: 16,
-                    ),
-                  ),
-                  if (_advanced && current?.canCopyConfiguration == true)
-                    IosListTile(
-                      title: Strings.current.createCopy,
-                      onTap: actionable ? () => _copy(controller) : null,
-                    ),
-                  if (_advanced && index > 0)
-                    IosListTile(
-                      title: Strings.current.nativeFaceMoveEarlier,
-                      onTap: actionable ? () => move(-1) : null,
-                    ),
-                  if (_advanced &&
-                      index >= 0 &&
-                      index < controller.collection.ordered.length - 1)
-                    IosListTile(
-                      title: Strings.current.nativeFaceMoveLater,
-                      onTap: actionable ? () => move(1) : null,
-                    ),
-                  if (_advanced && customization is Map<String, dynamic>)
-                    for (final entry in customization.entries)
-                      IosListTile(
-                        title: entry.key,
-                        trailingText: entry.value.toString(),
-                        onTap: enabled
-                            ? () => _edit(customization, entry.key)
-                            : null,
-                      ),
-                  if (_advanced)
-                    IosListTile(
-                      title: Strings.current.nativeFaceConfiguration,
-                      onTap: enabled ? () => _editRaw() : null,
-                    ),
-                  if (retry)
-                    CupertinoButton(
-                      onPressed: _samePair(controller) && controller.canMutate
-                          ? _retry
-                          : null,
-                      child: controller.busy
-                          ? const CupertinoActivityIndicator()
-                          : Text(Strings.current.nativeFaceRetry),
-                    ),
-                ],
+              NativeFaceEditorAdvancedSection(
+                expanded: _advanced,
+                onToggleExpanded: () => setState(() => _advanced = !_advanced),
+                enabled: enabled,
+                actionable: actionable,
+                canCopy: current?.canCopyConfiguration == true,
+                onCopy: () => _copy(controller),
+                canMoveEarlier: index > 0,
+                onMoveEarlier: () => move(-1),
+                canMoveLater:
+                    index >= 0 &&
+                    index < controller.collection.ordered.length - 1,
+                onMoveLater: () => move(1),
+                customization: customization is Map<String, dynamic>
+                    ? customization
+                    : null,
+                onEditField: (key) =>
+                    _edit(customization as Map<String, dynamic>, key),
+                onEditRaw: _editRaw,
+                showRetry: retry,
+                canRetry: _samePair(controller) && controller.canMutate,
+                busy: controller.busy,
+                onRetry: _retry,
               ),
-            IosListSection(
-              children: [
-                if (NativeFaceGallery.profile(
-                      widget.face.bundle.isEmpty
-                          ? NativeWatchFaceArchive.familyIdentity(_config ?? {})
-                          : 'bundle:${widget.face.bundle}',
-                    )?.requiresPhotos ==
-                    true)
-                  IosListTile(
-                    title: Strings.current.photos,
-                    onTap: actionable && current?.archiveAvailable == true
-                        ? () => Navigator.of(context).push(
-                            CupertinoPageRoute(
-                              builder: (_) => NativeFacePhotosScreen(
-                                template: NativeFaceGallery.profile(
-                                  'bundle:${widget.face.bundle}',
-                                )!,
-                                face: current!,
-                                pair: widget.pair,
-                                epoch: widget.epoch,
-                              ),
-                            ),
-                          )
-                        : null,
+            NativeFaceEditorActionsSection(
+              showPhotos: hasPhotosAction,
+              archiveActionable:
+                  actionable && current?.archiveAvailable == true,
+              onOpenPhotos: () {
+                final profile = photoProfile;
+                final face = current;
+                if (profile == null || face == null) return;
+                Navigator.of(context).push(
+                  CupertinoPageRoute(
+                    builder: (_) => NativeFacePhotosScreen(
+                      template: profile,
+                      face: face,
+                      pair: widget.pair,
+                      epoch: widget.epoch,
+                    ),
                   ),
-                IosListTile(
-                  title: Strings.current.exportWatchfacePackage,
-                  onTap: actionable && current?.archiveAvailable == true
-                      ? _export
-                      : null,
-                ),
-                IosListTile(
-                  title: Strings.current.nativeFaceDelete,
-                  isDestructive: true,
-                  onTap: actionable && controller.collection.ordered.length > 1
-                      ? () => _delete(controller)
-                      : null,
-                ),
-              ],
+                );
+              },
+              onExport: _export,
+              canDelete:
+                  actionable && controller.collection.ordered.length > 1,
+              onDelete: () => _delete(controller),
             ),
           ],
         ),
@@ -1233,64 +1046,5 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
       },
       child: page,
     );
-  }
-
-  Future<void> _editRaw() async {
-    final revision = _draftRevision;
-    _json.text = const JsonEncoder.withIndent('  ').convert(_config);
-    final accepted = await Navigator.of(context).push<bool>(
-      CupertinoPageRoute(
-        builder: (ctx) => CupertinoPageScaffold(
-          navigationBar: CupertinoNavigationBar(
-            middle: Text(Strings.current.nativeFaceConfiguration),
-            trailing: CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: () async {
-                try {
-                  final value = jsonDecode(_json.text);
-                  if (value is! Map<String, dynamic> ||
-                      NativeWatchFaceArchive.familyIdentity(value) !=
-                          NativeWatchFaceArchive.familyIdentity(
-                            widget.face.configuration!,
-                          )) {
-                    throw const FormatException('Invalid face family.');
-                  }
-                  Navigator.pop(ctx, true);
-                } catch (error) {
-                  await showFaceFileError(ctx, error);
-                }
-              },
-              child: Text(Strings.current.save),
-            ),
-          ),
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: CupertinoTextField(
-                controller: _json,
-                maxLines: null,
-                expands: true,
-                textAlignVertical: TextAlignVertical.top,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  color: IosColors.label,
-                  fontSize: 13,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    if (accepted == true &&
-        mounted &&
-        revision == _draftRevision &&
-        _canEdit(context.read<WatchProvider>().nativeFaces)) {
-      setState(() {
-        _config = jsonDecode(_json.text) as Map<String, dynamic>;
-        _dirty = true;
-        _stage();
-      });
-    }
   }
 }

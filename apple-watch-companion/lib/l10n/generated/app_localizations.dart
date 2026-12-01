@@ -531,7 +531,7 @@ abstract class AppLocalizations {
   /// Application UI text.
   ///
   /// In en, this message translates to:
-  /// **'Set up SMS, calls, and messaging apps'**
+  /// **'Choose which apps mirror alerts to your watch'**
   String get setUpSmsCallsAndMessagingApps;
 
   /// Application UI text.
@@ -3556,6 +3556,510 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{minutes} min overlapping stage rows resolved'**
   String sleepOverlapNote(int minutes);
+
+  /// Button label to request fresh Health data from Apple Watch.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync Now'**
+  String get healthSyncNow;
+
+  /// Status message when on-demand Health pull is queued.
+  ///
+  /// In en, this message translates to:
+  /// **'Health sync requested from Apple Watch.'**
+  String get healthSyncQueued;
+
+  /// Status message when on-demand Health pull is unavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to sync fresh Health data.'**
+  String get healthSyncUnavailable;
+
+  /// Action label to export Health data.
+  ///
+  /// In en, this message translates to:
+  /// **'Export'**
+  String get healthExport;
+
+  /// Action sheet title for exporting Health data.
+  ///
+  /// In en, this message translates to:
+  /// **'Export Health Data'**
+  String get healthExportTitle;
+
+  /// Option to export Health data as JSON.
+  ///
+  /// In en, this message translates to:
+  /// **'Export JSON'**
+  String get healthExportJson;
+
+  /// Option to export Health data as CSV.
+  ///
+  /// In en, this message translates to:
+  /// **'Export CSV'**
+  String get healthExportCsv;
+
+  /// Feedback after saving Health export file.
+  ///
+  /// In en, this message translates to:
+  /// **'Health data saved.'**
+  String get healthExportSaved;
+
+  /// Feedback when saving Health export file fails.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save health export.'**
+  String get healthExportFailed;
+
+  /// Badge indicating cached offline Health data from last Watch sync.
+  ///
+  /// In en, this message translates to:
+  /// **'CACHED'**
+  String get healthCached;
+
+  /// Segmented control label for Today activity view.
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get healthToday;
+
+  /// Segmented control label for 7-day trend view.
+  ///
+  /// In en, this message translates to:
+  /// **'7 Days'**
+  String get healthSevenDays;
+
+  /// Section header for Activity rings and totals.
+  ///
+  /// In en, this message translates to:
+  /// **'ACTIVITY'**
+  String get healthActivitySection;
+
+  /// Section header for physiological vitals.
+  ///
+  /// In en, this message translates to:
+  /// **'VITALS'**
+  String get healthVitalsSection;
+
+  /// Section header for decoded HealthKit workouts.
+  ///
+  /// In en, this message translates to:
+  /// **'RECENT WORKOUTS'**
+  String get healthWorkoutsSection;
+
+  /// Label for resting heart rate.
+  ///
+  /// In en, this message translates to:
+  /// **'Resting HR'**
+  String get healthRestingHr;
+
+  /// Label for walking heart rate average.
+  ///
+  /// In en, this message translates to:
+  /// **'Walking HR Avg'**
+  String get healthWalkingHr;
+
+  /// Label for 1-minute heart rate recovery.
+  ///
+  /// In en, this message translates to:
+  /// **'HR Recovery'**
+  String get healthHrRecovery;
+
+  /// Label for heart rate variability SDNN.
+  ///
+  /// In en, this message translates to:
+  /// **'HRV (SDNN)'**
+  String get healthHrv;
+
+  /// Label for respiratory rate.
+  ///
+  /// In en, this message translates to:
+  /// **'Respiratory Rate'**
+  String get healthRespiratoryRate;
+
+  /// Label for sleeping wrist temperature.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrist Temp'**
+  String get healthWristTemp;
+
+  /// Label for body temperature.
+  ///
+  /// In en, this message translates to:
+  /// **'Body Temp'**
+  String get healthBodyTemp;
+
+  /// Label for VO2 Max cardio fitness.
+  ///
+  /// In en, this message translates to:
+  /// **'Cardio Fitness'**
+  String get healthVo2Max;
+
+  /// Label for blood pressure systolic/diastolic.
+  ///
+  /// In en, this message translates to:
+  /// **'Blood Pressure'**
+  String get healthBloodPressure;
+
+  /// Label for sleeping breathing disturbances.
+  ///
+  /// In en, this message translates to:
+  /// **'Breathing Dist.'**
+  String get healthBreathingDisturbances;
+
+  /// Label for environmental audio exposure.
+  ///
+  /// In en, this message translates to:
+  /// **'Env. Sound'**
+  String get healthAudioExposure;
+
+  /// Label for headphone audio exposure.
+  ///
+  /// In en, this message translates to:
+  /// **'Headphone Audio'**
+  String get healthHeadphoneAudio;
+
+  /// Label for body mass / weight.
+  ///
+  /// In en, this message translates to:
+  /// **'Weight'**
+  String get healthBodyMass;
+
+  /// Label for body fat percentage.
+  ///
+  /// In en, this message translates to:
+  /// **'Body Fat'**
+  String get healthBodyFat;
+
+  /// Label for flights climbed.
+  ///
+  /// In en, this message translates to:
+  /// **'Flights'**
+  String get healthFlights;
+
+  /// Label for distance traveled.
+  ///
+  /// In en, this message translates to:
+  /// **'Distance'**
+  String get healthDistance;
+
+  /// Label for basal/resting energy burned.
+  ///
+  /// In en, this message translates to:
+  /// **'Resting Energy'**
+  String get healthBasalEnergy;
+
+  /// Label for time in daylight.
+  ///
+  /// In en, this message translates to:
+  /// **'Daylight'**
+  String get healthDaylight;
+
+  /// Label for mindful session minutes.
+  ///
+  /// In en, this message translates to:
+  /// **'Mindful'**
+  String get healthMindful;
+
+  /// Label for dietary water.
+  ///
+  /// In en, this message translates to:
+  /// **'Water'**
+  String get healthWater;
+
+  /// Caption above the 24-hour stand bar strip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stand Hours (24h)'**
+  String get healthStandHoursStrip;
+
+  /// Subtitle showing today min, max, and average heart rate.
+  ///
+  /// In en, this message translates to:
+  /// **'Today: {min}–{max} · Avg {avg}'**
+  String healthTodayRange(String min, String max, String avg);
+
+  /// Banner title for recent 7-day heart or sleep apnea alert events.
+  ///
+  /// In en, this message translates to:
+  /// **'Health alerts (7d)'**
+  String get healthAlertsSevenDays;
+
+  /// Correlated workout average and maximum heart rate.
+  ///
+  /// In en, this message translates to:
+  /// **'Avg {avg} · Max {max} bpm'**
+  String healthAvgMaxHr(String avg, String max);
+
+  /// Footer showing last sync timestamp and deduplicated sample count.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated {time} · {samples} samples'**
+  String healthLastUpdated(String time, int samples);
+
+  /// Caption when the Watch has not synced a daily goal yet.
+  ///
+  /// In en, this message translates to:
+  /// **'Goal not reported'**
+  String get healthGoalUnobserved;
+
+  /// Segmented control tab for 30-day activity trend.
+  ///
+  /// In en, this message translates to:
+  /// **'30 Days'**
+  String get healthThirtyDays;
+
+  /// Badge when Activity Rings are paused on watchOS.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get healthRingsPaused;
+
+  /// Section header for Apple Watch ECG recordings.
+  ///
+  /// In en, this message translates to:
+  /// **'ECG RECORDINGS'**
+  String get healthEcgSection;
+
+  /// ECG lead and sampling rate subtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Lead I · {hz} Hz'**
+  String healthEcgLeadLabel(String hz);
+
+  /// Section header for running, cycling, diving, and mobility telemetry.
+  ///
+  /// In en, this message translates to:
+  /// **'ULTRA & PERFORMANCE'**
+  String get healthPerformanceSection;
+
+  /// Label for running power in watts.
+  ///
+  /// In en, this message translates to:
+  /// **'Running Power'**
+  String get healthRunningPower;
+
+  /// Label for running speed.
+  ///
+  /// In en, this message translates to:
+  /// **'Running Speed'**
+  String get healthRunningSpeed;
+
+  /// Label for running stride length.
+  ///
+  /// In en, this message translates to:
+  /// **'Stride Length'**
+  String get healthStrideLength;
+
+  /// Label for running vertical oscillation.
+  ///
+  /// In en, this message translates to:
+  /// **'Vertical Osc.'**
+  String get healthVerticalOscillation;
+
+  /// Label for running ground contact time.
+  ///
+  /// In en, this message translates to:
+  /// **'Ground Contact'**
+  String get healthGroundContact;
+
+  /// Label for cycling power in watts.
+  ///
+  /// In en, this message translates to:
+  /// **'Cycling Power'**
+  String get healthCyclingPower;
+
+  /// Label for cycling speed.
+  ///
+  /// In en, this message translates to:
+  /// **'Cycling Speed'**
+  String get healthCyclingSpeed;
+
+  /// Label for cycling cadence in rpm.
+  ///
+  /// In en, this message translates to:
+  /// **'Cadence'**
+  String get healthCyclingCadence;
+
+  /// Label for functional threshold power.
+  ///
+  /// In en, this message translates to:
+  /// **'Cycling FTP'**
+  String get healthCyclingFtp;
+
+  /// Label for Apple Watch Ultra underwater depth.
+  ///
+  /// In en, this message translates to:
+  /// **'Underwater Depth'**
+  String get healthUnderwaterDepth;
+
+  /// Label for Apple Watch Ultra water temperature.
+  ///
+  /// In en, this message translates to:
+  /// **'Water Temp'**
+  String get healthWaterTemp;
+
+  /// Label for walking speed.
+  ///
+  /// In en, this message translates to:
+  /// **'Walking Speed'**
+  String get healthWalkingSpeed;
+
+  /// Label for walking step length.
+  ///
+  /// In en, this message translates to:
+  /// **'Step Length'**
+  String get healthStepLength;
+
+  /// Label for walking steadiness.
+  ///
+  /// In en, this message translates to:
+  /// **'Steadiness'**
+  String get healthWalkingSteadiness;
+
+  /// Label for walking asymmetry percentage.
+  ///
+  /// In en, this message translates to:
+  /// **'Asymmetry'**
+  String get healthWalkingAsymmetry;
+
+  /// Label for walking double support percentage.
+  ///
+  /// In en, this message translates to:
+  /// **'Double Support'**
+  String get healthDoubleSupport;
+
+  /// Label for six-minute walk test distance.
+  ///
+  /// In en, this message translates to:
+  /// **'6-Min Walk'**
+  String get healthSixMinWalk;
+
+  /// Label for atrial fibrillation burden.
+  ///
+  /// In en, this message translates to:
+  /// **'AFib Burden'**
+  String get healthAfibBurden;
+
+  /// Label for watchOS workout effort score.
+  ///
+  /// In en, this message translates to:
+  /// **'Workout Effort'**
+  String get healthWorkoutEffort;
+
+  /// Button label to export a workout GPS route as GPX.
+  ///
+  /// In en, this message translates to:
+  /// **'Export GPX'**
+  String get healthExportGpx;
+
+  /// Count of recorded GPS points in a workout route.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} GPS pts'**
+  String healthRoutePoints(int count);
+
+  /// Cumulative elevation gain along a workout route.
+  ///
+  /// In en, this message translates to:
+  /// **'↑ {meters} m'**
+  String healthElevationGain(String meters);
+
+  /// Label for body height measurement.
+  ///
+  /// In en, this message translates to:
+  /// **'Height'**
+  String get healthHeight;
+
+  /// Label for body mass index measurement.
+  ///
+  /// In en, this message translates to:
+  /// **'BMI'**
+  String get healthBmi;
+
+  /// Label for lean body mass measurement.
+  ///
+  /// In en, this message translates to:
+  /// **'Lean Body Mass'**
+  String get healthLeanBodyMass;
+
+  /// Label for daily move time duration.
+  ///
+  /// In en, this message translates to:
+  /// **'Move Time'**
+  String get healthMoveTime;
+
+  /// Label for daily cycling distance.
+  ///
+  /// In en, this message translates to:
+  /// **'Cycling'**
+  String get healthCyclingDistance;
+
+  /// Label for daily swimming distance.
+  ///
+  /// In en, this message translates to:
+  /// **'Swimming'**
+  String get healthSwimmingDistance;
+
+  /// High heart rate alert count over 7 days.
+  ///
+  /// In en, this message translates to:
+  /// **'High HR ×{count}'**
+  String healthAlertHighHr(int count);
+
+  /// Low heart rate alert count over 7 days.
+  ///
+  /// In en, this message translates to:
+  /// **'Low HR ×{count}'**
+  String healthAlertLowHr(int count);
+
+  /// Irregular heart rhythm alert count over 7 days.
+  ///
+  /// In en, this message translates to:
+  /// **'Irregular Rhythm ×{count}'**
+  String healthAlertIrregularRhythm(int count);
+
+  /// Sleep apnea alert count over 7 days.
+  ///
+  /// In en, this message translates to:
+  /// **'Sleep Apnea ×{count}'**
+  String healthAlertSleepApnea(int count);
+
+  /// Shown when notification app search/filter returns no matches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching apps'**
+  String get noMatchingApps;
+
+  /// Shown when watch face gallery search returns no matches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching watch faces'**
+  String get noMatchingWatchFaces;
+
+  /// Shown when a searchable option picker returns no matches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching options'**
+  String get noMatchingItems;
+
+  /// Destructive button to clear a previously paired Apple Watch from this device.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove Saved Watch'**
+  String get forgetSavedWatch;
+
+  /// Confirmation dialog message before removing the saved watch pairing.
+  ///
+  /// In en, this message translates to:
+  /// **'Removes the saved watch pairing and keys from this device so you can pair again. If the watch still shows paired, erase or unpair it on the watch too.'**
+  String get forgetSavedWatchDetail;
+
+  /// Destructive confirmation action to remove the saved watch pairing.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove Watch'**
+  String get forgetSavedWatchAction;
 }
 
 class _AppLocalizationsDelegate

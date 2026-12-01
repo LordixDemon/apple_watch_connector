@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import '../../l10n/strings.dart';
 import '../../services/native_gallery_collections.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/apple_watch_case_frame.dart';
 import 'native_face_preview.dart';
 
 /// The same native preset and editor action in horizontal rows and All Faces.
@@ -9,48 +10,70 @@ class NativeGalleryCard extends StatelessWidget {
   final NativeGalleryVariant variant;
   final double width;
   final VoidCallback? onPressed;
+  final AppleWatchFinish finish;
+
   const NativeGalleryCard({
     super.key,
     required this.variant,
     required this.width,
     this.onPressed,
+    this.finish = AppleWatchFinish.midnightAluminum,
   });
 
   static const labelStyle = TextStyle(
     fontSize: 13,
     color: IosColors.label,
-    fontWeight: FontWeight.w600,
+    fontWeight: FontWeight.w500,
+    letterSpacing: -0.1,
   );
+
+  static final Map<String, double> _labelHeightCache = {};
+
+  /// Outer height of the framed Apple Watch hardware preview for a card of
+  /// width [width].
+  static double previewHeight(double width) {
+    final screenWidth = AppleWatchCaseFrame.screenWidthForOuterWidth(width);
+    return AppleWatchCaseFrame.outerHeightFor(screenWidth);
+  }
 
   static double labelHeight(
     BuildContext context,
     Iterable<NativeGalleryVariant> variants,
     double width,
   ) {
+    final locale = Strings.of(context).localeName;
+    final scaler = MediaQuery.textScalerOf(context);
+    final titles = variants.map((v) => v.template.title(locale)).toSet();
+    final key =
+        '$locale|${scaler.scale(13).toStringAsFixed(2)}|${width.round()}|${titles.join('\u0000')}';
+    final cached = _labelHeightCache[key];
+    if (cached != null) return cached;
+
     var height = 0.0;
-    for (final title
-        in variants
-            .map((v) => v.template.title(Strings.current.localeName))
-            .toSet()) {
+    final style = DefaultTextStyle.of(context).style.merge(labelStyle);
+    final direction = Directionality.of(context);
+    for (final title in titles) {
       final painter = TextPainter(
-        text: TextSpan(
-          text: title,
-          style: DefaultTextStyle.of(context).style.merge(labelStyle),
-        ),
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
+        text: TextSpan(text: title, style: style),
+        textDirection: direction,
+        textScaler: scaler,
       )..layout(maxWidth: width);
       if (painter.height > height) height = painter.height;
       painter.dispose();
     }
+    if (_labelHeightCache.length >= 128) {
+      _labelHeightCache.clear();
+    }
+    _labelHeightCache[key] = height;
     return height;
   }
 
   @override
   Widget build(BuildContext context) {
+    final locale = Strings.of(context).localeName;
     final profile = variant.template;
     final configuration = variant.configuration;
-    final title = profile.title(Strings.current.localeName);
+    final title = profile.title(locale);
     final values = configuration['customization'];
     final labels = values is Map
         ? [
@@ -59,10 +82,11 @@ class NativeGalleryCard extends StatelessWidget {
                 profile.valueTitle(
                   entry.key as String,
                   entry.value as String,
-                  Strings.current.localeName,
+                  locale,
                 ),
           ].whereType<String>().toSet().join(', ')
         : '';
+    final screenWidth = AppleWatchCaseFrame.screenWidthForOuterWidth(width);
     return RepaintBoundary(
       child: Semantics(
         label: labels.isEmpty ? title : '$title, $labels',
@@ -74,13 +98,17 @@ class NativeGalleryCard extends StatelessWidget {
             width: width,
             child: Column(
               children: [
-                NativeFacePreview(
-                  template: profile,
-                  configuration: configuration,
-                  width: width,
-                  fallbackToDefault: false,
+                AppleWatchCaseFrame(
+                  screenWidth: screenWidth,
+                  finish: finish,
+                  child: NativeFacePreview(
+                    template: profile,
+                    configuration: configuration,
+                    width: screenWidth,
+                    fallbackToDefault: false,
+                  ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Text(title, style: labelStyle, textAlign: TextAlign.center),
               ],
             ),

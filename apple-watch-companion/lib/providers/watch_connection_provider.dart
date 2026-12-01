@@ -9,6 +9,11 @@ import '../services/companion_platform.dart';
 
 /// Native observations own state; command receipts cannot complete pairing or connect a device.
 final class WatchConnectionProvider extends ChangeNotifier {
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
+  static final RegExp _pinPattern = RegExp(r'^[0-9]{6}$');
+
   final WatchBridgeService _bridge;
   final SettingsStorage? _storage;
   late final StreamSubscription<WatchConnectionState> _subscription;
@@ -32,7 +37,10 @@ final class WatchConnectionProvider extends ChangeNotifier {
     _state = bridge.connectionState;
     _journal = ValueNotifier<String>(_state.journal);
     _subscription = bridge.connectionStream.listen((value) {
+      if (_disposed) return;
       if (value.pairId != _state.pairId ||
+          value.hasPair != _state.hasPair ||
+          value.identityKnown != _state.identityKnown ||
           value.status != _state.status ||
           value.setupRunning != _state.setupRunning ||
           value.effectiveSetupPhase != _state.effectiveSetupPhase ||
@@ -74,7 +82,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
     _sending = true;
     _receipt = null;
     final revision = _progressRevision;
-    String receipt;
+    var receipt = 'UNAVAILABLE';
     notifyListeners();
     try {
       final result = await _bridge.invokeBridgeMethod(method, {
@@ -88,14 +96,16 @@ final class WatchConnectionProvider extends ChangeNotifier {
       receipt = error.code;
     } on MissingPluginException {
       receipt = 'UNAVAILABLE';
+    } catch (_) {
+      receipt = 'UNAVAILABLE';
     } finally {
       _sending = false;
-    }
-    if (!_disposed) {
-      if (revision == _progressRevision) {
-        _receipt = receipt;
+      if (!_disposed) {
+        if (revision == _progressRevision) {
+          _receipt = receipt;
+        }
+        notifyListeners();
       }
-      notifyListeners();
     }
     return receipt;
   }
@@ -103,6 +113,9 @@ final class WatchConnectionProvider extends ChangeNotifier {
   Future<String> connect() =>
       command('connectWatch', {'pairId': _state.pairId});
   Future<String> disconnect() => command('disconnectWatch');
+  Future<String> unpair() => _state.canUnpair
+      ? command('unpairWatch', {if (_state.hasPair) 'pairId': _state.pairId})
+      : Future.value('REJECTED');
   Future<String> refreshAdapters() => _state.canSelectAdapter
       ? command('refreshBluetoothAdapters')
       : Future.value('BUSY');
@@ -146,9 +159,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
         _state.connected ||
         (_state.hasPair ? _state.pairId : null) != previousPair ||
         _state.hasPair != (previousPair != null) ||
-        !RegExp(
-          r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
-        ).hasMatch(token)) {
+        !_uuidPattern.hasMatch(token)) {
       return Future.value('REJECTED');
     }
     return command(
@@ -158,7 +169,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
   }
 
   Future<String> submitPin(String pin) =>
-      _state.pinRequired && RegExp(r'^[0-9]{6}$').hasMatch(pin)
+      _state.pinRequired && _pinPattern.hasMatch(pin)
       ? command('submitPin', {'pin': pin})
       : Future.value('REJECTED');
   Future<String> respond(String action, Map<String, String> credentials) =>
@@ -170,6 +181,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     unawaited(_subscription.cancel());
     _journal.dispose();

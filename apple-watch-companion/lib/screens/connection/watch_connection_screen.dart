@@ -2,64 +2,62 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../providers/watch_connection_provider.dart';
+import '../../providers/watch_provider.dart';
+import '../../services/native_face_options.dart';
+import '../../services/optical/optical_reader.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/bluetooth_adapter_section.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/watch_connection_card.dart';
 import '../../widgets/watch_setup_panel.dart';
-import '../../widgets/bluetooth_adapter_section.dart';
-import 'watch_diagnostics_screen.dart';
+import '../face_gallery/native_face_preview.dart';
 import 'optical_pairing_lab_screen.dart';
-import '../../services/optical/optical_reader.dart';
+import 'watch_diagnostics_screen.dart';
+import 'widgets/connection_action_section.dart';
+import 'widgets/connection_dialogs.dart';
+import 'widgets/saved_watch_section.dart';
 
 class WatchConnectionScreen extends StatelessWidget {
   const WatchConnectionScreen({super.key});
+
   Future<void> _scan(BuildContext context) async {
     if (!context.read<WatchConnectionProvider>().platform.opticalPairing) {
       return;
     }
-    final candidate = await Navigator.of(context).push<OpticalCandidate>(
-      CupertinoPageRoute(
-        builder: (_) => const OpticalPairingCameraScreen(recognize: true),
-      ),
-    );
-    if (candidate == null || !context.mounted) return;
-    final s = Strings.current;
+    final candidate = await Navigator.of(context, rootNavigator: true)
+        .push<OpticalCandidate>(
+          CupertinoPageRoute(
+            builder: (_) => const OpticalPairingCameraScreen(recognize: true),
+          ),
+        );
+    if (candidate == null) return;
+    if (!context.mounted) {
+      try {
+        await OpticalReader.discard(candidate.token);
+      } catch (_) {}
+      return;
+    }
     final connection = context.read<WatchConnectionProvider>();
     final previousPair = connection.state.hasPair
         ? connection.state.pairId
         : null;
     final replace = connection.state.hasPair;
-    final accepted = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(s.opticalRecognizedTitle),
-        content: Text(
-          replace
-              ? s.opticalReplaceDetail(candidate.advertisedName)
-              : s.opticalRecognizedDetail(candidate.advertisedName),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(s.cancel),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(replace ? s.opticalReplacePair : s.opticalStartPairing),
-          ),
-        ],
-      ),
-    );
     try {
+      final accepted = await showOpticalRecognitionDialog(
+        context,
+        advertisedName: candidate.advertisedName,
+        replaceExistingPair: replace,
+      );
       if (accepted != true || !context.mounted) return;
       await connection.pairOptically(
         candidate.token,
         previousPair: previousPair,
       );
     } finally {
-      await OpticalReader.discard(candidate.token);
+      try {
+        await OpticalReader.discard(candidate.token);
+      } catch (_) {}
     }
   }
 
@@ -67,28 +65,10 @@ class WatchConnectionScreen extends StatelessWidget {
     BuildContext context,
     WatchConnectionProvider connection,
   ) async {
-    final s = Strings.of(context);
     final pairId = connection.state.pairId;
-    final confirmed = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (context) => CupertinoAlertDialog(
-        title: Text(s.confirmWatchFaceQuestion),
-        content: Text(
-          connection.state.setupRunning
-              ? s.confirmWatchFaceActiveDetail
-              : s.confirmWatchFaceDetail,
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(s.cancel),
-          ),
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(s.confirmWatchFace),
-          ),
-        ],
-      ),
+    final confirmed = await showConfirmWatchFaceDialog(
+      context,
+      setupRunning: connection.state.setupRunning,
     );
     if (confirmed == true) await connection.confirmSetup(pairId);
   }
@@ -97,378 +77,247 @@ class WatchConnectionScreen extends StatelessWidget {
     BuildContext context,
     WatchConnectionProvider connection,
   ) async {
-    final s = Strings.of(context);
     final pairId = connection.state.pairId;
-    final resume = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text(s.resumeWatchSync),
-        content: Text(s.resumeWatchSyncHint),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(s.cancel),
-          ),
-          CupertinoDialogAction(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(s.resumeWatchSync),
-          ),
-        ],
-      ),
-    );
+    final resume = await showResumeWatchSyncDialog(context);
     if (resume == true) await connection.resumeSetup(pairId);
+  }
+
+  Future<void> _confirmUnpair(
+    BuildContext context,
+    WatchConnectionProvider connection,
+  ) async {
+    final confirmed = await showForgetSavedWatchDialog(context);
+    if (confirmed != true || !context.mounted) return;
+    final status = await connection.unpair();
+    if (status == 'APPLIED' && context.mounted) {
+      try {
+        await context.read<WatchProvider>().clearLocalPairing();
+      } on ProviderNotFoundException {
+        // Standalone connection-screen tests may omit WatchProvider.
+      }
+    }
+  }
+
+  Future<void> _syncWifi(
+    BuildContext context,
+    WatchConnectionProvider connection,
+  ) async {
+    final status = await connection.command('syncWifi');
+    if (context.mounted) {
+      await showWifiSyncReceiptDialog(context, queued: status == 'QUEUED');
+    }
+  }
+
+  ({Widget? preview, int? batteryLevel, bool? isCharging}) _optionalWatchVisuals(
+    BuildContext context,
+  ) {
+    try {
+      final slice = context.select<
+        WatchProvider,
+        ({
+          int? batteryLevel,
+          bool? isCharging,
+          String? selectedId,
+          Object? selectedFace,
+        })
+      >((p) {
+        final selectedId = p.faceCollection.selected;
+        return (
+          batteryLevel: p.device.telemetry.batteryLevel,
+          isCharging: p.device.telemetry.isCharging,
+          selectedId: selectedId,
+          selectedFace: selectedId == null
+              ? null
+              : p.faceCollection.face(selectedId),
+        );
+      });
+      Widget? preview;
+      if (slice.selectedId != null) {
+        final selectedFace = context
+            .read<WatchProvider>()
+            .faceCollection
+            .face(slice.selectedId!);
+        final profile = selectedFace == null
+            ? null
+            : NativeFaceOptions.profile(selectedFace);
+        if (selectedFace != null && profile != null) {
+          preview = NativeFacePreview(
+            template: profile,
+            width: 38,
+            configuration: selectedFace.configuration,
+            fallbackToDefault: false,
+          );
+        }
+      }
+      return (
+        preview: preview,
+        batteryLevel: slice.batteryLevel,
+        isCharging: slice.isCharging,
+      );
+    } on ProviderNotFoundException {
+      return (preview: null, batteryLevel: null, isCharging: null);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final connection = context.watch<WatchConnectionProvider>();
-    final state = connection.state, s = Strings.of(context);
-    final enabled = state.bridgeAvailable && !connection.sending;
-    final receipt = connection.receipt;
+    final connSlice = context.select<
+      WatchConnectionProvider,
+      ({
+        Object state,
+        bool sending,
+        String? receipt,
+        bool includeLegacyStrategies,
+      })
+    >(
+      (c) => (
+        state: c.state,
+        sending: c.sending,
+        receipt: c.receipt,
+        includeLegacyStrategies: c.includeLegacyStrategies,
+      ),
+    );
+    final connection = context.read<WatchConnectionProvider>();
+    final state = connection.state;
+    final s = Strings.of(context);
+    final enabled = state.bridgeAvailable && !connSlice.sending;
+    final visuals = _optionalWatchVisuals(context);
+
+    final showSetupPanel =
+        !state.operationalEligible &&
+        (state.setupRunning ||
+            state.pinRequired ||
+            state.challengeId != null ||
+            state.setupPhase == 'FAILED' ||
+            state.setupPhase == 'STOPPED' ||
+            state.bluetoothLink ||
+            state.needsWatchConfirmation);
+
+    final showLegacyToggle =
+        state.bridgeAvailable &&
+        !state.hasPair &&
+        !state.connected &&
+        !state.bluetoothLink &&
+        !state.setupRunning &&
+        !state.pinRequired &&
+        state.challengeId == null &&
+        (state.discoveryAvailable || state.pairingAvailable);
+
+    final canOpticalPair =
+        enabled && !state.busy && !state.connected && state.bluetoothPermission;
+    final canSyncWifi =
+        enabled && state.connected && state.operationalEligible;
+
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
-      navigationBar: CupertinoNavigationBar(middle: Text(s.allWatches)),
-      child: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          children: [
-            BluetoothAdapterSection(connection: connection),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: WatchConnectionCard(state: state),
+      child: CustomScrollView(
+        slivers: [
+          CupertinoSliverNavigationBar(
+            largeTitle: Text(s.allWatches),
+            backgroundColor: IosColors.barBackground,
+            border: const Border(
+              bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
             ),
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Text(
-                !state.bridgeAvailable
-                    ? connection.platform.codeOnlyPairing
-                          ? s.desktopCoreUnavailable
-                          : s.bridgeUnavailableHint
-                    : !state.identityKnown
-                    ? s.identityReadError
-                    : !state.hasPair
-                    ? s.noPairedWatchHint
-                    : state.needsWatchConfirmation
-                    ? s.watchActivatedHint
-                    : !state.operationalEligible
-                    ? s.pendingWatchSetup
-                    : s.oneWatchBackend,
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: IosColors.secondaryLabel,
-                  height: 1.4,
-                ),
-              ),
-            ),
-            if (connection.platform.codeOnlyPairing && state.pairingAvailable)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 12,
-                ),
-                child: Text(
-                  s.pairingCodeOnlyHint,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    color: IosColors.secondaryLabel,
-                  ),
-                ),
-              ),
-            if (state.backendError.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 12,
-                ),
-                child: Text(
-                  state.backendError,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: IosColors.systemRed,
-                  ),
-                ),
-              ),
-            if (enabled && !state.pairingAvailable)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 12,
-                ),
-                child: Text(
-                  s.watchPairingUnavailable,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    color: IosColors.secondaryLabel,
-                  ),
-                ),
-              ),
-            if (enabled &&
-                !state.bluetoothPermission &&
-                !connection.platform.codeOnlyPairing)
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: CupertinoButton.filled(
-                  onPressed: () =>
-                      connection.command('requestConnectionPermissions'),
-                  child: Text(s.connectionPermissions),
-                ),
-              ),
-            if (!state.operationalEligible &&
-                (state.setupRunning ||
-                    state.pinRequired ||
-                    state.challengeId != null ||
-                    state.setupPhase == 'FAILED' ||
-                    state.bluetoothLink ||
-                    state.needsWatchConfirmation)) ...[
-              const SizedBox(height: 20),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: WatchSetupPanel(connection: connection),
-              ),
-            ],
-            const SizedBox(height: 20),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (state.needsWatchConfirmation) ...[
-                    CupertinoButton.filled(
-                      onPressed: enabled && state.canConfirmSetup
-                          ? () => _confirm(context, connection)
-                          : null,
-                      child: Text(s.finishWatchSetup),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      s.confirmWatchFaceHint,
-                      style: const TextStyle(
-                        color: IosColors.secondaryLabel,
-                        fontSize: 13,
-                      ),
-                    ),
-                    if (state.connected || state.busy || state.bluetoothLink)
-                      CupertinoButton(
-                        onPressed:
-                            enabled &&
-                                state.status != 'STOPPING' &&
-                                state.setupPhase != 'STOPPING'
-                            ? connection.disconnect
-                            : null,
-                        child: Text(s.stopSetup),
-                      )
-                    else
-                      CupertinoButton(
-                        onPressed: enabled && state.canResumeSetup
-                            ? () => _resumeSync(context, connection)
-                            : null,
-                        child: Text(s.watchStillSettingUp),
-                      ),
-                  ] else if (state.connected ||
-                      state.busy ||
-                      state.bluetoothLink)
-                    CupertinoButton.filled(
-                      onPressed:
-                          enabled &&
-                              state.status != 'STOPPING' &&
-                              state.setupPhase != 'STOPPING'
-                          ? connection.disconnect
-                          : null,
-                      child: Text(
-                        state.setupRunning && !state.operationalEligible
-                            ? s.stopSetup
-                            : s.disconnectWatch,
-                      ),
-                    )
-                  else if (state.hasPair && state.operationalEligible)
-                    CupertinoButton.filled(
-                      onPressed:
-                          enabled &&
-                              state.canConnect &&
-                              state.bluetoothReady
-                          ? connection.connect
-                          : null,
-                      child: Text(s.connectWatch),
-                    )
-                  else if (state.hasPair)
-                    CupertinoButton.filled(
-                      onPressed: enabled && state.canResumeSetup
-                          ? () => connection.resumeSetup(state.pairId)
-                          : null,
-                      child: Text(s.resumeWatchSetup),
-                    )
-                  else if (state.discoveryAvailable && !state.hasPair)
-                    CupertinoButton.filled(
-                      onPressed: enabled && state.canDiscover
-                          ? connection.discover
-                          : null,
-                      child: Text(s.findNearbyWatch),
-                    )
-                  else
-                    CupertinoButton.filled(
-                      onPressed:
-                          enabled && state.canPair && state.bluetoothReady
-                          ? connection.pair
-                          : null,
-                      child: Text(s.pairAppleWatch),
-                    ),
-                  if (receipt != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        receipt == 'APPLIED'
-                            ? s.bluetoothAdapterSaved
-                            : receipt == 'QUEUED'
-                            ? s.connectionRequestAccepted
-                            : receipt == 'OPENED' ||
-                                  receipt == 'PERMISSION_REQUIRED'
-                            ? s.connectionPermissionRequired
-                            : receipt == 'BUSY'
-                            ? s.connectionBusy
-                            : receipt == 'WATCH_PROTOCOL_UNAVAILABLE'
-                            ? s.watchPairingUnavailable
-                            : s.connectionRequestRejected,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: IosColors.secondaryLabel,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            if (state.bridgeAvailable &&
-                !state.hasPair &&
-                !state.connected &&
-                !state.bluetoothLink &&
-                !state.setupRunning &&
-                !state.pinRequired &&
-                state.challengeId == null &&
-                (state.discoveryAvailable || state.pairingAvailable))
-              IosListSection(
-                children: [
-                  IosListTile(
-                    title: s.includeLegacyWatches,
-                    subtitle: s.includeLegacyWatchesSubtitle,
-                    showChevron: false,
-                    trailing: CupertinoSwitch(
-                      key: const ValueKey('include-legacy-strategies-switch'),
-                      value: connection.includeLegacyStrategies,
-                      activeTrackColor: IosColors.systemOrange,
-                      onChanged: enabled
-                          ? (value) =>
-                                connection.setIncludeLegacyStrategies(value)
-                          : null,
-                    ),
-                  ),
-                ],
-              ),
-            IosListSection(
+          ),
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (connection.platform.opticalPairing)
-                  IosListTile(
-                    icon: CupertinoIcons.camera,
-                    iconBackgroundColor: IosColors.systemBlue,
-                    title: s.opticalPairWithCamera,
-                    onTap:
-                        enabled &&
-                            !state.busy &&
-                            !state.connected &&
-                            state.bluetoothPermission
-                        ? () => _scan(context)
-                        : null,
+                const SizedBox(height: 10),
+                BluetoothAdapterSection(connection: connection),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: WatchConnectionCard(
+                    state: state,
+                    activeFacePreview: visuals.preview,
+                    batteryLevel: visuals.batteryLevel,
+                    isCharging: visuals.isCharging,
                   ),
-                if (state.wifiAvailable)
-                  IosListTile(
-                    icon: CupertinoIcons.wifi,
-                    iconBackgroundColor: IosColors.systemBlue,
-                    title: s.syncCurrentWifi,
-                    onTap:
-                        enabled && state.connected && state.operationalEligible
-                        ? () async {
-                            final status = await connection.command('syncWifi');
-                            if (context.mounted) {
-                              await showCupertinoDialog<void>(
-                                context: context,
-                                builder: (ctx) => CupertinoAlertDialog(
-                                  title: Text(s.syncCurrentWifi),
-                                  content: Text(
-                                    status == 'QUEUED'
-                                        ? s.wifiReceiptHint
-                                        : s.connectionRequestRejected,
-                                  ),
-                                  actions: [
-                                    CupertinoDialogAction(
-                                      onPressed: () => Navigator.pop(ctx),
-                                      child: Text(s.ok),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }
-                          }
-                        : null,
+                ),
+                const SizedBox(height: 10),
+                ConnectionStatusNotices(
+                  connection: connection,
+                  enabled: enabled,
+                ),
+                if (showSetupPanel) ...[
+                  const SizedBox(height: 16),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: WatchSetupPanel(connection: connection),
                   ),
-                IosListTile(
-                  icon: CupertinoIcons.waveform_path,
-                  iconBackgroundColor: IosColors.systemGray,
-                  title: s.watchDiagnostics,
-                  onTap: () => Navigator.of(context).push(
-                    CupertinoPageRoute(
-                      builder: (_) => const WatchDiagnosticsScreen(),
+                ],
+                const SizedBox(height: 18),
+                ConnectionPrimaryActionSection(
+                  connection: connection,
+                  enabled: enabled,
+                  onConfirmSetup: () => _confirm(context, connection),
+                  onResumeSync: () => _resumeSync(context, connection),
+                ),
+                if (showLegacyToggle)
+                  IosListSection(
+                    children: [
+                      IosListTile(
+                        title: s.includeLegacyWatches,
+                        subtitle: s.includeLegacyWatchesSubtitle,
+                        showChevron: false,
+                        trailing: CupertinoSwitch(
+                          key: const ValueKey(
+                            'include-legacy-strategies-switch',
+                          ),
+                          value: connection.includeLegacyStrategies,
+                          activeTrackColor: IosColors.systemGreen,
+                          onChanged: enabled
+                              ? connection.setIncludeLegacyStrategies
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                IosListSection(
+                  children: [
+                    if (connection.platform.opticalPairing)
+                      IosListTile(
+                        icon: CupertinoIcons.camera_fill,
+                        iconBackgroundColor: IosColors.systemOrange,
+                        title: s.opticalPairWithCamera,
+                        enabled: canOpticalPair,
+                        onTap: canOpticalPair ? () => _scan(context) : null,
+                      ),
+                    if (state.wifiAvailable)
+                      IosListTile(
+                        icon: CupertinoIcons.wifi,
+                        iconBackgroundColor: IosColors.systemBlue,
+                        title: s.syncCurrentWifi,
+                        enabled: canSyncWifi,
+                        onTap: canSyncWifi
+                            ? () => _syncWifi(context, connection)
+                            : null,
+                      ),
+                    IosListTile(
+                      icon: CupertinoIcons.waveform_path_ecg,
+                      iconBackgroundColor: IosColors.systemGray,
+                      title: s.watchDiagnostics,
+                      onTap: () => Navigator.of(context).push(
+                        CupertinoPageRoute(
+                          builder: (_) => const WatchDiagnosticsScreen(),
+                        ),
+                      ),
                     ),
-                  ),
+                  ],
+                ),
+                SavedWatchSection(
+                  state: state,
+                  enabled: enabled,
+                  onForgetWatch: () => _confirmUnpair(context, connection),
                 ),
               ],
             ),
-            if (state.hasPair)
-              IosListSection(
-                header: s.savedWatch,
-                children: [
-                  IosListTile(
-                    title: s.hardwareIdentity,
-                    trailingText: state.productType.isEmpty
-                        ? '—'
-                        : state.productType,
-                    showChevron: false,
-                  ),
-                  IosListTile(
-                    title: s.systemBuild,
-                    trailingText: state.buildVersion.isEmpty
-                        ? '—'
-                        : state.buildVersion,
-                    showChevron: false,
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          s.pairedIdentity,
-                          style: const TextStyle(
-                            color: IosColors.secondaryLabel,
-                            fontSize: 12,
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          state.pairId,
-                          style: const TextStyle(
-                            color: IosColors.label,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            const SizedBox(height: 32),
-          ],
-        ),
+          ),
+          const SliverSafeArea(
+            top: false,
+            sliver: SliverToBoxAdapter(child: SizedBox(height: 32)),
+          ),
+        ],
       ),
     );
   }

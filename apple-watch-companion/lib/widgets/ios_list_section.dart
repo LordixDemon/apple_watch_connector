@@ -1,7 +1,7 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 import '../theme/ios_colors.dart';
 import '../theme/companion_spacing.dart';
+import 'ios_list_tile.dart';
 
 /// Grouped iOS list container with optional header and footer.
 class IosListSection extends StatelessWidget {
@@ -30,14 +30,14 @@ class IosListSection extends StatelessWidget {
           ?headerWidget,
           if (header != null)
             Padding(
-              padding: const EdgeInsets.only(left: 12, right: 12, bottom: 6),
+              padding: const EdgeInsets.only(left: 16, right: 16, bottom: 7),
               child: Text(
                 header!.toUpperCase(),
                 style: const TextStyle(
                   color: IosColors.secondaryLabel,
                   fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  letterSpacing: -0.1,
+                  fontWeight: FontWeight.w400,
+                  letterSpacing: -0.08,
                 ),
               ),
             ),
@@ -53,13 +53,14 @@ class IosListSection extends StatelessWidget {
           ),
           if (footer != null && footer!.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(left: 12, top: 6, right: 12),
+              padding: const EdgeInsets.only(left: 16, top: 7, right: 16),
               child: Text(
                 footer!,
                 style: const TextStyle(
                   color: IosColors.secondaryLabel,
                   fontSize: 13,
-                  letterSpacing: -0.1,
+                  height: 1.35,
+                  letterSpacing: -0.08,
                 ),
               ),
             ),
@@ -71,15 +72,19 @@ class IosListSection extends StatelessWidget {
   List<Widget> _buildSeparatedChildren() {
     final list = <Widget>[];
     for (int i = 0; i < children.length; i++) {
-      list.add(children[i]);
+      final child = children[i];
+      list.add(child);
       if (i < children.length - 1) {
+        final hasLeading =
+            child is IosListTile &&
+            (child.icon != null || child.leading != null);
         list.add(
-          const Padding(
-            padding: EdgeInsets.only(left: 53),
-            child: Divider(
+          Padding(
+            padding: EdgeInsets.only(left: hasLeading ? 60 : 16),
+            child: const SizedBox(
               height: 0.5,
-              thickness: 0.5,
-              color: IosColors.separator,
+              width: double.infinity,
+              child: ColoredBox(color: IosColors.separator),
             ),
           ),
         );

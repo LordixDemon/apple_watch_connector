@@ -88,15 +88,20 @@ class NativeFaceController extends ChangeNotifier {
   }
 
   void _observe(NativeFaceCollection value) {
+    if (_disposed) return;
+    final unchanged = value == _collection;
     _collection = value;
     final base = _baseline;
+    var stateChanged = !unchanged;
     if (_pending != null && base != null) {
       if (!value.connected ||
           value.pair != base.pair ||
           value.epoch != base.epoch) {
         _finish(NativeFaceResult.connectionChanged);
+        return;
       } else {
         _evaluate();
+        if (_pending == null) return;
       }
     }
     final late = _lateRefreshBaseline;
@@ -111,8 +116,9 @@ class NativeFaceController extends ChangeNotifier {
         (value.observedAt ?? 0) > (late.observedAt ?? 0)) {
       _lateRefreshBaseline = null;
       _result = NativeFaceResult.applied;
+      stateChanged = true;
     }
-    if (!_disposed) notifyListeners();
+    if (stateChanged && !_disposed) notifyListeners();
   }
 
   void _evaluate() {
@@ -206,7 +212,7 @@ class NativeFaceController extends ChangeNotifier {
     required String originalJson,
     required String pair,
     required String epoch,
-  }) {
+  }) async {
     final config = NativeWatchFaceArchive.decodeConfiguration(
       Uint8List.fromList(utf8.encode(json)),
     );
@@ -218,7 +224,7 @@ class NativeFaceController extends ChangeNotifier {
         current.configuration == null ||
         NativeWatchFaceArchive.familyIdentity(config) !=
             NativeWatchFaceArchive.familyIdentity(current.configuration!)) {
-      return Future.value(_conflict());
+      return _conflict();
     }
     return _run(
       () => _bridge.updateNativeFace(id, Uint8List.fromList(utf8.encode(json))),
@@ -228,7 +234,7 @@ class NativeFaceController extends ChangeNotifier {
     );
   }
 
-  Future<bool> import(Uint8List archive) {
+  Future<bool> import(Uint8List archive) async {
     final bytes = Uint8List.fromList(archive);
     final config = NativeWatchFaceArchive.configuration(bytes);
     final order = [..._collection.ordered];
@@ -252,7 +258,7 @@ class NativeFaceController extends ChangeNotifier {
     required String originalArchiveHash,
     required String pair,
     required String epoch,
-  }) {
+  }) async {
     final bytes = Uint8List.fromList(archive);
     final config = NativeWatchFaceArchive.configuration(bytes);
     final current = _collection.face(id);
@@ -262,7 +268,7 @@ class NativeFaceController extends ChangeNotifier {
         _collection.epoch != epoch ||
         !current.archiveAvailable ||
         !structurallyEqual(config, current.configuration)) {
-      return Future.value(_conflict());
+      return _conflict();
     }
     final order = [..._collection.ordered], selected = _collection.selected;
     return _run(
@@ -358,7 +364,9 @@ class NativeFaceController extends ChangeNotifier {
       if (!identical(_pending, pending)) {
         return await pending.future;
       }
-      if (receipt.status != 'QUEUED') {
+      if (receipt.status == 'UNKNOWN') {
+        _finish(NativeFaceResult.unknown);
+      } else if (receipt.status != 'QUEUED') {
         _finish(NativeFaceResult.rejected);
       } else {
         _request = _bridge.nativeFaceRequestId;

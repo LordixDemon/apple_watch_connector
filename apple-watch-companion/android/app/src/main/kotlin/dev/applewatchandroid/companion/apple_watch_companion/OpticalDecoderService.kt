@@ -36,6 +36,7 @@ class OpticalDecoderService : Service() {
                                 == "b4f744035e6f82f1a83808d310be9e0f02f4e2d97355ae063aab418066db1081")
                             active = OpticalNativeReader.initialize(image, width, height)
                             check(active)
+                            android.util.Log.i("WatchOptical", "Initialized optical reader: ${width}x${height}")
                         }
                         2 -> {
                             check(active && frames < 90)
@@ -54,11 +55,13 @@ class OpticalDecoderService : Service() {
                         else -> error("Unknown optical operation")
                     }
                     output.putBoolean("ok", true)
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    android.util.Log.e("WatchOptical", "Optical decoder failed (op=${message.what}): ${error.javaClass.simpleName}: ${error.message}")
                     if (active) OpticalNativeReader.destroy()
                     active = false
                     output.putBoolean("ok", false)
-                } catch (_: LinkageError) {
+                } catch (error: LinkageError) {
+                    android.util.Log.e("WatchOptical", "Optical decoder native linkage failed (op=${message.what}): ${error.javaClass.simpleName}: ${error.message}")
                     if (active) OpticalNativeReader.destroy()
                     active = false
                     output.putBoolean("ok", false)

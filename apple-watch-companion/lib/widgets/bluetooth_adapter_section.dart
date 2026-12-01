@@ -12,7 +12,7 @@ class BluetoothAdapterSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = connection.state, s = Strings.current;
+    final state = connection.state, s = Strings.of(context);
     if (!state.adapterSelectionAvailable) return const SizedBox.shrink();
     final editable = state.canSelectAdapter && !connection.sending;
     final error = switch (state.adapterSelectionError) {
@@ -53,7 +53,8 @@ class BluetoothAdapterSection extends StatelessWidget {
             trailing: state.selectedAdapterId == adapter.id
                 ? const Icon(
                     CupertinoIcons.check_mark,
-                    color: IosColors.systemBlue,
+                    color: IosColors.systemOrange,
+                    size: 18,
                   )
                 : null,
             onTap: editable && state.selectedAdapterId != adapter.id

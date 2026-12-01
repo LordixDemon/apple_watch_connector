@@ -109,13 +109,11 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       final pairId = snapshot['pairId'] as String? ?? '';
       if (!_initialConnectionChecked &&
           (capabilities['adapterSelection'] != true ||
-              snapshot['adapterSelectionStatus'] != 'LOADING')) {
+              snapshot['adapterSelectionStatus'] == 'READY')) {
         _initialConnectionChecked = true;
         if (const {'linux', 'windows'}.contains(capabilities['platform']) &&
             pairId.isNotEmpty &&
             snapshot['operationalEligible'] == true &&
-            (capabilities['adapterSelection'] != true ||
-                snapshot['adapterSelectionStatus'] == 'READY') &&
             phase == 'IDLE') {
           _api.command({'method': 'resume'});
         }
@@ -150,6 +148,16 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       }
       final selectedProduct = selected?['productType'] as String?;
       final selectedDisplay = selected?['displayName'] as String?;
+      final desktopHealth = snapshot['health'] is Map
+          ? snapshot['health'] as Map
+          : null;
+      final desktopSleep =
+          ready &&
+              desktopHealth != null &&
+              desktopHealth['sleep'] is Map &&
+              (desktopHealth['sleep'] as Map)['present'] == true
+          ? desktopHealth['sleep'] as Map
+          : null;
       _publish({
         'bridgeAvailable': true,
         'identityKnown': true,
@@ -158,6 +166,34 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         'features': capabilities['features'] is Map
             ? capabilities['features'] as Map
             : <String, bool>{},
+        'health': ?desktopHealth,
+        if (desktopSleep != null) ...{
+          'sleepPresent': true,
+          'sleepObservedAt': desktopHealth!['updatedAtMs'] ?? 0,
+          'sleepSessionStartMs': desktopSleep['sessionStartMs'],
+          'sleepSessionEndMs': desktopSleep['sessionEndMs'],
+          'sleepAsleepMinutes': desktopSleep['asleepMinutes'],
+          'sleepAwakeMinutes': desktopSleep['awakeMinutes'],
+          'sleepCoreMinutes': desktopSleep['coreMinutes'],
+          'sleepDeepMinutes': desktopSleep['deepMinutes'],
+          'sleepRemMinutes': desktopSleep['remMinutes'],
+          'sleepUnspecifiedMinutes':
+              desktopSleep['unspecifiedMinutes'] ??
+              desktopSleep['asleepUnspecifiedMinutes'] ??
+              0,
+          'sleepInBedPresent': desktopSleep['inBedPresent'] == true,
+          if (desktopSleep['inBedMinutes'] != null)
+            'sleepInBedMinutes': desktopSleep['inBedMinutes'],
+          'sleepWindowMinutes': desktopSleep['windowMinutes'],
+          'sleepMaskedUnionMinutes': desktopSleep['maskedUnionMinutes'],
+          'sleepWindowUncoveredMinutes': desktopSleep['uncoveredMinutes'] ?? 0,
+          'sleepStageOverlapMinutes': desktopSleep['overlapMinutes'] ?? 0,
+          'sleepDayBoundaryHour': desktopSleep['sleepDayBoundaryHour'] ?? 18,
+          if (desktopSleep['wakeDate'] is String)
+            'sleepWakeDate': desktopSleep['wakeDate'],
+          if (desktopSleep['boundaryStartDate'] is String)
+            'sleepBoundaryStartDate': desktopSleep['boundaryStartDate'],
+        },
         'bluetoothPermission': adapter == 'POWERED_ON',
         'discoveryAvailable': capabilities['discovery'] == true,
         'pairingAvailable': pairing,
@@ -271,6 +307,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
                 Strings.current.windowsPairingBootstrapRestricted,
               'WINDOWS_RAW_HCI_REQUIRED' =>
                 Strings.current.windowsRawHciRequired,
+              'LINUX_BACKEND_NOT_INSTALLED' =>
+                Strings.current.desktopCoreUnavailable,
               _ => '',
             },
         'bridgeJournal':
@@ -401,6 +439,11 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         request = {'method': 'connect', 'id': id};
       case 'disconnectWatch':
         request = {'method': 'stop'};
+      case 'unpairWatch':
+        request = {
+          'method': 'unpairWatch',
+          if (arguments?['pairId'] is String) 'pairId': arguments!['pairId'],
+        };
       case 'beginPairing':
       case 'submitPin':
         if (_connection['pairingAvailable'] != true) {
@@ -428,6 +471,12 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           return {'status': 'OBSERVED'};
         }
         request = {'method': 'refreshWatchState'};
+      case 'pullHealth':
+        if (_connection['connected'] != true ||
+            (_connection['features'] as Map?)?['health'] != true) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        request = {'method': 'pullHealth'};
       case 'setWatchSetting':
         if (_connection['connected'] != true ||
             (_connection['features'] as Map?)?['watchSettings'] != true) {

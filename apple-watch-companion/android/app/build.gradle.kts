@@ -14,9 +14,12 @@ val opticalScript = opticalRepository.resolve("research-tools/prepare_optical_an
 val opticalOracle = opticalRepository.resolve("research-tools/visual_pairing_reader_oracle.py")
 val opticalPython = opticalRepository.resolve("research-tools/venv-dis/bin/python")
 val hasOpticalInputs = listOf(opticalFirmwareSource, opticalScript, opticalOracle, opticalPython).all { it.exists() }
+val hasPrebuiltOpticalAsset = opticalAsset.get().asFile.isFile
+    || file("src/main/assets/optical/visual-pairing-23G71.bin").isFile
 val requireOpticalAsset = providers.gradleProperty("requireOpticalAsset").orNull == "true"
 val pinOnlyBuild = providers.gradleProperty("pinOnly").orNull == "true"
-val enableOpticalPairingBuild = !pinOnlyBuild && (hasOpticalInputs || requireOpticalAsset)
+val enableOpticalAssetGeneration = !pinOnlyBuild && (hasOpticalInputs || requireOpticalAsset)
+val enableOpticalNativeBuild = !pinOnlyBuild && (hasOpticalInputs || hasPrebuiltOpticalAsset || requireOpticalAsset)
 
 android {
     namespace = "dev.applewatchandroid.companion.apple_watch_companion"
@@ -44,14 +47,15 @@ android {
         versionName = flutter.versionName
         testInstrumentationRunner = "dev.applewatchandroid.companion.apple_watch_companion.OpticalDecoderInstrumentation"
         ndk { abiFilters += "arm64-v8a" }
-        if (enableOpticalPairingBuild) {
+        if (enableOpticalNativeBuild) {
             externalNativeBuild { cmake { cppFlags += "-O2" } }
         }
     }
 
-    // The optical reader only runs Apple's VisualPairing asset; when it is
-    // absent or -PpinOnly=true is passed, neither NDK nor CMake is required.
-    if (enableOpticalPairingBuild) {
+    // The optical reader only runs Apple's VisualPairing asset; when neither
+    // raw inputs nor a prebuilt asset exist (or -PpinOnly=true is passed),
+    // neither NDK nor CMake is required.
+    if (enableOpticalNativeBuild) {
         externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     }
     testBuildType = "release"
@@ -75,7 +79,7 @@ android {
 
 apply(from = rootProject.file("../../apple-watch-bridge/gradle/android-signing.gradle"))
 
-if (enableOpticalPairingBuild) {
+if (enableOpticalAssetGeneration) {
     val prepareOpticalAsset = tasks.register<Exec>("prepareOpticalAsset") {
         inputs.file(opticalFirmwareSource)
         inputs.files(opticalScript, opticalOracle)
@@ -83,8 +87,10 @@ if (enableOpticalPairingBuild) {
         commandLine(opticalPython, opticalScript, opticalFirmwareSource, opticalAsset.get().asFile)
     }
     tasks.named("preBuild") { dependsOn(prepareOpticalAsset) }
+} else if (enableOpticalNativeBuild) {
+    logger.lifecycle("Using prebuilt optical asset; building native optical_reader library")
 } else {
-    logger.lifecycle("Skipping optical reader/asset build: pinOnly=$pinOnlyBuild hasOpticalInputs=$hasOpticalInputs")
+    logger.lifecycle("Skipping optical reader/asset build: pinOnly=$pinOnlyBuild hasOpticalInputs=$hasOpticalInputs hasPrebuiltOpticalAsset=$hasPrebuiltOpticalAsset")
 }
 
 flutter {

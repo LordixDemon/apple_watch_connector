@@ -12,6 +12,7 @@ internal class OpticalDecoderClient(private val context: Context) {
     private var endpoint: Messenger? = null
     private var bound = false
     private var closed = false
+    private var stopping = false
     private var request = 0
     private var pending: Pair<Int, BridgeResult>? = null
     private var opening: Bundle? = null
@@ -27,6 +28,13 @@ internal class OpticalDecoderClient(private val context: Context) {
             try {
                 if (closed || message.what != 101 || waiting?.first != message.data.getInt("request")) return
                 pending = null; main.removeCallbacks(timeout)
+                if (stopping) {
+                    stopping = false
+                    endpoint = null
+                    safeUnbind()
+                    waiting.second.success(null)
+                    return
+                }
                 if (!message.data.getBoolean("ok")) {
                     waiting.second.error("OPTICAL_FAILED", "The optical reader could not process this frame", null)
                     return
@@ -45,13 +53,16 @@ internal class OpticalDecoderClient(private val context: Context) {
                 waiting.second.success(value)
             } catch (_: Exception) {
                 waiting?.second?.error("OPTICAL_FAILED", "Invalid optical code", null)
-                pending = null; clearCandidate()
+                pending = null; stopping = false; clearCandidate()
             } finally { code?.let { Arrays.fill(it, 0) } }
         }
     })
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (closed) return
+            if (closed) {
+                safeUnbind()
+                return
+            }
             endpoint = Messenger(binder)
             opening?.let { opening = null; dispatch(1, it) }
         }
@@ -65,12 +76,13 @@ internal class OpticalDecoderClient(private val context: Context) {
         if (width < 16 || width > 960 || width % 16 != 0 || height < 16 || height > 540) {
             result.error("UNSUPPORTED", "Unsupported optical camera dimensions", null); return
         }
+        stopping = false
         clearCandidate()
         val args = Bundle().apply { putInt("width", width); putInt("height", height) }
         begin(result)
         if (endpoint != null) dispatch(1, args)
         else {
-            if (bound) { context.unbindService(connection); bound = false }
+            safeUnbind()
             opening = args
             bound = context.bindService(Intent(context, OpticalDecoderService::class.java), connection, Context.BIND_AUTO_CREATE)
             if (!bound) failed()
@@ -78,15 +90,29 @@ internal class OpticalDecoderClient(private val context: Context) {
     }
 
     fun frame(uv: ByteArray, result: BridgeResult) {
-        if (closed || endpoint == null || pending != null) { result.error("BUSY", "Optical reader is unavailable", null); return }
+        if (closed || stopping || endpoint == null || pending != null) { result.error("BUSY", "Optical reader is unavailable", null); return }
         if (uv.size > 960 * 540 * 2) { result.error("UNSUPPORTED", "Optical frame is too large", null); return }
         begin(result); dispatch(2, Bundle().apply { putByteArray("uv", uv) })
     }
 
     fun stop(result: BridgeResult) {
-        if (closed || pending != null) { result.error("BUSY", "Optical reader is busy", null); return }
-        if (endpoint == null) { result.success(null); return }
-        begin(result); dispatch(3, Bundle())
+        if (closed) { result.success(null); return }
+        val inFlight = pending
+        if (inFlight != null) {
+            pending = null
+            main.removeCallbacks(timeout)
+            inFlight.second.error("OPTICAL_STOPPED", "Optical reader stopped", null)
+        }
+        opening = null
+        if (endpoint == null) {
+            stopping = false
+            safeUnbind()
+            result.success(null)
+            return
+        }
+        stopping = true
+        begin(result)
+        dispatch(3, Bundle())
     }
 
     fun take(handle: String): ByteArray? {
@@ -107,13 +133,24 @@ internal class OpticalDecoderClient(private val context: Context) {
         try { endpoint?.send(Message.obtain(null, what).apply { data = args; replyTo = replies }) }
         catch (_: RemoteException) { failed() }
     }
+    private fun safeUnbind() {
+        if (!bound) return
+        bound = false
+        try { context.unbindService(connection) } catch (_: IllegalArgumentException) {}
+    }
     private fun failed() {
         endpoint = null; opening = null
+        val wasStopping = stopping
+        stopping = false
         val waiting = pending; pending = null
         main.removeCallbacksAndMessages(null)
         clearCandidate()
-        if (bound) { context.unbindService(connection); bound = false }
-        waiting?.second?.error("OPTICAL_UNAVAILABLE", "The optical reader stopped; retry scanning", null)
+        safeUnbind()
+        if (wasStopping) {
+            waiting?.second?.success(null)
+        } else {
+            waiting?.second?.error("OPTICAL_UNAVAILABLE", "The optical reader stopped; retry scanning", null)
+        }
     }
     private fun clearCandidate() { candidate?.let { Arrays.fill(it, 0) }; candidate = null; token = null; expires = 0 }
     fun close() {

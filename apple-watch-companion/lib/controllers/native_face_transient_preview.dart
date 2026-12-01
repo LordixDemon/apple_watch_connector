@@ -8,6 +8,7 @@ class NativeFaceTransientPreview extends ChangeNotifier {
   Map<String, dynamic>? _originalCustomization;
   String? _field;
   bool _enabled = false;
+  bool _disposed = false;
 
   Map<String, dynamic>? get configuration => _preview ?? _source;
 
@@ -32,6 +33,7 @@ class NativeFaceTransientPreview extends ChangeNotifier {
   }
 
   void show(String field, String token) {
+    if (_disposed) return;
     final source = _source, customization = _source?['customization'];
     if (!_enabled || source == null || customization is! Map<String, dynamic>) {
       return;
@@ -53,9 +55,15 @@ class NativeFaceTransientPreview extends ChangeNotifier {
   }
 
   void clear() {
-    if (_preview == null) return;
+    if (_disposed || _preview == null) return;
     _preview = null;
     _field = null;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 }

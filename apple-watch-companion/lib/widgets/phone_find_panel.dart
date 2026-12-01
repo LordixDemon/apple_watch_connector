@@ -122,18 +122,41 @@ class _PhoneFindPanelState extends State<PhoneFindPanel> {
       padding: const EdgeInsets.all(CompanionSpacing.cardInset),
       decoration: BoxDecoration(
         color: IosColors.secondaryGroupedBackground,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
+        border: state.active
+            ? Border.all(
+                color: IosColors.systemOrange.withValues(alpha: 0.45),
+                width: 0.75,
+              )
+            : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            s.findPhoneFromWatch,
-            style: const TextStyle(
-              color: IosColors.label,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
+          Row(
+            children: [
+              Icon(
+                state.active
+                    ? CupertinoIcons.bell_circle_fill
+                    : CupertinoIcons.device_phone_portrait,
+                size: 20,
+                color: state.active
+                    ? IosColors.systemOrange
+                    : IosColors.secondaryLabel,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  s.findPhoneFromWatch,
+                  style: const TextStyle(
+                    color: IosColors.label,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.32,
+                  ),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 6),
           Text(

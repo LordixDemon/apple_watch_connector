@@ -5,6 +5,7 @@ import '../models/watch_connection_state.dart';
 import 'bridge_transport.dart';
 import 'bridge_commands.dart';
 import 'bridge_observation.dart';
+import 'bridge_observation_cache.dart';
 import '../models/native_monogram_preferences.dart';
 import '../models/native_monogram_mirror.dart';
 import 'companion_platform.dart';
@@ -13,6 +14,7 @@ import '../models/phone_find_state.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
 import '../models/sleep_summary.dart';
+import '../models/health_dashboard.dart';
 import '../models/native_watch_settings.dart';
 import '../models/native_pigment_preferences.dart';
 import '../models/native_pigment_mirror.dart';
@@ -48,6 +50,8 @@ class WatchBridgeService with BridgeCommands {
   SoftwareUpdateState get softwareUpdate => _softwareUpdate;
   SleepSummary? _sleepSummary;
   SleepSummary? get sleepSummary => _sleepSummary;
+  HealthDashboard? _healthDashboard;
+  HealthDashboard? get healthDashboard => _healthDashboard;
   final StreamController<NativeWatchSettings> _nativeSettingsController =
       StreamController<NativeWatchSettings>.broadcast();
   NativeWatchSettings _nativeSettings = const NativeWatchSettings();
@@ -65,6 +69,8 @@ class WatchBridgeService with BridgeCommands {
       StreamController<NativeFaceCollection>.broadcast();
   NativeFaceCollection _faceCollection = const NativeFaceCollection();
   final _faceObservationCache = NativeFaceObservationCache();
+  final _healthObservationCache = HealthObservationCache();
+  final _softwareUpdateObservationCache = SoftwareUpdateObservationCache();
   @override
   NativeFaceCollection get faceCollection => _faceCollection;
   Stream<NativeFaceCollection> get faceCollectionStream =>
@@ -152,8 +158,16 @@ class WatchBridgeService with BridgeCommands {
   void _publishConnection(Map data) {
     _connectionState = WatchConnectionState.fromBridge(data);
     final faces = _faceObservationCache.decode(data);
-    final facesChanged = !identical(faces, _faceCollection);
-    final observation = BridgeObservation.decode(data, faces: faces);
+    final facesChanged = faces != _faceCollection;
+    final softwareUpdate = _softwareUpdateObservationCache.decode(data);
+    final healthDashboard = _healthObservationCache.decode(data);
+    final observation = BridgeObservation.decode(
+      data,
+      faces: faces,
+      softwareUpdate: softwareUpdate,
+      healthDashboard: healthDashboard,
+      healthDashboardResolved: true,
+    );
     final pigmentsChanged = !_pigmentPreferences.sameObservation(
       observation.pigments,
     );
@@ -166,6 +180,7 @@ class WatchBridgeService with BridgeCommands {
     _notifications = observation.notifications;
     _softwareUpdate = observation.softwareUpdate;
     _sleepSummary = observation.sleep;
+    _healthDashboard = observation.healthDashboard;
     if (pigmentsChanged) _pigmentPreferences = observation.pigments;
     _pigmentMirror = observation.pigmentMirror;
     _connectionController.add(_connectionState);

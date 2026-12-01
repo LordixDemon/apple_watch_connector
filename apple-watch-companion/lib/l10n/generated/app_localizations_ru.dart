@@ -253,7 +253,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get setUpSmsCallsAndMessagingApps =>
-      'Настройка СМС, звонков и мессенджеров';
+      'Выберите приложения для пересылки уведомлений на часы';
 
   @override
   String get resources => 'РЕСУРСЫ';
@@ -1951,4 +1951,279 @@ class AppLocalizationsRu extends AppLocalizations {
   String sleepOverlapNote(int minutes) {
     return '$minutes мин пересечений фаз разрешено';
   }
+
+  @override
+  String get healthSyncNow => 'Синхронизировать';
+
+  @override
+  String get healthSyncQueued =>
+      'Запрос синхронизации здоровья отправлен на Apple Watch.';
+
+  @override
+  String get healthSyncUnavailable =>
+      'Подключите Apple Watch для обновления данных здоровья.';
+
+  @override
+  String get healthExport => 'Экспорт';
+
+  @override
+  String get healthExportTitle => 'Экспорт данных здоровья';
+
+  @override
+  String get healthExportJson => 'Экспорт в JSON';
+
+  @override
+  String get healthExportCsv => 'Экспорт в CSV';
+
+  @override
+  String get healthExportSaved => 'Данные здоровья сохранены.';
+
+  @override
+  String get healthExportFailed => 'Не удалось сохранить экспорт.';
+
+  @override
+  String get healthCached => 'КЭШ';
+
+  @override
+  String get healthToday => 'Сегодня';
+
+  @override
+  String get healthSevenDays => '7 дней';
+
+  @override
+  String get healthActivitySection => 'АКТИВНОСТЬ';
+
+  @override
+  String get healthVitalsSection => 'ПОКАЗАТЕЛИ';
+
+  @override
+  String get healthWorkoutsSection => 'ПОСЛЕДНИЕ ТРЕНИРОВКИ';
+
+  @override
+  String get healthRestingHr => 'Пульс покоя';
+
+  @override
+  String get healthWalkingHr => 'Пульс при ходьбе';
+
+  @override
+  String get healthHrRecovery => 'Восст. пульса';
+
+  @override
+  String get healthHrv => 'ВСР (SDNN)';
+
+  @override
+  String get healthRespiratoryRate => 'Частота дыхания';
+
+  @override
+  String get healthWristTemp => 'Темп. запястья';
+
+  @override
+  String get healthBodyTemp => 'Температура тела';
+
+  @override
+  String get healthVo2Max => 'VO2 Max';
+
+  @override
+  String get healthBloodPressure => 'Давление';
+
+  @override
+  String get healthBreathingDisturbances => 'Наруш. дыхания';
+
+  @override
+  String get healthAudioExposure => 'Шум среды';
+
+  @override
+  String get healthHeadphoneAudio => 'Звук наушников';
+
+  @override
+  String get healthBodyMass => 'Вес';
+
+  @override
+  String get healthBodyFat => 'Жир в теле';
+
+  @override
+  String get healthFlights => 'Пролёты';
+
+  @override
+  String get healthDistance => 'Дистанция';
+
+  @override
+  String get healthBasalEnergy => 'Базовый расход';
+
+  @override
+  String get healthDaylight => 'Дневной свет';
+
+  @override
+  String get healthMindful => 'Осознанность';
+
+  @override
+  String get healthWater => 'Вода';
+
+  @override
+  String get healthStandHoursStrip => 'Часы с разминкой (24ч)';
+
+  @override
+  String healthTodayRange(String min, String max, String avg) {
+    return 'Сегодня: $min–$max · Средн. $avg';
+  }
+
+  @override
+  String get healthAlertsSevenDays => 'Оповещения здоровья (7 дн.)';
+
+  @override
+  String healthAvgMaxHr(String avg, String max) {
+    return 'Средн. $avg · Макс. $max уд/мин';
+  }
+
+  @override
+  String healthLastUpdated(String time, int samples) {
+    return 'Обновлено $time · $samples зап.';
+  }
+
+  @override
+  String get healthGoalUnobserved => 'Цель не передана';
+
+  @override
+  String get healthThirtyDays => '30 дней';
+
+  @override
+  String get healthRingsPaused => 'На паузе';
+
+  @override
+  String get healthEcgSection => 'ЗАПИСИ ЭКГ';
+
+  @override
+  String healthEcgLeadLabel(String hz) {
+    return 'Отведение I · $hz Гц';
+  }
+
+  @override
+  String get healthPerformanceSection => 'ULTRA И МЕТРИКИ';
+
+  @override
+  String get healthRunningPower => 'Мощность бега';
+
+  @override
+  String get healthRunningSpeed => 'Скорость бега';
+
+  @override
+  String get healthStrideLength => 'Длина шага';
+
+  @override
+  String get healthVerticalOscillation => 'Верт. колебания';
+
+  @override
+  String get healthGroundContact => 'Контакт с землёй';
+
+  @override
+  String get healthCyclingPower => 'Мощность вело';
+
+  @override
+  String get healthCyclingSpeed => 'Скорость вело';
+
+  @override
+  String get healthCyclingCadence => 'Каденс';
+
+  @override
+  String get healthCyclingFtp => 'Вело FTP';
+
+  @override
+  String get healthUnderwaterDepth => 'Глубина';
+
+  @override
+  String get healthWaterTemp => 'Темп. воды';
+
+  @override
+  String get healthWalkingSpeed => 'Скорость ходьбы';
+
+  @override
+  String get healthStepLength => 'Шаг ходьбы';
+
+  @override
+  String get healthWalkingSteadiness => 'Устойчивость';
+
+  @override
+  String get healthWalkingAsymmetry => 'Асимметрия';
+
+  @override
+  String get healthDoubleSupport => 'Двойная опора';
+
+  @override
+  String get healthSixMinWalk => '6-мин ходьба';
+
+  @override
+  String get healthAfibBurden => 'Доля ФП';
+
+  @override
+  String get healthWorkoutEffort => 'Нагрузка';
+
+  @override
+  String get healthExportGpx => 'Экспорт GPX';
+
+  @override
+  String healthRoutePoints(int count) {
+    return '$count GPS точек';
+  }
+
+  @override
+  String healthElevationGain(String meters) {
+    return '↑ $meters м';
+  }
+
+  @override
+  String get healthHeight => 'Рост';
+
+  @override
+  String get healthBmi => 'ИМТ';
+
+  @override
+  String get healthLeanBodyMass => 'Мышечная масса';
+
+  @override
+  String get healthMoveTime => 'Время движения';
+
+  @override
+  String get healthCyclingDistance => 'Велосипед';
+
+  @override
+  String get healthSwimmingDistance => 'Плавание';
+
+  @override
+  String healthAlertHighHr(int count) {
+    return 'Высокий пульс ×$count';
+  }
+
+  @override
+  String healthAlertLowHr(int count) {
+    return 'Низкий пульс ×$count';
+  }
+
+  @override
+  String healthAlertIrregularRhythm(int count) {
+    return 'Нерегулярный ритм ×$count';
+  }
+
+  @override
+  String healthAlertSleepApnea(int count) {
+    return 'Апноэ во сне ×$count';
+  }
+
+  @override
+  String get noMatchingApps => 'Подходящие приложения не найдены';
+
+  @override
+  String get noMatchingWatchFaces => 'Подходящие циферблаты не найдены';
+
+  @override
+  String get noMatchingItems => 'Подходящие варианты не найдены';
+
+  @override
+  String get forgetSavedWatch => 'Удалить сохранённые часы';
+
+  @override
+  String get forgetSavedWatchDetail =>
+      'Удалит сохранённую пару и ключи часов с этого устройства, чтобы можно было подключить часы заново. Если на самих часах осталась старая пара, сбросьте её и на часах.';
+
+  @override
+  String get forgetSavedWatchAction => 'Удалить';
 }

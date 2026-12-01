@@ -50,6 +50,8 @@ final class WatchFeatures {
     'setNativePigmentVisibility' ||
     'setNativeMonogram' => 'nativeFaces',
     'setWatchSetting' => 'watchSettings',
+    'refreshWatchState' => 'telemetry',
+    'pullHealth' => 'health',
     'querySoftwareUpdate' ||
     'checkSoftwareUpdate' ||
     'downloadSoftwareUpdate' ||

@@ -1,6 +1,7 @@
 import '../../l10n/strings.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
+import '../../models/watch_device.dart';
 import '../../models/watch_telemetry.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
@@ -13,14 +14,21 @@ class StorageScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
-    final provider = context.watch<WatchProvider>();
-    final watch = provider.device;
+    final watch = context.select<WatchProvider, WatchDevice>((p) => p.device);
+    final refreshDeviceInfo = context.read<WatchProvider>().refreshDeviceInfo;
     final data = watch.telemetry;
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xCC121212),
-        middle: Text(s.storage),
+        backgroundColor: IosColors.barBackground,
+        border: const Border(
+          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+        ),
+        middle: Text(
+          s.storage,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         previousPageTitle: s.general,
       ),
       child: SafeArea(
@@ -31,7 +39,7 @@ class StorageScreen extends StatelessWidget {
               child: WatchTelemetryPanel(
                 telemetry: data,
                 connected: watch.isConnected,
-                refresh: provider.refreshDeviceInfo,
+                refresh: refreshDeviceInfo,
               ),
             ),
             IosListSection(

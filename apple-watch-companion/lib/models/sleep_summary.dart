@@ -1,3 +1,5 @@
+import 'health/health_json.dart';
+
 /// Observed Watch sleep stage breakdown decoded from HealthKit entity 63.
 ///
 /// Follows Apple's `HKCategoryValueSleepAnalysis` enum (`0=InBed`,
@@ -48,20 +50,26 @@ final class SleepSummary {
 
   static SleepSummary? fromBridge(Map data) {
     if (data['connected'] != true || data['sleepPresent'] != true) return null;
-    final observedAt = _nonNegativeInt(data['sleepObservedAt']);
-    final startMs = _nonNegativeInt(data['sleepSessionStartMs']);
-    final endMs = _nonNegativeInt(data['sleepSessionEndMs']);
-    final asleep = _nonNegativeInt(data['sleepAsleepMinutes']);
-    final awake = _nonNegativeInt(data['sleepAwakeMinutes']);
-    final core = _nonNegativeInt(data['sleepCoreMinutes']);
-    final deep = _nonNegativeInt(data['sleepDeepMinutes']);
-    final rem = _nonNegativeInt(data['sleepRemMinutes']);
-    final unspecified = _nonNegativeInt(data['sleepUnspecifiedMinutes']) ?? 0;
-    final window = _nonNegativeInt(data['sleepWindowMinutes']);
-    final maskedUnion = _nonNegativeInt(data['sleepMaskedUnionMinutes']);
-    final uncovered = _nonNegativeInt(data['sleepWindowUncoveredMinutes']) ?? 0;
-    final overlap = _nonNegativeInt(data['sleepStageOverlapMinutes']) ?? 0;
-    final boundaryHour = _nonNegativeInt(data['sleepDayBoundaryHour']) ?? 18;
+    final observedAt = HealthJson.nonNegativeInt(data['sleepObservedAt']);
+    final startMs = HealthJson.nonNegativeInt(data['sleepSessionStartMs']);
+    final endMs = HealthJson.nonNegativeInt(data['sleepSessionEndMs']);
+    final asleep = HealthJson.nonNegativeInt(data['sleepAsleepMinutes']);
+    final awake = HealthJson.nonNegativeInt(data['sleepAwakeMinutes']);
+    final core = HealthJson.nonNegativeInt(data['sleepCoreMinutes']);
+    final deep = HealthJson.nonNegativeInt(data['sleepDeepMinutes']);
+    final rem = HealthJson.nonNegativeInt(data['sleepRemMinutes']);
+    final unspecified =
+        HealthJson.nonNegativeInt(data['sleepUnspecifiedMinutes']) ?? 0;
+    final window = HealthJson.nonNegativeInt(data['sleepWindowMinutes']);
+    final maskedUnion = HealthJson.nonNegativeInt(
+      data['sleepMaskedUnionMinutes'],
+    );
+    final uncovered =
+        HealthJson.nonNegativeInt(data['sleepWindowUncoveredMinutes']) ?? 0;
+    final overlap =
+        HealthJson.nonNegativeInt(data['sleepStageOverlapMinutes']) ?? 0;
+    final boundaryHour =
+        HealthJson.nonNegativeInt(data['sleepDayBoundaryHour']) ?? 18;
     if (observedAt == null ||
         startMs == null ||
         endMs == null ||
@@ -77,7 +85,7 @@ final class SleepSummary {
     }
     final inBedPresent = data['sleepInBedPresent'] == true;
     final inBed = inBedPresent
-        ? _nonNegativeInt(data['sleepInBedMinutes'])
+        ? HealthJson.nonNegativeInt(data['sleepInBedMinutes'])
         : null;
     return SleepSummary(
       observedAtMs: observedAt,
@@ -95,21 +103,11 @@ final class SleepSummary {
       uncoveredMinutes: uncovered,
       overlapMinutes: overlap,
       sleepDayBoundaryHour: boundaryHour,
-      wakeDate: data['sleepWakeDate'] is String
-          ? data['sleepWakeDate'] as String
-          : null,
-      boundaryStartDate: data['sleepBoundaryStartDate'] is String
-          ? data['sleepBoundaryStartDate'] as String
-          : null,
+      wakeDate: HealthJson.optionalString(data['sleepWakeDate']),
+      boundaryStartDate: HealthJson.optionalString(
+        data['sleepBoundaryStartDate'],
+      ),
     );
-  }
-
-  static int? _nonNegativeInt(Object? value) {
-    if (value is int && value >= 0) return value;
-    if (value is num && value.isFinite && value >= 0 && value == value.toInt()) {
-      return value.toInt();
-    }
-    return null;
   }
 
   @override

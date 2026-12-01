@@ -295,6 +295,10 @@ class NativeFaceAutosaveController extends ChangeNotifier {
   Future<bool> _save() {
     final result = Completer<bool>();
     _writes = _writes.then((_) async {
+      if (_disposed) {
+        result.complete(false);
+        return;
+      }
       final snapshot = Map<String, NativeFaceEdit>.of(_edits);
       try {
         await persist(_encoded(snapshot));

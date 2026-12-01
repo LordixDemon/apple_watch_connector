@@ -5,14 +5,19 @@ import '../../providers/watch_provider.dart';
 import '../../controllers/native_face_controller.dart';
 import '../../services/native_face_gallery.dart';
 import '../../services/native_gallery_collections.dart';
+import '../../services/native_watch_face_import.dart';
+import '../../services/watch_face_files.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/apple_watch_case_frame.dart';
+import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/ios_nav_bar.dart';
 import 'native_face_creation_screen.dart';
+import 'native_face_import_screen.dart';
 import 'native_face_presentation.dart';
 import 'native_gallery_card.dart';
 import 'native_face_grid_screen.dart';
 import 'native_face_photos_screen.dart';
-import 'native_faces_screen.dart';
 
 class NativeFaceTemplatesScreen extends StatefulWidget {
   final bool gallery;
@@ -30,10 +35,44 @@ class NativeFaceTemplatesScreen extends StatefulWidget {
 class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
   final _profiles = NativeGalleryCollections.load();
   final _search = TextEditingController();
+  bool _openingImport = false;
   @override
   void dispose() {
     _search.dispose();
     super.dispose();
+  }
+
+  Future<void> _importDirectly(NativeFaceController controller) async {
+    if (_openingImport || !controller.canMutate) return;
+    final pair = controller.collection.pair;
+    final epoch = controller.collection.epoch;
+    if (pair == null || epoch == null) return;
+    setState(() => _openingImport = true);
+    try {
+      final bytes = await WatchFaceFiles().open();
+      if (bytes == null || !mounted) return;
+      final package = await NativeWatchFaceImport.inspect(bytes);
+      if (!mounted) return;
+      if (controller.collection.pair != pair ||
+          controller.collection.epoch != epoch ||
+          !controller.canMutate) {
+        throw FormatException(Strings.of(context).nativeFaceConflict);
+      }
+      await Navigator.of(context, rootNavigator: true).push<bool>(
+        CupertinoPageRoute(
+          builder: (_) => NativeFaceImportScreen(
+            package: package,
+            controller: controller,
+            pair: pair,
+            epoch: epoch,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (mounted) await showFaceFileError(context, error);
+    } finally {
+      if (mounted) setState(() => _openingImport = false);
+    }
   }
 
   Future<void> _add(NativeFaceTemplate template) async {
@@ -70,161 +109,340 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
         : variant.template.withConfiguration(variant.configurationJson),
   );
 
+  Widget _buildImportTrailing(
+    BuildContext context,
+    NativeFaceController controller,
+    AppLocalizations s,
+  ) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final canImport = controller.canMutate && !_openingImport;
+        return Semantics(
+          label: s.nativeFaceImport,
+          button: true,
+          enabled: canImport,
+          child: CupertinoButton(
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(36, 36),
+            onPressed: canImport ? () => _importDirectly(controller) : null,
+            child: Icon(
+              CupertinoIcons.arrow_down_doc,
+              size: 22,
+              color: canImport
+                  ? IosColors.systemOrange
+                  : IosColors.systemGray2,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSearchField(AppLocalizations s) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      // Cupertino exposes the placeholder as the editable field's
+      // label only while empty. Keep its accessible name after typing
+      // without announcing the placeholder twice in an empty field.
+      child: Semantics(
+        label: _search.text.isEmpty ? null : s.nativeFaceSearch,
+        child: CupertinoSearchTextField(
+          controller: _search,
+          placeholder: s.nativeFaceSearch,
+          backgroundColor: IosColors.secondarySystemBackground,
+          style: const TextStyle(color: IosColors.label, fontSize: 16),
+          placeholderStyle: const TextStyle(
+            color: IosColors.secondaryLabel,
+            fontSize: 16,
+          ),
+          itemColor: IosColors.secondaryLabel,
+          borderRadius: BorderRadius.circular(10),
+          onChanged: (_) => setState(() {}),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusBanner(NativeFaceController controller) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final status = nativeFaceStatus(
+          controller.result,
+          refresh: controller.lastOperationWasRefresh,
+        );
+        if (!controller.busy && status.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Column(
+          children: [
+            if (controller.busy)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: CupertinoActivityIndicator(),
+              ),
+            if (status.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Text(
+                  status,
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildSectionTile(
+    BuildContext context,
+    NativeGallerySection section,
+    NativeFaceController controller,
+    AppleWatchFinish finish,
+    bool showTopDivider,
+  ) {
+    Widget row() => NativeGallerySectionRow(
+      section: section,
+      onSelect: _openVariant,
+      photosEnabled: controller.canMutate,
+      finish: finish,
+      showTopDivider: showTopDivider,
+    );
+    return section.variants.any((v) => v.template.requiresPhotos)
+        ? ListenableBuilder(listenable: controller, builder: (_, _) => row())
+        : row();
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = context.select<WatchProvider, NativeFaceController>(
       (provider) => provider.nativeFaces,
     );
-    return _buildTemplates(context, controller);
+    final finish = AppleWatchFinish.maybeOf(context);
+    return widget.gallery
+        ? _buildGalleryTab(context, controller, finish)
+        : _buildPushedTemplates(context, controller, finish);
   }
 
-  Widget _buildTemplates(
+  /// Top-level iOS Watch.app Face Gallery tab with collapsing large title.
+  Widget _buildGalleryTab(
     BuildContext context,
     NativeFaceController controller,
+    AppleWatchFinish finish,
   ) {
+    final s = Strings.of(context);
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
-      navigationBar: CupertinoNavigationBar(
-        // The list is below SafeArea; no content scrolls behind this bar.
-        // Opaque paint avoids sampling/reblurring the whole scrolling scene.
-        backgroundColor: IosColors.systemBackground,
-        middle: Text(
-          widget.gallery
-              ? Strings.current.faceGallery
-              : Strings.current.nativeFaceAvailable,
-        ),
-        trailing: widget.gallery
-            ? Semantics(
-                label: Strings.current.nativeFaceImport,
-                button: true,
-                child: CupertinoButton(
-                  padding: EdgeInsets.zero,
-                  onPressed: () => Navigator.of(context).push(
-                    CupertinoPageRoute(
-                      builder: (_) =>
-                          const NativeFacesScreen(importOnOpen: true),
+      child: FutureBuilder<List<NativeGallerySection>>(
+        future: _profiles,
+        builder: (context, snapshot) {
+          final query = _search.text.trim().toLowerCase();
+          final allSections = snapshot.data;
+          final faces = allSections == null
+              ? const <NativeGallerySection>[]
+              : allSections
+                    .where(
+                      (v) =>
+                          v
+                              .title(s.localeName)
+                              .toLowerCase()
+                              .contains(query) ||
+                          v.variants.any(
+                            (f) => f.template
+                                .title(s.localeName)
+                                .toLowerCase()
+                                .contains(query),
+                          ),
+                    )
+                    .toList();
+          final showAll = allSections != null && query.isEmpty;
+          return CustomScrollView(
+            slivers: [
+              CupertinoSliverNavigationBar(
+                largeTitle: Text(s.faceGallery),
+                backgroundColor: IosColors.barBackground,
+                border: const Border(
+                  bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+                ),
+                trailing: _buildImportTrailing(context, controller, s),
+              ),
+              SliverToBoxAdapter(child: _buildSearchField(s)),
+              SliverToBoxAdapter(child: _buildStatusBanner(controller)),
+              if (snapshot.hasError)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Text(
+                      s.nativeFaceConfigurationUnavailable,
+                      style: const TextStyle(color: IosColors.secondaryLabel),
                     ),
                   ),
-                  child: const Icon(CupertinoIcons.arrow_down_doc),
+                )
+              else if (allSections == null)
+                const SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(child: CupertinoActivityIndicator()),
+                )
+              else if (faces.isEmpty && query.isNotEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        s.noMatchingWatchFaces,
+                        style: const TextStyle(
+                          color: IosColors.secondaryLabel,
+                          fontSize: 15,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  ),
+                )
+              else ...[
+                if (showAll)
+                  SliverToBoxAdapter(
+                    child: IosListSection(
+                      margin: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+                      children: [
+                        IosListTile(
+                          icon: CupertinoIcons.square_grid_2x2_fill,
+                          iconBackgroundColor: IosColors.systemOrange,
+                          title: s.nativeFaceSeeAllWatchFaces,
+                          onTap: () => Navigator.of(context).push(
+                            CupertinoPageRoute(
+                              builder: (_) => NativeFaceGridScreen(
+                                sections: allSections,
+                                controller: controller,
+                                onSelect: _openVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                SliverList(
+                  delegate: SliverChildBuilderDelegate((context, index) {
+                    if (index == faces.length) {
+                      return IosListSection(
+                        margin: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                        children: [
+                          IosListTile(
+                            icon: CupertinoIcons.rectangle_stack_fill,
+                            iconBackgroundColor: IosColors.systemGray,
+                            title: s.nativeFaceLocalLibrary,
+                            onTap: widget.localDesigns,
+                          ),
+                        ],
+                      );
+                    }
+                    return _buildSectionTile(
+                      context,
+                      faces[index],
+                      controller,
+                      finish,
+                      index > 0,
+                    );
+                  }, childCount: faces.length + (widget.localDesigns == null ? 0 : 1)),
                 ),
-              )
-            : null,
+                const SliverSafeArea(
+                  top: false,
+                  sliver: SliverToBoxAdapter(child: SizedBox(height: 24)),
+                ),
+              ],
+            ],
+          );
+        },
       ),
+    );
+  }
+
+  /// Pushed picker view ("Available Faces") from My Faces library.
+  Widget _buildPushedTemplates(
+    BuildContext context,
+    NativeFaceController controller,
+    AppleWatchFinish finish,
+  ) {
+    final s = Strings.of(context);
+    return CupertinoPageScaffold(
+      backgroundColor: IosColors.systemBackground,
+      navigationBar: iosNavigationBar(title: s.nativeFaceAvailable),
       child: SafeArea(
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              // Cupertino exposes the placeholder as the editable field's
-              // label only while empty. Keep its accessible name after typing
-              // without announcing the placeholder twice in an empty field.
-              child: Semantics(
-                label: _search.text.isEmpty
-                    ? null
-                    : Strings.current.nativeFaceSearch,
-                child: CupertinoSearchTextField(
-                  controller: _search,
-                  placeholder: Strings.current.nativeFaceSearch,
-                  onChanged: (_) => setState(() {}),
-                ),
-              ),
-            ),
-            ListenableBuilder(
-              listenable: controller,
-              builder: (context, _) {
-                final status = nativeFaceStatus(
-                  controller.result,
-                  refresh: controller.lastOperationWasRefresh,
-                );
-                return Column(
-                  children: [
-                    if (controller.busy) const CupertinoActivityIndicator(),
-                    if (status.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(
-                          status,
-                          style: const TextStyle(
-                            color: IosColors.secondaryLabel,
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
+            _buildSearchField(s),
+            _buildStatusBanner(controller),
             Expanded(
               child: FutureBuilder<List<NativeGallerySection>>(
                 future: _profiles,
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
                     return Center(
-                      child: Text(
-                        Strings.current.nativeFaceConfigurationUnavailable,
-                      ),
+                      child: Text(s.nativeFaceConfigurationUnavailable),
                     );
                   }
                   if (!snapshot.hasData) {
                     return const Center(child: CupertinoActivityIndicator());
                   }
-                  final query = _search.text.toLowerCase();
+                  final query = _search.text.trim().toLowerCase();
                   final faces = snapshot.data!
                       .where(
                         (v) =>
                             v
-                                .title(Strings.current.localeName)
+                                .title(s.localeName)
                                 .toLowerCase()
                                 .contains(query) ||
                             v.variants.any(
                               (f) => f.template
-                                  .title(Strings.current.localeName)
+                                  .title(s.localeName)
                                   .toLowerCase()
                                   .contains(query),
                             ),
                       )
                       .toList();
-                  final showAll = widget.gallery && query.isEmpty;
+                  if (faces.isEmpty && query.isNotEmpty) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          s.noMatchingWatchFaces,
+                          style: const TextStyle(
+                            color: IosColors.secondaryLabel,
+                            fontSize: 15,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    );
+                  }
                   return ListView.builder(
                     itemCount:
-                        faces.length +
-                        (showAll ? 1 : 0) +
-                        (widget.localDesigns == null ? 0 : 1),
+                        faces.length + (widget.localDesigns == null ? 0 : 1),
                     itemBuilder: (_, index) {
-                      if (showAll && index == 0) {
-                        return IosListTile(
-                          title: Strings.current.nativeFaceSeeAllWatchFaces,
-                          onTap: () => Navigator.of(context).push(
-                            CupertinoPageRoute(
-                              builder: (_) => NativeFaceGridScreen(
-                                sections: snapshot.data!,
-                                controller: controller,
-                                onSelect: _openVariant,
-                              ),
-                            ),
-                          ),
-                        );
-                      }
-                      if (showAll) index--;
                       if (index == faces.length) {
-                        return IosListTile(
-                          title: Strings.current.nativeFaceLocalLibrary,
-                          onTap: widget.localDesigns,
+                        return IosListSection(
+                          children: [
+                            IosListTile(
+                              title: s.nativeFaceLocalLibrary,
+                              onTap: widget.localDesigns,
+                            ),
+                          ],
                         );
                       }
-                      final section = faces[index];
-                      Widget row() => NativeGallerySectionRow(
-                        section: section,
-                        onSelect: _openVariant,
-                        photosEnabled: controller.canMutate,
+                      return _buildSectionTile(
+                        context,
+                        faces[index],
+                        controller,
+                        finish,
+                        index > 0,
                       );
-                      return section.variants.any(
-                            (v) => v.template.requiresPhotos,
-                          )
-                          ? ListenableBuilder(
-                              listenable: controller,
-                              builder: (_, _) => row(),
-                            )
-                          : row();
                     },
                   );
                 },
@@ -243,12 +461,18 @@ class NativeGallerySectionRow extends StatelessWidget {
   final NativeGallerySection section;
   final ValueChanged<NativeGalleryVariant>? onSelect;
   final bool photosEnabled;
+  final AppleWatchFinish finish;
+  final bool showTopDivider;
+
   const NativeGallerySectionRow({
     super.key,
     required this.section,
     this.onSelect,
     this.photosEnabled = true,
+    this.finish = AppleWatchFinish.midnightAluminum,
+    this.showTopDivider = false,
   });
+
   @override
   Widget build(BuildContext context) {
     final width = (MediaQuery.sizeOf(context).width / 2.5).clamp(112.0, 144.0);
@@ -257,34 +481,43 @@ class NativeGallerySectionRow extends StatelessWidget {
       section.variants,
       width,
     );
+    final cardHeight = NativeGalleryCard.previewHeight(width) + 10 + labelHeight;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: const EdgeInsets.only(bottom: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (showTopDivider)
+            Container(
+              height: 0.5,
+              margin: const EdgeInsets.only(left: 16, bottom: 14),
+              color: IosColors.separator,
+            ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
             child: Text(
-              section.title(Strings.current.localeName).toUpperCase(),
+              section.title(Strings.of(context).localeName),
               style: const TextStyle(
-                fontSize: 17,
+                fontSize: 20,
                 color: IosColors.label,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.4,
               ),
             ),
           ),
           SizedBox(
-            height: width * 1.22 + 8 + labelHeight,
+            height: cardHeight,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: section.variants.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 16),
+              separatorBuilder: (_, _) => const SizedBox(width: 14),
               itemBuilder: (_, index) {
                 final variant = section.variants[index];
                 return NativeGalleryCard(
                   variant: variant,
                   width: width,
+                  finish: finish,
                   onPressed:
                       onSelect != null &&
                           (!variant.template.requiresPhotos || photosEnabled)

@@ -6,6 +6,7 @@ import '../../services/native_monogram_text_normalizer.dart';
 import '../../services/native_monogram_text_rules.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
+import '../../widgets/ios_nav_bar.dart';
 
 /// Rejects invalid committed input without altering IME composition.
 /// No keyboard length/uppercase transformation: Foundation handles commit order.
@@ -101,44 +102,53 @@ class _NativeMonogramEditorScreenState
   }
 
   @override
-  Widget build(BuildContext context) => CupertinoPageScaffold(
-    backgroundColor: IosColors.groupedBackground,
-    navigationBar: CupertinoNavigationBar(
-      middle: Text(Strings.current.nativeFaceMonogram),
-      trailing: _saving
-          ? const CupertinoActivityIndicator()
-          : CupertinoButton(
-              padding: EdgeInsets.zero,
-              onPressed: _done,
-              child: Text(Strings.current.nativeMonogramDone),
-            ),
-    ),
-    child: SafeArea(
-      child: ListView(
-        children: [
-          IosListSection(
-            footer: _error,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                child: CupertinoTextField(
-                  controller: _text,
-                  autofocus: true,
-                  enabled: !_saving,
-                  decoration: null,
-                  inputFormatters: const [NativeMonogramInputFormatter()],
-                  autocorrect: false,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _done(),
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    return CupertinoPageScaffold(
+      backgroundColor: IosColors.groupedBackground,
+      navigationBar: iosNavigationBar(
+        title: s.nativeFaceMonogram,
+        trailing: _saving
+            ? const CupertinoActivityIndicator()
+            : CupertinoButton(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(44, 44),
+                onPressed: _done,
+                child: Text(
+                  s.nativeMonogramDone,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
-            ],
-          ),
-        ],
       ),
-    ),
-  );
+      child: SafeArea(
+        child: ListView(
+          children: [
+            IosListSection(
+              footer: _error,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: CupertinoTextField(
+                    controller: _text,
+                    placeholder: s.nativeFaceMonogram,
+                    clearButtonMode: OverlayVisibilityMode.editing,
+                    autofocus: true,
+                    enabled: !_saving,
+                    decoration: null,
+                    inputFormatters: const [NativeMonogramInputFormatter()],
+                    autocorrect: false,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _done(),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

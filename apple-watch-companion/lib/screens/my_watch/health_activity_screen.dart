@@ -1,565 +1,355 @@
-import '../../l10n/strings.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
+import '../../l10n/strings.dart';
+import '../../models/health_dashboard.dart';
+import '../../models/health_metrics.dart';
 import '../../models/sleep_summary.dart';
 import '../../providers/watch_provider.dart';
+import '../../services/health_export_service.dart';
 import '../../theme/ios_colors.dart';
-import '../../widgets/ios_list_section.dart';
-import '../../widgets/ios_list_tile.dart';
+import '../../widgets/health/activity_rings_card.dart';
+import '../../widgets/health/ecg_section_card.dart';
+import '../../widgets/health/health_empty_state.dart';
+import '../../widgets/health/health_primitives.dart';
+import '../../widgets/health/legacy_measurements_card.dart';
+import '../../widgets/health/sleep_hypnogram_card.dart';
+import '../../widgets/health/ultra_performance_card.dart';
+import '../../widgets/health/vitals_section_card.dart';
+import '../../widgets/health/workouts_section_card.dart';
 
-class HealthActivityScreen extends StatelessWidget {
+typedef _HealthScreenSlice = ({
+  bool connected,
+  HealthDashboard? dashboard,
+  bool hasHealthObservation,
+  HealthMetrics health,
+  SleepSummary? sleep,
+});
+
+class HealthActivityScreen extends StatefulWidget {
   const HealthActivityScreen({super.key});
 
-  static double _safeProgress(num value, num goal) {
-    if (goal <= 0 || !value.isFinite || !goal.isFinite) return 0.0;
-    final ratio = value / goal;
-    if (!ratio.isFinite) return 0.0;
-    return ratio.clamp(0.0, 1.0).toDouble();
+  @override
+  State<HealthActivityScreen> createState() => _HealthActivityScreenState();
+}
+
+class _HealthActivityScreenState extends State<HealthActivityScreen> {
+  bool _syncing = false;
+  String? _statusMessage;
+  bool _statusIsError = false;
+  int? _statusBaselineGeneratedAtMs;
+
+  Future<void> _syncNow(AppLocalizations s) async {
+    if (_syncing) return;
+    final provider = context.read<WatchProvider>();
+    final baseline = provider.healthDashboard?.generatedAtMs;
+    setState(() {
+      _syncing = true;
+      _statusMessage = null;
+      _statusBaselineGeneratedAtMs = baseline;
+    });
+    final status = await provider.pullHealth();
+    if (!mounted) return;
+    final ok = status == 'QUEUED' || status == 'OK';
+    setState(() {
+      _syncing = false;
+      _statusIsError = !ok;
+      _statusMessage = ok ? s.healthSyncQueued : s.healthSyncUnavailable;
+    });
   }
 
-  static String _formatMinutes(int minutes) {
-    if (minutes <= 0) return '0m';
-    final hours = minutes ~/ 60;
-    final rem = minutes % 60;
-    if (hours == 0) return '${rem}m';
-    if (rem == 0) return '${hours}h';
-    return '${hours}h ${rem}m';
+  Future<void> _showExportSheet(
+    HealthDashboard dashboard,
+    AppLocalizations s,
+  ) async {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (sheetCtx) => CupertinoActionSheet(
+        title: Text(s.healthExportTitle),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.of(sheetCtx).pop();
+              _runExportAction(
+                () => HealthExportService.saveExport(dashboard, csv: false),
+                s,
+              );
+            },
+            child: Text(s.healthExportJson),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.of(sheetCtx).pop();
+              _runExportAction(
+                () => HealthExportService.saveExport(dashboard, csv: true),
+                s,
+              );
+            },
+            child: Text(s.healthExportCsv),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.of(sheetCtx).pop(),
+          child: Text(s.cancel),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _runExportAction(
+    Future<String?> Function() save,
+    AppLocalizations s,
+  ) async {
+    try {
+      final path = await save();
+      if (!mounted || path == null) return;
+      setState(() {
+        _statusIsError = false;
+        _statusMessage = s.healthExportSaved;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _statusIsError = true;
+        _statusMessage = s.healthExportFailed;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.watch<WatchProvider>();
-    final settings = provider.settings;
-    final sleep = provider.sleep;
+    final slice = context.select<WatchProvider, _HealthScreenSlice>(
+      (p) => (
+        connected: p.device.isConnected,
+        dashboard: p.healthDashboard,
+        hasHealthObservation: p.hasHealthObservation,
+        health: p.health,
+        sleep: p.sleep,
+      ),
+    );
+    final dashboard = slice.dashboard;
+    final effectiveSleep = slice.sleep ?? dashboard?.sleep;
+    final sleepSegments =
+        dashboard?.sleepSegments ?? const <SleepTimelineSegment>[];
     final s = Strings.of(context);
 
-    if (!provider.hasHealthObservation && sleep == null) {
-      return CupertinoPageScaffold(
-        navigationBar: CupertinoNavigationBar(middle: Text(s.activityHealth)),
-        child: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Text(
-                s.noHealthDataReceivedFromTheWatchYet,
-                textAlign: TextAlign.center,
-              ),
-            ),
+    final trailingActions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (slice.connected)
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(44, 44),
+            onPressed: _syncing ? null : () => _syncNow(s),
+            child: _syncing
+                ? const CupertinoActivityIndicator(radius: 9)
+                : const Icon(CupertinoIcons.arrow_2_circlepath, size: 20),
           ),
-        ),
-      );
-    }
+        if (dashboard != null)
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(44, 44),
+            onPressed: () => _showExportSheet(dashboard, s),
+            child: const Icon(CupertinoIcons.share, size: 20),
+          ),
+      ],
+    );
+
+    final isEmpty =
+        dashboard == null &&
+        !slice.hasHealthObservation &&
+        effectiveSleep == null;
+    final showStatusBanner =
+        _statusMessage != null &&
+        (_statusIsError ||
+            dashboard == null ||
+            _statusBaselineGeneratedAtMs == null ||
+            dashboard.generatedAtMs == _statusBaselineGeneratedAtMs);
 
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xCC121212),
-        middle: Text(s.activityHealth),
+        backgroundColor: IosColors.barBackground,
+        border: const Border(
+          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+        ),
+        middle: Text(
+          s.activityHealth,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         previousPageTitle: s.myWatch,
+        trailing: trailingActions,
       ),
       child: SafeArea(
-        child: ListView(
-          children: [
-            const SizedBox(height: 12),
-
-            if (provider.hasHealthObservation) ...[
-              // --- Live Health & Activity Rings Telemetry Card ---
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: IosColors.secondaryGroupedBackground,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: IosColors.separator.withValues(alpha: 0.5),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          s.watchMeasurements,
-                          style: const TextStyle(
-                            color: IosColors.secondaryLabel,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.5,
-                          ),
+        child: isEmpty
+            ? HealthEmptyState(
+                connected: slice.connected,
+                syncing: _syncing,
+                onSync: () => _syncNow(s),
+                statusMessage: _statusMessage,
+                statusIsError: _statusIsError,
+              )
+            : Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 880),
+                  child: CustomScrollView(
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    slivers: [
+                      if (slice.connected)
+                        CupertinoSliverRefreshControl(
+                          onRefresh: () => _syncNow(s),
                         ),
-                        Row(
-                          children: [
-                            Container(
-                              width: 8,
-                              height: 8,
-                              decoration: const BoxDecoration(
-                                color: IosColors.systemGreen,
-                                shape: BoxShape.circle,
-                              ),
+                      SliverList(
+                        delegate: SliverChildListDelegate([
+                          const SizedBox(height: 12),
+                          if (showStatusBanner)
+                            _StatusBanner(
+                              message: _statusMessage!,
+                              isError: _statusIsError,
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              s.live,
-                              style: const TextStyle(
-                                color: IosColors.systemGreen,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
+                          if (dashboard != null) ...[
+                            _DashboardStatusHeader(dashboard: dashboard),
+                            const SizedBox(height: 12),
+                            if (dashboard.activity.hasAnyData) ...[
+                              ActivityRingsCard(activity: dashboard.activity),
+                              const SizedBox(height: 16),
+                            ],
+                            if (dashboard.vitals.hasAnyData) ...[
+                              VitalsSectionCard(vitals: dashboard.vitals),
+                              const SizedBox(height: 16),
+                            ],
+                            if (dashboard.ecgRecords.isNotEmpty) ...[
+                              EcgSectionCard(recordings: dashboard.ecgRecords),
+                              const SizedBox(height: 16),
+                            ],
+                            if (dashboard.performance.hasAnyData) ...[
+                              UltraPerformanceCard(
+                                performance: dashboard.performance,
                               ),
-                            ),
+                              const SizedBox(height: 16),
+                            ],
+                          ] else if (slice.hasHealthObservation) ...[
+                            LegacyMeasurementsCard(health: slice.health),
+                            const SizedBox(height: 16),
                           ],
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        // Heart rate
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF1E1E20),
-                              borderRadius: BorderRadius.circular(12),
+                          if (effectiveSleep != null) ...[
+                            SleepHypnogramCard(
+                              sleep: effectiveSleep,
+                              segments: sleepSegments,
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Icon(
-                                      CupertinoIcons.heart_fill,
-                                      color: IosColors.systemRed,
-                                      size: 18,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      s.heartRate,
-                                      style: const TextStyle(
-                                        color: IosColors.secondaryLabel,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  '${provider.health.heartRateBpm.toInt()}',
-                                  style: const TextStyle(
-                                    color: IosColors.label,
-                                    fontSize: 26,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                Text(
-                                  s.bpm,
-                                  style: const TextStyle(
-                                    color: IosColors.secondaryLabel,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ],
+                            const SizedBox(height: 16),
+                          ],
+                          if (dashboard != null &&
+                              dashboard.workouts.isNotEmpty) ...[
+                            WorkoutsSectionCard(
+                              workouts: dashboard.workouts,
+                              onExportGpx: (w) => _runExportAction(
+                                () => HealthExportService.saveWorkoutGpx(w),
+                                s,
+                              ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        // Steps
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF1E1E20),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Icon(
-                                      CupertinoIcons.flame_fill,
-                                      color: IosColors.systemOrange,
-                                      size: 18,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      s.steps,
-                                      style: const TextStyle(
-                                        color: IosColors.secondaryLabel,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  '${provider.health.stepCount}',
-                                  style: const TextStyle(
-                                    color: IosColors.label,
-                                    fontSize: 26,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                Text(
-                                  s.km(
-                                    ((provider.health.distanceMeters / 1000)
-                                            .toStringAsFixed(1))
-                                        .toString(),
-                                  ),
-                                  style: const TextStyle(
-                                    color: IosColors.secondaryLabel,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    // Activity Rings Progress Bars
-                    _buildRingBar(
-                      s.move,
-                      s.kcal(
-                        (provider.health.activeCalories.toInt()).toString(),
-                        (provider.health.calorieGoal.toInt()).toString(),
+                            const SizedBox(height: 16),
+                          ],
+                          const SizedBox(height: 24),
+                        ]),
                       ),
-                      _safeProgress(
-                        provider.health.activeCalories,
-                        provider.health.calorieGoal,
-                      ),
-                      IosColors.activityRed,
-                    ),
-                    const SizedBox(height: 10),
-                    _buildRingBar(
-                      s.exercise,
-                      s.min(
-                        (provider.health.exerciseMinutes).toString(),
-                        (provider.health.exerciseGoalMinutes).toString(),
-                      ),
-                      _safeProgress(
-                        provider.health.exerciseMinutes,
-                        provider.health.exerciseGoalMinutes,
-                      ),
-                      IosColors.activityGreen,
-                    ),
-                    const SizedBox(height: 10),
-                    _buildRingBar(
-                      s.stand,
-                      s.hr(
-                        (provider.health.standHours).toString(),
-                        (provider.health.standGoalHours).toString(),
-                      ),
-                      _safeProgress(
-                        provider.health.standHours,
-                        provider.health.standGoalHours,
-                      ),
-                      IosColors.activityBlue,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-              const SizedBox(height: 16),
-            ],
-            if (sleep != null) ...[
-              _buildSleepStagesCard(context, sleep, s),
-              const SizedBox(height: 16),
-            ],
-            IosListSection(
-              header: s.activityRings,
-              children: [
-                IosListTile(
-                  icon: CupertinoIcons.flame_fill,
-                  iconBackgroundColor: IosColors.activityRed,
-                  title: s.standReminders,
-                  subtitle: s.remindsYouToStandAndMove10MinutesBefore,
-                  trailing: CupertinoSwitch(
-                    value: settings.standReminders,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: (val) {
-                      provider.updateSettings(
-                        settings.copyWith(standReminders: val),
-                      );
-                    },
-                  ),
-                  showChevron: false,
-                ),
-                IosListTile(
-                  icon: CupertinoIcons.sparkles,
-                  iconBackgroundColor: IosColors.activityGreen,
-                  title: s.dailyCoaching,
-                  trailing: CupertinoSwitch(
-                    value: settings.dailyCoaching,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: (val) {
-                      provider.updateSettings(
-                        settings.copyWith(dailyCoaching: val),
-                      );
-                    },
-                  ),
-                  showChevron: false,
-                ),
-                IosListTile(
-                  icon: CupertinoIcons.rosette,
-                  iconBackgroundColor: IosColors.systemYellow,
-                  title: s.goalCompletions,
-                  trailing: CupertinoSwitch(
-                    value: settings.goalCompletions,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: (val) {
-                      provider.updateSettings(
-                        settings.copyWith(goalCompletions: val),
-                      );
-                    },
-                  ),
-                  showChevron: false,
-                ),
-              ],
-            ),
-            IosListSection(
-              header: s.heartBreathing,
-              children: [
-                IosListTile(
-                  icon: CupertinoIcons.heart_fill,
-                  iconBackgroundColor: IosColors.systemRed,
-                  title: s.highHeartRateNotifications,
-                  trailingText: s.bpm2(
-                    (settings.highHeartRateThreshold).toString(),
-                  ),
-                  showChevron: false,
-                ),
-                IosListTile(
-                  icon: CupertinoIcons.heart,
-                  iconBackgroundColor: IosColors.systemPink,
-                  title: s.lowHeartRateNotifications,
-                  trailingText: s.bpm3(
-                    (settings.lowHeartRateThreshold).toString(),
-                  ),
-                  showChevron: false,
-                ),
-                IosListTile(
-                  icon: CupertinoIcons.drop_fill,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.bloodOxygen,
-                  trailing: CupertinoSwitch(
-                    value: settings.bloodOxygenEnabled,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: (val) {
-                      provider.updateSettings(
-                        settings.copyWith(bloodOxygenEnabled: val),
-                      );
-                    },
-                  ),
-                  showChevron: false,
-                ),
-                IosListTile(
-                  icon: CupertinoIcons.moon_fill,
-                  iconBackgroundColor: IosColors.systemIndigo,
-                  title: s.sleepTracking,
-                  trailing: CupertinoSwitch(
-                    value: settings.sleepTracking,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: (val) {
-                      provider.updateSettings(
-                        settings.copyWith(sleepTracking: val),
-                      );
-                    },
-                  ),
-                  showChevron: false,
-                ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }
+}
 
-  Widget _buildSleepStagesCard(
-    BuildContext context,
-    SleepSummary sleep,
-    AppLocalizations s,
-  ) {
-    final totalStageMinutes =
-        sleep.deepMinutes +
-        sleep.coreMinutes +
-        sleep.remMinutes +
-        sleep.awakeMinutes +
-        sleep.unspecifiedMinutes;
-    final denominator = totalStageMinutes > 0 ? totalStageMinutes : 1;
+class _StatusBanner extends StatelessWidget {
+  final String message;
+  final bool isError;
 
+  const _StatusBanner({required this.message, required this.isError});
+
+  @override
+  Widget build(BuildContext context) {
+    final color = isError ? IosColors.systemOrange : IosColors.systemGreen;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       child: Container(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: IosColors.secondaryGroupedBackground,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: IosColors.separator.withValues(alpha: 0.5),
-          ),
+          color: color.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(12),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  s.sleepStages,
-                  style: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-                Text(
-                  '${s.sleepAsleep}: ${_formatMinutes(sleep.asleepMinutes)}',
-                  style: const TextStyle(
-                    color: IosColors.label,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            _buildRingBar(
-              s.sleepDeep,
-              _formatMinutes(sleep.deepMinutes),
-              _safeProgress(sleep.deepMinutes, denominator),
-              IosColors.systemIndigo,
-            ),
-            const SizedBox(height: 10),
-            _buildRingBar(
-              s.sleepCore,
-              _formatMinutes(sleep.coreMinutes),
-              _safeProgress(sleep.coreMinutes, denominator),
-              IosColors.systemBlue,
-            ),
-            const SizedBox(height: 10),
-            _buildRingBar(
-              s.sleepRem,
-              _formatMinutes(sleep.remMinutes),
-              _safeProgress(sleep.remMinutes, denominator),
-              IosColors.systemTeal,
-            ),
-            const SizedBox(height: 10),
-            _buildRingBar(
-              s.sleepAwake,
-              _formatMinutes(sleep.awakeMinutes),
-              _safeProgress(sleep.awakeMinutes, denominator),
-              IosColors.systemOrange,
-            ),
-            if (sleep.unspecifiedMinutes > 0) ...[
-              const SizedBox(height: 10),
-              _buildRingBar(
-                s.sleepUnspecified,
-                _formatMinutes(sleep.unspecifiedMinutes),
-                _safeProgress(sleep.unspecifiedMinutes, denominator),
-                IosColors.systemPurple,
-              ),
-            ],
-            if (sleep.inBedMinutes case final inBed?) ...[
-              const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    s.sleepInBed,
-                    style: const TextStyle(
-                      color: IosColors.secondaryLabel,
-                      fontSize: 13,
-                    ),
-                  ),
-                  Text(
-                    _formatMinutes(inBed),
-                    style: const TextStyle(
-                      color: IosColors.label,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            if (sleep.uncoveredMinutes > 0) ...[
-              const SizedBox(height: 10),
-              Text(
-                s.sleepCoverageGapNote(sleep.uncoveredMinutes),
-                style: const TextStyle(
-                  color: IosColors.systemOrange,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-            if (sleep.overlapMinutes > 0) ...[
-              const SizedBox(height: 4),
-              Text(
-                s.sleepOverlapNote(sleep.overlapMinutes),
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ],
+        child: Text(
+          message,
+          style: TextStyle(
+            color: color,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
     );
   }
+}
 
-  Widget _buildRingBar(
-    String title,
-    String valueText,
-    double progress,
-    Color color,
-  ) {
-    final clamped = progress.isFinite ? progress.clamp(0.0, 1.0) : 0.0;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(
-                color: IosColors.label,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            Text(
-              valueText,
-              style: TextStyle(
-                color: color,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: Container(
-            height: 7,
-            width: double.infinity,
-            color: color.withValues(alpha: 0.2),
-            alignment: Alignment.centerLeft,
-            child: FractionallySizedBox(
-              widthFactor: clamped,
-              child: Container(color: color),
+class _DashboardStatusHeader extends StatelessWidget {
+  final HealthDashboard dashboard;
+
+  const _DashboardStatusHeader({required this.dashboard});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    final badgeColor = dashboard.live
+        ? IosColors.systemGreen
+        : IosColors.systemOrange;
+    final totalSamples =
+        dashboard.quantityCount +
+        dashboard.categoryCount +
+        dashboard.workoutCount;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      child: Row(
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: badgeColor,
+              shape: BoxShape.circle,
             ),
           ),
-        ),
-      ],
+          const SizedBox(width: 6),
+          Text(
+            dashboard.live ? s.live : s.healthCached,
+            style: TextStyle(
+              color: badgeColor,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              s.healthLastUpdated(
+                HealthFormat.clock(dashboard.generatedAtMs),
+                totalSamples,
+              ),
+              style: const TextStyle(
+                color: IosColors.secondaryLabel,
+                fontSize: 12,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

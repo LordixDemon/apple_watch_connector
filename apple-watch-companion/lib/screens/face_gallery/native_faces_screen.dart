@@ -146,13 +146,20 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: CupertinoNavigationBar(
+        backgroundColor: IosColors.barBackground,
+        border: const Border(
+          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+        ),
         middle: Text(
           widget.gallery
-              ? Strings.current.faceGallery
-              : Strings.current.manageWatchFaces,
+              ? Strings.of(context).faceGallery
+              : Strings.of(context).manageWatchFaces,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
         trailing: CupertinoButton(
           padding: EdgeInsets.zero,
+          minimumSize: const Size(44, 44),
           onPressed: controller.canMutate && !_openingImport ? _import : null,
           child: _openingImport
               ? const CupertinoActivityIndicator()
@@ -189,15 +196,20 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
                       trailingText: id == collection.selected
                           ? Strings.current.selectedOnWatch
                           : null,
-                      onTap: () => Navigator.of(context).push(
-                        CupertinoPageRoute(
-                          builder: (_) => NativeFaceEditorScreen(
-                            face: face,
-                            pair: collection.pair!,
-                            epoch: collection.epoch!,
+                      onTap: () {
+                        final pair = collection.pair;
+                        final epoch = collection.epoch;
+                        if (pair == null || epoch == null) return;
+                        Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => NativeFaceEditorScreen(
+                              face: face,
+                              pair: pair,
+                              epoch: epoch,
+                            ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                 CupertinoButton(
                   onPressed: collection.connected && !controller.busy

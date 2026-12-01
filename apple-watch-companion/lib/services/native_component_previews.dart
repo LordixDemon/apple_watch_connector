@@ -9,7 +9,11 @@ abstract final class NativeComponentPreviews {
   static Future<void>? _loading;
   static Map<String, NativeComponentPreviewDefinition> _entries = {};
   static Set<String> _fields = {};
-  static Future<void> load() => _loading ??= _load();
+  static Future<void> load() =>
+      _loading ??= _load().catchError((Object e, StackTrace st) {
+        _loading = null;
+        Error.throwWithStackTrace(e, st);
+      });
   static Future<void> _load() async {
     final text = await rootBundle.loadString(
       'assets/native_faces/component_previews/catalog.json',

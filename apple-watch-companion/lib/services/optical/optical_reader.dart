@@ -37,12 +37,18 @@ final class OpticalReader {
     if (value == null) {
       throw const FormatException('Missing optical reader response');
     }
-    frames = value['frames'] as int;
+    final rawFrames = value['frames'];
+    if (rawFrames is! int || rawFrames < 0) {
+      throw const FormatException('Invalid optical frame count');
+    }
+    frames = rawFrames;
     if (value['recognized'] != true) return null;
     final token = value['token'], name = value['advertisedName'];
     if (token is! String ||
         name is! String ||
-        !RegExp(r'^[0-9a-f-]{36}$').hasMatch(token) ||
+        !RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+        ).hasMatch(token) ||
         !RegExp(r'^[0-9]{5}[A-Za-z0-9]{3}$').hasMatch(name)) {
       throw const FormatException('Invalid optical identity');
     }

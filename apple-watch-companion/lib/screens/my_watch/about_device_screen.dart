@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../../l10n/strings.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../models/watch_device.dart';
 import '../../models/watch_telemetry.dart';
 import '../../widgets/watch_telemetry_panel.dart';
 
@@ -18,19 +20,31 @@ class AboutDeviceScreen extends StatefulWidget {
 
 class _AboutDeviceScreenState extends State<AboutDeviceScreen> {
   String? _copiedLabel;
+  Timer? _copiedTimer;
 
   bool _isKnown(String value) => value.isNotEmpty && value != '—';
 
+  @override
+  void dispose() {
+    _copiedTimer?.cancel();
+    super.dispose();
+  }
+
   Future<void> _copyValue(String label, String value) async {
+    HapticFeedback.selectionClick();
     await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
+    _copiedTimer?.cancel();
     setState(() => _copiedLabel = label);
+    _copiedTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted) setState(() => _copiedLabel = null);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.watch<WatchProvider>();
-    final watch = provider.device;
+    final watch = context.select<WatchProvider, WatchDevice>((p) => p.device);
+    final refreshDeviceInfo = context.read<WatchProvider>().refreshDeviceInfo;
     final data = watch.telemetry;
     final s = Strings.of(context);
 
@@ -50,8 +64,15 @@ class _AboutDeviceScreenState extends State<AboutDeviceScreen> {
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xCC121212),
-        middle: Text(s.about),
+        backgroundColor: IosColors.barBackground,
+        border: const Border(
+          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+        ),
+        middle: Text(
+          s.about,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         previousPageTitle: s.general,
       ),
       child: SafeArea(
@@ -63,7 +84,7 @@ class _AboutDeviceScreenState extends State<AboutDeviceScreen> {
               child: WatchTelemetryPanel(
                 telemetry: data,
                 connected: watch.isConnected,
-                refresh: provider.refreshDeviceInfo,
+                refresh: refreshDeviceInfo,
               ),
             ),
             if (_copiedLabel != null)

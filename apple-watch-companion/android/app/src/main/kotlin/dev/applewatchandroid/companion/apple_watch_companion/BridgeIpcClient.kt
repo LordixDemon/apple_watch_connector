@@ -102,6 +102,7 @@ internal class BridgeIpcClient(private val context: Context,
             if (closed) return
             if (name.packageName != bridgePackage || context.packageManager.checkSignatures(
                     context.packageName, bridgePackage) != PackageManager.SIGNATURE_MATCH) {
+                safeUnbind()
                 disconnected("Bridge signature mismatch")
                 return
             }

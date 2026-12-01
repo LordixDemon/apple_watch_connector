@@ -349,6 +349,12 @@ final class WatchConnectionState {
       operationalEligible &&
       !busy &&
       !connected;
+  bool get canUnpair =>
+      bridgeAvailable &&
+      !busy &&
+      !connected &&
+      !bluetoothLink &&
+      (hasPair || !identityKnown);
   bool get adapterConnectionAllowed =>
       !adapterSelectionAvailable || adapterSelectionStatus == 'READY';
   bool get canSelectAdapter =>

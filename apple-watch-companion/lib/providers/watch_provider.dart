@@ -17,6 +17,7 @@ import '../services/native_face_gallery.dart';
 import '../services/native_pigment_favorites.dart';
 
 import '../models/health_metrics.dart';
+import '../models/health_dashboard.dart';
 import '../models/sleep_summary.dart';
 import '../models/phone_find_state.dart';
 import '../models/notification_relay_state.dart';
@@ -95,7 +96,7 @@ class WatchProvider extends ChangeNotifier {
     if (_disposed) return;
     if (!_faceProfilesRequested && nativeFaces.collection.faces.isNotEmpty) {
       _faceProfilesRequested = true;
-      _loadFaceProfiles();
+      unawaited(_loadFaceProfiles());
     }
     notifyListeners();
   }
@@ -117,7 +118,8 @@ class WatchProvider extends ChangeNotifier {
     try {
       await NativeFaceGallery.load();
       if (!_disposed) notifyListeners();
-    } on Exception {
+    } catch (_) {
+      _faceProfilesRequested = false;
       // The received native names/configurations remain the fallback.
     }
   }
@@ -181,6 +183,9 @@ class WatchProvider extends ChangeNotifier {
   bool get hasHealthObservation => _observations.hasHealthObservation;
   SleepSummary? get sleep => _observations.sleep;
   bool get hasSleepObservation => _observations.hasSleepObservation;
+  HealthDashboard? get healthDashboard => _observations.healthDashboard;
+  bool get hasHealthDashboard => _observations.hasHealthDashboard;
+  Future<String> pullHealth() => _bridge.pullHealth();
   List<WatchFace> get localFaceDesigns => _faces.designs;
   List<WatchFace> get remoteFaces => _faces.remote;
   bool get isLoading => _isLoading;
@@ -227,15 +232,25 @@ class WatchProvider extends ChangeNotifier {
     );
   }
 
+  Future<void> clearLocalPairing() async {
+    if (_disposed) return;
+    _observations.disconnectLocally();
+    await _storage.saveDevice(_device);
+    if (!_disposed) _changed();
+  }
+
   Future<void> unpairWatch() async {
     _isLoading = true;
     _changed();
-    final applied = await _bridge.unpairWatch();
-    if (_disposed) return;
-    if (applied) _observations.disconnectLocally();
-    _isLoading = false;
-    _changed();
-    await _storage.saveDevice(_device);
+    try {
+      final applied = await _bridge.unpairWatch();
+      if (_disposed) return;
+      if (applied) _observations.disconnectLocally();
+      await _storage.saveDevice(_device);
+    } finally {
+      _isLoading = false;
+      if (!_disposed) _changed();
+    }
   }
 
   @override

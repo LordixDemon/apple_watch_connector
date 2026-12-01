@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart';
 import '../../l10n/strings.dart';
+import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/ios_nav_bar.dart';
 
 /// Large firmware palettes stay searchable and build only the visible rows.
 class NativeFaceValuePicker extends StatefulWidget {
@@ -22,15 +24,22 @@ class NativeFaceValuePicker extends StatefulWidget {
 
 class _NativeFaceValuePickerState extends State<NativeFaceValuePicker> {
   String _query = '';
+  bool _indexed = false;
+  Locale? _locale;
   List<({String value, String label, String search})> _rows = const [];
   List<({String value, String label, String search})> _visible = const [];
   final Map<String, Widget?> _previews = {};
   final Map<String, Widget> _tiles = {};
 
   @override
-  void initState() {
-    super.initState();
-    _indexLabels();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final locale = Localizations.maybeLocaleOf(context);
+    if (!_indexed || _locale != locale) {
+      _indexed = true;
+      _locale = locale;
+      _indexLabels();
+    }
   }
 
   @override
@@ -59,6 +68,7 @@ class _NativeFaceValuePickerState extends State<NativeFaceValuePicker> {
         row.value,
         () => IosListTile(
           title: row.label,
+          showChevron: false,
           leading: widget.preview == null
               ? null
               : _previews.putIfAbsent(
@@ -66,7 +76,11 @@ class _NativeFaceValuePickerState extends State<NativeFaceValuePicker> {
                   () => widget.preview!(row.value),
                 ),
           trailing: row.value == widget.selected
-              ? const Icon(CupertinoIcons.check_mark)
+              ? const Icon(
+                  CupertinoIcons.check_mark,
+                  color: IosColors.systemOrange,
+                  size: 18,
+                )
               : null,
           onTap: () => Navigator.pop(context, row.value),
         ),
@@ -85,17 +99,27 @@ class _NativeFaceValuePickerState extends State<NativeFaceValuePicker> {
 
   @override
   Widget build(BuildContext context) {
+    final s = Strings.of(context);
     return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(middle: Text(widget.title)),
+      backgroundColor: IosColors.systemBackground,
+      navigationBar: iosNavigationBar(title: widget.title),
       child: SafeArea(
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
               child: CupertinoSearchTextField(
-                placeholder: Strings.current.nativeFaceSearch,
+                placeholder: s.nativeFaceSearch,
+                backgroundColor: IosColors.secondarySystemBackground,
+                style: const TextStyle(color: IosColors.label, fontSize: 16),
+                placeholderStyle: const TextStyle(
+                  color: IosColors.secondaryLabel,
+                  fontSize: 16,
+                ),
+                itemColor: IosColors.secondaryLabel,
+                borderRadius: BorderRadius.circular(10),
                 onChanged: (value) {
-                  final query = value.toLowerCase();
+                  final query = value.trim().toLowerCase();
                   if (query == _query) return;
                   setState(() {
                     _query = query;
@@ -105,10 +129,52 @@ class _NativeFaceValuePickerState extends State<NativeFaceValuePicker> {
               ),
             ),
             Expanded(
-              child: ListView.builder(
-                itemCount: _visible.length,
-                itemBuilder: (_, index) => _tile(_visible[index]),
-              ),
+              child: _visible.isEmpty && _query.isNotEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          s.noMatchingItems,
+                          style: const TextStyle(
+                            color: IosColors.secondaryLabel,
+                            fontSize: 15,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
+                      itemCount: _visible.length,
+                      itemBuilder: (_, index) {
+                        final isFirst = index == 0;
+                        final isLast = index == _visible.length - 1;
+                        return ClipRRect(
+                          borderRadius: BorderRadius.vertical(
+                            top: isFirst
+                                ? const Radius.circular(12)
+                                : Radius.zero,
+                            bottom: isLast
+                                ? const Radius.circular(12)
+                                : Radius.zero,
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: IosColors.secondaryGroupedBackground,
+                              border: isLast
+                                  ? null
+                                  : const Border(
+                                      bottom: BorderSide(
+                                        color: IosColors.separator,
+                                        width: 0.5,
+                                      ),
+                                    ),
+                            ),
+                            child: _tile(_visible[index]),
+                          ),
+                        );
+                      },
+                    ),
             ),
           ],
         ),

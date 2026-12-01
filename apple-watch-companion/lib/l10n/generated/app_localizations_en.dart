@@ -253,7 +253,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get setUpSmsCallsAndMessagingApps =>
-      'Set up SMS, calls, and messaging apps';
+      'Choose which apps mirror alerts to your watch';
 
   @override
   String get resources => 'RESOURCES';
@@ -1950,4 +1950,278 @@ class AppLocalizationsEn extends AppLocalizations {
   String sleepOverlapNote(int minutes) {
     return '$minutes min overlapping stage rows resolved';
   }
+
+  @override
+  String get healthSyncNow => 'Sync Now';
+
+  @override
+  String get healthSyncQueued => 'Health sync requested from Apple Watch.';
+
+  @override
+  String get healthSyncUnavailable =>
+      'Connect your Apple Watch to sync fresh Health data.';
+
+  @override
+  String get healthExport => 'Export';
+
+  @override
+  String get healthExportTitle => 'Export Health Data';
+
+  @override
+  String get healthExportJson => 'Export JSON';
+
+  @override
+  String get healthExportCsv => 'Export CSV';
+
+  @override
+  String get healthExportSaved => 'Health data saved.';
+
+  @override
+  String get healthExportFailed => 'Could not save health export.';
+
+  @override
+  String get healthCached => 'CACHED';
+
+  @override
+  String get healthToday => 'Today';
+
+  @override
+  String get healthSevenDays => '7 Days';
+
+  @override
+  String get healthActivitySection => 'ACTIVITY';
+
+  @override
+  String get healthVitalsSection => 'VITALS';
+
+  @override
+  String get healthWorkoutsSection => 'RECENT WORKOUTS';
+
+  @override
+  String get healthRestingHr => 'Resting HR';
+
+  @override
+  String get healthWalkingHr => 'Walking HR Avg';
+
+  @override
+  String get healthHrRecovery => 'HR Recovery';
+
+  @override
+  String get healthHrv => 'HRV (SDNN)';
+
+  @override
+  String get healthRespiratoryRate => 'Respiratory Rate';
+
+  @override
+  String get healthWristTemp => 'Wrist Temp';
+
+  @override
+  String get healthBodyTemp => 'Body Temp';
+
+  @override
+  String get healthVo2Max => 'Cardio Fitness';
+
+  @override
+  String get healthBloodPressure => 'Blood Pressure';
+
+  @override
+  String get healthBreathingDisturbances => 'Breathing Dist.';
+
+  @override
+  String get healthAudioExposure => 'Env. Sound';
+
+  @override
+  String get healthHeadphoneAudio => 'Headphone Audio';
+
+  @override
+  String get healthBodyMass => 'Weight';
+
+  @override
+  String get healthBodyFat => 'Body Fat';
+
+  @override
+  String get healthFlights => 'Flights';
+
+  @override
+  String get healthDistance => 'Distance';
+
+  @override
+  String get healthBasalEnergy => 'Resting Energy';
+
+  @override
+  String get healthDaylight => 'Daylight';
+
+  @override
+  String get healthMindful => 'Mindful';
+
+  @override
+  String get healthWater => 'Water';
+
+  @override
+  String get healthStandHoursStrip => 'Stand Hours (24h)';
+
+  @override
+  String healthTodayRange(String min, String max, String avg) {
+    return 'Today: $min–$max · Avg $avg';
+  }
+
+  @override
+  String get healthAlertsSevenDays => 'Health alerts (7d)';
+
+  @override
+  String healthAvgMaxHr(String avg, String max) {
+    return 'Avg $avg · Max $max bpm';
+  }
+
+  @override
+  String healthLastUpdated(String time, int samples) {
+    return 'Updated $time · $samples samples';
+  }
+
+  @override
+  String get healthGoalUnobserved => 'Goal not reported';
+
+  @override
+  String get healthThirtyDays => '30 Days';
+
+  @override
+  String get healthRingsPaused => 'Paused';
+
+  @override
+  String get healthEcgSection => 'ECG RECORDINGS';
+
+  @override
+  String healthEcgLeadLabel(String hz) {
+    return 'Lead I · $hz Hz';
+  }
+
+  @override
+  String get healthPerformanceSection => 'ULTRA & PERFORMANCE';
+
+  @override
+  String get healthRunningPower => 'Running Power';
+
+  @override
+  String get healthRunningSpeed => 'Running Speed';
+
+  @override
+  String get healthStrideLength => 'Stride Length';
+
+  @override
+  String get healthVerticalOscillation => 'Vertical Osc.';
+
+  @override
+  String get healthGroundContact => 'Ground Contact';
+
+  @override
+  String get healthCyclingPower => 'Cycling Power';
+
+  @override
+  String get healthCyclingSpeed => 'Cycling Speed';
+
+  @override
+  String get healthCyclingCadence => 'Cadence';
+
+  @override
+  String get healthCyclingFtp => 'Cycling FTP';
+
+  @override
+  String get healthUnderwaterDepth => 'Underwater Depth';
+
+  @override
+  String get healthWaterTemp => 'Water Temp';
+
+  @override
+  String get healthWalkingSpeed => 'Walking Speed';
+
+  @override
+  String get healthStepLength => 'Step Length';
+
+  @override
+  String get healthWalkingSteadiness => 'Steadiness';
+
+  @override
+  String get healthWalkingAsymmetry => 'Asymmetry';
+
+  @override
+  String get healthDoubleSupport => 'Double Support';
+
+  @override
+  String get healthSixMinWalk => '6-Min Walk';
+
+  @override
+  String get healthAfibBurden => 'AFib Burden';
+
+  @override
+  String get healthWorkoutEffort => 'Workout Effort';
+
+  @override
+  String get healthExportGpx => 'Export GPX';
+
+  @override
+  String healthRoutePoints(int count) {
+    return '$count GPS pts';
+  }
+
+  @override
+  String healthElevationGain(String meters) {
+    return '↑ $meters m';
+  }
+
+  @override
+  String get healthHeight => 'Height';
+
+  @override
+  String get healthBmi => 'BMI';
+
+  @override
+  String get healthLeanBodyMass => 'Lean Body Mass';
+
+  @override
+  String get healthMoveTime => 'Move Time';
+
+  @override
+  String get healthCyclingDistance => 'Cycling';
+
+  @override
+  String get healthSwimmingDistance => 'Swimming';
+
+  @override
+  String healthAlertHighHr(int count) {
+    return 'High HR ×$count';
+  }
+
+  @override
+  String healthAlertLowHr(int count) {
+    return 'Low HR ×$count';
+  }
+
+  @override
+  String healthAlertIrregularRhythm(int count) {
+    return 'Irregular Rhythm ×$count';
+  }
+
+  @override
+  String healthAlertSleepApnea(int count) {
+    return 'Sleep Apnea ×$count';
+  }
+
+  @override
+  String get noMatchingApps => 'No matching apps';
+
+  @override
+  String get noMatchingWatchFaces => 'No matching watch faces';
+
+  @override
+  String get noMatchingItems => 'No matching options';
+
+  @override
+  String get forgetSavedWatch => 'Remove Saved Watch';
+
+  @override
+  String get forgetSavedWatchDetail =>
+      'Removes the saved watch pairing and keys from this device so you can pair again. If the watch still shows paired, erase or unpair it on the watch too.';
+
+  @override
+  String get forgetSavedWatchAction => 'Remove Watch';
 }

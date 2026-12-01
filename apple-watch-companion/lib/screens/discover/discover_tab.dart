@@ -1,11 +1,14 @@
 import '../../l10n/strings.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
+import '../../models/watch_face.dart';
 import '../../models/watch_features.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/watch_face_view.dart';
 import '../connection/watch_connection_screen.dart';
 import '../connection/watch_diagnostics_screen.dart';
 import '../my_watch/notifications_screen.dart';
@@ -15,86 +18,55 @@ import 'gesture_guide_screen.dart';
 class DiscoverTab extends StatelessWidget {
   const DiscoverTab({super.key});
 
+  static final DateTime _heroDisplayTime = DateTime(2026, 1, 1, 10, 9, 30);
+
+  static const WatchFace _heroFace = WatchFace(
+    id: 'discover-hero-wayfinder',
+    title: 'Wayfinder',
+    collection: 'Discover',
+    family: WatchFaceFamily.wayfinder,
+    primaryColor: IosColors.systemOrange,
+    accentColor: IosColors.ultraOrange,
+    bezelStyle: BezelStyle.elevation,
+    complications: {},
+  );
+
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
     final features = context.select<WatchConnectionProvider, WatchFeatures>(
       (c) => c.state.features,
     );
+    final productType = context.select<WatchConnectionProvider, String?>(
+      (c) => c.state.productType,
+    );
+    final finish = productType == null
+        ? AppleWatchFinish.titaniumUltra
+        : AppleWatchFinish.forProductType(productType);
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       child: CustomScrollView(
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: Text(s.discover),
-            backgroundColor: const Color(0xCC121212),
+            backgroundColor: IosColors.barBackground,
+            border: const Border(
+              bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+            ),
           ),
           SliverToBoxAdapter(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const SizedBox(height: 8),
-                // Featured Banner
+                const SizedBox(height: 10),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [Color(0xFF2C1000), Color(0xFF140800)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: IosColors.ultraOrange.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(
-                              CupertinoIcons.sparkles,
-                              color: IosColors.ultraOrange,
-                              size: 20,
-                            ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                s.newInWatchos11,
-                                style: const TextStyle(
-                                  color: IosColors.ultraOrange,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          s.appleWatchUltra2OnAndroid,
-                          style: const TextStyle(
-                            color: IosColors.label,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.4,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          s.syncNotificationsCallsWorkoutsAndWatchFacesWithYour,
-                          style: const TextStyle(
-                            color: IosColors.secondaryLabel,
-                            fontSize: 14,
-                            height: 1.4,
-                          ),
-                        ),
-                      ],
-                    ),
+                  child: _DiscoverHeroCard(
+                    kicker: s.newInWatchos11,
+                    title: s.appleWatchUltra2OnAndroid,
+                    description:
+                        s.syncNotificationsCallsWorkoutsAndWatchFacesWithYour,
+                    finish: finish,
                   ),
                 ),
                 const SizedBox(height: 6),
@@ -130,13 +102,15 @@ class DiscoverTab extends StatelessWidget {
                     if (features.notifications)
                       IosListTile(
                         icon: CupertinoIcons.bell_fill,
-                        iconBackgroundColor: IosColors.systemPurple,
+                        iconBackgroundColor: IosColors.systemRed,
                         title: s.notificationMirroring,
                         subtitle: s.setUpSmsCallsAndMessagingApps,
                         onTap: () {
                           Navigator.of(context).push(
                             CupertinoPageRoute(
-                              builder: (_) => const NotificationsScreen(),
+                              builder: (_) => NotificationsScreen(
+                                previousPageTitle: s.discover,
+                              ),
                             ),
                           );
                         },
@@ -144,12 +118,14 @@ class DiscoverTab extends StatelessWidget {
                     if (features.softwareUpdates)
                       IosListTile(
                         icon: CupertinoIcons.arrow_down_circle_fill,
-                        iconBackgroundColor: IosColors.systemTeal,
+                        iconBackgroundColor: IosColors.systemGray,
                         title: s.softwareUpdate,
                         onTap: () {
                           Navigator.of(context).push(
                             CupertinoPageRoute(
-                              builder: (_) => const SoftwareUpdateScreen(),
+                              builder: (_) => SoftwareUpdateScreen(
+                                previousPageTitle: s.discover,
+                              ),
                             ),
                           );
                         },
@@ -160,7 +136,7 @@ class DiscoverTab extends StatelessWidget {
                   header: s.resources,
                   children: [
                     IosListTile(
-                      icon: CupertinoIcons.question_circle_fill,
+                      icon: CupertinoIcons.waveform_path_ecg,
                       iconBackgroundColor: IosColors.systemGreen,
                       title: s.halSupportDiagnostics,
                       onTap: () {
@@ -176,7 +152,115 @@ class DiscoverTab extends StatelessWidget {
               ],
             ),
           ),
+          const SliverSafeArea(
+            top: false,
+            sliver: SliverToBoxAdapter(child: SizedBox(height: 24)),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _DiscoverHeroCard extends StatelessWidget {
+  final String kicker;
+  final String title;
+  final String description;
+  final AppleWatchFinish finish;
+
+  const _DiscoverHeroCard({
+    required this.kicker,
+    required this.title,
+    required this.description,
+    required this.finish,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF232327), Color(0xFF141416)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: IosColors.separator, width: 0.5),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final watchPreview = AppleWatchCaseFrame(
+            screenWidth: 64,
+            finish: finish,
+            showBands: true,
+            child: WatchFaceView(
+              face: DiscoverTab._heroFace,
+              size: 64,
+              showLiveTime: false,
+              showBezel: false,
+              displayTime: DiscoverTab._heroDisplayTime,
+            ),
+          );
+
+          final copyColumn = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                kicker,
+                style: const TextStyle(
+                  color: IosColors.systemOrange,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                style: const TextStyle(
+                  color: IosColors.label,
+                  fontSize: 21,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.45,
+                  height: 1.18,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                description,
+                style: const TextStyle(
+                  color: IosColors.secondaryLabel,
+                  fontSize: 14,
+                  height: 1.38,
+                  letterSpacing: -0.15,
+                ),
+              ),
+            ],
+          );
+
+          final stackVertically = constraints.maxWidth < 300 || textScale >= 1.4;
+          if (stackVertically) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(child: watchPreview),
+                const SizedBox(height: 14),
+                copyColumn,
+              ],
+            );
+          }
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: copyColumn),
+              const SizedBox(width: 16),
+              watchPreview,
+            ],
+          );
+        },
       ),
     );
   }

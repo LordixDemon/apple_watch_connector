@@ -249,7 +249,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get notificationMirroring => '알림 미러링';
 
   @override
-  String get setUpSmsCallsAndMessagingApps => 'SMS, 전화 및 메시지 앱 설정';
+  String get setUpSmsCallsAndMessagingApps => '워치로 알림을 미러링할 앱 선택';
 
   @override
   String get resources => '참고 자료';
@@ -1887,4 +1887,277 @@ class AppLocalizationsKo extends AppLocalizations {
   String sleepOverlapNote(int minutes) {
     return '겹치는 수면 단계 $minutes분 병합됨';
   }
+
+  @override
+  String get healthSyncNow => '지금 동기화';
+
+  @override
+  String get healthSyncQueued => 'Apple Watch에 건강 데이터 동기화를 요청했습니다.';
+
+  @override
+  String get healthSyncUnavailable => '최신 건강 데이터를 동기화하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get healthExport => '내보내기';
+
+  @override
+  String get healthExportTitle => '건강 데이터 내보내기';
+
+  @override
+  String get healthExportJson => 'JSON으로 내보내기';
+
+  @override
+  String get healthExportCsv => 'CSV로 내보내기';
+
+  @override
+  String get healthExportSaved => '건강 데이터가 저장되었습니다.';
+
+  @override
+  String get healthExportFailed => '건강 데이터를 저장할 수 없습니다.';
+
+  @override
+  String get healthCached => '캐시됨';
+
+  @override
+  String get healthToday => '오늘';
+
+  @override
+  String get healthSevenDays => '7일';
+
+  @override
+  String get healthActivitySection => '활동';
+
+  @override
+  String get healthVitalsSection => '활력 징후';
+
+  @override
+  String get healthWorkoutsSection => '최근 운동';
+
+  @override
+  String get healthRestingHr => '안정 시 심박수';
+
+  @override
+  String get healthWalkingHr => '걷기 평균 심박수';
+
+  @override
+  String get healthHrRecovery => '심박수 회복';
+
+  @override
+  String get healthHrv => '심박 변이도';
+
+  @override
+  String get healthRespiratoryRate => '호흡수';
+
+  @override
+  String get healthWristTemp => '손목 온도';
+
+  @override
+  String get healthBodyTemp => '체온';
+
+  @override
+  String get healthVo2Max => '유산소 피트니스';
+
+  @override
+  String get healthBloodPressure => '혈압';
+
+  @override
+  String get healthBreathingDisturbances => '호흡 장애';
+
+  @override
+  String get healthAudioExposure => '주변 소음';
+
+  @override
+  String get healthHeadphoneAudio => '헤드폰 오디오';
+
+  @override
+  String get healthBodyMass => '체중';
+
+  @override
+  String get healthBodyFat => '체지방률';
+
+  @override
+  String get healthFlights => '오른 층수';
+
+  @override
+  String get healthDistance => '거리';
+
+  @override
+  String get healthBasalEnergy => '안정 에너지';
+
+  @override
+  String get healthDaylight => '일광 시간';
+
+  @override
+  String get healthMindful => '마음 챙기기';
+
+  @override
+  String get healthWater => '물 섭취';
+
+  @override
+  String get healthStandHoursStrip => '일어서기 시간 (24시간)';
+
+  @override
+  String healthTodayRange(String min, String max, String avg) {
+    return '오늘: $min–$max · 평균 $avg';
+  }
+
+  @override
+  String get healthAlertsSevenDays => '건강 알림 (7일)';
+
+  @override
+  String healthAvgMaxHr(String avg, String max) {
+    return '평균 $avg · 최대 $max bpm';
+  }
+
+  @override
+  String healthLastUpdated(String time, int samples) {
+    return '업데이트 $time · 샘플 $samples개';
+  }
+
+  @override
+  String get healthGoalUnobserved => '목표 미수신';
+
+  @override
+  String get healthThirtyDays => '30일';
+
+  @override
+  String get healthRingsPaused => '일시 정지됨';
+
+  @override
+  String get healthEcgSection => '심전도 기록';
+
+  @override
+  String healthEcgLeadLabel(String hz) {
+    return '유도 I · $hz Hz';
+  }
+
+  @override
+  String get healthPerformanceSection => 'ULTRA 및 퍼포먼스';
+
+  @override
+  String get healthRunningPower => '달리기 파워';
+
+  @override
+  String get healthRunningSpeed => '달리기 속도';
+
+  @override
+  String get healthStrideLength => '보폭';
+
+  @override
+  String get healthVerticalOscillation => '수직 진폭';
+
+  @override
+  String get healthGroundContact => '지면 접촉';
+
+  @override
+  String get healthCyclingPower => '사이클링 파워';
+
+  @override
+  String get healthCyclingSpeed => '사이클링 속도';
+
+  @override
+  String get healthCyclingCadence => '케이던스';
+
+  @override
+  String get healthCyclingFtp => '사이클링 FTP';
+
+  @override
+  String get healthUnderwaterDepth => '수심';
+
+  @override
+  String get healthWaterTemp => '수온';
+
+  @override
+  String get healthWalkingSpeed => '보행 속도';
+
+  @override
+  String get healthStepLength => '걸음 길이';
+
+  @override
+  String get healthWalkingSteadiness => '보행 안정성';
+
+  @override
+  String get healthWalkingAsymmetry => '보행 비대칭';
+
+  @override
+  String get healthDoubleSupport => '이중 지지';
+
+  @override
+  String get healthSixMinWalk => '6분 보행';
+
+  @override
+  String get healthAfibBurden => '심방세동 부담';
+
+  @override
+  String get healthWorkoutEffort => '운동 강도';
+
+  @override
+  String get healthExportGpx => 'GPX 내보내기';
+
+  @override
+  String healthRoutePoints(int count) {
+    return 'GPS $count개 지점';
+  }
+
+  @override
+  String healthElevationGain(String meters) {
+    return '↑ $meters m';
+  }
+
+  @override
+  String get healthHeight => '키';
+
+  @override
+  String get healthBmi => 'BMI';
+
+  @override
+  String get healthLeanBodyMass => '제지방량';
+
+  @override
+  String get healthMoveTime => '움직이기 시간';
+
+  @override
+  String get healthCyclingDistance => '사이클링';
+
+  @override
+  String get healthSwimmingDistance => '수영';
+
+  @override
+  String healthAlertHighHr(int count) {
+    return '높은 심박수 ×$count';
+  }
+
+  @override
+  String healthAlertLowHr(int count) {
+    return '낮은 심박수 ×$count';
+  }
+
+  @override
+  String healthAlertIrregularRhythm(int count) {
+    return '불규칙한 심장 박동 ×$count';
+  }
+
+  @override
+  String healthAlertSleepApnea(int count) {
+    return '수면 무호흡 ×$count';
+  }
+
+  @override
+  String get noMatchingApps => '일치하는 앱이 없습니다';
+
+  @override
+  String get noMatchingWatchFaces => '일치하는 워치 페이스가 없습니다';
+
+  @override
+  String get noMatchingItems => '일치하는 항목이 없습니다';
+
+  @override
+  String get forgetSavedWatch => '저장된 워치 제거';
+
+  @override
+  String get forgetSavedWatchDetail =>
+      '다시 페어링할 수 있도록 이 기기에서 저장된 워치 페어링과 키를 제거합니다. 워치에도 이전 페어링이 남아 있다면 워치에서도 해제하거나 초기화하세요.';
+
+  @override
+  String get forgetSavedWatchAction => '제거';
 }

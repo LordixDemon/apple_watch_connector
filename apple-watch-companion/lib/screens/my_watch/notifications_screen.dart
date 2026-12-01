@@ -1,44 +1,44 @@
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
+import '../../models/notification_relay_state.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/notification_relay_panel.dart';
 
 class NotificationsScreen extends StatelessWidget {
-  const NotificationsScreen({super.key});
+  final String? previousPageTitle;
+  const NotificationsScreen({super.key, this.previousPageTitle});
 
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
-    final provider = context.watch<WatchProvider>();
+    final notifications = context
+        .select<WatchProvider, NotificationRelayState>((p) => p.notifications);
+    final provider = context.read<WatchProvider>();
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
-      navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xCC121212),
-        middle: Text(s.notifications),
-        previousPageTitle: s.myWatch,
+      navigationBar: iosNavigationBar(
+        title: s.notifications,
+        previousPageTitle: previousPageTitle ?? s.myWatch,
       ),
       child: SafeArea(
-        child: ListView(
-          children: [
-            const SizedBox(height: 12),
-            NotificationRelayPanel(
-              state: provider.notifications,
-              requestAccess: provider.requestNotificationAccess,
-              setPolicy: provider.setNotificationRelay,
-              setOnlyWhenScreenOff: (enabled) => provider.setNotificationRelay(
-                enabled,
-                mode: 'onlyWhenScreenOff',
-              ),
-              retryPending: provider.retryPendingNotifications,
-              operationStream: provider.operationStatusStream,
-              sendTest: () => provider.queueTestNotification(
-                s.testMessage,
-                s.notificationTestBody,
-              ),
-            ),
-          ],
+        child: NotificationRelayPanel(
+          state: notifications,
+          lazyScrollView: true,
+          requestAccess: provider.requestNotificationAccess,
+          setPolicy: provider.setNotificationRelay,
+          setOnlyWhenScreenOff: (enabled) => provider.setNotificationRelay(
+            enabled,
+            mode: 'onlyWhenScreenOff',
+          ),
+          retryPending: provider.retryPendingNotifications,
+          operationStream: provider.operationStatusStream,
+          sendTest: () => provider.queueTestNotification(
+            s.testMessage,
+            s.notificationTestBody,
+          ),
         ),
       ),
     );

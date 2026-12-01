@@ -13,8 +13,15 @@ class GestureGuideScreen extends StatelessWidget {
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: const Color(0xCC121212),
-        middle: Text(s.gesturesControls),
+        backgroundColor: IosColors.barBackground,
+        border: const Border(
+          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+        ),
+        middle: Text(
+          s.gesturesControls,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         previousPageTitle: s.discover,
       ),
       child: SafeArea(
@@ -27,7 +34,10 @@ class GestureGuideScreen extends StatelessWidget {
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
                   gradient: const LinearGradient(
-                    colors: [Color(0xFF2C2C2E), Color(0xFF1C1C1E)],
+                    colors: [
+                      IosColors.tertiarySystemBackground,
+                      IosColors.secondarySystemBackground,
+                    ],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),

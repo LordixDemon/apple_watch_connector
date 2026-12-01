@@ -5,7 +5,11 @@ import 'native_face_gallery.dart';
 /// Native factory order and appearance presets. No simulator intents or identity.
 abstract final class NativeGalleryCollections {
   static Future<List<NativeGallerySection>>? _loading;
-  static Future<List<NativeGallerySection>> load() => _loading ??= _load();
+  static Future<List<NativeGallerySection>> load() =>
+      _loading ??= _load().catchError((Object e, StackTrace st) {
+        _loading = null;
+        Error.throwWithStackTrace(e, st);
+      });
   static Future<List<NativeGallerySection>> _load() async {
     final profiles = await NativeFaceGallery.load();
     final raw = await rootBundle.loadString(

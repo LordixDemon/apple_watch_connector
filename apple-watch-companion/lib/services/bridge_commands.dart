@@ -1,17 +1,118 @@
-import 'package:flutter/services.dart';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import '../models/native_face_collection.dart';
-import '../models/native_watch_settings.dart';
+import '../models/native_monogram_mirror.dart';
 import '../models/native_pigment_baseline.dart';
 import '../models/native_pigment_mirror.dart';
-import '../models/native_monogram_mirror.dart';
-import 'native_monogram_text_rules.dart';
+import '../models/native_watch_settings.dart';
 import '../models/software_update_state.dart';
+import 'native_monogram_text_rules.dart';
 
 /// Commands return delivery receipts; only observations establish Watch state.
 mixin BridgeCommands {
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
+  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
+  static const Set<String> _validQueueStatuses = {
+    'QUEUED',
+    'REJECTED',
+    'UNAVAILABLE',
+  };
+
+  String _statusFromPlatformException(PlatformException error) =>
+      switch (error.code) {
+        'TIMEOUT' || 'UNKNOWN' => 'UNKNOWN',
+        'REJECTED' => 'REJECTED',
+        _ => 'UNAVAILABLE',
+      };
+
+  static String? _readUuid(Object? value) =>
+      value is String && _uuidPattern.hasMatch(value) ? value : null;
+
+  String? _readNativeRequestId(dynamic receipt) =>
+      receipt is Map ? _readUuid(receipt['requestId']) : null;
+
+  bool _sameConnectedPairEpoch(String? pair, String? epoch) =>
+      faceCollection.connected &&
+      faceCollection.pair == pair &&
+      faceCollection.epoch == epoch;
+
   SoftwareUpdateState get softwareUpdate;
+  NativeFaceCollection get faceCollection;
+  NativePigmentMirror? get pigmentMirror;
+  NativeMonogramMirror? get monogramMirror;
+  String? nativeFaceRequestId;
+
+  Future<dynamic> invokeBridgeMethod(
+    String method, [
+    Map<String, dynamic>? args,
+  ]);
+
+  Future<String> _invokeReceiptStatus(
+    String method, [
+    Map<String, dynamic>? args,
+  ]) async {
+    try {
+      final receipt = await invokeBridgeMethod(method, args);
+      return receipt is Map && receipt['status'] is String
+          ? receipt['status'] as String
+          : 'UNAVAILABLE';
+    } on MissingPluginException {
+      return 'UNAVAILABLE';
+    } on PlatformException catch (e) {
+      return _statusFromPlatformException(e);
+    }
+  }
+
+  Future<bool> _invokeExpectedStatus(
+    String method,
+    String expectedStatus, [
+    Map<String, dynamic>? args,
+  ]) async {
+    try {
+      final receipt = await invokeBridgeMethod(method, args);
+      return receipt is Map && receipt['status'] == expectedStatus;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> _invokeConfirmed(
+    String method, [
+    Map<String, dynamic>? args,
+  ]) =>
+      // A Binder queue receipt or an IDS ACK does not establish Watch-local effect.
+      _invokeExpectedStatus(method, 'APPLIED', args);
+
+  Future<({String status, String? requestId})> _invokeNativeRequest(
+    String method,
+    Map<String, dynamic> args, {
+    required bool Function(String status) isStaleAfterCall,
+  }) async {
+    try {
+      final receipt = await invokeBridgeMethod(method, args);
+      final status = receipt is Map ? receipt['status'] : null;
+      final request = _readNativeRequestId(receipt);
+      if (status is String &&
+          _validQueueStatuses.contains(status) &&
+          (status != 'QUEUED' || request != null)) {
+        if (isStaleAfterCall(status)) {
+          return (status: 'UNKNOWN', requestId: request);
+        }
+        return (status: status, requestId: request);
+      }
+    } on MissingPluginException {
+      return (status: 'UNAVAILABLE', requestId: null);
+    } on PlatformException catch (e) {
+      return (status: _statusFromPlatformException(e), requestId: null);
+    }
+    return (status: 'UNAVAILABLE', requestId: null);
+  }
+
   Future<String> updateSoftware(
     String method,
     SoftwareUpdateState baseline,
@@ -49,20 +150,16 @@ mixin BridgeCommands {
         return 'UNKNOWN';
       }
       final status = receipt is Map ? receipt['status'] : null;
-      return const {'QUEUED', 'REJECTED', 'UNAVAILABLE'}.contains(status)
+      return _validQueueStatuses.contains(status)
           ? status as String
           : 'UNKNOWN';
-    } on PlatformException {
-      return 'UNAVAILABLE';
+    } on PlatformException catch (e) {
+      return _statusFromPlatformException(e);
     } on MissingPluginException {
       return 'UNAVAILABLE';
     }
   }
 
-  NativeFaceCollection get faceCollection;
-  NativePigmentMirror? get pigmentMirror;
-  NativeMonogramMirror? get monogramMirror;
-  String? nativeFaceRequestId;
   Future<({String status, String? requestId})> setNativeMonogram(
     String text,
     NativeMonogramMirror baseline,
@@ -71,42 +168,21 @@ mixin BridgeCommands {
         monogramMirror == null ||
         !baseline.sameBaseline(monogramMirror!) ||
         !baseline.canWrite(DateTime.now().millisecondsSinceEpoch) ||
-        !faceCollection.connected ||
-        faceCollection.pair != baseline.pair ||
-        faceCollection.epoch != baseline.epoch) {
+        !_sameConnectedPairEpoch(baseline.pair, baseline.epoch)) {
       return (status: 'REJECTED', requestId: null);
     }
-    try {
-      final receipt = await invokeBridgeMethod('setNativeMonogram', {
+    return _invokeNativeRequest(
+      'setNativeMonogram',
+      {
         'pairId': baseline.pair,
         'epoch': baseline.epoch,
         'revision': baseline.revision,
         'text': text,
-      });
-      final request = _readNativeRequestId(receipt),
-          status = receipt is Map ? receipt['status'] : null;
-      if (status is String &&
-          const {'QUEUED', 'REJECTED', 'UNAVAILABLE'}.contains(status) &&
-          (status != 'QUEUED' || request != null)) {
-        if (!faceCollection.connected ||
-            faceCollection.pair != baseline.pair ||
-            faceCollection.epoch != baseline.epoch) {
-          return (status: 'UNKNOWN', requestId: request);
-        }
-        return (status: status, requestId: request);
-      }
-    } on MissingPluginException {
-      return (status: 'UNAVAILABLE', requestId: null);
-    } on PlatformException {
-      return (status: 'UNAVAILABLE', requestId: null);
-    }
-    return (status: 'UNAVAILABLE', requestId: null);
+      },
+      isStaleAfterCall: (_) =>
+          !_sameConnectedPairEpoch(baseline.pair, baseline.epoch),
+    );
   }
-
-  Future<dynamic> invokeBridgeMethod(
-    String method, [
-    Map<String, dynamic>? args,
-  ]);
 
   /// Manual deltas only. A queue receipt/IDS ACK cannot establish Watch state.
   Future<({String status, String? requestId})> setNativePigmentVisibility(
@@ -120,9 +196,7 @@ mixin BridgeCommands {
         !baseline.canWrite(DateTime.now().millisecondsSinceEpoch) ||
         !baseline.connected ||
         !baseline.known ||
-        !faceCollection.connected ||
-        baseline.pair != faceCollection.pair ||
-        baseline.epoch != faceCollection.epoch ||
+        !_sameConnectedPairEpoch(baseline.pair, baseline.epoch) ||
         changes.isEmpty ||
         changes.length > 1023 ||
         changes.keys.any(
@@ -130,12 +204,13 @@ mixin BridgeCommands {
               name.isEmpty ||
               name.length > 256 ||
               name.contains(':') ||
-              RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(name),
+              _controlCharsPattern.hasMatch(name),
         )) {
       return (status: 'REJECTED', requestId: null);
     }
-    try {
-      final receipt = await invokeBridgeMethod('setNativePigmentVisibility', {
+    return _invokeNativeRequest(
+      'setNativePigmentVisibility',
+      {
         'pairId': baseline.pair,
         'epoch': baseline.epoch,
         'sourceTimestamp': baseline.sourceTimestamp,
@@ -143,26 +218,11 @@ mixin BridgeCommands {
         'automaticTimestamp': baseline.automatic!.sourceTimestamp,
         'expectedAutomaticNames': baseline.automatic!.names,
         'changes': Map<String, bool>.of(changes),
-      });
-      final status = receipt is Map ? receipt['status'] : null;
-      final request = _readNativeRequestId(receipt);
-      if (status is String &&
-          const {'QUEUED', 'REJECTED', 'UNAVAILABLE'}.contains(status) &&
-          (status != 'QUEUED' || request != null)) {
-        if (status == 'QUEUED' &&
-            (!faceCollection.connected ||
-                faceCollection.pair != baseline.pair ||
-                faceCollection.epoch != baseline.epoch)) {
-          return (status: 'UNKNOWN', requestId: request);
-        }
-        return (status: status, requestId: request);
-      }
-    } on MissingPluginException {
-      return (status: 'UNAVAILABLE', requestId: null);
-    } on PlatformException {
-      return (status: 'UNAVAILABLE', requestId: null);
-    }
-    return (status: 'UNAVAILABLE', requestId: null);
+      },
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' &&
+          !_sameConnectedPairEpoch(baseline.pair, baseline.epoch),
+    );
   }
 
   /// Queue receipt only. Initiates nearby Watch discovery with optional strategy IDs.
@@ -182,25 +242,12 @@ mixin BridgeCommands {
         : null,
   );
 
-  Future<String> _invokeReceiptStatus(
-    String method, [
-    Map<String, dynamic>? args,
-  ]) async {
-    try {
-      final receipt = await invokeBridgeMethod(method, args);
-      return receipt is Map && receipt['status'] is String
-          ? receipt['status'] as String
-          : 'UNAVAILABLE';
-    } on MissingPluginException {
-      return 'UNAVAILABLE';
-    } on PlatformException {
-      return 'UNAVAILABLE';
-    }
-  }
-
   /// Queue receipt only. Actual device info arrives separately on deviceStream.
   Future<String> refreshDeviceInfo() =>
       _invokeReceiptStatus('refreshWatchState');
+
+  /// Queue receipt only. Triggers an on-demand read-only Health Changes pull.
+  Future<String> pullHealth() => _invokeReceiptStatus('pullHealth');
 
   /// Queue receipt only; inventory changes only on a committed Watch observation.
   Future<String> refreshFaceCollection() async {
@@ -212,23 +259,8 @@ mixin BridgeCommands {
           : 'UNAVAILABLE';
     } on MissingPluginException {
       return 'UNAVAILABLE';
-    } on PlatformException {
-      return 'UNAVAILABLE';
-    }
-  }
-
-  Future<bool> _invokeConfirmed(
-    String method, [
-    Map<String, dynamic>? args,
-  ]) async {
-    try {
-      final receipt = await invokeBridgeMethod(method, args);
-      // A Binder queue receipt or an IDS ACK does not establish Watch-local effect.
-      return receipt is Map && receipt['status'] == 'APPLIED';
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
+    } on PlatformException catch (e) {
+      return _statusFromPlatformException(e);
     }
   }
 
@@ -242,9 +274,11 @@ mixin BridgeCommands {
 
   Future<({String status, String? faceId})> removeNativeFace(String id) =>
       _queueNativeFace('removeNativeFace', {'faceId': id});
+
   Future<({String status, String? faceId})> reorderNativeFaces(
     List<String> ids,
   ) => _queueNativeFace('reorderNativeFaces', {'faceIds': ids});
+
   Future<({String status, String? faceId})> updateNativeFace(
     String id,
     Uint8List configuration,
@@ -252,6 +286,7 @@ mixin BridgeCommands {
     'faceId': id,
     'configuration': configuration,
   });
+
   Future<({String status, String? faceId})> addNativeFace(Uint8List archive) =>
       _stageNativeFace(archive);
 
@@ -293,9 +328,7 @@ mixin BridgeCommands {
       upload = start['uploadId'] as String;
       var offset = 0;
       while (offset < archive.length) {
-        if (!faceCollection.connected ||
-            faceCollection.pair != pair ||
-            faceCollection.epoch != epoch) {
+        if (!_sameConnectedPairEpoch(pair, epoch)) {
           return (status: 'UNAVAILABLE', faceId: null);
         }
         final end = (offset + 65536).clamp(0, archive.length);
@@ -318,10 +351,10 @@ mixin BridgeCommands {
         'epoch': epoch,
         'uploadId': upload,
       });
-      queued = result.status == 'QUEUED';
+      queued = result.status == 'QUEUED' || result.status == 'UNKNOWN';
       return result;
-    } on PlatformException {
-      return (status: 'UNAVAILABLE', faceId: null);
+    } on PlatformException catch (e) {
+      return (status: _statusFromPlatformException(e), faceId: null);
     } on MissingPluginException {
       return (status: 'UNAVAILABLE', faceId: null);
     } finally {
@@ -347,11 +380,7 @@ mixin BridgeCommands {
       String? hash;
       int? total;
       do {
-        if (!faceCollection.connected ||
-            faceCollection.pair != pair ||
-            faceCollection.epoch != epoch) {
-          return null;
-        }
+        if (!_sameConnectedPairEpoch(pair, epoch)) return null;
         final value = await invokeBridgeMethod('exportNativeFace', {
           'faceId': id,
           'pairId': pair,
@@ -368,19 +397,18 @@ mixin BridgeCommands {
           return null;
         }
         final chunk = value['archive'] as Uint8List;
+        final reportedTotal = value['total'] as int;
         if (chunk.isEmpty ||
             chunk.length > 65536 ||
-            (value['total'] as int) < 1 ||
-            (value['total'] as int) > 16 * 1024 * 1024 ||
-            total != null && total != value['total'] ||
+            reportedTotal < 1 ||
+            reportedTotal > 16 * 1024 * 1024 ||
+            total != null && total != reportedTotal ||
             hash != null && hash != value['sha256']) {
           return null;
         }
         hash = value['sha256'] as String;
-        total = value['total'] as int;
-        if (bytes.length + chunk.length > total) {
-          return null;
-        }
+        total = reportedTotal;
+        if (bytes.length + chunk.length > total) return null;
         bytes.add(chunk);
       } while (bytes.length < total);
       final result = bytes.takeBytes();
@@ -403,133 +431,60 @@ mixin BridgeCommands {
       final receipt = await invokeBridgeMethod(method, args);
       if (receipt is Map && receipt['status'] is String) {
         nativeFaceRequestId = _readNativeRequestId(receipt);
-        final id = receipt['faceId'];
         return (
           status: receipt['status'] as String,
-          faceId:
-              id is String &&
-                  RegExp(
-                    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
-                  ).hasMatch(id)
-              ? id
-              : null,
+          faceId: _readUuid(receipt['faceId']),
         );
       }
     } on MissingPluginException {
       return (status: 'UNAVAILABLE', faceId: null);
-    } on PlatformException {
-      return (status: 'UNAVAILABLE', faceId: null);
+    } on PlatformException catch (e) {
+      return (status: _statusFromPlatformException(e), faceId: null);
     }
     return (status: 'UNAVAILABLE', faceId: null);
   }
 
-  String? _readNativeRequestId(dynamic receipt) {
-    final request = receipt is Map ? receipt['requestId'] : null;
-    return request is String &&
-            RegExp(
-              r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
-            ).hasMatch(request)
-        ? request
-        : null;
-  }
-
   /// Syncs updated settings to the watch over NanoRegistry.
-  Future<bool> syncSettings(Map<String, dynamic> settingsMap) async {
-    return _invokeConfirmed('syncSettings', settingsMap);
-  }
+  Future<bool> syncSettings(Map<String, dynamic> settingsMap) =>
+      _invokeConfirmed('syncSettings', settingsMap);
 
   /// Delivery receipt only. Current values arrive as separate Watch observations.
-  Future<String> setWatchSetting(NativeWatchSetting setting, bool value) async {
-    try {
-      final receipt = await invokeBridgeMethod('setWatchSetting', {
+  Future<String> setWatchSetting(NativeWatchSetting setting, bool value) =>
+      _invokeReceiptStatus('setWatchSetting', {
         'setting': setting.wireName,
         'value': value,
       });
-      return receipt is Map && receipt['status'] is String
-          ? receipt['status'] as String
-          : 'UNAVAILABLE';
-    } on MissingPluginException {
-      return 'UNAVAILABLE';
-    } on PlatformException {
-      return 'UNAVAILABLE';
-    }
-  }
 
   /// Triggers a test vibration / ping on the watch.
   Future<void> pingWatch() async {
-    await _invokeConfirmed('pingWatch');
+    await _invokeReceiptStatus('pingWatch');
   }
 
-  Future<bool> stopPhonePing() async {
-    try {
-      final receipt = await invokeBridgeMethod('stopPhonePing');
-      return receipt is Map && receipt['status'] == 'STOPPED';
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
-    }
-  }
+  Future<bool> stopPhonePing() =>
+      _invokeExpectedStatus('stopPhonePing', 'STOPPED');
 
-  Future<bool> requestPhoneFlashPermission() async {
-    try {
-      final receipt = await invokeBridgeMethod('requestPhoneFlashPermission');
+  Future<bool> requestPhoneFlashPermission() =>
       // OPENED means only the permission screen opened, never that permission was granted.
-      return receipt is Map && receipt['status'] == 'OPENED';
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
-    }
-  }
+      _invokeExpectedStatus('requestPhoneFlashPermission', 'OPENED');
 
   /// Unpairs the current Apple Watch and wipes keys.
   Future<bool> unpairWatch() => _invokeConfirmed('unpairWatch');
 
-  Future<bool> requestNotificationAccess() async {
-    try {
-      final receipt = await invokeBridgeMethod('requestNotificationAccess');
-      return receipt is Map && receipt['status'] == 'OPENED';
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
-    }
-  }
+  Future<bool> requestNotificationAccess() =>
+      _invokeExpectedStatus('requestNotificationAccess', 'OPENED');
 
   Future<String> setNotificationRelay(
     bool enabled, {
     String? packageName,
     String? mode,
-  }) async {
-    try {
-      final receipt = await invokeBridgeMethod('setNotificationRelay', {
-        'value': enabled,
-        'packageName': ?packageName,
-        'mode': ?mode,
-      });
-      return receipt is Map && receipt['status'] is String
-          ? receipt['status'] as String
-          : 'UNAVAILABLE';
-    } on MissingPluginException {
-      return 'UNAVAILABLE';
-    } on PlatformException {
-      return 'UNAVAILABLE';
-    }
-  }
+  }) => _invokeReceiptStatus('setNotificationRelay', {
+    'value': enabled,
+    'packageName': ?packageName,
+    'mode': ?mode,
+  });
 
-  Future<String> retryPendingNotifications() async {
-    try {
-      final receipt = await invokeBridgeMethod('retryPendingNotifications');
-      return receipt is Map && receipt['status'] is String
-          ? receipt['status'] as String
-          : 'UNAVAILABLE';
-    } on MissingPluginException {
-      return 'UNAVAILABLE';
-    } on PlatformException {
-      return 'UNAVAILABLE';
-    }
-  }
+  Future<String> retryPendingNotifications() =>
+      _invokeReceiptStatus('retryPendingNotifications');
 
   Future<({String status, String? requestId})> queueNotificationTest(
     String title,
@@ -568,28 +523,25 @@ mixin BridgeCommands {
     String message, {
     String? sectionDisplayName,
     String? sectionId,
-  }) async {
-    return (await queueNotificationTest(
-          title,
-          message,
-          sectionDisplayName: sectionDisplayName,
-          sectionId: sectionId,
-        )).status ==
-        'QUEUED';
-  }
+  }) async =>
+      (await queueNotificationTest(
+            title,
+            message,
+            sectionDisplayName: sectionDisplayName,
+            sectionId: sectionId,
+          )).status ==
+      'QUEUED';
 
   /// Sends incoming call notification to Apple Watch (com.apple.private.alloy.telephony).
   Future<bool> triggerIncomingCall(
     String callerName,
     String callerNumber, {
     bool isVideo = false,
-  }) async {
-    return _invokeConfirmed('triggerCall', {
-      'callerName': callerName,
-      'callerNumber': callerNumber,
-      'isVideo': isVideo,
-    });
-  }
+  }) => _invokeConfirmed('triggerCall', {
+    'callerName': callerName,
+    'callerNumber': callerNumber,
+    'isVideo': isVideo,
+  });
 
   /// Responds to watch call action (answer/decline).
   Future<void> handleCallAction(String callId, int action) async {

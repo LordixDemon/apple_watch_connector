@@ -17,7 +17,11 @@ import 'native_complication_layout.dart';
 abstract final class NativeFaceGallery {
   static Future<List<NativeFaceTemplate>>? _loading;
   static final Map<String, NativeFaceTemplate> _profiles = {};
-  static Future<List<NativeFaceTemplate>> load() => _loading ??= _load();
+  static Future<List<NativeFaceTemplate>> load() =>
+      _loading ??= _load().catchError((Object e, StackTrace st) {
+        _loading = null;
+        Error.throwWithStackTrace(e, st);
+      });
   static NativeFaceTemplate? profile(String? family) => _profiles[family];
 
   static Future<List<NativeFaceTemplate>> _load() async {

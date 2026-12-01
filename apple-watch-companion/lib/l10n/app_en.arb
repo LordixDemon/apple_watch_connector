@@ -227,7 +227,7 @@
   "@notificationMirroring": {
     "description": "Application UI text."
   },
-  "setUpSmsCallsAndMessagingApps": "Set up SMS, calls, and messaging apps",
+  "setUpSmsCallsAndMessagingApps": "Choose which apps mirror alerts to your watch",
   "@setUpSmsCallsAndMessagingApps": {
     "description": "Application UI text."
   },
@@ -1622,5 +1622,375 @@
         "type": "int"
       }
     }
+  },
+  "healthSyncNow": "Sync Now",
+  "@healthSyncNow": {
+    "description": "Button label to request fresh Health data from Apple Watch."
+  },
+  "healthSyncQueued": "Health sync requested from Apple Watch.",
+  "@healthSyncQueued": {
+    "description": "Status message when on-demand Health pull is queued."
+  },
+  "healthSyncUnavailable": "Connect your Apple Watch to sync fresh Health data.",
+  "@healthSyncUnavailable": {
+    "description": "Status message when on-demand Health pull is unavailable."
+  },
+  "healthExport": "Export",
+  "@healthExport": {
+    "description": "Action label to export Health data."
+  },
+  "healthExportTitle": "Export Health Data",
+  "@healthExportTitle": {
+    "description": "Action sheet title for exporting Health data."
+  },
+  "healthExportJson": "Export JSON",
+  "@healthExportJson": {
+    "description": "Option to export Health data as JSON."
+  },
+  "healthExportCsv": "Export CSV",
+  "@healthExportCsv": {
+    "description": "Option to export Health data as CSV."
+  },
+  "healthExportSaved": "Health data saved.",
+  "@healthExportSaved": {
+    "description": "Feedback after saving Health export file."
+  },
+  "healthExportFailed": "Could not save health export.",
+  "@healthExportFailed": {
+    "description": "Feedback when saving Health export file fails."
+  },
+  "healthCached": "CACHED",
+  "@healthCached": {
+    "description": "Badge indicating cached offline Health data from last Watch sync."
+  },
+  "healthToday": "Today",
+  "@healthToday": {
+    "description": "Segmented control label for Today activity view."
+  },
+  "healthSevenDays": "7 Days",
+  "@healthSevenDays": {
+    "description": "Segmented control label for 7-day trend view."
+  },
+  "healthActivitySection": "ACTIVITY",
+  "@healthActivitySection": {
+    "description": "Section header for Activity rings and totals."
+  },
+  "healthVitalsSection": "VITALS",
+  "@healthVitalsSection": {
+    "description": "Section header for physiological vitals."
+  },
+  "healthWorkoutsSection": "RECENT WORKOUTS",
+  "@healthWorkoutsSection": {
+    "description": "Section header for decoded HealthKit workouts."
+  },
+  "healthRestingHr": "Resting HR",
+  "@healthRestingHr": {
+    "description": "Label for resting heart rate."
+  },
+  "healthWalkingHr": "Walking HR Avg",
+  "@healthWalkingHr": {
+    "description": "Label for walking heart rate average."
+  },
+  "healthHrRecovery": "HR Recovery",
+  "@healthHrRecovery": {
+    "description": "Label for 1-minute heart rate recovery."
+  },
+  "healthHrv": "HRV (SDNN)",
+  "@healthHrv": {
+    "description": "Label for heart rate variability SDNN."
+  },
+  "healthRespiratoryRate": "Respiratory Rate",
+  "@healthRespiratoryRate": {
+    "description": "Label for respiratory rate."
+  },
+  "healthWristTemp": "Wrist Temp",
+  "@healthWristTemp": {
+    "description": "Label for sleeping wrist temperature."
+  },
+  "healthBodyTemp": "Body Temp",
+  "@healthBodyTemp": {
+    "description": "Label for body temperature."
+  },
+  "healthVo2Max": "Cardio Fitness",
+  "@healthVo2Max": {
+    "description": "Label for VO2 Max cardio fitness."
+  },
+  "healthBloodPressure": "Blood Pressure",
+  "@healthBloodPressure": {
+    "description": "Label for blood pressure systolic/diastolic."
+  },
+  "healthBreathingDisturbances": "Breathing Dist.",
+  "@healthBreathingDisturbances": {
+    "description": "Label for sleeping breathing disturbances."
+  },
+  "healthAudioExposure": "Env. Sound",
+  "@healthAudioExposure": {
+    "description": "Label for environmental audio exposure."
+  },
+  "healthHeadphoneAudio": "Headphone Audio",
+  "@healthHeadphoneAudio": {
+    "description": "Label for headphone audio exposure."
+  },
+  "healthBodyMass": "Weight",
+  "@healthBodyMass": {
+    "description": "Label for body mass / weight."
+  },
+  "healthBodyFat": "Body Fat",
+  "@healthBodyFat": {
+    "description": "Label for body fat percentage."
+  },
+  "healthFlights": "Flights",
+  "@healthFlights": {
+    "description": "Label for flights climbed."
+  },
+  "healthDistance": "Distance",
+  "@healthDistance": {
+    "description": "Label for distance traveled."
+  },
+  "healthBasalEnergy": "Resting Energy",
+  "@healthBasalEnergy": {
+    "description": "Label for basal/resting energy burned."
+  },
+  "healthDaylight": "Daylight",
+  "@healthDaylight": {
+    "description": "Label for time in daylight."
+  },
+  "healthMindful": "Mindful",
+  "@healthMindful": {
+    "description": "Label for mindful session minutes."
+  },
+  "healthWater": "Water",
+  "@healthWater": {
+    "description": "Label for dietary water."
+  },
+  "healthStandHoursStrip": "Stand Hours (24h)",
+  "@healthStandHoursStrip": {
+    "description": "Caption above the 24-hour stand bar strip."
+  },
+  "healthTodayRange": "Today: {min}–{max} · Avg {avg}",
+  "@healthTodayRange": {
+    "description": "Subtitle showing today min, max, and average heart rate.",
+    "placeholders": {
+      "min": { "type": "String" },
+      "max": { "type": "String" },
+      "avg": { "type": "String" }
+    }
+  },
+  "healthAlertsSevenDays": "Health alerts (7d)",
+  "@healthAlertsSevenDays": {
+    "description": "Banner title for recent 7-day heart or sleep apnea alert events."
+  },
+  "healthAvgMaxHr": "Avg {avg} · Max {max} bpm",
+  "@healthAvgMaxHr": {
+    "description": "Correlated workout average and maximum heart rate.",
+    "placeholders": {
+      "avg": { "type": "String" },
+      "max": { "type": "String" }
+    }
+  },
+  "healthLastUpdated": "Updated {time} · {samples} samples",
+  "@healthLastUpdated": {
+    "description": "Footer showing last sync timestamp and deduplicated sample count.",
+    "placeholders": {
+      "time": { "type": "String" },
+      "samples": { "type": "int" }
+    }
+  },
+  "healthGoalUnobserved": "Goal not reported",
+  "@healthGoalUnobserved": {
+    "description": "Caption when the Watch has not synced a daily goal yet."
+  },
+  "healthThirtyDays": "30 Days",
+  "@healthThirtyDays": {
+    "description": "Segmented control tab for 30-day activity trend."
+  },
+  "healthRingsPaused": "Paused",
+  "@healthRingsPaused": {
+    "description": "Badge when Activity Rings are paused on watchOS."
+  },
+  "healthEcgSection": "ECG RECORDINGS",
+  "@healthEcgSection": {
+    "description": "Section header for Apple Watch ECG recordings."
+  },
+  "healthEcgLeadLabel": "Lead I · {hz} Hz",
+  "@healthEcgLeadLabel": {
+    "description": "ECG lead and sampling rate subtitle.",
+    "placeholders": {
+      "hz": { "type": "String" }
+    }
+  },
+  "healthPerformanceSection": "ULTRA & PERFORMANCE",
+  "@healthPerformanceSection": {
+    "description": "Section header for running, cycling, diving, and mobility telemetry."
+  },
+  "healthRunningPower": "Running Power",
+  "@healthRunningPower": {
+    "description": "Label for running power in watts."
+  },
+  "healthRunningSpeed": "Running Speed",
+  "@healthRunningSpeed": {
+    "description": "Label for running speed."
+  },
+  "healthStrideLength": "Stride Length",
+  "@healthStrideLength": {
+    "description": "Label for running stride length."
+  },
+  "healthVerticalOscillation": "Vertical Osc.",
+  "@healthVerticalOscillation": {
+    "description": "Label for running vertical oscillation."
+  },
+  "healthGroundContact": "Ground Contact",
+  "@healthGroundContact": {
+    "description": "Label for running ground contact time."
+  },
+  "healthCyclingPower": "Cycling Power",
+  "@healthCyclingPower": {
+    "description": "Label for cycling power in watts."
+  },
+  "healthCyclingSpeed": "Cycling Speed",
+  "@healthCyclingSpeed": {
+    "description": "Label for cycling speed."
+  },
+  "healthCyclingCadence": "Cadence",
+  "@healthCyclingCadence": {
+    "description": "Label for cycling cadence in rpm."
+  },
+  "healthCyclingFtp": "Cycling FTP",
+  "@healthCyclingFtp": {
+    "description": "Label for functional threshold power."
+  },
+  "healthUnderwaterDepth": "Underwater Depth",
+  "@healthUnderwaterDepth": {
+    "description": "Label for Apple Watch Ultra underwater depth."
+  },
+  "healthWaterTemp": "Water Temp",
+  "@healthWaterTemp": {
+    "description": "Label for Apple Watch Ultra water temperature."
+  },
+  "healthWalkingSpeed": "Walking Speed",
+  "@healthWalkingSpeed": {
+    "description": "Label for walking speed."
+  },
+  "healthStepLength": "Step Length",
+  "@healthStepLength": {
+    "description": "Label for walking step length."
+  },
+  "healthWalkingSteadiness": "Steadiness",
+  "@healthWalkingSteadiness": {
+    "description": "Label for walking steadiness."
+  },
+  "healthWalkingAsymmetry": "Asymmetry",
+  "@healthWalkingAsymmetry": {
+    "description": "Label for walking asymmetry percentage."
+  },
+  "healthDoubleSupport": "Double Support",
+  "@healthDoubleSupport": {
+    "description": "Label for walking double support percentage."
+  },
+  "healthSixMinWalk": "6-Min Walk",
+  "@healthSixMinWalk": {
+    "description": "Label for six-minute walk test distance."
+  },
+  "healthAfibBurden": "AFib Burden",
+  "@healthAfibBurden": {
+    "description": "Label for atrial fibrillation burden."
+  },
+  "healthWorkoutEffort": "Workout Effort",
+  "@healthWorkoutEffort": {
+    "description": "Label for watchOS workout effort score."
+  },
+  "healthExportGpx": "Export GPX",
+  "@healthExportGpx": {
+    "description": "Button label to export a workout GPS route as GPX."
+  },
+  "healthRoutePoints": "{count} GPS pts",
+  "@healthRoutePoints": {
+    "description": "Count of recorded GPS points in a workout route.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "healthElevationGain": "↑ {meters} m",
+  "@healthElevationGain": {
+    "description": "Cumulative elevation gain along a workout route.",
+    "placeholders": {
+      "meters": { "type": "String" }
+    }
+  },
+  "healthHeight": "Height",
+  "@healthHeight": {
+    "description": "Label for body height measurement."
+  },
+  "healthBmi": "BMI",
+  "@healthBmi": {
+    "description": "Label for body mass index measurement."
+  },
+  "healthLeanBodyMass": "Lean Body Mass",
+  "@healthLeanBodyMass": {
+    "description": "Label for lean body mass measurement."
+  },
+  "healthMoveTime": "Move Time",
+  "@healthMoveTime": {
+    "description": "Label for daily move time duration."
+  },
+  "healthCyclingDistance": "Cycling",
+  "@healthCyclingDistance": {
+    "description": "Label for daily cycling distance."
+  },
+  "healthSwimmingDistance": "Swimming",
+  "@healthSwimmingDistance": {
+    "description": "Label for daily swimming distance."
+  },
+  "healthAlertHighHr": "High HR ×{count}",
+  "@healthAlertHighHr": {
+    "description": "High heart rate alert count over 7 days.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "healthAlertLowHr": "Low HR ×{count}",
+  "@healthAlertLowHr": {
+    "description": "Low heart rate alert count over 7 days.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "healthAlertIrregularRhythm": "Irregular Rhythm ×{count}",
+  "@healthAlertIrregularRhythm": {
+    "description": "Irregular heart rhythm alert count over 7 days.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "healthAlertSleepApnea": "Sleep Apnea ×{count}",
+  "@healthAlertSleepApnea": {
+    "description": "Sleep apnea alert count over 7 days.",
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "noMatchingApps": "No matching apps",
+  "@noMatchingApps": {
+    "description": "Shown when notification app search/filter returns no matches."
+  },
+  "noMatchingWatchFaces": "No matching watch faces",
+  "@noMatchingWatchFaces": {
+    "description": "Shown when watch face gallery search returns no matches."
+  },
+  "noMatchingItems": "No matching options",
+  "@noMatchingItems": {
+    "description": "Shown when a searchable option picker returns no matches."
+  },
+  "forgetSavedWatch": "Remove Saved Watch",
+  "@forgetSavedWatch": {
+    "description": "Destructive button to clear a previously paired Apple Watch from this device."
+  },
+  "forgetSavedWatchDetail": "Removes the saved watch pairing and keys from this device so you can pair again. If the watch still shows paired, erase or unpair it on the watch too.",
+  "@forgetSavedWatchDetail": {
+    "description": "Confirmation dialog message before removing the saved watch pairing."
+  },
+  "forgetSavedWatchAction": "Remove Watch",
+  "@forgetSavedWatchAction": {
+    "description": "Destructive confirmation action to remove the saved watch pairing."
   }
 }

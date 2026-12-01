@@ -104,6 +104,29 @@ class _WatchTelemetryPanelState extends State<WatchTelemetryPanel> {
     super.dispose();
   }
 
+  (IconData, Color) _batteryVisual(WatchTelemetry telemetry, bool fresh) {
+    final level = telemetry.batteryLevel;
+    if (level == null) {
+      return (CupertinoIcons.battery_empty, IosColors.systemGray);
+    }
+    if (telemetry.isCharging == true) {
+      return (CupertinoIcons.battery_charging, IosColors.systemGreen);
+    }
+    final color = !fresh
+        ? IosColors.systemGray
+        : level <= 20
+        ? IosColors.systemRed
+        : level <= 40
+        ? IosColors.systemYellow
+        : IosColors.systemGreen;
+    final icon = level >= 85
+        ? CupertinoIcons.battery_100
+        : level >= 45
+        ? CupertinoIcons.battery_75_percent
+        : CupertinoIcons.battery_25_percent;
+    return (icon, color);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
@@ -127,47 +150,113 @@ class _WatchTelemetryPanelState extends State<WatchTelemetryPanel> {
         : telemetry.isCharging!
         ? s.charging
         : s.notCharging;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          telemetry.batteryLevel == null
-              ? s.battery2
-              : s.batteryReading(
-                  (fresh ? s.battery3 : s.lastBattery).toString(),
-                  (telemetry.batteryLevel).toString(),
-                  (charging).toString(),
-                ),
-          style: TextStyle(
-            color: fresh ? IosColors.label : IosColors.secondaryLabel,
-            fontSize: 13,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          widget.connected ? updated : s.noConnectionToWatch,
-          style: const TextStyle(color: IosColors.secondaryLabel, fontSize: 12),
+    final (batteryIcon, batteryColor) = _batteryVisual(telemetry, fresh);
+    final waiting = _pendingSince != null;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+      decoration: BoxDecoration(
+        color: IosColors.secondaryGroupedBackground,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+        Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: batteryColor.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(batteryIcon, size: 19, color: batteryColor),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    telemetry.batteryLevel == null
+                        ? s.battery2
+                        : s.batteryReading(
+                            (fresh ? s.battery3 : s.lastBattery).toString(),
+                            (telemetry.batteryLevel).toString(),
+                            (charging).toString(),
+                          ),
+                    style: TextStyle(
+                      color: fresh ? IosColors.label : IosColors.secondaryLabel,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: -0.24,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.connected ? updated : s.noConnectionToWatch,
+                    style: const TextStyle(
+                      color: IosColors.secondaryLabel,
+                      fontSize: 12,
+                      letterSpacing: -0.05,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
         if (_result != null)
-          Text(
-            _result!,
-            style: const TextStyle(
-              color: IosColors.secondaryLabel,
-              fontSize: 12,
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              _result!,
+              style: const TextStyle(
+                color: IosColors.secondaryLabel,
+                fontSize: 12,
+              ),
             ),
           ),
-        CupertinoButton(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          minimumSize: const Size(44, 44),
-          onPressed: widget.connected && !_sending && _pendingSince == null
-              ? _refresh
-              : null,
-          child: Text(
-            _pendingSince != null ? s.waitingForWatchReply : s.refreshData,
-            style: const TextStyle(fontSize: 14),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: CupertinoButton(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            minimumSize: const Size(44, 44),
+            onPressed: widget.connected && !_sending && !waiting
+                ? _refresh
+                : null,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (waiting) ...[
+                  const CupertinoActivityIndicator(radius: 7),
+                  const SizedBox(width: 8),
+                ] else ...[
+                  Icon(
+                    CupertinoIcons.arrow_clockwise,
+                    size: 14,
+                    color: widget.connected && !_sending
+                        ? IosColors.systemOrange
+                        : IosColors.tertiaryLabel,
+                  ),
+                  const SizedBox(width: 5),
+                ],
+                Text(
+                  waiting ? s.waitingForWatchReply : s.refreshData,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ],
+      ),
     );
   }
 }

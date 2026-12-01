@@ -84,37 +84,39 @@ final class NativeMonogramSyncController extends ChangeNotifier {
     _observation = observation;
     notifyListeners();
     unawaited(
-      _enqueue(() async {
-        final mirror = _baseline, native = _observation;
-        final intent = _intents[mirror?.pair];
-        if (_disposed ||
-            mirror == null ||
-            intent == null ||
-            intent.state == MonogramSyncState.confirmed ||
-            !native.received ||
-            native.pair != mirror.pair ||
-            native.epoch != intent.epoch ||
-            native.epoch != mirror.epoch ||
-            native.text != intent.text ||
-            native.observedAt! < intent.at ||
-            native.sourceTimestamp! < intent.minimumSource ||
-            !mirror.canWrite(_now()) ||
-            mirror.origin != 'REMOTE' ||
-            mirror.text != native.text ||
-            mirror.sourceTimestamp != native.sourceTimestamp) {
-          return;
-        }
-        // An old matching value is not an echo: every write advances its baseline clock.
-        if (intent.previousSource != null &&
-            native.sourceTimestamp! <= intent.previousSource!) {
-          return;
-        }
-        await _commit({
-          ..._intents,
-          mirror.pair: intent.copy(state: MonogramSyncState.confirmed),
-        });
-      }).catchError((Object _) {}),
+      _enqueue(_reconcileCurrentObservation).catchError((Object _) {}),
     );
+  }
+
+  Future<void> _reconcileCurrentObservation() async {
+    final mirror = _baseline, native = _observation;
+    final intent = _intents[mirror?.pair];
+    if (_disposed ||
+        mirror == null ||
+        intent == null ||
+        intent.state == MonogramSyncState.confirmed ||
+        !native.received ||
+        native.pair != mirror.pair ||
+        native.epoch != intent.epoch ||
+        native.epoch != mirror.epoch ||
+        native.text != intent.text ||
+        native.observedAt! < intent.at ||
+        native.sourceTimestamp! < intent.minimumSource ||
+        !mirror.canWrite(_now()) ||
+        mirror.origin != 'REMOTE' ||
+        mirror.text != native.text ||
+        mirror.sourceTimestamp != native.sourceTimestamp) {
+      return;
+    }
+    // An old matching value is not an echo: every write advances its baseline clock.
+    if (intent.previousSource != null &&
+        native.sourceTimestamp! <= intent.previousSource!) {
+      return;
+    }
+    await _commit({
+      ..._intents,
+      mirror.pair: intent.copy(state: MonogramSyncState.confirmed),
+    });
   }
 
   Future<MonogramReceipt> update(String text, NativeMonogramMirror baseline) =>
@@ -124,8 +126,14 @@ final class NativeMonogramSyncController extends ChangeNotifier {
             !_current(baseline)) {
           return (status: 'REJECTED', requestId: null);
         }
-        if (!_intents.containsKey(baseline.pair) && _intents.length >= 8) {
-          throw StateError('Too many pending Watch targets.');
+        var baseIntents = _intents;
+        if (!baseIntents.containsKey(baseline.pair) && baseIntents.length >= 8) {
+          final pruned = Map<String, _Intent>.of(baseIntents)
+            ..removeWhere((_, v) => v.state == MonogramSyncState.confirmed);
+          if (pruned.length >= 8) {
+            throw StateError('Too many pending Watch targets.');
+          }
+          baseIntents = pruned;
         }
         final at = _now();
         final intent = _Intent(
@@ -137,7 +145,7 @@ final class NativeMonogramSyncController extends ChangeNotifier {
           null,
           MonogramSyncState.uncertain,
         );
-        await _commit({..._intents, baseline.pair: intent});
+        await _commit({...baseIntents, baseline.pair: intent});
         if (_disposed || !_current(baseline)) {
           return (status: 'REJECTED', requestId: null);
         }
@@ -164,7 +172,7 @@ final class NativeMonogramSyncController extends ChangeNotifier {
           ),
         });
         // Reconcile a native observation that arrived before the queue receipt.
-        observe(_baseline, _observation);
+        await _reconcileCurrentObservation();
         return receipt;
       });
 

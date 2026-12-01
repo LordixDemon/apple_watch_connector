@@ -37,7 +37,11 @@ final class NativeComplicationPresentation {
     }
   }
 
-  static Future<void> load() => _loading ??= _load();
+  static Future<void> load() =>
+      _loading ??= _load().catchError((Object e, StackTrace st) {
+        _loading = null;
+        Error.throwWithStackTrace(e, st);
+      });
   static Future<void> _load() async {
     final raw = await rootBundle.loadString(
       'assets/native_faces/complication_labels.json',

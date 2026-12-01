@@ -4,6 +4,7 @@ import '../../controllers/native_face_controller.dart';
 import '../../l10n/strings.dart';
 import '../../services/native_gallery_collections.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/apple_watch_case_frame.dart';
 import 'native_gallery_card.dart';
 
 /// NanoFaceGallery's AllFacesLink opens a separate alphabetized GalleryGrid.
@@ -59,62 +60,73 @@ class _NativeFaceGridScreenState extends State<NativeFaceGridScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => CupertinoPageScaffold(
-    backgroundColor: IosColors.systemBackground,
-    navigationBar: CupertinoNavigationBar(
+  Widget build(BuildContext context) {
+    final finish = AppleWatchFinish.maybeOf(context);
+    return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
-      middle: Text(Strings.current.nativeFaceAllWatchFaces),
-    ),
-    child: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          const spacing = 16.0;
-          final available = math.max(1.0, constraints.maxWidth - 32);
-          final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
-          final columns = ((available + spacing) / (128 * scale + spacing))
-              .floor()
-              .clamp(1, 6);
-          final cellWidth = (available - spacing * (columns - 1)) / columns;
-          final cardWidth = math.min(144.0, cellWidth);
-          final height =
-              cardWidth * 1.22 +
-              8 +
-              NativeGalleryCard.labelHeight(context, _variants, cardWidth);
-          return GridView.builder(
-            key: const ValueKey('native-all-faces-grid'),
-            padding: const EdgeInsets.all(16),
-            itemCount: _variants.length,
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              crossAxisSpacing: spacing,
-              mainAxisSpacing: 24,
-              mainAxisExtent: height,
-            ),
-            itemBuilder: (context, index) {
-              final variant = _variants[index];
-              Widget card() => Align(
-                alignment: Alignment.topCenter,
-                child: NativeGalleryCard(
-                  key: ValueKey('native-all-face-$index'),
-                  variant: variant,
-                  width: cardWidth,
-                  onPressed:
-                      !variant.template.requiresPhotos ||
-                          widget.controller.canMutate
-                      ? () => widget.onSelect(variant)
-                      : null,
-                ),
-              );
-              return variant.template.requiresPhotos
-                  ? ListenableBuilder(
-                      listenable: widget.controller,
-                      builder: (_, _) => card(),
-                    )
-                  : card();
-            },
-          );
-        },
+      navigationBar: CupertinoNavigationBar(
+        backgroundColor: IosColors.barBackground,
+        border: const Border(
+          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
+        ),
+        middle: Text(
+          Strings.of(context).nativeFaceAllWatchFaces,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
-    ),
-  );
+      child: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 16.0;
+            final available = math.max(1.0, constraints.maxWidth - 32);
+            final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
+            final columns = ((available + spacing) / (128 * scale + spacing))
+                .floor()
+                .clamp(1, 6);
+            final cellWidth = (available - spacing * (columns - 1)) / columns;
+            final cardWidth = math.min(144.0, cellWidth);
+            final height =
+                NativeGalleryCard.previewHeight(cardWidth) +
+                10 +
+                NativeGalleryCard.labelHeight(context, _variants, cardWidth);
+            return GridView.builder(
+              key: const ValueKey('native-all-faces-grid'),
+              padding: const EdgeInsets.all(16),
+              itemCount: _variants.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                crossAxisSpacing: spacing,
+                mainAxisSpacing: 22,
+                mainAxisExtent: height,
+              ),
+              itemBuilder: (context, index) {
+                final variant = _variants[index];
+                Widget card() => Align(
+                  alignment: Alignment.topCenter,
+                  child: NativeGalleryCard(
+                    key: ValueKey('native-all-face-$index'),
+                    variant: variant,
+                    width: cardWidth,
+                    finish: finish,
+                    onPressed:
+                        !variant.template.requiresPhotos ||
+                            widget.controller.canMutate
+                        ? () => widget.onSelect(variant)
+                        : null,
+                  ),
+                );
+                return variant.template.requiresPhotos
+                    ? ListenableBuilder(
+                        listenable: widget.controller,
+                        builder: (_, _) => card(),
+                      )
+                    : card();
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
 }

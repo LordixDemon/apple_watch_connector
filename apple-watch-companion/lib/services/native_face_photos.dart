@@ -25,26 +25,27 @@ abstract final class NativeFacePhotos {
       );
     }
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    final codec = await ui.instantiateImageCodecWithSize(
-      buffer,
-      getTargetSize: (w, h) {
-        if (w <= 0 ||
-            h <= 0 ||
-            w.toDouble() / h > 32 ||
-            h.toDouble() / w > 32) {
-          throw const FormatException('Unsupported image dimensions.');
-        }
-        final scale = math.min(1.0, 1536 / math.max(w, h));
-        return ui.TargetImageSize(
-          width: math.max(1, (w * scale).round()),
-          height: math.max(1, (h * scale).round()),
-        );
-      },
-    );
+    ui.ImageDescriptor? descriptor;
+    ui.Codec? codec;
     try {
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final w = descriptor.width, h = descriptor.height;
+      if (w <= 0 ||
+          h <= 0 ||
+          w.toDouble() / h > 32 ||
+          h.toDouble() / w > 32) {
+        throw const FormatException('Unsupported image dimensions.');
+      }
+      final scale = math.min(1.0, 1536 / math.max(w, h));
+      codec = await descriptor.instantiateCodec(
+        targetWidth: math.max(1, (w * scale).round()),
+        targetHeight: math.max(1, (h * scale).round()),
+      );
       return (await codec.getNextFrame()).image;
     } finally {
-      codec.dispose();
+      codec?.dispose();
+      descriptor?.dispose();
+      buffer.dispose();
     }
   }
 

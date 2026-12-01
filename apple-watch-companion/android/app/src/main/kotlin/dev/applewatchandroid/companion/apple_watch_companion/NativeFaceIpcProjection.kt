@@ -20,8 +20,7 @@ internal object NativeFaceIpcProjection {
                 put(key, data.getBoolean(key))
             }
             put("faceCollectionOrder", data.getStringArrayList("faceCollectionOrder") ?: arrayListOf<String>())
-            @Suppress("DEPRECATION")
-            val rows = data.getParcelableArrayList<Bundle>("faceCollectionFaces") ?: arrayListOf()
+            val rows = BridgeStateProjection.getBundleList(data, "faceCollectionFaces") ?: arrayListOf()
             put("faceCollectionFaces", rows.map { row -> mapOf(
                 "id" to (row.getString("id") ?: ""), "bundle" to (row.getString("bundle") ?: ""),
                 "configurationBytes" to row.getInt("configurationBytes"),
