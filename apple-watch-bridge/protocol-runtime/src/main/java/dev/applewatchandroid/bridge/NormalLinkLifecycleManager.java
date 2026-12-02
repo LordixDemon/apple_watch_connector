@@ -1059,6 +1059,19 @@ final class NormalLinkLifecycleManager {
                     log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by setup target.");
                     return report;
                 }
+                if (session.activePairingSessionRecord != null
+                        && session.activePairingSessionRecord.isLegacyStrategy()
+                        && report.legacySetup != null
+                        && report.legacySetup.effectiveStrategy()
+                                == session.activePairingSessionRecord.pairingStrategy().wireId()
+                        && report.rssi >= -70) {
+                    log(String.format(
+                            Locale.US,
+                            "[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by legacy S%d setup beacon (rssi=%d).",
+                            report.legacySetup.effectiveStrategy(),
+                            report.rssi));
+                    return report;
+                }
             }
         }
         throw new HostException(

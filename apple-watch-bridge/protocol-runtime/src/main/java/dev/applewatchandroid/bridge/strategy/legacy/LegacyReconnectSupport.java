@@ -1,6 +1,7 @@
 package dev.applewatchandroid.bridge.strategy.legacy;
 
 import dev.applewatchandroid.bridge.BluetoothBondSecretRecord;
+import dev.applewatchandroid.bridge.BridgeClock;
 import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.HostException;
 import dev.applewatchandroid.bridge.PairingSessionRecord;
@@ -18,10 +19,13 @@ import java.util.Locale;
  * Shared reconnect support for persisted legacy Strategies 1, 2, and 3.
  *
  * <p>Crucially passes persisted {@code SC=0} {@code EDIV} and 8-byte {@code Rand} (or
- * {@code 0/0} for {@code SC=1}) into {@code HCI_LE_Start_Encryption}, then reopens
- * {@code com.apple.ids} ({@code 0x0003}) or {@code terminusLink} ({@code 0x0002}).</p>
+ * {@code 0/0} for {@code SC=1}) into {@code HCI_LE_Start_Encryption} after a brief post-connect
+ * settle window, negotiates LE 2M PHY / DLE parameters, then reopens {@code com.apple.ids}
+ * ({@code 0x0003}) with the full UTun TCP + IDS session or {@code terminusLink} ({@code 0x0002}).</p>
  */
 public final class LegacyReconnectSupport {
+    private static final long PRE_ENCRYPT_SETTLE_MS = 150L;
+
     private LegacyReconnectSupport() {
     }
 
@@ -41,16 +45,26 @@ public final class LegacyReconnectSupport {
             boolean sc = restored.smpSecureConnections();
             int ediv = sc ? 0 : restored.smpEdiv();
             rand = sc ? new byte[8] : restored.smpRand();
+            BridgeClock.sleep(PRE_ENCRYPT_SETTLE_MS);
+            ctx.transport().checkStop();
             ctx.ui().log(String.format(
                     Locale.US,
                     "[EXPERIMENTAL LEGACY] RECONNECT ENCRYPT: strategy=S%d sc=%s hasEdiv=%s; key/rand bytes logged=false.",
                     strategyId.wireId(), sc, ediv != 0));
-            ctx.transport().startLeEncryption(rand, ediv, ltk);
+            try {
+                ctx.transport().startLeEncryption(rand, ediv, ltk);
+            } catch (HostException encErr) {
+                throw new HostException(
+                        "LEGACY_RECONNECT_ENCRYPT_FAILED: " + encErr.getMessage(),
+                        encErr);
+            }
         } finally {
             Arrays.fill(bond, (byte) 0);
             if (ltk != null) Arrays.fill(ltk, (byte) 0);
             if (rand != null) Arrays.fill(rand, (byte) 0);
         }
+
+        ctx.transport().negotiateLeLinkParameters();
 
         BtClControlPlane btcl = new BtClControlPlane(ctx.mux());
         btcl.exchangeVersion(ctx.btClTimeoutMs());
@@ -82,7 +96,7 @@ public final class LegacyReconnectSupport {
                     BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID,
                     false,
                     ctx.btClTimeoutMs());
-            int frames = LegacyPairingSupport.observeIdsBtLinkWindow(ctx, ch);
+            int frames = LegacyPairingSupport.runIdsBtLinkSession(ctx, ch, restored, true);
             return ReconnectOutcome.success(
                     strategyId,
                     IdsLinkKind.IDS_BT_LINK,

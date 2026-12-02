@@ -136,6 +136,50 @@ public final class IdsControlChannelWireCodec {
         };
     }
 
+    /**
+     * Legacy-compatible control-channel payload decoder for watchOS 1–5 {@code IDSBTLink}
+     * UTun TCP streams where Hello TLVs 3/4/5 may be omitted and legacy control messages
+     * ({@code CloseChannel}, {@code CompressionRequest}, {@code FairPlay}, {@code OTR},
+     * {@code EncryptControlChannel}) must not poison the control stream.
+     */
+    static IdsControlChannelCodec.Message decodePayloadLegacyLenient(
+            byte[] payload) {
+        if (payload == null
+                || payload.length == 0
+                || payload.length > IdsControlChannelCodec.MAX_PAYLOAD_LENGTH) {
+            throw new IllegalArgumentException(
+                    "IDS control payload length is invalid");
+        }
+        int type = payload[0] & 0xff;
+        return switch (type) {
+            case IdsControlChannelCodec.TYPE_HELLO ->
+                    decodeLegacyHelloPayload(payload);
+            case IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL_FOR_DIRECT_MESSAGE -> {
+                try {
+                    yield parseSetupChannel(payload);
+                } catch (IllegalArgumentException legacyRelaxed) {
+                    yield new IdsControlChannelCodec.GenericControlMessage(type, payload);
+                }
+            }
+            case IdsControlChannelCodec.TYPE_SETUP_ENCRYPTED_CHANNEL -> {
+                try {
+                    yield parseSetupEncryptedChannel(payload);
+                } catch (IllegalArgumentException legacyRelaxed) {
+                    yield new IdsControlChannelCodec.GenericControlMessage(type, payload);
+                }
+            }
+            case IdsControlChannelCodec.TYPE_DIRECT_MSG_INFO -> {
+                try {
+                    yield parseDirectMsgInfo(payload);
+                } catch (IllegalArgumentException legacyRelaxed) {
+                    yield new IdsControlChannelCodec.GenericControlMessage(type, payload);
+                }
+            }
+            default -> new IdsControlChannelCodec.GenericControlMessage(type, payload);
+        };
+    }
+
     private static byte[] encodeHello(
             IdsControlChannelCodec.HelloMessage message) {
         message.requireValid();

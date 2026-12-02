@@ -607,7 +607,44 @@ final class PairedWatchReconnectFlow {
                      restored.peerProductType(),
                      restored.peerBuildVersion(),
                      LEGACY_POST_SMP_DIAGNOSTIC_WINDOW_MS)) {
-            ReconnectOutcome outcome = strategy.reconnect(ctx, restored);
+            ReconnectOutcome outcome;
+            try {
+                outcome = strategy.reconnect(ctx, restored);
+            } catch (HostException encOrLinkFailure) {
+                String msg = encOrLinkFailure.getMessage();
+                if (msg != null && msg.contains("LEGACY_RECONNECT_ENCRYPT_FAILED")) {
+                    log("[EXPERIMENTAL LEGACY] PAIRED RECONNECT: Encryption failed on candidate ("
+                            + safeMessage(encOrLinkFailure)
+                            + "); clearing stale peer address and retrying scan...");
+                    if (session.connectionHandle != -1) {
+                        try {
+                            session.sendCommandStatus(
+                                    HciCodec.OPCODE_DISCONNECT,
+                                    HciCodec.buildDisconnectParameters(session.connectionHandle));
+                            long disconnDeadline = BridgeClock.elapsedRealtime() + 1500;
+                            while (BridgeClock.elapsedRealtime() < disconnDeadline) {
+                                try {
+                                    HalTransportSession.Packet p = session.nextPacket(disconnDeadline);
+                                    if (p.kind == HalTransportSession.PacketKind.EVENT) {
+                                        HciCodec.DisconnectionComplete dc =
+                                                HciCodec.parseDisconnectionComplete(p.bytes);
+                                        if (dc != null && dc.connectionHandle == session.connectionHandle) {
+                                            break;
+                                        }
+                                    }
+                                } catch (Exception ignored) {
+                                    break;
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                        session.connectionHandle = -1;
+                    }
+                    session.peerConnectionAddress = null;
+                    return false;
+                }
+                throw encOrLinkFailure;
+            }
             if (mux.wasDisconnected()) {
                 session.connectionHandle = -1;
             }

@@ -4,6 +4,7 @@ import dev.applewatchandroid.bridge.BleSecureConnectionsCrypto;
 import dev.applewatchandroid.bridge.BluetoothSmpCodec;
 import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.IdsControlChannelCodec;
+import dev.applewatchandroid.bridge.IdsUtunPacketCodec;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
 
 import java.io.ByteArrayOutputStream;
@@ -54,6 +55,13 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
     private final SecureRandom rng = new SecureRandom();
 
     private boolean pairedReconnectMode;
+    private boolean utunTcpMode;
+    private int failNextReconnectEncryptionCount;
+    private BridgeCoreCodecs.ErtmLink idsPeerErtm;
+    private BridgeCoreCodecs.IdsBtLinkDecoder idsPeerStream;
+    private long watchTcpSeq = 0x1000L;
+    private long watchTcpAck;
+    private boolean watchHelloSentOnTcp;
     private byte[] localAddr;
     private BleSecureConnectionsCrypto.LocalOobMaterial watchEc;
     private byte[] preq;
@@ -77,6 +85,7 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
     public volatile int localKeysReceivedCount;
     public volatile boolean reconnectEncryptionVerified;
     public volatile int idsHelloSentCount;
+    public volatile int phoneHelloReceivedOnUtunCount;
     public volatile int terminusPreludeRepliedCount;
     public volatile int lastTerminusPreludeRemoteState = -1;
 
@@ -164,6 +173,14 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
         this.pairedReconnectMode = reconnectMode;
     }
 
+    public void setUtunTcpMode(boolean enabled) {
+        this.utunTcpMode = enabled;
+    }
+
+    public void setFailNextReconnectEncryptionCount(int count) {
+        this.failNextReconnectEncryptionCount = Math.max(0, count);
+    }
+
     public byte[] peerAddress() {
         return peerAddr.clone();
     }
@@ -196,6 +213,10 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
     public boolean onLeStartEncryption(
             FakeBluetoothController controller, int handle, byte[] rand, int ediv, byte[] ltk) {
         if (pairedReconnectMode) {
+            if (failNextReconnectEncryptionCount > 0) {
+                failNextReconnectEncryptionCount--;
+                return false;
+            }
             boolean match;
             if (secureConnections) {
                 match = ediv == 0 && Arrays.equals(rand, new byte[8]) && MessageDigest.isEqual(scLtk, ltk);
@@ -234,6 +255,8 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
             handleSmp(controller, handle, payload);
         } else if (cid == BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
             handleBtCl(controller, handle, payload);
+        } else if (cid == idsRemoteCid && utunTcpMode) {
+            handleIdsUtunErtm(controller, handle, payload);
         } else if (cid == terminusRemoteCid) {
             handleTerminusErtm(controller, handle, payload);
         }
@@ -414,16 +437,131 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                     BridgeCoreCodecs.buildBtClAcceptChannelPdu(btClVersion, feat, 0, cc.serviceId(), rspCid));
             if (cc.serviceId() == BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID) {
                 idsCompanionLocalCid = cc.requesterLocalCid();
-                byte[] hello = buildMinimalWatchOsHello(
-                        strategy == PairingStrategyId.SIMULTANEOUS_S1 ? "2.2" : "4.3.1",
-                        strategy == PairingStrategyId.SIMULTANEOUS_S1 ? "13V420" : "15T567",
-                        strategy == PairingStrategyId.SIMULTANEOUS_S1 ? "Watch1,2" : "Watch3,4");
-                byte[] idsPacket = BridgeCoreCodecs.encodeIdsBtLinkPacket(hello);
-                controller.sendAclToCompanion(handle, idsCompanionLocalCid,
-                        BridgeCoreCodecs.encodeErtmInformationFrame(idsCompanionLocalCid, 0, 0, idsPacket, false));
-                idsHelloSentCount++;
+                if (utunTcpMode) {
+                    if (idsPeerErtm != null) {
+                        idsPeerErtm.close();
+                    }
+                    idsPeerErtm = new BridgeCoreCodecs.ErtmLink(idsRemoteCid, idsCompanionLocalCid, false);
+                    idsPeerStream = new BridgeCoreCodecs.IdsBtLinkDecoder();
+                    watchTcpSeq = 0x1000L;
+                    watchTcpAck = 0L;
+                    watchHelloSentOnTcp = false;
+                    // Real Series 3 sends LMCommand + UTun 0x20 TCP SYN 1024->1024!
+                    sendIdsUtunPacket(controller, handle, new byte[]{0x41, 0x01, 0x02, 0x03});
+                    sendIdsUtunPacket(controller, handle, buildRawUtunTcp(
+                            IdsUtunPacketCodec.CONTROL_PORT, IdsUtunPacketCodec.CONTROL_PORT,
+                            watchTcpSeq, 0L, 0x02, new byte[0]));
+                    watchTcpSeq++;
+                } else {
+                    byte[] hello = buildMinimalWatchOsHello(
+                            strategy == PairingStrategyId.SIMULTANEOUS_S1 ? "2.2" : "4.3.1",
+                            strategy == PairingStrategyId.SIMULTANEOUS_S1 ? "13V420" : "15T567",
+                            strategy == PairingStrategyId.SIMULTANEOUS_S1 ? "Watch1,2" : "Watch3,4");
+                    byte[] idsPacket = BridgeCoreCodecs.encodeIdsBtLinkPacket(hello);
+                    controller.sendAclToCompanion(handle, idsCompanionLocalCid,
+                            BridgeCoreCodecs.encodeErtmInformationFrame(idsCompanionLocalCid, 0, 0, idsPacket, false));
+                    idsHelloSentCount++;
+                }
             }
         }
+    }
+
+    private void handleIdsUtunErtm(FakeBluetoothController controller, int handle, byte[] payload) {
+        if (idsPeerErtm == null || idsPeerStream == null) {
+            return;
+        }
+        try (BridgeCoreCodecs.ErtmInbound in = idsPeerErtm.accept(payload)) {
+            for (byte[] ctrl : in.immediateOutboundFrames()) {
+                controller.sendAclToCompanion(handle, idsCompanionLocalCid, ctrl);
+            }
+            if (in.acknowledgementRecommended()) {
+                controller.sendAclToCompanion(handle, idsCompanionLocalCid, idsPeerErtm.buildAcknowledgementFrame());
+            }
+            for (byte[] sdu : in.deliveredSdus()) {
+                for (BridgeCoreCodecs.IdsBtLinkPacket pkt : idsPeerStream.push(sdu)) {
+                    try (IdsUtunPacketCodec.DecodedPacket decoded = IdsUtunPacketCodec.decode(pkt.payload())) {
+                        if (decoded.kind != IdsUtunPacketCodec.Kind.TCP) {
+                            continue;
+                        }
+                        byte[] ipv6 = decoded.syntheticIpv6Packet();
+                        int tcpOff = 40;
+                        int dataOff = ((ipv6[tcpOff + 12] & 0xF0) >>> 4) * 4;
+                        long peerSeq = readU32(ipv6, tcpOff + 4);
+                        int flags = decoded.tcpFlags;
+                        int appLen = ipv6.length - (tcpOff + dataOff);
+                        if ((flags & 0x12) == 0x12 && !watchHelloSentOnTcp) {
+                            // Phone sent SYN+ACK -> Watch replies ACK + Watch Hello!
+                            watchTcpAck = (peerSeq + 1L) & 0xFFFF_FFFFL;
+                            sendIdsUtunPacket(controller, handle, buildRawUtunTcp(
+                                    1024, 1024, watchTcpSeq, watchTcpAck, 0x10, new byte[0]));
+                            byte[] watchHello = buildMinimalWatchOsHello("4.3.1", "15T567", "Watch3,1");
+                            byte[] framedHello = new byte[2 + watchHello.length];
+                            framedHello[0] = (byte) ((watchHello.length >>> 8) & 0xFF);
+                            framedHello[1] = (byte) (watchHello.length & 0xFF);
+                            System.arraycopy(watchHello, 0, framedHello, 2, watchHello.length);
+                            sendIdsUtunPacket(controller, handle, buildRawUtunTcp(
+                                    1024, 1024, watchTcpSeq, watchTcpAck, 0x18, framedHello));
+                            watchTcpSeq = (watchTcpSeq + framedHello.length) & 0xFFFF_FFFFL;
+                            watchHelloSentOnTcp = true;
+                            idsHelloSentCount++;
+                        } else if (appLen > 2) {
+                            // Phone sent framed control message (Hello)!
+                            watchTcpAck = (peerSeq + appLen) & 0xFFFF_FFFFL;
+                            sendIdsUtunPacket(controller, handle, buildRawUtunTcp(
+                                    1024, 1024, watchTcpSeq, watchTcpAck, 0x10, new byte[0]));
+                            if ((ipv6[tcpOff + dataOff + 2] & 0xFF) == IdsControlChannelCodec.TYPE_HELLO) {
+                                phoneHelloReceivedOnUtunCount++;
+                                // End virtual test session cleanly so HalTransportSession exits hold loop.
+                                controller.emitDisconnect(handle, 0x13);
+                            }
+                        }
+                    } finally {
+                        pkt.wipe();
+                    }
+                }
+            }
+        }
+    }
+
+    private void sendIdsUtunPacket(FakeBluetoothController controller, int handle, byte[] utunPayload) {
+        byte[] idsPacket = BridgeCoreCodecs.encodeIdsBtLinkPacket(utunPayload);
+        byte[] ertm = idsPeerErtm.sendInformation(idsPacket);
+        controller.sendAclToCompanion(handle, idsCompanionLocalCid, ertm);
+    }
+
+    private static byte[] buildRawUtunTcp(
+            int srcPort, int dstPort, long seq, long ack, int flags, byte[] body) {
+        byte[] out = new byte[1 + 20 + body.length];
+        out[0] = IdsUtunPacketCodec.HEADER_TCP_UNCOMPRESSED;
+        out[1] = (byte) ((srcPort >>> 8) & 0xFF);
+        out[2] = (byte) (srcPort & 0xFF);
+        out[3] = (byte) ((dstPort >>> 8) & 0xFF);
+        out[4] = (byte) (dstPort & 0xFF);
+        writeU32(out, 5, seq);
+        writeU32(out, 9, ack);
+        out[13] = 0x50; // data offset = 5 (20 bytes)
+        out[14] = (byte) (flags & 0xFF);
+        out[15] = (byte) 0xFF;
+        out[16] = (byte) 0xFF;
+        System.arraycopy(body, 0, out, 21, body.length);
+        int csum = IdsUtunPacketCodec.computeTcp6ZeroPseudoChecksum(out, 1, 20 + body.length);
+        out[17] = (byte) ((csum >>> 8) & 0xFF);
+        out[18] = (byte) (csum & 0xFF);
+        return out;
+    }
+
+    private static long readU32(byte[] b, int off) {
+        return ((b[off] & 0xFFL) << 24)
+                | ((b[off + 1] & 0xFFL) << 16)
+                | ((b[off + 2] & 0xFFL) << 8)
+                | (b[off + 3] & 0xFFL);
+    }
+
+    private static void writeU32(byte[] b, int off, long v) {
+        b[off] = (byte) ((v >>> 24) & 0xFF);
+        b[off + 1] = (byte) ((v >>> 16) & 0xFF);
+        b[off + 2] = (byte) ((v >>> 8) & 0xFF);
+        b[off + 3] = (byte) (v & 0xFF);
     }
 
     private void handleTerminusErtm(FakeBluetoothController controller, int handle, byte[] payload) {

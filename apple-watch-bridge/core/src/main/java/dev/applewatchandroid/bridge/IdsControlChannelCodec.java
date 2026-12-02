@@ -487,10 +487,23 @@ public final class IdsControlChannelCodec {
 
     static final class StreamDecoder
             implements AutoCloseable {
+        private final boolean legacyLenient;
         private byte[] buffer =
                 new byte[0];
         private boolean poisoned;
         private boolean closed;
+
+        StreamDecoder() {
+            this(false);
+        }
+
+        private StreamDecoder(boolean legacyLenient) {
+            this.legacyLenient = legacyLenient;
+        }
+
+        static StreamDecoder legacyLenient() {
+            return new StreamDecoder(true);
+        }
 
         synchronized List<Message> push(
                 byte[] tcpBytes) {
@@ -549,8 +562,9 @@ public final class IdsControlChannelCodec {
                                             + frameLength);
                     try {
                         output.add(
-                                decodePayload(
-                                        payload));
+                                legacyLenient
+                                        ? IdsControlChannelWireCodec.decodePayloadLegacyLenient(payload)
+                                        : decodePayload(payload));
                     } finally {
                         IdsControlChannelWireCodec.wipe(payload);
                     }

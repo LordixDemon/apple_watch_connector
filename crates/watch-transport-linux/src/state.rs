@@ -527,6 +527,28 @@ impl State {
         if line.contains("PIN_REQUIRED:") || line.contains("LEGACY_PIN_PROMPT_V1:") {
             self.phase = "PIN_REQUIRED".into();
         }
+        if line.contains("IDSBTLink HELLO RX:")
+            && let Some(model) = find_prefixed_marker(line, "model=")
+                .and_then(|rest| rest.split_whitespace().next())
+                .filter(|m| {
+                    m.starts_with("Watch")
+                        && m.len() <= 24
+                        && !m.chars().any(char::is_control)
+                })
+        {
+            self.product = Some(model.to_owned());
+        }
+        if line.contains("IDSBTLink REOPENED:") || line.contains("PAIRED RECONNECT PASS:") {
+            if ["CONNECTING", "PAIRING_SECURITY", "RECONNECTING"].contains(&self.phase.as_str()) {
+                self.phase = "CONFIGURING".into();
+            }
+        }
+        if line.contains("IDSBTLink DATA CHANNEL READY:") {
+            self.ids_ready = true;
+            if !self.ready && self.phase != "ACTIVATION_INPUT" {
+                self.phase = "IDS".into();
+            }
+        }
         if line.contains("PBBRIDGE ACTIVATION FAILED RX:") {
             self.phase = "ACTIVATION_REJECTED".into();
             self.error =
@@ -1090,5 +1112,42 @@ mod tests {
         state.phase = "PAIRING_SECURITY".into();
         state.observe("LEGACY_PIN_PROMPT_V1: [EXPERIMENTAL] Enter 6-digit passcode shown on Apple Watch via PIN:XXXXXX.");
         assert_eq!(state.phase, "PIN_REQUIRED");
+    }
+
+    #[test]
+    fn legacy_ids_bt_link_utun_milestones_advance_phase_and_model_without_faking_ready() {
+        let mut state = State {
+            phase: "PAIRING_SECURITY".into(),
+            ..State::default()
+        };
+        state.observe("PAIRING_STRATEGY_V1:2");
+        state.observe(
+            "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink HELLO RX: product=Watch OS version=4.3.1 build=15T567 model=Watch3,1 ctrlVer=1 pairingProto=6 compat=1..6; payload bytes logged=false.",
+        );
+        state.observe("WATCH_SETUP_PHASE_V1:CONFIGURING");
+        assert_eq!(state.pairing_strategy, Some(2));
+        assert_eq!(state.product.as_deref(), Some("Watch3,1"));
+        assert_eq!(state.phase, "CONFIGURING");
+        assert!(!state.ids_ready);
+        assert!(!state.ready);
+
+        state.observe(
+            "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink DATA CHANNEL READY: name=UTunDelivery-Default-Urgent-D localPort=1025 remotePort=4100 handshakeVer=1",
+        );
+        assert!(state.ids_ready);
+        assert_eq!(state.phase, "IDS");
+        assert!(!state.ready);
+        assert!(!state.activated);
+        assert!(!state.verified);
+
+        let mut reconnect = State {
+            phase: "CONNECTING".into(),
+            ..State::default()
+        };
+        reconnect.observe(
+            "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S2 localCID=0x0042 remoteCID=0x0104 fcs=false.",
+        );
+        assert_eq!(reconnect.phase, "CONFIGURING");
+        assert!(!reconnect.ready);
     }
 }

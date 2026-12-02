@@ -37,6 +37,10 @@ public interface HciTransport {
 
     void startLeEncryption(byte[] rand, int ediv, byte[] longTermKey) throws Exception;
 
+    /** Best-effort LE 2M PHY and Data Length Extension negotiation after connect/encryption. */
+    default void negotiateLeLinkParameters() throws Exception {
+    }
+
     /**
      * Enables Server-to-Client ATT response pass-through on the fixed-channel router
      * until the returned scope is closed.

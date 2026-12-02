@@ -63,7 +63,15 @@ final class HalHciTransportAdapter implements HciTransport {
 
     @Override
     public void sendL2cap(int cid, byte[] payload, String label) throws Exception {
-        session.sendL2cap(cid, payload, label);
+        try {
+            session.sendL2cap(cid, payload, label);
+        } catch (IllegalStateException disconnectedRace) {
+            if (disconnectedRace.getMessage() != null
+                    && disconnectedRace.getMessage().contains("without configured live connection")) {
+                throw new HostException("Watch disconnected before L2CAP send (" + label + ")", disconnectedRace);
+            }
+            throw disconnectedRace;
+        }
     }
 
     @Override
@@ -93,6 +101,13 @@ final class HalHciTransportAdapter implements HciTransport {
     @Override
     public void startLeEncryption(byte[] rand, int ediv, byte[] longTermKey) throws Exception {
         session.startLeEncryption(rand, ediv, longTermKey);
+    }
+
+    @Override
+    public void negotiateLeLinkParameters() throws Exception {
+        if (session.connectionHandle >= 0) {
+            session.negotiateLeLinkParameters(session.connectionHandle);
+        }
     }
 
     @Override

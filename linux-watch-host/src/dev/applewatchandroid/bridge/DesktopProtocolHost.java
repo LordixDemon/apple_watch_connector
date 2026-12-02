@@ -233,6 +233,7 @@ final class DesktopProtocolHost {
             String id = OperationalSessionPolicy.pairingId(parsed);
             System.out.println("LINUX_PAIR_ID_V1:" + id);
             System.out.println("LINUX_RECORD_STATE_V1:" + parsed.state());
+            System.out.println("PAIRING_STRATEGY_V1:" + parsed.pairingStrategy().wireId());
             String operational = OperationalSessionPolicy.mayUseOperationalMode(parsed.state(), id,
                     secrets.ownerConfirmedPair(), false, parsed.hasObservedSetupEvidence()) ? id : null;
             if (!restored.offer(bytes)) throw new IllegalStateException("Restore queue unavailable");

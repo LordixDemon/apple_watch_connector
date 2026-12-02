@@ -61,17 +61,24 @@ public final class BtClControlPlane {
         try {
             mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, versionTx, "BT_CL VERSION");
             long deadline = BridgeClock.elapsedRealtime() + Math.max(0L, timeoutMs);
+            long nextRetransmitAt = BridgeClock.elapsedRealtime() + RETRANSMIT_INTERVAL_MS;
             while (true) {
-                long remaining = deadline - BridgeClock.elapsedRealtime();
-                if (remaining <= 0) {
+                long now = BridgeClock.elapsedRealtime();
+                if (now >= deadline) {
                     throw new HostException("Timed out waiting for BT_CL VERSION_INFO");
                 }
-                BridgeCoreCodecs.BtClFrame frame = awaitBtClFrame(remaining, "BT_CL VERSION_INFO");
+                if (now >= nextRetransmitAt) {
+                    mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, versionTx, "BT_CL VERSION RETRANSMIT");
+                    nextRetransmitAt = now + RETRANSMIT_INTERVAL_MS;
+                }
+                long waitMs = Math.max(1L, Math.min(deadline, nextRetransmitAt) - now);
+                BridgeCoreCodecs.BtClFrame frame = awaitBtClFrame(waitMs, "BT_CL VERSION_INFO");
                 if (frame == null) {
-                    throw new HostException("Timed out waiting for BT_CL VERSION_INFO");
+                    continue;
                 }
                 if (isSignalingRetryError(frame)) {
                     mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, versionTx, "BT_CL VERSION RETRY");
+                    nextRetransmitAt = BridgeClock.elapsedRealtime() + RETRANSMIT_INTERVAL_MS;
                     continue;
                 }
                 if (handleControlSideChannel(frame)) {

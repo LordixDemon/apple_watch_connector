@@ -131,6 +131,19 @@ public final class IdsBtLinkTransport implements IdsLinkTransport {
 
     @Override
     public byte[] receiveControlFrame(long timeoutMs) throws Exception {
+        byte[] frame = pollControlFrame(timeoutMs);
+        if (frame != null) {
+            return frame;
+        }
+        throw new HostException(String.format(
+                Locale.US, "Timed out waiting for IDSBTLink control frame after %d ms", timeoutMs));
+    }
+
+    /**
+     * Polls for the next decoded {@code IDSBTLink} frame up to {@code timeoutMs}, returning
+     * {@code null} on timeout while still propagating disconnect or stop signals.
+     */
+    public byte[] pollControlFrame(long timeoutMs) throws Exception {
         ensureOpen();
         long deadline = BridgeClock.elapsedRealtime() + Math.max(0L, timeoutMs);
         while (true) {
@@ -142,20 +155,14 @@ public final class IdsBtLinkTransport implements IdsLinkTransport {
             }
             long remaining = deadline - BridgeClock.elapsedRealtime();
             if (remaining <= 0) {
-                break;
+                return null;
             }
             byte[] l2capPayload = mux.pollDynamicCidPdu(localCid, remaining, "IDSBTLink RX");
             if (l2capPayload == null) {
-                ready = decodedFrames.pollFirst();
-                if (ready != null) {
-                    return ready;
-                }
-                break;
+                return decodedFrames.pollFirst();
             }
             processInboundErtmPayload(l2capPayload);
         }
-        throw new HostException(String.format(
-                Locale.US, "Timed out waiting for IDSBTLink control frame after %d ms", timeoutMs));
     }
 
     /**

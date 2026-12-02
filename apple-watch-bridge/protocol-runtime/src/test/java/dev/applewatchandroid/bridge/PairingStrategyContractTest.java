@@ -192,6 +192,85 @@ public final class PairingStrategyContractTest {
     }
 
     @Test
+    public void strategy2UtunTcpControlAndReconnectWithStaleAddressRecovery() throws Exception {
+        byte[] peerAddr = new byte[]{0x16, 0x27, 0x38, 0x49, 0x5A, (byte) 0xCB};
+        byte[] peerIrk = randomBytes(16);
+        int passkey = 482910;
+
+        VirtualWatchPeer watch = VirtualWatchPeer.s2(peerAddr, passkey, peerIrk);
+        watch.setUtunTcpMode(true);
+        byte[] localIdentityBytes = createLocalIdentityBytes();
+
+        // Phase 1: Fresh S2 pairing through live UTun 0x20 TCP 1024<->1024 + Watch Hello + Phone Hello!
+        ProtocolHost.setStrategyPolicy(StrategyPolicy.parseCsv("4,2"));
+        SessionHarness fresh = new SessionHarness(watch, "482910", true, false);
+        byte[] persistedAwp2;
+        try {
+            fresh.localIdentityRecords.offer(localIdentityBytes.clone());
+            fresh.session.initialize();
+            fresh.session.runTransportHandshake(false);
+
+            assertTrue(fresh.session.legacyPairingCompleted());
+            assertEquals("Watch must send Hello over UTun TCP 1024", 1, watch.idsHelloSentCount);
+            assertEquals("Watch must receive Phone compatible Hello over UTun TCP 1024",
+                    1, watch.phoneHelloReceivedOnUtunCount);
+            String logs = fresh.logs();
+            assertTrue("Must establish UTun TCP 1024", logs.contains("IDSBTLink UTUN TCP 1024 ESTABLISHED"));
+            assertTrue("Must decode Watch Hello on UTun TCP",
+                    logs.contains("IDSBTLink HELLO RX: product=Watch OS version=4.3.1 build=15T567 model=Watch3,1"));
+            assertTrue("Must emit CONFIGURING setup phase", logs.contains("WATCH_SETUP_PHASE_V1:CONFIGURING"));
+            assertTrue("Must log IDSBTLink CONTROL READY", logs.contains("IDSBTLink CONTROL READY"));
+            assertNoSecretsLeaked(logs, "482910", watch.expectedLtk(), peerIrk, peerAddr, null, null);
+
+            persistedAwp2 = fresh.lastPairingSessionRecordBytes.get();
+            assertNotNull(persistedAwp2);
+            PairingSessionRecord parsed = PairingSessionRecord.parse(persistedAwp2);
+            try {
+                assertEquals("Persisted S2 record must advance to IDS_CONTROL_READY",
+                        PairingSessionRecord.DurableState.IDS_CONTROL_READY, parsed.state());
+                assertEquals("Persisted S2 record must capture Watch3,1 from Hello",
+                        "Watch3,1", parsed.peerProductType());
+                assertEquals("15T567", parsed.peerBuildVersion());
+            } finally {
+                parsed.destroy();
+            }
+        } finally {
+            fresh.session.cleanup();
+            fresh.restoreOut();
+        }
+
+        // Phase 2: Reconnect where first direct-address encryption fails -> must clear stale address,
+        // scan, reconnect, encrypt, and complete UTun TCP 1024 Hello!
+        ProtocolHost.resetSessionControls();
+        watch.setPairedReconnectMode(true);
+        watch.setFailNextReconnectEncryptionCount(1);
+        SessionHarness reconnect = new SessionHarness(watch, null, true, false);
+        try {
+            reconnect.localIdentityRecords.offer(localIdentityBytes.clone());
+            reconnect.restoredPairingSessionRecords.offer(persistedAwp2.clone());
+            reconnect.session.initialize();
+            reconnect.session.runTransportHandshake(false);
+
+            assertTrue("S2 reconnect must recover after stale-address encryption failure",
+                    reconnect.session.legacyPairingCompleted());
+            assertTrue("Watch must verify reconnect encryption on scanned retry",
+                    watch.reconnectEncryptionVerified);
+            assertEquals("Watch must receive Phone Hello again over reopened UTun TCP 1024",
+                    2, watch.phoneHelloReceivedOnUtunCount);
+            String logs = reconnect.logs();
+            assertTrue("Must log stale-address encryption recovery",
+                    logs.contains("clearing stale peer address and retrying scan"));
+            assertTrue("Must reopen IDSBTLink", logs.contains("IDSBTLink REOPENED: strategy=S2"));
+            assertTrue("Must complete paired reconnect", logs.contains("PAIRED RECONNECT PASS: strategy=S2"));
+        } finally {
+            reconnect.session.cleanup();
+            reconnect.restoreOut();
+            Arrays.fill(persistedAwp2, (byte) 0);
+            Arrays.fill(localIdentityBytes, (byte) 0);
+        }
+    }
+
+    @Test
     public void strategy3OneWayOpticalOobWithFe25NameSynthesisTerminusPreludeAndReconnect() throws Exception {
         byte[] peerAddr = new byte[]{0x13, 0x24, 0x35, 0x46, 0x57, (byte) 0xC8};
         byte[] peerIrk = randomBytes(16);
