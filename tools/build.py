@@ -119,9 +119,11 @@ def main():
             if not env.get("WATCH_RELEASE_SIGNING_PROPERTIES"):
                 raise SystemExit("Set WATCH_RELEASE_SIGNING_PROPERTIES to an external signing properties file")
             env["WATCH_DISTRIBUTION_RELEASE"] = "1"
-        run("./gradlew", ":app:assembleRelease", cwd=ROOT / "apple-watch-bridge", env=env)
+        gradlew = str(ROOT / "apple-watch-bridge/gradlew.bat") if platform.system() == "Windows" else "./gradlew"
+        run(gradlew, ":app:assembleRelease", cwd=ROOT / "apple-watch-bridge", env=env)
         run("flutter", "build", "apk", "--release", "-t", "lib/main.dart", cwd=ROOT / "apple-watch-companion", env=env)
         if args.distribution:
+            from build_magisk_module import build_tool
             from release import audit_android
             sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
             if sdk is None:
@@ -132,7 +134,7 @@ def main():
                 raise SystemExit("Set ANDROID_HOME to verify distribution APK signatures")
             audit_android(ROOT / "apple-watch-bridge/app/build/outputs/apk/release/app-release.apk",
                           ROOT / "apple-watch-companion/build/app/outputs/flutter-apk/app-release.apk",
-                          pathlib.Path(sdk) / "build-tools/36.1.0/apksigner")
+                          build_tool(pathlib.Path(sdk) / "build-tools/36.1.0", "apksigner"))
     elif args.target == "macos":
         if platform.system() != "Darwin":
             raise SystemExit("Build macOS on macOS with Xcode installed")

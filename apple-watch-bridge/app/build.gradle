@@ -60,16 +60,35 @@ tasks.register("buildReplicatorQuic") {
     inputs.files(new File(rustWorkspace, "Cargo.toml"), new File(rustWorkspace, "Cargo.lock"))
     outputs.file(quicJniOutput.map { new File(it.asFile, "arm64-v8a/libwatch_replicator_quic.so") })
     doLast {
-        def hostTag = System.getProperty("os.name").toLowerCase().contains("mac") ? "darwin-x86_64" : "linux-x86_64"
-        def compiler = new File(android.sdkDirectory,
-            "ndk/${android.ndkVersion}/toolchains/llvm/prebuilt/${hostTag}/bin/aarch64-linux-android33-clang")
+        def osName = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT)
+        def isWindows = osName.contains("windows")
+        def hostTag = osName.contains("mac")
+            ? "darwin-x86_64"
+            : (isWindows ? "windows-x86_64" : "linux-x86_64")
+        def compilerBin = new File(android.sdkDirectory,
+            "ndk/${android.ndkVersion}/toolchains/llvm/prebuilt/${hostTag}/bin")
+        def compiler = new File(compilerBin,
+            isWindows ? "aarch64-linux-android33-clang.cmd" : "aarch64-linux-android33-clang")
+        def archiver = new File(compilerBin, isWindows ? "llvm-ar.exe" : "llvm-ar")
         if (!compiler.exists()) throw new GradleException("Android QUIC NDK compiler is missing: ${compiler}")
-        def cargo = providers.gradleProperty("cargoExecutable").getOrElse(
-            new File(System.getProperty("user.home"), ".cargo/bin/cargo").absolutePath)
+        if (!archiver.exists()) throw new GradleException("Android QUIC NDK archiver is missing: ${archiver}")
+        def defaultCargo = new File(System.getProperty("user.home"),
+            isWindows ? ".cargo/bin/cargo.exe" : ".cargo/bin/cargo").absolutePath
+        def cargo = providers.gradleProperty("cargoExecutable").getOrElse(defaultCargo)
         exec {
             workingDir rustWorkspace
             environment "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", compiler.absolutePath
             environment "CC_aarch64_linux_android", compiler.absolutePath
+            environment "AR_aarch64_linux_android", archiver.absolutePath
+            if (isWindows) {
+                // clang on Windows can fail creating scratch files for ring's pregenerated
+                // assembly under NDK r28; keep intermediates beside the object files.
+                def existingCflags = System.getenv("CFLAGS_aarch64_linux_android")
+                environment "CFLAGS_aarch64_linux_android",
+                    existingCflags ? "${existingCflags} -save-temps=obj" : "-save-temps=obj"
+                environment "TMP", System.getProperty("java.io.tmpdir")
+                environment "TEMP", System.getProperty("java.io.tmpdir")
+            }
             commandLine cargo, "build", "--locked", "--release", "--target", "aarch64-linux-android", "-p", "watch-replicator-quic"
         }
         copy {

@@ -64,6 +64,18 @@ class MagiskModuleTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 builder.apk_identity(self.apk)
 
+    def test_build_tool_resolves_windows_extensions(self):
+        tools_dir = self.root / "build-tools"
+        tools_dir.mkdir()
+        aapt = tools_dir / "aapt.exe"
+        apksigner = tools_dir / "apksigner.bat"
+        aapt.write_bytes(b"")
+        apksigner.write_bytes(b"")
+        self.assertEqual(builder.build_tool(tools_dir, "aapt"), aapt)
+        self.assertEqual(builder.build_tool(tools_dir, "apksigner"), apksigner)
+        with self.assertRaises(ValueError):
+            builder.build_tool(tools_dir, "missing")
+
 
 if __name__ == "__main__":
     unittest.main()

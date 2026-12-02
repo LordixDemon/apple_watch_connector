@@ -18,6 +18,14 @@ MODULE_FILES = (
 APK_ENTRY = "system/priv-app/AppleWatchBridge/AppleWatchBridge.apk"
 
 
+def build_tool(directory, name):
+    for candidate in (name, name + ".exe", name + ".bat", name + ".cmd"):
+        path = directory / candidate
+        if path.is_file():
+            return path
+    raise ValueError("Install the Bridge Android SDK build tools")
+
+
 def android_tools():
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
@@ -32,10 +40,7 @@ def android_tools():
     if not version:
         raise ValueError("Bridge build tools version is missing")
     directory = Path(sdk) / "build-tools" / version[1]
-    tools = directory / "aapt", directory / "apksigner"
-    if any(not path.is_file() for path in tools):
-        raise ValueError("Install the Bridge Android SDK build tools")
-    return tools
+    return build_tool(directory, "aapt"), build_tool(directory, "apksigner")
 
 
 def apk_identity(apk):
