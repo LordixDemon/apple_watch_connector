@@ -82,8 +82,16 @@ final class ModernIdsSessionRunner {
         initialWifiSync.close();
         findMyPhone.reset(null);
         pendingPhoneReplies.clear();
-        log("NANOREGISTRY PROBE FINAL: " + nanoRegistryProbe.status()
-                + "; initial Watch properties observed=" + session.postCommit.initialPropertiesReceived);
+        String finalProbeStatus =
+                nanoRegistryProbe.status() != NanoRegistryReachabilityProbe.Status.NOT_STARTED
+                        ? nanoRegistryProbe.status().name()
+                        : (session.legacyNanoRegistryProbeStatus != null
+                                ? session.legacyNanoRegistryProbeStatus
+                                : nanoRegistryProbe.status().name());
+        boolean initialPropsObserved =
+                session.postCommit.initialPropertiesReceived || session.legacyWatchPropertiesObserved;
+        log("NANOREGISTRY PROBE FINAL: " + finalProbeStatus
+                + "; initial Watch properties observed=" + initialPropsObserved);
         if (idsDeviceInfoExchange != null) {
             log("IDS DEVICE INFO FINAL: " + idsDeviceInfoExchange.summary());
             idsDeviceInfoExchange.close();

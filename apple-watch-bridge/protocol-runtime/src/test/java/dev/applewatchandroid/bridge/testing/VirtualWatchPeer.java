@@ -56,6 +56,7 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
 
     private boolean pairedReconnectMode;
     private boolean utunTcpMode;
+    private boolean silentIdsDisconnectMode;
     private int failNextReconnectEncryptionCount;
     private BridgeCoreCodecs.ErtmLink idsPeerErtm;
     private BridgeCoreCodecs.IdsBtLinkDecoder idsPeerStream;
@@ -175,6 +176,10 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
 
     public void setUtunTcpMode(boolean enabled) {
         this.utunTcpMode = enabled;
+    }
+
+    public void setSilentIdsDisconnectMode(boolean enabled) {
+        this.silentIdsDisconnectMode = enabled;
     }
 
     public void setFailNextReconnectEncryptionCount(int count) {
@@ -437,6 +442,10 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                     BridgeCoreCodecs.buildBtClAcceptChannelPdu(btClVersion, feat, 0, cc.serviceId(), rspCid));
             if (cc.serviceId() == BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID) {
                 idsCompanionLocalCid = cc.requesterLocalCid();
+                if (silentIdsDisconnectMode) {
+                    controller.emitDisconnect(handle, 0x13);
+                    return;
+                }
                 if (utunTcpMode) {
                     if (idsPeerErtm != null) {
                         idsPeerErtm.close();

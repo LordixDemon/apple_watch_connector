@@ -160,6 +160,23 @@ public final class DesktopProtocolHostTest {
             if (!"unknown".equals(DesktopProtocolHost.protocolJarFingerprint(root))) {
                 throw new AssertionError("Malformed manifest should return unknown");
             }
+            if (!"unknown".equals(DesktopProtocolHost.protocolGitRevision(root))) {
+                throw new AssertionError("Manifest without gitRev should return unknown");
+            }
+            Files.writeString(
+                    manifest,
+                    "{\"gitRev\":\"f2e1e167abcd\",\"artifacts\":{\"watch-windows-protocol.jar\":\"" + windowsSha + "\"}}",
+                    StandardCharsets.UTF_8);
+            if (!"f2e1e167abcd".equals(DesktopProtocolHost.protocolGitRevision(root))) {
+                throw new AssertionError("Valid gitRev mismatch");
+            }
+            Files.writeString(
+                    manifest,
+                    "{\"gitRev\":\"not-hex!\",\"artifacts\":{\"watch-windows-protocol.jar\":\"" + windowsSha + "\"}}",
+                    StandardCharsets.UTF_8);
+            if (!"unknown".equals(DesktopProtocolHost.protocolGitRevision(root))) {
+                throw new AssertionError("Malformed gitRev should return unknown");
+            }
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);

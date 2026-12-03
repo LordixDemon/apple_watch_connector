@@ -218,7 +218,9 @@ public final class PairingStrategyContractTest {
             assertTrue("Must establish UTun TCP 1024", logs.contains("IDSBTLink UTUN TCP 1024 ESTABLISHED"));
             assertTrue("Must decode Watch Hello on UTun TCP",
                     logs.contains("IDSBTLink HELLO RX: product=Watch OS version=4.3.1 build=15T567 model=Watch3,1"));
-            assertTrue("Must emit CONFIGURING setup phase", logs.contains("WATCH_SETUP_PHASE_V1:CONFIGURING"));
+            assertTrue("Must emit CONFIGURING setup phase at column 0 for Rust/Android parsers",
+                    logs.contains("\nWATCH_SETUP_PHASE_V1:CONFIGURING\n")
+                            || logs.startsWith("WATCH_SETUP_PHASE_V1:CONFIGURING\n"));
             assertTrue("Must log IDSBTLink CONTROL READY", logs.contains("IDSBTLink CONTROL READY"));
             assertNoSecretsLeaked(logs, "482910", watch.expectedLtk(), peerIrk, peerAddr, null, null);
 
@@ -369,6 +371,63 @@ public final class PairingStrategyContractTest {
         } finally {
             harness.session.cleanup();
             harness.restoreOut();
+            Arrays.fill(localIdentityBytes, (byte) 0);
+        }
+    }
+
+    @Test
+    public void silentZeroFrameLegacyReconnectFailsInsteadOfFakeSuccessAndCleanupReportsLegacyProbe() throws Exception {
+        byte[] peerAddr = new byte[]{0x17, 0x28, 0x39, 0x4A, 0x5B, (byte) 0xCC};
+        byte[] peerIrk = randomBytes(16);
+        int passkey = 246810;
+
+        VirtualWatchPeer watch = VirtualWatchPeer.s2(peerAddr, passkey, peerIrk);
+        watch.setUtunTcpMode(true);
+        byte[] localIdentityBytes = createLocalIdentityBytes();
+
+        ProtocolHost.setStrategyPolicy(StrategyPolicy.parseCsv("4,2"));
+        SessionHarness fresh = new SessionHarness(watch, "246810", true, false);
+        byte[] persistedAwp2;
+        try {
+            fresh.localIdentityRecords.offer(localIdentityBytes.clone());
+            fresh.session.initialize();
+            fresh.session.runTransportHandshake(false);
+            // Simulate legacy UTun NanoRegistry probe/property milestone reported on HalTransportSession
+            fresh.session.legacyNanoRegistryProbeStatus = "REPLIED";
+            fresh.session.legacyWatchPropertiesObserved = true;
+            persistedAwp2 = fresh.lastPairingSessionRecordBytes.get();
+            assertNotNull(persistedAwp2);
+            fresh.session.cleanup();
+            String finalLogs = fresh.logs();
+            assertTrue("Cleanup must report real legacy NanoRegistry probe status instead of NOT_STARTED",
+                    finalLogs.contains("NANOREGISTRY PROBE FINAL: REPLIED; initial Watch properties observed=true"));
+        } finally {
+            fresh.session.cleanup();
+            fresh.restoreOut();
+        }
+
+        // Reconnect where Watch opens com.apple.ids and immediately drops ACL with 0 frames:
+        // LegacyReconnectSupport must NOT return fake success -> HalTransportSession retries and fails cleanly!
+        ProtocolHost.resetSessionControls();
+        watch.setPairedReconnectMode(true);
+        watch.setSilentIdsDisconnectMode(true);
+        SessionHarness silentReconnect = new SessionHarness(watch, null, true, false);
+        try {
+            silentReconnect.localIdentityRecords.offer(localIdentityBytes.clone());
+            silentReconnect.restoredPairingSessionRecords.offer(persistedAwp2.clone());
+            silentReconnect.session.initialize();
+            HostException err = assertThrows(
+                    HostException.class,
+                    () -> silentReconnect.session.runTransportHandshake(false));
+            assertTrue(err.getMessage().contains("Failed to reconnect"));
+            assertFalse("Zero-frame silent reconnect must not mark legacyPairingCompleted",
+                    silentReconnect.session.legacyPairingCompleted());
+            assertTrue("Must log PAIRED RECONNECT INCOMPLETE for silent 0-frame channel",
+                    silentReconnect.logs().contains("PAIRED RECONNECT INCOMPLETE: strategy=S2"));
+        } finally {
+            silentReconnect.session.cleanup();
+            silentReconnect.restoreOut();
+            Arrays.fill(persistedAwp2, (byte) 0);
             Arrays.fill(localIdentityBytes, (byte) 0);
         }
     }

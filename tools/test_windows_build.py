@@ -163,6 +163,13 @@ class WindowsBuildTest(unittest.TestCase):
             self.assertEqual(len(previous), 1)
             self.assertEqual((previous[0] / "watch_core_ffi.dll").read_bytes(), b"previous")
 
+    def test_windows_cmake_removes_stale_protocol_directory_before_install(self):
+        cmake = (build.ROOT / "apple-watch-companion/windows/CMakeLists.txt").read_text(encoding="utf-8")
+        remove_idx = cmake.find('file(REMOVE_RECURSE \\"${INSTALL_BUNDLE_LIB_DIR}/protocol\\")')
+        install_idx = cmake.find('install(DIRECTORY "${WATCH_NATIVE_DIR}/protocol"')
+        self.assertGreater(remove_idx, 0, "Windows CMakeLists.txt must remove stale protocol/ before installing")
+        self.assertGreater(install_idx, remove_idx, "protocol/ removal must precede install(DIRECTORY)")
+
 
 if __name__ == "__main__":
     unittest.main()

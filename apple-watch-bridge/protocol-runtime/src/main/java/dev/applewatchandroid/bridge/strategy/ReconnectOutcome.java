@@ -11,7 +11,18 @@ public record ReconnectOutcome(
         IdsLinkKind idsLinkKind,
         boolean reconnected,
         boolean setupOnly,
-        String detail) {
+        String detail,
+        String nanoRegistryProbeStatus,
+        boolean watchPropertiesObserved) {
+
+    public ReconnectOutcome(
+            PairingStrategyId strategyId,
+            IdsLinkKind idsLinkKind,
+            boolean reconnected,
+            boolean setupOnly,
+            String detail) {
+        this(strategyId, idsLinkKind, reconnected, setupOnly, detail, null, false);
+    }
 
     public ReconnectOutcome {
         if (strategyId == null) {
@@ -21,14 +32,34 @@ public record ReconnectOutcome(
     }
 
     public static ReconnectOutcome success(PairingStrategyId strategyId, IdsLinkKind linkKind, String detail) {
-        return new ReconnectOutcome(strategyId, linkKind, true, false, detail);
+        return new ReconnectOutcome(strategyId, linkKind, true, false, detail, null, false);
+    }
+
+    public static ReconnectOutcome success(
+            PairingStrategyId strategyId,
+            IdsLinkKind linkKind,
+            String detail,
+            String nanoRegistryProbeStatus,
+            boolean watchPropertiesObserved) {
+        return new ReconnectOutcome(
+                strategyId, linkKind, true, false, detail, nanoRegistryProbeStatus, watchPropertiesObserved);
     }
 
     public static ReconnectOutcome failed(PairingStrategyId strategyId, IdsLinkKind linkKind, String detail) {
-        return new ReconnectOutcome(strategyId, linkKind, false, false, detail);
+        return new ReconnectOutcome(strategyId, linkKind, false, false, detail, null, false);
+    }
+
+    public static ReconnectOutcome failed(
+            PairingStrategyId strategyId,
+            IdsLinkKind linkKind,
+            String detail,
+            String nanoRegistryProbeStatus,
+            boolean watchPropertiesObserved) {
+        return new ReconnectOutcome(
+                strategyId, linkKind, false, false, detail, nanoRegistryProbeStatus, watchPropertiesObserved);
     }
 
     public static ReconnectOutcome peerSetupOnly(PairingStrategyId strategyId, String detail) {
-        return new ReconnectOutcome(strategyId, null, false, true, detail);
+        return new ReconnectOutcome(strategyId, null, false, true, detail, null, false);
     }
 }

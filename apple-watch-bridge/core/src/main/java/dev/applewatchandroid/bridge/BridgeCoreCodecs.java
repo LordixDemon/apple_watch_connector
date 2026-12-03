@@ -352,6 +352,10 @@ public final class BridgeCoreCodecs {
             return session.transmitBlocked();
         }
 
+        public int outstandingCount() {
+            return session.outstandingCount();
+        }
+
         @Override
         public void close() {
             session.close();

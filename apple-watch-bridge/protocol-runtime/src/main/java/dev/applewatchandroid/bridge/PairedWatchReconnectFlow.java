@@ -606,7 +606,7 @@ final class PairedWatchReconnectFlow {
                      null,
                      restored.peerProductType(),
                      restored.peerBuildVersion(),
-                     LEGACY_POST_SMP_DIAGNOSTIC_WINDOW_MS)) {
+                     LEGACY_UTUN_BRINGUP_WINDOW_MS)) {
             ReconnectOutcome outcome;
             try {
                 outcome = strategy.reconnect(ctx, restored);
@@ -647,6 +647,12 @@ final class PairedWatchReconnectFlow {
             }
             if (mux.wasDisconnected()) {
                 session.connectionHandle = -1;
+            }
+            if (outcome.nanoRegistryProbeStatus() != null && !outcome.nanoRegistryProbeStatus().isBlank()) {
+                session.legacyNanoRegistryProbeStatus = outcome.nanoRegistryProbeStatus();
+            }
+            if (outcome.watchPropertiesObserved()) {
+                session.legacyWatchPropertiesObserved = true;
             }
             if (outcome.reconnected()) {
                 session.legacyPairingCompleted = true;

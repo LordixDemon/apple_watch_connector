@@ -252,6 +252,70 @@ public final class IdsUtunSessionTest {
     }
 
     @Test
+    public void controlSynRetriesSurviveRepeatedInitialResetsUpToEightAttempts() {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        long now = 1_000L;
+        try (IdsUtunSession session = IdsUtunSession.create(rng, UUID.randomUUID(), null, false, now)) {
+            // Simulate Series 3 identityservicesd sending TCP RST to the first 5 SYNs while booting.
+            for (int attempt = 1; attempt <= 5; attempt++) {
+                now += 1_500L;
+                List<byte[]> synOut;
+                try (IdsUtunSession.StepResult kick = session.pollTimers(now)) {
+                    synOut = kick.outboundPayloads();
+                    assertEquals("Expected active SYN on attempt " + attempt, 1, synOut.size());
+                }
+                try (IdsUtunPacketCodec.DecodedPacket synPkt = IdsUtunPacketCodec.decode(synOut.get(0))) {
+                    assertEquals(IdsUtunPacketCodec.Kind.TCP, synPkt.kind);
+                    byte[] ipv6 = synPkt.syntheticIpv6Packet();
+                    long synSeq = ((ipv6[44] & 0xFFL) << 24)
+                            | ((ipv6[45] & 0xFFL) << 16)
+                            | ((ipv6[46] & 0xFFL) << 8)
+                            | (ipv6[47] & 0xFFL);
+                    // Watch replies RST+ACK matching our SYN seq+1
+                    byte[] rst = new byte[1 + 20];
+                    rst[0] = IdsUtunPacketCodec.HEADER_TCP_UNCOMPRESSED;
+                    rst[1] = 0x04; rst[2] = 0x00; // src=1024
+                    rst[3] = 0x04; rst[4] = 0x00; // dst=1024
+                    long ack = (synSeq + 1L) & 0xFFFF_FFFFL;
+                    rst[9] = (byte) ((ack >>> 24) & 0xFF);
+                    rst[10] = (byte) ((ack >>> 16) & 0xFF);
+                    rst[11] = (byte) ((ack >>> 8) & 0xFF);
+                    rst[12] = (byte) (ack & 0xFF);
+                    rst[13] = 0x50;
+                    rst[14] = 0x14; // RST|ACK
+                    int csum = IdsUtunPacketCodec.computeTcp6ZeroPseudoChecksum(rst, 1, 20);
+                    rst[17] = (byte) ((csum >>> 8) & 0xFF);
+                    rst[18] = (byte) (csum & 0xFF);
+                    now += 50L;
+                    try (IdsUtunSession.StepResult resetStep = session.acceptIdsBtLinkPayload(rst, now)) {
+                        assertTrue(resetStep.events().stream()
+                                .anyMatch(e -> e.kind() == IdsUtunSession.EventKind.CONTROL_TCP_RESET));
+                    }
+                }
+            }
+            // 6th attempt succeeds when identityservicesd finally starts listening on 1024!
+            now += 1_500L;
+            List<byte[]> sixthSyn;
+            try (IdsUtunSession.StepResult kick6 = session.pollTimers(now)) {
+                sixthSyn = kick6.outboundPayloads();
+                assertEquals("6th active SYN retry must still fire (MAX_CONTROL_SYN_RETRIES=8)", 1, sixthSyn.size());
+            }
+            try (IdsUtunPacketCodec.DecodedPacket syn6 = IdsUtunPacketCodec.decode(sixthSyn.get(0));
+                 Ipv6TcpStream.PassiveOpen watchPassive =
+                         Ipv6TcpStream.acceptPassive(syn6.syntheticIpv6Packet(), zero, zero, 9999L)) {
+                byte[] watchSynAck = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchPassive.synAcknowledgement());
+                try (IdsUtunSession.StepResult established = session.acceptIdsBtLinkPayload(watchSynAck, now + 20L)) {
+                    assertTrue(established.events().stream()
+                            .anyMatch(e -> e.kind() == IdsUtunSession.EventKind.CONTROL_TCP_ESTABLISHED));
+                }
+                assertTrue("Control TCP 1024 must establish on 6th retry after initial RSTs",
+                        session.controlTcpEstablished());
+            }
+        }
+    }
+
+    @Test
     public void toleratesBareLegacyHelloFrameWithoutMisclassifyingAsUtun() {
         try (IdsUtunSession session = IdsUtunSession.create(new SecureRandom(), UUID.randomUUID(), null, false, 1000L)) {
             byte[] bare = buildMinimalWatchOsHello("2.2", "13V420", "Watch1,2", 2);

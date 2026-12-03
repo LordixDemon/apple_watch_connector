@@ -19,7 +19,37 @@ public record PairingOutcome(
         String terminusReconciledState,
         String terminusRole,
         List<Integer> commonServices,
-        String summary) {
+        String summary,
+        String nanoRegistryProbeStatus,
+        boolean watchPropertiesObserved) {
+
+    public PairingOutcome(
+            PairingStrategyId strategyId,
+            IdsLinkKind idsLinkKind,
+            boolean secureConnections,
+            boolean bondPersisted,
+            boolean sessionRecordPersisted,
+            boolean idsLinkOpened,
+            int idsFramesObserved,
+            String terminusReconciledState,
+            String terminusRole,
+            List<Integer> commonServices,
+            String summary) {
+        this(
+                strategyId,
+                idsLinkKind,
+                secureConnections,
+                bondPersisted,
+                sessionRecordPersisted,
+                idsLinkOpened,
+                idsFramesObserved,
+                terminusReconciledState,
+                terminusRole,
+                commonServices,
+                summary,
+                null,
+                false);
+    }
 
     public PairingOutcome {
         if (strategyId == null) {

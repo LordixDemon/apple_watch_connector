@@ -42,6 +42,8 @@ class ProtocolBuildTest(unittest.TestCase):
                     protocol.build(output, deps)
                 self.assertEqual({p.name for p in output.iterdir()},
                                  {"dependency.jar", "watch-linux-protocol.jar", "protocol-manifest.json"})
+                manifest = json.loads((output / "protocol-manifest.json").read_text(encoding="utf-8"))
+                self.assertIn("gitRev", manifest)
                 before = {p.name: p.read_bytes() for p in output.iterdir()}
                 with patch.object(protocol.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "javac")):
                     with self.assertRaises(subprocess.CalledProcessError):

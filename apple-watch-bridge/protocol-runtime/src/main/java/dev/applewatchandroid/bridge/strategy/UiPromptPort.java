@@ -16,4 +16,15 @@ public interface UiPromptPort {
 
     /** Emits a structured, secret-free diagnostic line. */
     void log(String message);
+
+    /** Emits a column-0 {@code WATCH_SETUP_PHASE_V1:<phase>} line for companion UI parsers. */
+    default void emitSetupPhase(String phase) {
+        if (phase != null && !phase.isBlank()) {
+            log("WATCH_SETUP_PHASE_V1:" + phase);
+        }
+    }
+
+    /** Reports live legacy IDS NanoRegistry probe/property milestones to the hosting session. */
+    default void reportLegacyIdsStatus(String nanoRegistryProbeStatus, boolean watchPropertiesObserved) {
+    }
 }

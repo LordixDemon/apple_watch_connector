@@ -47,10 +47,16 @@ final class HalBtClTransportHelper {
         try (L2capChannelMux mux = new L2capChannelMux(hciAdapter);
              StrategySessionContext ctx = HalHciTransportAdapter.createContext(
                      session, strategyId, mux, opticalKey, productType, watchOs,
-                     LEGACY_POST_SMP_DIAGNOSTIC_WINDOW_MS)) {
+                     LEGACY_UTUN_BRINGUP_WINDOW_MS)) {
             log("PAIRING_STRATEGY_V1:" + strategyId.wireId());
             PairingOutcome outcome = strategy.pair(ctx);
             session.legacyPairingCompleted = outcome.bondPersisted() && outcome.sessionRecordPersisted();
+            if (outcome.nanoRegistryProbeStatus() != null && !outcome.nanoRegistryProbeStatus().isBlank()) {
+                session.legacyNanoRegistryProbeStatus = outcome.nanoRegistryProbeStatus();
+            }
+            if (outcome.watchPropertiesObserved()) {
+                session.legacyWatchPropertiesObserved = true;
+            }
             log("[EXPERIMENTAL LEGACY] STRATEGY COMPLETE: strategy=S" + outcome.strategyId().wireId()
                     + " sc=" + outcome.secureConnections()
                     + " link=" + outcome.idsLinkKind()
@@ -60,6 +66,9 @@ final class HalBtClTransportHelper {
                     + " terminusReconciled=" + outcome.terminusReconciledState()
                     + " idsLinkOpened=" + outcome.idsLinkOpened()
                     + " idsFrames=" + outcome.idsFramesObserved()
+                    + " nrProbe=" + (outcome.nanoRegistryProbeStatus() != null
+                            ? outcome.nanoRegistryProbeStatus() : "NOT_STARTED")
+                    + " watchProps=" + outcome.watchPropertiesObserved()
                     + "; secret/key/PIN bytes logged=false.");
             if (mux.wasDisconnected()) {
                 session.connectionHandle = -1;

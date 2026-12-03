@@ -262,6 +262,40 @@ public final class BtClControlPlane {
         }
     }
 
+    /**
+     * Non-blockingly drains any Watch-initiated {@code BT_CL} signaling PDUs queued while an
+     * active dynamic data channel ({@code com.apple.ids} / {@code terminusLink}) is running,
+     * answering {@code TIME_SYNC_REQUEST}, {@code SERVICE_REMOVED}, {@code REMOTE_SERVICES},
+     * and {@code SERVICE_ADDED} so the fixed signaling queue never overflows.
+     */
+    public void servicePendingSideChannel() throws Exception {
+        for (int i = 0; i < 16; i++) {
+            BridgeCoreCodecs.BtClFrame frame = awaitBtClFrame(0L, "BT_CL side-channel");
+            if (frame == null) {
+                return;
+            }
+            if (handleControlSideChannel(frame)) {
+                continue;
+            }
+            Set<Integer> knownIds = peerNegotiatedServices.isEmpty()
+                    ? Set.of(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID)
+                    : Set.copyOf(peerNegotiatedServices.keySet());
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_REMOTE_SERVICES) {
+                handlePeerRemoteServices(frame, knownIds);
+                continue;
+            }
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_SERVICE_ADDED) {
+                handlePeerServiceAdded(frame, knownIds);
+                continue;
+            }
+            mux.transport().log(String.format(
+                    Locale.US,
+                    "BT_CL SIDE-CHANNEL RX: opcode=0x%02X bytes=%d",
+                    frame.opcode(),
+                    frame.payload().length));
+        }
+    }
+
     private OpenedChannel buildOpenedChannel(
             int serviceId, int localCid, int remoteCid, boolean defaultFcs) {
         ServiceNegotiation negotiated = peerNegotiatedServices.get(serviceId);

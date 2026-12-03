@@ -93,6 +93,22 @@ public final class IdsBtLinkTransport implements IdsLinkTransport {
         return checksumFlagSeen;
     }
 
+    public int ertmOutstandingCount() {
+        return ertmLink.outstandingCount();
+    }
+
+    /** Sends an ERTM Receiver Ready Poll (P=1) to keep the link active and elicit peer state. */
+    public void sendKeepAlivePoll() throws Exception {
+        ensureOpen();
+        mux.transport().checkStop();
+        byte[] rrPoll = ertmLink.buildReceiverReadyPoll();
+        try {
+            mux.sendL2cap(remoteCid, rrPoll, "IDSBTLink ERTM RR POLL");
+        } finally {
+            Arrays.fill(rrPoll, (byte) 0);
+        }
+    }
+
     public Optional<IdsControlChannelCodec.HelloMessage> lastPeerHello() {
         return Optional.ofNullable(lastPeerHello);
     }

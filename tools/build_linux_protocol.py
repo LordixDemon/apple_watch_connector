@@ -39,6 +39,24 @@ def verify_runtime_jar(path, windows=False):
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
+
+def git_revision():
+    if not (ROOT / ".git").exists():
+        return "unknown"
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    rev = (getattr(result, "stdout", None) or "").strip()
+    if 7 <= len(rev) <= 40 and all(ch in "0123456789abcdefABCDEF" for ch in rev):
+        return rev.lower()
+    return "unknown"
+
 def build(destination, dependencies, run_tests=False, windows=False):
     destination = destination.absolute()
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +102,7 @@ def build(destination, dependencies, run_tests=False, windows=False):
                                 "dev.applewatchandroid.bridge." + test.stem], check=True)
         manifest = {
             "schema": 1, "javaRelease": 17,
+            "gitRev": git_revision(),
             "sourceRoots": list(roots),
             "sources": {str(path.relative_to(ROOT)): digest(path) for path in sources},
             "artifacts": {path.name: digest(path) for path in sorted(runtime.glob("*.jar"))},

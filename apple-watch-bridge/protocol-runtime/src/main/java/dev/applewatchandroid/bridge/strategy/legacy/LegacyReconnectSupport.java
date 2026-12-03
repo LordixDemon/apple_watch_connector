@@ -96,11 +96,26 @@ public final class LegacyReconnectSupport {
                     BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID,
                     false,
                     ctx.btClTimeoutMs());
-            int frames = LegacyPairingSupport.runIdsBtLinkSession(ctx, ch, restored, true);
+            LegacyPairingSupport.IdsBtLinkSessionSummary summary =
+                    LegacyPairingSupport.runIdsBtLinkSession(ctx, btcl, ch, restored, true);
+            if (summary.frames() == 0 && !summary.controlTcpEstablished()) {
+                return ReconnectOutcome.failed(
+                        strategyId,
+                        IdsLinkKind.IDS_BT_LINK,
+                        "com.apple.ids reopened but Watch sent no UTun/IDS frames ("
+                                + summary.diagnosticSummary() + ")",
+                        summary.nanoRegistryProbeStatus(),
+                        summary.watchPropertiesReceived());
+            }
             return ReconnectOutcome.success(
                     strategyId,
                     IdsLinkKind.IDS_BT_LINK,
-                    "com.apple.ids reopened frames=" + frames + " fcs=" + ch.fcs());
+                    "com.apple.ids reopened frames=" + summary.frames()
+                            + " fcs=" + ch.fcs()
+                            + " ctrlTcp=" + summary.controlTcpEstablished()
+                            + " nrProbe=" + summary.nanoRegistryProbeStatus(),
+                    summary.nanoRegistryProbeStatus(),
+                    summary.watchPropertiesReceived());
         }
         if (common.contains(BridgeCoreCodecs.TERMINUS_PAIRING_SERVICE_ID)) {
             return ReconnectOutcome.peerSetupOnly(strategyId, "Watch advertised setup-only on reconnect");

@@ -101,6 +101,11 @@ install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
 
 install(FILES "${WATCH_NATIVE_DIR}/watch_core_ffi.dll" "${WATCH_NATIVE_DIR}/watch-windows-hci.exe" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
+# Fully replace the protocol directory on each install so stale JARs or
+# manifests from earlier builds cannot survive next to the new executable.
+install(CODE "
+  file(REMOVE_RECURSE \"${INSTALL_BUNDLE_LIB_DIR}/protocol\")
+  " COMPONENT Runtime)
 install(DIRECTORY "${WATCH_NATIVE_DIR}/protocol" "${WATCH_NATIVE_DIR}/jre"
   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 

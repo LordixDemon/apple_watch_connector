@@ -37,7 +37,7 @@ import java.util.UUID;
 public final class IdsUtunSession implements AutoCloseable {
     private static final long CONTROL_ACTIVE_SYN_DELAY_MS = 350L;
     private static final long CONTROL_RESET_RETRY_DELAY_MS = 1_200L;
-    private static final int MAX_CONTROL_SYN_RETRIES = 3;
+    private static final int MAX_CONTROL_SYN_RETRIES = 8;
     private static final long PROACTIVE_HELLO_DELAY_MS = 400L;
     private static final long PROACTIVE_SETUP_CHANNELS_DELAY_MS = 800L;
     private static final long DATA_ACTIVE_SYN_DELAY_MS = 300L;

@@ -95,6 +95,8 @@ class ProtocolHost {
     static final long SMP_ENCRYPTION_TIMEOUT_MS = 10_000;
     static final long LEGACY_GATT_TIMEOUT_MS = 10_000;
     static final long LEGACY_POST_SMP_DIAGNOSTIC_WINDOW_MS = 5_000;
+    /** Bring-up window for modular watchOS 1–5 UTun TCP 1024 control handshake before holding live. */
+    static final long LEGACY_UTUN_BRINGUP_WINDOW_MS = 25_000;
     static final long MODERN_REGISTRATION_TIMEOUT_MS =
             40_000;
     static final long IDS_BOOTSTRAP_TIMEOUT_MS =

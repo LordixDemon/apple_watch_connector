@@ -43,10 +43,20 @@ final class DesktopProtocolHost {
     private static final long MAX_MANIFEST_BYTES = 512 * 1024;
     private static final Pattern PROTOCOL_JAR_SHA_PATTERN = Pattern.compile(
             "\"watch-(?:windows|linux)-protocol\\.jar\"\\s*:\\s*\"([0-9a-f]{12})[0-9a-f]{52}\"");
+    private static final Pattern PROTOCOL_GIT_REV_PATTERN = Pattern.compile(
+            "\"gitRev\"\\s*:\\s*\"([0-9a-fA-F]{7,40})\"");
 
     private DesktopProtocolHost() {}
 
     static String protocolJarFingerprint(Path protocolDirectory) {
+        return readManifestPattern(protocolDirectory, PROTOCOL_JAR_SHA_PATTERN);
+    }
+
+    static String protocolGitRevision(Path protocolDirectory) {
+        return readManifestPattern(protocolDirectory, PROTOCOL_GIT_REV_PATTERN);
+    }
+
+    private static String readManifestPattern(Path protocolDirectory, Pattern pattern) {
         if (protocolDirectory == null) {
             return "unknown";
         }
@@ -57,25 +67,32 @@ final class DesktopProtocolHost {
                 return "unknown";
             }
             String content = Files.readString(manifest, StandardCharsets.UTF_8);
-            Matcher matcher = PROTOCOL_JAR_SHA_PATTERN.matcher(content);
+            Matcher matcher = pattern.matcher(content);
             return matcher.find() ? matcher.group(1) : "unknown";
         } catch (Exception ignored) {
             return "unknown";
         }
     }
 
-    private static String currentProtocolFingerprint() {
+    private static Path currentProtocolDirectory() {
         try {
             var codeSource = DesktopProtocolHost.class.getProtectionDomain().getCodeSource();
             if (codeSource == null || codeSource.getLocation() == null) {
-                return "unknown";
+                return null;
             }
             Path location = Path.of(codeSource.getLocation().toURI());
-            Path directory = Files.isDirectory(location) ? location : location.getParent();
-            return protocolJarFingerprint(directory);
+            return Files.isDirectory(location) ? location : location.getParent();
         } catch (Exception ignored) {
-            return "unknown";
+            return null;
         }
+    }
+
+    private static String currentProtocolFingerprint() {
+        return protocolJarFingerprint(currentProtocolDirectory());
+    }
+
+    private static String currentProtocolGitRevision() {
+        return protocolGitRevision(currentProtocolDirectory());
     }
 
     static ParsedArgs parseArgs(String[] args) {
@@ -174,6 +191,7 @@ final class DesktopProtocolHost {
                      BridgePaths.files().resolve("protocol.log"), secrets, bonds, records, stop, health)) {
             log("DESKTOP PROTOCOL RUNTIME: platform=" + platform.platformTag()
                     + " jarSha12=" + currentProtocolFingerprint()
+                    + " gitRev=" + currentProtocolGitRevision()
                     + " smpTimeoutMs=" + SMP_RESPONSE_TIMEOUT_MS
                     + " leLinkNegotiation=2M+DLE.");
             RootWifiNetworkReader.installPlatformReader(platform.wifiReader());

@@ -332,4 +332,45 @@ public final class BtClControlPlaneTest {
             assertTrue(err.getMessage().contains("Implausible"));
         }
     }
+
+    @Test
+    public void servicePendingSideChannelAnswersTimeSyncAndPreventsQueueOverflow() throws Exception {
+        TestHciTransport transport = new TestHciTransport();
+        List<Integer> txOpcodes = new ArrayList<>();
+        transport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(9, 0x000008A3L, payload);
+            txOpcodes.add(frame.opcode());
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                transport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x09, (byte) 0xA3, 0x08, 0x00, 0x00
+                });
+            }
+        });
+
+        try (L2capChannelMux mux = new L2capChannelMux(transport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux);
+            cp.exchangeVersion(500);
+            txOpcodes.clear();
+
+            // Simulate 20 Watch-initiated BT_CL TIME_SYNC_REQUEST frames interleaved with active
+            // IDSBTLink traffic (exceeding L2capChannelMux's 16-slot fixed queue if left undrained).
+            for (int i = 0; i < 20; i++) {
+                transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_TIME_SYNC_REQUEST, 0x00, 0x00
+                });
+                transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01, 0x02});
+                assertTrue(mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-acl") != null);
+                cp.servicePendingSideChannel();
+            }
+
+            long infoReplies = txOpcodes.stream().filter(op -> op == BridgeCoreCodecs.BT_CL_TIME_SYNC_INFO).count();
+            long corrReplies = txOpcodes.stream().filter(op -> op == BridgeCoreCodecs.BT_CL_TIME_SYNC_CORRECTION).count();
+            assertEquals("Every Watch TIME_SYNC_REQUEST must receive TIME_SYNC_INFO", 20L, infoReplies);
+            assertEquals("Every Watch TIME_SYNC_REQUEST must receive TIME_SYNC_CORRECTION", 20L, corrReplies);
+        }
+    }
 }

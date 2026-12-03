@@ -177,6 +177,24 @@ final class HalHciTransportAdapter implements HciTransport {
             public void log(String message) {
                 ProtocolHost.log(message);
             }
+
+            @Override
+            public void emitSetupPhase(String phase) {
+                if (phase != null && !phase.isBlank()) {
+                    System.out.println("WATCH_SETUP_PHASE_V1:" + phase);
+                    System.out.flush();
+                }
+            }
+
+            @Override
+            public void reportLegacyIdsStatus(String nanoRegistryProbeStatus, boolean watchPropertiesObserved) {
+                if (nanoRegistryProbeStatus != null && !nanoRegistryProbeStatus.isBlank()) {
+                    session.legacyNanoRegistryProbeStatus = nanoRegistryProbeStatus;
+                }
+                if (watchPropertiesObserved) {
+                    session.legacyWatchPropertiesObserved = true;
+                }
+            }
         };
     }
 

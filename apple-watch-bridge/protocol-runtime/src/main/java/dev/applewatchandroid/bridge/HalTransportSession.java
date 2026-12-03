@@ -90,6 +90,8 @@ final class HalTransportSession {
     final String operationalPairingId;
     boolean freshPairingPerformed;
     volatile boolean legacyPairingCompleted;
+    volatile String legacyNanoRegistryProbeStatus;
+    volatile boolean legacyWatchPropertiesObserved;
 
     final ModernPairingIkeRunner pairingIke = new ModernPairingIkeRunner(this);
     final ModernSmpBondingRunner smpBonding = new ModernSmpBondingRunner(this);
@@ -1528,6 +1530,8 @@ final class HalTransportSession {
         activeWatchSetupIdentifier = null;
         activeWatchSetupMetadata = null;
         activeSelectedStrategy = null;
+        legacyNanoRegistryProbeStatus = null;
+        legacyWatchPropertiesObserved = false;
         normalLink.fixedChannelRouter.setAttClientActive(false);
         normalLink.modernRegistrationDeadlineMs = -1;
         log("CLEANUP START: scan="
