@@ -557,14 +557,16 @@ public final class IdsControlChannelWireCodec {
             byte[] capability = fields.get(3);
             byte[] serviceMin = fields.get(4);
             byte[] device = fields.get(5);
-            long minVer = (minimum != null && minimum.length == 4) ? readU32(minimum, 0) : pairingProtocolVersion;
-            long maxVer = (maximum != null && maximum.length == 4) ? readU32(maximum, 0) : pairingProtocolVersion;
+            long minVer = parseLegacyUnsignedU32(minimum, pairingProtocolVersion);
+            long maxVer = parseLegacyUnsignedU32(maximum, pairingProtocolVersion);
             UUID instanceUuid = (instance != null && instance.length == UUID_LENGTH)
                     ? readUuid(instance) : new UUID(0L, 0L);
             UUID deviceUuid = (device != null && device.length == UUID_LENGTH)
                     ? readUuid(device) : instanceUuid;
-            long capFlags = (capability != null && capability.length == 8) ? readU64(capability, 0) : 0L;
-            int svcMin = (serviceMin != null && serviceMin.length == 2) ? readU16(serviceMin, 0) : 0;
+            long capFlags = (capability != null && capability.length >= 1 && capability.length <= 8)
+                    ? readUnsignedUpTo8(capability) : 0L;
+            int svcMin = (serviceMin != null && serviceMin.length >= 1 && serviceMin.length <= 4)
+                    ? (int) Math.min(0xffffL, readUnsignedUpTo8(serviceMin)) : 0;
             return new IdsControlChannelCodec.HelloMessage(
                     controlVersion,
                     productName,
@@ -583,6 +585,22 @@ public final class IdsControlChannelWireCodec {
                 wipe(value);
             }
         }
+    }
+
+    private static long parseLegacyUnsignedU32(byte[] bytes, long fallback) {
+        if (bytes == null || bytes.length < 1 || bytes.length > 8) {
+            return fallback;
+        }
+        long raw = readUnsignedUpTo8(bytes);
+        return (raw >= 0L && raw <= 0xffffffffL) ? raw : fallback;
+    }
+
+    private static long readUnsignedUpTo8(byte[] bytes) {
+        long value = 0L;
+        for (byte b : bytes) {
+            value = (value << 8) | (b & 0xffL);
+        }
+        return value;
     }
 
     /**

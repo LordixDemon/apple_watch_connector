@@ -1,6 +1,7 @@
 package dev.applewatchandroid.bridge;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +62,13 @@ public final class IdsUtunSession implements AutoCloseable {
     private static final long LANGUAGE_STATUS_FALLBACK_MS = 6_000L;
     private static final long PB_BRIDGE_NORMAL_ACK_FALLBACK_MS = 1_000L;
     private static final long PREPARE_INITIAL_SYNC_FALLBACK_MS = 10_000L;
+    private static final int SOCKETPAIR_CMD_ENCRYPTED = 0x05;
+    private static final int SOCKETPAIR_CMD_OTR_ENCRYPTED = 0x17;
+    private static final int SOCKETPAIR_CMD_OTR = 0x18;
+    private static final int SOCKETPAIR_CMD_ERROR = 0x26;
+    private static final long HELLO_CAP_BASELINE = 0x08DL;
+    private static final long HELLO_CAP_LEGACY_V5_DEFAULT = 0x2FFL;
+    private static final long HELLO_CAP_DISALLOWED_LEGACY = 0x100L | 0x400L | 0x800L;
 
     public enum ActivationLeg {
         SESSION,
@@ -162,6 +170,8 @@ public final class IdsUtunSession implements AutoCloseable {
         STAGE3_PAIRED_SYNC_RX,
         STAGE3_PAIRED_SYNC_COMPLETE,
         STAGE3_IS_SETUP_OBSERVED,
+        SOCKETPAIR_OTR_RX,
+        SOCKETPAIR_UNKNOWN_RX,
         ALLOY_MESSAGE_RX
     }
 
@@ -233,7 +243,10 @@ public final class IdsUtunSession implements AutoCloseable {
         Ipv6TcpStream tcp;
         boolean tcpEstablished;
         boolean handshakeSent;
+        long handshakeVersionSent;
         boolean handshakeReceived;
+        boolean peerUsesPlaintextOtrEnvelope;
+        int otrVersion;
         long lastRetransmitMs;
         int synRetransmits;
 
@@ -265,6 +278,16 @@ public final class IdsUtunSession implements AutoCloseable {
 
         boolean isUrgent() {
             return name != null && name.toLowerCase(Locale.ROOT).contains("urgent");
+        }
+
+        int otrPriorityCode() {
+            if (isUrgent()) {
+                return 3;
+            }
+            if (name != null && name.toLowerCase(Locale.ROOT).contains("sync")) {
+                return 1;
+            }
+            return 2;
         }
 
         String fallbackTopic() {
@@ -401,6 +424,8 @@ public final class IdsUtunSession implements AutoCloseable {
     private int encryptedLinkFramesRx;
     private int bareHelloFramesRx;
     private int unknownFramesRx;
+    private int otrFramesRx;
+    private int unknownSocketPairFramesRx;
 
     private boolean closed;
 
@@ -879,7 +904,7 @@ public final class IdsUtunSession implements AutoCloseable {
         String ctrlState = controlStream == null ? "NONE" : controlStream.state().name();
         return String.format(
                 Locale.US,
-                "utunTcp=%d udp=%d lmCmd=%d comp=%d enc=%d bareHello=%d ctrlTcp=%s "
+                "utunTcp=%d udp=%d lmCmd=%d comp=%d enc=%d bareHello=%d otrRx=%d unkSpRx=%d ctrlTcp=%s "
                         + "peerHello=%s localHello=%s dataLanes=%d readyLanes=%d nrProbe=%s watchProps=%s "
                         + "stage3=%s activated=%s syncPrep=%s psySent=%s isSetup=%s",
                 utunTcpFramesRx,
@@ -888,6 +913,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 compressedFramesRx,
                 encryptedLinkFramesRx,
                 bareHelloFramesRx,
+                otrFramesRx,
+                unknownSocketPairFramesRx,
                 ctrlState,
                 peerHello != null,
                 localHelloSent,
@@ -1222,7 +1249,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 EventKind.PEER_HELLO_RECEIVED,
                 String.format(
                         Locale.US,
-                        "product=%s version=%s build=%s model=%s ctrlVer=%s pairingProto=%d compat=%d..%d bare=%s",
+                        "product=%s version=%s build=%s model=%s ctrlVer=%s pairingProto=%d compat=%d..%d capFlags=0x%X svcMin=%d bare=%s",
                         hello.productName,
                         hello.productVersion,
                         hello.productBuildVersion,
@@ -1231,6 +1258,8 @@ public final class IdsUtunSession implements AutoCloseable {
                         hello.pairingProtocolVersion,
                         hello.minCompatibilityVersion,
                         hello.maxCompatibilityVersion,
+                        hello.capabilityFlags,
+                        hello.serviceMinCompatibilityVersion,
                         bareFrame)));
         if (!bareFrame && controlTcpEstablished && !localHelloSent) {
             sendLocalHello(this.peerHello, nowMs, outbound, events);
@@ -1259,14 +1288,16 @@ public final class IdsUtunSession implements AutoCloseable {
                     EventKind.LOCAL_HELLO_SENT,
                     String.format(
                             Locale.US,
-                            "ctrlVer=%s ios=%s(%s) model=%s pairingProto=%d compat=%d..%d",
+                            "ctrlVer=%s ios=%s(%s) model=%s pairingProto=%d compat=%d..%d capFlags=0x%X svcMin=%d",
                             localHello.controlChannelVersion,
                             localHello.productVersion,
                             localHello.productBuildVersion,
                             localHello.model,
                             localHello.pairingProtocolVersion,
                             localHello.minCompatibilityVersion,
-                            localHello.maxCompatibilityVersion)));
+                            localHello.maxCompatibilityVersion,
+                            localHello.capabilityFlags,
+                            localHello.serviceMinCompatibilityVersion)));
         } finally {
             if (framed != null) {
                 Arrays.fill(framed, (byte) 0);
@@ -1319,11 +1350,14 @@ public final class IdsUtunSession implements AutoCloseable {
             }
         }
         long pairingProto = peer != null ? Math.max(1L, peer.pairingProtocolVersion) : 11L;
-        long minCompat = peer != null ? Math.min(1L, peer.minCompatibilityVersion) : 1L;
+        long minCompat = 1L;
         long maxCompat = peer != null
                 ? Math.max(peer.maxCompatibilityVersion, Math.max(pairingProto, 11L))
                 : 11L;
         int svcMin = peer != null ? peer.serviceMinCompatibilityVersion : 0;
+        long capFlags = (peer != null && peer.capabilityFlags != 0L)
+                ? ((peer.capabilityFlags & ~HELLO_CAP_DISALLOWED_LEGACY) | HELLO_CAP_BASELINE)
+                : ("5".equals(ctrlVer) ? HELLO_CAP_LEGACY_V5_DEFAULT : HELLO_CAP_BASELINE);
         return new IdsControlChannelCodec.HelloMessage(
                 ctrlVer,
                 "iPhone OS",
@@ -1335,7 +1369,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 maxCompat,
                 localInstanceId,
                 localIdsDeviceUuid,
-                0L,
+                capFlags,
                 svcMin);
     }
 
@@ -1497,7 +1531,7 @@ public final class IdsUtunSession implements AutoCloseable {
             List<Event> events) {
         String name = IdsControlChannelCodec.typeName(generic.type);
         if (generic.type == IdsControlChannelCodec.TYPE_CLOSE_CHANNEL && generic.rawPayload.length > 1) {
-            String ascii = new String(generic.rawPayload, java.nio.charset.StandardCharsets.ISO_8859_1);
+            String ascii = new String(generic.rawPayload, StandardCharsets.ISO_8859_1);
             List<DataLane> toClose = new ArrayList<>();
             for (DataLane lane : dataLanes) {
                 boolean matches = (lane.remoteGuid != null && !lane.remoteGuid.isEmpty() && ascii.contains(lane.remoteGuid))
@@ -1519,6 +1553,37 @@ public final class IdsUtunSession implements AutoCloseable {
                             generic.type,
                             generic.rawPayload.length,
                             toClose.size())));
+            return;
+        }
+        if (generic.type == IdsControlChannelCodec.TYPE_COMPRESSION_REQUEST && generic.rawPayload.length >= 23) {
+            byte[] raw = generic.rawPayload;
+            int remoteUuidLen = readU16(raw, 1);
+            int localUuidLen = readU16(raw, 3);
+            int accLen = readU16(raw, 5);
+            int svcLen = readU16(raw, 7);
+            int nameLen = readU16(raw, 9);
+            int unk = readU16(raw, 11);
+            int remoteCid = readU16(raw, 13);
+            long seq = readU32(raw, 15);
+            long ack = readU32(raw, 19);
+            String channelName = "unknown";
+            int nameOffset = 23 + remoteUuidLen + localUuidLen + accLen + svcLen;
+            if (nameLen > 0 && nameOffset >= 23 && nameOffset + nameLen <= raw.length) {
+                channelName = sanitizeAsciiLabel(raw, nameOffset, nameLen);
+            }
+            events.add(new Event(
+                    EventKind.CONTROL_MESSAGE_RX,
+                    String.format(
+                            Locale.US,
+                            "type=%s(0x%02X) bytes=%d unk=%d remoteCid=%d seq=0x%08X ack=0x%08X name=%s",
+                            name,
+                            generic.type,
+                            raw.length,
+                            unk,
+                            remoteCid,
+                            seq,
+                            ack,
+                            channelName)));
             return;
         }
         if (generic.type == IdsControlChannelCodec.TYPE_ENCRYPT_CONTROL_CHANNEL && generic.rawPayload.length >= 2) {
@@ -1592,6 +1657,7 @@ public final class IdsUtunSession implements AutoCloseable {
             lane.tcp = null;
             lane.tcpEstablished = false;
             lane.handshakeSent = false;
+            lane.handshakeVersionSent = 0L;
             lane.handshakeReceived = false;
         }
         if (lane.tcp == null) {
@@ -1660,6 +1726,13 @@ public final class IdsUtunSession implements AutoCloseable {
         }
     }
 
+    private long preferredHandshakeVersion() {
+        if (peerHello != null && "5".equals(peerHello.controlChannelVersion)) {
+            return 4L;
+        }
+        return 1L;
+    }
+
     private void onDataTcpEstablished(DataLane lane, List<byte[]> outbound, List<Event> events) {
         events.add(new Event(
                 EventKind.DATA_TCP_ESTABLISHED,
@@ -1670,10 +1743,12 @@ public final class IdsUtunSession implements AutoCloseable {
                         lane.remotePort,
                         lane.name)));
         if (!lane.handshakeSent) {
-            byte[] hs = IdsSocketPairCodec.encodeHandshake(1L);
+            long version = preferredHandshakeVersion();
+            byte[] hs = IdsSocketPairCodec.encodeHandshake(version);
             try {
                 addEncodedTcpPackets(lane.tcp.send(hs), outbound);
                 lane.handshakeSent = true;
+                lane.handshakeVersionSent = version;
             } finally {
                 Arrays.fill(hs, (byte) 0);
             }
@@ -1718,12 +1793,26 @@ public final class IdsUtunSession implements AutoCloseable {
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
+        handleSocketPairMessage(lane, message, nowMs, outbound, events, 0, -1, -1L);
+    }
+
+    private void handleSocketPairMessage(
+            DataLane lane,
+            IdsSocketPairCodec.Message message,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events,
+            int depth,
+            int otrProtectionClass,
+            long alreadyAckedSequence) {
         if (message instanceof IdsSocketPairCodec.HandshakeMessage hs) {
-            if (!lane.handshakeSent) {
-                byte[] reply = IdsSocketPairCodec.encodeHandshake(1L);
+            long targetVersion = hs.version > 0L ? hs.version : preferredHandshakeVersion();
+            if (!lane.handshakeSent || lane.handshakeVersionSent != targetVersion) {
+                byte[] reply = IdsSocketPairCodec.encodeHandshake(targetVersion);
                 try {
                     addEncodedTcpPackets(lane.tcp.send(reply), outbound);
                     lane.handshakeSent = true;
+                    lane.handshakeVersionSent = targetVersion;
                 } finally {
                     Arrays.fill(reply, (byte) 0);
                 }
@@ -1735,11 +1824,12 @@ public final class IdsUtunSession implements AutoCloseable {
                         EventKind.DATA_CHANNEL_READY,
                         String.format(
                                 Locale.US,
-                                "name=%s localPort=%d remotePort=%d handshakeVer=%d",
+                                "name=%s localPort=%d remotePort=%d handshakeVer=%d localHandshakeVer=%d",
                                 lane.name,
                                 lane.localPort,
                                 lane.remotePort,
-                                hs.version)));
+                                hs.version,
+                                lane.handshakeVersionSent)));
                 onDataLaneReady(lane, nowMs, outbound, events);
             }
             return;
@@ -1799,7 +1889,7 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.AppAckMessage appAck) {
-            String topic = resolveIncomingTopic(lane, appAck, outbound);
+            String topic = resolveIncomingTopic(lane, appAck, otrProtectionClass, outbound);
             if (reachabilityProbe.onClientAcknowledgement(lane.name, topic, appAck.peerResponseIdentifier)) {
                 events.add(new Event(
                         EventKind.NANOREGISTRY_PROBE_UPDATED,
@@ -1808,8 +1898,8 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.ProtobufMessage pb) {
-            String topic = resolveIncomingTopic(lane, pb, outbound);
-            sendAckAndOptionalAppAck(lane, pb.sequence, pb.flags, pb.messageUuid, topic, outbound);
+            String topic = resolveIncomingTopic(lane, pb, otrProtectionClass, outbound);
+            sendAckAndOptionalAppAck(lane, pb.sequence, pb.flags, pb.messageUuid, topic, alreadyAckedSequence, outbound);
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_RX,
                     String.format(
@@ -1824,8 +1914,8 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.DataMessage data) {
-            String topic = resolveIncomingTopic(lane, data, outbound);
-            sendAckAndOptionalAppAck(lane, data.sequence, data.flags, data.messageUuid, topic, outbound);
+            String topic = resolveIncomingTopic(lane, data, otrProtectionClass, outbound);
+            sendAckAndOptionalAppAck(lane, data.sequence, data.flags, data.messageUuid, topic, alreadyAckedSequence, outbound);
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_RX,
                     String.format(
@@ -1836,6 +1926,176 @@ public final class IdsUtunSession implements AutoCloseable {
                             data.command,
                             data.payload.length)));
             routeAlloyDataMessage(lane, topic, data, nowMs, outbound, events);
+            return;
+        }
+        if (message instanceof IdsSocketPairCodec.UnknownMessage unk) {
+            handleUnknownSocketPairMessage(lane, unk, nowMs, outbound, events, depth);
+        }
+    }
+
+    private void handleUnknownSocketPairMessage(
+            DataLane lane,
+            IdsSocketPairCodec.UnknownMessage unk,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events,
+            int depth) {
+        byte[] body = unk.copyBody();
+        try {
+            if (unk.command == SOCKETPAIR_CMD_OTR && body.length >= 8) {
+                otrFramesRx++;
+                int versionByte = body[0] & 0xFF;
+                int version = versionByte & 0x0F;
+                boolean shouldEncrypt = ((versionByte >>> 6) & 0x01) != 0;
+                boolean encrypted = ((versionByte >>> 7) & 0x01) != 0;
+                int prioByte = body[1] & 0xFF;
+                int protectionClass = prioByte & 0x03;
+                int priority = ((prioByte >>> 6) & 0x03) * 100;
+                int streamId = readU16(body, 2);
+                long seq = readU32(body, 4);
+                byte[] payload = Arrays.copyOfRange(body, 8, body.length);
+                try {
+                    String innerKind = classifyOtrPayload(payload);
+                    events.add(new Event(
+                            EventKind.SOCKETPAIR_OTR_RX,
+                            String.format(
+                                    Locale.US,
+                                    "cmd=0x18(OTRMessage) lane=%s ver=%d enc=%s shouldEnc=%s protClass=%s(%d) prio=%d streamId=%d seq=%d payloadBytes=%d inner=%s",
+                                    lane.name,
+                                    version,
+                                    encrypted,
+                                    shouldEncrypt,
+                                    protectionClassName(protectionClass),
+                                    protectionClass,
+                                    priority,
+                                    streamId,
+                                    seq,
+                                    payload.length,
+                                    innerKind)));
+                    if (!encrypted && depth < 2 && isCompleteSocketPairFrame(payload)) {
+                        IdsSocketPairCodec.Message inner = null;
+                        try {
+                            inner = IdsSocketPairCodec.decode(payload);
+                            lane.peerUsesPlaintextOtrEnvelope = true;
+                            lane.otrVersion = version;
+                            sendSocketPairAck(lane, seq, outbound);
+                            if (inner instanceof IdsSocketPairCodec.FragmentMessage frag) {
+                                IdsSocketPairCodec.Message reassembled = lane.fragments.accept(frag);
+                                if (reassembled != null) {
+                                    try {
+                                        handleSocketPairMessage(lane, reassembled, nowMs, outbound, events, depth + 1, protectionClass, seq);
+                                    } finally {
+                                        reassembled.destroy();
+                                    }
+                                }
+                            } else {
+                                handleSocketPairMessage(lane, inner, nowMs, outbound, events, depth + 1, protectionClass, seq);
+                            }
+                        } catch (IllegalArgumentException ignoredMalformedInner) {
+                            // Logged above via SOCKETPAIR_OTR_RX without leaking payload bytes.
+                        } finally {
+                            if (inner != null) {
+                                inner.destroy();
+                            }
+                        }
+                    }
+                } finally {
+                    Arrays.fill(payload, (byte) 0);
+                }
+                return;
+            }
+            if (unk.command == SOCKETPAIR_CMD_OTR_ENCRYPTED && body.length >= 10) {
+                otrFramesRx++;
+                int versionByte = body[0] & 0xFF;
+                int version = versionByte & 0x7F;
+                boolean encrypted = ((versionByte >>> 7) & 0x01) != 0;
+                boolean fileTransfer = (body[1] & 0xFF) != 0;
+                int streamId = readU16(body, 2);
+                int priority = readU16(body, 4);
+                long seq = readU32(body, 6);
+                byte[] payload = Arrays.copyOfRange(body, 10, body.length);
+                try {
+                    String innerKind = classifyOtrPayload(payload);
+                    events.add(new Event(
+                            EventKind.SOCKETPAIR_OTR_RX,
+                            String.format(
+                                    Locale.US,
+                                    "cmd=0x17(OTREncryptedMessage) lane=%s ver=%d enc=%s fileTransfer=%s streamId=%d prio=%d seq=%d payloadBytes=%d inner=%s",
+                                    lane.name,
+                                    version,
+                                    encrypted,
+                                    fileTransfer,
+                                    streamId,
+                                    priority,
+                                    seq,
+                                    payload.length,
+                                    innerKind)));
+                    if (!encrypted && depth < 2 && isCompleteSocketPairFrame(payload)) {
+                        IdsSocketPairCodec.Message inner = null;
+                        try {
+                            inner = IdsSocketPairCodec.decode(payload);
+                            sendSocketPairAck(lane, seq, outbound);
+                            if (inner instanceof IdsSocketPairCodec.FragmentMessage frag) {
+                                IdsSocketPairCodec.Message reassembled = lane.fragments.accept(frag);
+                                if (reassembled != null) {
+                                    try {
+                                        handleSocketPairMessage(lane, reassembled, nowMs, outbound, events, depth + 1, -1, seq);
+                                    } finally {
+                                        reassembled.destroy();
+                                    }
+                                }
+                            } else {
+                                handleSocketPairMessage(lane, inner, nowMs, outbound, events, depth + 1, -1, seq);
+                            }
+                        } catch (IllegalArgumentException ignoredMalformedInner) {
+                            // Logged above via SOCKETPAIR_OTR_RX.
+                        } finally {
+                            if (inner != null) {
+                                inner.destroy();
+                            }
+                        }
+                    }
+                } finally {
+                    Arrays.fill(payload, (byte) 0);
+                }
+                return;
+            }
+            unknownSocketPairFramesRx++;
+            String cmdName = socketPairCommandName(unk.command);
+            long parsedCommonSeq = -1L;
+            String detail = "";
+            if (unk.command == SOCKETPAIR_CMD_ENCRYPTED && body.length >= 4) {
+                long seq = readU32(body, 0);
+                detail = String.format(Locale.US, " seq=%d payloadBytes=%d", seq, body.length - 4);
+            } else if (isDataSubclassSocketPairCommand(unk.command) && body.length >= 15) {
+                long seq = readU32(body, 0);
+                int streamId = readU16(body, 4);
+                int flags = body[6] & 0xFF;
+                parsedCommonSeq = seq;
+                String topic = tryExtractCommonTopic(body);
+                detail = String.format(
+                        Locale.US,
+                        " seq=%d streamId=%d flags=0x%02X topic=%s",
+                        seq,
+                        streamId,
+                        flags,
+                        topic != null ? topic : "none");
+            }
+            events.add(new Event(
+                    EventKind.SOCKETPAIR_UNKNOWN_RX,
+                    String.format(
+                            Locale.US,
+                            "lane=%s cmd=0x%02X(%s) bodyBytes=%d%s; payload bytes logged=false",
+                            lane.name,
+                            unk.command,
+                            cmdName,
+                            body.length,
+                            detail)));
+            if (unk.command == SOCKETPAIR_CMD_ERROR && parsedCommonSeq >= 0L) {
+                sendSocketPairAck(lane, parsedCommonSeq, outbound);
+            }
+        } finally {
+            Arrays.fill(body, (byte) 0);
         }
     }
 
@@ -2933,7 +3193,7 @@ public final class IdsUtunSession implements AutoCloseable {
             List<byte[]> outbound,
             List<Event> events) {
         int watchVer = peerHello != null ? (int) Math.max(1L, Math.min(Integer.MAX_VALUE, peerHello.pairingProtocolVersion)) : 2;
-        int minVer = peerHello != null ? (int) Math.min(1L, peerHello.minCompatibilityVersion) : 1;
+        int minVer = 1;
         int maxVer = peerHello != null
                 ? (int) Math.max(peerHello.maxCompatibilityVersion, Math.max(watchVer, 11L))
                 : Math.max(watchVer, 11);
@@ -3171,8 +3431,9 @@ public final class IdsUtunSession implements AutoCloseable {
         }
         IdsServiceMapState.OutgoingRoute route = serviceMap.routeOutgoing(topic);
         int wireFlags = route.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0;
+        long dataSeq = nextSocketPairSequence++;
         IdsSocketPairCodec.DataMessage dataMsg = new IdsSocketPairCodec.DataMessage(
-                nextSocketPairSequence++,
+                dataSeq,
                 route.streamId,
                 wireFlags,
                 null,
@@ -3181,10 +3442,25 @@ public final class IdsUtunSession implements AutoCloseable {
                 payload,
                 null);
         byte[] encoded = null;
+        byte[] wrapped = null;
         try {
             encoded = IdsSocketPairCodec.encodeData(dataMsg);
-            sendSocketPairFrame(lane, encoded, outbound);
+            if (lane.peerUsesPlaintextOtrEnvelope) {
+                wrapped = encodePlaintextOtrMessage(
+                        lane.otrVersion,
+                        protectionClassForTopic(topic),
+                        lane.otrPriorityCode(),
+                        route.streamId,
+                        dataSeq,
+                        encoded);
+                sendSocketPairFrame(lane, wrapped, outbound);
+            } else {
+                sendSocketPairFrame(lane, encoded, outbound);
+            }
         } finally {
+            if (wrapped != null) {
+                Arrays.fill(wrapped, (byte) 0);
+            }
             if (encoded != null) {
                 Arrays.fill(encoded, (byte) 0);
             }
@@ -3232,10 +3508,25 @@ public final class IdsUtunSession implements AutoCloseable {
                 payload,
                 null);
         byte[] encoded = null;
+        byte[] wrapped = null;
         try {
             encoded = IdsSocketPairCodec.encodeProtobuf(pb);
-            sendSocketPairFrame(lane, encoded, outbound);
+            if (lane.peerUsesPlaintextOtrEnvelope) {
+                wrapped = encodePlaintextOtrMessage(
+                        lane.otrVersion,
+                        protectionClassForTopic(topic),
+                        lane.otrPriorityCode(),
+                        route.streamId,
+                        sequence,
+                        encoded);
+                sendSocketPairFrame(lane, wrapped, outbound);
+            } else {
+                sendSocketPairFrame(lane, encoded, outbound);
+            }
         } finally {
+            if (wrapped != null) {
+                Arrays.fill(wrapped, (byte) 0);
+            }
             if (encoded != null) {
                 Arrays.fill(encoded, (byte) 0);
             }
@@ -3262,6 +3553,7 @@ public final class IdsUtunSession implements AutoCloseable {
     private String resolveIncomingTopic(
             DataLane lane,
             IdsSocketPairCodec.Message msg,
+            int otrProtectionClass,
             List<byte[]> outbound) {
         int streamId = -1;
         String inlineTopic = null;
@@ -3278,9 +3570,12 @@ public final class IdsUtunSession implements AutoCloseable {
         if (streamId > 0 && inlineTopic != null && !inlineTopic.isBlank()) {
             observedPeerStreamTopics.put(streamId, inlineTopic);
         }
+        String fallbackByClass = otrProtectionClass == 2
+                ? NanoRegistryPropertyCodec.CLASS_D_SERVICE
+                : (otrProtectionClass == 1 ? NanoRegistryPropertyCodec.CLASS_C_SERVICE : lane.fallbackTopic());
         String peerFallback = (streamId > 0 && observedPeerStreamTopics.containsKey(streamId))
                 ? observedPeerStreamTopics.get(streamId)
-                : lane.fallbackTopic();
+                : fallbackByClass;
         try {
             IdsServiceMapState.IncomingRoute route = serviceMap.acceptIncoming(msg, peerFallback);
             if (route.advertisement != null && lane.tcp != null && lane.tcp.state() == Ipv6TcpStream.State.ESTABLISHED) {
@@ -3302,13 +3597,7 @@ public final class IdsUtunSession implements AutoCloseable {
         }
     }
 
-    private void sendAckAndOptionalAppAck(
-            DataLane lane,
-            long sequence,
-            int flags,
-            String messageUuid,
-            String resolvedTopic,
-            List<byte[]> outbound) {
+    private void sendSocketPairAck(DataLane lane, long sequence, List<byte[]> outbound) {
         if (lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
             return;
         }
@@ -3317,6 +3606,22 @@ public final class IdsUtunSession implements AutoCloseable {
             addEncodedTcpPackets(lane.tcp.send(ack), outbound);
         } finally {
             Arrays.fill(ack, (byte) 0);
+        }
+    }
+
+    private void sendAckAndOptionalAppAck(
+            DataLane lane,
+            long sequence,
+            int flags,
+            String messageUuid,
+            String resolvedTopic,
+            long alreadyAckedSequence,
+            List<byte[]> outbound) {
+        if (lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            return;
+        }
+        if (sequence != alreadyAckedSequence) {
+            sendSocketPairAck(lane, sequence, outbound);
         }
         if ((flags & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) == 0 || messageUuid == null || messageUuid.isBlank()) {
             return;
@@ -3337,6 +3642,195 @@ public final class IdsUtunSession implements AutoCloseable {
             }
             appAck.destroy();
         }
+    }
+
+    private static int protectionClassForTopic(String topic) {
+        if (NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(topic)
+                || PbBridgeCodec.SERVICE.equals(topic)
+                || PairedSyncCodec.isService(topic)) {
+            return 1; // Class C
+        }
+        return 2; // Class D
+    }
+
+    private static byte[] encodePlaintextOtrMessage(
+            int version,
+            int protectionClass,
+            int priorityCode,
+            int streamId,
+            long sequence,
+            byte[] innerFrame) {
+        int bodyLen = 8 + innerFrame.length;
+        byte[] out = new byte[5 + bodyLen];
+        out[0] = (byte) SOCKETPAIR_CMD_OTR;
+        out[1] = (byte) ((bodyLen >>> 24) & 0xFF);
+        out[2] = (byte) ((bodyLen >>> 16) & 0xFF);
+        out[3] = (byte) ((bodyLen >>> 8) & 0xFF);
+        out[4] = (byte) (bodyLen & 0xFF);
+        out[5] = (byte) (version & 0x0F); // encrypted=0, shouldEncrypt=0
+        out[6] = (byte) ((protectionClass & 0x03) | ((priorityCode & 0x03) << 6));
+        out[7] = (byte) ((streamId >>> 8) & 0xFF);
+        out[8] = (byte) (streamId & 0xFF);
+        out[9] = (byte) ((sequence >>> 24) & 0xFF);
+        out[10] = (byte) ((sequence >>> 16) & 0xFF);
+        out[11] = (byte) ((sequence >>> 8) & 0xFF);
+        out[12] = (byte) (sequence & 0xFF);
+        System.arraycopy(innerFrame, 0, out, 13, innerFrame.length);
+        return out;
+    }
+
+    private static boolean isCompleteSocketPairFrame(byte[] bytes) {
+        if (bytes == null || bytes.length < IdsSocketPairCodec.HEADER_LENGTH) {
+            return false;
+        }
+        long declared = readU32(bytes, 1);
+        return declared == (bytes.length - IdsSocketPairCodec.HEADER_LENGTH);
+    }
+
+    private static String classifyOtrPayload(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return "empty";
+        }
+        if (isCompleteSocketPairFrame(payload)) {
+            int innerCmd = payload[0] & 0xFF;
+            return String.format(Locale.US, "SocketPair(0x%02X/%s)", innerCmd, socketPairCommandName(innerCmd));
+        }
+        if (payload.length >= 4
+                && payload[0] == '?'
+                && payload[1] == 'O'
+                && payload[2] == 'T'
+                && payload[3] == 'R') {
+            return "OTR-ASCII";
+        }
+        if (payload.length >= 8
+                && payload[0] == 'b' && payload[1] == 'p' && payload[2] == 'l' && payload[3] == 'i'
+                && payload[4] == 's' && payload[5] == 't' && payload[6] == '0' && payload[7] == '0') {
+            return "bplist00";
+        }
+        return "opaque";
+    }
+
+    private static String protectionClassName(int protectionClass) {
+        return switch (protectionClass) {
+            case 0 -> "A";
+            case 1 -> "C";
+            case 2 -> "D";
+            default -> "Unknown";
+        };
+    }
+
+    private static boolean isDataSubclassSocketPairCommand(int cmd) {
+        return (cmd >= 0x08 && cmd <= 0x14)
+                || (cmd >= 0x19 && cmd <= 0x24)
+                || cmd == 0x26
+                || (cmd >= 0x29 && cmd <= 0x32);
+    }
+
+    private static String tryExtractCommonTopic(byte[] body) {
+        if (body == null || body.length < 15) {
+            return null;
+        }
+        int flags = body[6] & 0xFF;
+        if ((flags & IdsSocketPairCodec.FLAG_HAS_TOPIC) == 0) {
+            return null;
+        }
+        int off = 7;
+        long respLen = readU32(body, off);
+        off += 4;
+        if (respLen > body.length - off) {
+            return null;
+        }
+        off += (int) respLen;
+        if (off + 4 > body.length) {
+            return null;
+        }
+        long uuidLen = readU32(body, off);
+        off += 4;
+        if (uuidLen > body.length - off) {
+            return null;
+        }
+        off += (int) uuidLen;
+        if (off + 4 > body.length) {
+            return null;
+        }
+        long topicLen = readU32(body, off);
+        off += 4;
+        if (topicLen <= 0 || topicLen > 256 || topicLen > body.length - off) {
+            return null;
+        }
+        return sanitizeAsciiLabel(body, off, (int) topicLen);
+    }
+
+    private static String socketPairCommandName(int cmd) {
+        return switch (cmd) {
+            case 0x00 -> "DataMessage";
+            case 0x01 -> "AckMessage";
+            case 0x02 -> "KeepAliveMessage";
+            case 0x03 -> "ProtobufMessage";
+            case 0x04 -> "Handshake";
+            case 0x05 -> "EncryptedMessage";
+            case 0x06 -> "DictionaryMessage";
+            case 0x07 -> "AppAckMessage";
+            case 0x08 -> "SessionInvitationMessage";
+            case 0x09 -> "SessionAcceptMessage";
+            case 0x0a -> "SessionDeclineMessage";
+            case 0x0b -> "SessionCancelMessage";
+            case 0x0c -> "SessionMessage";
+            case 0x0d -> "SessionEndMessage";
+            case 0x0e -> "SMSTextMessage";
+            case 0x0f -> "SMSTextDownloadMessage";
+            case 0x10 -> "SMSOutgoing";
+            case 0x11 -> "SMSDownloadOutgoing";
+            case 0x12 -> "SMSDeliveryReceipt";
+            case 0x13 -> "SMSReadReceipt";
+            case 0x14 -> "SMSFailure";
+            case 0x15 -> "FragmentedMessage";
+            case 0x16 -> "ResourceTransferMessage";
+            case 0x17 -> "OTREncryptedMessage";
+            case 0x18 -> "OTRMessage";
+            case 0x19 -> "ProxyOutgoingNiceMessage";
+            case 0x1a -> "ProxyIncomingNiceMessage";
+            case 0x1b -> "TextMessage";
+            case 0x1c -> "DeliveryReceipt";
+            case 0x1d -> "ReadReceipt";
+            case 0x1e -> "AttachmentMessage";
+            case 0x1f -> "PlayedReceipt";
+            case 0x20 -> "SavedReceipt";
+            case 0x21 -> "ReflectedDeliveryReceipt";
+            case 0x22 -> "GenericCommandMessage";
+            case 0x23 -> "GenericGroupMessageCommand";
+            case 0x24 -> "LocationShareOfferCommand";
+            case 0x25 -> "ExpiredAckMessage";
+            case 0x26 -> "ErrorMessage";
+            case 0x27 -> "ServiceMapMessage";
+            case 0x29 -> "SessionReinitiateMessage";
+            default -> "Unknown";
+        };
+    }
+
+    private static String sanitizeAsciiLabel(byte[] data, int offset, int length) {
+        int clamped = Math.min(length, 128);
+        StringBuilder sb = new StringBuilder(clamped);
+        for (int i = 0; i < clamped; i++) {
+            int b = data[offset + i] & 0xFF;
+            if (b >= 0x20 && b <= 0x7E) {
+                sb.append((char) b);
+            } else {
+                sb.append('?');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static int readU16(byte[] data, int offset) {
+        return ((data[offset] & 0xFF) << 8) | (data[offset + 1] & 0xFF);
+    }
+
+    private static long readU32(byte[] data, int offset) {
+        return ((data[offset] & 0xFFL) << 24)
+                | ((data[offset + 1] & 0xFFL) << 16)
+                | ((data[offset + 2] & 0xFFL) << 8)
+                | (data[offset + 3] & 0xFFL);
     }
 
     private DataLane findReadyClassDLane() {

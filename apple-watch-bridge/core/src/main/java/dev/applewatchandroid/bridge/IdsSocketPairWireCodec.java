@@ -308,8 +308,10 @@ final class IdsSocketPairWireCodec {
                 // not implement. Surface it without interpreting or ACKing it;
                 // unrelated extension traffic must not poison the IDS session.
                 // Keep a short body hex prefix so live logs can identify the
-                // extension (live 0.2.167: Watch sent unknown command 0x16).
-                default -> new IdsSocketPairCodec.UnknownMessage(command, hexPrefix(body, 48));
+                // extension (live 0.2.167: Watch sent unknown command 0x16),
+                // and preserve a wipeable body copy for legacy non-IPsec UTun
+                // sessions (e.g. watchOS 1-6 OTRMessage 0x18 / 0x17 handling).
+                default -> new IdsSocketPairCodec.UnknownMessage(command, hexPrefix(body, 48), body);
             };
         } finally {
             wipe(body);

@@ -701,10 +701,11 @@ public final class LegacyPairingSupport {
                         ctx.ui().log(String.format(
                                 Locale.US,
                                 "[EXPERIMENTAL LEGACY] IDSBTLink HELLO RX: product=%s version=%s build=%s model=%s "
-                                        + "ctrlVer=%s pairingProto=%d compat=%d..%d; payload bytes logged=false.",
+                                        + "ctrlVer=%s pairingProto=%d compat=%d..%d capFlags=0x%X svcMin=%d; payload bytes logged=false.",
                                 hello.productName, hello.productVersion, hello.productBuildVersion,
                                 hello.model, hello.controlChannelVersion, hello.pairingProtocolVersion,
-                                hello.minCompatibilityVersion, hello.maxCompatibilityVersion));
+                                hello.minCompatibilityVersion, hello.maxCompatibilityVersion,
+                                hello.capabilityFlags, hello.serviceMinCompatibilityVersion));
                     }
                     if (!utun.bareLegacyHelloOnly()) {
                         ctx.ui().emitSetupPhase("CONFIGURING");

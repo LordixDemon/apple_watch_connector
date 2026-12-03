@@ -134,13 +134,32 @@ final class IdsSocketPairCodec {
 
     static final class UnknownMessage extends Message {
         final String bodyHexPrefix;
+        final int bodyLength;
+        private final byte[] body;
 
-        UnknownMessage(int command) { this(command, ""); }
+        UnknownMessage(int command) {
+            this(command, "", null);
+        }
 
         UnknownMessage(int command, String bodyHexPrefix) {
+            this(command, bodyHexPrefix, null);
+        }
+
+        UnknownMessage(int command, String bodyHexPrefix, byte[] body) {
             super(command);
             this.bodyHexPrefix =
                     bodyHexPrefix == null ? "" : bodyHexPrefix;
+            this.body = body == null ? null : body.clone();
+            this.bodyLength = this.body == null ? 0 : this.body.length;
+        }
+
+        byte[] copyBody() {
+            return body == null ? new byte[0] : body.clone();
+        }
+
+        @Override
+        void destroyContents() {
+            IdsSocketPairWireCodec.wipe(body);
         }
     }
 
