@@ -40,6 +40,7 @@ public final class BtClControlPlane {
 
     private final L2capChannelMux mux;
     private final Map<Integer, ServiceNegotiation> peerNegotiatedServices = new HashMap<>();
+    private final Set<Integer> removedPeerServices = new HashSet<>();
 
     private int peerVersion = BridgeCoreCodecs.BT_CL_CURRENT_VERSION;
     private long peerFeatures;
@@ -54,6 +55,11 @@ public final class BtClControlPlane {
 
     public long peerFeatures() {
         return peerFeatures;
+    }
+
+    /** Returns true if the Watch sent {@code BT_CL SERVICE_REMOVED} for {@code serviceId}. */
+    public boolean isServiceRemoved(int serviceId) {
+        return removedPeerServices.contains(serviceId);
     }
 
     public BridgeCoreCodecs.BtClVersion exchangeVersion(long timeoutMs) throws Exception {
@@ -320,6 +326,7 @@ public final class BtClControlPlane {
         for (BridgeCoreCodecs.BtClService svc : remoteList) {
             if (localIds.contains(svc.serviceId()) && seen.add(svc.serviceId())) {
                 common.add(svc.serviceId());
+                removedPeerServices.remove(svc.serviceId());
                 peerNegotiatedServices.put(
                         svc.serviceId(), new ServiceNegotiation(svc.ertm(), svc.fcs()));
             }
@@ -336,6 +343,7 @@ public final class BtClControlPlane {
                 ? List.of(svc.serviceId())
                 : List.of();
         if (!common.isEmpty()) {
+            removedPeerServices.remove(svc.serviceId());
             peerNegotiatedServices.put(
                     svc.serviceId(), new ServiceNegotiation(svc.ertm(), svc.fcs()));
         }
@@ -378,6 +386,11 @@ public final class BtClControlPlane {
         if (frame.opcode() == BridgeCoreCodecs.BT_CL_SERVICE_REMOVED) {
             int removedId = BridgeCoreCodecs.parseBtClServiceRemoved(frame);
             peerNegotiatedServices.remove(removedId);
+            removedPeerServices.add(removedId);
+            mux.transport().log(String.format(
+                    Locale.US,
+                    "BT_CL SERVICE_REMOVED RX: service=0x%04X; sending REMOVE_CONFIRMATION.",
+                    removedId));
             byte[] confirm = BridgeCoreCodecs.buildBtClRemoveConfirmationPdu(
                     peerVersion, peerFeatures, removedId, 0);
             try {

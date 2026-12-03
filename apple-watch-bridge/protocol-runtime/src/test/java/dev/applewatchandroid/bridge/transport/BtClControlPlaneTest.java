@@ -373,4 +373,45 @@ public final class BtClControlPlaneTest {
             assertEquals("Every Watch TIME_SYNC_REQUEST must receive TIME_SYNC_CORRECTION", 20L, corrReplies);
         }
     }
+
+    @Test
+    public void serviceRemovedMarksActiveServiceRemovedAndClearsOnReAdd() throws Exception {
+        TestHciTransport transport = new TestHciTransport();
+        transport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(9, 0x000008A3L, payload);
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                transport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x09, (byte) 0xA3, 0x08, 0x00, 0x00
+                });
+            }
+        });
+        try (L2capChannelMux mux = new L2capChannelMux(transport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux);
+            cp.exchangeVersion(500);
+            assertFalse(cp.isServiceRemoved(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID));
+
+            // Watch sends BT_CL SERVICE_REMOVED for com.apple.ids (0x0003)
+            transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, new byte[]{
+                    (byte) BridgeCoreCodecs.BT_CL_SERVICE_REMOVED, 0x02, 0x00, 0x03, 0x00
+            });
+            transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01, 0x02});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain");
+            cp.servicePendingSideChannel();
+            assertTrue("isServiceRemoved(0x0003) must become true after Watch SERVICE_REMOVED",
+                    cp.isServiceRemoved(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID));
+
+            // If Watch later re-advertises SERVICE_ADDED (0x0003), removed flag clears cleanly
+            transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID,
+                    BridgeCoreCodecs.buildBtClServiceAddedPdu(9, 0x000008A3L, BridgeCoreCodecs.idsBtLinkService()));
+            transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01, 0x03});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-readd");
+            cp.servicePendingSideChannel();
+            assertFalse("Re-added service must clear isServiceRemoved",
+                    cp.isServiceRemoved(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID));
+        }
+    }
 }

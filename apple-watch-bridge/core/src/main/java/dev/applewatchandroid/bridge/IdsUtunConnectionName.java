@@ -146,6 +146,16 @@ final class IdsUtunConnectionName {
         return protectionSuffixOf(service) == PROTECTION_CLASS_D;
     }
 
+    /**
+     * Non-IPsec Bluetooth UTun links (watchOS 1–6 over {@code com.apple.ids} service {@code 0x0003})
+     * use unsuffixed lane names ({@code UTunDelivery-Default-Urgent}, {@code -Default}, {@code -Sync})
+     * carrying both Class-D and Class-C Alloy/NanoRegistry traffic on a single UTun link.
+     */
+    static boolean isUnsuffixedDefaultPaired(String service) {
+        return isConcreteUtunName(service)
+                && protectionSuffixOf(service) == PROTECTION_CLASS_UNSUFFIXED;
+    }
+
     static boolean isConcreteUtunName(String service) {
         if (service == null) {
             return false;

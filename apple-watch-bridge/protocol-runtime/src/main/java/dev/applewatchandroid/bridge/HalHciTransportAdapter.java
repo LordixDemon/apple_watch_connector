@@ -195,6 +195,59 @@ final class HalHciTransportAdapter implements HciTransport {
                     session.legacyWatchPropertiesObserved = true;
                 }
             }
+
+            @Override
+            public void attachActivationChallenge() {
+                ActivationChallengeManager.attach(
+                        line -> {
+                            System.out.println(line);
+                            System.out.flush();
+                        },
+                        ProtocolHost::log);
+            }
+
+            @Override
+            public void detachActivationChallenge() {
+                ActivationChallengeManager.detach();
+            }
+
+            @Override
+            public boolean offerActivationChallenge(byte[] responseBody, long generation, int attempt) {
+                if (responseBody == null || responseBody.length == 0) {
+                    return false;
+                }
+                ActivationChallengeCodec.PageInfo page = ActivationChallengeCodec.classify(responseBody);
+                ActivationChallengeManager.offerPage(page, generation, attempt);
+                return true;
+            }
+
+            @Override
+            public ActivationChallengeOutcome pollActivationChallenge() {
+                ActivationChallengeManager.Resolution res = ActivationChallengeManager.pollResolution();
+                if (res == null) {
+                    return null;
+                }
+                try {
+                    if (res.isSuccess()) {
+                        return new ActivationChallengeOutcome(
+                                true,
+                                false,
+                                res.statusCode,
+                                res.body,
+                                res.archivedHeaders,
+                                null);
+                    }
+                    return new ActivationChallengeOutcome(
+                            false,
+                            res.cancelled,
+                            res.statusCode,
+                            null,
+                            null,
+                            res.failure);
+                } finally {
+                    res.destroy();
+                }
+            }
         };
     }
 
@@ -227,6 +280,20 @@ final class HalHciTransportAdapter implements HciTransport {
                 session.commitIsPairedAuthorized,
                 ProtocolHost.COMPANION_DISCOVERY.get(),
                 session.operationalPairingId);
+        if (session.localIdsPublicBundle == null) {
+            byte[] queuedBundle = session.localIdsPublicRecords.poll();
+            if (queuedBundle != null && queuedBundle.length > 0) {
+                session.localIdsPublicBundle = queuedBundle;
+            }
+        }
+        String localIdsUuid = UUID.randomUUID().toString();
+        if (session.localIdsPublicBundle != null) {
+            try {
+                localIdsUuid = IdsMessageProtectionIdentity.publicBundleIdentifier(session.localIdsPublicBundle);
+            } catch (RuntimeException ignored) {
+                // Fall back to freshly generated UUID if bundle lacks an installation identifier.
+            }
+        }
         return new StrategySessionContext(
                 strategyId,
                 mux.transport(),
@@ -236,9 +303,10 @@ final class HalHciTransportAdapter implements HciTransport {
                 config,
                 new SecureRandom(),
                 legacyOpticalOobKey,
+                session.localIdsPublicBundle,
                 productType,
                 watchOsVersion,
-                UUID.randomUUID().toString(),
+                localIdsUuid,
                 UUID.randomUUID().toString(),
                 UUID.randomUUID().toString(),
                 ProtocolHost.LEGACY_GATT_TIMEOUT_MS,

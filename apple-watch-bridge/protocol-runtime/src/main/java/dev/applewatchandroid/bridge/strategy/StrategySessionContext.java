@@ -40,6 +40,7 @@ public final class StrategySessionContext implements AutoCloseable {
     private final long btClTimeoutMs;
     private final long postSmpWindowMs;
     private byte[] opticalOobKey16;
+    private byte[] localIdsPublicBundle;
     private boolean closed;
 
     public StrategySessionContext(
@@ -51,6 +52,48 @@ public final class StrategySessionContext implements AutoCloseable {
             SessionConfig config,
             SecureRandom random,
             byte[] opticalOobKey16,
+            String productType,
+            String watchOsVersion,
+            String localIdsDeviceUuid,
+            String bluetoothCbUuid,
+            String nrUuid,
+            long gattTimeoutMs,
+            long smpResponseTimeoutMs,
+            long pinInputTimeoutMs,
+            long btClTimeoutMs,
+            long postSmpWindowMs) {
+        this(
+                requestedStrategy,
+                transport,
+                mux,
+                persistence,
+                ui,
+                config,
+                random,
+                opticalOobKey16,
+                null,
+                productType,
+                watchOsVersion,
+                localIdsDeviceUuid,
+                bluetoothCbUuid,
+                nrUuid,
+                gattTimeoutMs,
+                smpResponseTimeoutMs,
+                pinInputTimeoutMs,
+                btClTimeoutMs,
+                postSmpWindowMs);
+    }
+
+    public StrategySessionContext(
+            PairingStrategyId requestedStrategy,
+            HciTransport transport,
+            L2capChannelMux mux,
+            PersistencePort persistence,
+            UiPromptPort ui,
+            SessionConfig config,
+            SecureRandom random,
+            byte[] opticalOobKey16,
+            byte[] localIdsPublicBundle,
             String productType,
             String watchOsVersion,
             String localIdsDeviceUuid,
@@ -73,6 +116,9 @@ public final class StrategySessionContext implements AutoCloseable {
                 throw new IllegalArgumentException("Optical OOB key must be 16 bytes");
             }
             this.opticalOobKey16 = opticalOobKey16.clone();
+        }
+        if (localIdsPublicBundle != null && localIdsPublicBundle.length > 0) {
+            this.localIdsPublicBundle = localIdsPublicBundle.clone();
         }
         this.productType = productType;
         this.watchOsVersion = watchOsVersion;
@@ -128,6 +174,13 @@ public final class StrategySessionContext implements AutoCloseable {
         return opticalOobKey16.clone();
     }
 
+    public byte[] copyLocalIdsPublicBundle() {
+        if (closed || localIdsPublicBundle == null) {
+            return null;
+        }
+        return localIdsPublicBundle.clone();
+    }
+
     public String productType() {
         return productType;
     }
@@ -177,6 +230,10 @@ public final class StrategySessionContext implements AutoCloseable {
         if (opticalOobKey16 != null) {
             Arrays.fill(opticalOobKey16, (byte) 0);
             opticalOobKey16 = null;
+        }
+        if (localIdsPublicBundle != null) {
+            Arrays.fill(localIdsPublicBundle, (byte) 0);
+            localIdsPublicBundle = null;
         }
     }
 

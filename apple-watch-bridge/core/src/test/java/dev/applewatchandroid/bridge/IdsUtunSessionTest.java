@@ -6,9 +6,12 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -313,6 +316,645 @@ public final class IdsUtunSessionTest {
                         session.controlTcpEstablished());
             }
         }
+    }
+
+    @Test
+    public void watchOs6Series3UnsuffixedLanesSharedPort1025CloseChannelAndNanoRegistry() {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        byte[] phoneBtAddr = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC1};
+        try (IdsUtunSession session = IdsUtunSession.create(rng, UUID.randomUUID(), phoneBtAddr, false, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 5000L);
+             IdsControlChannelCodec.StreamDecoder watchControlDecoder = IdsControlChannelCodec.StreamDecoder.legacyLenient()) {
+
+            // 1. Establish control TCP 1024 <-> 1024
+            byte[] synWire = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> phoneSynAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(synWire, 1050L)) {
+                phoneSynAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, phoneSynAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+            assertTrue(session.controlTcpEstablished());
+
+            // 2. Watch3,3 running watchOS 6.1 (17S84) sends Hello -> Phone must answer iOS 13.7 (17H35)!
+            byte[] watchHello = buildMinimalWatchOsHello("6.1", "17S84", "Watch3,3", 11);
+            List<byte[]> helloReplies = new ArrayList<>();
+            for (byte[] seg : watchControl.send(frameControlPayload(watchHello))) {
+                try (IdsUtunSession.StepResult step = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                    helloReplies.addAll(step.outboundPayloads());
+                }
+            }
+            List<IdsControlChannelCodec.Message> ctrlRx = new ArrayList<>();
+            feedWireAndDecodeControl(watchControl, watchControlDecoder, helloReplies, ctrlRx);
+            IdsControlChannelCodec.HelloMessage phoneHello = ctrlRx.stream()
+                    .filter(m -> m instanceof IdsControlChannelCodec.HelloMessage)
+                    .map(m -> (IdsControlChannelCodec.HelloMessage) m)
+                    .findFirst()
+                    .orElse(null);
+            assertNotNull(phoneHello);
+            assertEquals("watchOS 6.1 must receive compatible iOS 13.7 Hello", "13.7", phoneHello.productVersion);
+            assertEquals("17H35", phoneHello.productBuildVersion);
+            assertEquals("iPhone11,8", phoneHello.model);
+            ctrlRx.forEach(IdsControlChannelCodec.Message::destroy);
+            ctrlRx.clear();
+
+            // 3. Watch opens 3 UNSUFFIXED non-IPsec lanes where Urgent (24580->1025) AND Sync (24582->1025)
+            // share localPort 1025 (exact Series 3 watchOS 6.1 wire pattern from Issue #24!).
+            String guidUrgent = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            String guidDefault = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            String guidSync1 = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            IdsControlChannelCodec.SetupChannelMessage reqUrgent = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    24580, 0, guidUrgent, null, "localdelivery", "localdelivery", "UTunDelivery-Default-Urgent", null);
+            IdsControlChannelCodec.SetupChannelMessage reqDefault = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    24581, 0, guidDefault, null, "localdelivery", "localdelivery", "UTunDelivery-Default-Default", null);
+            IdsControlChannelCodec.SetupChannelMessage reqSync1 = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    24582, 1025, guidSync1, null, "localdelivery", "localdelivery", "UTunDelivery-Default-Sync", null);
+
+            List<byte[]> setupWire = new ArrayList<>();
+            for (IdsControlChannelCodec.SetupChannelMessage req : List.of(reqUrgent, reqDefault, reqSync1)) {
+                for (byte[] seg : watchControl.send(IdsControlChannelCodec.encodeFramed(req))) {
+                    try (IdsUtunSession.StepResult step = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1200L)) {
+                        setupWire.addAll(step.outboundPayloads());
+                    }
+                }
+                req.destroy();
+            }
+            feedWireAndDecodeControl(watchControl, watchControlDecoder, setupWire, ctrlRx);
+            List<IdsControlChannelCodec.SetupChannelMessage> replies = ctrlRx.stream()
+                    .filter(m -> m instanceof IdsControlChannelCodec.SetupChannelMessage)
+                    .map(m -> (IdsControlChannelCodec.SetupChannelMessage) m)
+                    .toList();
+            assertEquals(3, replies.size());
+            assertEquals("Urgent gets 1025", 1025, replies.get(0).localPort);
+            assertEquals("Default gets 1026", 1026, replies.get(1).localPort);
+            assertEquals("Sync must honor Watch requested remotePort=1025", 1025, replies.get(2).localPort);
+
+            // 4. Connect all 3 lanes concurrently (including BOTH 24580->1025 and 24582->1025!)
+            try (Ipv6TcpStream tcpUrgent = Ipv6TcpStream.active(zero, zero, 24580, 1025, 10000L);
+                 Ipv6TcpStream tcpDefault = Ipv6TcpStream.active(zero, zero, 24581, 1026, 20000L);
+                 Ipv6TcpStream tcpSync1 = Ipv6TcpStream.active(zero, zero, 24582, 1025, 30000L);
+                 IdsSocketPairCodec.StreamDecoder spUrgent = new IdsSocketPairCodec.StreamDecoder()) {
+
+                List<byte[]> urgentOut = establishDataTcpAndSendWatchHandshake(session, tcpUrgent, 1250L);
+                establishDataTcpAndSendWatchHandshake(session, tcpDefault, 1300L);
+                establishDataTcpAndSendWatchHandshake(session, tcpSync1, 1350L);
+
+                assertEquals("All 3 lanes including shared-port-1025 Sync must reach READY",
+                        3, session.readyDataLaneCount());
+                assertTrue("Unsuffixed Urgent lane must activate Class-D NanoRegistry", session.classDReady());
+                assertTrue("Unsuffixed Urgent lane must activate Class-C NanoRegistry", session.classCReady());
+                assertEquals("NanoRegistry reachability probe must start immediately on unsuffixed Urgent lane",
+                        "QUEUED", session.reachabilityProbeStatus());
+
+                List<IdsSocketPairCodec.Message> urgentRx = decodeSocketPairFromWire(tcpUrgent, spUrgent, urgentOut);
+                assertTrue("Phone must send Class-D Ping on unsuffixed Urgent lane",
+                        urgentRx.stream().anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PING && !pb.response));
+                IdsSocketPairCodec.ProtobufMessage phoneCheck = urgentRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE && !pb.response)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Phone must send PairingModeRequest(CHECK) on unsuffixed Urgent lane", phoneCheck);
+                assertFalse("Phone must NOT burst Class-C PropertiesChanged before CHECK is acknowledged",
+                        urgentRx.stream().anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED));
+
+                // Watch ACKs CHECK -> Phone paces Class-C PropertiesChanged + idscredentials cmd=11.
+                List<byte[]> afterCheckAckWire = new ArrayList<>();
+                for (byte[] seg : tcpUrgent.send(IdsSocketPairCodec.encodeAck(phoneCheck.sequence, false))) {
+                    try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1360L)) {
+                        afterCheckAckWire.addAll(s.outboundPayloads());
+                    }
+                }
+                List<IdsSocketPairCodec.Message> afterCheckRx =
+                        decodeSocketPairFromWire(tcpUrgent, spUrgent, afterCheckAckWire);
+                IdsSocketPairCodec.ProtobufMessage phoneSnap = afterCheckRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Phone must send Class-C PropertiesChanged after CHECK ACK", phoneSnap);
+
+                // Watch ACKs PropertiesChanged -> Phone sends Class-C PropertyRequest.
+                List<byte[]> afterSnapAckWire = new ArrayList<>();
+                for (byte[] seg : tcpUrgent.send(IdsSocketPairCodec.encodeAck(phoneSnap.sequence, false))) {
+                    try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1370L)) {
+                        afterSnapAckWire.addAll(s.outboundPayloads());
+                    }
+                }
+                List<IdsSocketPairCodec.Message> afterSnapRx =
+                        decodeSocketPairFromWire(tcpUrgent, spUrgent, afterSnapAckWire);
+                assertTrue("Phone must send Class-C PropertyRequest after snapshot ACK",
+                        afterSnapRx.stream().anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST && !pb.response));
+
+                afterSnapRx.forEach(IdsSocketPairCodec.Message::destroy);
+                afterCheckRx.forEach(IdsSocketPairCodec.Message::destroy);
+                urgentRx.forEach(IdsSocketPairCodec.Message::destroy);
+            }
+
+            // 5. Watch sends CloseChannel(0x03) referencing Sync GUID, then reopens Sync on 60700:1025!
+            byte[] closePayload = ("\u0003" + guidSync1).getBytes(StandardCharsets.ISO_8859_1);
+            for (byte[] seg : watchControl.send(frameControlPayload(closePayload))) {
+                try (IdsUtunSession.StepResult step = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1400L)) {
+                    assertTrue(step.events().stream()
+                            .anyMatch(e -> e.summary().contains("closedLanes=1")));
+                }
+            }
+            assertEquals("Closing Sync must drop readyDataLaneCount from 3 to 2", 2, session.readyDataLaneCount());
+
+            String guidSync2 = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            IdsControlChannelCodec.SetupChannelMessage reqSync2 = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    60700, 1025, guidSync2, null, "localdelivery", "localdelivery", "UTunDelivery-Default-Sync", null);
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.encodeFramed(reqSync2))) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1450L)) {
+                }
+            }
+            reqSync2.destroy();
+            try (Ipv6TcpStream tcpSync2 = Ipv6TcpStream.active(zero, zero, 60700, 1025, 40000L)) {
+                establishDataTcpAndSendWatchHandshake(session, tcpSync2, 1500L);
+                assertEquals("Reopened Sync on 60700->1025 must reach READY", 3, session.readyDataLaneCount());
+            }
+            ctrlRx.forEach(IdsControlChannelCodec.Message::destroy);
+        }
+    }
+
+    @Test
+    public void dataLaneSynRetransmitsAreCappedAtSix() {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsUtunSession session = IdsUtunSession.create(rng, UUID.randomUUID(), null, false, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 5000L)) {
+            byte[] synWire = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> phoneSynAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(synWire, 1050L)) {
+                phoneSynAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, phoneSynAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+            IdsControlChannelCodec.SetupChannelMessage req = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    24582, 1025, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null,
+                    "localdelivery", "localdelivery", "UTunDelivery-Default-Sync", null);
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.encodeFramed(req))) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                }
+            }
+            req.destroy();
+
+            // Trigger initial SYN at t=1450ms, then poll every 1100ms for 20 ticks: must emit 1 initial + 6 retransmits = 7 max!
+            int totalDataSyns = 0;
+            long now = 1450L;
+            for (int tick = 0; tick < 20; tick++) {
+                try (IdsUtunSession.StepResult step = session.pollTimers(now)) {
+                    for (byte[] pkt : step.outboundPayloads()) {
+                        try (IdsUtunPacketCodec.DecodedPacket d = IdsUtunPacketCodec.decode(pkt)) {
+                            if (d.kind == IdsUtunPacketCodec.Kind.TCP && d.destinationPort == 24582) {
+                                totalDataSyns++;
+                            }
+                        }
+                    }
+                }
+                now += 1100L;
+            }
+            assertEquals("Unanswered data lane must emit 1 initial SYN + at most 6 retransmits", 7, totalDataSyns);
+        }
+    }
+
+    @Test
+    public void watchOs6Series3FullStage3DeviceInfoTimeSyncAlbertActivationAndPairedSync() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        byte[] phoneBtAddr = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC1};
+        UUID phoneIdsUuid = UUID.randomUUID();
+        byte[] realBundle;
+        try (IdsMessageProtectionIdentity mp = IdsMessageProtectionIdentity.generate(rng)) {
+            realBundle = IdsMessageProtectionIdentity.bindPublicBundle(mp.publicBundle(), phoneIdsUuid.toString());
+        }
+
+        MobileActivationHttpProxy mockAlbert = new MobileActivationHttpProxy(request ->
+                new MobileActivationHttpProxy.HttpResponse(
+                        200,
+                        Map.of("Content-Type", "application/x-apple-plist"),
+                        "<plist><dict><key>ActivationRecord</key><string>OK</string></dict></plist>"
+                                .getBytes(StandardCharsets.UTF_8)));
+
+        try (IdsUtunSession session = IdsUtunSession.create(
+                     rng, phoneIdsUuid, phoneBtAddr, realBundle, false, true, 1000L);
+             LegacyActivationProxy activationProxy = new LegacyActivationProxy(mockAlbert);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 5000L);
+             IdsControlChannelCodec.StreamDecoder watchControlDecoder = IdsControlChannelCodec.StreamDecoder.legacyLenient()) {
+
+            // 1. Control TCP + watchOS 6.1 Hello + unsuffixed UTunDelivery-Default-Urgent lane
+            List<byte[]> phoneSynAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen()), 1050L)) {
+                phoneSynAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, phoneSynAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+            byte[] watchHello = buildMinimalWatchOsHello("6.1", "17S84", "Watch3,3", 11);
+            List<byte[]> helloWire = new ArrayList<>();
+            for (byte[] seg : watchControl.send(frameControlPayload(watchHello))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                    helloWire.addAll(s.outboundPayloads());
+                }
+            }
+            List<IdsControlChannelCodec.Message> ctrlRx = new ArrayList<>();
+            feedWireAndDecodeControl(watchControl, watchControlDecoder, helloWire, ctrlRx);
+            ctrlRx.forEach(IdsControlChannelCodec.Message::destroy);
+            ctrlRx.clear();
+
+            IdsControlChannelCodec.SetupChannelMessage reqUrgent = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    24580, 0, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null,
+                    "localdelivery", "localdelivery", "UTunDelivery-Default-Urgent", null);
+            List<byte[]> setupWire = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.encodeFramed(reqUrgent))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1150L)) {
+                    setupWire.addAll(s.outboundPayloads());
+                }
+            }
+            reqUrgent.destroy();
+            feedWireAndDecodeControl(watchControl, watchControlDecoder, setupWire, ctrlRx);
+            int phoneUrgentPort = ((IdsControlChannelCodec.SetupChannelMessage) ctrlRx.get(0)).localPort;
+            ctrlRx.forEach(IdsControlChannelCodec.Message::destroy);
+
+            try (Ipv6TcpStream tcpUrgent = Ipv6TcpStream.active(zero, zero, 24580, phoneUrgentPort, 10000L);
+                 IdsSocketPairCodec.StreamDecoder spUrgent = new IdsSocketPairCodec.StreamDecoder()) {
+
+                List<byte[]> urgentOut = establishDataTcpAndSendWatchHandshake(session, tcpUrgent, 1200L);
+                List<IdsSocketPairCodec.Message> initialRx = decodeSocketPairFromWire(tcpUrgent, spUrgent, urgentOut);
+                IdsSocketPairCodec.ProtobufMessage checkMsg = initialRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE && !pb.response)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull(checkMsg);
+
+                // 2. Watch sends idscredentials cmd=11 -> Phone answers cmd=12 with watchOS 6.1-compatible iOS 13.7 data!
+                String devInfoReqId = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+                byte[] devInfoReq = AppleBinaryPropertyList.encode(Map.of(
+                        "command", IdsDeviceInfoExchange.REQUEST_DEVICE_INFO,
+                        "unique-id", devInfoReqId));
+                IdsSocketPairCodec.DataMessage devInfoEnv = new IdsSocketPairCodec.DataMessage(
+                        10L, 10, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        IdsDeviceInfoExchange.TOPIC, devInfoReq, null);
+                List<IdsSocketPairCodec.Message> devInfoReplies = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeData(devInfoEnv), 1250L);
+                devInfoEnv.destroy();
+                IdsSocketPairCodec.DataMessage devInfoRespMsg = devInfoReplies.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.DataMessage)
+                        .map(m -> (IdsSocketPairCodec.DataMessage) m)
+                        .filter(d -> {
+                            Object decoded = AppleBinaryPropertyList.decode(d.payload);
+                            return decoded instanceof Map<?, ?> map
+                                    && Long.valueOf(IdsDeviceInfoExchange.RESPONSE_DEVICE_INFO).equals(map.get("command"));
+                        })
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Phone must answer idscredentials cmd=11 with cmd=12", devInfoRespMsg);
+                Map<?, ?> devInfoMap = (Map<?, ?>) AppleBinaryPropertyList.decode(devInfoRespMsg.payload);
+                assertEquals(Boolean.TRUE, devInfoMap.get("success"));
+                assertEquals("iPhone11,8", devInfoMap.get("hardware-version"));
+                assertEquals("13.7", ((Map<?, ?>) devInfoMap.get("private-device-data")).get("pv"));
+                devInfoReplies.forEach(IdsSocketPairCodec.Message::destroy);
+
+                // 3. Watch sends timesync kTMLSLinkMsgKey=6 -> Phone answers msg=12, 7, 4!
+                byte[] tsReq = AppleBinaryPropertyList.encode(Map.of("kTMLSLinkMsgKey", 6L));
+                IdsSocketPairCodec.DataMessage tsEnv = new IdsSocketPairCodec.DataMessage(
+                        11L, 11, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        IdsApplicationRoute.TIMESYNC_SERVICE, tsReq, null);
+                List<IdsSocketPairCodec.Message> tsReplies = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeData(tsEnv), 1260L);
+                tsEnv.destroy();
+                long tsDataReplies = tsReplies.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.DataMessage)
+                        .count();
+                assertEquals("Phone must send 3 TimeSync replies (msg 12, 7, 4)", 3, tsDataReplies);
+                tsReplies.forEach(IdsSocketPairCodec.Message::destroy);
+
+                // 4. Watch sends PairingModeResponse(success=true) + Class-C PropertiesChanged in a 2-byte prefixed DataMessage!
+                NanoRegistryClassDCodec.PairingModeResponse checkResp = new NanoRegistryClassDCodec.PairingModeResponse(true);
+                IdsSocketPairCodec.ProtobufMessage checkRespEnv = NanoRegistryClassDCodec.envelope(
+                        12L, 1, IdsSocketPairCodec.FLAG_HAS_TOPIC, checkMsg.messageUuid,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        NanoRegistryClassDCodec.SERVICE, checkResp, null);
+                List<IdsSocketPairCodec.Message> afterCheckRespRx = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeProtobuf(checkRespEnv), 1300L);
+                checkRespEnv.destroy();
+                checkResp.destroy();
+                assertTrue("Phone must send PropertiesChanged snapshot after PairingModeResponse(CHECK)",
+                        afterCheckRespRx.stream().anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED));
+                afterCheckRespRx.forEach(IdsSocketPairCodec.Message::destroy);
+
+                NanoRegistryPropertyCodec.PropertiesChanged watchProps = new NanoRegistryPropertyCodec.PropertiesChanged(
+                        true,
+                        List.of(
+                                new NanoRegistryPropertyCodec.Property("productType",
+                                        NanoRegistryPropertyCodec.PropertyValue.string("Watch3,3")),
+                                new NanoRegistryPropertyCodec.Property("systemBuildVersion",
+                                        NanoRegistryPropertyCodec.PropertyValue.string("17S84")),
+                                new NanoRegistryPropertyCodec.Property("preferredLanguages",
+                                        NanoRegistryPropertyCodec.PropertyValue.array(
+                                                List.of(NanoRegistryPropertyCodec.PropertyValue.string("de-DE")))),
+                                new NanoRegistryPropertyCodec.Property("currentUserLocale",
+                                        NanoRegistryPropertyCodec.PropertyValue.string("de_DE"))),
+                        700_000_000.0);
+                byte[] encodedProps = NanoRegistryPropertyCodec.encode(watchProps);
+                byte[] prefixedProps = new byte[2 + encodedProps.length];
+                prefixedProps[0] = 0x00;
+                prefixedProps[1] = 0x02;
+                System.arraycopy(encodedProps, 0, prefixedProps, 2, encodedProps.length);
+                IdsSocketPairCodec.DataMessage watchPropsData = new IdsSocketPairCodec.DataMessage(
+                        13L, 12, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        NanoRegistryPropertyCodec.CLASS_C_SERVICE, prefixedProps, null);
+                List<IdsSocketPairCodec.Message> afterPropsRx = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeData(watchPropsData), 1350L);
+                watchPropsData.destroy();
+                watchProps.destroy();
+                assertTrue("DataMessage Class-C Watch properties must be decoded", session.watchPropertiesReceived());
+
+                // Extract CONFIGURE PairingModeRequest and ACK it -> Stage 3 enters and sends NORMAL!
+                IdsSocketPairCodec.ProtobufMessage configureMsg = afterPropsRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE && !pb.response)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Phone must send PairingModeRequest(CONFIGURE)", configureMsg);
+
+                List<IdsSocketPairCodec.Message> normalRx = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeAck(configureMsg.sequence, false), 1400L);
+                assertTrue("Stage 3 must start once CONFIGURE is acknowledged", session.stage3Started());
+                IdsSocketPairCodec.ProtobufMessage normalMsg = normalRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE && !pb.response)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Stage 3 must send PairingModeRequest(NORMAL)", normalMsg);
+                NanoRegistryClassDCodec.PairingModeRequest decodedNormal =
+                        NanoRegistryClassDCodec.decodePairingModeRequest(normalMsg.payload);
+                assertEquals(NanoRegistryClassDCodec.COMPATIBILITY_STATE_NORMAL, decodedNormal.pairingMode);
+                decodedNormal.destroy();
+
+                // 5. Watch ACKs NORMAL -> Phone sends ComputedTimeZone(111) + LanguageAndLocale(25, de_DE) + CanBeginActivation(11)!
+                List<IdsSocketPairCodec.Message> stage3InitRx = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeAck(normalMsg.sequence, false), 1450L);
+                assertTrue("Must send PBBridge ComputedTimeZone (111)", stage3InitRx.stream()
+                        .anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PbBridgeCodec.TYPE_COMPUTED_TIME_ZONE));
+                IdsSocketPairCodec.ProtobufMessage langMsg = stage3InitRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PbBridgeCodec.TYPE_LANGUAGE_AND_LOCALE)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Must send PBBridge LanguageAndLocale (25)", langMsg);
+                PbBridgeCodec.LanguageAndLocale decodedLang = PbBridgeCodec.decodeLanguageAndLocale(langMsg.payload);
+                assertEquals("de_DE", decodedLang.appleLocale());
+                assertEquals(List.of("de-DE"), decodedLang.appleLanguages());
+                decodedLang.destroy();
+                assertTrue("Must send PBBridge CanBeginActivation (11)", stage3InitRx.stream()
+                        .anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PbBridgeCodec.TYPE_CAN_BEGIN_ACTIVATION));
+
+                // 6. Watch sends ProxyActivation(2) -> LegacyActivationProxy -> ActivationData(2) reply!
+                String fetchUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+                byte[] archivedReq = Base64.getMimeDecoder().decode(ActivationArchiveCodecTest.FOUNDATION_REQUEST_ARCHIVE);
+                PbBridgeCodec.ActivationFetchRequest fetch = new PbBridgeCodec.ActivationFetchRequest(archivedReq);
+                IdsSocketPairCodec.ProtobufMessage fetchEnv = PbBridgeCodec.envelope(
+                        14L, 13, IdsSocketPairCodec.FLAG_HAS_TOPIC | IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE,
+                        null, fetchUuid, PbBridgeCodec.SERVICE, fetch, null);
+                List<IdsSocketPairCodec.Message> fetchAcks = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeProtobuf(fetchEnv), 1500L);
+                fetchAcks.forEach(IdsSocketPairCodec.Message::destroy);
+                fetchEnv.destroy();
+                fetch.destroy();
+
+                IdsUtunSession.PendingActivationRequest pendingAct = session.pollPendingActivationRequest();
+                assertNotNull("ProxyActivation must enqueue PendingActivationRequest", pendingAct);
+                assertEquals(IdsUtunSession.ActivationLeg.ACTIVATION, pendingAct.leg());
+                assertEquals(fetchUuid, pendingAct.watchMessageUuid());
+
+                try (pendingAct) {
+                    activationProxy.start(
+                            pendingAct.generation(), pendingAct.attempt(), pendingAct.leg(), pendingAct.copyArchivedRequest());
+                    LegacyActivationProxy.CompletedResult completed = null;
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                    while (completed == null && System.nanoTime() < deadline) {
+                        completed = activationProxy.poll();
+                        if (completed == null) {
+                            Thread.sleep(5);
+                        }
+                    }
+                    assertNotNull("Async LegacyActivationProxy must complete", completed);
+                    try (LegacyActivationProxy.CompletedResult c = completed) {
+                        assertTrue(c.isSuccess());
+                        assertEquals(200, c.statusCode());
+                        try (IdsUtunSession.StepResult deliverStep = session.deliverActivationProxyResponse(
+                                c.attempt(), c.leg(),
+                                c.copyBody(), c.copyArchivedHeaders(), 1600L)) {
+                            List<IdsSocketPairCodec.Message> actDataRx =
+                                    decodeSocketPairFromWire(tcpUrgent, spUrgent, deliverStep.outboundPayloads());
+                            IdsSocketPairCodec.ProtobufMessage actDataMsg = actDataRx.stream()
+                                    .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                            && pb.protobufType == PbBridgeCodec.TYPE_PROXY_ACTIVATION && !pb.response)
+                                    .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                                    .findFirst()
+                                    .orElse(null);
+                            assertNotNull("Must send PBBridge ActivationData (type=2, isResponse=false)", actDataMsg);
+                            assertEquals("ActivationData must correlate to Watch fetch UUID",
+                                    fetchUuid, actDataMsg.peerResponseIdentifier);
+                            actDataRx.forEach(IdsSocketPairCodec.Message::destroy);
+                        }
+                    }
+                }
+
+                // 7. Watch sends ActivationSucceeded(4) + LanguageAndLocaleStatus(20, status=1) -> UpdateNanoRegistryNormal(36)!
+                PbBridgeCodec.ActivationSucceeded actOk = new PbBridgeCodec.ActivationSucceeded();
+                IdsSocketPairCodec.ProtobufMessage actOkEnv = PbBridgeCodec.envelope(
+                        15L, 13, 0, null, UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        null, actOk, null);
+                List<IdsSocketPairCodec.Message> actOkAcks = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeProtobuf(actOkEnv), 1700L);
+                actOkAcks.forEach(IdsSocketPairCodec.Message::destroy);
+                actOkEnv.destroy();
+                assertTrue("Activation must be confirmed after ProxyActivation + type=4", session.activationConfirmed());
+
+                PbBridgeCodec.LanguageAndLocaleStatus langOk = new PbBridgeCodec.LanguageAndLocaleStatus(1);
+                IdsSocketPairCodec.ProtobufMessage langOkEnv = PbBridgeCodec.envelope(
+                        16L, 13, 0, null, UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        null, langOk, null);
+                List<IdsSocketPairCodec.Message> afterLangOkRx = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeProtobuf(langOkEnv), 1750L);
+                langOkEnv.destroy();
+                IdsSocketPairCodec.ProtobufMessage nrNormalMsg = afterLangOkRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PbBridgeCodec.TYPE_UPDATE_NANO_REGISTRY_NORMAL)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Must send PBBridge UpdateNanoRegistryNormal (36) after activation+locale", nrNormalMsg);
+
+                // 8. Watch ACKs type=36 -> Phone sends PushBuddyFinished(3) + PairedSync started + PrepareInitialSync(21)!
+                List<IdsSocketPairCodec.Message> prepSyncRx = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeAck(nrNormalMsg.sequence, false), 1800L);
+                assertTrue("Must send PushBuddyFinished (3)", prepSyncRx.stream()
+                        .anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PbBridgeCodec.TYPE_PUSH_CONTROLLER));
+                assertTrue("Must send PairedSync initialSyncStarted (type=0)", prepSyncRx.stream()
+                        .anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS));
+                IdsSocketPairCodec.ProtobufMessage prepReqMsg = prepSyncRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PbBridgeCodec.TYPE_PREPARE_INITIAL_SYNC)
+                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                        .findFirst()
+                        .orElse(null);
+                assertNotNull("Must send PrepareInitialSync (21)", prepReqMsg);
+
+                // 9. Watch replies PrepareInitialSyncResponse(18) -> UpdateSyncProgress(19) + PairedSync completion!
+                PbBridgeCodec.PrepareInitialSyncResponse prepResp = new PbBridgeCodec.PrepareInitialSyncResponse();
+                IdsSocketPairCodec.ProtobufMessage prepRespEnv = PbBridgeCodec.envelope(
+                        17L, 13, 0, prepReqMsg.messageUuid,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, prepResp, null);
+                List<IdsSocketPairCodec.Message> syncDoneRx = sendWatchAndDecode(
+                        session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeProtobuf(prepRespEnv), 1850L);
+                prepRespEnv.destroy();
+                assertTrue(session.initialSyncPrepared());
+                assertTrue(session.pairedSyncSent());
+                assertTrue("Must send UpdateSyncProgress (19)", syncDoneRx.stream()
+                        .anyMatch(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PbBridgeCodec.TYPE_UPDATE_SYNC_PROGRESS));
+                long psyCompletionMsgs = syncDoneRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS)
+                        .count();
+                assertEquals("Must publish both PSY completion and nanoprefsyncd past-initial-sync", 2, psyCompletionMsgs);
+
+                // 10. Watch sends PairedSync completion + isSetup=true -> both observed cleanly!
+                PairedSyncCodec.UserDefaultsMessage watchPsy = PairedSyncCodec.initialSyncCompletion(700_000_005.0);
+                IdsSocketPairCodec.ProtobufMessage watchPsyEnv = new IdsSocketPairCodec.ProtobufMessage(
+                        18L, 14, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        PairedSyncCodec.PREFERRED_SERVICE,
+                        PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS, false,
+                        PairedSyncCodec.encode(watchPsy), null);
+                sendWatchAndDecode(session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeProtobuf(watchPsyEnv), 1900L)
+                        .forEach(IdsSocketPairCodec.Message::destroy);
+                watchPsyEnv.destroy();
+                watchPsy.destroy();
+                assertTrue("Watch PairedSync completion must be observed", session.peerPairedSyncComplete());
+
+                NanoRegistryPropertyCodec.PropertiesChanged isSetupChanged =
+                        new NanoRegistryPropertyCodec.PropertiesChanged(
+                                false,
+                                List.of(new NanoRegistryPropertyCodec.Property(
+                                        "isSetup",
+                                        NanoRegistryPropertyCodec.PropertyValue.number(
+                                                NanoRegistryPropertyCodec.NumberValue.ofBoolean(true)))),
+                                700_000_006.0);
+                IdsSocketPairCodec.ProtobufMessage isSetupEnv = NanoRegistryPropertyCodec.envelope(
+                        19L, 12, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        NanoRegistryPropertyCodec.CLASS_C_SERVICE, isSetupChanged, null);
+                sendWatchAndDecode(session, tcpUrgent, spUrgent, IdsSocketPairCodec.encodeProtobuf(isSetupEnv), 1950L)
+                        .forEach(IdsSocketPairCodec.Message::destroy);
+                isSetupEnv.destroy();
+                isSetupChanged.destroy();
+                assertTrue("Watch NanoRegistry isSetup=true must be observed", session.watchIsSetupObserved());
+
+                syncDoneRx.forEach(IdsSocketPairCodec.Message::destroy);
+                prepSyncRx.forEach(IdsSocketPairCodec.Message::destroy);
+                afterLangOkRx.forEach(IdsSocketPairCodec.Message::destroy);
+                stage3InitRx.forEach(IdsSocketPairCodec.Message::destroy);
+                normalRx.forEach(IdsSocketPairCodec.Message::destroy);
+                afterPropsRx.forEach(IdsSocketPairCodec.Message::destroy);
+                initialRx.forEach(IdsSocketPairCodec.Message::destroy);
+            }
+        }
+    }
+
+    @Test
+    public void legacyActivationProxyDetectsBuddymlChallengeWithoutForwardingToWatch() throws Exception {
+        byte[] buddyml = ("<xmlui style=\"setupAssistant\">"
+                + "<page name=\"FMIPLockChallenge\">"
+                + "<navigationBar title=\"Apple Watch Locked to Owner\">"
+                + "<linkBarItem id=\"next\" url=\"/deviceservices/deviceActivation\" httpMethod=\"POST\"/>"
+                + "</navigationBar>"
+                + "<tableView><section>"
+                + "<editableTextRow id=\"login\" keyboardType=\"email\" value=\"\"/>"
+                + "<editableTextRow id=\"password\" secure=\"true\"/>"
+                + "</section></tableView></page>"
+                + "<serverInfo activation-info-base64=\"QUJDREVGRw==\"/>"
+                + "</xmlui>").getBytes(StandardCharsets.UTF_8);
+        MobileActivationHttpProxy mockAlbert = new MobileActivationHttpProxy(req ->
+                new MobileActivationHttpProxy.HttpResponse(
+                        200, Map.of("Content-Type", "application/x-buddyml"), buddyml));
+        try (LegacyActivationProxy proxy = new LegacyActivationProxy(mockAlbert)) {
+            byte[] archivedReq = Base64.getMimeDecoder().decode(ActivationArchiveCodecTest.FOUNDATION_REQUEST_ARCHIVE);
+            proxy.start(1L, 1, IdsUtunSession.ActivationLeg.ACTIVATION, archivedReq);
+            LegacyActivationProxy.CompletedResult res = null;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (res == null && System.nanoTime() < deadline) {
+                res = proxy.poll();
+                if (res == null) {
+                    Thread.sleep(5);
+                }
+            }
+            assertNotNull(res);
+            try (LegacyActivationProxy.CompletedResult r = res) {
+                assertTrue("Albert buddyml challenge page must be intercepted, never sent raw to Watch",
+                        r.isChallengePage());
+                assertFalse(r.isSuccess());
+            }
+        }
+    }
+
+    private static List<IdsSocketPairCodec.Message> sendWatchAndDecode(
+            IdsUtunSession session,
+            Ipv6TcpStream watchTcp,
+            IdsSocketPairCodec.StreamDecoder watchDecoder,
+            byte[] socketPairFrame,
+            long nowMs) {
+        List<byte[]> out = new ArrayList<>();
+        for (byte[] seg : watchTcp.send(socketPairFrame)) {
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), nowMs)) {
+                out.addAll(s.outboundPayloads());
+            }
+        }
+        return decodeSocketPairFromWire(watchTcp, watchDecoder, out);
     }
 
     @Test

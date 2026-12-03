@@ -1,13 +1,16 @@
 package dev.applewatchandroid.bridge;
 
+import java.net.URI;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TimeZone;
 import java.util.UUID;
 
 /**
@@ -41,12 +44,85 @@ public final class IdsUtunSession implements AutoCloseable {
     private static final long PROACTIVE_HELLO_DELAY_MS = 400L;
     private static final long PROACTIVE_SETUP_CHANNELS_DELAY_MS = 800L;
     private static final long DATA_ACTIVE_SYN_DELAY_MS = 300L;
+    private static final int MAX_DATA_SYN_RETRANSMITS = 6;
     private static final long TCP_RETRANSMIT_INTERVAL_MS = 1_000L;
     private static final long KEEP_ALIVE_INTERVAL_MS = 15_000L;
     private static final int FIRST_LOCAL_DATA_PORT = 1025;
     private static final int MAX_LOCAL_DATA_PORT = 65_000;
     private static final int MAX_DATA_LANES = 32;
     private static final double APPLE_REFERENCE_UNIX_SECONDS = 978_307_200.0;
+    private static final long PHONE_SNAPSHOT_PACING_FALLBACK_MS = 1_200L;
+    private static final long PROPERTY_REQUEST_PACING_FALLBACK_MS = 1_000L;
+    private static final long STAGE3_START_DELAY_MS = 1_500L;
+    private static final long STAGE3_POST_NORMAL_DELAY_MS = 1_000L;
+    private static final long ACTIVATION_PERMIT_RETRY_MS = 15_000L;
+    private static final int MAX_ACTIVATION_PERMIT_RETRIES = 2;
+    private static final long ALREADY_ACTIVATED_GRACE_MS = 6_000L;
+    private static final long LANGUAGE_STATUS_FALLBACK_MS = 6_000L;
+    private static final long PB_BRIDGE_NORMAL_ACK_FALLBACK_MS = 1_000L;
+    private static final long PREPARE_INITIAL_SYNC_FALLBACK_MS = 10_000L;
+
+    public enum ActivationLeg {
+        SESSION,
+        ACTIVATION
+    }
+
+    public static final class PendingActivationRequest implements AutoCloseable {
+        private final long generation;
+        private final int attempt;
+        private final ActivationLeg leg;
+        private byte[] archivedRequest;
+        private final String watchMessageUuid;
+        private boolean closed;
+
+        PendingActivationRequest(
+                long generation,
+                int attempt,
+                ActivationLeg leg,
+                byte[] archivedRequest,
+                String watchMessageUuid) {
+            this.generation = generation;
+            this.attempt = attempt;
+            this.leg = leg;
+            this.archivedRequest = archivedRequest == null ? null : archivedRequest.clone();
+            this.watchMessageUuid = watchMessageUuid;
+        }
+
+        public long generation() {
+            return generation;
+        }
+
+        public int attempt() {
+            return attempt;
+        }
+
+        public ActivationLeg leg() {
+            return leg;
+        }
+
+        public String watchMessageUuid() {
+            return watchMessageUuid;
+        }
+
+        public byte[] copyArchivedRequest() {
+            if (closed || archivedRequest == null) {
+                return null;
+            }
+            return archivedRequest.clone();
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (archivedRequest != null) {
+                Arrays.fill(archivedRequest, (byte) 0);
+                archivedRequest = null;
+            }
+        }
+    }
 
     public enum EventKind {
         LM_COMMAND_IGNORED,
@@ -69,8 +145,23 @@ public final class IdsUtunSession implements AutoCloseable {
         SERVICE_MAP_RX,
         NANOREGISTRY_PROBE_UPDATED,
         NANOREGISTRY_COMPATIBILITY_SENT,
+        NANOREGISTRY_COMPATIBILITY_RX,
         NANOREGISTRY_PROPERTIES_SENT,
         NANOREGISTRY_WATCH_PROPERTIES_RX,
+        IDS_DEVICE_INFO_TX,
+        IDS_DEVICE_INFO_RX,
+        TIMESYNC_RX,
+        TIMESYNC_TX,
+        STAGE3_POST_COMMIT_STARTED,
+        STAGE3_PBBRIDGE_TX,
+        STAGE3_PBBRIDGE_RX,
+        STAGE3_ACTIVATION_PROXY_REQUESTED,
+        STAGE3_ACTIVATION_CONFIRMED,
+        STAGE3_INITIAL_SYNC_PREPARED,
+        STAGE3_PAIRED_SYNC_TX,
+        STAGE3_PAIRED_SYNC_RX,
+        STAGE3_PAIRED_SYNC_COMPLETE,
+        STAGE3_IS_SETUP_OBSERVED,
         ALLOY_MESSAGE_RX
     }
 
@@ -125,7 +216,7 @@ public final class IdsUtunSession implements AutoCloseable {
     }
 
     private static final class DataLane implements AutoCloseable {
-        final int localPort;
+        int localPort;
         final String localGuid;
         final int protocol;
         final String account;
@@ -144,6 +235,7 @@ public final class IdsUtunSession implements AutoCloseable {
         boolean handshakeSent;
         boolean handshakeReceived;
         long lastRetransmitMs;
+        int synRetransmits;
 
         DataLane(int localPort, String localGuid, int protocol, String account, String service, String name) {
             this.localPort = localPort;
@@ -165,6 +257,10 @@ public final class IdsUtunSession implements AutoCloseable {
             return IdsUtunConnectionName.isClassCIdentifier(name)
                     || NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(service)
                     || NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(name);
+        }
+
+        boolean isUnifiedNonIpsec() {
+            return IdsUtunConnectionName.isUnsuffixedDefaultPaired(name);
         }
 
         boolean isUrgent() {
@@ -196,7 +292,10 @@ public final class IdsUtunSession implements AutoCloseable {
     private final UUID localInstanceId;
     private final UUID localIdsDeviceUuid;
     private final byte[] localBluetoothAddressLe6;
+    private byte[] localIdsPublicBundle;
+    private IdsMessageProtectionIdentity ephemeralMessageProtection;
     private final boolean reconnectMode;
+    private final boolean commitAuthorized;
     private final long createdAtMs;
 
     private Ipv6TcpStream controlStream;
@@ -205,10 +304,12 @@ public final class IdsUtunSession implements AutoCloseable {
     private IdsServiceMapState serviceMap =
             new IdsServiceMapState(IdsServiceMapState.APPLE_FIRST_STREAM_ID);
     private final NanoRegistryReachabilityProbe reachabilityProbe = new NanoRegistryReachabilityProbe();
+    private final PairedSyncPeerProgress peerSyncProgress = new PairedSyncPeerProgress();
 
-    private final Map<Integer, DataLane> lanesByLocalPort = new HashMap<>();
+    private final List<DataLane> dataLanes = new ArrayList<>();
     private final Map<String, DataLane> lanesByLocalGuid = new HashMap<>();
     private final Map<String, DataLane> lanesByKey = new HashMap<>();
+    private final Map<Integer, String> observedPeerStreamTopics = new HashMap<>();
 
     private int nextLocalDataPort = FIRST_LOCAL_DATA_PORT;
     private long nextSocketPairSequence = 1L;
@@ -227,14 +328,71 @@ public final class IdsUtunSession implements AutoCloseable {
     private long helloCompletedAtMs;
     private boolean proactiveChannelsRequested;
 
+    // Stage 2 NanoRegistry pacing & observation
     private boolean classDReady;
     private boolean classCReady;
+    private long classCReadyAtMs = -1L;
     private boolean compatibilityCheckSent;
+    private long compatibilityCheckSequence = -1L;
+    private boolean compatibilityCheckAcknowledged;
     private boolean compatibilityConfigureSent;
+    private long compatibilityConfigureSequence = -1L;
+    private boolean compatibilityConfigureAcknowledged;
+    private long compatibilityConfigureSentAtMs = -1L;
     private boolean phoneSnapshotSent;
+    private long phoneSnapshotSequence = -1L;
+    private boolean phoneSnapshotAcknowledged;
+    private long phoneSnapshotSentAtMs = -1L;
+    private boolean phonePropertyRequestSent;
     private boolean watchPropertiesReceived;
     private String observedWatchProductType;
     private String observedWatchBuildVersion;
+    private List<String> observedWatchLanguages;
+    private String observedWatchLocale;
+    private boolean watchIsSetupObserved;
+
+    // Stage 3 IDS device info exchange (com.apple.private.alloy.idscredentials)
+    private boolean deviceInfoRequestSent;
+    private String deviceInfoRequestId;
+    private boolean peerDeviceInfoReceived;
+    private boolean localDeviceInfoSent;
+
+    // Stage 3 Post-commit & PBBridge / Albert activation / PairedSync
+    private final long stage3Generation = 1L;
+    private boolean stage3Started;
+    private long pairingModeNormalSequence = -1L;
+    private boolean pairingModeNormalAcknowledged;
+    private long pairingModeNormalSentAtMs = -1L;
+    private boolean stage3InitialMessagesSent;
+    private boolean computedTimeZoneSent;
+    private boolean languageAndLocaleSent;
+    private long languageAndLocaleSentAtMs = -1L;
+    private boolean languageAndLocaleComplete;
+    private boolean activationPermitSent;
+    private long lastActivationPermitSentAtMs = -1L;
+    private int activationPermitRetries;
+    private boolean watchBeganActivatingObserved;
+    private boolean activationProxySeen;
+    private boolean activationSessionLegDelivered;
+    private int activationAttemptCounter;
+    private int activeActivationAttempt;
+    private ActivationLeg activeActivationLeg;
+    private String activeActivationReplyToUuid;
+    private DataLane activeActivationLane;
+    private boolean activationProxyInFlight;
+    private PendingActivationRequest pendingActivationRequest;
+    private long gizmoFinishedWithoutProxyAtMs = -1L;
+    private boolean activationConfirmed;
+    private boolean pbBridgeNormalSent;
+    private long pbBridgeNormalSequence = -1L;
+    private boolean pbBridgeNormalAcknowledged;
+    private long pbBridgeNormalSentAtMs = -1L;
+    private boolean prepareInitialSyncSent;
+    private long prepareInitialSyncSentAtMs = -1L;
+    private String prepareInitialSyncUuid;
+    private boolean initialSyncPrepared;
+    private boolean pairedSyncCompletionSent;
+    private boolean peerPairedSyncComplete;
 
     private int utunTcpFramesRx;
     private int utunUdpFramesRx;
@@ -250,14 +408,19 @@ public final class IdsUtunSession implements AutoCloseable {
             SecureRandom random,
             UUID localIdsDeviceUuid,
             byte[] localBluetoothAddressLe6,
+            byte[] localIdsPublicBundle,
             boolean reconnectMode,
+            boolean commitAuthorized,
             long nowMs) {
         this.random = random == null ? new SecureRandom() : random;
         this.localInstanceId = UUID.randomUUID();
         this.localIdsDeviceUuid = localIdsDeviceUuid == null ? UUID.randomUUID() : localIdsDeviceUuid;
         this.localBluetoothAddressLe6 =
                 localBluetoothAddressLe6 == null ? null : localBluetoothAddressLe6.clone();
+        this.localIdsPublicBundle =
+                localIdsPublicBundle == null ? null : localIdsPublicBundle.clone();
         this.reconnectMode = reconnectMode;
+        this.commitAuthorized = commitAuthorized;
         this.createdAtMs = nowMs;
         this.lastKeepAliveAtMs = nowMs;
     }
@@ -268,7 +431,26 @@ public final class IdsUtunSession implements AutoCloseable {
             byte[] localBluetoothAddressLe6,
             boolean reconnectMode,
             long nowMs) {
-        return new IdsUtunSession(random, localIdsDeviceUuid, localBluetoothAddressLe6, reconnectMode, nowMs);
+        return new IdsUtunSession(
+                random, localIdsDeviceUuid, localBluetoothAddressLe6, null, reconnectMode, false, nowMs);
+    }
+
+    public static IdsUtunSession create(
+            SecureRandom random,
+            UUID localIdsDeviceUuid,
+            byte[] localBluetoothAddressLe6,
+            byte[] localIdsPublicBundle,
+            boolean reconnectMode,
+            boolean commitAuthorized,
+            long nowMs) {
+        return new IdsUtunSession(
+                random,
+                localIdsDeviceUuid,
+                localBluetoothAddressLe6,
+                localIdsPublicBundle,
+                reconnectMode,
+                commitAuthorized,
+                nowMs);
     }
 
     public synchronized StepResult acceptIdsBtLinkPayload(byte[] idsBtLinkPayload, long nowMs) {
@@ -421,7 +603,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 && peerHello != null
                 && localHelloSent
                 && !proactiveChannelsRequested
-                && lanesByLocalPort.isEmpty()
+                && dataLanes.isEmpty()
                 && (nowMs - helloCompletedAtMs) >= PROACTIVE_SETUP_CHANNELS_DELAY_MS) {
             proactiveChannelsRequested = true;
             sendProactiveSetupChannel(
@@ -444,8 +626,8 @@ public final class IdsUtunSession implements AutoCloseable {
                     events);
         }
 
-        // 5. Data lanes: active SYN fallback if Watch didn't initiate SYN after SetupChannel, plus retransmits.
-        for (DataLane lane : lanesByLocalPort.values()) {
+        // 5. Data lanes: active SYN fallback if Watch didn't initiate SYN after SetupChannel, plus capped retransmits.
+        for (DataLane lane : dataLanes) {
             if (lane.protocol != IdsControlChannelCodec.PROTOCOL_TCP) {
                 continue;
             }
@@ -458,18 +640,31 @@ public final class IdsUtunSession implements AutoCloseable {
                     && lane.tcp.state() != Ipv6TcpStream.State.RESET
                     && lane.tcp.state() != Ipv6TcpStream.State.CLOSED
                     && (nowMs - lane.lastRetransmitMs) >= TCP_RETRANSMIT_INTERVAL_MS) {
-                List<byte[]> retransmits = lane.tcp.retransmitOutstanding();
-                if (!retransmits.isEmpty()) {
-                    addEncodedTcpPackets(retransmits, outbound);
-                    lane.lastRetransmitMs = nowMs;
+                boolean handshakePending = lane.tcp.state() == Ipv6TcpStream.State.SYN_SENT
+                        || lane.tcp.state() == Ipv6TcpStream.State.SYN_RECEIVED;
+                if (!handshakePending || lane.synRetransmits < MAX_DATA_SYN_RETRANSMITS) {
+                    List<byte[]> retransmits = lane.tcp.retransmitOutstanding();
+                    if (!retransmits.isEmpty()) {
+                        addEncodedTcpPackets(retransmits, outbound);
+                        lane.lastRetransmitMs = nowMs;
+                        if (handshakePending) {
+                            lane.synRetransmits++;
+                        }
+                    }
                 }
             }
         }
 
-        // 6. Periodic IDSSocketPair KeepAlive on established data lanes.
+        // 6. Stage 2 paced NanoRegistry snapshot/property-request fallback timers.
+        maybeAdvanceStage2Pacing(nowMs, outbound, events);
+
+        // 7. Stage 3 post-commit, activation permit retry, and initial-sync progression timers.
+        maybeAdvanceStage3(nowMs, outbound, events);
+
+        // 8. Periodic IDSSocketPair KeepAlive on established data lanes.
         if ((nowMs - lastKeepAliveAtMs) >= KEEP_ALIVE_INTERVAL_MS) {
             boolean sentAny = false;
-            for (DataLane lane : lanesByLocalPort.values()) {
+            for (DataLane lane : dataLanes) {
                 if (lane.tcp != null
                         && lane.tcpEstablished
                         && lane.handshakeReceived
@@ -488,6 +683,109 @@ public final class IdsUtunSession implements AutoCloseable {
             }
         }
 
+        return new StepResult(outbound, events);
+    }
+
+    /** Returns and clears the next Watch ProxyActivation request awaiting Albert HTTPS execution. */
+    public synchronized PendingActivationRequest pollPendingActivationRequest() {
+        if (closed || pendingActivationRequest == null) {
+            return null;
+        }
+        PendingActivationRequest req = pendingActivationRequest;
+        pendingActivationRequest = null;
+        return req;
+    }
+
+    /** Delivers an Albert HTTPS response back to the Watch as PBBridge type 2 ActivationData. */
+    public synchronized StepResult deliverActivationProxyResponse(
+            int attempt,
+            ActivationLeg leg,
+            byte[] responseBody,
+            byte[] archivedResponseHeaders,
+            long nowMs) {
+        requireOpen();
+        List<byte[]> outbound = new ArrayList<>();
+        List<Event> events = new ArrayList<>();
+        if (!activationProxyInFlight || attempt != activeActivationAttempt) {
+            events.add(new Event(
+                    EventKind.STAGE3_PBBRIDGE_TX,
+                    "Skipped stale ActivationData reply attempt=" + attempt));
+            return new StepResult(outbound, events);
+        }
+        activationProxyInFlight = false;
+        DataLane lane = (activeActivationLane != null
+                && activeActivationLane.tcp != null
+                && activeActivationLane.tcp.state() == Ipv6TcpStream.State.ESTABLISHED)
+                ? activeActivationLane
+                : findReadyClassCLane();
+        String replyTo = activeActivationReplyToUuid;
+        activeActivationReplyToUuid = null;
+        activeActivationLane = null;
+        if (lane == null) {
+            events.add(new Event(
+                    EventKind.STAGE3_PBBRIDGE_TX,
+                    "ActivationData dropped: no ready Class-C/Urgent lane"));
+            return new StepResult(outbound, events);
+        }
+        PbBridgeCodec.ActivationData msg = new PbBridgeCodec.ActivationData(responseBody, archivedResponseHeaders);
+        try {
+            byte[] payload = PbBridgeCodec.encode(msg);
+            try {
+                sendAlloyProtobuf(
+                        lane,
+                        PbBridgeCodec.SERVICE,
+                        nextSocketPairSequence++,
+                        0,
+                        replyTo,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        msg.protobufType(),
+                        false,
+                        payload,
+                        outbound);
+            } finally {
+                Arrays.fill(payload, (byte) 0);
+            }
+            if (leg == ActivationLeg.SESSION) {
+                activationSessionLegDelivered = true;
+            }
+            events.add(new Event(
+                    EventKind.STAGE3_PBBRIDGE_TX,
+                    String.format(
+                            Locale.US,
+                            "ActivationData leg=%s attempt=%d bodyBytes=%d headerBytes=%d correlated=%s",
+                            leg,
+                            attempt,
+                            responseBody.length,
+                            archivedResponseHeaders.length,
+                            replyTo != null)));
+        } finally {
+            msg.destroy();
+        }
+        return new StepResult(outbound, events);
+    }
+
+    /** Clears an in-flight Albert proxy job after failure or owner cancellation so the Watch can retry. */
+    public synchronized StepResult onActivationProxyFailed(
+            int attempt,
+            ActivationLeg leg,
+            String reason,
+            long nowMs) {
+        requireOpen();
+        List<byte[]> outbound = new ArrayList<>();
+        List<Event> events = new ArrayList<>();
+        if (attempt == activeActivationAttempt) {
+            activationProxyInFlight = false;
+            activeActivationReplyToUuid = null;
+            activeActivationLane = null;
+        }
+        events.add(new Event(
+                EventKind.STAGE3_PBBRIDGE_RX,
+                String.format(
+                        Locale.US,
+                        "ActivationProxy failed leg=%s attempt=%d reason=%s",
+                        leg,
+                        attempt,
+                        reason == null ? "unknown" : reason)));
         return new StepResult(outbound, events);
     }
 
@@ -517,7 +815,7 @@ public final class IdsUtunSession implements AutoCloseable {
 
     public synchronized int readyDataLaneCount() {
         int count = 0;
-        for (DataLane lane : lanesByLocalPort.values()) {
+        for (DataLane lane : dataLanes) {
             if (lane.tcpEstablished && lane.handshakeReceived) {
                 count++;
             }
@@ -549,12 +847,41 @@ public final class IdsUtunSession implements AutoCloseable {
         return reachabilityProbe.status().name();
     }
 
+    public synchronized boolean stage3Started() {
+        return stage3Started;
+    }
+
+    public synchronized boolean activationConfirmed() {
+        return activationConfirmed;
+    }
+
+    public synchronized boolean initialSyncPrepared() {
+        return initialSyncPrepared;
+    }
+
+    public synchronized boolean pairedSyncSent() {
+        return pairedSyncCompletionSent;
+    }
+
+    public synchronized boolean peerPairedSyncComplete() {
+        return peerPairedSyncComplete;
+    }
+
+    public synchronized boolean watchIsSetupObserved() {
+        return watchIsSetupObserved;
+    }
+
+    public synchronized boolean deviceInfoExchanged() {
+        return peerDeviceInfoReceived && localDeviceInfoSent;
+    }
+
     public synchronized String diagnosticSummary() {
         String ctrlState = controlStream == null ? "NONE" : controlStream.state().name();
         return String.format(
                 Locale.US,
                 "utunTcp=%d udp=%d lmCmd=%d comp=%d enc=%d bareHello=%d ctrlTcp=%s "
-                        + "peerHello=%s localHello=%s dataLanes=%d readyLanes=%d nrProbe=%s watchProps=%s",
+                        + "peerHello=%s localHello=%s dataLanes=%d readyLanes=%d nrProbe=%s watchProps=%s "
+                        + "stage3=%s activated=%s syncPrep=%s psySent=%s isSetup=%s",
                 utunTcpFramesRx,
                 utunUdpFramesRx,
                 lmCommandFramesRx,
@@ -564,10 +891,15 @@ public final class IdsUtunSession implements AutoCloseable {
                 ctrlState,
                 peerHello != null,
                 localHelloSent,
-                lanesByLocalPort.size(),
+                dataLanes.size(),
                 readyDataLaneCount(),
                 reachabilityProbe.status().name(),
-                watchPropertiesReceived);
+                watchPropertiesReceived,
+                stage3Started,
+                activationConfirmed,
+                initialSyncPrepared,
+                pairedSyncCompletionSent,
+                watchIsSetupObserved);
     }
 
     @Override
@@ -582,15 +914,29 @@ public final class IdsUtunSession implements AutoCloseable {
         }
         controlDecoder.close();
         serviceMap.close();
-        for (DataLane lane : lanesByLocalPort.values()) {
+        for (DataLane lane : dataLanes) {
             lane.close();
         }
-        lanesByLocalPort.clear();
+        dataLanes.clear();
         lanesByLocalGuid.clear();
         lanesByKey.clear();
+        observedPeerStreamTopics.clear();
         if (localBluetoothAddressLe6 != null) {
             Arrays.fill(localBluetoothAddressLe6, (byte) 0);
         }
+        if (localIdsPublicBundle != null) {
+            Arrays.fill(localIdsPublicBundle, (byte) 0);
+            localIdsPublicBundle = null;
+        }
+        if (ephemeralMessageProtection != null) {
+            ephemeralMessageProtection.close();
+            ephemeralMessageProtection = null;
+        }
+        if (pendingActivationRequest != null) {
+            pendingActivationRequest.close();
+            pendingActivationRequest = null;
+        }
+        activeActivationLane = null;
         if (peerHello != null) {
             peerHello.destroy();
             peerHello = null;
@@ -609,20 +955,12 @@ public final class IdsUtunSession implements AutoCloseable {
             List<byte[]> outbound,
             List<Event> events) {
         boolean isControlPort = dstPort == IdsUtunPacketCodec.CONTROL_PORT
-                || (srcPort == IdsUtunPacketCodec.CONTROL_PORT && !lanesByLocalPort.containsKey(dstPort));
+                || (srcPort == IdsUtunPacketCodec.CONTROL_PORT && !hasAnyLaneOnLocalPort(dstPort));
         if (isControlPort) {
             handleControlTcp(srcPort, dstPort, flags, checksumValid, ipv6, nowMs, outbound, events);
             return;
         }
-        DataLane lane = lanesByLocalPort.get(dstPort);
-        if (lane == null) {
-            for (DataLane candidate : lanesByLocalPort.values()) {
-                if (candidate.remotePort == srcPort && candidate.tcp == null) {
-                    lane = candidate;
-                    break;
-                }
-            }
-        }
+        DataLane lane = matchInboundDataLane(srcPort, dstPort);
         if (lane == null) {
             events.add(new Event(
                     EventKind.UNKNOWN_FRAME_OBSERVED,
@@ -636,6 +974,38 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         handleDataTcp(lane, srcPort, dstPort, flags, ipv6, nowMs, outbound, events);
+    }
+
+    private DataLane matchInboundDataLane(int srcPort, int dstPort) {
+        // 1. Exact 4-tuple match (localPort == dstPort && remotePort == srcPort) — supports multiple
+        // Watch data lanes connecting concurrently to the same local listener port (e.g., port 1025).
+        for (DataLane candidate : dataLanes) {
+            if (candidate.localPort == dstPort && candidate.remotePort == srcPort) {
+                return candidate;
+            }
+        }
+        // 2. Peer targeted a different localPort (e.g., Watch advertised remotePort=1025 while a lane
+        // had another pending localPort): match by unique remotePort if not yet established and adopt dstPort.
+        for (DataLane candidate : dataLanes) {
+            if (candidate.remotePort == srcPort && !candidate.tcpEstablished) {
+                if (candidate.localPort != dstPort) {
+                    if (candidate.tcp != null) {
+                        candidate.tcp.close();
+                        candidate.tcp = null;
+                    }
+                    candidate.localPort = dstPort;
+                    candidate.synRetransmits = 0;
+                }
+                return candidate;
+            }
+        }
+        // 3. Lane with matching localPort whose remotePort hasn't been bound yet.
+        for (DataLane candidate : dataLanes) {
+            if (candidate.localPort == dstPort && candidate.remotePort == 0) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private void handleControlTcp(
@@ -930,6 +1300,22 @@ public final class IdsUtunSession implements AutoCloseable {
                 iosVer = "11.4.1";
                 iosBuild = "15G77";
                 iosModel = "iPhone10,6";
+            } else if (peer.productVersion.startsWith("5.")) {
+                iosVer = "12.4";
+                iosBuild = "16G77";
+                iosModel = "iPhone10,6";
+            } else if (peer.productVersion.startsWith("6.")) {
+                iosVer = "13.7";
+                iosBuild = "17H35";
+                iosModel = "iPhone11,8";
+            } else if (peer.productVersion.startsWith("7.")) {
+                iosVer = "14.8";
+                iosBuild = "18H17";
+                iosModel = "iPhone12,1";
+            } else if (peer.productVersion.startsWith("8.")) {
+                iosVer = "15.8";
+                iosBuild = "19H370";
+                iosModel = "iPhone13,2";
             }
         }
         long pairingProto = peer != null ? Math.max(1L, peer.pairingProtocolVersion) : 11L;
@@ -987,17 +1373,32 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
 
-        // Watch-initiated SetupChannel request: allocate local port, reply with swapped ports!
+        // Watch-initiated SetupChannel request: honor Watch's requested remotePort when non-zero and
+        // non-colliding on the 4-tuple (localPort, remotePort); tear down stale lanes on reopen.
         String key = setup.account + "/" + setup.service + "/" + setup.name;
-        DataLane lane = lanesByKey.get(key);
+        DataLane existing = lanesByKey.get(key);
+        boolean portOrGuidChanged = existing != null
+                && (existing.remotePort != setup.localPort
+                        || (setup.remoteConnectionGuid != null
+                                && existing.remoteGuid != null
+                                && !setup.remoteConnectionGuid.equals(existing.remoteGuid))
+                        || (setup.remotePort > 0 && existing.localPort != setup.remotePort));
+        if (portOrGuidChanged) {
+            removeDataLane(existing);
+            existing = null;
+        }
+        DataLane lane = existing;
         if (lane == null) {
-            if (lanesByLocalPort.size() >= MAX_DATA_LANES) {
+            if (dataLanes.size() >= MAX_DATA_LANES) {
                 return;
             }
-            int localPort = allocateLocalDataPort();
+            int localPort = (setup.remotePort > 0
+                    && !hasOtherLaneWithTuple(setup.remotePort, setup.localPort, key))
+                    ? setup.remotePort
+                    : allocateLocalDataPort();
             String localGuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
             lane = new DataLane(localPort, localGuid, setup.protocol, setup.account, setup.service, setup.name);
-            lanesByLocalPort.put(localPort, lane);
+            dataLanes.add(lane);
             lanesByLocalGuid.put(localGuid, lane);
             lanesByKey.put(key, lane);
         }
@@ -1038,7 +1439,7 @@ public final class IdsUtunSession implements AutoCloseable {
             List<Event> events) {
         if (controlStream == null
                 || controlStream.state() != Ipv6TcpStream.State.ESTABLISHED
-                || lanesByLocalPort.size() >= MAX_DATA_LANES) {
+                || dataLanes.size() >= MAX_DATA_LANES) {
             return;
         }
         String key = account + "/" + service + "/" + name;
@@ -1050,7 +1451,7 @@ public final class IdsUtunSession implements AutoCloseable {
         DataLane lane = new DataLane(
                 localPort, localGuid, IdsControlChannelCodec.PROTOCOL_TCP, account, service, name);
         lane.setupRepliedAtMs = nowMs;
-        lanesByLocalPort.put(localPort, lane);
+        dataLanes.add(lane);
         lanesByLocalGuid.put(localGuid, lane);
         lanesByKey.put(key, lane);
 
@@ -1095,6 +1496,31 @@ public final class IdsUtunSession implements AutoCloseable {
             IdsControlChannelCodec.GenericControlMessage generic,
             List<Event> events) {
         String name = IdsControlChannelCodec.typeName(generic.type);
+        if (generic.type == IdsControlChannelCodec.TYPE_CLOSE_CHANNEL && generic.rawPayload.length > 1) {
+            String ascii = new String(generic.rawPayload, java.nio.charset.StandardCharsets.ISO_8859_1);
+            List<DataLane> toClose = new ArrayList<>();
+            for (DataLane lane : dataLanes) {
+                boolean matches = (lane.remoteGuid != null && !lane.remoteGuid.isEmpty() && ascii.contains(lane.remoteGuid))
+                        || (lane.localGuid != null && !lane.localGuid.isEmpty() && ascii.contains(lane.localGuid))
+                        || (lane.name != null && !lane.name.isEmpty() && ascii.contains(lane.name));
+                if (matches) {
+                    toClose.add(lane);
+                }
+            }
+            for (DataLane lane : toClose) {
+                removeDataLane(lane);
+            }
+            events.add(new Event(
+                    EventKind.CONTROL_MESSAGE_RX,
+                    String.format(
+                            Locale.US,
+                            "type=%s(0x%02X) bytes=%d closedLanes=%d",
+                            name,
+                            generic.type,
+                            generic.rawPayload.length,
+                            toClose.size())));
+            return;
+        }
         if (generic.type == IdsControlChannelCodec.TYPE_ENCRYPT_CONTROL_CHANNEL && generic.rawPayload.length >= 2) {
             int flags = generic.rawPayload[1] & 0xFF;
             events.add(new Event(
@@ -1339,6 +1765,9 @@ public final class IdsUtunSession implements AutoCloseable {
             events.add(new Event(
                     EventKind.SERVICE_MAP_RX,
                     String.format(Locale.US, "lane=%s service=%s streamId=%d", lane.name, sm.serviceName, sm.streamId)));
+            if (sm.streamId > 0 && sm.serviceName != null && !sm.serviceName.isBlank()) {
+                observedPeerStreamTopics.put(sm.streamId, sm.serviceName);
+            }
             return;
         }
         if (message instanceof IdsSocketPairCodec.AckMessage ack) {
@@ -1346,6 +1775,26 @@ public final class IdsUtunSession implements AutoCloseable {
                 events.add(new Event(
                         EventKind.NANOREGISTRY_PROBE_UPDATED,
                         "status=" + reachabilityProbe.status() + " seq=" + ack.sequence));
+            }
+            if (compatibilityCheckSequence >= 0L && ack.sequence == compatibilityCheckSequence) {
+                compatibilityCheckAcknowledged = true;
+                maybeAdvanceStage2Pacing(nowMs, outbound, events);
+            }
+            if (phoneSnapshotSequence >= 0L && ack.sequence == phoneSnapshotSequence) {
+                phoneSnapshotAcknowledged = true;
+                maybeAdvanceStage2Pacing(nowMs, outbound, events);
+            }
+            if (compatibilityConfigureSequence >= 0L && ack.sequence == compatibilityConfigureSequence) {
+                compatibilityConfigureAcknowledged = true;
+                maybeAdvanceStage3(nowMs, outbound, events);
+            }
+            if (pairingModeNormalSequence >= 0L && ack.sequence == pairingModeNormalSequence) {
+                pairingModeNormalAcknowledged = true;
+                maybeAdvanceStage3(nowMs, outbound, events);
+            }
+            if (pbBridgeNormalSequence >= 0L && ack.sequence == pbBridgeNormalSequence) {
+                pbBridgeNormalAcknowledged = true;
+                maybeAdvanceStage3(nowMs, outbound, events);
             }
             return;
         }
@@ -1386,6 +1835,7 @@ public final class IdsUtunSession implements AutoCloseable {
                             topic,
                             data.command,
                             data.payload.length)));
+            routeAlloyDataMessage(lane, topic, data, nowMs, outbound, events);
         }
     }
 
@@ -1394,7 +1844,8 @@ public final class IdsUtunSession implements AutoCloseable {
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
-        if (lane.isClassD()) {
+        boolean unifiedUrgent = lane.isUnifiedNonIpsec() && lane.isUrgent();
+        if (lane.isClassD() || unifiedUrgent) {
             classDReady = true;
             if (reachabilityProbe.start()) {
                 NanoRegistryClassDCodec.PingRequest ping = reachabilityProbe.request();
@@ -1424,16 +1875,65 @@ public final class IdsUtunSession implements AutoCloseable {
             }
             if (!reconnectMode && peerHello != null && !compatibilityCheckSent) {
                 compatibilityCheckSent = true;
-                sendCompatibilityState(lane, NanoRegistryClassDCodec.COMPATIBILITY_STATE_CHECK, outbound, events);
+                compatibilityCheckSequence = sendCompatibilityState(
+                        lane, NanoRegistryClassDCodec.COMPATIBILITY_STATE_CHECK, outbound, events);
             }
         }
-        if (lane.isClassC()) {
+        if (lane.isClassC() || unifiedUrgent) {
             classCReady = true;
-            if (!phoneSnapshotSent) {
-                phoneSnapshotSent = true;
-                sendPhonePropertyRequest(lane, outbound, events);
-                sendPhonePropertiesSnapshot(lane, null, nowMs, outbound, events);
+            if (classCReadyAtMs < 0L) {
+                classCReadyAtMs = nowMs;
             }
+            if (!unifiedUrgent) {
+                // Separate Class-C lane: already isolated in time from Class-D Handshake.
+                if (!phoneSnapshotSent) {
+                    phoneSnapshotSent = true;
+                    phoneSnapshotSentAtMs = nowMs;
+                    phonePropertyRequestSent = true;
+                    sendPhonePropertyRequest(lane, outbound, events);
+                    phoneSnapshotSequence = sendPhonePropertiesSnapshot(lane, null, nowMs, outbound, events);
+                }
+            } else if (reconnectMode || !compatibilityCheckSent) {
+                // Reconnect or pre-Hello unified lane: pace snapshot on short timer in pollTimers.
+                maybeAdvanceStage2Pacing(nowMs, outbound, events);
+            }
+            // On fresh unified Urgent lane, phone snapshot waits for CHECK ACK or fallback timer
+            // so Ping + CHECK + ~1.2 KiB snapshot do not collide in one ERTM transmit window.
+        }
+    }
+
+    private void maybeAdvanceStage2Pacing(
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (!classCReady) {
+            return;
+        }
+        DataLane classCLane = findReadyClassCLane();
+        if (classCLane == null) {
+            return;
+        }
+        boolean checkCleared = !compatibilityCheckSent
+                || compatibilityCheckAcknowledged
+                || (classCReadyAtMs >= 0L && (nowMs - classCReadyAtMs) >= PHONE_SNAPSHOT_PACING_FALLBACK_MS);
+        if (!phoneSnapshotSent && checkCleared) {
+            phoneSnapshotSent = true;
+            phoneSnapshotSentAtMs = nowMs;
+            phoneSnapshotSequence = sendPhonePropertiesSnapshot(classCLane, null, nowMs, outbound, events);
+            if (!deviceInfoRequestSent && peerHello != null && peerHello.pairingProtocolVersion >= 3L) {
+                DataLane classDLane = findReadyClassDLane();
+                if (classDLane != null) {
+                    sendIdsDeviceInfoRequest(classDLane, outbound, events);
+                }
+            }
+        }
+        boolean snapshotCleared = phoneSnapshotSent
+                && (phoneSnapshotAcknowledged
+                || (phoneSnapshotSentAtMs >= 0L
+                && (nowMs - phoneSnapshotSentAtMs) >= PROPERTY_REQUEST_PACING_FALLBACK_MS));
+        if (!phonePropertyRequestSent && !watchPropertiesReceived && snapshotCleared) {
+            phonePropertyRequestSent = true;
+            sendPhonePropertyRequest(classCLane, outbound, events);
         }
     }
 
@@ -1455,7 +1955,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 } catch (IllegalArgumentException ignored) {
                 }
             } else if (pb.protobufType == NanoRegistryClassDCodec.TYPE_PING && !pb.response) {
-                double refSeconds = System.currentTimeMillis() / 1000.0 - APPLE_REFERENCE_UNIX_SECONDS;
+                double refSeconds = currentAppleReferenceSeconds();
                 NanoRegistryClassDCodec.PingResponse pong = new NanoRegistryClassDCodec.PingResponse(refSeconds, null);
                 try {
                     sendAlloyProtobuf(
@@ -1472,77 +1972,962 @@ public final class IdsUtunSession implements AutoCloseable {
                 } finally {
                     pong.destroy();
                 }
+            } else if (pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE && pb.response) {
+                try {
+                    NanoRegistryClassDCodec.PairingModeResponse resp =
+                            NanoRegistryClassDCodec.decodePairingModeResponse(pb.payload);
+                    try {
+                        events.add(new Event(
+                                EventKind.NANOREGISTRY_COMPATIBILITY_RX,
+                                String.format(
+                                        Locale.US,
+                                        "PairingModeResponse success=%s",
+                                        resp.success)));
+                        if (compatibilityCheckSent && !compatibilityCheckAcknowledged) {
+                            compatibilityCheckAcknowledged = true;
+                            maybeAdvanceStage2Pacing(nowMs, outbound, events);
+                        }
+                        if (compatibilityConfigureSent && !compatibilityConfigureAcknowledged) {
+                            compatibilityConfigureAcknowledged = true;
+                            maybeAdvanceStage3(nowMs, outbound, events);
+                        }
+                    } finally {
+                        resp.destroy();
+                    }
+                } catch (IllegalArgumentException malformed) {
+                    events.add(new Event(
+                            EventKind.NANOREGISTRY_COMPATIBILITY_RX,
+                            "PairingModeResponse decode skipped: " + safeExceptionReason(malformed)));
+                }
+            } else if (pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED
+                    || (pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST && pb.response)) {
+                handleInboundWatchProperties(pb.protobufType, pb.response, pb.payload, nowMs, outbound, events);
             }
             return;
         }
         if (NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(topic)) {
             if (pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST && !pb.response) {
+                phoneSnapshotSent = true;
+                phoneSnapshotSentAtMs = nowMs;
                 sendPhonePropertiesSnapshot(lane, pb.messageUuid, nowMs, outbound, events);
             } else if (pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED
                     || (pb.protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST && pb.response)) {
+                handleInboundWatchProperties(pb.protobufType, pb.response, pb.payload, nowMs, outbound, events);
+            }
+            return;
+        }
+        if (PbBridgeCodec.SERVICE.equals(topic)) {
+            handleInboundPbBridge(lane, pb, nowMs, outbound, events);
+            return;
+        }
+        if (PairedSyncCodec.isService(topic) && PairedSyncCodec.isInboundUserDefaults(pb.protobufType) && !pb.response) {
+            handleInboundPairedSync(pb.payload, nowMs, outbound, events);
+        }
+    }
+
+    private void routeAlloyDataMessage(
+            DataLane lane,
+            String topic,
+            IdsSocketPairCodec.DataMessage data,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (topic == null || data.payload == null || data.payload.length == 0) {
+            return;
+        }
+        if (IdsDeviceInfoExchange.TOPIC.equals(topic)) {
+            handleInboundIdsCredentialsData(lane, data.payload, nowMs, outbound, events);
+            return;
+        }
+        if (topic.contains("timesync")) {
+            handleInboundTimeSyncData(lane, topic, data.payload, outbound, events);
+            return;
+        }
+        if (NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(topic)
+                || NanoRegistryPropertyCodec.CLASS_D_SERVICE.equals(topic)) {
+            handleInboundWatchPropertiesDataMessage(data.payload, nowMs, outbound, events);
+        }
+    }
+
+    private void handleInboundWatchPropertiesDataMessage(
+            byte[] payload,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        int[] offsets = new int[]{0, 2, 3};
+        for (int offset : offsets) {
+            if (payload.length <= offset) {
+                continue;
+            }
+            byte[] slice = offset == 0 ? payload : Arrays.copyOfRange(payload, offset, payload.length);
+            try {
                 try {
-                    NanoRegistryPropertyCodec.ApplicationMessage decoded = NanoRegistryPropertyCodec.decode(pb);
+                    NanoRegistryPropertyCodec.PropertiesChanged changed =
+                            NanoRegistryPropertyCodec.decodePropertiesChanged(slice);
                     try {
-                        List<NanoRegistryPropertyCodec.Property> props =
-                                decoded instanceof NanoRegistryPropertyCodec.PropertiesChanged changed
-                                        ? changed.properties
-                                        : decoded instanceof NanoRegistryPropertyCodec.PropertyResponse resp
-                                                ? resp.properties
-                                                : List.of();
-                        boolean full = decoded instanceof NanoRegistryPropertyCodec.PropertiesChanged changed
-                                && changed.thisIsAllOfThem;
-                        String watchProduct = null;
-                        String watchBuild = null;
-                        for (NanoRegistryPropertyCodec.Property prop : props) {
-                            if (prop == null || prop.value == null) {
-                                continue;
-                            }
-                            if ("productType".equals(prop.name) && prop.value.stringValue != null) {
-                                watchProduct = prop.value.stringValue;
-                            } else if ("systemBuildVersion".equals(prop.name) && prop.value.stringValue != null) {
-                                watchBuild = prop.value.stringValue;
-                            }
-                        }
-                        if (watchProduct != null && !watchProduct.isBlank()) {
-                            observedWatchProductType = watchProduct;
-                        }
-                        if (watchBuild != null && !watchBuild.isBlank()) {
-                            observedWatchBuildVersion = watchBuild;
-                        }
-                        watchPropertiesReceived = true;
-                        events.add(new Event(
-                                EventKind.NANOREGISTRY_WATCH_PROPERTIES_RX,
-                                String.format(
-                                        Locale.US,
-                                        "count=%d full=%s productType=%s build=%s",
-                                        props.size(),
-                                        full,
-                                        watchProduct != null ? watchProduct : "unknown",
-                                        watchBuild != null ? watchBuild : "unknown")));
-                        if (!reconnectMode && !compatibilityConfigureSent && peerHello != null) {
-                            DataLane classDLane = findReadyClassDLane();
-                            if (classDLane != null) {
-                                compatibilityConfigureSent = true;
-                                sendCompatibilityState(
-                                        classDLane,
-                                        NanoRegistryClassDCodec.COMPATIBILITY_STATE_CONFIGURE,
-                                        outbound,
-                                        events);
-                            }
-                        }
+                        consumeDecodedWatchProperties(changed.properties, changed.thisIsAllOfThem, nowMs, outbound, events);
+                        return;
                     } finally {
-                        decoded.destroy();
+                        changed.destroy();
                     }
-                } catch (IllegalArgumentException ignored) {
-                    events.add(new Event(
-                            EventKind.ALLOY_MESSAGE_RX,
-                            "Class-C NanoRegistry decode skipped (legacy schema variant)"));
+                } catch (IllegalArgumentException ignoredChanged) {
+                    // Try PropertyResponse variant next.
+                }
+                try {
+                    NanoRegistryPropertyCodec.PropertyResponse response =
+                            NanoRegistryPropertyCodec.decodePropertyResponse(slice);
+                    try {
+                        consumeDecodedWatchProperties(response.properties, false, nowMs, outbound, events);
+                        return;
+                    } finally {
+                        response.destroy();
+                    }
+                } catch (IllegalArgumentException ignoredResp) {
+                    // Keep scanning prefix offsets.
+                }
+            } finally {
+                if (offset != 0) {
+                    Arrays.fill(slice, (byte) 0);
                 }
             }
         }
     }
 
-    private void sendCompatibilityState(
+    private void handleInboundWatchProperties(
+            int protobufType,
+            boolean isResponse,
+            byte[] payload,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        try {
+            NanoRegistryPropertyCodec.ApplicationMessage decoded =
+                    protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED
+                            ? NanoRegistryPropertyCodec.decodePropertiesChanged(payload)
+                            : NanoRegistryPropertyCodec.decodePropertyResponse(payload);
+            try {
+                List<NanoRegistryPropertyCodec.Property> props =
+                        decoded instanceof NanoRegistryPropertyCodec.PropertiesChanged changed
+                                ? changed.properties
+                                : decoded instanceof NanoRegistryPropertyCodec.PropertyResponse resp
+                                        ? resp.properties
+                                        : List.of();
+                boolean full = decoded instanceof NanoRegistryPropertyCodec.PropertiesChanged changed
+                        && changed.thisIsAllOfThem;
+                consumeDecodedWatchProperties(props, full, nowMs, outbound, events);
+            } finally {
+                decoded.destroy();
+            }
+        } catch (IllegalArgumentException malformed) {
+            events.add(new Event(
+                    EventKind.ALLOY_MESSAGE_RX,
+                    "Class-C NanoRegistry decode skipped: " + safeExceptionReason(malformed)));
+        }
+    }
+
+    private void consumeDecodedWatchProperties(
+            List<NanoRegistryPropertyCodec.Property> props,
+            boolean full,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        String watchProduct = null;
+        String watchBuild = null;
+        boolean newlyObservedIsSetup = false;
+        NanoRegistryPropertyCodec.PropertyValue langsValue = null;
+        NanoRegistryPropertyCodec.PropertyValue localeValue = null;
+        for (NanoRegistryPropertyCodec.Property prop : props) {
+            if (prop == null || prop.value == null) {
+                continue;
+            }
+            if ("productType".equals(prop.name) && prop.value.stringValue != null) {
+                watchProduct = prop.value.stringValue;
+            } else if ("systemBuildVersion".equals(prop.name) && prop.value.stringValue != null) {
+                watchBuild = prop.value.stringValue;
+            } else if ("preferredLanguages".equals(prop.name)) {
+                langsValue = prop.value;
+            } else if ("currentUserLocale".equals(prop.name)) {
+                localeValue = prop.value;
+            } else if ("isSetup".equals(prop.name)
+                    && !prop.value.isError
+                    && (!prop.value.hasIsSet || prop.value.isSet)
+                    && prop.value.numberValue != null
+                    && Boolean.TRUE.equals(prop.value.numberValue.boolValue)
+                    && !watchIsSetupObserved) {
+                watchIsSetupObserved = true;
+                newlyObservedIsSetup = true;
+            }
+        }
+        if (langsValue != null && localeValue != null) {
+            try {
+                WatchLocaleSnapshot snap = WatchLocaleSnapshot.fromProperties(langsValue, localeValue);
+                observedWatchLanguages = snap.languages();
+                observedWatchLocale = snap.locale();
+            } catch (IllegalArgumentException ignored) {
+                // Keep safe fallback if legacy watchOS encodes locale differently.
+            }
+        }
+        if (watchProduct != null && !watchProduct.isBlank()) {
+            observedWatchProductType = watchProduct;
+        }
+        if (watchBuild != null && !watchBuild.isBlank()) {
+            observedWatchBuildVersion = watchBuild;
+        }
+        watchPropertiesReceived = true;
+        events.add(new Event(
+                EventKind.NANOREGISTRY_WATCH_PROPERTIES_RX,
+                String.format(
+                        Locale.US,
+                        "count=%d full=%s productType=%s build=%s locale=%s isSetup=%s",
+                        props.size(),
+                        full,
+                        watchProduct != null ? watchProduct : "unknown",
+                        watchBuild != null ? watchBuild : "unknown",
+                        observedWatchLocale != null ? observedWatchLocale : "unknown",
+                        watchIsSetupObserved)));
+        if (newlyObservedIsSetup) {
+            events.add(new Event(
+                    EventKind.STAGE3_IS_SETUP_OBSERVED,
+                    "Watch reported NanoRegistry isSetup=true"));
+        }
+        if (!phoneSnapshotSent) {
+            compatibilityCheckAcknowledged = true;
+            maybeAdvanceStage2Pacing(nowMs, outbound, events);
+        }
+        if (!reconnectMode && !compatibilityConfigureSent && peerHello != null) {
+            DataLane classDLane = findReadyClassDLane();
+            if (classDLane != null) {
+                compatibilityConfigureSent = true;
+                compatibilityConfigureSentAtMs = nowMs;
+                compatibilityConfigureSequence = sendCompatibilityState(
+                        classDLane,
+                        NanoRegistryClassDCodec.COMPATIBILITY_STATE_CONFIGURE,
+                        outbound,
+                        events);
+            }
+        }
+    }
+
+    // ---- Stage 3: IDS Device Info & Remote Accounts (com.apple.private.alloy.idscredentials) ----
+
+    private void sendIdsDeviceInfoRequest(
+            DataLane lane,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (deviceInfoRequestSent) {
+            return;
+        }
+        deviceInfoRequestSent = true;
+        deviceInfoRequestId = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        byte[] payload = AppleBinaryPropertyList.encode(Map.of(
+                "command", IdsDeviceInfoExchange.REQUEST_DEVICE_INFO,
+                "unique-id", deviceInfoRequestId));
+        try {
+            sendAlloyData(lane, IdsDeviceInfoExchange.TOPIC, payload, outbound);
+            events.add(new Event(
+                    EventKind.IDS_DEVICE_INFO_TX,
+                    "Sent idscredentials REQUEST_DEVICE_INFO (cmd=11)"));
+        } finally {
+            Arrays.fill(payload, (byte) 0);
+        }
+    }
+
+    private void handleInboundIdsCredentialsData(
+            DataLane lane,
+            byte[] payload,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        Object decoded = null;
+        try {
+            decoded = AppleBinaryPropertyList.decode(payload);
+            if (!(decoded instanceof Map<?, ?> map) || !(map.get("command") instanceof Number cmdNum)) {
+                events.add(new Event(EventKind.IDS_DEVICE_INFO_RX, "Non-command idscredentials payload ignored"));
+                return;
+            }
+            long cmd = cmdNum.longValue();
+            if (cmd == IdsDeviceInfoExchange.REQUEST_DEVICE_INFO) {
+                Object uidObj = map.get("unique-id");
+                if (!(uidObj instanceof String uniqueId) || uniqueId.isBlank()) {
+                    return;
+                }
+                byte[] reply = buildLegacyDeviceInfoResponse(uniqueId);
+                try {
+                    sendAlloyData(lane, IdsDeviceInfoExchange.TOPIC, reply, outbound);
+                    localDeviceInfoSent = true;
+                    events.add(new Event(
+                            EventKind.IDS_DEVICE_INFO_TX,
+                            "Answered idscredentials REQUEST_DEVICE_INFO (cmd=12); keys logged=false"));
+                } finally {
+                    Arrays.fill(reply, (byte) 0);
+                }
+                if (!deviceInfoRequestSent) {
+                    sendIdsDeviceInfoRequest(lane, outbound, events);
+                }
+                return;
+            }
+            if (cmd == IdsDeviceInfoExchange.RESPONSE_DEVICE_INFO) {
+                boolean success = Boolean.TRUE.equals(map.get("success"));
+                if (success) {
+                    peerDeviceInfoReceived = true;
+                }
+                events.add(new Event(
+                        EventKind.IDS_DEVICE_INFO_RX,
+                        "Received idscredentials RESPONSE_DEVICE_INFO (cmd=12) success=" + success
+                                + "; keys logged=false"));
+                return;
+            }
+            if (cmd == IdsRemoteAccountExchange.FETCH_REQUEST || cmd == IdsRemoteAccountExchange.SYNC_REQUEST) {
+                try (IdsRemoteAccountExchange.Reply accountReply = IdsRemoteAccountExchange.accept(payload)) {
+                    if (accountReply != null) {
+                        sendAlloyData(lane, IdsDeviceInfoExchange.TOPIC, accountReply.payload, outbound);
+                        events.add(new Event(
+                                EventKind.IDS_DEVICE_INFO_TX,
+                                "Answered idscredentials account RPC cmd=" + accountReply.command
+                                        + " (" + accountReply.summary + ")"));
+                    }
+                }
+            }
+        } catch (RuntimeException malformed) {
+            events.add(new Event(
+                    EventKind.IDS_DEVICE_INFO_RX,
+                    "idscredentials decode skipped: " + safeExceptionReason(malformed)));
+        } finally {
+            IdsMessageProtectionIdentity.wipeValues(decoded);
+        }
+    }
+
+    private byte[] buildLegacyDeviceInfoResponse(String correlationUniqueId) {
+        byte[] bundle = ensureLocalIdsPublicBundle();
+        Map<String, byte[]> localKeys = IdsMessageProtectionIdentity.parsePublicBundle(bundle);
+        IdsControlChannelCodec.HelloMessage companion = buildPeerCompatibleHello(peerHello);
+        try {
+            String localId = localIdsDeviceUuid.toString().toUpperCase(Locale.ROOT);
+            Map<String, String> privateData = new LinkedHashMap<>(
+                    IosCompanionProfile26_6.idsPrivateDeviceData(localId));
+            privateData.put("pn", companion.productName);
+            privateData.put("pv", companion.productVersion);
+            privateData.put("pb", companion.productBuildVersion);
+            Map<String, Object> reply = new LinkedHashMap<>();
+            reply.put("command", IdsDeviceInfoExchange.RESPONSE_DEVICE_INFO);
+            reply.put("unique-id", correlationUniqueId);
+            reply.put("identifier", localId);
+            reply.put("encryption-key", localKeys.get("D"));
+            reply.put("encryption-class-a-key", localKeys.get("A"));
+            reply.put("encryption-class-c-key", localKeys.get("C"));
+            reply.put("success", true);
+            reply.put("private-device-data", privateData);
+            reply.put("device-name", IosCompanionProfile26_6.DEVICE_NAME);
+            reply.put("hardware-version", companion.model);
+            return AppleBinaryPropertyList.encode(reply);
+        } finally {
+            IdsMessageProtectionIdentity.wipeValues(localKeys);
+            companion.destroy();
+        }
+    }
+
+    private byte[] ensureLocalIdsPublicBundle() {
+        if (localIdsPublicBundle != null) {
+            return localIdsPublicBundle;
+        }
+        if (ephemeralMessageProtection == null) {
+            ephemeralMessageProtection = IdsMessageProtectionIdentity.generate(random);
+        }
+        localIdsPublicBundle = ephemeralMessageProtection.publicBundle();
+        return localIdsPublicBundle;
+    }
+
+    // ---- Stage 3: TimeSync (com.apple.private.alloy.timesync) ----
+
+    private void handleInboundTimeSyncData(
+            DataLane lane,
+            String topic,
+            byte[] payload,
+            List<byte[]> outbound,
+            List<Event> events) {
+        int msgType = TimeSyncLinkCodec.messageType(payload);
+        events.add(new Event(
+                EventKind.TIMESYNC_RX,
+                String.format(Locale.US, "topic=%s kTMLSLinkMsgKey=%d bytes=%d", topic, msgType, payload.length)));
+        try {
+            if (msgType == TimeSyncLinkCodec.MSG_REQUEST_STATE) {
+                String tzId = TimeZone.getDefault().getID();
+                byte[][] replies = new byte[][]{
+                        TimeSyncLinkCodec.automaticTimeEnabled(),
+                        TimeSyncLinkCodec.requestAcknowledgement(),
+                        TimeSyncLinkCodec.sourceAndTimeZone(tzId)
+                };
+                for (byte[] reply : replies) {
+                    try {
+                        sendAlloyData(lane, topic, reply, outbound);
+                    } finally {
+                        Arrays.fill(reply, (byte) 0);
+                    }
+                }
+                events.add(new Event(
+                        EventKind.TIMESYNC_TX,
+                        "Answered kTMLSLinkMsgKey=6 with msg=12,7,4 tz=" + tzId));
+            } else if (msgType == TimeSyncLinkCodec.MSG_CONVERT_BT_TIME) {
+                byte[][] replies = TimeSyncLinkCodec.clockConversionResponses(
+                        payload, System.currentTimeMillis(), System.nanoTime());
+                for (byte[] reply : replies) {
+                    try {
+                        sendAlloyData(lane, topic, reply, outbound);
+                    } finally {
+                        Arrays.fill(reply, (byte) 0);
+                    }
+                }
+                events.add(new Event(
+                        EventKind.TIMESYNC_TX,
+                        "Answered kTMLSLinkMsgKey=8 with msg=9,1 wallClock"));
+            }
+        } catch (IllegalArgumentException malformed) {
+            events.add(new Event(
+                    EventKind.TIMESYNC_RX,
+                    "TimeSync reply skipped: " + safeExceptionReason(malformed)));
+        }
+    }
+
+    // ---- Stage 3: PBBridge + Albert Activation + PairedSync ----
+
+    private void maybeAdvanceStage3(
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (!commitAuthorized || reconnectMode) {
+            return;
+        }
+        DataLane classDLane = findReadyClassDLane();
+        DataLane classCLane = findReadyClassCLane();
+        if (classDLane == null || classCLane == null) {
+            return;
+        }
+
+        // 3a. Enter Stage 3 after CONFIGURE is acknowledged (or after pacing delay).
+        if (!stage3Started
+                && compatibilityConfigureSent
+                && (compatibilityConfigureAcknowledged
+                || (compatibilityConfigureSentAtMs >= 0L
+                && (nowMs - compatibilityConfigureSentAtMs) >= STAGE3_START_DELAY_MS))) {
+            startStage3PostCommit(classDLane, nowMs, outbound, events);
+        }
+
+        if (!stage3Started) {
+            return;
+        }
+
+        // 3b. After NORMAL is acknowledged (or 1s pacing), send ComputedTimeZone + LanguageAndLocale + CanBeginActivation.
+        if (!stage3InitialMessagesSent
+                && (pairingModeNormalAcknowledged
+                || (pairingModeNormalSentAtMs >= 0L
+                && (nowMs - pairingModeNormalSentAtMs) >= STAGE3_POST_NORMAL_DELAY_MS))) {
+            stage3InitialMessagesSent = true;
+            sendPbBridgeComputedTimeZone(classCLane, outbound, events);
+            sendPbBridgeLanguageAndLocale(classCLane, nowMs, outbound, events);
+            sendPbBridgeCanBeginActivation(classCLane, nowMs, outbound, events);
+        }
+
+        // 3c. Re-assert CanBeginActivation up to 2x if Watch stays silent before starting activation.
+        if (activationPermitSent
+                && !activationConfirmed
+                && !activationProxySeen
+                && !watchBeganActivatingObserved
+                && gizmoFinishedWithoutProxyAtMs < 0L
+                && activationPermitRetries < MAX_ACTIVATION_PERMIT_RETRIES
+                && lastActivationPermitSentAtMs >= 0L
+                && (nowMs - lastActivationPermitSentAtMs) >= ACTIVATION_PERMIT_RETRY_MS) {
+            activationPermitRetries++;
+            sendPbBridgeCanBeginActivation(classCLane, nowMs, outbound, events);
+        }
+
+        // 3d. Already-activated Watch: Watch replied empty type-4 without starting ProxyActivation.
+        if (!activationConfirmed
+                && gizmoFinishedWithoutProxyAtMs >= 0L
+                && !activationProxySeen
+                && (nowMs - gizmoFinishedWithoutProxyAtMs) >= ALREADY_ACTIVATED_GRACE_MS) {
+            activationConfirmed = true;
+            events.add(new Event(
+                    EventKind.STAGE3_ACTIVATION_CONFIRMED,
+                    "Watch already activated (empty pbbridge type=4 with no ProxyActivation)"));
+        }
+
+        // 3e. Post-activation setup chain: UpdateNanoRegistryNormal (36) -> BuddyFinished+Start+PrepareInitialSync (21) -> Completion.
+        if (!activationConfirmed) {
+            return;
+        }
+        boolean localeReady = languageAndLocaleComplete
+                || (languageAndLocaleSent
+                && languageAndLocaleSentAtMs >= 0L
+                && (nowMs - languageAndLocaleSentAtMs) >= LANGUAGE_STATUS_FALLBACK_MS);
+        if (!pbBridgeNormalSent && localeReady) {
+            pbBridgeNormalSent = true;
+            pbBridgeNormalSentAtMs = nowMs;
+            pbBridgeNormalSequence = sendPbBridgeMessage(
+                    classCLane,
+                    new PbBridgeCodec.UpdateNanoRegistryNormal(),
+                    0,
+                    null,
+                    "UpdateNanoRegistryNormal",
+                    outbound,
+                    events);
+        }
+        boolean normalReady = pbBridgeNormalSent
+                && (pbBridgeNormalAcknowledged
+                || (pbBridgeNormalSentAtMs >= 0L
+                && (nowMs - pbBridgeNormalSentAtMs) >= PB_BRIDGE_NORMAL_ACK_FALLBACK_MS));
+        if (normalReady && !prepareInitialSyncSent) {
+            prepareInitialSyncSent = true;
+            prepareInitialSyncSentAtMs = nowMs;
+            sendPbBridgeMessage(
+                    classCLane,
+                    new PbBridgeCodec.PushBuddyFinished(),
+                    0,
+                    null,
+                    "PushBuddyFinished",
+                    outbound,
+                    events);
+            sendPairedSyncStarted(classCLane, outbound, events);
+            prepareInitialSyncUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            sendPbBridgeMessage(
+                    classCLane,
+                    new PbBridgeCodec.PrepareInitialSync(),
+                    IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE,
+                    prepareInitialSyncUuid,
+                    "PrepareInitialSync",
+                    outbound,
+                    events);
+        }
+        if (prepareInitialSyncSent
+                && !initialSyncPrepared
+                && prepareInitialSyncSentAtMs >= 0L
+                && (nowMs - prepareInitialSyncSentAtMs) >= PREPARE_INITIAL_SYNC_FALLBACK_MS) {
+            initialSyncPrepared = true;
+            events.add(new Event(
+                    EventKind.STAGE3_INITIAL_SYNC_PREPARED,
+                    "PrepareInitialSync fallback elapsed; proceeding to PairedSync completion"));
+        }
+        if (initialSyncPrepared && !pairedSyncCompletionSent) {
+            pairedSyncCompletionSent = true;
+            sendPbBridgeMessage(
+                    classCLane,
+                    new PbBridgeCodec.UpdateSyncProgress(1.0, 3),
+                    0,
+                    null,
+                    "UpdateSyncProgress(1.0,3)",
+                    outbound,
+                    events);
+            sendPairedSyncCompletion(classCLane, classDLane, outbound, events);
+        }
+    }
+
+    private void startStage3PostCommit(
+            DataLane classDLane,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (stage3Started) {
+            return;
+        }
+        stage3Started = true;
+        pairingModeNormalSentAtMs = nowMs;
+        events.add(new Event(
+                EventKind.STAGE3_POST_COMMIT_STARTED,
+                "Entering Stage 3 post-commit (PairingMode NORMAL + PBBridge + Albert + PairedSync)"));
+        pairingModeNormalSequence = sendCompatibilityState(
+                classDLane,
+                NanoRegistryClassDCodec.COMPATIBILITY_STATE_NORMAL,
+                outbound,
+                events);
+    }
+
+    private void handleInboundPbBridge(
+            DataLane lane,
+            IdsSocketPairCodec.ProtobufMessage pb,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        // Watch-driven PBBridge can arrive right after TimeSync; enter Stage 3 immediately if authorized.
+        if (commitAuthorized && !reconnectMode && !stage3Started) {
+            DataLane classDLane = findReadyClassDLane();
+            if (classDLane != null) {
+                startStage3PostCommit(classDLane, nowMs, outbound, events);
+            }
+        }
+        switch (pb.protobufType) {
+            case PbBridgeCodec.TYPE_PROXY_ACTIVATION -> {
+                if (pb.response) {
+                    return;
+                }
+                if (activationProxyInFlight || pendingActivationRequest != null) {
+                    events.add(new Event(
+                            EventKind.STAGE3_PBBRIDGE_RX,
+                            "Ignored concurrent ProxyActivation while Albert request is already in flight"));
+                    return;
+                }
+                PbBridgeCodec.ActivationFetchRequest fetch = null;
+                byte[] archived = null;
+                try {
+                    fetch = PbBridgeCodec.decodeActivationFetch(pb.payload);
+                    archived = fetch.archivedRequest();
+                    ActivationLeg leg = classifyActivationLeg(archived);
+                    activationProxySeen = true;
+                    gizmoFinishedWithoutProxyAtMs = -1L;
+                    activationAttemptCounter++;
+                    activeActivationAttempt = activationAttemptCounter;
+                    activeActivationLeg = leg;
+                    activeActivationLane = lane;
+                    activeActivationReplyToUuid =
+                            ((pb.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0
+                                    && pb.messageUuid != null
+                                    && !pb.messageUuid.isBlank())
+                                    ? pb.messageUuid
+                                    : null;
+                    activationProxyInFlight = true;
+                    pendingActivationRequest = new PendingActivationRequest(
+                            stage3Generation,
+                            activeActivationAttempt,
+                            leg,
+                            archived,
+                            activeActivationReplyToUuid);
+                    events.add(new Event(
+                            EventKind.STAGE3_ACTIVATION_PROXY_REQUESTED,
+                            String.format(
+                                    Locale.US,
+                                    "leg=%s attempt=%d archivedBytes=%d expectsReply=%s",
+                                    leg,
+                                    activeActivationAttempt,
+                                    archived.length,
+                                    activeActivationReplyToUuid != null)));
+                } catch (IllegalArgumentException malformed) {
+                    events.add(new Event(
+                            EventKind.STAGE3_PBBRIDGE_RX,
+                            "ProxyActivation decode failed: " + safeExceptionReason(malformed)));
+                } finally {
+                    if (archived != null) {
+                        Arrays.fill(archived, (byte) 0);
+                    }
+                    if (fetch != null) {
+                        fetch.destroy();
+                    }
+                }
+            }
+            case PbBridgeCodec.TYPE_BEGAN_ACTIVATING -> {
+                watchBeganActivatingObserved = true;
+                events.add(new Event(EventKind.STAGE3_PBBRIDGE_RX, "Watch reported BeganActivating (type=3)"));
+            }
+            case PbBridgeCodec.TYPE_ACTIVATION_SUCCEEDED -> {
+                events.add(new Event(EventKind.STAGE3_PBBRIDGE_RX, "Watch reported ActivationSucceeded (type=4)"));
+                if (!activationConfirmed) {
+                    if (activationProxySeen || watchBeganActivatingObserved) {
+                        activationConfirmed = true;
+                        events.add(new Event(
+                                EventKind.STAGE3_ACTIVATION_CONFIRMED,
+                                "Watch confirmed MobileActivation succeeded"));
+                    } else if (gizmoFinishedWithoutProxyAtMs < 0L) {
+                        gizmoFinishedWithoutProxyAtMs = nowMs;
+                    }
+                }
+                maybeAdvanceStage3(nowMs, outbound, events);
+            }
+            case PbBridgeCodec.TYPE_ACTIVATION_FAILED -> {
+                String desc = "unknown";
+                try {
+                    PbBridgeCodec.ActivationFailed failed = PbBridgeCodec.decodeActivationFailed(pb.payload);
+                    desc = failed.failureDescription();
+                } catch (IllegalArgumentException ignored) {
+                }
+                activationProxyInFlight = false;
+                activationSessionLegDelivered = false;
+                events.add(new Event(
+                        EventKind.STAGE3_PBBRIDGE_RX,
+                        "Watch reported ActivationFailed (type=12): " + desc));
+            }
+            case PbBridgeCodec.TYPE_LANGUAGE_AND_LOCALE_STATUS -> {
+                try {
+                    PbBridgeCodec.LanguageAndLocaleStatus st =
+                            PbBridgeCodec.decodeLanguageAndLocaleStatus(pb.payload);
+                    events.add(new Event(
+                            EventKind.STAGE3_PBBRIDGE_RX,
+                            "Watch reported LanguageAndLocaleStatus (type=20) status=" + st.status()));
+                    if (st.recognizedCompletion()) {
+                        languageAndLocaleComplete = true;
+                        if (st.completedAfterRelaunch() && !activationConfirmed) {
+                            sendPbBridgeMessage(
+                                    lane,
+                                    new PbBridgeCodec.UpdateNanoRegistryNormal(),
+                                    0,
+                                    null,
+                                    "UpdateNanoRegistryNormal(post-relaunch)",
+                                    outbound,
+                                    events);
+                            sendPbBridgeCanBeginActivation(lane, nowMs, outbound, events);
+                        }
+                        maybeAdvanceStage3(nowMs, outbound, events);
+                    }
+                } catch (IllegalArgumentException malformed) {
+                    events.add(new Event(
+                            EventKind.STAGE3_PBBRIDGE_RX,
+                            "LanguageAndLocaleStatus decode skipped: " + safeExceptionReason(malformed)));
+                }
+            }
+            case PbBridgeCodec.TYPE_PREPARE_INITIAL_SYNC_RESPONSE -> {
+                initialSyncPrepared = true;
+                events.add(new Event(
+                        EventKind.STAGE3_INITIAL_SYNC_PREPARED,
+                        "Watch answered PrepareInitialSyncResponse (type=18)"));
+                maybeAdvanceStage3(nowMs, outbound, events);
+            }
+            default -> events.add(new Event(
+                    EventKind.STAGE3_PBBRIDGE_RX,
+                    String.format(
+                            Locale.US,
+                            "Unhandled PBBridge pbType=%d response=%s bytes=%d",
+                            pb.protobufType,
+                            pb.response,
+                            pb.payload.length)));
+        }
+    }
+
+    private ActivationLeg classifyActivationLeg(byte[] archivedRequest) {
+        try {
+            ActivationArchiveCodec.ActivationHttpRequest req =
+                    ActivationArchiveCodec.decodeRequest(archivedRequest);
+            try {
+                URI url = req.url();
+                String path = url != null && url.getPath() != null
+                        ? url.getPath().toLowerCase(Locale.ROOT)
+                        : "";
+                if (path.contains("drmhandshake")) {
+                    return ActivationLeg.SESSION;
+                }
+                if (path.contains("deviceactivation") || path.contains("activation")) {
+                    return ActivationLeg.ACTIVATION;
+                }
+            } finally {
+                req.destroy();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Fall back to leg ordering if legacy archive layout differs; proxy will diagnose.
+        }
+        return activationSessionLegDelivered ? ActivationLeg.ACTIVATION : ActivationLeg.SESSION;
+    }
+
+    private void handleInboundPairedSync(
+            byte[] payload,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        String summary = PairedSyncCodec.summarizeForLog(payload);
+        events.add(new Event(EventKind.STAGE3_PAIRED_SYNC_RX, summary));
+        try {
+            PairedSyncCodec.UserDefaultsMessage decoded = PairedSyncCodec.decodeInbound(payload);
+            try {
+                peerSyncProgress.accept(decoded);
+                if (!peerPairedSyncComplete && peerSyncProgress.complete()) {
+                    peerPairedSyncComplete = true;
+                    events.add(new Event(
+                            EventKind.STAGE3_PAIRED_SYNC_COMPLETE,
+                            "Watch reported PairedSync complete (PSYWatchSyncState=3)"));
+                }
+            } finally {
+                decoded.destroy();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Non-schema defaults frames are telemetry only.
+        }
+    }
+
+    private void sendPbBridgeComputedTimeZone(
+            DataLane lane,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (computedTimeZoneSent) {
+            return;
+        }
+        computedTimeZoneSent = true;
+        String tzId = TimeZone.getDefault().getID();
+        sendPbBridgeMessage(
+                lane,
+                new PbBridgeCodec.ComputedTimeZone(tzId),
+                0,
+                null,
+                "ComputedTimeZone(" + tzId + ")",
+                outbound,
+                events);
+    }
+
+    private void sendPbBridgeLanguageAndLocale(
+            DataLane lane,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (languageAndLocaleSent) {
+            return;
+        }
+        languageAndLocaleSent = true;
+        languageAndLocaleSentAtMs = nowMs;
+        List<String> langs = (observedWatchLanguages != null && !observedWatchLanguages.isEmpty())
+                ? observedWatchLanguages
+                : List.of("en-US");
+        String locale = (observedWatchLocale != null && !observedWatchLocale.isBlank())
+                ? observedWatchLocale
+                : "en_US";
+        byte[] prefs = LocalePreferencesArchiveCodec.encodeSetupPreferences(langs, locale);
+        PbBridgeCodec.LanguageAndLocale msg = null;
+        try {
+            msg = new PbBridgeCodec.LanguageAndLocale(langs, locale, prefs);
+            sendPbBridgeMessage(
+                    lane,
+                    msg,
+                    0,
+                    null,
+                    "LanguageAndLocale(" + locale + ")",
+                    outbound,
+                    events);
+        } finally {
+            Arrays.fill(prefs, (byte) 0);
+            if (msg != null) {
+                msg.destroy();
+            }
+        }
+    }
+
+    private void sendPbBridgeCanBeginActivation(
+            DataLane lane,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        activationPermitSent = true;
+        lastActivationPermitSentAtMs = nowMs;
+        sendPbBridgeMessage(
+                lane,
+                new PbBridgeCodec.CanBeginActivation(),
+                0,
+                null,
+                "CanBeginActivation(attempt=" + (activationPermitRetries + 1) + ")",
+                outbound,
+                events);
+    }
+
+    private long sendPbBridgeMessage(
+            DataLane lane,
+            PbBridgeCodec.ApplicationMessage msg,
+            int flags,
+            String customMessageUuid,
+            String label,
+            List<byte[]> outbound,
+            List<Event> events) {
+        long seq = nextSocketPairSequence++;
+        String msgUuid = customMessageUuid != null
+                ? customMessageUuid
+                : UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        byte[] payload = PbBridgeCodec.encode(msg);
+        try {
+            sendAlloyProtobuf(
+                    lane,
+                    PbBridgeCodec.SERVICE,
+                    seq,
+                    flags,
+                    null,
+                    msgUuid,
+                    msg.protobufType(),
+                    msg.response(),
+                    payload,
+                    outbound);
+            events.add(new Event(
+                    EventKind.STAGE3_PBBRIDGE_TX,
+                    String.format(Locale.US, "%s pbType=%d bytes=%d", label, msg.protobufType(), payload.length)));
+            return seq;
+        } finally {
+            Arrays.fill(payload, (byte) 0);
+        }
+    }
+
+    private void sendPairedSyncStarted(
+            DataLane classCLane,
+            List<byte[]> outbound,
+            List<Event> events) {
+        double refSec = currentAppleReferenceSeconds();
+        PairedSyncCodec.UserDefaultsMessage msg = PairedSyncCodec.initialSyncStarted(refSec);
+        try {
+            byte[] payload = PairedSyncCodec.encode(msg);
+            try {
+                sendAlloyProtobuf(
+                        classCLane,
+                        PairedSyncCodec.PREFERRED_SERVICE,
+                        nextSocketPairSequence++,
+                        IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                        null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS,
+                        false,
+                        payload,
+                        outbound);
+                events.add(new Event(
+                        EventKind.STAGE3_PAIRED_SYNC_TX,
+                        "Published PairedSync initialSyncStarted (syncProgressState=2)"));
+            } finally {
+                Arrays.fill(payload, (byte) 0);
+            }
+        } finally {
+            msg.destroy();
+        }
+    }
+
+    private void sendPairedSyncCompletion(
+            DataLane classCLane,
+            DataLane classDLane,
+            List<byte[]> outbound,
+            List<Event> events) {
+        double refSec = currentAppleReferenceSeconds();
+        PairedSyncCodec.UserDefaultsMessage psyDone = PairedSyncCodec.initialSyncCompletion(refSec);
+        try {
+            byte[] payload = PairedSyncCodec.encode(psyDone);
+            try {
+                sendAlloyProtobuf(
+                        classCLane,
+                        PairedSyncCodec.PREFERRED_SERVICE,
+                        nextSocketPairSequence++,
+                        IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                        null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS,
+                        false,
+                        payload,
+                        outbound);
+            } finally {
+                Arrays.fill(payload, (byte) 0);
+            }
+        } finally {
+            psyDone.destroy();
+        }
+        PairedSyncCodec.UserDefaultsMessage npsDone = PairedSyncCodec.nanoPrefSyncInitialSyncCompletion(refSec);
+        try {
+            byte[] payload = PairedSyncCodec.encode(npsDone);
+            try {
+                sendAlloyProtobuf(
+                        classDLane != null ? classDLane : classCLane,
+                        PairedSyncCodec.FALLBACK_SERVICE,
+                        nextSocketPairSequence++,
+                        IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                        null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS,
+                        false,
+                        payload,
+                        outbound);
+            } finally {
+                Arrays.fill(payload, (byte) 0);
+            }
+        } finally {
+            npsDone.destroy();
+        }
+        events.add(new Event(
+                EventKind.STAGE3_PAIRED_SYNC_TX,
+                "Published PairedSync initialSyncCompletion (state=3,100%) + nanoprefsyncd past-initial-sync=true"));
+    }
+
+    private long sendCompatibilityState(
             DataLane lane,
             int compatibilityState,
             List<byte[]> outbound,
@@ -1552,14 +2937,15 @@ public final class IdsUtunSession implements AutoCloseable {
         int maxVer = peerHello != null
                 ? (int) Math.max(peerHello.maxCompatibilityVersion, Math.max(watchVer, 11L))
                 : Math.max(watchVer, 11);
+        long seq = nextSocketPairSequence++;
         NanoRegistryClassDCodec.PairingModeRequest req = new NanoRegistryClassDCodec.PairingModeRequest(
                 compatibilityState, maxVer, watchVer, minVer);
         try {
             sendAlloyProtobuf(
                     lane,
                     NanoRegistryClassDCodec.SERVICE,
-                    nextSocketPairSequence++,
-                    IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                    seq,
+                    0,
                     null,
                     UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
                     NanoRegistryClassDCodec.TYPE_PAIRING_MODE,
@@ -1575,6 +2961,7 @@ public final class IdsUtunSession implements AutoCloseable {
                             watchVer,
                             minVer,
                             maxVer)));
+            return seq;
         } finally {
             req.destroy();
         }
@@ -1586,7 +2973,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 lane,
                 NanoRegistryPropertyCodec.CLASS_C_SERVICE,
                 nextSocketPairSequence++,
-                IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE | IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE,
                 null,
                 UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
                 NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST,
@@ -1596,13 +2983,14 @@ public final class IdsUtunSession implements AutoCloseable {
         events.add(new Event(EventKind.NANOREGISTRY_PROPERTIES_SENT, "kind=PropertyRequest"));
     }
 
-    private void sendPhonePropertiesSnapshot(
+    private long sendPhonePropertiesSnapshot(
             DataLane lane,
             String responseToUuid,
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
         List<NanoRegistryPropertyCodec.Property> properties = buildLegacyPhoneProperties();
+        long seq = nextSocketPairSequence++;
         if (responseToUuid != null) {
             NanoRegistryPropertyCodec.PropertyResponse response =
                     new NanoRegistryPropertyCodec.PropertyResponse(properties);
@@ -1610,7 +2998,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 sendAlloyProtobuf(
                         lane,
                         NanoRegistryPropertyCodec.CLASS_C_SERVICE,
-                        nextSocketPairSequence++,
+                        seq,
                         0,
                         responseToUuid,
                         UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
@@ -1621,19 +3009,20 @@ public final class IdsUtunSession implements AutoCloseable {
                 events.add(new Event(
                         EventKind.NANOREGISTRY_PROPERTIES_SENT,
                         "kind=PropertyResponse count=" + properties.size()));
+                return seq;
             } finally {
                 response.destroy();
             }
         } else {
-            double bornOn = nowMs / 1000.0 - APPLE_REFERENCE_UNIX_SECONDS;
+            double bornOn = currentAppleReferenceSeconds();
             NanoRegistryPropertyCodec.PropertiesChanged snapshot =
                     new NanoRegistryPropertyCodec.PropertiesChanged(true, properties, bornOn);
             try {
                 sendAlloyProtobuf(
                         lane,
                         NanoRegistryPropertyCodec.CLASS_C_SERVICE,
-                        nextSocketPairSequence++,
-                        IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                        seq,
+                        0,
                         null,
                         UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
                         NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED,
@@ -1643,6 +3032,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 events.add(new Event(
                         EventKind.NANOREGISTRY_PROPERTIES_SENT,
                         "kind=PropertiesChanged full=true count=" + properties.size()));
+                return seq;
             } finally {
                 snapshot.destroy();
             }
@@ -1671,10 +3061,26 @@ public final class IdsUtunSession implements AutoCloseable {
                     "productType", NanoRegistryPropertyCodec.PropertyValue.string(companion.model)));
             props.add(new NanoRegistryPropertyCodec.Property(
                     "localizedModel", NanoRegistryPropertyCodec.PropertyValue.string("iPhone")));
+            String hwModel = "D22AP";
+            String marketingName = "iPhone X";
+            long chipId = 0x8015L; // A11 Bionic
+            if ("iPhone11,8".equals(companion.model)) {
+                hwModel = "N841AP";
+                marketingName = "iPhone XR";
+                chipId = 0x8020L; // A12 Bionic
+            } else if ("iPhone12,1".equals(companion.model)) {
+                hwModel = "N104AP";
+                marketingName = "iPhone 11";
+                chipId = 0x8030L; // A13 Bionic
+            } else if ("iPhone13,2".equals(companion.model)) {
+                hwModel = "D53gAP";
+                marketingName = "iPhone 12";
+                chipId = 0x8101L; // A14 Bionic
+            }
             props.add(new NanoRegistryPropertyCodec.Property(
-                    "hwModelStr", NanoRegistryPropertyCodec.PropertyValue.string("D22AP")));
+                    "hwModelStr", NanoRegistryPropertyCodec.PropertyValue.string(hwModel)));
             props.add(new NanoRegistryPropertyCodec.Property(
-                    "marketingProductName", NanoRegistryPropertyCodec.PropertyValue.string("iPhone X")));
+                    "marketingProductName", NanoRegistryPropertyCodec.PropertyValue.string(marketingName)));
             props.add(new NanoRegistryPropertyCodec.Property(
                     "class", NanoRegistryPropertyCodec.PropertyValue.string("iPhone")));
             props.add(new NanoRegistryPropertyCodec.Property(
@@ -1690,6 +3096,20 @@ public final class IdsUtunSession implements AutoCloseable {
                     NanoRegistryPropertyCodec.PropertyValue.number(
                             NanoRegistryPropertyCodec.NumberValue.ofInt32(0, false, null))));
             props.add(new NanoRegistryPropertyCodec.Property(
+                    "CPUType",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofInt32(
+                                    IosCompanionProfile26_6.CPU_TYPE_ARM64, false, null))));
+            props.add(new NanoRegistryPropertyCodec.Property(
+                    "CPUSubType",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofInt32(
+                                    IosCompanionProfile26_6.CPU_SUBTYPE_ARM64E, false, null))));
+            props.add(new NanoRegistryPropertyCodec.Property(
+                    "chipID",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofInt64(chipId, true))));
+            props.add(new NanoRegistryPropertyCodec.Property(
                     "screenScale",
                     NanoRegistryPropertyCodec.PropertyValue.number(
                             NanoRegistryPropertyCodec.NumberValue.ofInt32(3, false, null))));
@@ -1698,7 +3118,19 @@ public final class IdsUtunSession implements AutoCloseable {
                     NanoRegistryPropertyCodec.PropertyValue.number(
                             NanoRegistryPropertyCodec.NumberValue.ofBoolean(false))));
             props.add(new NanoRegistryPropertyCodec.Property(
+                    "isAltAccount",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofBoolean(false))));
+            props.add(new NanoRegistryPropertyCodec.Property(
                     "hasSEP",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofBoolean(true))));
+            props.add(new NanoRegistryPropertyCodec.Property(
+                    "hasSecureElement",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofBoolean(true))));
+            props.add(new NanoRegistryPropertyCodec.Property(
+                    "signingFuse",
                     NanoRegistryPropertyCodec.PropertyValue.number(
                             NanoRegistryPropertyCodec.NumberValue.ofBoolean(true))));
             props.add(new NanoRegistryPropertyCodec.Property(
@@ -1710,6 +3142,14 @@ public final class IdsUtunSession implements AutoCloseable {
                     NanoRegistryPropertyCodec.PropertyValue.number(
                             NanoRegistryPropertyCodec.NumberValue.ofBoolean(false))));
             props.add(new NanoRegistryPropertyCodec.Property(
+                    "pairedDeviceCount",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofInt32(1, false, null))));
+            props.add(new NanoRegistryPropertyCodec.Property(
+                    "_supportedPairingStrategy",
+                    NanoRegistryPropertyCodec.PropertyValue.number(
+                            NanoRegistryPropertyCodec.NumberValue.ofInt32(2, false, null))));
+            props.add(new NanoRegistryPropertyCodec.Property(
                     "currentUserLocale", NanoRegistryPropertyCodec.PropertyValue.string("en_US")));
             props.add(new NanoRegistryPropertyCodec.Property(
                     "preferredLanguages",
@@ -1719,6 +3159,49 @@ public final class IdsUtunSession implements AutoCloseable {
         } finally {
             companion.destroy();
         }
+    }
+
+    private void sendAlloyData(
+            DataLane lane,
+            String topic,
+            byte[] payload,
+            List<byte[]> outbound) {
+        if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            return;
+        }
+        IdsServiceMapState.OutgoingRoute route = serviceMap.routeOutgoing(topic);
+        int wireFlags = route.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0;
+        IdsSocketPairCodec.DataMessage dataMsg = new IdsSocketPairCodec.DataMessage(
+                nextSocketPairSequence++,
+                route.streamId,
+                wireFlags,
+                null,
+                UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                route.wireTopic(),
+                payload,
+                null);
+        byte[] encoded = null;
+        try {
+            encoded = IdsSocketPairCodec.encodeData(dataMsg);
+            sendSocketPairFrame(lane, encoded, outbound);
+        } finally {
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
+            dataMsg.destroy();
+        }
+    }
+
+    private static double currentAppleReferenceSeconds() {
+        return System.currentTimeMillis() / 1000.0 - APPLE_REFERENCE_UNIX_SECONDS;
+    }
+
+    private static String safeExceptionReason(Throwable error) {
+        if (error == null) {
+            return "unknown";
+        }
+        String msg = error.getMessage();
+        return (msg != null && !msg.isBlank()) ? msg : error.getClass().getSimpleName();
     }
 
     private void sendAlloyProtobuf(
@@ -1780,8 +3263,26 @@ public final class IdsUtunSession implements AutoCloseable {
             DataLane lane,
             IdsSocketPairCodec.Message msg,
             List<byte[]> outbound) {
+        int streamId = -1;
+        String inlineTopic = null;
+        if (msg instanceof IdsSocketPairCodec.ProtobufMessage pb) {
+            streamId = pb.streamId;
+            inlineTopic = pb.topic;
+        } else if (msg instanceof IdsSocketPairCodec.DataMessage data) {
+            streamId = data.streamId;
+            inlineTopic = data.topic;
+        } else if (msg instanceof IdsSocketPairCodec.AppAckMessage appAck) {
+            streamId = appAck.streamId;
+            inlineTopic = appAck.topic;
+        }
+        if (streamId > 0 && inlineTopic != null && !inlineTopic.isBlank()) {
+            observedPeerStreamTopics.put(streamId, inlineTopic);
+        }
+        String peerFallback = (streamId > 0 && observedPeerStreamTopics.containsKey(streamId))
+                ? observedPeerStreamTopics.get(streamId)
+                : lane.fallbackTopic();
         try {
-            IdsServiceMapState.IncomingRoute route = serviceMap.acceptIncoming(msg, lane.fallbackTopic());
+            IdsServiceMapState.IncomingRoute route = serviceMap.acceptIncoming(msg, peerFallback);
             if (route.advertisement != null && lane.tcp != null && lane.tcp.state() == Ipv6TcpStream.State.ESTABLISHED) {
                 byte[] adv = IdsSocketPairCodec.encodeServiceMap(route.advertisement);
                 try {
@@ -1794,16 +3295,10 @@ public final class IdsUtunSession implements AutoCloseable {
         } catch (IllegalArgumentException recovered) {
             serviceMap.close();
             serviceMap = new IdsServiceMapState(IdsServiceMapState.APPLE_FIRST_STREAM_ID);
-            if (msg instanceof IdsSocketPairCodec.ProtobufMessage pb && pb.topic != null) {
-                return pb.topic;
+            if (inlineTopic != null && !inlineTopic.isBlank()) {
+                return inlineTopic;
             }
-            if (msg instanceof IdsSocketPairCodec.DataMessage data && data.topic != null) {
-                return data.topic;
-            }
-            if (msg instanceof IdsSocketPairCodec.AppAckMessage appAck && appAck.topic != null) {
-                return appAck.topic;
-            }
-            return lane.fallbackTopic();
+            return peerFallback;
         }
     }
 
@@ -1846,8 +3341,8 @@ public final class IdsUtunSession implements AutoCloseable {
 
     private DataLane findReadyClassDLane() {
         DataLane fallback = null;
-        for (DataLane lane : lanesByLocalPort.values()) {
-            if (lane.isClassD() && lane.tcpEstablished && lane.handshakeReceived) {
+        for (DataLane lane : dataLanes) {
+            if ((lane.isClassD() || lane.isUnifiedNonIpsec()) && lane.tcpEstablished && lane.handshakeReceived) {
                 if (lane.isUrgent()) {
                     return lane;
                 }
@@ -1857,11 +3352,67 @@ public final class IdsUtunSession implements AutoCloseable {
         return fallback;
     }
 
+    private DataLane findReadyClassCLane() {
+        DataLane fallback = null;
+        for (DataLane lane : dataLanes) {
+            if (lane.isClassC() && lane.tcpEstablished && lane.handshakeReceived) {
+                if (lane.isUrgent()) {
+                    return lane;
+                }
+                fallback = lane;
+            }
+        }
+        if (fallback != null) {
+            return fallback;
+        }
+        for (DataLane lane : dataLanes) {
+            if (lane.isUnifiedNonIpsec() && lane.tcpEstablished && lane.handshakeReceived) {
+                if (lane.isUrgent()) {
+                    return lane;
+                }
+                fallback = lane;
+            }
+        }
+        return fallback;
+    }
+
+    private void removeDataLane(DataLane lane) {
+        if (lane == null) {
+            return;
+        }
+        dataLanes.remove(lane);
+        lanesByLocalGuid.remove(lane.localGuid);
+        if (lanesByKey.get(lane.laneKey) == lane) {
+            lanesByKey.remove(lane.laneKey);
+        }
+        lane.close();
+    }
+
+    private boolean hasAnyLaneOnLocalPort(int localPort) {
+        for (DataLane lane : dataLanes) {
+            if (lane.localPort == localPort) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasOtherLaneWithTuple(int localPort, int remotePort, String excludedKey) {
+        for (DataLane lane : dataLanes) {
+            if (lane.localPort == localPort
+                    && lane.remotePort == remotePort
+                    && !lane.laneKey.equals(excludedKey)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private int allocateLocalDataPort() {
         for (int attempt = 0; attempt < (MAX_LOCAL_DATA_PORT - FIRST_LOCAL_DATA_PORT + 1); attempt++) {
             int candidate = nextLocalDataPort;
             nextLocalDataPort = candidate >= MAX_LOCAL_DATA_PORT ? FIRST_LOCAL_DATA_PORT : candidate + 1;
-            if (!lanesByLocalPort.containsKey(candidate)) {
+            if (!hasAnyLaneOnLocalPort(candidate)) {
                 return candidate;
             }
         }

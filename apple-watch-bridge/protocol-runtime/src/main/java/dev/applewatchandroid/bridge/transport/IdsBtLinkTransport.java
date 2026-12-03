@@ -97,7 +97,24 @@ public final class IdsBtLinkTransport implements IdsLinkTransport {
         return ertmLink.outstandingCount();
     }
 
-    /** Sends an ERTM Receiver Ready Poll (P=1) to keep the link active and elicit peer state. */
+    public boolean isTransmitBlocked() {
+        return ertmLink.transmitBlocked()
+                || ertmLink.outstandingCount() >= BridgeCoreCodecs.ErtmLink.TARGET_TX_WINDOW;
+    }
+
+    /** Sends an ERTM Receiver Ready (P=0) keepalive without locking the poll/final gate. */
+    public void sendKeepAliveRr() throws Exception {
+        ensureOpen();
+        mux.transport().checkStop();
+        byte[] rr = ertmLink.buildAcknowledgementFrame();
+        try {
+            mux.sendL2cap(remoteCid, rr, "IDSBTLink ERTM RR KEEPALIVE");
+        } finally {
+            Arrays.fill(rr, (byte) 0);
+        }
+    }
+
+    /** Sends an ERTM Receiver Ready Poll (P=1) to elicit peer state when stalled/blocked. */
     public void sendKeepAlivePoll() throws Exception {
         ensureOpen();
         mux.transport().checkStop();
@@ -126,6 +143,12 @@ public final class IdsBtLinkTransport implements IdsLinkTransport {
             int offset = 0;
             while (offset < framed.length) {
                 int chunkLen = Math.min(BridgeCoreCodecs.ErtmLink.TARGET_MPS, framed.length - offset);
+                if (isTransmitBlocked()) {
+                    throw new HostException(String.format(
+                            Locale.US,
+                            "IDSBTLink ERTM transmit window full (unacked=%d)",
+                            ertmLink.outstandingCount()));
+                }
                 byte[] chunk = Arrays.copyOfRange(framed, offset, offset + chunkLen);
                 byte[] ertmFrame = null;
                 try {

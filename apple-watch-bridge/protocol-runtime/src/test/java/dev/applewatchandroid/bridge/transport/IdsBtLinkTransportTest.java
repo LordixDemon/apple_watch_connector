@@ -198,6 +198,23 @@ public final class IdsBtLinkTransportTest {
         }
     }
 
+    @Test
+    public void fullErtmWindowSetsTransmitBlockedAndThrowsHostExceptionInsteadOfIllegalState() throws Exception {
+        SyntheticIdsBtLinkTransport hci = new SyntheticIdsBtLinkTransport(false);
+        try (L2capChannelMux mux = new L2capChannelMux(hci);
+             IdsBtLinkTransport link = new IdsBtLinkTransport(mux, LOCAL_CID, REMOTE_CID, false)) {
+            assertFalse(link.isTransmitBlocked());
+            // Fill the 32-frame ERTM window without peer RR acknowledgements
+            for (int i = 0; i < 32; i++) {
+                link.sendControlFrame(new byte[]{0x20, (byte) i});
+            }
+            assertTrue("32 unacked I-frames must mark ERTM transmit window blocked", link.isTransmitBlocked());
+            assertEquals(32, link.ertmOutstandingCount());
+            HostException err = assertThrows(HostException.class, () -> link.sendControlFrame(new byte[]{0x20, 0x7F}));
+            assertTrue(err.getMessage().contains("transmit window full"));
+        }
+    }
+
     private static byte[] buildLegacyHelloWithoutTlvs345(
             String controlVersion,
             String productName,

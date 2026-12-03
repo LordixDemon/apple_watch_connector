@@ -6,11 +6,13 @@ import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.HostException;
 import dev.applewatchandroid.bridge.IdsControlChannelCodec;
 import dev.applewatchandroid.bridge.IdsUtunSession;
+import dev.applewatchandroid.bridge.LegacyActivationProxy;
 import dev.applewatchandroid.bridge.PairingSessionRecord;
 import dev.applewatchandroid.bridge.spi.IdsLinkKind;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
 import dev.applewatchandroid.bridge.strategy.PairingOutcome;
 import dev.applewatchandroid.bridge.strategy.StrategySessionContext;
+import dev.applewatchandroid.bridge.strategy.UiPromptPort;
 import dev.applewatchandroid.bridge.transport.BtClControlPlane;
 import dev.applewatchandroid.bridge.transport.IdsBtLinkTransport;
 import dev.applewatchandroid.bridge.transport.SmpAuthMode;
@@ -33,6 +35,8 @@ public final class LegacyPairingSupport {
     private static final long ACTIVE_TRAFFIC_DEADLINE_EXTENSION_MS = 10_000L;
     private static final long MAX_BRINGUP_DEADLINE_MS = 60_000L;
     private static final long ERTM_KEEPALIVE_POLL_INTERVAL_MS = 3_000L;
+    private static final long ERTM_BLOCKED_POLL_INTERVAL_MS = 1_500L;
+    private static final long ERTM_BLOCKED_ABORT_MS = 15_000L;
 
     record IdsBtLinkSessionSummary(
             int frames,
@@ -179,6 +183,7 @@ public final class LegacyPairingSupport {
         long maxBringUpDeadline = startMs + Math.max(ctx.postSmpWindowMs(), MAX_BRINGUP_DEADLINE_MS);
         boolean liveHoldMode = ctx.postSmpWindowMs() >= StrategySessionContext.DEFAULT_POST_SMP_WINDOW_MS;
         long lastErtmPollMs = startMs;
+        long txBlockedSinceMs = -1L;
         int frames = 0;
         String lastReportedProbe = null;
         boolean lastReportedProps = false;
@@ -190,14 +195,31 @@ public final class LegacyPairingSupport {
         }
         BluetoothLocalIdentity identity = ctx.transport().localIdentity();
         byte[] localBtAddr = identity != null ? identity.address() : null;
+        byte[] localIdsBundle = ctx.copyLocalIdsPublicBundle();
         PairingSessionRecord workingRecord = baseRecord;
         boolean ownsWorkingRecord = false;
         boolean persistedControlReady = false;
         boolean persistedDataReady = false;
         boolean persistedProperties = false;
+        boolean persistedCommitted = false;
+        boolean persistedActivated = false;
+        boolean persistedIsSetup = false;
+        boolean persistedPairedSync = false;
+        int pendingChallengeAttempt = 0;
+        IdsUtunSession.ActivationLeg pendingChallengeLeg = null;
+        boolean challengeAttached = false;
         try (IdsBtLinkTransport link = new IdsBtLinkTransport(ctx.mux(), channel);
              IdsUtunSession utun = IdsUtunSession.create(
-                     ctx.random(), localIdsUuid, localBtAddr, reconnectMode, startMs)) {
+                     ctx.random(),
+                     localIdsUuid,
+                     localBtAddr,
+                     localIdsBundle,
+                     reconnectMode,
+                     ctx.config().commitAuthorized(),
+                     startMs);
+             LegacyActivationProxy activationProxy = new LegacyActivationProxy()) {
+            ctx.ui().attachActivationChallenge();
+            challengeAttached = true;
             if (reconnectMode) {
                 ctx.ui().log(String.format(
                         Locale.US,
@@ -216,6 +238,13 @@ public final class LegacyPairingSupport {
                         } catch (HostException sideChannelEnd) {
                             ctx.ui().log("[EXPERIMENTAL LEGACY] BT_CL side-channel ended: "
                                     + sideChannelEnd.getMessage());
+                            break;
+                        }
+                        if (btcl.isServiceRemoved(channel.serviceId())) {
+                            ctx.ui().log(String.format(
+                                    Locale.US,
+                                    "[EXPERIMENTAL LEGACY] Watch removed BT_CL service 0x%04X; closing IDSBTLink cleanly.",
+                                    channel.serviceId()));
                             break;
                         }
                     }
@@ -266,19 +295,210 @@ public final class LegacyPairingSupport {
                         }
                     }
 
+                    // Stage 3 asynchronous Albert HTTPS activation proxy + Activation Lock challenge loop.
                     if (!linkLost) {
-                        try (IdsUtunSession.StepResult timerStep = utun.pollTimers(now)) {
-                            logUtunEvents(ctx, utun, timerStep.events());
-                            try {
-                                List<byte[]> out = timerStep.outboundPayloads();
-                                if (!out.isEmpty()) {
-                                    lastErtmPollMs = now;
+                        IdsUtunSession.PendingActivationRequest actReq = utun.pollPendingActivationRequest();
+                        if (actReq != null) {
+                            try (actReq) {
+                                byte[] archived = actReq.copyArchivedRequest();
+                                try {
+                                    activationProxy.start(
+                                            actReq.generation(),
+                                            actReq.attempt(),
+                                            actReq.leg(),
+                                            archived);
+                                    ctx.ui().emitSetupPhase("ACTIVATING");
+                                    ctx.ui().log(String.format(
+                                            Locale.US,
+                                            "[EXPERIMENTAL LEGACY] STAGE3 ALBERT HTTPS STARTED: leg=%s attempt=%d bytes=%d; servicing ERTM asynchronously.",
+                                            actReq.leg(),
+                                            actReq.attempt(),
+                                            archived == null ? 0 : archived.length));
+                                } catch (RuntimeException startFailure) {
+                                    ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 ALBERT START FAILED: "
+                                            + startFailure.getMessage());
+                                    try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
+                                            actReq.attempt(), actReq.leg(), startFailure.getMessage(), now)) {
+                                        logUtunEvents(ctx, utun, failStep.events());
+                                    }
+                                } finally {
+                                    if (archived != null) {
+                                        Arrays.fill(archived, (byte) 0);
+                                    }
                                 }
-                                sendUtunOutbound(link, out);
-                            } catch (HostException sendDisconnect) {
-                                ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink timer TX ended: "
-                                        + sendDisconnect.getMessage());
+                            }
+                        }
+
+                        LegacyActivationProxy.CompletedResult actResult = activationProxy.poll();
+                        if (actResult != null) {
+                            try (actResult) {
+                                if (actResult.isChallengePage()) {
+                                    byte[] pageBody = actResult.copyBody();
+                                    try {
+                                        ctx.ui().emitSetupPhase("ACTIVATION_INPUT");
+                                        boolean offered = ctx.ui().offerActivationChallenge(
+                                                pageBody, actResult.generation(), actResult.attempt());
+                                        if (offered) {
+                                            pendingChallengeAttempt = actResult.attempt();
+                                            pendingChallengeLeg = actResult.leg();
+                                            ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 ACTIVATION LOCK CHALLENGE: awaiting owner credentials.");
+                                        } else {
+                                            try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
+                                                    actResult.attempt(), actResult.leg(), "challenge-ui-unavailable", now)) {
+                                                logUtunEvents(ctx, utun, failStep.events());
+                                            }
+                                        }
+                                    } finally {
+                                        if (pageBody != null) {
+                                            Arrays.fill(pageBody, (byte) 0);
+                                        }
+                                    }
+                                } else if (actResult.isSuccess()) {
+                                    byte[] respBody = actResult.copyBody();
+                                    byte[] respHeaders = actResult.copyArchivedHeaders();
+                                    try {
+                                        ctx.ui().log(String.format(
+                                                Locale.US,
+                                                "[EXPERIMENTAL LEGACY] STAGE3 ALBERT HTTPS RESPONSE: leg=%s attempt=%d status=%d bodyBytes=%d note=%s.",
+                                                actResult.leg(),
+                                                actResult.attempt(),
+                                                actResult.statusCode(),
+                                                respBody == null ? 0 : respBody.length,
+                                                actResult.note() != null ? actResult.note() : "none"));
+                                        try (IdsUtunSession.StepResult deliverStep = utun.deliverActivationProxyResponse(
+                                                actResult.attempt(), actResult.leg(), respBody, respHeaders, now)) {
+                                            logUtunEvents(ctx, utun, deliverStep.events());
+                                            List<byte[]> out = deliverStep.outboundPayloads();
+                                            if (!out.isEmpty()) {
+                                                lastErtmPollMs = now;
+                                            }
+                                            sendUtunOutbound(link, out);
+                                        } catch (HostException sendDisconnect) {
+                                            ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink ActivationData TX ended: "
+                                                    + sendDisconnect.getMessage());
+                                            linkLost = true;
+                                        }
+                                    } finally {
+                                        if (respBody != null) {
+                                            Arrays.fill(respBody, (byte) 0);
+                                        }
+                                        if (respHeaders != null) {
+                                            Arrays.fill(respHeaders, (byte) 0);
+                                        }
+                                    }
+                                } else {
+                                    ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 ALBERT HTTPS FAILED: leg="
+                                            + actResult.leg() + " reason=" + actResult.failureMessage());
+                                    try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
+                                            actResult.attempt(), actResult.leg(), actResult.failureMessage(), now)) {
+                                        logUtunEvents(ctx, utun, failStep.events());
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!linkLost && pendingChallengeLeg != null) {
+                            UiPromptPort.ActivationChallengeOutcome challengeOutcome =
+                                    ctx.ui().pollActivationChallenge();
+                            if (challengeOutcome != null) {
+                                int attempt = pendingChallengeAttempt;
+                                IdsUtunSession.ActivationLeg leg = pendingChallengeLeg;
+                                pendingChallengeAttempt = 0;
+                                pendingChallengeLeg = null;
+                                try (challengeOutcome) {
+                                    if (challengeOutcome.isResolved()) {
+                                        byte[] rawBody = challengeOutcome.copyBody();
+                                        byte[] headers = challengeOutcome.copyArchivedHeaders();
+                                        byte[] canonical = null;
+                                        try {
+                                            canonical = LegacyActivationProxy.canonicalizeActivationBody(rawBody);
+                                            ctx.ui().emitSetupPhase("ACTIVATING");
+                                            ctx.ui().log(String.format(
+                                                    Locale.US,
+                                                    "[EXPERIMENTAL LEGACY] STAGE3 ACTIVATION CHALLENGE RESOLVED: status=%d bodyBytes=%d.",
+                                                    challengeOutcome.statusCode(),
+                                                    canonical == null ? 0 : canonical.length));
+                                            try (IdsUtunSession.StepResult deliverStep = utun.deliverActivationProxyResponse(
+                                                    attempt, leg, canonical, headers, now)) {
+                                                logUtunEvents(ctx, utun, deliverStep.events());
+                                                List<byte[]> out = deliverStep.outboundPayloads();
+                                                if (!out.isEmpty()) {
+                                                    lastErtmPollMs = now;
+                                                }
+                                                sendUtunOutbound(link, out);
+                                            } catch (HostException sendDisconnect) {
+                                                ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink challenge TX ended: "
+                                                        + sendDisconnect.getMessage());
+                                                linkLost = true;
+                                            }
+                                        } finally {
+                                            if (rawBody != null) {
+                                                Arrays.fill(rawBody, (byte) 0);
+                                            }
+                                            if (canonical != null) {
+                                                Arrays.fill(canonical, (byte) 0);
+                                            }
+                                            if (headers != null) {
+                                                Arrays.fill(headers, (byte) 0);
+                                            }
+                                        }
+                                    } else {
+                                        String reason = challengeOutcome.isCancelled()
+                                                ? "owner-cancelled"
+                                                : (challengeOutcome.failure() != null
+                                                        ? challengeOutcome.failure()
+                                                        : "challenge-failed");
+                                        try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
+                                                attempt, leg, reason, now)) {
+                                            logUtunEvents(ctx, utun, failStep.events());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!linkLost) {
+                        if (link.isTransmitBlocked()) {
+                            if (txBlockedSinceMs < 0L) {
+                                txBlockedSinceMs = now;
+                                ctx.ui().log(String.format(
+                                        Locale.US,
+                                        "[EXPERIMENTAL LEGACY] IDSBTLink ERTM TX window blocked (unacked=%d); pausing timer TX and polling RR.",
+                                        link.ertmOutstandingCount()));
+                            }
+                            if ((now - txBlockedSinceMs) >= ERTM_BLOCKED_ABORT_MS) {
+                                ctx.ui().log(String.format(
+                                        Locale.US,
+                                        "[EXPERIMENTAL LEGACY] IDSBTLink ERTM TX window stalled for %d ms (unacked=%d); closing cleanly.",
+                                        now - txBlockedSinceMs,
+                                        link.ertmOutstandingCount()));
                                 linkLost = true;
+                            } else if ((now - lastErtmPollMs) >= ERTM_BLOCKED_POLL_INTERVAL_MS) {
+                                lastErtmPollMs = now;
+                                try {
+                                    link.sendKeepAlivePoll();
+                                } catch (HostException pollDisconnect) {
+                                    ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink blocked-poll ended: "
+                                            + pollDisconnect.getMessage());
+                                    linkLost = true;
+                                }
+                            }
+                        } else {
+                            txBlockedSinceMs = -1L;
+                            try (IdsUtunSession.StepResult timerStep = utun.pollTimers(now)) {
+                                logUtunEvents(ctx, utun, timerStep.events());
+                                try {
+                                    List<byte[]> out = timerStep.outboundPayloads();
+                                    if (!out.isEmpty()) {
+                                        lastErtmPollMs = now;
+                                    }
+                                    sendUtunOutbound(link, out);
+                                } catch (HostException sendDisconnect) {
+                                    ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink timer TX ended: "
+                                            + sendDisconnect.getMessage());
+                                    linkLost = true;
+                                }
                             }
                         }
                     }
@@ -290,7 +510,7 @@ public final class LegacyPairingSupport {
                             && (now - lastErtmPollMs) >= ERTM_KEEPALIVE_POLL_INTERVAL_MS) {
                         lastErtmPollMs = now;
                         try {
-                            link.sendKeepAlivePoll();
+                            link.sendKeepAliveRr();
                         } catch (HostException pollDisconnect) {
                             ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink keepalive ended: "
                                     + pollDisconnect.getMessage());
@@ -306,7 +526,7 @@ public final class LegacyPairingSupport {
                         ctx.ui().reportLegacyIdsStatus(probeNow, propsNow);
                     }
 
-                    // Persist observed peer metadata & progress checkpoints fail-safely.
+                    // Persist observed peer metadata & Stage 2/3 progress checkpoints fail-safely.
                     if (workingRecord != null && !persistedControlReady && utun.peerHello() != null) {
                         persistedControlReady = true;
                         PairingSessionRecord next = persistLegacyProgressIfAllowed(
@@ -355,6 +575,70 @@ public final class LegacyPairingSupport {
                             ownsWorkingRecord = true;
                         }
                     }
+                    if (workingRecord != null && !persistedCommitted && utun.stage3Started()) {
+                        persistedCommitted = true;
+                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                ctx,
+                                workingRecord,
+                                PairingSessionRecord.DurableState.IS_PAIRED_COMMITTED,
+                                utun.observedWatchProductType(),
+                                utun.observedWatchBuildVersion());
+                        if (next != null) {
+                            if (ownsWorkingRecord) {
+                                workingRecord.destroy();
+                            }
+                            workingRecord = next;
+                            ownsWorkingRecord = true;
+                        }
+                    }
+                    if (workingRecord != null && !persistedActivated && utun.activationConfirmed()) {
+                        persistedActivated = true;
+                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                ctx,
+                                workingRecord,
+                                PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                                utun.observedWatchProductType(),
+                                utun.observedWatchBuildVersion());
+                        if (next != null) {
+                            if (ownsWorkingRecord) {
+                                workingRecord.destroy();
+                            }
+                            workingRecord = next;
+                            ownsWorkingRecord = true;
+                        }
+                    }
+                    if (workingRecord != null && !persistedIsSetup && utun.watchIsSetupObserved()) {
+                        persistedIsSetup = true;
+                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                ctx,
+                                workingRecord,
+                                PairingSessionRecord.DurableState.IS_SETUP_CONFIRMED,
+                                utun.observedWatchProductType(),
+                                utun.observedWatchBuildVersion());
+                        if (next != null) {
+                            if (ownsWorkingRecord) {
+                                workingRecord.destroy();
+                            }
+                            workingRecord = next;
+                            ownsWorkingRecord = true;
+                        }
+                    }
+                    if (workingRecord != null && !persistedPairedSync && utun.peerPairedSyncComplete()) {
+                        persistedPairedSync = true;
+                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                ctx,
+                                workingRecord,
+                                PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE,
+                                utun.observedWatchProductType(),
+                                utun.observedWatchBuildVersion());
+                        if (next != null) {
+                            if (ownsWorkingRecord) {
+                                workingRecord.destroy();
+                            }
+                            workingRecord = next;
+                            ownsWorkingRecord = true;
+                        }
+                    }
 
                     // Synthetic / bare watchOS 1 Hello peers do not speak UTun TCP: exit promptly.
                     if (linkLost || utun.bareLegacyHelloOnly()) {
@@ -378,8 +662,14 @@ public final class LegacyPairingSupport {
                         frames, link.fcsEnabled(), link.checksumFlagSeen(), utun.diagnosticSummary()));
             }
         } finally {
+            if (challengeAttached) {
+                ctx.ui().detachActivationChallenge();
+            }
             if (localBtAddr != null) {
                 Arrays.fill(localBtAddr, (byte) 0);
+            }
+            if (localIdsBundle != null) {
+                Arrays.fill(localIdsBundle, (byte) 0);
             }
             if (ownsWorkingRecord && workingRecord != null) {
                 workingRecord.destroy();
@@ -430,6 +720,28 @@ public final class LegacyPairingSupport {
                 case NANOREGISTRY_WATCH_PROPERTIES_RX ->
                         ctx.ui().log("[EXPERIMENTAL LEGACY] NANOREGISTRY WATCH PROPERTIES RX: "
                                 + event.summary() + "; secrets logged=false.");
+                case STAGE3_POST_COMMIT_STARTED -> {
+                    ctx.ui().emitSetupPhase("ACTIVATING");
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 POST-COMMIT: " + event.summary());
+                }
+                case STAGE3_ACTIVATION_CONFIRMED -> {
+                    ctx.ui().emitSetupPhase("ACTIVATED");
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 ACTIVATION CONFIRMED: " + event.summary());
+                }
+                case STAGE3_INITIAL_SYNC_PREPARED -> {
+                    ctx.ui().emitSetupPhase("SYNCING");
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 INITIAL SYNC PREPARED: " + event.summary());
+                }
+                case STAGE3_PAIRED_SYNC_TX -> {
+                    if (utun.pairedSyncSent()) {
+                        ctx.ui().emitSetupPhase("WAITING_FOR_WATCH");
+                    }
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 PAIREDSYNC TX: " + event.summary());
+                }
+                case STAGE3_PAIRED_SYNC_COMPLETE, STAGE3_IS_SETUP_OBSERVED -> {
+                    ctx.ui().emitSetupPhase("WAITING_FOR_WATCH");
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] STAGE3 " + event.kind() + ": " + event.summary());
+                }
                 default ->
                         ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink " + event.kind() + ": " + event.summary());
             }

@@ -326,6 +326,7 @@ public final class BridgeCoreCodecs {
 
     public static final class ErtmLink implements AutoCloseable {
         public static final int TARGET_MPS = L2capErtmSession.TARGET_MPS;
+        public static final int TARGET_TX_WINDOW = L2capErtmSession.TARGET_TX_WINDOW;
         private final L2capErtmSession session;
 
         public ErtmLink(int localCid, int remoteCid, boolean fcsEnabled) {
