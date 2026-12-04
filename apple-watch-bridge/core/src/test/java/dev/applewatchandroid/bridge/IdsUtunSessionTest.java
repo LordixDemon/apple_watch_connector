@@ -1082,18 +1082,35 @@ public final class IdsUtunSessionTest {
                 assertNotNull("Phone must send Handshake on Urgent lane", phoneHs);
                 assertEquals("Phone must send Handshake(4) for ctrlVer=5 watchOS 6.1", 4L, phoneHs.version);
 
-                IdsSocketPairCodec.ProtobufMessage checkMsg = urgRx.stream()
-                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
-                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE && !pb.response)
-                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
-                        .findFirst()
-                        .orElse(null);
-                assertNotNull("Phone must send PairingModeRequest(CHECK)", checkMsg);
+                // With ctrlVer=5 + sharedOTR (0x02), Ping and CHECK must be proactively wrapped in plaintext 0x18!
+                List<IdsSocketPairCodec.UnknownMessage> otrEnvelopes = urgRx.stream()
+                        .filter(m -> m instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18)
+                        .map(m -> (IdsSocketPairCodec.UnknownMessage) m)
+                        .toList();
+                assertTrue("Ping + CHECK must be proactively wrapped in plaintext 0x18 for watchOS 6.1",
+                        otrEnvelopes.size() >= 2);
+                IdsSocketPairCodec.ProtobufMessage checkMsg = null;
+                for (IdsSocketPairCodec.UnknownMessage env : otrEnvelopes) {
+                    IdsSocketPairCodec.Message inner = unwrapPlaintextOtr(env);
+                    try {
+                        if (inner instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE && !pb.response) {
+                            checkMsg = pb;
+                            break;
+                        }
+                    } finally {
+                        if (inner != null && inner != checkMsg) {
+                            inner.destroy();
+                        }
+                    }
+                }
+                assertNotNull("Phone must send PairingModeRequest(CHECK) inside plaintext 0x18", checkMsg);
                 NanoRegistryClassDCodec.PairingModeRequest decodedCheck =
                         NanoRegistryClassDCodec.decodePairingModeRequest(checkMsg.payload);
                 assertEquals("PairingModeRequest phoneMin must be >= 1",
                         Integer.valueOf(1), decodedCheck.phonePairingProtocolVersionMin);
                 decodedCheck.destroy();
+                checkMsg.destroy();
                 urgRx.forEach(IdsSocketPairCodec.Message::destroy);
             }
         }
@@ -1162,13 +1179,19 @@ public final class IdsUtunSessionTest {
                     }
                 }
                 List<IdsSocketPairCodec.Message> initRx = decodeSocketPairFromWire(watchUrg, watchSp, initOut);
-                IdsSocketPairCodec.ProtobufMessage phonePing = initRx.stream()
-                        .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage pb
-                                && pb.protobufType == NanoRegistryClassDCodec.TYPE_PING && !pb.response)
-                        .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
-                        .findFirst()
-                        .orElse(null);
-                assertNotNull(phonePing);
+                IdsSocketPairCodec.ProtobufMessage phonePing = null;
+                for (IdsSocketPairCodec.Message m : initRx) {
+                    IdsSocketPairCodec.Message candidate = unwrapPlaintextOtrIfWrapped(m);
+                    if (candidate instanceof IdsSocketPairCodec.ProtobufMessage pb
+                            && pb.protobufType == NanoRegistryClassDCodec.TYPE_PING && !pb.response) {
+                        phonePing = pb;
+                        break;
+                    }
+                    if (candidate != m && candidate != null) {
+                        candidate.destroy();
+                    }
+                }
+                assertNotNull("Phone must send Ping (wrapped in plaintext 0x18)", phonePing);
 
                 // Watch wraps PingResponse inside plaintext 0x18 OTRMessage (ver=1, enc=false, protClass=2(D), prio=300)
                 NanoRegistryClassDCodec.PingResponse pong = new NanoRegistryClassDCodec.PingResponse(700_000_000.0, null);
@@ -1190,6 +1213,7 @@ public final class IdsUtunSessionTest {
                         pongOut.addAll(s.outboundPayloads());
                     }
                 }
+                assertEquals("Redundant pure TCP ACK must be coalesced when AckMessage data follows", 1, pongOut.size());
                 assertTrue("Must emit SOCKETPAIR_OTR_RX for 0x18",
                         pongEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.SOCKETPAIR_OTR_RX
                                 && e.summary().contains("cmd=0x18(OTRMessage)")
@@ -1198,10 +1222,71 @@ public final class IdsUtunSessionTest {
                 assertEquals("Unwrapped PingResponse must mark probe REPLIED",
                         "REPLIED", session.reachabilityProbeStatus());
                 List<IdsSocketPairCodec.Message> pongReplies = decodeSocketPairFromWire(watchUrg, watchSp, pongOut);
-                assertTrue("Phone must ACK outer OTR sequence 77",
-                        pongReplies.stream().anyMatch(m -> m instanceof IdsSocketPairCodec.AckMessage ack
-                                && ack.sequence == 77L));
+                assertTrue("Phone must ACK outer OTR sequence 77 inside plaintext 0x18",
+                        pongReplies.stream().anyMatch(m -> {
+                            IdsSocketPairCodec.Message inner = unwrapPlaintextOtrIfWrapped(m);
+                            try {
+                                return m instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18
+                                        && inner instanceof IdsSocketPairCodec.AckMessage ack && ack.sequence == 77L;
+                            } finally {
+                                if (inner != m && inner != null) {
+                                    inner.destroy();
+                                }
+                            }
+                        }));
                 pongReplies.forEach(IdsSocketPairCodec.Message::destroy);
+
+                // Watch sends 0x18(seq=0) wrapping AckMessage & ServiceMapMessage -> Phone MUST NOT send bogus AckMessage(0)!
+                byte[] watchOtrAck = buildOtrMessageFrame(1, false, false, 0, 3, 43258, 0L,
+                        IdsSocketPairCodec.encodeAck(phonePing.sequence, false));
+                List<IdsSocketPairCodec.Message> ackOnAckReplies =
+                        sendWatchAndDecode(session, watchUrg, watchSp, watchOtrAck, 1220L);
+                assertTrue("0x18(seq=0) wrapping AckMessage must NEVER elicit AckMessage(0)",
+                        ackOnAckReplies.isEmpty());
+
+                // Duplicate TimeSync kTMLSLinkMsgKey=6 within 1000ms must be ACK'd without re-blasting 3 replies
+                byte[] tsReqPayload = AppleBinaryPropertyList.encode(Map.of("kTMLSLinkMsgKey", 6L));
+                IdsSocketPairCodec.DataMessage ts1 = new IdsSocketPairCodec.DataMessage(
+                        81L, 5, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        IdsApplicationRoute.TIMESYNC_SERVICE, tsReqPayload, null);
+                List<IdsSocketPairCodec.Message> ts1Replies = sendWatchAndDecode(
+                        session, watchUrg, watchSp,
+                        buildOtrMessageFrame(1, false, false, 2, 3, 5, 81L, IdsSocketPairCodec.encodeData(ts1)),
+                        1230L);
+                ts1.destroy();
+                long ts1DataCount = ts1Replies.stream()
+                        .filter(m -> {
+                            IdsSocketPairCodec.Message inner = unwrapPlaintextOtrIfWrapped(m);
+                            try {
+                                return inner instanceof IdsSocketPairCodec.DataMessage;
+                            } finally {
+                                if (inner != m && inner != null) inner.destroy();
+                            }
+                        }).count();
+                assertEquals("First TimeSync kTMLSLinkMsgKey=6 must send 3 DataMessage replies", 3, ts1DataCount);
+                ts1Replies.forEach(IdsSocketPairCodec.Message::destroy);
+
+                IdsSocketPairCodec.DataMessage ts2 = new IdsSocketPairCodec.DataMessage(
+                        82L, 5, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                        IdsApplicationRoute.TIMESYNC_SERVICE, tsReqPayload, null);
+                List<IdsSocketPairCodec.Message> ts2Replies = sendWatchAndDecode(
+                        session, watchUrg, watchSp,
+                        buildOtrMessageFrame(1, false, false, 2, 3, 5, 82L, IdsSocketPairCodec.encodeData(ts2)),
+                        1400L);
+                ts2.destroy();
+                long ts2DataCount = ts2Replies.stream()
+                        .filter(m -> {
+                            IdsSocketPairCodec.Message inner = unwrapPlaintextOtrIfWrapped(m);
+                            try {
+                                return inner instanceof IdsSocketPairCodec.DataMessage;
+                            } finally {
+                                if (inner != m && inner != null) inner.destroy();
+                            }
+                        }).count();
+                assertEquals("Duplicate TimeSync kTMLSLinkMsgKey=6 within 1000ms must be debounced", 0, ts2DataCount);
+                ts2Replies.forEach(IdsSocketPairCodec.Message::destroy);
 
                 // Watch sends Class-C PropertiesChanged wrapped in plaintext 0x18 -> Phone replies CONFIGURE wrapped in 0x18!
                 NanoRegistryPropertyCodec.PropertiesChanged watchProps = new NanoRegistryPropertyCodec.PropertiesChanged(
@@ -1219,24 +1304,27 @@ public final class IdsUtunSessionTest {
                 watchProps.destroy();
 
                 List<IdsSocketPairCodec.Message> afterOtrProps =
-                        sendWatchAndDecode(session, watchUrg, watchSp, otrProps, 1250L);
+                        sendWatchAndDecode(session, watchUrg, watchSp, otrProps, 1500L);
                 assertTrue("Unwrapped Watch properties must be recorded", session.watchPropertiesReceived());
-                IdsSocketPairCodec.UnknownMessage wrappedReply = afterOtrProps.stream()
-                        .filter(m -> m instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18)
-                        .map(m -> (IdsSocketPairCodec.UnknownMessage) m)
-                        .findFirst()
-                        .orElse(null);
-                assertNotNull("Phone must wrap outbound reply in plaintext 0x18 OTR envelope when Watch uses 0x18",
-                        wrappedReply);
-                byte[] body = wrappedReply.copyBody();
-                assertTrue(body.length > 8);
-                assertEquals("Plaintext OTR version=1 encrypted=0", 0x01, body[0] & 0xFF);
-                IdsSocketPairCodec.Message inner = IdsSocketPairCodec.decode(
-                        java.util.Arrays.copyOfRange(body, 8, body.length));
-                assertTrue("Inner wrapped message must be a valid ProtobufMessage",
-                        inner instanceof IdsSocketPairCodec.ProtobufMessage);
-                inner.destroy();
+                boolean sawConfigureInOtr = false;
+                for (IdsSocketPairCodec.Message m : afterOtrProps) {
+                    if (m instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18) {
+                        byte[] body = unk.copyBody();
+                        assertEquals("Plaintext OTR version=1 encrypted=0", 0x01, body[0] & 0xFF);
+                        IdsSocketPairCodec.Message inner = unwrapPlaintextOtr(unk);
+                        try {
+                            if (inner instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                    && pb.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE) {
+                                sawConfigureInOtr = true;
+                            }
+                        } finally {
+                            if (inner != null) inner.destroy();
+                        }
+                    }
+                }
+                assertTrue("Phone must wrap outbound CONFIGURE reply in plaintext 0x18 OTR envelope", sawConfigureInOtr);
                 afterOtrProps.forEach(IdsSocketPairCodec.Message::destroy);
+                phonePing.destroy();
                 initRx.forEach(IdsSocketPairCodec.Message::destroy);
             }
         }
@@ -1345,13 +1433,37 @@ public final class IdsUtunSessionTest {
                 }
                 List<IdsSocketPairCodec.Message> replies = decodeSocketPairFromWire(watchUrg, watchSp, allOut);
                 assertTrue("ErrorMessage (0x26) must ACK seq=94",
-                        replies.stream().anyMatch(m -> m instanceof IdsSocketPairCodec.AckMessage ack
-                                && ack.sequence == 94L));
+                        replies.stream().anyMatch(m -> {
+                            IdsSocketPairCodec.Message inner = unwrapPlaintextOtrIfWrapped(m);
+                            try {
+                                return inner instanceof IdsSocketPairCodec.AckMessage ack && ack.sequence == 94L;
+                            } finally {
+                                if (inner != m && inner != null) inner.destroy();
+                            }
+                        }));
                 replies.forEach(IdsSocketPairCodec.Message::destroy);
                 assertTrue("diagnosticSummary must report otrRx=2 unkSpRx=2",
                         session.diagnosticSummary().contains("otrRx=2 unkSpRx=2"));
             }
         }
+    }
+
+    private static IdsSocketPairCodec.Message unwrapPlaintextOtr(IdsSocketPairCodec.UnknownMessage unk) {
+        if (unk == null || unk.command != 0x18) {
+            return null;
+        }
+        byte[] body = unk.copyBody();
+        if (body.length <= 8 || (body[0] & 0x80) != 0) {
+            return null;
+        }
+        return IdsSocketPairCodec.decode(java.util.Arrays.copyOfRange(body, 8, body.length));
+    }
+
+    private static IdsSocketPairCodec.Message unwrapPlaintextOtrIfWrapped(IdsSocketPairCodec.Message msg) {
+        if (msg instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18) {
+            return unwrapPlaintextOtr(unk);
+        }
+        return msg;
     }
 
     private static byte[] buildCompressionRequest(

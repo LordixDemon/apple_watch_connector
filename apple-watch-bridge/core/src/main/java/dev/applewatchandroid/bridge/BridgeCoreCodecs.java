@@ -357,6 +357,22 @@ public final class BridgeCoreCodecs {
             return session.outstandingCount();
         }
 
+        public int oldestOutstandingSequence() {
+            return session.oldestOutstandingSequence();
+        }
+
+        public int nextTxSequence() {
+            return session.nextTxSequence();
+        }
+
+        public int lastInboundRequestSequence() {
+            return session.lastInboundRequestSequence();
+        }
+
+        public boolean peerBusy() {
+            return session.peerBusy();
+        }
+
         @Override
         public void close() {
             session.close();

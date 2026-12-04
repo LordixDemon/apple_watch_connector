@@ -97,6 +97,50 @@ public final class IdsBtLinkTransport implements IdsLinkTransport {
         return ertmLink.outstandingCount();
     }
 
+    public int availableTxWindow() {
+        if (ertmLink.transmitBlocked()) {
+            return 0;
+        }
+        return Math.max(0, BridgeCoreCodecs.ErtmLink.TARGET_TX_WINDOW - ertmLink.outstandingCount());
+    }
+
+    public int ertmChunksNeeded(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return 0;
+        }
+        // IDSBTLink framing adds 1-2 length bytes (or 4 bytes with checksum); reserve +4 bytes worst-case.
+        int framedLen = payload.length + 4;
+        return Math.max(
+                1,
+                (framedLen + BridgeCoreCodecs.ErtmLink.TARGET_MPS - 1)
+                        / BridgeCoreCodecs.ErtmLink.TARGET_MPS);
+    }
+
+    public boolean canSendPayload(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            return true;
+        }
+        return !ertmLink.transmitBlocked() && ertmChunksNeeded(payload) <= availableTxWindow();
+    }
+
+    public void drainInbound() throws Exception {
+        ensureOpen();
+        mux.transport().checkStop();
+        drainPendingErtmTraffic();
+    }
+
+    public String ertmDiagnosticState() {
+        return String.format(
+                Locale.US,
+                "unacked=%d blocked=%s peerBusy=%s oldest=%d nextTx=%d lastRxReq=%d",
+                ertmLink.outstandingCount(),
+                ertmLink.transmitBlocked(),
+                ertmLink.peerBusy(),
+                ertmLink.oldestOutstandingSequence(),
+                ertmLink.nextTxSequence(),
+                ertmLink.lastInboundRequestSequence());
+    }
+
     public boolean isTransmitBlocked() {
         return ertmLink.transmitBlocked()
                 || ertmLink.outstandingCount() >= BridgeCoreCodecs.ErtmLink.TARGET_TX_WINDOW;

@@ -20,6 +20,7 @@ import dev.applewatchandroid.bridge.transport.SmpBondResult;
 import dev.applewatchandroid.bridge.transport.SmpEngine;
 
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +38,8 @@ public final class LegacyPairingSupport {
     private static final long ERTM_KEEPALIVE_POLL_INTERVAL_MS = 3_000L;
     private static final long ERTM_BLOCKED_POLL_INTERVAL_MS = 1_500L;
     private static final long ERTM_BLOCKED_ABORT_MS = 15_000L;
+    private static final long PERSIST_IDLE_QUIET_MS = 400L;
+    private static final int MAX_PENDING_UTUN_OUTBOUND = 256;
 
     record IdsBtLinkSessionSummary(
             int frames,
@@ -183,6 +186,8 @@ public final class LegacyPairingSupport {
         long maxBringUpDeadline = startMs + Math.max(ctx.postSmpWindowMs(), MAX_BRINGUP_DEADLINE_MS);
         boolean liveHoldMode = ctx.postSmpWindowMs() >= StrategySessionContext.DEFAULT_POST_SMP_WINDOW_MS;
         long lastErtmPollMs = startMs;
+        long lastBlockedPollMs = startMs;
+        long lastTrafficMs = startMs;
         long txBlockedSinceMs = -1L;
         int frames = 0;
         String lastReportedProbe = null;
@@ -198,16 +203,12 @@ public final class LegacyPairingSupport {
         byte[] localIdsBundle = ctx.copyLocalIdsPublicBundle();
         PairingSessionRecord workingRecord = baseRecord;
         boolean ownsWorkingRecord = false;
-        boolean persistedControlReady = false;
-        boolean persistedDataReady = false;
-        boolean persistedProperties = false;
-        boolean persistedCommitted = false;
-        boolean persistedActivated = false;
-        boolean persistedIsSetup = false;
-        boolean persistedPairedSync = false;
+        PairingSessionRecord.DurableState lastPersistedState =
+                workingRecord != null ? workingRecord.state() : null;
         int pendingChallengeAttempt = 0;
         IdsUtunSession.ActivationLeg pendingChallengeLeg = null;
         boolean challengeAttached = false;
+        ArrayDeque<byte[]> pendingOutbound = new ArrayDeque<>();
         try (IdsBtLinkTransport link = new IdsBtLinkTransport(ctx.mux(), channel);
              IdsUtunSession utun = IdsUtunSession.create(
                      ctx.random(),
@@ -249,7 +250,7 @@ public final class LegacyPairingSupport {
                         }
                     }
                     long now = BridgeClock.elapsedRealtime();
-                    long pollBudget = 100L;
+                    long pollBudget = pendingOutbound.isEmpty() ? 100L : 25L;
                     if (!utun.controlTcpEstablished() || !liveHoldMode) {
                         long remaining = initialDeadline - now;
                         if (remaining <= 0) {
@@ -272,6 +273,7 @@ public final class LegacyPairingSupport {
                     if (frame != null) {
                         frames++;
                         lastErtmPollMs = now;
+                        lastTrafficMs = now;
                         if (liveHoldMode && !utun.controlTcpEstablished()) {
                             initialDeadline = Math.min(
                                     maxBringUpDeadline,
@@ -279,19 +281,22 @@ public final class LegacyPairingSupport {
                         }
                         try (IdsUtunSession.StepResult step = utun.acceptIdsBtLinkPayload(frame, now)) {
                             logUtunEvents(ctx, utun, step.events());
-                            try {
-                                List<byte[]> out = step.outboundPayloads();
-                                if (!out.isEmpty()) {
-                                    lastErtmPollMs = now;
-                                }
-                                sendUtunOutbound(link, out);
-                            } catch (HostException sendDisconnect) {
-                                ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink TX ended: "
-                                        + sendDisconnect.getMessage());
-                                linkLost = true;
-                            }
+                            enqueueUtunOutbound(pendingOutbound, step.outboundPayloads());
                         } finally {
                             Arrays.fill(frame, (byte) 0);
+                        }
+                    }
+
+                    if (!linkLost && !pendingOutbound.isEmpty()) {
+                        try {
+                            if (drainUtunOutbound(link, pendingOutbound) > 0) {
+                                lastErtmPollMs = now;
+                                lastTrafficMs = now;
+                            }
+                        } catch (HostException sendDisconnect) {
+                            ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink TX ended: "
+                                    + sendDisconnect.getMessage());
+                            linkLost = true;
                         }
                     }
 
@@ -368,11 +373,11 @@ public final class LegacyPairingSupport {
                                         try (IdsUtunSession.StepResult deliverStep = utun.deliverActivationProxyResponse(
                                                 actResult.attempt(), actResult.leg(), respBody, respHeaders, now)) {
                                             logUtunEvents(ctx, utun, deliverStep.events());
-                                            List<byte[]> out = deliverStep.outboundPayloads();
-                                            if (!out.isEmpty()) {
+                                            enqueueUtunOutbound(pendingOutbound, deliverStep.outboundPayloads());
+                                            if (drainUtunOutbound(link, pendingOutbound) > 0) {
                                                 lastErtmPollMs = now;
+                                                lastTrafficMs = now;
                                             }
-                                            sendUtunOutbound(link, out);
                                         } catch (HostException sendDisconnect) {
                                             ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink ActivationData TX ended: "
                                                     + sendDisconnect.getMessage());
@@ -421,11 +426,11 @@ public final class LegacyPairingSupport {
                                             try (IdsUtunSession.StepResult deliverStep = utun.deliverActivationProxyResponse(
                                                     attempt, leg, canonical, headers, now)) {
                                                 logUtunEvents(ctx, utun, deliverStep.events());
-                                                List<byte[]> out = deliverStep.outboundPayloads();
-                                                if (!out.isEmpty()) {
+                                                enqueueUtunOutbound(pendingOutbound, deliverStep.outboundPayloads());
+                                                if (drainUtunOutbound(link, pendingOutbound) > 0) {
                                                     lastErtmPollMs = now;
+                                                    lastTrafficMs = now;
                                                 }
-                                                sendUtunOutbound(link, out);
                                             } catch (HostException sendDisconnect) {
                                                 ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink challenge TX ended: "
                                                         + sendDisconnect.getMessage());
@@ -459,22 +464,28 @@ public final class LegacyPairingSupport {
                     }
 
                     if (!linkLost) {
-                        if (link.isTransmitBlocked()) {
+                        boolean txBackpressured = link.isTransmitBlocked()
+                                || (!pendingOutbound.isEmpty() && !link.canSendPayload(pendingOutbound.peekFirst()));
+                        if (txBackpressured) {
                             if (txBlockedSinceMs < 0L) {
                                 txBlockedSinceMs = now;
+                                lastBlockedPollMs = now - ERTM_BLOCKED_POLL_INTERVAL_MS;
                                 ctx.ui().log(String.format(
                                         Locale.US,
-                                        "[EXPERIMENTAL LEGACY] IDSBTLink ERTM TX window blocked (unacked=%d); pausing timer TX and polling RR.",
-                                        link.ertmOutstandingCount()));
+                                        "[EXPERIMENTAL LEGACY] IDSBTLink ERTM TX backpressure (%s queued=%d); buffering outbound and polling RR.",
+                                        link.ertmDiagnosticState(),
+                                        pendingOutbound.size()));
                             }
                             if ((now - txBlockedSinceMs) >= ERTM_BLOCKED_ABORT_MS) {
                                 ctx.ui().log(String.format(
                                         Locale.US,
-                                        "[EXPERIMENTAL LEGACY] IDSBTLink ERTM TX window stalled for %d ms (unacked=%d); closing cleanly.",
+                                        "[EXPERIMENTAL LEGACY] IDSBTLink ERTM TX window stalled for %d ms (%s queued=%d); closing cleanly.",
                                         now - txBlockedSinceMs,
-                                        link.ertmOutstandingCount()));
+                                        link.ertmDiagnosticState(),
+                                        pendingOutbound.size()));
                                 linkLost = true;
-                            } else if ((now - lastErtmPollMs) >= ERTM_BLOCKED_POLL_INTERVAL_MS) {
+                            } else if ((now - lastBlockedPollMs) >= ERTM_BLOCKED_POLL_INTERVAL_MS) {
+                                lastBlockedPollMs = now;
                                 lastErtmPollMs = now;
                                 try {
                                     link.sendKeepAlivePoll();
@@ -485,15 +496,23 @@ public final class LegacyPairingSupport {
                                 }
                             }
                         } else {
-                            txBlockedSinceMs = -1L;
+                            if (txBlockedSinceMs >= 0L) {
+                                ctx.ui().log(String.format(
+                                        Locale.US,
+                                        "[EXPERIMENTAL LEGACY] IDSBTLink ERTM TX resumed after %d ms (%s queued=%d).",
+                                        now - txBlockedSinceMs,
+                                        link.ertmDiagnosticState(),
+                                        pendingOutbound.size()));
+                                txBlockedSinceMs = -1L;
+                            }
                             try (IdsUtunSession.StepResult timerStep = utun.pollTimers(now)) {
                                 logUtunEvents(ctx, utun, timerStep.events());
+                                enqueueUtunOutbound(pendingOutbound, timerStep.outboundPayloads());
                                 try {
-                                    List<byte[]> out = timerStep.outboundPayloads();
-                                    if (!out.isEmpty()) {
+                                    if (drainUtunOutbound(link, pendingOutbound) > 0) {
                                         lastErtmPollMs = now;
+                                        lastTrafficMs = now;
                                     }
-                                    sendUtunOutbound(link, out);
                                 } catch (HostException sendDisconnect) {
                                     ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink timer TX ended: "
                                             + sendDisconnect.getMessage());
@@ -526,117 +545,31 @@ public final class LegacyPairingSupport {
                         ctx.ui().reportLegacyIdsStatus(probeNow, propsNow);
                     }
 
-                    // Persist observed peer metadata & Stage 2/3 progress checkpoints fail-safely.
-                    if (workingRecord != null && !persistedControlReady && utun.peerHello() != null) {
-                        persistedControlReady = true;
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                PairingSessionRecord.DurableState.IDS_CONTROL_READY,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
+                    // Coalesce encrypted disk persistence so 1-2s Keystore/disk writes never freeze
+                    // active ERTM/TCP bursts; always flushed on idle quiet window, major Stage 3
+                    // completion milestones, and unconditionally in finally before closing.
+                    if (workingRecord != null) {
+                        PairingSessionRecord.DurableState desired = computeLegacyDurableState(utun, lastPersistedState);
+                        boolean majorMilestone = desired != null
+                                && desired.ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal();
+                        boolean linkQuiescent = pendingOutbound.isEmpty()
+                                && link.ertmOutstandingCount() == 0
+                                && (now - lastTrafficMs) >= PERSIST_IDLE_QUIET_MS;
+                        if (desired != null && desired != lastPersistedState && (majorMilestone || linkQuiescent)) {
+                            PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                    ctx,
+                                    workingRecord,
+                                    desired,
+                                    utun.observedWatchProductType(),
+                                    utun.observedWatchBuildVersion());
+                            if (next != null) {
+                                if (ownsWorkingRecord) {
+                                    workingRecord.destroy();
+                                }
+                                workingRecord = next;
+                                ownsWorkingRecord = true;
+                                lastPersistedState = next.state();
                             }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
-                        }
-                    }
-                    if (workingRecord != null && !persistedDataReady && utun.readyDataLaneCount() > 0) {
-                        persistedDataReady = true;
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                PairingSessionRecord.DurableState.IDS_DATA_READY,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
-                            }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
-                        }
-                    }
-                    if (workingRecord != null && !persistedProperties && utun.watchPropertiesReceived()) {
-                        persistedProperties = true;
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                PairingSessionRecord.DurableState.INITIAL_PROPERTIES_RECEIVED,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
-                            }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
-                        }
-                    }
-                    if (workingRecord != null && !persistedCommitted && utun.stage3Started()) {
-                        persistedCommitted = true;
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                PairingSessionRecord.DurableState.IS_PAIRED_COMMITTED,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
-                            }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
-                        }
-                    }
-                    if (workingRecord != null && !persistedActivated && utun.activationConfirmed()) {
-                        persistedActivated = true;
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
-                            }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
-                        }
-                    }
-                    if (workingRecord != null && !persistedIsSetup && utun.watchIsSetupObserved()) {
-                        persistedIsSetup = true;
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                PairingSessionRecord.DurableState.IS_SETUP_CONFIRMED,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
-                            }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
-                        }
-                    }
-                    if (workingRecord != null && !persistedPairedSync && utun.peerPairedSyncComplete()) {
-                        persistedPairedSync = true;
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
-                            }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
                         }
                     }
 
@@ -655,6 +588,29 @@ public final class LegacyPairingSupport {
                         utun.watchPropertiesReceived(),
                         utun.diagnosticSummary());
             } finally {
+                if (workingRecord != null) {
+                    PairingSessionRecord.DurableState finalDesired = computeLegacyDurableState(utun, lastPersistedState);
+                    if (finalDesired != null && finalDesired != lastPersistedState) {
+                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                ctx,
+                                workingRecord,
+                                finalDesired,
+                                utun.observedWatchProductType(),
+                                utun.observedWatchBuildVersion());
+                        if (next != null) {
+                            if (ownsWorkingRecord) {
+                                workingRecord.destroy();
+                            }
+                            workingRecord = next;
+                            ownsWorkingRecord = true;
+                            lastPersistedState = next.state();
+                        }
+                    }
+                }
+                byte[] leftover;
+                while ((leftover = pendingOutbound.pollFirst()) != null) {
+                    Arrays.fill(leftover, (byte) 0);
+                }
                 ctx.ui().reportLegacyIdsStatus(utun.reachabilityProbeStatus(), utun.watchPropertiesReceived());
                 ctx.ui().log(String.format(
                         Locale.US,
@@ -677,16 +633,72 @@ public final class LegacyPairingSupport {
         }
     }
 
-    private static void sendUtunOutbound(IdsBtLinkTransport link, List<byte[]> payloads) throws Exception {
+    private static void enqueueUtunOutbound(ArrayDeque<byte[]> queue, List<byte[]> payloads) {
         for (byte[] payload : payloads) {
-            try {
-                if (link.isOpen()) {
-                    link.sendControlFrame(payload);
+            if (payload == null || payload.length == 0) {
+                continue;
+            }
+            if (queue.size() >= MAX_PENDING_UTUN_OUTBOUND) {
+                byte[] dropped = queue.pollFirst();
+                if (dropped != null) {
+                    Arrays.fill(dropped, (byte) 0);
                 }
+            }
+            queue.addLast(payload);
+        }
+    }
+
+    private static int drainUtunOutbound(IdsBtLinkTransport link, ArrayDeque<byte[]> queue) throws Exception {
+        if (queue.isEmpty() || !link.isOpen()) {
+            return 0;
+        }
+        link.drainInbound();
+        int sent = 0;
+        while (!queue.isEmpty() && link.isOpen()) {
+            byte[] next = queue.peekFirst();
+            if (!link.canSendPayload(next)) {
+                break;
+            }
+            queue.pollFirst();
+            try {
+                link.sendControlFrame(next);
+                sent++;
             } finally {
-                Arrays.fill(payload, (byte) 0);
+                Arrays.fill(next, (byte) 0);
             }
         }
+        return sent;
+    }
+
+    private static PairingSessionRecord.DurableState computeLegacyDurableState(
+            IdsUtunSession utun,
+            PairingSessionRecord.DurableState current) {
+        PairingSessionRecord.DurableState target = current;
+        if (utun.peerPairedSyncComplete()) {
+            target = maxDurableState(target, PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE);
+        } else if (utun.watchIsSetupObserved()) {
+            target = maxDurableState(target, PairingSessionRecord.DurableState.IS_SETUP_CONFIRMED);
+        } else if (utun.activationConfirmed()) {
+            target = maxDurableState(target, PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED);
+        } else if (utun.stage3Started()) {
+            target = maxDurableState(target, PairingSessionRecord.DurableState.IS_PAIRED_COMMITTED);
+        } else if (utun.watchPropertiesReceived()) {
+            target = maxDurableState(target, PairingSessionRecord.DurableState.INITIAL_PROPERTIES_RECEIVED);
+        } else if (utun.readyDataLaneCount() > 0) {
+            target = maxDurableState(target, PairingSessionRecord.DurableState.IDS_DATA_READY);
+        } else if (utun.peerHello() != null) {
+            target = maxDurableState(target, PairingSessionRecord.DurableState.IDS_CONTROL_READY);
+        }
+        return target;
+    }
+
+    private static PairingSessionRecord.DurableState maxDurableState(
+            PairingSessionRecord.DurableState current,
+            PairingSessionRecord.DurableState candidate) {
+        if (current == null) {
+            return candidate;
+        }
+        return current.ordinal() >= candidate.ordinal() ? current : candidate;
     }
 
     private static void logUtunEvents(
