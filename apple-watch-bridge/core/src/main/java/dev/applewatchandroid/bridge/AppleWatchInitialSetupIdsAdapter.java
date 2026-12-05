@@ -64,6 +64,7 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
     private final WatchSetupMetadataCodec.ExtendedMetadata metadata;
     private final int effectiveRemoteMaxPairingVersion;
     private final String restoredProductType;
+    private final boolean legacyS3DeferredProduct;
     void useProfile(CompanionProtocolProfile selected) {
         if (started) throw new IllegalStateException("Initial setup profile is frozen");
         coordinator.useProfile(selected);
@@ -98,18 +99,37 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
         this.effectiveRemoteMaxPairingVersion =
                 effectiveRemoteMaxPairingVersion;
         restoredProductType = null;
+        legacyS3DeferredProduct = false;
     }
 
     /** Restored pair identity comes from sealed storage, version from the current authenticated Hello. */
     AppleWatchInitialSetupIdsAdapter(long generation, String storedProductType, int observedPairingVersion) {
+        this(generation, storedProductType, observedPairingVersion, false);
+    }
+
+    static AppleWatchInitialSetupIdsAdapter forLegacyS3(
+            long generation,
+            String storedProductType,
+            int observedPairingVersion) {
+        return new AppleWatchInitialSetupIdsAdapter(generation, storedProductType, observedPairingVersion, true);
+    }
+
+    private AppleWatchInitialSetupIdsAdapter(
+            long generation,
+            String storedProductType,
+            int observedPairingVersion,
+            boolean allowDeferredProduct) {
         if (generation <= 0) {
             throw new IllegalArgumentException("Pairing generation must be positive");
         }
-        new WatchPairingIdentity(storedProductType);
+        if (storedProductType != null || !allowDeferredProduct) {
+            new WatchPairingIdentity(storedProductType);
+        }
         this.generation = generation;
         identifier = null;
         metadata = null;
         restoredProductType = storedProductType;
+        legacyS3DeferredProduct = allowDeferredProduct && storedProductType == null;
         effectiveRemoteMaxPairingVersion = observedPairingVersion;
     }
 
@@ -120,10 +140,13 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
         started = true;
 
         requireOnly(
-                restoredProductType == null
+                restoredProductType == null && !legacyS3DeferredProduct
                         ? coordinator.beginGeneration(generation, identifier, metadata)
-                        : coordinator.beginRestoredGeneration(generation, restoredProductType,
-                                effectiveRemoteMaxPairingVersion),
+                        : (legacyS3DeferredProduct
+                                ? coordinator.beginRestoredLegacyS3Generation(
+                                        generation, null, effectiveRemoteMaxPairingVersion)
+                                : coordinator.beginRestoredGeneration(
+                                        generation, restoredProductType, effectiveRemoteMaxPairingVersion)),
                 AppleWatchSetupCoordinator.ActionType
                         .START_NETWORK_RELAY_AUTH);
         requireEmpty(
@@ -179,8 +202,9 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
      */
     synchronized List<Action> onPhoneCheckAcknowledged() {
         requireStarted();
-        if (snapshotSent
-                || coordinator.snapshot().transportCompletionIssued) {
+        // The Watch can deliver its own properties before it ACKs Check. That
+        // completes our side of the transport, but the Watch still needs ours.
+        if (snapshotSent) {
             return List.of();
         }
         snapshotSent = true;
@@ -233,7 +257,7 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
         if (sequence < 0 || sequence > 0xffff_ffffL) {
             throw new IllegalArgumentException("Invalid initial-setup sequence");
         }
-        if (type == ActionType.SEND_COMPATIBILITY_STATE && !snapshotSent) {
+        if (type == ActionType.SEND_COMPATIBILITY_STATE && !snapshotSent && phoneCheckSequence == null) {
             phoneCheckSequence = sequence;
         } else if (type == ActionType.SEND_PHONE_FULL_SNAPSHOT) {
             phoneSnapshotSequence = sequence;

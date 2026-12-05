@@ -38,8 +38,8 @@ final class SoftwareUpdateSession implements AutoCloseable {
     }
     static boolean allows(String command) {
         if (QUERY_COMMAND.equals(command) || SCAN_COMMAND.equals(command)) return true;
-        // Terms are accepted on the Watch, where the native agreement is displayed.
-        for (String prefix : Set.of(DOWNLOAD_COMMAND, INSTALL_COMMAND))
+        // TERMS is sent only after the user has read the agreement and pressed Agree.
+        for (String prefix : Set.of(DOWNLOAD_COMMAND, INSTALL_COMMAND, TERMS_COMMAND))
             if (command != null && command.startsWith(prefix)) return validBuild(command.substring(prefix.length()));
         return false;
     }
@@ -55,7 +55,11 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 || !command.endsWith(":" + descriptor.build()))
             throw new IllegalStateException("Refresh the current native update descriptor");
         String type;
-        if (command.startsWith(TERMS_COMMAND)) type = SoftwareUpdateCodec.TERMS;
+        if (command.startsWith(TERMS_COMMAND)) {
+            if (!phase.equals("AVAILABLE") || descriptor.termsAccepted() || !descriptor.hasTerms())
+                throw new IllegalStateException("No unaccepted native update terms");
+            type = SoftwareUpdateCodec.TERMS;
+        }
         else if (command.startsWith(DOWNLOAD_COMMAND)) {
             if (!phase.equals("AVAILABLE") || !descriptor.termsAccepted())
                 throw new IllegalStateException("Download requires accepted native update terms");
@@ -126,6 +130,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 if (descriptor != null) descriptor.close();
                 descriptor = next; next = null;
                 targetVersion = descriptor.version(); targetBuild = descriptor.build();
+                saveTerms();
             } else if (message.containsKey("Descriptor") || stateReply || "ScanResult".equals(type)) {
                 if (descriptor != null) descriptor.close(); descriptor = null;
                 if (!installAttempted) { targetVersion = null; targetBuild = null; }
@@ -158,6 +163,14 @@ final class SoftwareUpdateSession implements AutoCloseable {
             case 9 -> "INSTALLING"; case 10 -> "VERIFYING_RESTART";
             default -> throw new IllegalArgumentException("Unknown native manager state");
         };
+    }
+    /** Apple's published license text, saved so the companion can show it before Agree. */
+    private void saveTerms() {
+        if (!descriptor.hasTerms() || !validBuild(descriptor.build())) return;
+        try {
+            Files.writeString(checkpoint.resolveSibling("watch-update-terms-" + descriptor.build() + ".txt"),
+                    descriptor.licenseTerms());
+        } catch (IOException unavailable) { /* Without the text the app offers no Agree button. */ }
     }
     String currentTermsText() { return descriptor == null ? null : descriptor.licenseTerms(); }
     Long errorCode() { return error; }

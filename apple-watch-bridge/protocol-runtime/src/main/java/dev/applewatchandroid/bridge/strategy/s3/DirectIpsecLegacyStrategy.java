@@ -45,7 +45,8 @@ public final class DirectIpsecLegacyStrategy implements PairingStrategy {
 
     @Override
     public PairingOutcome pair(StrategySessionContext context) throws Exception {
-        return LegacyPairingSupport.runLegacyPair(context, PairingStrategyId.DIRECT_IPSEC_S3, true, true);
+        return LegacyPairingSupport.runLegacyPair(
+                context, PairingStrategyId.DIRECT_IPSEC_S3, true, true);
     }
 
     @Override

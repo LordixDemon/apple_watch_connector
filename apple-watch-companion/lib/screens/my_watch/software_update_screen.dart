@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
@@ -113,6 +114,62 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
       _sending = false;
       _receipt = receipt;
     });
+  }
+
+  /// Linux only: the protocol host saves the Watch's agreement text here.
+  File? _termsFile(String? build) {
+    if (!Platform.isLinux || build == null) return null;
+    if (!RegExp(r'^[0-9A-Za-z]{1,32}$').hasMatch(build)) return null;
+    final env = Platform.environment;
+    final base = env['XDG_STATE_HOME'] ?? '${env['HOME']}/.local/state';
+    final file = File('$base/watch-companion/watch-update-terms-$build.txt');
+    return file.existsSync() ? file : null;
+  }
+
+  Future<void> _readTerms(File file, SoftwareUpdateState baseline) async {
+    final text = file.readAsStringSync();
+    final agreed = await Navigator.of(context).push<bool>(
+      CupertinoPageRoute(
+        builder: (context) => CupertinoPageScaffold(
+          navigationBar: const CupertinoNavigationBar(
+            middle: Text('Terms and Conditions'),
+          ),
+          child: SafeArea(
+            child: Column(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(text),
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    CupertinoButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('Cancel'),
+                    ),
+                    CupertinoButton.filled(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('Agree'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (agreed != true || !mounted) return;
+    // Reading takes longer than a status stays fresh, so use the latest one.
+    await _send(
+      'acceptSoftwareUpdateTerms',
+      context.read<WatchProvider>().softwareUpdate,
+    );
+    _refresh();
   }
 
   String _status(AppLocalizations s, SoftwareUpdateState state) {
@@ -404,6 +461,18 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
                         ),
                     ],
                   ),
+                ),
+              ),
+            if (state.phase == 'AVAILABLE' &&
+                !state.termsAccepted &&
+                _termsFile(state.targetBuild) != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                child: CupertinoButton.filled(
+                  onPressed: !_sending
+                      ? () => _readTerms(_termsFile(state.targetBuild)!, state)
+                      : null,
+                  child: const Text('Read Terms and Conditions'),
                 ),
               ),
             if (state.phase == 'AVAILABLE')

@@ -558,6 +558,91 @@ public final class PairingSessionRecord {
             String updatedProductType,
             String updatedBuildVersion,
             byte[] updatedStrategyExtension) {
+        return withLegacyProgress(
+                targetState,
+                addressesConfirmed,
+                idsAuthConsumed,
+                localRole,
+                localNetworkMaterial,
+                remoteIdentity,
+                remoteClassD,
+                remoteClassC,
+                initiatorClassDAddress,
+                responderClassDAddress,
+                initiatorClassCAddress,
+                responderClassCAddress,
+                idsDeviceId,
+                deviceName,
+                updatedBuildVersion,
+                updatedProductType,
+                updatedLinkKind,
+                updatedStrategyExtension);
+    }
+
+    PairingSessionRecord withLegacyS3ClassCEstablished(
+            byte[] updatedLocalNetworkMaterial,
+            byte[] updatedRemoteIdentity,
+            byte[] updatedRemoteClassD,
+            byte[] updatedRemoteClassC,
+            AppleNetworkRelayInnerAddresses addresses,
+            String updatedDeviceName,
+            String updatedBuildVersion,
+            String updatedIdsDeviceId) {
+        requireLive();
+        if (addresses == null) {
+            throw new IllegalArgumentException("Inner addresses are required");
+        }
+        byte[] initD = addresses.initiatorClassD();
+        byte[] respD = addresses.responderClassD();
+        byte[] initC = addresses.initiatorClassC();
+        byte[] respC = addresses.responderClassC();
+        try {
+            return withLegacyProgress(
+                    DurableState.CLASS_C_ESTABLISHED,
+                    true,
+                    true,
+                    NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                    updatedLocalNetworkMaterial,
+                    updatedRemoteIdentity,
+                    updatedRemoteClassD,
+                    updatedRemoteClassC,
+                    initD,
+                    respD,
+                    initC,
+                    respC,
+                    updatedIdsDeviceId,
+                    updatedDeviceName,
+                    updatedBuildVersion,
+                    productType,
+                    idsLinkKind,
+                    strategyExtension);
+        } finally {
+            PairingSessionRecordCodec.wipe(initD);
+            PairingSessionRecordCodec.wipe(respD);
+            PairingSessionRecordCodec.wipe(initC);
+            PairingSessionRecordCodec.wipe(respC);
+        }
+    }
+
+    private PairingSessionRecord withLegacyProgress(
+            DurableState targetState,
+            boolean updatedAddressesConfirmed,
+            boolean updatedIdsAuthConsumed,
+            NrLinkBluetoothPrelude.LocalRole updatedLocalRole,
+            byte[] updatedLocalNetworkMaterial,
+            byte[] updatedRemoteIdentity,
+            byte[] updatedRemoteClassD,
+            byte[] updatedRemoteClassC,
+            byte[] updatedInitiatorD,
+            byte[] updatedResponderD,
+            byte[] updatedInitiatorC,
+            byte[] updatedResponderC,
+            String updatedIdsDeviceId,
+            String updatedDeviceName,
+            String updatedBuildVersion,
+            String updatedProductType,
+            IdsLinkKind updatedLinkKind,
+            byte[] updatedStrategyExtension) {
         requireLive();
         if (!pairingStrategy.isExperimental()) {
             throw new IllegalStateException("Legacy progress update requires a legacy strategy record");
@@ -570,28 +655,28 @@ public final class PairingSessionRecord {
                 targetState,
                 Math.addExact(transitionCounter, 1),
                 false,
-                addressesConfirmed,
-                targetState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue() || idsAuthConsumed,
+                updatedAddressesConfirmed,
+                targetState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue() || updatedIdsAuthConsumed,
                 false,
-                localRole,
+                updatedLocalRole,
                 bluetoothBond,
                 null,
                 null,
                 null,
-                localNetworkMaterial,
-                remoteIdentity,
-                remoteClassD,
-                remoteClassC,
-                initiatorClassDAddress,
-                responderClassDAddress,
-                initiatorClassCAddress,
-                responderClassCAddress,
+                updatedLocalNetworkMaterial != null ? updatedLocalNetworkMaterial : localNetworkMaterial,
+                updatedRemoteIdentity != null ? updatedRemoteIdentity : remoteIdentity,
+                updatedRemoteClassD != null ? updatedRemoteClassD : remoteClassD,
+                updatedRemoteClassC != null ? updatedRemoteClassC : remoteClassC,
+                updatedInitiatorD != null ? updatedInitiatorD : initiatorClassDAddress,
+                updatedResponderD != null ? updatedResponderD : responderClassDAddress,
+                updatedInitiatorC != null ? updatedInitiatorC : initiatorClassCAddress,
+                updatedResponderC != null ? updatedResponderC : responderClassCAddress,
                 networkRelayVersion,
                 deviceType,
                 alwaysOnWifi,
-                deviceName,
+                updatedDeviceName != null && !updatedDeviceName.isBlank() ? updatedDeviceName : deviceName,
                 updatedBuildVersion != null && !updatedBuildVersion.isBlank() ? updatedBuildVersion : buildVersion,
-                idsDeviceId,
+                updatedIdsDeviceId != null && !updatedIdsDeviceId.isBlank() ? updatedIdsDeviceId : idsDeviceId,
                 updatedProductType != null && !updatedProductType.isBlank() ? updatedProductType : productType,
                 boardId,
                 bluetoothCbUuid,

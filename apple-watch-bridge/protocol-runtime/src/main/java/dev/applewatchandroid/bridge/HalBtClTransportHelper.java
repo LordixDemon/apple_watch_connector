@@ -43,7 +43,23 @@ final class HalBtClTransportHelper {
                 : null;
         String productType = target != null && target.legacySetup != null ? target.legacySetup.productType : null;
         String watchOs = target != null && target.legacySetup != null ? target.legacySetup.systemVersion : null;
+        log(String.format(
+                Locale.US,
+                "[EXPERIMENTAL LEGACY] TARGET METADATA: hasSetup=%s setupDataLen=%d idStrategy=%d metaVer=%d product=%s os=%s advId=%d adStruct=[%s]; secret bytes logged=false.",
+                target != null && target.setup != null,
+                target != null && target.setup != null && target.setup.watchSetupData != null
+                        ? target.setup.watchSetupData.length : -1,
+                target != null && target.setup != null && target.setup.decodedIdentifier != null
+                        ? target.setup.decodedIdentifier.pairingStrategy : -1,
+                target != null && target.setup != null && target.setup.decodedMetadata != null
+                        ? target.setup.decodedMetadata.pairingVersion : -1,
+                productType,
+                watchOs,
+                target != null && target.legacySetup != null ? target.legacySetup.advertisingIdentifier : -1,
+                describeAdStructure(target != null ? target.data : null)));
         HalHciTransportAdapter hciAdapter = new HalHciTransportAdapter(session);
+        BridgeCoreCodecs.LegacyS3NormalLinkHandoff s3Handoff = null;
+        List<byte[]> bufferedS3Pdus = new ArrayList<>();
         try (L2capChannelMux mux = new L2capChannelMux(hciAdapter);
              StrategySessionContext ctx = HalHciTransportAdapter.createContext(
                      session, strategyId, mux, opticalKey, productType, watchOs,
@@ -63,6 +79,18 @@ final class HalBtClTransportHelper {
                     + "; secret/key/PIN bytes logged=false.");
             if (mux.wasDisconnected()) {
                 session.connectionHandle = -1;
+            } else {
+                s3Handoff = ctx.takeLegacyS3NormalLinkHandoff();
+                if (s3Handoff != null) {
+                    while (true) {
+                        byte[] queued = mux.pollDynamicCidPdu(
+                                s3Handoff.localCid(), 0L, "drain pre-IDS S3 frames");
+                        if (queued == null) {
+                            break;
+                        }
+                        bufferedS3Pdus.add(queued);
+                    }
+                }
             }
         } finally {
             if (opticalKey != null) {
@@ -71,6 +99,53 @@ final class HalBtClTransportHelper {
             if (session.pairingIke.legacyOpticalPairing != null) {
                 session.pairingIke.legacyOpticalPairing.close();
                 session.pairingIke.legacyOpticalPairing = null;
+            }
+        }
+
+        if (s3Handoff != null) {
+            runLegacyS3ModernIdsHandoff(s3Handoff, bufferedS3Pdus);
+        } else {
+            for (byte[] pdu : bufferedS3Pdus) {
+                HalTransportSession.wipe(pdu);
+            }
+        }
+    }
+
+    private void runLegacyS3ModernIdsHandoff(
+            BridgeCoreCodecs.LegacyS3NormalLinkHandoff s3Handoff,
+            List<byte[]> bufferedS3Pdus) throws Exception {
+        NormalLinkPipeSession pipe = null;
+        try (BridgeCoreCodecs.LegacyS3NormalLinkHandoff handoff = s3Handoff) {
+            if (session.connectionHandle < 0 || session.activePairingSessionRecord == null) {
+                return;
+            }
+            PairingSessionRecord promoted = handoff.promoteRecord(session.activePairingSessionRecord);
+            try {
+                session.persistAndReplaceActivePairingSession(promoted);
+                promoted = null;
+            } finally {
+                if (promoted != null) {
+                    promoted.destroy();
+                }
+            }
+            pipe = handoff.takePipe();
+            int localCid = handoff.localCid();
+            int remoteCid = handoff.remoteCid();
+            log(String.format(
+                    Locale.US,
+                    "[EXPERIMENTAL LEGACY] S3 NORMAL+IDS HANDOFF: localCID=0x%04X remoteCID=0x%04X bufferedPdus=%d; transitioning to NormalLinkPipeSession+ModernIdsSessionRunner.",
+                    localCid,
+                    remoteCid,
+                    bufferedS3Pdus.size()));
+            session.idsSession.attachModernIdsSession(pipe);
+            session.idsSession.processPreBufferedDynamicPdus(remoteCid, bufferedS3Pdus);
+            session.idsSession.runModernIdsBootstrapAndHold(localCid, remoteCid);
+        } finally {
+            if (pipe != null) {
+                pipe.close();
+            }
+            for (byte[] pdu : bufferedS3Pdus) {
+                HalTransportSession.wipe(pdu);
             }
         }
     }
@@ -139,11 +214,31 @@ final class HalBtClTransportHelper {
             byte[] retransmitPdu,
             BtClNormalLinkHandoff normalHandoff)
             throws Exception {
+        return awaitBtClOpcode(
+                destinationCid,
+                opcode,
+                peerVersion,
+                peerFeatures,
+                retransmitPdu,
+                normalHandoff,
+                BT_CL_TIMEOUT_MS);
+    }
+
+    HciCodec.BtClPdu awaitBtClOpcode(
+            int destinationCid,
+            int opcode,
+            int peerVersion,
+            long peerFeatures,
+            byte[] retransmitPdu,
+            BtClNormalLinkHandoff normalHandoff,
+            long timeoutMs)
+            throws Exception {
+        long effectiveTimeout = timeoutMs > 0 ? timeoutMs : BT_CL_TIMEOUT_MS;
         long now = BridgeClock.elapsedRealtime();
         long deadline = normalHandoff == null
-                ? now + BT_CL_TIMEOUT_MS
+                ? now + effectiveTimeout
                 : Math.min(
-                        now + BT_CL_TIMEOUT_MS,
+                        now + effectiveTimeout,
                         session.normalLink.modernRegistrationDeadlineMs);
         long nextRetransmitTime = now + 800;
         if (normalHandoff != null) {
@@ -254,6 +349,14 @@ final class HalBtClTransportHelper {
                         destinationCid,
                         pdu.opcode,
                         HciCodec.toHex(l2cap.payload)));
+                if (pdu.opcode == HciCodec.BT_CL_PIPE_CAPABILITY_EXCHANGE) {
+                    log("BT_CL PIPE CAPABILITY EXCHANGE RX: len=" + pdu.payload.length);
+                    if (retransmitPdu != null) {
+                        session.sendL2cap(destinationCid, retransmitPdu, "BT_CL POST_CAP_RETRANSMIT");
+                        nextRetransmitTime = BridgeClock.elapsedRealtime() + 800;
+                    }
+                    continue;
+                }
                 if (pdu.opcode
                         == HciCodec.BT_CL_SERVICE_REMOVED) {
                     int removedService =
@@ -449,6 +552,29 @@ final class HalBtClTransportHelper {
                 smpOpcode,
                 payload == null ? 0 : payload.length,
                 phase));
+    }
+
+    private static String describeAdStructure(byte[] data) {
+        if (data == null || data.length == 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < data.length; ) {
+            int len = data[i] & 0xFF;
+            if (len == 0 || i + 1 + len > data.length) {
+                break;
+            }
+            int type = data[i + 1] & 0xFF;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(String.format(Locale.US, "0x%02X:%d", type, len - 1));
+            if (type == 0xFF && len >= 4) {
+                int company = (data[i + 2] & 0xFF) | ((data[i + 3] & 0xFF) << 8);
+                int appleType = len >= 5 ? (data[i + 4] & 0xFF) : -1;
+                sb.append(String.format(Locale.US, "(c=0x%04X,t=0x%02X)", company, appleType));
+            }
+            i += 1 + len;
+        }
+        return sb.toString();
     }
 
 }

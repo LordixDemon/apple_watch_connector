@@ -189,6 +189,95 @@ final class SoftwareUpdateCodec {
         }
     }
 
+    /** Names, scalar flags and Apple's error text only; never archives or other payload bytes. */
+    static String describe(byte[] payload) {
+        Map<?, ?> message = message(payload);
+        StringBuilder out = new StringBuilder();
+        try {
+            for (Map.Entry<?, ?> entry : message.entrySet()) {
+                Object value = entry.getValue();
+                out.append(' ').append(entry.getKey());
+                if ("MessageType".equals(entry.getKey()) && value instanceof String text) out.append('=').append(clip(text));
+                else if (value instanceof Boolean || value instanceof Long) out.append('=').append(value);
+                else if (value instanceof byte[] bytes) out.append("[data ").append(bytes.length).append("B]");
+            }
+            if (message.get("Error") instanceof byte[] error) {
+                try (Archive archive = new Archive(error)) {
+                    if (!archive.isNull()) describeError(archive, archive.root("NSError"), out, 0);
+                }
+            }
+        } catch (RuntimeException unreadable) {
+            out.append(" (partly unreadable)");
+        } finally { IdsMessageProtectionIdentity.wipeValues(message); }
+        return out.toString();
+    }
+
+    private static void describeError(Archive archive, Map<?, ?> error, StringBuilder out, int depth) {
+        out.append(" | error ").append(archive.field(error, "NSDomain")).append(' ').append(error.get("NSCode"));
+        if (!(archive.field(error, "NSUserInfo") instanceof Map<?, ?> info)) return;
+        describeUserInfo(archive, info, out, depth, 24);
+    }
+
+    private static void describeUserInfo(
+            Archive archive, Map<?, ?> dict, StringBuilder out, int depth, int limit) {
+        if (!(dict.get("NS.keys") instanceof List<?> keys)
+                || !(dict.get("NS.objects") instanceof List<?> values)) return;
+        for (int index = 0; index < Math.min(keys.size(), Math.min(values.size(), limit)); index++) {
+            if (!(archive.resolve(keys.get(index)) instanceof String key)) continue;
+            Object value = archive.resolve(values.get(index));
+            out.append(' ').append(clip(key));
+            describeUserInfoValue(archive, key, value, out, depth);
+        }
+    }
+
+    private static void describeUserInfoValue(
+            Archive archive, String key, Object value, StringBuilder out, int depth) {
+        if (value instanceof Boolean || value instanceof Long || value instanceof Double) {
+            out.append('=').append(value);
+        } else if (value instanceof String text && isSafeErrorTextKey(key)) {
+            out.append("=\"").append(clip(text)).append('"');
+        } else if (depth < 6 && value instanceof Map<?, ?> nested) {
+            if (isErrorObject(archive, nested)) {
+                describeError(archive, nested, out, depth + 1);
+            } else if (nested.get("NS.objects") instanceof List<?> items && !nested.containsKey("NS.keys")) {
+                out.append('[').append(items.size()).append(']');
+                for (int i = 0; i < Math.min(items.size(), 8); i++) {
+                    if (archive.resolve(items.get(i)) instanceof Map<?, ?> itemMap
+                            && isErrorObject(archive, itemMap)) {
+                        describeError(archive, itemMap, out, depth + 1);
+                    }
+                }
+            } else if (nested.get("NS.keys") instanceof List<?>) {
+                out.append('{');
+                describeUserInfo(archive, nested, out, depth + 1, 12);
+                out.append(" }");
+            }
+        }
+    }
+
+    private static boolean isErrorObject(Archive archive, Map<?, ?> map) {
+        if (archive.resolve(map.get("$class")) instanceof Map<?, ?> type) {
+            if ("NSError".equals(type.get("$classname"))) return true;
+            if (type.get("$classes") instanceof List<?> classes && classes.contains("NSError")) return true;
+        }
+        return false;
+    }
+
+    private static boolean isSafeErrorTextKey(String key) {
+        return key.contains("Description")
+                || key.contains("Reason")
+                || key.contains("RecoverySuggestion")
+                || key.contains("Failure")
+                || key.contains("Stage")
+                || key.contains("Phase")
+                || key.contains("Step");
+    }
+
+    private static String clip(String text) {
+        String clean = text.replaceAll("\\p{Cntrl}", " ");
+        return clean.substring(0, Math.min(200, clean.length()));
+    }
+
     static String classifyError(String domain, long code) {
         if ("SUBError".equals(domain) && code == 34L) {
             return "Update requires companion update";

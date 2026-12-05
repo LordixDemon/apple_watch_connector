@@ -22,6 +22,22 @@ public interface HciTransport {
 
     byte[] peerAddress();
 
+    default String watchAdvertisingName() {
+        return null;
+    }
+
+    default int watchAdvertisingId() {
+        return -1;
+    }
+
+    default byte[] watchRawAdvertisement() {
+        return null;
+    }
+
+    default byte[] watchSetupData() {
+        return null;
+    }
+
     BluetoothLocalIdentity localIdentity();
 
     void checkStop() throws Exception;

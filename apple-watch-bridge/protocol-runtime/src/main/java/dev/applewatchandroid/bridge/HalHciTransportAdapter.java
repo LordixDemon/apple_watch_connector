@@ -52,6 +52,32 @@ final class HalHciTransportAdapter implements HciTransport {
     }
 
     @Override
+    public String watchAdvertisingName() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.legacySetup != null) ? t.legacySetup.localName : null;
+    }
+
+    @Override
+    public int watchAdvertisingId() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.legacySetup != null) ? t.legacySetup.advertisingIdentifier : -1;
+    }
+
+    @Override
+    public byte[] watchRawAdvertisement() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.data != null) ? t.data.clone() : null;
+    }
+
+    @Override
+    public byte[] watchSetupData() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.setup != null && t.setup.watchSetupData != null)
+                ? t.setup.watchSetupData.clone()
+                : null;
+    }
+
+    @Override
     public BluetoothLocalIdentity localIdentity() {
         return session.localIdentity;
     }
@@ -209,6 +235,12 @@ final class HalHciTransportAdapter implements HciTransport {
                 session.commitIsPairedAuthorized,
                 ProtocolHost.COMPANION_DISCOVERY.get(),
                 session.operationalPairingId);
+        String localIdsDeviceUuid;
+        try {
+            localIdsDeviceUuid = session.idsSession.requireAppIdsDeviceIdentifier();
+        } catch (HostException unavailable) {
+            localIdsDeviceUuid = UUID.randomUUID().toString();
+        }
         return new StrategySessionContext(
                 strategyId,
                 mux.transport(),
@@ -220,7 +252,7 @@ final class HalHciTransportAdapter implements HciTransport {
                 legacyOpticalOobKey,
                 productType,
                 watchOsVersion,
-                UUID.randomUUID().toString(),
+                localIdsDeviceUuid,
                 UUID.randomUUID().toString(),
                 UUID.randomUUID().toString(),
                 ProtocolHost.LEGACY_GATT_TIMEOUT_MS,

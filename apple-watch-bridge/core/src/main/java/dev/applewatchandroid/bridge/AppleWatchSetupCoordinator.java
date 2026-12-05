@@ -140,6 +140,18 @@ final class AppleWatchSetupCoordinator {
         return beginGeneration(newGeneration, new WatchPairingIdentity(storedProductType), observedPairingVersion);
     }
 
+    synchronized List<Action> beginRestoredLegacyS3Generation(
+            long newGeneration,
+            String storedProductType,
+            int observedPairingVersion) {
+        NanoRegistryClassDCodec.PairingModeRequest.forProfile(
+                NanoRegistryClassDCodec.COMPATIBILITY_STATE_CHECK, observedPairingVersion, profile);
+        WatchPairingIdentity identity = storedProductType != null
+                ? new WatchPairingIdentity(storedProductType)
+                : WatchPairingIdentity.deferredLegacyS3();
+        return beginGeneration(newGeneration, identity, observedPairingVersion);
+    }
+
     private List<Action> beginGeneration(long newGeneration, WatchPairingIdentity identity, int pairingVersion) {
         if (newGeneration <= 0) {
             throw new IllegalArgumentException("Pairing generation must be positive");

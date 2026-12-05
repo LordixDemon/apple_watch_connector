@@ -310,8 +310,23 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
             rsp[5] = 0x22; rsp[6] = 0x00;
             System.arraycopy(EXTENSIBLE_PAIR_CONTROL_CHAR_UUID_LE, 0, rsp, 7, 16);
             controller.sendAclToCompanion(handle, BridgeCoreCodecs.ATT_FIXED_CID, rsp);
+        } else if (op == 0x0A) { // ATT_READ_REQ (e.g. the companion's best-effort 0x001E
+            // metadata probe) -- must answer promptly: ATT allows only one outstanding
+            // request per connection, so leaving this unanswered would force the real
+            // implementation to wait its full shared timeout before sending anything else.
+            int readHandle = (req[1] & 0xFF) | ((req[2] & 0xFF) << 8);
+            controller.sendAclToCompanion(handle, BridgeCoreCodecs.ATT_FIXED_CID,
+                    new byte[]{0x01, 0x0A, (byte) (readHandle & 0xFF), (byte) ((readHandle >>> 8) & 0xFF), 0x0A});
         } else if (op == 0x12) { // ATT_WRITE_REQ
-            writtenNanoPayload = Arrays.copyOfRange(req, 3, req.length);
+            // 2026-12-03: the companion now also writes the Service Changed CCCD (0x0009) and an
+            // iPhone-mirrored "push" trigger to 0x001B (once before, and once again right after
+            // the passkey is entered) — only the write to the actual control characteristic
+            // value handle (0x0022) is the NANO control payload; capture that one specifically so
+            // the later "push" re-write doesn't clobber it.
+            int writeHandle = (req[1] & 0xFF) | ((req[2] & 0xFF) << 8);
+            if (writeHandle == 0x0022) {
+                writtenNanoPayload = Arrays.copyOfRange(req, 3, req.length);
+            }
             controller.sendAclToCompanion(handle, BridgeCoreCodecs.ATT_FIXED_CID, new byte[]{0x13});
         }
     }

@@ -38,6 +38,7 @@ public final class L2capChannelMux implements AutoCloseable {
     final ArrayDeque<byte[]> deferredAttClientPdus = new ArrayDeque<>(MAX_FIXED_QUEUE_DEPTH);
     final ArrayDeque<byte[]> deferredBtClPdus = new ArrayDeque<>(MAX_FIXED_QUEUE_DEPTH);
     final Map<Integer, ArrayDeque<byte[]>> dynamicCidQueues = new HashMap<>();
+    private volatile int extensiblePairPushHandle = 0x001B;
 
     private volatile boolean disconnected;
     private volatile boolean closed;
@@ -57,6 +58,16 @@ public final class L2capChannelMux implements AutoCloseable {
 
     public boolean wasDisconnected() {
         return disconnected;
+    }
+
+    public int extensiblePairPushHandle() {
+        return extensiblePairPushHandle;
+    }
+
+    public void setExtensiblePairPushHandle(int handle) {
+        if (handle > 0 && handle <= 0xFFFF) {
+            extensiblePairPushHandle = handle;
+        }
     }
 
     public void sendL2cap(int cid, byte[] payload, String label) throws Exception {
@@ -191,6 +202,7 @@ public final class L2capChannelMux implements AutoCloseable {
                 drainAndWipe(queue);
             }
             dynamicCidQueues.clear();
+            extensiblePairPushHandle = 0x001B;
             reassembler.reset();
         }
     }
@@ -286,6 +298,15 @@ public final class L2capChannelMux implements AutoCloseable {
     }
 
     private void routeAttPdu(byte[] payload) throws Exception {
+        if (payload.length > 0) {
+            int op = payload[0] & 0xFF;
+            if ((op == 0x1B || op == 0x1D) && payload.length >= 3) {
+                int h = (payload[1] & 0xFF) | ((payload[2] & 0xFF) << 8);
+                transport.log(String.format(
+                        Locale.US, "ATT PEER %s: handle=0x%04X len=%d; value logged=false.",
+                        op == 0x1B ? "NOTIFY" : "INDICATE", h, payload.length - 3));
+            }
+        }
         if (payload.length > 0 && BluetoothLinkMaintenance.isAttClientResponseOpcode(payload[0] & 0xFF)) {
             offerFixedQueue(deferredAttClientPdus, payload, "ATT client response queue");
             return;

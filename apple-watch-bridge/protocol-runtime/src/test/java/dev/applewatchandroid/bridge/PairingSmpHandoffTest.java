@@ -766,6 +766,42 @@ public final class PairingSmpHandoffTest {
         assertTrue(failed.getMessage().contains("Watch disconnected during LE link negotiation"));
     }
 
+    @Test public void awaitBtClOpcodeHandlesPipeCapabilityExchangeAndRetransmits() throws Exception {
+        byte[] serviceAdded = HciCodec.buildServiceAddedPdu(
+                11, 0x18B3L, HciCodec.terminusLinkService());
+        byte[] capExchange = new byte[]{
+                (byte) 0x90, 0x08, 0x00, 0x4C, 0x00, 0x3D, 0x00, 0x30, 0x0A, (byte) 0xD2, 0x07
+        };
+        byte[] commonServices = HciCodec.buildCommonServicesPdu(
+                11, 0x18B3L, List.of(HciCodec.TERMINUS_LINK_SERVICE_ID));
+        controller.afterWrite = () -> {
+            long btClCount = controller.sent.stream()
+                    .filter(pkt -> pkt.length >= 9 && (pkt[6] & 0xFF) == HciCodec.BT_CL_SIGNALING_CID)
+                    .count();
+            if (btClCount == 1) {
+                try {
+                    callbacks.aclDataReceived(HciCodec.buildAclL2cap(
+                            HANDLE, HciCodec.BT_CL_SIGNALING_CID, commonServices));
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }
+        };
+        callbacks.aclDataReceived(HciCodec.buildAclL2cap(
+                HANDLE, HciCodec.BT_CL_SIGNALING_CID, capExchange));
+        HciCodec.BtClPdu pdu = session.awaitBtClOpcode(
+                HciCodec.BT_CL_SIGNALING_CID,
+                HciCodec.BT_CL_COMMON_SERVICES,
+                11,
+                0x18B3L,
+                serviceAdded,
+                2_000L);
+        assertEquals(HciCodec.BT_CL_COMMON_SERVICES, pdu.opcode);
+        assertEquals(List.of(HciCodec.TERMINUS_LINK_SERVICE_ID), HciCodec.parseCommonServices(pdu));
+        assertTrue(logs().contains("BT_CL PIPE CAPABILITY EXCHANGE RX: len=8"));
+        assertTrue(logs().contains("BT_CL POST_CAP_RETRANSMIT"));
+    }
+
     private static final class FakeController implements BluetoothController {
         private final List<byte[]> sent = new ArrayList<>();
         private final List<byte[]> sentCommands = new ArrayList<>();

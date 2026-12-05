@@ -396,6 +396,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       case 'checkSoftwareUpdate':
       case 'downloadSoftwareUpdate':
       case 'installSoftwareUpdate':
+      case 'acceptSoftwareUpdateTerms':
         if (_connection['connected'] != true ||
             (_connection['features'] as Map?)?['softwareUpdates'] != true) {
           return {'status': 'UNAVAILABLE'};

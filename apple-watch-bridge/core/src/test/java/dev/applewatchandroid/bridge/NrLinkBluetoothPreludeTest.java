@@ -125,6 +125,42 @@ public final class NrLinkBluetoothPreludeTest {
     }
 
     @Test
+    public void parsesLegacyPreludeWithoutFlagsTlv() {
+        byte[] legacy = new byte[33];
+        byte[] magic = "TERMINUS".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(magic, 0, legacy, 0, magic.length);
+        legacy[8] = 1;
+        legacy[9] = 12;
+        legacy[10] = 0;
+        legacy[11] = 19;
+        legacy[12] = 4;
+        legacy[13] = 0;
+        legacy[14] = 16;
+        System.arraycopy(SYNTHETIC_UUID, 0, legacy, 15, 16);
+        rewriteChecksum(legacy);
+
+        NrLinkBluetoothPrelude.Parsed parsed = NrLinkBluetoothPrelude.parse(legacy);
+        assertEquals(1, parsed.version);
+        assertEquals(NrLinkBluetoothPrelude.PairingState.PAIR_WITH_OOB_KEY_OR_IDS_KEYS, parsed.state);
+        assertEquals(0, parsed.flags);
+        assertArrayEquals(SYNTHETIC_UUID, parsed.uuid());
+
+        byte[] missingUuid = new byte[19];
+        System.arraycopy(magic, 0, missingUuid, 0, magic.length);
+        missingUuid[8] = 1;
+        missingUuid[9] = 12;
+        missingUuid[10] = 0;
+        missingUuid[11] = 5;
+        missingUuid[12] = 5;
+        missingUuid[13] = 0;
+        missingUuid[14] = 2;
+        rewriteChecksum(missingUuid);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> NrLinkBluetoothPrelude.parse(missingUuid));
+    }
+
+    @Test
     public void electsLargerUnsignedUuidAsResponder() {
         byte[] smaller = new byte[16];
         byte[] larger = new byte[16];

@@ -157,8 +157,13 @@ public class SoftwareUpdateSessionTest {
         Path dir = temporary.newFolder().toPath();
         Files.writeString(dir.resolve("watch-update-checkpoint.json"), "{invalid");
         assertThrows(java.io.IOException.class, () -> session(dir, "23S303"));
-        assertFalse(SoftwareUpdateSession.allows("UPDATE_TERMS:24R365"));
+        assertFalse(SoftwareUpdateSession.allows("UPDATE_TERMS:24R365\nSTOP"));
         assertFalse(SoftwareUpdateSession.allows("UPDATE_INSTALL:24R365\nSTOP"));
+        // Without agreement text to show, acceptance is never sent.
+        try (var session = session(temporary.newFolder().toPath(), "23S303")) {
+            state(session, 3, descriptor("24R365", false), NOW);
+            assertThrows(IllegalStateException.class, () -> session.prepare("UPDATE_TERMS:24R365", NOW + 1));
+        }
     }
     @Test public void malformedDescriptorCannotRefreshAStalePreparedArchive() throws Exception {
         try (var session = session(temporary.newFolder().toPath(), "23S303")) {
@@ -245,5 +250,94 @@ public class SoftwareUpdateSessionTest {
             assertEquals("IDLE", snapshot(session).get("phase"));
             assertNull(snapshot(session).get("targetBuild"));
         }
+    }
+
+    @Test public void describeLogsDeepUnderlyingErrorsScalarsAndRedactsIdentifiers() {
+        List<Object> objects = new ArrayList<>();
+        objects.add("$null");
+        // 1: root NSError (SUBError 12)
+        Map<String, Object> rootErr = new LinkedHashMap<>();
+        rootErr.put("$class", new AppleBinaryPropertyList.Uid(2));
+        rootErr.put("NSDomain", new AppleBinaryPropertyList.Uid(3));
+        rootErr.put("NSCode", 12L);
+        rootErr.put("NSUserInfo", new AppleBinaryPropertyList.Uid(4));
+        objects.add(rootErr);
+        // 2: NSError class
+        objects.add(Map.of("$classname", "NSError", "$classes", List.of("NSError", "NSObject")));
+        // 3: SUBError
+        objects.add("SUBError");
+        // 4: root NSUserInfo
+        Map<String, Object> rootInfo = new LinkedHashMap<>();
+        rootInfo.put("$class", new AppleBinaryPropertyList.Uid(5));
+        rootInfo.put("NS.keys", List.of(
+                new AppleBinaryPropertyList.Uid(6),
+                new AppleBinaryPropertyList.Uid(7)));
+        rootInfo.put("NS.objects", List.of(
+                new AppleBinaryPropertyList.Uid(8),
+                new AppleBinaryPropertyList.Uid(9)));
+        objects.add(rootInfo);
+        // 5: NSDictionary class
+        objects.add(Map.of("$classname", "NSDictionary", "$classes", List.of("NSDictionary", "NSObject")));
+        // 6,7: keys
+        objects.add("NSUnderlyingError");
+        objects.add("DeviceIdentifier");
+        // 8: nested NSError (MobileSoftwareUpdateErrorDomain 2)
+        Map<String, Object> innerErr = new LinkedHashMap<>();
+        innerErr.put("$class", new AppleBinaryPropertyList.Uid(2));
+        innerErr.put("NSDomain", new AppleBinaryPropertyList.Uid(10));
+        innerErr.put("NSCode", 2L);
+        innerErr.put("NSUserInfo", new AppleBinaryPropertyList.Uid(11));
+        objects.add(innerErr);
+        // 9: sensitive string that must NOT be logged
+        objects.add("SECRET-ECID-12345");
+        // 10: MobileSoftwareUpdateErrorDomain
+        objects.add("MobileSoftwareUpdateErrorDomain");
+        // 11: inner NSUserInfo
+        Map<String, Object> innerInfo = new LinkedHashMap<>();
+        innerInfo.put("$class", new AppleBinaryPropertyList.Uid(5));
+        innerInfo.put("NS.keys", List.of(
+                new AppleBinaryPropertyList.Uid(12),
+                new AppleBinaryPropertyList.Uid(13),
+                new AppleBinaryPropertyList.Uid(14)));
+        innerInfo.put("NS.objects", List.of(
+                Boolean.TRUE,
+                new AppleBinaryPropertyList.Uid(15),
+                new AppleBinaryPropertyList.Uid(16)));
+        objects.add(innerInfo);
+        // 12,13,14: keys
+        objects.add("target_update");
+        objects.add("NSLocalizedDescription");
+        objects.add("NSMultipleUnderlyingErrorsKey");
+        // 15: description string
+        objects.add("could not obtain device identity information");
+        // 16: NSArray of deep leaf error
+        Map<String, Object> arr = new LinkedHashMap<>();
+        arr.put("$class", new AppleBinaryPropertyList.Uid(17));
+        arr.put("NS.objects", List.of(new AppleBinaryPropertyList.Uid(18)));
+        objects.add(arr);
+        // 17: NSArray class
+        objects.add(Map.of("$classname", "NSArray", "$classes", List.of("NSArray", "NSObject")));
+        // 18: deep NSError (depth 2)
+        Map<String, Object> deepErr = new LinkedHashMap<>();
+        deepErr.put("$class", new AppleBinaryPropertyList.Uid(2));
+        deepErr.put("NSDomain", new AppleBinaryPropertyList.Uid(19));
+        deepErr.put("NSCode", 77L);
+        objects.add(deepErr);
+        // 19: deep domain
+        objects.add("AMAuthInstallErrorDomain");
+
+        byte[] errBytes = AppleBinaryPropertyList.encode(Map.of(
+                "$archiver", "NSKeyedArchiver", "$version", 100000L,
+                "$objects", objects, "$top", Map.of("root", new AppleBinaryPropertyList.Uid(1))));
+        byte[] msg = AppleBinaryPropertyList.encode(Map.of("MessageType", "ShowInstallError", "Error", errBytes));
+
+        String described = SoftwareUpdateCodec.describe(msg);
+        assertTrue(described.contains("error SUBError 12"));
+        assertTrue(described.contains("error MobileSoftwareUpdateErrorDomain 2"));
+        assertTrue(described.contains("target_update=true"));
+        assertTrue(described.contains("NSLocalizedDescription=\"could not obtain device identity information\""));
+        assertTrue(described.contains("NSMultipleUnderlyingErrorsKey[1]"));
+        assertTrue(described.contains("error AMAuthInstallErrorDomain 77"));
+        assertFalse(described.contains("SECRET-ECID-12345"));
     }
 }

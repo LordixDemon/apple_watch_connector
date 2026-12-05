@@ -332,4 +332,49 @@ public final class BtClControlPlaneTest {
             assertTrue(err.getMessage().contains("Implausible"));
         }
     }
+
+    @Test
+    public void negotiatesClinkAndLogsControlSideChannelOpcodesWithoutSecretLeaks() throws Exception {
+        TestHciTransport loggingTransport = new TestHciTransport();
+        loggingTransport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(11, 0x18B3L, payload);
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                loggingTransport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x0B, (byte) 0xB3, 0x18, 0x00, 0x00
+                });
+            } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_REMOTE_SERVICES) {
+                // Inject 0x90 control PDU right before COMMON_SERVICES
+                loggingTransport.pushWatchAcl(cid, new byte[]{
+                        (byte) 0x90, 0x08, 0x00, 0x4C, 0x00, 0x3D, 0x00, 0x30, 0x0A, (byte) 0xD2, 0x07
+                });
+                loggingTransport.pushWatchAcl(cid, BridgeCoreCodecs.buildBtClCommonServicesPdu(
+                        11, 0x18B3L, List.of(
+                                BridgeCoreCodecs.CLINK_SERVICE_ID,
+                                BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)));
+            } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_CREATE_CHANNEL) {
+                BridgeCoreCodecs.BtClCreateChannel cc = BridgeCoreCodecs.parseBtClCreateChannel(frame);
+                int rcid = cc.serviceId() == BridgeCoreCodecs.CLINK_SERVICE_ID ? 0x0051 : 0x0052;
+                loggingTransport.pushWatchAcl(cid, BridgeCoreCodecs.buildBtClAcceptChannelPdu(
+                        11, 0x18B3L, 0, cc.serviceId(), rcid));
+            }
+        });
+        try (L2capChannelMux mux = new L2capChannelMux(loggingTransport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux);
+            cp.exchangeVersion(500);
+            List<Integer> common = cp.negotiateServices(
+                    List.of(BridgeCoreCodecs.clinkService(), BridgeCoreCodecs.terminusLinkService()),
+                    1000);
+            assertEquals(List.of(BridgeCoreCodecs.CLINK_SERVICE_ID, BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID), common);
+            assertTrue("Expected BT_CL CONTROL RX log for 0x90",
+                    loggingTransport.joinedLogs().contains("BT_CL CONTROL RX: opcode=0x90 len=8"));
+            BtClControlPlane.OpenedChannel clink = cp.openChannel(
+                    BridgeCoreCodecs.CLINK_SERVICE_ID, BridgeCoreCodecs.CLINK_LOCAL_CID, false, 500);
+            assertEquals(0x0051, clink.remoteCid());
+            assertTrue(clink.ertm());
+        }
+    }
 }

@@ -163,6 +163,27 @@ public final class NrLinkBluetoothPrelude {
         return output;
     }
 
+    static byte[] encodeUuidOnly(PairingState state, byte[] localUuid) {
+        if (state == null || localUuid == null || localUuid.length != UUID_LENGTH) {
+            throw new IllegalArgumentException("Pairing state and 16-byte UUID are required");
+        }
+        int tlvLen = 3 + UUID_LENGTH;
+        byte[] output = new byte[HEADER_LENGTH + tlvLen + CHECKSUM_LENGTH];
+        System.arraycopy(MAGIC, 0, output, 0, MAGIC.length);
+        output[8] = VERSION;
+        output[9] = (byte) state.wireValue();
+        writeU16Be(output, 10, tlvLen);
+        int cursor = HEADER_LENGTH;
+        output[cursor++] = UUID_TLV_TYPE;
+        writeU16Be(output, cursor, UUID_LENGTH);
+        cursor += 2;
+        System.arraycopy(localUuid, 0, output, cursor, UUID_LENGTH);
+        cursor += UUID_LENGTH;
+        int checksum = internetChecksum(output, cursor);
+        writeU16Be(output, cursor, checksum);
+        return output;
+    }
+
     public static Parsed parse(byte[] encoded) {
         if (encoded == null
                 || encoded.length
@@ -198,6 +219,7 @@ public final class NrLinkBluetoothPrelude {
 
         byte[] uuid = null;
         Integer flags = null;
+        StringBuilder tlvSummary = new StringBuilder();
         int cursor = HEADER_LENGTH;
         while (cursor < checksumOffset) {
             if (checksumOffset - cursor < 3) {
@@ -211,6 +233,10 @@ public final class NrLinkBluetoothPrelude {
                 throw new IllegalArgumentException(
                         "NRLinkBluetooth prelude TLV exceeds its region");
             }
+            if (tlvSummary.length() > 0) {
+                tlvSummary.append(',');
+            }
+            tlvSummary.append(type).append(':').append(length);
             if (type == UUID_TLV_TYPE) {
                 if (uuid != null || length != UUID_LENGTH) {
                     throw new IllegalArgumentException(
@@ -230,17 +256,23 @@ public final class NrLinkBluetoothPrelude {
             cursor += length;
         }
         if (cursor != checksumOffset
-                || uuid == null
-                || flags == null) {
+                || uuid == null) {
             throw new IllegalArgumentException(
-                    "NRLinkBluetooth prelude lacks required TLVs");
+                    "NRLinkBluetooth prelude lacks required TLVs (version="
+                            + (encoded[8] & 0xff)
+                            + " state="
+                            + (encoded[9] & 0xff)
+                            + " tlvs=["
+                            + tlvSummary
+                            + "])");
         }
+        int resolvedFlags = flags != null ? flags : 0;
 
         return new Parsed(
                 encoded[8] & 0xff,
                 PairingState.fromWireValue(encoded[9] & 0xff),
                 uuid,
-                flags);
+                resolvedFlags);
     }
 
     public static LocalRole electLocalRole(

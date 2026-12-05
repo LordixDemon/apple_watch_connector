@@ -55,7 +55,8 @@ final class WatchFeatures {
     'querySoftwareUpdate' ||
     'checkSoftwareUpdate' ||
     'downloadSoftwareUpdate' ||
-    'installSoftwareUpdate' => 'softwareUpdates',
+    'installSoftwareUpdate' ||
+    'acceptSoftwareUpdateTerms' => 'softwareUpdates',
     'stopPhonePing' || 'requestPhoneFlashPermission' => 'phoneFind',
     'sendNotification' ||
     'setNotificationRelay' ||

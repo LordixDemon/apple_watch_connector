@@ -175,8 +175,18 @@ final class PairedWatchReconnectFlow {
             }
         }
 
+        boolean isDirectIpsecLegacyS3 =
+                session.activePairingSessionRecord != null
+                        && session.activePairingSessionRecord.pairingStrategy()
+                                == dev.applewatchandroid.bridge.spi.PairingStrategyId.DIRECT_IPSEC_S3
+                        && session.activePairingSessionRecord.idsLinkKind()
+                                == dev.applewatchandroid.bridge.spi.IdsLinkKind.DIRECT_IPSEC_OOBK
+                        && session.activePairingSessionRecord.addressesConfirmed()
+                        && session.activePairingSessionRecord.state().wireValue()
+                                >= PairingSessionRecord.DurableState.CLASS_C_ESTABLISHED.wireValue();
         if (session.activePairingSessionRecord != null
-                && session.activePairingSessionRecord.isLegacyStrategy()) {
+                && session.activePairingSessionRecord.isLegacyStrategy()
+                && !isDirectIpsecLegacyS3) {
             return reconnectLegacyWatch(session.activePairingSessionRecord);
         }
 
@@ -240,10 +250,17 @@ final class PairedWatchReconnectFlow {
 
         session.negotiateLeLinkParameters(session.connectionHandle);
 
-        session.sendL2cap(
-                HciCodec.BT_CL_SIGNALING_CID,
-                HciCodec.buildBtClVersionPdu(),
-                "BT_CL VERSION");
+        byte[] versionPduTx = isDirectIpsecLegacyS3
+                ? HciCodec.buildBtClVersionPdu(HciCodec.APPLE_IOS_BT_CL_FEATURES)
+                : HciCodec.buildBtClVersionPdu();
+        try {
+            session.sendL2cap(
+                    HciCodec.BT_CL_SIGNALING_CID,
+                    versionPduTx,
+                    "BT_CL VERSION");
+        } finally {
+            HalTransportSession.wipe(versionPduTx);
+        }
         HciCodec.BtClPdu versionPdu =
                 session.awaitBtClOpcode(
                         HciCodec.BT_CL_SIGNALING_CID,
@@ -259,21 +276,71 @@ final class PairedWatchReconnectFlow {
                 peerVersion.version,
                 peerVersion.features));
 
-        session.sendL2cap(
-                HciCodec.BT_CL_SIGNALING_CID,
-                HciCodec.buildRemoteServicesPdu(
+        if (isDirectIpsecLegacyS3) {
+            announceCompanionServices(peerVersion.version, peerVersion.features);
+            byte[] pipeCapPdu = HciCodec.buildPipeCapabilityExchangePdu(
+                    peerVersion.version,
+                    peerVersion.features);
+            try {
+                session.sendL2cap(
+                        HciCodec.BT_CL_SIGNALING_CID,
+                        pipeCapPdu,
+                        "BT_CL PIPE CAPABILITY EXCHANGE");
+            } finally {
+                HalTransportSession.wipe(pipeCapPdu);
+            }
+        }
+
+        HciCodec.BtClPdu commonPdu;
+        if (isDirectIpsecLegacyS3) {
+            // The capture shows terminusLink about 1.5 s after the other registrations.
+            logCommonServiceReplies(peerVersion.version, peerVersion.features, 1_500L);
+            // Encrypted Watch5,11 post-pair links in iOS 24A435 register terminusLink via
+            // SERVICE_ADDED (0x05) alongside 0x90 pipe capability exchange; fall back to
+            // REMOTE_SERVICES if the Watch does not respond to SERVICE_ADDED.
+            byte[] serviceAddedPdu = HciCodec.buildServiceAddedPdu(
+                    peerVersion.version,
+                    peerVersion.features,
+                    HciCodec.terminusLinkService());
+            try {
+                commonPdu = sendAndAwaitCommonServices(
+                        peerVersion.version,
+                        peerVersion.features,
+                        serviceAddedPdu,
+                        "BT_CL SERVICE_ADDED com.apple.terminusLink",
+                        4_000L);
+            } catch (HostException serviceAddedTimedOut) {
+                if (serviceAddedTimedOut.getMessage() == null
+                        || !serviceAddedTimedOut.getMessage().contains("Timed out waiting for BT_CL opcode")) {
+                    throw serviceAddedTimedOut;
+                }
+                byte[] remoteServicesPdu = HciCodec.buildRemoteServicesPdu(
                         peerVersion.version,
                         peerVersion.features,
                         List.of(
                                 HciCodec.terminusLinkService(),
-                                HciCodec.terminusPairingService())),
-                "BT_CL REMOTE_SERVICES com.apple.terminusLink / terminusPairing");
-        HciCodec.BtClPdu commonPdu =
-                session.awaitBtClOpcode(
-                        HciCodec.BT_CL_SIGNALING_CID,
-                        HciCodec.BT_CL_COMMON_SERVICES,
+                                HciCodec.terminusPairingService()));
+                commonPdu = sendAndAwaitCommonServices(
                         peerVersion.version,
-                        peerVersion.features);
+                        peerVersion.features,
+                        remoteServicesPdu,
+                        "BT_CL REMOTE_SERVICES com.apple.terminusLink / terminusPairing",
+                        4_000L);
+            }
+        } else {
+            byte[] remoteServicesPdu = HciCodec.buildRemoteServicesPdu(
+                    peerVersion.version,
+                    peerVersion.features,
+                    List.of(
+                            HciCodec.terminusLinkService(),
+                            HciCodec.terminusPairingService()));
+            commonPdu = sendAndAwaitCommonServices(
+                    peerVersion.version,
+                    peerVersion.features,
+                    remoteServicesPdu,
+                    "BT_CL REMOTE_SERVICES com.apple.terminusLink / terminusPairing",
+                    ProtocolHost.BT_CL_TIMEOUT_MS);
+        }
         List<Integer> services = HciCodec.parseCommonServices(commonPdu);
         IdsPairedReconnectPolicy.AdvertisedMode mode =
                 IdsPairedReconnectPolicy.advertisedMode(services);
@@ -325,7 +392,21 @@ final class PairedWatchReconnectFlow {
                         accept.responderLocalCid,
                         true);
 
-        if (session.activePairingSessionRecord != null
+        if (isDirectIpsecLegacyS3) {
+            if (session.activePairingSessionRecord.localRole() != NrLinkBluetoothPrelude.LocalRole.RESPONDER) {
+                PairingSessionRecord pinned =
+                        session.activePairingSessionRecord.pinLocalRole(
+                                NrLinkBluetoothPrelude.LocalRole.RESPONDER);
+                try {
+                    session.persistAndReplaceActivePairingSession(pinned);
+                    pinned = null;
+                } finally {
+                    if (pinned != null) {
+                        pinned.destroy();
+                    }
+                }
+            }
+        } else if (session.activePairingSessionRecord != null
                 && session.activePairingSessionRecord.addressesConfirmed()
                 && session.activePairingSessionRecord.localRole()
                 == NrLinkBluetoothPrelude.LocalRole.RESPONDER
@@ -350,12 +431,16 @@ final class PairedWatchReconnectFlow {
         }
         NrLinkBluetoothPrelude.PairingState preludeState =
                 NrLinkBluetoothPrelude.PairingState.HAS_COMPLETED_PAIRING;
+        NrLinkBluetoothPrelude.LocalRole preferredReconnectRole =
+                isDirectIpsecLegacyS3
+                        ? NrLinkBluetoothPrelude.LocalRole.RESPONDER
+                        : (session.activePairingSessionRecord != null
+                                ? session.activePairingSessionRecord.localRole()
+                                : NrLinkBluetoothPrelude.LocalRole.INITIATOR);
         NrLinkBluetoothPipeBootstrap bootstrap =
                 NrLinkBluetoothPipeBootstrap.beginPaired(
                         normalHandoff,
-                        session.activePairingSessionRecord != null
-                                ? session.activePairingSessionRecord.localRole()
-                                : NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                        preferredReconnectRole,
                         preludeState,
                         new SecureRandom());
         byte[] localPrelude =
@@ -677,6 +762,95 @@ final class PairedWatchReconnectFlow {
                     outcome.strategyId().wireId(),
                     outcome.detail()));
             return false;
+        }
+    }
+
+    /**
+     * SERVICE_ADDED records an iOS 24A435 capture shows ahead of the 0x90 exchange
+     * on an encrypted Watch5,11 link (a pairing link; no paired reconnect with this
+     * Watch was captured). IDs are offset so none collides with terminusLink.
+     */
+    private void announceCompanionServices(int peerVersion, long peerFeatures)
+            throws Exception {
+        announceService(peerVersion, peerFeatures, 0x11, 2, "com.apple.BT.TS", 1);
+        announceService(peerVersion, peerFeatures, 0x12, 0, "CBProxy\0", 1);
+        announceService(peerVersion, peerFeatures, 0x13, 0, "com.apple.sharing.pautounlock\0", 1);
+        announceService(peerVersion, peerFeatures, 0x15, 1, "com.apple.BTLEServer.classic\0", 1);
+        announceService(peerVersion, peerFeatures, 0x16, 2, "wp.continuity\0", 0);
+        announceService(peerVersion, peerFeatures, 0x17, 0, "CLink\0", 1);
+        announceService(peerVersion, peerFeatures, 0x18, 0, "CLinkHP\0", 1);
+        announceService(peerVersion, peerFeatures, 0x19, 1, "com.apple.ep\0", 1);
+    }
+
+    private void announceService(
+            int peerVersion, long peerFeatures, int id, int type, String name, int flags)
+            throws Exception {
+        session.sendL2cap(
+                HciCodec.BT_CL_SIGNALING_CID,
+                HciCodec.buildServiceAddedPdu(
+                        peerVersion,
+                        peerFeatures,
+                        new HciCodec.BtClServiceRecord(
+                                id,
+                                type,
+                                name.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                                flags)),
+                "BT_CL SERVICE_ADDED companion id=0x" + Integer.toHexString(id));
+    }
+
+    /** Drains COMMON_SERVICES replies for the companion registrations. */
+    private void logCommonServiceReplies(int peerVersion, long peerFeatures, long windowMs)
+            throws Exception {
+        long deadline = BridgeClock.elapsedRealtime() + windowMs;
+        long remaining;
+        while ((remaining = deadline - BridgeClock.elapsedRealtime()) > 0) {
+            try {
+                HciCodec.BtClPdu reply = session.awaitBtClOpcode(
+                        HciCodec.BT_CL_SIGNALING_CID,
+                        HciCodec.BT_CL_COMMON_SERVICES,
+                        peerVersion,
+                        peerFeatures,
+                        null,
+                        remaining);
+                log("BT_CL COMPANION COMMON_SERVICES: ids=" + HciCodec.parseCommonServices(reply));
+            } catch (HostException windowElapsed) {
+                if (windowElapsed.getMessage() == null
+                        || !windowElapsed.getMessage().contains("Timed out waiting for BT_CL opcode")) {
+                    throw windowElapsed;
+                }
+                return;
+            }
+        }
+    }
+
+    private HciCodec.BtClPdu sendAndAwaitCommonServices(
+            int peerVersion,
+            long peerFeatures,
+            byte[] offerPdu,
+            String label,
+            long timeoutMs) throws Exception {
+        try {
+            session.sendL2cap(HciCodec.BT_CL_SIGNALING_CID, offerPdu, label);
+            long deadline = BridgeClock.elapsedRealtime() + timeoutMs;
+            while (true) {
+                HciCodec.BtClPdu reply = session.awaitBtClOpcode(
+                        HciCodec.BT_CL_SIGNALING_CID,
+                        HciCodec.BT_CL_COMMON_SERVICES,
+                        peerVersion,
+                        peerFeatures,
+                        offerPdu,
+                        Math.max(1L, deadline - BridgeClock.elapsedRealtime()));
+                List<Integer> ids = HciCodec.parseCommonServices(reply);
+                // A late reply for a companion registration is not our answer.
+                if (ids.isEmpty()
+                        || ids.contains(HciCodec.TERMINUS_LINK_SERVICE_ID)
+                        || ids.contains(HciCodec.TERMINUS_PAIRING_SERVICE_ID)) {
+                    return reply;
+                }
+                log("BT_CL COMPANION COMMON_SERVICES: ids=" + ids);
+            }
+        } finally {
+            HalTransportSession.wipe(offerPdu);
         }
     }
 

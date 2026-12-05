@@ -122,6 +122,7 @@ mixin BridgeCommands {
           'checkSoftwareUpdate',
           'downloadSoftwareUpdate',
           'installSoftwareUpdate',
+          'acceptSoftwareUpdateTerms',
         }.contains(method) ||
         !baseline.canQuery ||
         baseline.pair != softwareUpdate.pair ||

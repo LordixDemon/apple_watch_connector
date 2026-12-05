@@ -288,6 +288,9 @@ final class ModernIdsOutputProcessor {
                         && runner.operationalSnapshotPublished) {
                     byte[] updatePayload = event.payload();
                     try {
+                        log("SOFTWARE UPDATE MESSAGE RX: flags=" + event.flags
+                                + " isReply=" + (event.peerResponseIdentifier != null)
+                                + SoftwareUpdateCodec.describe(updatePayload) + "; other values logged=false.");
                         if (runner.softwareUpdate.receive(updatePayload, event.peerResponseIdentifier, System.currentTimeMillis())) {
                             if (runner.softwareUpdate.errorCode() != null) {
                                 log("SOFTWARE UPDATE ERROR: domain=" + runner.softwareUpdate.errorDomain()
