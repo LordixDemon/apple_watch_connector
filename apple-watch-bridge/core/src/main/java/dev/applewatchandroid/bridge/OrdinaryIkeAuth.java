@@ -366,6 +366,122 @@ final class OrdinaryIkeAuth {
         }
     }
 
+    /**
+     * Authenticates a decrypted Strategy 3 Ordinary {@code IKE_AUTH} plaintext (msgId=1, no IKE_INTERMEDIATE)
+     * and returns the responder plaintext + Child SPI pair without imposing modern X448-only cipher framing.
+     */
+    static ResponderResult authenticateDecryptedLegacyS3Request(
+            DataClass dataClass,
+            SecureRandom random,
+            AppleNetworkRelayPairingMaterial localMaterial,
+            PeerMaterial peerMaterial,
+            ResponderProfile profile,
+            byte[] initiatorSaInitPacket,
+            byte[] responderSaInitPacket,
+            IkeV2SessionCrypto.IkeSaKeys keys,
+            int firstInnerPayload,
+            byte[] requestPlaintext) {
+        if (dataClass == null
+                || random == null
+                || localMaterial == null
+                || peerMaterial == null
+                || profile == null
+                || initiatorSaInitPacket == null
+                || responderSaInitPacket == null
+                || keys == null
+                || requestPlaintext == null) {
+            throw new IllegalArgumentException(
+                    "Complete Legacy S3 ordinary responder inputs are required");
+        }
+        List<OrdinaryIkeAuthWireCodec.Payload> payloads =
+                OrdinaryIkeAuthWireCodec.parsePayloadChain(
+                        firstInnerPayload,
+                        requestPlaintext);
+        byte[] responderChildSpi = null;
+        byte[] idrBody = null;
+        byte[] signedOctets = null;
+        byte[] signature = null;
+        byte[] authBody = null;
+        byte[] plaintext = null;
+        ParsedRequest request = null;
+        try {
+            request = authenticateRequestPayloads(
+                    dataClass,
+                    localMaterial,
+                    peerMaterial,
+                    initiatorSaInitPacket,
+                    keys,
+                    null,
+                    null,
+                    0,
+                    payloads);
+            responderChildSpi =
+                    OrdinaryIkeAuthWireCodec.randomNonzeroChildSpi(random);
+            idrBody = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
+                    dataClass);
+            signedOctets =
+                    AppleIkeEd25519Auth.buildSignedOctets(
+                            responderSaInitPacket,
+                            keys.initiatorNonce,
+                            keys.skPr,
+                            idrBody);
+            signature = OrdinaryIkeAuthWireCodec.sign(
+                    localMaterial,
+                    dataClass,
+                    signedOctets);
+            authBody =
+                    AppleIkeEd25519Auth.buildAuthBody(
+                            signature);
+            plaintext =
+                    OrdinaryIkeAuthWireCodec.buildResponderPlaintext(
+                            idrBody,
+                            authBody,
+                            responderChildSpi,
+                            profile,
+                            dataClass);
+            return new ResponderResult(
+                    new byte[0],
+                    plaintext,
+                    request.initiatorChildSpi,
+                    responderChildSpi);
+        } finally {
+            if (request != null) {
+                request.destroy();
+            }
+            OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
+            OrdinaryIkeAuthWireCodec.wipe(responderChildSpi);
+            OrdinaryIkeAuthWireCodec.wipe(idrBody);
+            OrdinaryIkeAuthWireCodec.wipe(signedOctets);
+            OrdinaryIkeAuthWireCodec.wipe(signature);
+            OrdinaryIkeAuthWireCodec.wipe(authBody);
+            OrdinaryIkeAuthWireCodec.wipe(plaintext);
+        }
+    }
+
+    /** Detects whether decrypted Ordinary {@code IKE_AUTH} payloads name Class D or Class C in IDr. */
+    static DataClass detectRequestedDataClass(
+            int firstInnerPayload,
+            byte[] requestPlaintext) {
+        List<OrdinaryIkeAuthWireCodec.Payload> payloads =
+                OrdinaryIkeAuthWireCodec.parsePayloadChain(
+                        firstInnerPayload,
+                        requestPlaintext);
+        try {
+            if (payloads.size() >= 3 && payloads.get(2).type == PAYLOAD_ID_RESPONDER) {
+                byte[] idrBody = payloads.get(2).body;
+                if (Arrays.equals(idrBody, OrdinaryIkeAuthWireCodec.serviceIdentifierBody(DataClass.CLASS_C))) {
+                    return DataClass.CLASS_C;
+                }
+                if (Arrays.equals(idrBody, OrdinaryIkeAuthWireCodec.serviceIdentifierBody(DataClass.CLASS_D))) {
+                    return DataClass.CLASS_D;
+                }
+            }
+            return null;
+        } finally {
+            OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
+        }
+    }
+
     static InitiatorResult authenticateResponder(
             AppleNetworkRelayPairingMaterial localMaterial,
             PeerMaterial peerMaterial,
@@ -591,6 +707,32 @@ final class OrdinaryIkeAuth {
                 OrdinaryIkeAuthWireCodec.parsePayloadChain(
                         decrypted.firstInnerPayload,
                         decrypted.plaintext);
+        try {
+            return authenticateRequestPayloads(
+                    dataClass,
+                    localMaterial,
+                    peerMaterial,
+                    initiatorSaInitPacket,
+                    keys,
+                    initiatorIntAuth,
+                    responderIntAuth,
+                    MESSAGE_ID,
+                    payloads);
+        } finally {
+            OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
+        }
+    }
+
+    private static ParsedRequest authenticateRequestPayloads(
+            DataClass dataClass,
+            AppleNetworkRelayPairingMaterial localMaterial,
+            PeerMaterial peerMaterial,
+            byte[] initiatorSaInitPacket,
+            IkeV2SessionCrypto.IkeSaKeys keys,
+            byte[] initiatorIntAuth,
+            byte[] responderIntAuth,
+            long authMessageId,
+            List<OrdinaryIkeAuthWireCodec.Payload> payloads) {
         OrdinaryIkeAuthWireCodec.validateInitiatorPayloadTypes(payloads);
 
         byte[] encryptedIdentifier = null;
@@ -625,14 +767,20 @@ final class OrdinaryIkeAuth {
                     payloads.get(2).body,
                     dataClass);
             signedOctets =
-                    AppleIkeEd25519Auth.buildSignedOctets(
-                            initiatorSaInitPacket,
-                            keys.responderNonce,
-                            keys.skPi,
-                            payloads.get(0).body,
-                            initiatorIntAuth,
-                            responderIntAuth,
-                            MESSAGE_ID);
+                    initiatorIntAuth != null && responderIntAuth != null
+                            ? AppleIkeEd25519Auth.buildSignedOctets(
+                                    initiatorSaInitPacket,
+                                    keys.responderNonce,
+                                    keys.skPi,
+                                    payloads.get(0).body,
+                                    initiatorIntAuth,
+                                    responderIntAuth,
+                                    authMessageId)
+                            : AppleIkeEd25519Auth.buildSignedOctets(
+                                    initiatorSaInitPacket,
+                                    keys.responderNonce,
+                                    keys.skPi,
+                                    payloads.get(0).body);
             if (!AppleIkeEd25519Auth.verifyAuthBody(
                     peerMaterial.publicEd25519(
                             dataClass),
@@ -671,7 +819,6 @@ final class OrdinaryIkeAuth {
             OrdinaryIkeAuthWireCodec.wipe(identityUuid);
             OrdinaryIkeAuthWireCodec.wipe(signedOctets);
             OrdinaryIkeAuthWireCodec.wipe(initiatorChildSpi);
-            OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
         }
     }
 
@@ -840,6 +987,49 @@ final class OrdinaryIkeAuth {
             return classCPublicEd25519;
         }
 
+        static PeerMaterial fromLegacyPairingPayloads(
+                byte[] identityPayload,
+                byte[] classDPublicKeysPayload64,
+                byte[] classCPublicKeysPayload64) {
+            OrdinaryIkeAuthWireCodec.requireLength(
+                    "peer legacy identity pairing payload",
+                    identityPayload,
+                    AppleNetworkRelayPairingMaterial.IDENTITY_PAYLOAD_LENGTH);
+            byte[][] classD = parseLegacyPublicKeysPayload("Class-D", classDPublicKeysPayload64);
+            byte[][] classC = classCPublicKeysPayload64 == null
+                    ? null
+                    : parseLegacyPublicKeysPayload("Class-C", classCPublicKeysPayload64);
+            byte[] identityUuid = Arrays.copyOfRange(identityPayload, 0, 16);
+            byte[] identityPublic = Arrays.copyOfRange(identityPayload, 16, 48);
+            try {
+                return new PeerMaterial(
+                        identityUuid,
+                        identityPublic,
+                        classD[0],
+                        classD[1],
+                        classC == null ? null : classC[0],
+                        classC == null ? null : classC[1]);
+            } finally {
+                OrdinaryIkeAuthWireCodec.wipe(identityUuid);
+                OrdinaryIkeAuthWireCodec.wipe(identityPublic);
+                OrdinaryIkeAuthWireCodec.wipe(classD[0]);
+                OrdinaryIkeAuthWireCodec.wipe(classD[1]);
+                if (classC != null) {
+                    OrdinaryIkeAuthWireCodec.wipe(classC[0]);
+                    OrdinaryIkeAuthWireCodec.wipe(classC[1]);
+                }
+            }
+        }
+
+        private static byte[][] parseLegacyPublicKeysPayload(String label, byte[] payload) {
+            int expected = AppleNetworkRelayPairingMaterial.RAW_KEY_LENGTH * 2;
+            OrdinaryIkeAuthWireCodec.requireLength("peer legacy " + label + " public-key payload", payload, expected);
+            return new byte[][]{
+                    Arrays.copyOfRange(payload, 0, 32),
+                    Arrays.copyOfRange(payload, 32, 64)
+            };
+        }
+
         private static byte[][] parsePublicKeysPayload(
                 String label,
                 byte[] payload) {
@@ -904,6 +1094,34 @@ final class OrdinaryIkeAuth {
                 int deviceType,
                 boolean keysAfterFirstUnlock,
                 boolean alwaysOnWifi) {
+            this(addresses, localPrelude, deviceName, buildVersion, idsDeviceId,
+                    deviceType, keysAfterFirstUnlock, alwaysOnWifi, false);
+        }
+
+        static ResponderProfile createLegacyS3(
+                AppleNetworkRelayInnerAddresses addresses,
+                byte[] localPrelude,
+                String deviceName,
+                String buildVersion,
+                String idsDeviceId,
+                int deviceType,
+                boolean keysAfterFirstUnlock,
+                boolean alwaysOnWifi) {
+            return new ResponderProfile(
+                    addresses, localPrelude, deviceName, buildVersion, idsDeviceId,
+                    deviceType, keysAfterFirstUnlock, alwaysOnWifi, true);
+        }
+
+        private ResponderProfile(
+                AppleNetworkRelayInnerAddresses addresses,
+                byte[] localPrelude,
+                String deviceName,
+                String buildVersion,
+                String idsDeviceId,
+                int deviceType,
+                boolean keysAfterFirstUnlock,
+                boolean alwaysOnWifi,
+                boolean allowLegacyOobPrelude) {
             if (addresses == null
                     || deviceType < 0
                     || deviceType > 0xff) {
@@ -917,13 +1135,14 @@ final class OrdinaryIkeAuth {
                     NrLinkBluetoothPrelude.EXACT_ENCODED_LENGTH);
             NrLinkBluetoothPrelude.Parsed parsed =
                     NrLinkBluetoothPrelude.parse(localPrelude);
-            if ((parsed.state
-                    != NrLinkBluetoothPrelude.PairingState
-                    .MODERN_PAIRING_KEY_CONFIRMATION
-                    && parsed.state
-                    != NrLinkBluetoothPrelude.PairingState
-                    .HAS_COMPLETED_PAIRING)
-                    || parsed.usesTls()) {
+            boolean stateOk = parsed.state
+                    == NrLinkBluetoothPrelude.PairingState.MODERN_PAIRING_KEY_CONFIRMATION
+                    || parsed.state
+                    == NrLinkBluetoothPrelude.PairingState.HAS_COMPLETED_PAIRING
+                    || (allowLegacyOobPrelude && (
+                            parsed.state == NrLinkBluetoothPrelude.PairingState.PAIR_WITH_OOB_KEY
+                            || parsed.state == NrLinkBluetoothPrelude.PairingState.PAIR_WITH_OOB_KEY_OR_IDS_KEYS));
+            if (!stateOk || parsed.usesTls()) {
                 throw new IllegalArgumentException(
                         "Responder prelude does not select "
                                 + "ordinary IPsec");

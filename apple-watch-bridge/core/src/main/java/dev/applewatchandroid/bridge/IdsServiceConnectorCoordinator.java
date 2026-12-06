@@ -576,6 +576,9 @@ final class IdsServiceConnectorCoordinator
 
         byte[] requestUuid =
                 randomNormalUuid();
+        if (IdsIpsecServiceRoute.CONTROL_SERVICE.equals(route.service)) {
+            yieldSimultaneousOpen(requestUuid);
+        }
         String endpointIdentifier =
                 connector.endpointIdentifier(
                         dataClass(
@@ -1319,6 +1322,19 @@ final class IdsServiceConnectorCoordinator
                     "IDS service route is not canonical");
         }
         return route;
+    }
+
+    /**
+     * When both sides open the control service at once, the larger request UUID
+     * survives. Watch5,11 never answered our request when ours won, which left
+     * no control channel at all, so use the smallest valid prefix and let the
+     * Watch's connection win. The first four bytes must not all be zero.
+     */
+    static void yieldSimultaneousOpen(byte[] requestUuid) {
+        requestUuid[0] = 0;
+        requestUuid[1] = 0;
+        requestUuid[2] = 0;
+        requestUuid[3] = 1;
     }
 
     byte[] randomNormalUuid() {

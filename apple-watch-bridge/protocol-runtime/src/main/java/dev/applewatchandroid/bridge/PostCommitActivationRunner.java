@@ -481,11 +481,20 @@ final class PostCommitActivationRunner {
             if (!advertised && observedVersion == null) return List.of();
             int peerMaxPairingVersion = observedVersion != null
                     ? observedVersion : session.activeWatchSetupMetadata.pairingVersion;
+            boolean isLegacyS3 = session.activePairingSessionRecord.pairingStrategy()
+                    == dev.applewatchandroid.bridge.spi.PairingStrategyId.DIRECT_IPSEC_S3;
             AppleWatchInitialSetupIdsAdapter adapter = advertised
                     ? new AppleWatchInitialSetupIdsAdapter(session.activePairingSessionRecord.transitionCounter(),
                             session.activeWatchSetupIdentifier, session.activeWatchSetupMetadata, peerMaxPairingVersion)
-                    : new AppleWatchInitialSetupIdsAdapter(session.activePairingSessionRecord.transitionCounter(),
-                            session.activePairingSessionRecord.peerProductType(), peerMaxPairingVersion);
+                    : (isLegacyS3
+                            ? AppleWatchInitialSetupIdsAdapter.forLegacyS3(
+                                    session.activePairingSessionRecord.transitionCounter(),
+                                    session.activePairingSessionRecord.peerProductType(),
+                                    peerMaxPairingVersion)
+                            : new AppleWatchInitialSetupIdsAdapter(
+                                    session.activePairingSessionRecord.transitionCounter(),
+                                    session.activePairingSessionRecord.peerProductType(),
+                                    peerMaxPairingVersion));
             adapter.useProfile(session.companionProfile());
             List<AppleWatchInitialSetupIdsAdapter.Action> actions =
                     adapter.startAfterIdsDataReady();

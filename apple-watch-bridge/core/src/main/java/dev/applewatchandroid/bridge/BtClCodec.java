@@ -13,6 +13,10 @@ import java.util.TimeZone;
  */
 final class BtClCodec {
     private static final int WATCH_BT_CL_FEATURES = 0x00001521;
+    static final int APPLE_IOS_BT_CL_FEATURES = 0x00001533;
+    private static final byte[] PIPE_CAPABILITY_EXCHANGE_PAYLOAD = new byte[]{
+            0x4C, 0x00, 0x65, 0x00, 0x00, 0x1B, 0x14, 0x00
+    };
     private static final int WATCH_BT_CL_EXTENDED_FEATURES = 0x00000000;
     private static final int WATCH_BT_CL_EXTENDED_FEATURES_V8 = 0x00000001;
     private static final int BT_CL_MAX_SERVICES = 24;
@@ -23,15 +27,36 @@ final class BtClCodec {
             "com.apple.terminusLink\0".getBytes(StandardCharsets.UTF_8);
     private static final byte[] IDS_BT_LINK_NAME =
             "com.apple.ids\0".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] WP_NEARBY_NAME =
+            "wp.nearby\0".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] CLINK_NAME =
+            "CLink\0".getBytes(StandardCharsets.UTF_8);
 
     private BtClCodec() {
     }
 
     static byte[] buildBtClVersionPdu() {
+        return buildBtClVersionPdu(WATCH_BT_CL_FEATURES);
+    }
+
+    static byte[] buildBtClVersionPdu(int localFeatures) {
         byte[] payload = new byte[5];
         payload[0] = (byte) HciCodec.BT_CL_CURRENT_VERSION;
-        HciCodec.putLe32(payload, 1, WATCH_BT_CL_FEATURES);
+        HciCodec.putLe32(payload, 1, localFeatures);
         return encodeBtCl(HciCodec.BT_CL_CURRENT_VERSION, HciCodec.BT_CL_VERSION_INFO, payload);
+    }
+
+    /**
+     * Builds the iOS {@code bluetoothd} {@code 0x90} pipe capability exchange PDU
+     * ({@code 90 08 00 4C 00 65 00 00 1B 14 00} at {@code peerVersion >= 8}) sent on
+     * encrypted links before ScalablePipe endpoints are accepted by {@code Watch5,11}.
+     */
+    static byte[] buildPipeCapabilityExchangePdu(int peerVersion, long peerFeatures) {
+        return encodeBtCl(
+                peerVersion,
+                peerFeatures,
+                HciCodec.BT_CL_PIPE_CAPABILITY_EXCHANGE,
+                PIPE_CAPABILITY_EXCHANGE_PAYLOAD);
     }
 
     static byte[] buildRemoteServicesPdu(int peerVersion) {
@@ -507,6 +532,27 @@ final class BtClCodec {
                 HciCodec.IDS_BT_LINK_SERVICE_ID,
                 HciCodec.BT_CL_COMPANION_SERVICE_TYPE,
                 IDS_BT_LINK_NAME,
+                HciCodec.BT_CL_SERVICE_FLAG_ERTM);
+    }
+
+    /**
+     * [EXPERIMENTAL LEGACY] Service record for {@code wp.nearby}, byte-for-byte from a real
+     * iPhone capture: {@code serviceType=0x02}, non-ERTM. See {@link HciCodec#WP_NEARBY_SERVICE_ID}.
+     */
+    static HciCodec.BtClServiceRecord wpNearbyService() {
+        return new HciCodec.BtClServiceRecord(
+                HciCodec.WP_NEARBY_SERVICE_ID,
+                HciCodec.WP_NEARBY_SERVICE_TYPE,
+                WP_NEARBY_NAME,
+                0);
+    }
+
+    /** [EXPERIMENTAL LEGACY] Service record for {@code CLink\0} (type=0, ERTM, id=0x0007). */
+    static HciCodec.BtClServiceRecord clinkService() {
+        return new HciCodec.BtClServiceRecord(
+                HciCodec.CLINK_SERVICE_ID,
+                HciCodec.CLINK_SERVICE_TYPE,
+                CLINK_NAME,
                 HciCodec.BT_CL_SERVICE_FLAG_ERTM);
     }
 

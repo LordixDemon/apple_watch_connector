@@ -78,7 +78,7 @@ class ProtocolHost {
     static final long COMMAND_TIMEOUT_MS = 5_000;
     static final long SCAN_TIMEOUT_MS = 60_000;
     static final long CONNECT_TIMEOUT_MS = 10_000;
-    static final long BT_CL_TIMEOUT_MS = 5_000;
+    static final long BT_CL_TIMEOUT_MS = 8_000;
     /** Window the Watch gets to answer the activation permit with ProxyActivation. */
     static final long ACTIVATION_REQUEST_GRACE_MS = 20_000;
     /** Window for collecting competing Apple proximity beacons before locking one. */

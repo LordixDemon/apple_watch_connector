@@ -1,5 +1,6 @@
 package dev.applewatchandroid.bridge.strategy;
 
+import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
 import dev.applewatchandroid.bridge.transport.HciTransport;
 import dev.applewatchandroid.bridge.transport.L2capChannelMux;
@@ -41,6 +42,7 @@ public final class StrategySessionContext implements AutoCloseable {
     private final long postSmpWindowMs;
     private byte[] opticalOobKey16;
     private byte[] localIdsPublicBundle;
+    private BridgeCoreCodecs.LegacyS3NormalLinkHandoff legacyS3Handoff;
     private boolean closed;
 
     public StrategySessionContext(
@@ -221,12 +223,35 @@ public final class StrategySessionContext implements AutoCloseable {
         return postSmpWindowMs;
     }
 
+    public void setLegacyS3NormalLinkHandoff(BridgeCoreCodecs.LegacyS3NormalLinkHandoff handoff) {
+        if (closed) {
+            if (handoff != null) {
+                handoff.close();
+            }
+            throw new IllegalStateException("StrategySessionContext is closed");
+        }
+        if (this.legacyS3Handoff != null && this.legacyS3Handoff != handoff) {
+            this.legacyS3Handoff.close();
+        }
+        this.legacyS3Handoff = handoff;
+    }
+
+    public BridgeCoreCodecs.LegacyS3NormalLinkHandoff takeLegacyS3NormalLinkHandoff() {
+        BridgeCoreCodecs.LegacyS3NormalLinkHandoff handoff = this.legacyS3Handoff;
+        this.legacyS3Handoff = null;
+        return handoff;
+    }
+
     @Override
     public void close() {
         if (closed) {
             return;
         }
         closed = true;
+        if (legacyS3Handoff != null) {
+            legacyS3Handoff.close();
+            legacyS3Handoff = null;
+        }
         if (opticalOobKey16 != null) {
             Arrays.fill(opticalOobKey16, (byte) 0);
             opticalOobKey16 = null;

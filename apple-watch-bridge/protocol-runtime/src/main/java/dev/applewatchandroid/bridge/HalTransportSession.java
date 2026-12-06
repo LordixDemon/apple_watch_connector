@@ -104,8 +104,14 @@ final class HalTransportSession {
 
     CompanionProtocolProfile companionProfile() {
         if (idsSession.activeIdsBridge != null) return idsSession.activeIdsBridge.ids().profile();
-        Integer maximum = activeWatchSetupMetadata != null ? activeWatchSetupMetadata.pairingVersion
-                : activePairingSessionRecord == null ? null : activePairingSessionRecord.observedPeerMaximum();
+        if (activePairingSessionRecord != null
+                && activePairingSessionRecord.pairingStrategy()
+                        == dev.applewatchandroid.bridge.spi.PairingStrategyId.DIRECT_IPSEC_S3) {
+            return CompanionProtocolProfile.IOS_LEGACY_S3;
+        }
+        Integer maximum = activeWatchSetupMetadata != null
+                ? Integer.valueOf(activeWatchSetupMetadata.pairingVersion)
+                : (activePairingSessionRecord == null ? null : activePairingSessionRecord.observedPeerMaximum());
         if (maximum != null) return CompanionProtocolProfile.forPeerMaximum(maximum);
         String build = activePairingSessionRecord == null ? null : activePairingSessionRecord.peerBuildVersion();
         return build != null && build.startsWith("24") ? CompanionProtocolProfile.IOS_27_0_1 : CompanionProtocolProfile.IOS_26_6;
@@ -1087,8 +1093,15 @@ final class HalTransportSession {
         }
     }
 
+    private volatile HciCodec.AdvertisingReport experimentalTarget;
+
     void runExperimentalLegacyPairing(HciCodec.AdvertisingReport target) throws Exception {
+        this.experimentalTarget = target;
         btClTransport.runExperimentalLegacyPairing(target);
+    }
+
+    HciCodec.AdvertisingReport experimentalTarget() {
+        return experimentalTarget;
     }
 
     HciCodec.BtClPdu awaitBtClOpcode(
@@ -1155,6 +1168,24 @@ final class HalTransportSession {
                 peerFeatures,
                 retransmitPdu,
                 normalHandoff);
+    }
+
+    HciCodec.BtClPdu awaitBtClOpcode(
+            int destinationCid,
+            int opcode,
+            int peerVersion,
+            long peerFeatures,
+            byte[] retransmitPdu,
+            long timeoutMs)
+            throws Exception {
+        return btClTransport.awaitBtClOpcode(
+                destinationCid,
+                opcode,
+                peerVersion,
+                peerFeatures,
+                retransmitPdu,
+                null,
+                timeoutMs);
     }
 
     void failOnPostSmpPdu(

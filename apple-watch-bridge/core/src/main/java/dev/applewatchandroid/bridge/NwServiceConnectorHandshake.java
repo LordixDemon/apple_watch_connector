@@ -417,6 +417,9 @@ final class NwServiceConnectorHandshake
                                     item.request,
                                     item.serviceAllowed));
                 } else {
+                    IdsServiceConnectorCoordinator.diagnose("rejecting incoming service="
+                            + item.request.serviceName + " reason=" + verification
+                            + " after key probe");
                     results.add(
                             rejectIncoming(
                                     false));
@@ -620,6 +623,10 @@ final class NwServiceConnectorHandshake
                         && compareUnsignedUuid(
                         outgoingNormal.requestUuid,
                         request.requestUuid) <= 0;
+        if (outgoingNormal != null) {
+            IdsServiceConnectorCoordinator.diagnose("simultaneous open service=" + request.serviceName
+                    + " winner=" + (cancelOutgoing ? "watch" : "us") + "; identifiers logged=false");
+        }
         if (outgoingNormal != null
                 && !cancelOutgoing) {
             return rejectIncoming(

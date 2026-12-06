@@ -58,6 +58,9 @@ apple-watch-bridge/*/bin/
 !/docs/live-20261005-sync/*.md
 !/docs/live-20261006-optical-pairing/
 /docs/live-20261006-optical-pairing/*
+!/docs/live-20261203-iphone-capture/
+/docs/live-20261203-iphone-capture/*
+!/docs/live-20261203-iphone-capture/*.md
 !/docs/live-20261006-optical-pairing/*.md
 /release/
 /research-tools/

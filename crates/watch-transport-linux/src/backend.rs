@@ -482,7 +482,8 @@ impl LinuxBackend {
                 method @ ("querySoftwareUpdate"
                 | "checkSoftwareUpdate"
                 | "downloadSoftwareUpdate"
-                | "installSoftwareUpdate"),
+                | "installSoftwareUpdate"
+                | "acceptSoftwareUpdateTerms"),
             ) => {
                 let state = self.state.lock().unwrap();
                 let Some(epoch) = state.transport_epoch.as_deref() else {
@@ -515,10 +516,10 @@ impl LinuxBackend {
                         }
                         format!(
                             "{}:{build}",
-                            if method == "downloadSoftwareUpdate" {
-                                "UPDATE_DOWNLOAD"
-                            } else {
-                                "UPDATE_INSTALL"
+                            match method {
+                                "downloadSoftwareUpdate" => "UPDATE_DOWNLOAD",
+                                "acceptSoftwareUpdateTerms" => "UPDATE_TERMS",
+                                _ => "UPDATE_INSTALL",
                             }
                         )
                     }

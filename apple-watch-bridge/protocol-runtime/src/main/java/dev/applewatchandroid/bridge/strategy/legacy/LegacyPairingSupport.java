@@ -67,6 +67,51 @@ public final class LegacyPairingSupport {
                     + " skips GATT NANO control write; proceeding directly to BLE SMP.");
         }
 
+        // 2026-12-03: a real iPhone negotiates and opens BT_CL's `wp.nearby` service *before*
+        // SMP pairing starts (captured on Watch5,11 21S651 + iPhone 11). Note: sysdiagnose proof
+        // later established that the iPhone host registers all BT_CL services itself via
+        // REMOTE_SERVICES / SERVICE_ADDED and the Watch never initiates service discovery (it only
+        // replies COMMON_SERVICES). Still, mirroring `wp.nearby` pre-SMP is benign and matches
+        // the capture timeline; we also do a quick non-blocking poll to log any Watch hello PDU.
+        // created here and reused (not re-exchanging VERSION_INFO) for the post-SMP negotiation
+        // below, matching the real capture's single BT_CL signaling session for the whole
+        // connection. Best-effort: if the Watch doesn't cooperate, log and continue to SMP exactly
+        // as before this change -- this step must never be able to make pairing worse.
+        BtClControlPlane btcl = new BtClControlPlane(ctx.mux());
+        boolean btClVersionExchanged = false;
+        // Gated on strategyId (not offerTerminusLink): this is the real iPhone's observed S3
+        // pre-SMP behavior specifically, independent of which service S3 goes on to negotiate
+        // post-SMP (-Dwatch.s3.offerIds flips that choice without touching this step). S1/S2's
+        // own, separately-implemented pre-SMP behavior is left untouched.
+        if (strategyId == PairingStrategyId.DIRECT_IPSEC_S3) {
+            try {
+                btcl.exchangeVersion(ctx.btClTimeoutMs());
+                btClVersionExchanged = true;
+                List<Integer> preSmpCommon = btcl.negotiateServices(
+                        List.of(BridgeCoreCodecs.wpNearbyService()), ctx.btClTimeoutMs());
+                if (preSmpCommon.contains(BridgeCoreCodecs.WP_NEARBY_SERVICE_ID)) {
+                    btcl.openChannel(
+                            BridgeCoreCodecs.WP_NEARBY_SERVICE_ID,
+                            BridgeCoreCodecs.WP_NEARBY_LOCAL_CID,
+                            false,
+                            ctx.btClTimeoutMs());
+                    byte[] wpHello = ctx.mux().pollDynamicCidPdu(
+                            BridgeCoreCodecs.WP_NEARBY_LOCAL_CID, 150L, "BT_CL wp.nearby hello");
+                    if (wpHello != null) {
+                        Arrays.fill(wpHello, (byte) 0);
+                        ctx.ui().log("[EXPERIMENTAL LEGACY] BT_CL wp.nearby Watch hello RX: len=" + wpHello.length);
+                    }
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] BT_CL wp.nearby PASS (pre-SMP, iPhone-mirrored)");
+                } else {
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] BT_CL wp.nearby not in common=" + preSmpCommon);
+                }
+            } catch (Exception preSmpBtClFailure) {
+                String reason = preSmpBtClFailure.getMessage();
+                ctx.ui().log("[EXPERIMENTAL LEGACY] BT_CL wp.nearby (pre-SMP) failed, continuing to SMP: "
+                        + (reason != null ? reason : preSmpBtClFailure.getClass().getSimpleName()));
+            }
+        }
+
         byte[] opticalKey = ctx.copyOpticalOobKey16();
         SmpAuthMode authMode = opticalKey != null
                 ? new SmpAuthMode.LeScOob(opticalKey)
@@ -93,11 +138,15 @@ public final class LegacyPairingSupport {
             persistedRecord = buildAndPersistLegacySessionRecord(ctx, strategyId, initialLinkKind, bond);
             sessionPersisted = persistedRecord != null;
 
-            BtClControlPlane btcl = new BtClControlPlane(ctx.mux());
-            btcl.exchangeVersion(ctx.btClTimeoutMs());
+            if (!btClVersionExchanged) {
+                btcl.exchangeVersion(ctx.btClTimeoutMs());
+            }
 
             List<BridgeCoreCodecs.BtClService> offered = offerTerminusLink
-                    ? List.of(BridgeCoreCodecs.terminusLinkService(), BridgeCoreCodecs.idsBtLinkService())
+                    ? List.of(
+                            BridgeCoreCodecs.terminusLinkService(),
+                            BridgeCoreCodecs.terminusPairingService(),
+                            BridgeCoreCodecs.idsBtLinkService())
                     : List.of(BridgeCoreCodecs.idsBtLinkService());
             List<Integer> common = btcl.negotiateServices(offered, ctx.btClTimeoutMs());
 
@@ -118,7 +167,7 @@ public final class LegacyPairingSupport {
                         ctx.btClTimeoutMs());
                 idsLinkOpened = true;
                 LegacyOobkIkeHandshake.PreludeOutcome prelude =
-                        LegacyOobkIkeHandshake.runFreshPrelude(ctx, ch);
+                        LegacyOobkIkeHandshake.runFreshPrelude(ctx, ch, bond);
                 terminusReconciled = prelude.reconciledStateName();
                 terminusRole = prelude.localRole();
             } else if (common.contains(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID)) {
@@ -851,7 +900,8 @@ public final class LegacyPairingSupport {
         }
         try {
             int value = 0;
-            for (char c : digits) {
+            for (int i = 0; i < 6; i++) {
+                char c = digits[i];
                 if (c < '0' || c > '9') {
                     throw new HostException("PIN input must contain six ASCII digits");
                 }

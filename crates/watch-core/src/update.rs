@@ -55,7 +55,15 @@ pub struct Observation {
     pub progress: Option<f64>,
     pub stalled: bool,
     pub terms_accepted: bool,
+    #[serde(default)]
+    pub terms_available: bool,
+    #[serde(default)]
+    pub terms_requests: u64,
     pub error_code: Option<i64>,
+    #[serde(default)]
+    pub error_domain: Option<String>,
+    #[serde(default)]
+    pub error_diagnostic: Option<String>,
 }
 
 impl Observation {
@@ -124,7 +132,11 @@ mod tests {
             progress: None,
             stalled: false,
             terms_accepted: false,
+            terms_available: false,
+            terms_requests: 0,
             error_code: None,
+            error_domain: None,
+            error_diagnostic: None,
         };
         assert!(!state.valid());
         state.installed_build = state.target_build.clone();

@@ -4,6 +4,7 @@ import dev.applewatchandroid.bridge.BridgeClock;
 import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.HostException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -323,7 +324,12 @@ public final class BtClControlPlane {
         List<BridgeCoreCodecs.BtClService> remoteList = BridgeCoreCodecs.parseBtClRemoteServices(frame);
         List<Integer> common = new ArrayList<>();
         Set<Integer> seen = new HashSet<>();
+        StringBuilder desc = new StringBuilder();
         for (BridgeCoreCodecs.BtClService svc : remoteList) {
+            if (desc.length() > 0) {
+                desc.append(", ");
+            }
+            desc.append(formatServiceMeta(svc));
             if (localIds.contains(svc.serviceId()) && seen.add(svc.serviceId())) {
                 common.add(svc.serviceId());
                 removedPeerServices.remove(svc.serviceId());
@@ -332,7 +338,7 @@ public final class BtClControlPlane {
             }
         }
         sendCommonServicesReply(common);
-        mux.transport().log("BT_CL WATCH REMOTE_SERVICES intersected common=" + common);
+        mux.transport().log("BT_CL WATCH REMOTE_SERVICES=[" + desc + "] common=" + common);
         return List.copyOf(common);
     }
 
@@ -348,9 +354,22 @@ public final class BtClControlPlane {
                     svc.serviceId(), new ServiceNegotiation(svc.ertm(), svc.fcs()));
         }
         sendCommonServicesReply(common);
-        mux.transport().log("BT_CL WATCH SERVICE_ADDED id=0x"
-                + Integer.toHexString(svc.serviceId()) + " fcs=" + svc.fcs());
+        mux.transport().log("BT_CL WATCH SERVICE_ADDED " + formatServiceMeta(svc) + " common=" + common);
         return common;
+    }
+
+    private static String formatServiceMeta(BridgeCoreCodecs.BtClService svc) {
+        String rawName = svc.name() != null
+                ? new String(svc.name(), StandardCharsets.UTF_8).replace("\0", "")
+                : "<null>";
+        return String.format(
+                Locale.US,
+                "0x%04X(%s,type=%d,flags=0x%02X,fcs=%s)",
+                svc.serviceId(),
+                rawName,
+                svc.serviceType(),
+                svc.flags(),
+                svc.fcs());
     }
 
     private void sendCommonServicesReply(List<Integer> commonIds) throws Exception {
@@ -401,6 +420,14 @@ public final class BtClControlPlane {
             } finally {
                 Arrays.fill(confirm, (byte) 0);
             }
+            return true;
+        }
+        if (frame.opcode() == 0x90 || (frame.opcode() >= 0x70 && frame.opcode() <= 0x72)) {
+            mux.transport().log(String.format(
+                    Locale.US,
+                    "BT_CL CONTROL RX: opcode=0x%02X len=%d",
+                    frame.opcode(),
+                    frame.payload().length));
             return true;
         }
         return false;

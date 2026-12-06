@@ -258,6 +258,30 @@ final class AppleNetworkRelayPairingMaterial {
         return classC.publicKeysPayload();
     }
 
+    byte[] classDPublicKeysLegacyPayload() {
+        requireLive();
+        return classD.legacyPublicKeysPayload();
+    }
+
+    byte[] classCPublicKeysLegacyPayload() {
+        requireLive();
+        return classC.legacyPublicKeysPayload();
+    }
+
+    static byte[] generateLegacyPublicKeysPayload(
+            SecureRandom random) {
+        if (random == null) {
+            throw new IllegalArgumentException(
+                    "SecureRandom is required");
+        }
+        DataClassMaterial ephemeral = DataClassMaterial.generate(random);
+        try {
+            return ephemeral.legacyPublicKeysPayload();
+        } finally {
+            ephemeral.destroy();
+        }
+    }
+
     byte[] calculateIdentitySharedSecret(
             byte[] peerPublicX25519) {
         requireLive();
@@ -335,7 +359,7 @@ final class AppleNetworkRelayPairingMaterial {
         }
     }
 
-    private static byte[] buildModernPublicKeysPayload(
+    static byte[] buildModernPublicKeysPayload(
             byte[] publicEd25519,
             byte[] publicX25519) {
         requireRawKey(
@@ -663,6 +687,14 @@ final class AppleNetworkRelayPairingMaterial {
             return buildModernPublicKeysPayload(
                     publicEd25519,
                     publicX25519);
+        }
+
+        byte[] legacyPublicKeysPayload() {
+            requireLive();
+            byte[] output = new byte[RAW_KEY_LENGTH * 2];
+            System.arraycopy(publicEd25519, 0, output, 0, RAW_KEY_LENGTH);
+            System.arraycopy(publicX25519, 0, output, RAW_KEY_LENGTH, RAW_KEY_LENGTH);
+            return output;
         }
 
         byte[] calculateSharedSecret(

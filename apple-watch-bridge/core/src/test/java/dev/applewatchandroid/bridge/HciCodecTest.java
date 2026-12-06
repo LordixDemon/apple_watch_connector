@@ -206,6 +206,12 @@ public final class HciCodecTest {
                         0x0041,
                         HciCodec.BT_CL_SIGNALING_CID,
                         HciCodec.buildBtClVersionPdu()));
+        assertArrayEquals(
+                new byte[]{0x09, 0x05, 0x0B, 0x33, 0x15, 0x00, 0x00},
+                HciCodec.buildBtClVersionPdu(HciCodec.APPLE_IOS_BT_CL_FEATURES));
+        assertArrayEquals(
+                new byte[]{(byte) 0x90, 0x08, 0x00, 0x4C, 0x00, 0x65, 0x00, 0x00, 0x1B, 0x14, 0x00},
+                HciCodec.buildPipeCapabilityExchangePdu(11, 0x18B3L));
     }
 
     @Test

@@ -80,6 +80,22 @@ public final class BluetoothSmpCodec {
     }
 
     /**
+     * [EXPERIMENTAL LEGACY] Initiator Pairing Request mirroring a real iPhone (iOS 27) against a
+     * Watch5,11: KeyboardDisplay, bond+MITM+SC+CT2, key distribution EncKey|IdKey|LinkKey.
+     * Measured from a live iPhone HCI capture ({@code 01 04 00 2D 10 0B 0B}).
+     */
+    public static PairingFeatures createIphoneLikePasskeyPairingRequest() {
+        return new PairingFeatures(
+                PAIRING_REQUEST,
+                IO_CAPABILITY_KEYBOARD_DISPLAY,
+                OOB_DATA_NOT_PRESENT,
+                AUTH_SC_MITM_BOND_CT2,
+                MAXIMUM_ENCRYPTION_KEY_SIZE,
+                0x0B,
+                0x0B);
+    }
+
+    /**
      * [EXPERIMENTAL LEGACY] Initiator Pairing Request for manual 6-digit passkey entry
      * (Watch displays passcode, companion acts as KeyboardOnly). Omits BT 5.1+ {@code CT2}
      * bit so Bluetooth 4.0–4.2 Apple Watches do not reject with Invalid Parameters.

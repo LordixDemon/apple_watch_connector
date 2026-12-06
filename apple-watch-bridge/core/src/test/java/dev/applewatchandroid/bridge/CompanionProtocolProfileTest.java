@@ -7,6 +7,8 @@ import static org.junit.Assert.*;
 
 public class CompanionProtocolProfileTest {
     @Test public void selectionUsesPeerProtocolNotModelAndRejectsUnverifiedFutureVersions() {
+        assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, CompanionProtocolProfile.forPeerMaximum(21));
+        assertTrue(CompanionProtocolProfile.IOS_LEGACY_S3.accepts(21));
         assertEquals(CompanionProtocolProfile.IOS_26_6, CompanionProtocolProfile.forPeerMaximum(25));
         assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerMaximum(26));
         assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerMaximum(27));
@@ -56,5 +58,23 @@ public class CompanionProtocolProfileTest {
         assertFalse(values.contains("d2f9b521-e715-4a96-94f9-19c209511ee5"));
         assertFalse(values.contains("704c505e-d459-42a9-b3b1-81b4cfa5911d"));
         assertEquals(345, CompanionProtocolProfile.IOS_26_6.capabilities().length);
+    }
+
+    @Test public void legacyS3DeferredProductStartsAndValidatesObservedSnapshot() {
+        var adapter = AppleWatchInitialSetupIdsAdapter.forLegacyS3(1L, null, 21);
+        adapter.useProfile(CompanionProtocolProfile.IOS_LEGACY_S3);
+        var actions = adapter.startAfterIdsDataReady();
+        assertEquals(1, actions.size());
+        assertEquals(AppleWatchInitialSetupIdsAdapter.ActionType.SEND_COMPATIBILITY_STATE, actions.get(0).type);
+        var msg = actions.get(0).compatibilityMessage(CompanionProtocolProfile.IOS_LEGACY_S3);
+        try {
+            assertEquals(Integer.valueOf(17), msg.phonePairingProtocolVersionMin);
+            assertEquals(Integer.valueOf(26), msg.phonePairingProtocolVersionMax);
+        } finally {
+            msg.destroy();
+        }
+        var watchId = WatchPairingIdentity.deferredLegacyS3();
+        assertTrue(watchId.acceptSnapshot("Watch5,11", "MKT93", 0x1234L));
+        assertFalse(watchId.acceptSnapshot("Watch5,12", "MKT93", 0x1234L));
     }
 }

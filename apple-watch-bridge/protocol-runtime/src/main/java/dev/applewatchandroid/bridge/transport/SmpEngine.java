@@ -90,6 +90,12 @@ public final class SmpEngine {
         byte[] peerIrk = null;
         byte[] peerIdentityAddr = null;
         byte[] localIrk = null;
+        byte[] dhKey = null;
+        byte[] macKey = null;
+        byte[] finalNa = null;
+        byte[] finalNb = null;
+        byte[] localPubKey = null;
+        byte[] peerPubKey = null;
         byte[] bondSecretRecord = null;
         int responderEdiv = 0;
         int peerIdentityAddrType = -1;
@@ -134,6 +140,7 @@ public final class SmpEngine {
             int encryptionKeySize = Math.min(request.maximumEncryptionKeySize, response.maximumEncryptionKeySize);
 
             if (effectiveSc) {
+                byte[][] capturedScMaterial = new byte[6][];
                 longTermKey = performLeScAuthentication(
                         mode,
                         request,
@@ -143,7 +150,14 @@ public final class SmpEngine {
                         passkeyProvider,
                         numericApprover,
                         responseTimeoutMs,
-                        userInputTimeoutMs);
+                        userInputTimeoutMs,
+                        capturedScMaterial);
+                dhKey = capturedScMaterial[0];
+                macKey = capturedScMaterial[1];
+                finalNa = capturedScMaterial[2];
+                finalNb = capturedScMaterial[3];
+                localPubKey = capturedScMaterial[4];
+                peerPubKey = capturedScMaterial[5];
                 transport.startLeEncryption(new byte[RAND_LENGTH], 0, longTermKey);
             } else {
                 if (mode instanceof SmpAuthMode.LeScNumericComparison) {
@@ -304,6 +318,12 @@ public final class SmpEngine {
                     bondSecretRecord,
                     bondPersisted);
         } finally {
+            wipe(dhKey);
+            wipe(macKey);
+            wipe(finalNa);
+            wipe(finalNb);
+            wipe(localPubKey);
+            wipe(peerPubKey);
             wipe(peerAddr);
             wipe(preq);
             wipe(pres);
@@ -328,7 +348,8 @@ public final class SmpEngine {
             PasskeyProvider passkeyProvider,
             NumericComparisonApprover numericApprover,
             long responseTimeoutMs,
-            long userInputTimeoutMs) throws Exception {
+            long userInputTimeoutMs,
+            byte[][] capturedScMaterial) throws Exception {
         BleSecureConnectionsCrypto.LocalOobMaterial localEc =
                 BleSecureConnectionsCrypto.generateLocalOob(random);
         BleSecureConnectionsCrypto.F5Result f5 = null;
@@ -453,6 +474,8 @@ public final class SmpEngine {
                 rb = new byte[BleSecureConnectionsCrypto.AES_VALUE_LENGTH];
             } else if (mode instanceof SmpAuthMode.LeScPasskey) {
                 int passkey = obtainSixDigitPasskey(passkeyProvider, userInputTimeoutMs);
+                // iPhone re-sends the "push" trigger to GATT 0x001B right after the passcode is entered.
+                new GattAttClient(mux).writePushTrigger(1_500L);
                 byte[][] finalNonces = runScPasskeyRounds(localPubX, peerPubX, passkey, responseTimeoutMs);
                 finalNa = finalNonces[0];
                 finalNb = finalNonces[1];
@@ -494,6 +517,16 @@ public final class SmpEngine {
                         BluetoothSmpCodec.FAILURE_DHKEY_CHECK_FAILED,
                         "SMP DHKEY CHECK MISMATCH");
                 throw new HostException("Watch LE-SC DHKey Check verification failed");
+            }
+            if (capturedScMaterial != null && capturedScMaterial.length >= 4) {
+                capturedScMaterial[0] = dhKey == null ? null : dhKey.clone();
+                capturedScMaterial[1] = macKey == null ? null : macKey.clone();
+                capturedScMaterial[2] = finalNa == null ? null : finalNa.clone();
+                capturedScMaterial[3] = finalNb == null ? null : finalNb.clone();
+                if (capturedScMaterial.length >= 6) {
+                    capturedScMaterial[4] = localPubKey == null ? null : localPubKey.clone();
+                    capturedScMaterial[5] = peerPubKey == null ? null : peerPubKey.clone();
+                }
             }
             return f5.longTermKey();
         } finally {
@@ -785,7 +818,7 @@ public final class SmpEngine {
             return BluetoothSmpCodec.createLegacyOobPairingRequest();
         }
         if (mode instanceof SmpAuthMode.LeScPasskey) {
-            return BluetoothSmpCodec.createLegacyPasskeyPairingRequest();
+            return BluetoothSmpCodec.createIphoneLikePasskeyPairingRequest();
         }
         if (mode instanceof SmpAuthMode.LeScNumericComparison) {
             return BluetoothSmpCodec.createNumericComparisonPairingRequest(false);

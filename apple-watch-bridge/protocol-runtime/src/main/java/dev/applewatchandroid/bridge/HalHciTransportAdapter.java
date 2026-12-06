@@ -52,6 +52,32 @@ final class HalHciTransportAdapter implements HciTransport {
     }
 
     @Override
+    public String watchAdvertisingName() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.legacySetup != null) ? t.legacySetup.localName : null;
+    }
+
+    @Override
+    public int watchAdvertisingId() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.legacySetup != null) ? t.legacySetup.advertisingIdentifier : -1;
+    }
+
+    @Override
+    public byte[] watchRawAdvertisement() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.data != null) ? t.data.clone() : null;
+    }
+
+    @Override
+    public byte[] watchSetupData() {
+        HciCodec.AdvertisingReport t = session.experimentalTarget();
+        return (t != null && t.setup != null && t.setup.watchSetupData != null)
+                ? t.setup.watchSetupData.clone()
+                : null;
+    }
+
+    @Override
     public BluetoothLocalIdentity localIdentity() {
         return session.localIdentity;
     }
@@ -282,14 +308,21 @@ final class HalHciTransportAdapter implements HciTransport {
                 session.operationalPairingId);
         if (session.localIdsPublicBundle == null) {
             byte[] queuedBundle = session.localIdsPublicRecords.poll();
+            if (queuedBundle == null) {
+                try {
+                    queuedBundle = session.localIdsPublicRecords.poll(50, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             if (queuedBundle != null && queuedBundle.length > 0) {
                 session.localIdsPublicBundle = queuedBundle;
             }
         }
-        String localIdsUuid = UUID.randomUUID().toString();
+        String localIdsDeviceUuid = UUID.randomUUID().toString();
         if (session.localIdsPublicBundle != null) {
             try {
-                localIdsUuid = IdsMessageProtectionIdentity.publicBundleIdentifier(session.localIdsPublicBundle);
+                localIdsDeviceUuid = IdsMessageProtectionIdentity.publicBundleIdentifier(session.localIdsPublicBundle);
             } catch (RuntimeException ignored) {
                 // Fall back to freshly generated UUID if bundle lacks an installation identifier.
             }
@@ -306,7 +339,7 @@ final class HalHciTransportAdapter implements HciTransport {
                 session.localIdsPublicBundle,
                 productType,
                 watchOsVersion,
-                localIdsUuid,
+                localIdsDeviceUuid,
                 UUID.randomUUID().toString(),
                 UUID.randomUUID().toString(),
                 ProtocolHost.LEGACY_GATT_TIMEOUT_MS,

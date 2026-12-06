@@ -34,9 +34,13 @@ public final class BridgeCoreCodecs {
     public static final int TERMINUS_PAIRING_SERVICE_ID = HciCodec.TERMINUS_PAIRING_SERVICE_ID;
     public static final int TERMINUS_LINK_SERVICE_ID = HciCodec.TERMINUS_LINK_SERVICE_ID;
     public static final int IDS_BT_LINK_SERVICE_ID = HciCodec.IDS_BT_LINK_SERVICE_ID;
+    public static final int WP_NEARBY_SERVICE_ID = HciCodec.WP_NEARBY_SERVICE_ID;
     public static final int TERMINUS_PAIRING_LOCAL_CID = HciCodec.TERMINUS_PAIRING_LOCAL_CID;
     public static final int TERMINUS_LINK_LOCAL_CID = HciCodec.TERMINUS_LINK_LOCAL_CID;
     public static final int IDS_BT_LINK_LOCAL_CID = HciCodec.IDS_BT_LINK_LOCAL_CID;
+    public static final int WP_NEARBY_LOCAL_CID = HciCodec.WP_NEARBY_LOCAL_CID;
+    public static final int CLINK_SERVICE_ID = HciCodec.CLINK_SERVICE_ID;
+    public static final int CLINK_LOCAL_CID = HciCodec.CLINK_LOCAL_CID;
 
     public static final int ATT_OPCODE_ERROR_RSP = LegacyWatchPairingCodec.ATT_OPCODE_ERROR_RSP;
     public static final int ATT_OPCODE_EXCHANGE_MTU_RSP = LegacyWatchPairingCodec.ATT_OPCODE_EXCHANGE_MTU_RSP;
@@ -52,6 +56,13 @@ public final class BridgeCoreCodecs {
     public static final int LEGACY_STYLE_PASSCODE = LegacyWatchPairingCodec.STYLE_PASSCODE;
 
     public static final int PRELUDE_FLAG_COMPANION_APL = NrLinkBluetoothPrelude.FLAG_COMPANION_APL;
+    /**
+     * watchOS 27+ bilateral capability bit; a real iPhone (iOS 27) sets this alongside
+     * {@link #PRELUDE_FLAG_COMPANION_APL} on its initial Strategy 3 OOBK prelude
+     * (confirmed live, {@code docs/live-20261203-iphone-capture/IKEV2_COC_DEEP_REPORT.md}).
+     */
+    public static final int PRELUDE_FLAG_MULTIPLEXED_AS_FOR_NWSC =
+            NrLinkBluetoothPrelude.FLAG_MULTIPLEXED_AS_FOR_NWSC;
     public static final int PRELUDE_STATE_PAIR_WITH_OOB_KEY = NrLinkBluetoothPrelude.PairingState.PAIR_WITH_OOB_KEY.wireValue();
     public static final int PRELUDE_STATE_PAIR_WITH_IDS_KEYS = NrLinkBluetoothPrelude.PairingState.PAIR_WITH_IDS_KEYS.wireValue();
     public static final int PRELUDE_STATE_PAIR_WITH_OOB_KEY_OR_IDS_KEYS =
@@ -202,6 +213,14 @@ public final class BridgeCoreCodecs {
         return fromServiceRecord(HciCodec.idsBtLinkService());
     }
 
+    public static BtClService wpNearbyService() {
+        return fromServiceRecord(HciCodec.wpNearbyService());
+    }
+
+    public static BtClService clinkService() {
+        return fromServiceRecord(HciCodec.clinkService());
+    }
+
     public static BtClService terminusPairingService() {
         return fromServiceRecord(HciCodec.terminusPairingService());
     }
@@ -328,6 +347,7 @@ public final class BridgeCoreCodecs {
         public static final int TARGET_MPS = L2capErtmSession.TARGET_MPS;
         public static final int TARGET_TX_WINDOW = L2capErtmSession.TARGET_TX_WINDOW;
         private final L2capErtmSession session;
+        private boolean detached;
 
         public ErtmLink(int localCid, int remoteCid, boolean fcsEnabled) {
             this.session = new L2capErtmSession(localCid, remoteCid, fcsEnabled);
@@ -373,9 +393,19 @@ public final class BridgeCoreCodecs {
             return session.peerBusy();
         }
 
+        L2capErtmSession detachSession() {
+            if (detached) {
+                throw new IllegalStateException("ERTM link was already detached");
+            }
+            detached = true;
+            return session;
+        }
+
         @Override
         public void close() {
-            session.close();
+            if (!detached) {
+                session.close();
+            }
         }
     }
 
@@ -401,6 +431,253 @@ public final class BridgeCoreCodecs {
     public static PreludeParsed parsePrelude(byte[] encoded) {
         NrLinkBluetoothPrelude.Parsed p = NrLinkBluetoothPrelude.parse(encoded);
         return new PreludeParsed(p.version, p.state.wireValue(), p.state.name(), p.flags, p.uuid());
+    }
+
+    /** Non-secret structural summary of a raw NRLinkBluetooth prelude (no UUID or payload bytes). */
+    public static String describePreludeStructure(byte[] encoded) {
+        if (encoded == null) {
+            return "null";
+        }
+        if (encoded.length < 14) {
+            return "len=" + encoded.length;
+        }
+        int version = encoded[8] & 0xff;
+        int state = encoded[9] & 0xff;
+        int tlvLen = ((encoded[10] & 0xff) << 8) | (encoded[11] & 0xff);
+        int end = Math.min(encoded.length - 2, 12 + tlvLen);
+        StringBuilder tlvs = new StringBuilder();
+        int cursor = 12;
+        while (cursor + 3 <= end) {
+            int type = encoded[cursor] & 0xff;
+            int len = ((encoded[cursor + 1] & 0xff) << 8) | (encoded[cursor + 2] & 0xff);
+            cursor += 3;
+            if (tlvs.length() > 0) {
+                tlvs.append(',');
+            }
+            tlvs.append(type).append(':').append(len);
+            if (len > end - cursor) {
+                break;
+            }
+            cursor += len;
+        }
+        return "len=" + encoded.length
+                + " version=" + version
+                + " state=" + state
+                + " tlvRegion=" + tlvLen
+                + " tlvs=[" + tlvs + "]";
+    }
+
+    /** [EXPERIMENTAL LEGACY] IKEv2 responder/inspector for Strategy 3 terminusLink sessions. */
+    public static final class LegacyTerminusIkeResponder implements AutoCloseable {
+        public static final class OobkMaterial implements AutoCloseable {
+            final LegacyTerminusPskAuth.Material internal;
+
+            public OobkMaterial(byte[] smpLtk, byte[] opticalOobKey16) {
+                this.internal = new LegacyTerminusPskAuth.Material(smpLtk, opticalOobKey16);
+            }
+
+            public OobkMaterial() {
+                this(null, null);
+            }
+
+            @Override
+            public void close() {
+                internal.close();
+            }
+        }
+
+        public record ProtectedOutcome(
+                String summary,
+                String authMatchLabel,
+                byte[] relayResponseFrame,
+                boolean childSaEstablished) {
+            public void wipeResponse() {
+                if (relayResponseFrame != null) {
+                    Arrays.fill(relayResponseFrame, (byte) 0);
+                }
+            }
+        }
+
+        private final LegacyTerminusIkeCodec.ResponderSession delegate;
+
+        private LegacyTerminusIkeResponder(LegacyTerminusIkeCodec.ResponderSession delegate) {
+            this.delegate = delegate;
+        }
+
+        public static LegacyTerminusIkeResponder respondToSaInit(
+                java.security.SecureRandom random, byte[] relaySdu) throws Exception {
+            return new LegacyTerminusIkeResponder(LegacyTerminusIkeCodec.respondToSaInit(random, relaySdu));
+        }
+
+        public byte[] relayResponseFrame() {
+            return delegate.relayResponseFrame();
+        }
+
+        public String summary() {
+            return delegate.summary();
+        }
+
+        public String acceptProtectedInitiatorSdu(byte[] relaySdu) {
+            return delegate.acceptProtectedInitiatorSdu(relaySdu);
+        }
+
+        public ProtectedOutcome acceptProtectedInitiatorSdu(
+                java.security.SecureRandom random, byte[] relaySdu, OobkMaterial material) {
+            LegacyTerminusIkeCodec.ProtectedSduOutcome res = delegate.acceptProtectedInitiatorSdu(
+                    random, relaySdu, material == null ? null : material.internal);
+            if (res == null) {
+                return null;
+            }
+            return new ProtectedOutcome(
+                    res.summary(),
+                    res.authMatchLabel(),
+                    res.relayResponseFrame(),
+                    res.childSaEstablished());
+        }
+
+        public String inspectInboundDataSdu(byte[] relaySdu) {
+            return delegate.inspectInboundDataSdu(relaySdu);
+        }
+
+        @Override
+        public void close() {
+            delegate.close();
+        }
+    }
+
+    /** [EXPERIMENTAL LEGACY] Detached Strategy 3 normal-link pipe handoff into IDS/NanoRegistry. */
+    public static final class LegacyS3NormalLinkHandoff implements AutoCloseable {
+        private final LegacyS3PipeSession session;
+        private final L2capErtmSession ertm;
+        private final int localCid;
+        private final int remoteCid;
+        private boolean pipeTaken;
+        private boolean closed;
+
+        LegacyS3NormalLinkHandoff(
+                LegacyS3PipeSession session,
+                L2capErtmSession ertm,
+                int localCid,
+                int remoteCid) {
+            this.session = session;
+            this.ertm = ertm;
+            this.localCid = localCid;
+            this.remoteCid = remoteCid;
+        }
+
+        public int localCid() {
+            return localCid;
+        }
+
+        public int remoteCid() {
+            return remoteCid;
+        }
+
+        PairingSessionRecord promoteRecord(PairingSessionRecord current) {
+            if (closed) {
+                throw new IllegalStateException("Legacy S3 normal-link handoff is closed");
+            }
+            return session.promotePairingRecord(current);
+        }
+
+        NormalLinkPipeSession takePipe() {
+            if (closed || pipeTaken) {
+                throw new IllegalStateException("Legacy S3 normal-link pipe handoff is unavailable");
+            }
+            NormalLinkPipeSession pipe = session.detachToNormalLinkPipe(ertm);
+            pipeTaken = true;
+            return pipe;
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (!pipeTaken) {
+                ertm.close();
+                session.close();
+            }
+        }
+    }
+
+    /** [EXPERIMENTAL LEGACY] Multi-SA Strategy 3 terminusLink session (Pairing + ClassD/ClassC + ESP). */
+    public static final class LegacyS3Pipe implements AutoCloseable {
+        public record StepOutcome(
+                String summary,
+                String authMatchLabel,
+                byte[] relayResponseFrame,
+                boolean pairingKeysReady,
+                boolean classDEstablished,
+                boolean classCEstablished) {
+            public void wipeResponse() {
+                if (relayResponseFrame != null) {
+                    Arrays.fill(relayResponseFrame, (byte) 0);
+                }
+            }
+        }
+
+        private final LegacyS3PipeSession delegate;
+        private boolean detached;
+
+        public LegacyS3Pipe(
+                java.security.SecureRandom random,
+                byte[] localPrelude,
+                String deviceName,
+                String buildVersion,
+                String idsDeviceId) {
+            this(random, localPrelude, null, deviceName, buildVersion, idsDeviceId);
+        }
+
+        public LegacyS3Pipe(
+                java.security.SecureRandom random,
+                byte[] localPrelude,
+                byte[] remotePrelude,
+                String deviceName,
+                String buildVersion,
+                String idsDeviceId) {
+            this.delegate = new LegacyS3PipeSession(
+                    random, localPrelude, remotePrelude, deviceName, buildVersion, idsDeviceId);
+        }
+
+        public StepOutcome acceptInboundSdu(
+                byte[] relaySdu,
+                LegacyTerminusIkeResponder.OobkMaterial authMaterial) {
+            LegacyS3PipeSession.StepOutcome out = delegate.acceptInboundSdu(
+                    relaySdu, authMaterial != null ? authMaterial.internal : null);
+            return out == null ? null : new StepOutcome(
+                    out.summary, out.authMatchLabel, out.relayResponseFrame,
+                    out.pairingKeysReady, out.classDEstablished, out.classCEstablished);
+        }
+
+        public boolean pairingKeysReady() {
+            return delegate.pairingKeysReady();
+        }
+
+        public boolean classDEstablished() {
+            return delegate.classDEstablished();
+        }
+
+        public boolean classCEstablished() {
+            return delegate.classCEstablished();
+        }
+
+        public LegacyS3NormalLinkHandoff detachForNormalLink(ErtmLink ertm, int localCid, int remoteCid) {
+            if (detached) {
+                throw new IllegalStateException("Legacy S3 pipe was already detached");
+            }
+            L2capErtmSession ertmSession = ertm.detachSession();
+            detached = true;
+            return new LegacyS3NormalLinkHandoff(delegate, ertmSession, localCid, remoteCid);
+        }
+
+        @Override
+        public void close() {
+            if (!detached) {
+                delegate.close();
+            }
+        }
     }
 
     public static int reconcilePreludeStates(int localStateWireValue, int remoteStateWireValue) {

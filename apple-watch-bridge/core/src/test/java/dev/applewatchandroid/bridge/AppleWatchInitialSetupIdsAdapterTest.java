@@ -425,6 +425,26 @@ public final class AppleWatchInitialSetupIdsAdapterTest {
     }
 
     @Test
+    public void phoneSnapshotStillSentWhenWatchPropertiesArriveBeforeCheckAck() {
+        AppleWatchInitialSetupIdsAdapter adapter = adapter(25);
+        adapter.startAfterIdsDataReady();
+        adapter.onPhoneMessageQueued(
+                AppleWatchInitialSetupIdsAdapter.ActionType.SEND_COMPATIBILITY_STATE, 41);
+        NanoRegistryPropertyCodec.PropertiesChanged watch = watchSnapshot(true, "Watch7,5", 0x8310);
+        try {
+            adapter.acceptClassC(watch);
+            assertTrue(adapter.snapshot().transportCompletionIssued);
+            // The Configure send that follows must not replace the awaited Check sequence.
+            adapter.onPhoneMessageQueued(
+                    AppleWatchInitialSetupIdsAdapter.ActionType.SEND_COMPATIBILITY_STATE, 42);
+            assertEquals(AppleWatchInitialSetupIdsAdapter.ActionType.SEND_PHONE_FULL_SNAPSHOT,
+                    adapter.onAcknowledgement(NanoRegistryPropertyCodec.CLASS_D_SERVICE, 41).get(0).type);
+        } finally {
+            watch.destroy();
+        }
+    }
+
+    @Test
     public void classCAckDoesNotPollAfterWatchIdentityCompletes() {
         AppleWatchInitialSetupIdsAdapter adapter =
                 adapter(

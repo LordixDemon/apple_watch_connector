@@ -660,7 +660,38 @@ final class ModernIdsAppServiceBridge {
         }
     }
 
+    private static void logWatchUnpairRequest(IdsModernSessionCoordinator.SessionEvent event) {
+        byte[] payload = event.payload();
+        try {
+            NanoRegistryClassDCodec.DeviceWillUnpairRequest request =
+                    NanoRegistryClassDWireCodec.decodeDeviceWillUnpairRequest(payload);
+            String reason = request.abortReason == null
+                    ? "none" : request.abortReason.replaceAll("\\p{Cntrl}", " ");
+            log("WATCH UNPAIR REQUEST RX: the Watch says it will unpair; obliterate="
+                    + request.shouldObliterate
+                    + " pairingFailureCode=" + request.pairingFailureCode
+                    + " brick=" + request.shouldBrick
+                    + " abortReason=" + reason.substring(0, Math.min(200, reason.length()))
+                    + "; advertised name logged=false.");
+        } catch (IllegalArgumentException rejected) {
+            log("WATCH UNPAIR REQUEST RX: decode failed: " + rejected.getMessage());
+        } finally {
+            HalTransportSession.wipe(payload);
+        }
+    }
+
     void logWatchRegistryState(IdsModernSessionCoordinator.SessionEvent event) {
+        if (NanoRegistryPropertyCodec.CLASS_D_SERVICE.equals(event.topic)
+                && event.protobufType == NanoRegistryClassDCodec.TYPE_DEVICE_WILL_UNPAIR
+                && !event.response) {
+            logWatchUnpairRequest(event);
+            return;
+        }
+        if (NanoRegistryPropertyCodec.CLASS_D_SERVICE.equals(event.topic)
+                && event.protobufType == NanoRegistryClassDCodec.TYPE_PAIRING_MODE) {
+            log("WATCH PAIRING MODE RX: response=" + event.response + "; payload logged=false.");
+            return;
+        }
         if (!NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(event.topic)
                 && !NanoRegistryPropertyCodec.CLASS_D_SERVICE.equals(event.topic)) return;
         if (event.protobufType != NanoRegistryPropertyCodec.TYPE_PROPERTIES_CHANGED
@@ -707,7 +738,9 @@ final class ModernIdsAppServiceBridge {
             log("WATCH REGISTRY RX: type=" + event.protobufType + " response=" + event.response
                     + " properties=" + properties.size() + " setupKeys=" + matchingKeys
                     + " numberValues=" + numberValues + " stringValues=" + stringValues
-                    + " dataValues=" + dataValues + state + "; other values logged=false.");
+                    + " dataValues=" + dataValues + state
+                    + " names=" + properties.stream().map(property -> property.name).toList()
+                    + "; other values logged=false.");
         } catch (IllegalArgumentException rejected) {
             log("WATCH REGISTRY RX: decode failed: " + rejected.getMessage());
         } finally {

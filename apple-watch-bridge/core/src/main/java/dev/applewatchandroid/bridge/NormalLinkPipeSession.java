@@ -35,6 +35,7 @@ final class NormalLinkPipeSession implements AutoCloseable {
     private final NormalLinkIpTransport ipTransport;
     private final OrdinaryClassDSession classD;
     private final OrdinaryClassDSession classC;
+    private final LegacyS3PipeSession legacyS3IkeHandler;
     private NetworkRelayPacketCodec.StreamDecoder relayDecoder;
 
     private Phase phase = Phase.PRELUDE;
@@ -64,7 +65,9 @@ final class NormalLinkPipeSession implements AutoCloseable {
                 addresses,
                 classD,
                 classC,
-                false);
+                false,
+                false,
+                null);
     }
 
     private NormalLinkPipeSession(
@@ -75,7 +78,9 @@ final class NormalLinkPipeSession implements AutoCloseable {
             AppleNetworkRelayInnerAddresses addresses,
             OrdinaryClassDSession classD,
             OrdinaryClassDSession classC,
-            boolean preludeComplete) {
+            boolean preludeComplete,
+            boolean preEstablishedReady,
+            LegacyS3PipeSession legacyS3IkeHandler) {
         if (transport == null
                 || localRole == null
                 || addresses == null
@@ -87,9 +92,15 @@ final class NormalLinkPipeSession implements AutoCloseable {
         requirePrelude(
                 "local",
                 localPrelude);
-        requirePrelude(
-                "remote",
-                expectedRemotePrelude);
+        if (preEstablishedReady || legacyS3IkeHandler != null) {
+            if (expectedRemotePrelude == null) {
+                throw new IllegalArgumentException("remote prelude is required");
+            }
+        } else {
+            requirePrelude(
+                    "remote",
+                    expectedRemotePrelude);
+        }
         NrLinkBluetoothPrelude.Parsed local =
                 NrLinkBluetoothPrelude.parse(
                         localPrelude);
@@ -118,7 +129,7 @@ final class NormalLinkPipeSession implements AutoCloseable {
             throw new IllegalArgumentException(
                     "Ordinary sessions do not match the pipe role/classes");
         }
-        if (preludeComplete
+        if (preludeComplete && !preEstablishedReady
                 && (transport.nextTxSequence() != 1
                 || transport.expectedRemoteTxSequence() != 1
                 || transport.outstandingCount() > 1
@@ -136,17 +147,45 @@ final class NormalLinkPipeSession implements AutoCloseable {
                 expectedRemotePrelude.clone();
         this.classD = classD;
         this.classC = classC;
+        this.legacyS3IkeHandler = legacyS3IkeHandler;
         this.ipTransport =
                 new NormalLinkIpTransport(
                         localRole,
                         addresses);
         relayDecoder =
                 this.ipTransport.newRelayDecoder();
-        if (preludeComplete) {
+        if (preEstablishedReady) {
+            started = true;
+            remotePreludeAccepted = true;
+            ordinaryContinuationStarted = true;
+            phase = Phase.READY;
+            validateAuthoritativeAddresses();
+        } else if (preludeComplete) {
             started = true;
             remotePreludeAccepted = true;
             phase = Phase.CLASS_D;
         }
+    }
+
+    static NormalLinkPipeSession resumePreEstablishedLegacyS3(
+            L2capErtmSession transport,
+            byte[] localPrelude,
+            byte[] remotePrelude,
+            AppleNetworkRelayInnerAddresses addresses,
+            OrdinaryClassDSession classD,
+            OrdinaryClassDSession classC,
+            LegacyS3PipeSession legacyS3IkeHandler) {
+        return new NormalLinkPipeSession(
+                transport,
+                NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                localPrelude,
+                remotePrelude,
+                addresses,
+                classD,
+                classC,
+                true,
+                true,
+                legacyS3IkeHandler);
     }
 
     /**
@@ -159,6 +198,15 @@ final class NormalLinkPipeSession implements AutoCloseable {
             AppleNetworkRelayInnerAddresses addresses,
             OrdinaryClassDSession classD,
             OrdinaryClassDSession classC) {
+        return resumeAfterPrelude(handoff, addresses, classD, classC, null);
+    }
+
+    private static NormalLinkPipeSession resumeAfterPrelude(
+            NrLinkBluetoothPipeBootstrap.PreludeHandoff handoff,
+            AppleNetworkRelayInnerAddresses addresses,
+            OrdinaryClassDSession classD,
+            OrdinaryClassDSession classC,
+            LegacyS3PipeSession legacyS3IkeHandler) {
         if (handoff == null) {
             throw new IllegalArgumentException(
                     "Prelude handoff is required");
@@ -181,7 +229,9 @@ final class NormalLinkPipeSession implements AutoCloseable {
                             addresses,
                             classD,
                             classC,
-                            true);
+                            true,
+                            false,
+                            legacyS3IkeHandler);
             transport = null;
             return output;
         } finally {
@@ -231,6 +281,13 @@ final class NormalLinkPipeSession implements AutoCloseable {
         OrdinaryIkeAuth.ResponderProfile classDProfile = null;
         OrdinaryIkeAuth.ResponderProfile classCProfile = null;
         AppleNetworkRelayInnerAddresses pipeAddresses = null;
+        AppleNetworkRelayInnerAddresses s3Addresses = null;
+        AppleNetworkRelayInnerAddresses classDAddresses = null;
+        AppleNetworkRelayInnerAddresses classCAddresses = null;
+        AppleNetworkRelayPairingMaterial s3LocalMaterial = null;
+        OrdinaryIkeAuth.PeerMaterial s3PeerMaterial = null;
+        OrdinaryIkeAuth.ResponderProfile s3Profile = null;
+        LegacyS3PipeSession s3Handler = null;
         OrdinaryClassDSession classD = null;
         OrdinaryClassDSession classC = null;
         try {
@@ -240,6 +297,9 @@ final class NormalLinkPipeSession implements AutoCloseable {
                             : handoff.localRole();
             localPrelude = handoff.localPrelude();
             remotePrelude = handoff.remotePrelude();
+            boolean isLegacyS3 =
+                    record.pairingStrategy()
+                            == dev.applewatchandroid.bridge.spi.PairingStrategyId.DIRECT_IPSEC_S3;
 
             classDMaterial =
                     record.restoreLocalMaterial();
@@ -260,28 +320,72 @@ final class NormalLinkPipeSession implements AutoCloseable {
                             localProfile,
                             localPrelude);
 
-            classD =
-                    OrdinaryClassDSession.create(
-                            random,
-                            role,
-                            classDMaterial,
-                            classDPeer,
-                            localPrelude,
-                            remotePrelude,
-                            classDProfile);
+            if (isLegacyS3) {
+                s3LocalMaterial = record.restoreLocalMaterial();
+                s3PeerMaterial = record.restoreRemotePeerMaterial();
+                s3Addresses = record.innerAddresses();
+                s3Profile = bindLocalProfile(record, localProfile, localPrelude);
+                s3Handler = LegacyS3PipeSession.forReconnect(
+                        random,
+                        localPrelude,
+                        remotePrelude,
+                        s3LocalMaterial,
+                        s3PeerMaterial,
+                        s3Addresses,
+                        s3Profile);
+                s3LocalMaterial = null;
+                s3PeerMaterial = null;
+                s3Addresses = null;
+                s3Profile = null;
+
+                classDAddresses = record.innerAddresses();
+                classCAddresses = record.innerAddresses();
+                classD = OrdinaryClassDSession.createPendingLegacyS3(
+                        OrdinaryIkeAuth.DataClass.CLASS_D,
+                        random,
+                        role,
+                        classDMaterial,
+                        classDPeer,
+                        localPrelude,
+                        remotePrelude,
+                        classDProfile,
+                        classDAddresses);
+                classDAddresses = null;
+
+                classC = OrdinaryClassDSession.createPendingLegacyS3(
+                        OrdinaryIkeAuth.DataClass.CLASS_C,
+                        random,
+                        role,
+                        classCMaterial,
+                        classCPeer,
+                        localPrelude,
+                        remotePrelude,
+                        classCProfile,
+                        classCAddresses);
+                classCAddresses = null;
+            } else {
+                classD =
+                        OrdinaryClassDSession.create(
+                                random,
+                                role,
+                                classDMaterial,
+                                classDPeer,
+                                localPrelude,
+                                remotePrelude,
+                                classDProfile);
+                classC =
+                        OrdinaryClassDSession.createClassC(
+                                random,
+                                role,
+                                classCMaterial,
+                                classCPeer,
+                                localPrelude,
+                                remotePrelude,
+                                classCProfile);
+            }
             classDMaterial = null;
             classDPeer = null;
             classDProfile = null;
-
-            classC =
-                    OrdinaryClassDSession.createClassC(
-                            random,
-                            role,
-                            classCMaterial,
-                            classCPeer,
-                            localPrelude,
-                            remotePrelude,
-                            classCProfile);
             classCMaterial = null;
             classCPeer = null;
             classCProfile = null;
@@ -293,7 +397,9 @@ final class NormalLinkPipeSession implements AutoCloseable {
                             handoff,
                             pipeAddresses,
                             classD,
-                            classC);
+                            classC,
+                            s3Handler);
+            s3Handler = null;
             pipeAddresses = null;
             classD = null;
             classC = null;
@@ -303,6 +409,13 @@ final class NormalLinkPipeSession implements AutoCloseable {
                     localPrelude);
             wipe(
                     remotePrelude);
+            if (s3Handler != null) s3Handler.close();
+            if (s3LocalMaterial != null) s3LocalMaterial.destroy();
+            if (s3PeerMaterial != null) s3PeerMaterial.destroy();
+            if (s3Profile != null) s3Profile.destroy();
+            if (s3Addresses != null) s3Addresses.destroy();
+            if (classDAddresses != null) classDAddresses.destroy();
+            if (classCAddresses != null) classCAddresses.destroy();
             if (classDMaterial != null) {
                 classDMaterial.destroy();
             }
@@ -815,6 +928,34 @@ final class NormalLinkPipeSession implements AutoCloseable {
                         }
                     }
                     case IKE -> {
+                        if (!classD.matchesIkePacket(frame.payload)
+                                && !classC.matchesIkePacket(frame.payload)
+                                && legacyS3IkeHandler != null) {
+                            LegacyS3PipeSession.StepOutcome legacyOutcome =
+                                    legacyS3IkeHandler.acceptPostHandoffIke(
+                                            frame.payload,
+                                            classD,
+                                            classC);
+                            if (legacyOutcome != null) {
+                                if (legacyOutcome.summary != null) {
+                                    linkDirectorObservations.add(legacyOutcome.summary);
+                                }
+                                if (legacyOutcome.relayResponseFrame != null) {
+                                    try {
+                                        outbound.add(
+                                                transport.sendInformation(
+                                                        legacyOutcome.relayResponseFrame));
+                                        emittedInformation = true;
+                                    } finally {
+                                        legacyOutcome.wipeResponse();
+                                    }
+                                }
+                            }
+                            if (advanceOrdinaryState(outbound)) {
+                                emittedInformation = true;
+                            }
+                            continue;
+                        }
                         OrdinaryClassDSession target =
                                 selectIkeSession(
                                         frame.payload);
@@ -1051,6 +1192,9 @@ final class NormalLinkPipeSession implements AutoCloseable {
         resourcesDestroyed = true;
         while (!deferredOrdinary.isEmpty()) wipe(deferredOrdinary.removeFirst());
         relayDecoder.close();
+        if (legacyS3IkeHandler != null) {
+            legacyS3IkeHandler.close();
+        }
         classD.close();
         classC.close();
         transport.close();

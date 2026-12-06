@@ -307,7 +307,7 @@ public final class LegacyWatchPairingCodec {
         final int enclosureMaterial;
         final int deviceSize;
         final boolean manualNameMatch;
-        private final String localName;
+        final String localName;
         final String productType;
         final String systemVersion;
         final int pairingVersion;

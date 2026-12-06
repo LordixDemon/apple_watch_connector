@@ -94,6 +94,11 @@ final class PostCommitIdsInboundHandler {
             throw new IllegalArgumentException(
                     "Incoming IDS event is not an AppAck receipt");
         }
+        diagnose("IDS APP ACK RX: topic=" + event.topic
+                + " expectedTopic=" + expectedPairedSyncAppAckTopic
+                + " identifierMatch=" + (expectedPairedSyncAppAckIdentifier != null
+                        && expectedPairedSyncAppAckIdentifier.equals(event.peerResponseIdentifier))
+                + "; identifier logged=false.");
         if (expectedPairedSyncAppAckTopic == null
                 || expectedPairedSyncAppAckIdentifier == null
                 || !expectedPairedSyncAppAckTopic.equals(
@@ -196,6 +201,8 @@ final class PostCommitIdsInboundHandler {
                                 + snapshot.isSetupObserved
                                 + " pairedSyncObserved="
                                 + snapshot.pairedSyncObserved
+                                + " watchCompatibilityNormalObserved="
+                                + snapshot.watchCompatibilityNormalObserved
                                 + " actions="
                                 + result.size());
             }
@@ -211,6 +218,15 @@ final class PostCommitIdsInboundHandler {
         expectedPairedSyncAppAckTopic = topic;
         expectedPairedSyncAppAckIdentifier = messageUuid;
         pairedSyncAppAckObserved = false;
+        diagnose("PAIREDSYNC COMPLETION SENT: topic=" + topic
+                + "; awaiting app ack; identifier logged=false.");
+    }
+
+    private static void diagnose(String line) {
+        java.util.function.Consumer<String> logger = PairedSyncCodec.diagnosticLogger;
+        if (logger != null) {
+            logger.accept(line);
+        }
     }
 
     boolean peerSyncComplete() {

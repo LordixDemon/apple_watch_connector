@@ -423,6 +423,13 @@ public final class LegacyPairingSessionTest {
                 rsp[5] = 0x22; rsp[6] = 0x00;
                 System.arraycopy(LegacyWatchPairingCodec.EXTENSIBLE_PAIR_CONTROL_CHAR_UUID_LE, 0, rsp, 7, 16);
                 pushAclFromWatch(0x0004, rsp);
+            } else if (op == 0x0A) { // ATT_READ_REQ, e.g. the best-effort 0x001E metadata probe.
+                // Must answer promptly -- ATT allows only one outstanding request per
+                // connection, so leaving this unanswered would force the real implementation to
+                // wait its full shared deadline before sending the next request.
+                int readHandle = (req[1] & 0xff) | ((req[2] & 0xff) << 8);
+                pushAclFromWatch(0x0004, new byte[]{0x01, 0x0A,
+                        (byte) (readHandle & 0xFF), (byte) ((readHandle >>> 8) & 0xFF), 0x0A});
             } else if (op == LegacyWatchPairingCodec.ATT_OPCODE_WRITE_REQ) {
                 writtenNanoPayload = Arrays.copyOfRange(req, 3, req.length);
                 pushAclFromWatch(0x0004, new byte[]{0x13});

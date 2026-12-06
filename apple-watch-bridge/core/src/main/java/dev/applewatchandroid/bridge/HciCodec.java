@@ -56,6 +56,8 @@ final class HciCodec {
     static final int BT_CL_TIME_SYNC_REQUEST = 0x70;
     static final int BT_CL_TIME_SYNC_INFO = 0x71;
     static final int BT_CL_TIME_SYNC_CORRECTION = 0x72;
+    static final int BT_CL_PIPE_CAPABILITY_EXCHANGE = 0x90;
+    static final int APPLE_IOS_BT_CL_FEATURES = BtClCodec.APPLE_IOS_BT_CL_FEATURES;
     static final int BT_CL_SERVICE_FLAG_ERTM = 1;
     static final int BT_CL_SERVICE_FLAG_FCS = 1 << 1;
     static final int BT_CL_COMPANION_SERVICE_TYPE = 1;
@@ -63,10 +65,27 @@ final class HciCodec {
     static final int TERMINUS_LINK_SERVICE_ID = 0x0002;
     /** [EXPERIMENTAL LEGACY] BT_CL service ID for IDSBTLink (com.apple.ids). */
     static final int IDS_BT_LINK_SERVICE_ID = 0x0003;
+    /**
+     * [EXPERIMENTAL LEGACY] BT_CL service ID for {@code wp.nearby}, decoded byte-for-byte from a
+     * real iPhone's Strategy 3 capture (2026-12-03): {@code serviceId=0x0004 serviceType=0x02
+     * name="wp.nearby\0" flags=0x00}. In the real capture the iPhone registers this pre-SMP and
+     * then registers {@code com.apple.BT.TS}, {@code CLink}, {@code CLinkHP}, {@code com.apple.terminusLink},
+     * etc. post-SMP via {@code SERVICE_ADDED}; the Watch never initiates service discovery itself and
+     * only ACKs peer-registered services via {@code COMMON_SERVICES}.
+     */
+    static final int WP_NEARBY_SERVICE_ID = 0x0004;
+    static final int WP_NEARBY_SERVICE_TYPE = 0x02;
+    /** [EXPERIMENTAL LEGACY] BT_CL service ID for Rapport/CompanionLink {@code CLink\0} (type=0, ERTM). */
+    static final int CLINK_SERVICE_ID = 0x0007;
+    static final int CLINK_SERVICE_TYPE = 0x00;
     static final int TERMINUS_PAIRING_LOCAL_CID = 0x0040;
     static final int TERMINUS_LINK_LOCAL_CID = 0x0041;
     /** [EXPERIMENTAL LEGACY] Local L2CAP ERTM CID for com.apple.ids. */
     static final int IDS_BT_LINK_LOCAL_CID = 0x0042;
+    /** [EXPERIMENTAL LEGACY] Local L2CAP CID for wp.nearby. */
+    static final int WP_NEARBY_LOCAL_CID = 0x0043;
+    /** [EXPERIMENTAL LEGACY] Local L2CAP ERTM CID for CLink (diagnostic -Dwatch.s3.offerClink). */
+    static final int CLINK_LOCAL_CID = 0x0044;
 
     // Kept for the already proven pairing path.
     static final int TERMINUS_SERVICE_ID = 0x0001;
@@ -427,6 +446,14 @@ final class HciCodec {
         return BtClCodec.buildBtClVersionPdu();
     }
 
+    static byte[] buildBtClVersionPdu(int localFeatures) {
+        return BtClCodec.buildBtClVersionPdu(localFeatures);
+    }
+
+    static byte[] buildPipeCapabilityExchangePdu(int peerVersion, long peerFeatures) {
+        return BtClCodec.buildPipeCapabilityExchangePdu(peerVersion, peerFeatures);
+    }
+
     static byte[] buildRemoteServicesPdu(int peerVersion) {
         return BtClCodec.buildRemoteServicesPdu(peerVersion);
     }
@@ -625,6 +652,16 @@ final class HciCodec {
     /** [EXPERIMENTAL LEGACY] Service record for com.apple.ids (IDSBTLink, service ID 0x0003). */
     static BtClServiceRecord idsBtLinkService() {
         return BtClCodec.idsBtLinkService();
+    }
+
+    /** [EXPERIMENTAL LEGACY] Service record for wp.nearby (service ID 0x0004). */
+    static BtClServiceRecord wpNearbyService() {
+        return BtClCodec.wpNearbyService();
+    }
+
+    /** [EXPERIMENTAL LEGACY] Service record for CLink (service ID 0x0007). */
+    static BtClServiceRecord clinkService() {
+        return BtClCodec.clinkService();
     }
 
     static byte[] buildAclL2cap(

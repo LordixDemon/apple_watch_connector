@@ -643,6 +643,8 @@ final class IdsServiceConnectorHandshakeEngine {
             NwServiceConnectorCodec.Message message,
             List<IdsServiceConnectorCoordinator.RoutedPacket> outbound,
             List<IdsServiceConnectorCoordinator.ConnectionEvent> events) {
+        IdsServiceConnectorCoordinator.diagnose("reply to our request received connection="
+                + state.connectionId + " type=" + message.getClass().getSimpleName());
         if (!(message
                 instanceof NwServiceConnectorCodec.Feedback feedback)) {
             throw coordinator.protocolFailure(

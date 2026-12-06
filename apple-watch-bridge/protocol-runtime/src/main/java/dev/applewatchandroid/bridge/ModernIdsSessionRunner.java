@@ -925,29 +925,7 @@ final class ModernIdsSessionRunner {
                 throw timeout;
             }
             try {
-                NormalLinkIdsSessionBridge.Output output =
-                        activeIdsBridge.acceptErtmFrame(
-                                l2cap.payload);
-                if (WIRE_VERBOSE || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
-                    log(String.format(
-                            java.util.Locale.US,
-                            "[LiveIds] acceptFrame: rxPayload=%d -> ertmFrames=%d idsEvents=%d passthroughIp=%d",
-                            l2cap.payload.length,
-                            output.ertmFrames().size(),
-                            output.idsEvents().size(),
-                            output.passthroughIp().size()));
-                }
-                processModernIdsOutput(
-                        output,
-                        remoteCid,
-                        "NORMAL IDS RX");
-                // NA before Class-D Setup so Watch NDP is warm when the
-                // Urgent-D SYN to :61314 lands (live 0.2.196 wake path).
-                maybeAnnounceLocalNeighbor(remoteCid);
-                maybeStartPairedClassDSetup(remoteCid);
-                flushPendingIdsFrames(remoteCid);
-                drainOutboundAppMessages(remoteCid);
-                drainStaleFlowSeeds(remoteCid);
+                consumeInboundIdsPayload(remoteCid, l2cap.payload, "NORMAL IDS RX");
                 return;
             } catch (IllegalArgumentException
                     | IllegalStateException failure) {
@@ -960,6 +938,48 @@ final class ModernIdsSessionRunner {
                         l2cap.payload);
             }
         }
+    }
+
+    void processPreBufferedDynamicPdus(int remoteCid, List<byte[]> pdus) throws Exception {
+        if (pdus == null || pdus.isEmpty()) {
+            return;
+        }
+        for (byte[] pdu : pdus) {
+            if (pdu == null) {
+                continue;
+            }
+            try {
+                consumeInboundIdsPayload(remoteCid, pdu, "NORMAL IDS RX (BUFFERED)");
+            } catch (IllegalArgumentException | IllegalStateException failure) {
+                throw new HostException(
+                        "IDS buffered normal-link validation failed: " + failure.getMessage(),
+                        failure);
+            } finally {
+                HalTransportSession.wipe(pdu);
+            }
+        }
+    }
+
+    private void consumeInboundIdsPayload(int remoteCid, byte[] payload, String label) throws Exception {
+        NormalLinkIdsSessionBridge.Output output =
+                activeIdsBridge.acceptErtmFrame(payload);
+        if (WIRE_VERBOSE || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
+            log(String.format(
+                    java.util.Locale.US,
+                    "[LiveIds] acceptFrame: rxPayload=%d -> ertmFrames=%d idsEvents=%d passthroughIp=%d",
+                    payload.length,
+                    output.ertmFrames().size(),
+                    output.idsEvents().size(),
+                    output.passthroughIp().size()));
+        }
+        processModernIdsOutput(output, remoteCid, label);
+        // NA before Class-D Setup so Watch NDP is warm when the
+        // Urgent-D SYN to :61314 lands (live 0.2.196 wake path).
+        maybeAnnounceLocalNeighbor(remoteCid);
+        maybeStartPairedClassDSetup(remoteCid);
+        flushPendingIdsFrames(remoteCid);
+        drainOutboundAppMessages(remoteCid);
+        drainStaleFlowSeeds(remoteCid);
     }
 
     /** Incoming traffic must not suppress TCP recovery after ERTM has drained. */

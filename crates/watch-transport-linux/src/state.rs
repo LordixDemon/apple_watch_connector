@@ -614,6 +614,12 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn accepts_every_field_the_protocol_publishes() {
+        let json = r#"{"pairId":"11111111-1111-4111-8111-111111111111","epoch":"22222222-2222-4222-8222-222222222222","known":true,"phase":"AVAILABLE","observedAt":1,"installAttempted":false,"scanCompleted":false,"targetVersion":"10.6.2","targetBuild":"21U594","installedVersion":"10.3.1","installedBuild":"21S651","downloadBytes":1,"requiredSpaceBytes":2,"progress":null,"stalled":false,"termsAccepted":false,"termsAvailable":true,"termsRequests":0,"errorCode":null,"errorDomain":null,"errorDiagnostic":null}"#;
+        let state: watch_core::update::Observation = serde_json::from_str(json).unwrap();
+        assert!(state.valid() && state.terms_available);
+    }
     use super::*;
     #[test]
     fn ota_observations_are_owned_by_both_pair_and_transport_epoch() {

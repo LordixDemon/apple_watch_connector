@@ -61,7 +61,17 @@ public final class SmpEngineContractTest {
                 assertTrue(result.secureConnections());
                 assertTrue(result.bondPersisted());
                 assertEquals(20, watch.passkeyRound);
-                assertEquals("CT2 bit must be omitted", 0, watch.preq[3] & BluetoothSmpCodec.AUTH_CT2);
+                // 2026-12-03: mirrors a real iPhone's Pairing Request for LE SC Passkey Entry
+                // (io=KeyboardDisplay, auth=SC|MITM|Bond|CT2, initKeys=respKeys=Enc|Id|Link),
+                // confirmed against a live HCI capture — see docs/live-20261203-iphone-capture/.
+                assertEquals("CT2 bit must be set (mirrors a real iPhone)",
+                        BluetoothSmpCodec.AUTH_CT2, watch.preq[3] & BluetoothSmpCodec.AUTH_CT2);
+                assertEquals("IO capability must be KeyboardDisplay (mirrors a real iPhone)",
+                        BluetoothSmpCodec.IO_CAPABILITY_KEYBOARD_DISPLAY, watch.preq[1] & 0xFF);
+                assertEquals("initKeys must be Enc|Id|Link (0x0B, mirrors a real iPhone)",
+                        0x0B, watch.preq[5] & 0xFF);
+                assertEquals("respKeys must be Enc|Id|Link (0x0B, mirrors a real iPhone)",
+                        0x0B, watch.preq[6] & 0xFF);
                 assertEquals(16, result.encryptionKeySize());
                 assertEquals(0, result.ediv());
                 assertArrayEquals(new byte[8], result.rand());
