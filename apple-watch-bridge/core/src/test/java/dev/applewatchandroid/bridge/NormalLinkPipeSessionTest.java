@@ -1127,6 +1127,54 @@ public final class NormalLinkPipeSessionTest {
                     2,
                     watchBridge.idsSnapshot()
                             .joinedDataCount);
+
+            // Verify deferred IPv6 packets drained inside acceptErtmFrame advance
+            // idsIpv6FramesEmitted, while bare ERTM RR frames do not.
+            List<byte[]> unackedPhoneFrames = new ArrayList<>();
+            int attempts = 0;
+            while (!phoneBridge.hasDeferredIpv6() && attempts++ < 64) {
+                NanoRegistryPropertyCodec.PropertyRequest fill =
+                        new NanoRegistryPropertyCodec.PropertyRequest();
+                try (NormalLinkIdsSessionBridge.Output out = phoneBridge.sendClassC(fill)) {
+                    unackedPhoneFrames.addAll(out.ertmFrames());
+                } finally {
+                    fill.destroy();
+                }
+            }
+            assertTrue("Expected ERTM window saturation to defer IPv6", phoneBridge.hasDeferredIpv6());
+            long emittedBeforeHeld = phoneBridge.idsIpv6FramesEmitted();
+            NanoRegistryPropertyCodec.PropertyRequest held =
+                    new NanoRegistryPropertyCodec.PropertyRequest();
+            try (NormalLinkIdsSessionBridge.Output out = phoneBridge.sendClassC(held)) {
+                assertTrue(out.ertmFrames().isEmpty());
+            } finally {
+                held.destroy();
+            }
+            assertEquals(emittedBeforeHeld, phoneBridge.idsIpv6FramesEmitted());
+
+            // Deliver the unacked I-frames to watchBridge so its ERTM rx sequence advances,
+            // then feed a single ERTM RR S-frame into phoneBridge.acceptErtmFrame() directly
+            // (without calling drainDeferredIpv6).
+            for (byte[] frame : unackedPhoneFrames) {
+                try (NormalLinkIdsSessionBridge.Output ignored = watchBridge.acceptErtmFrame(frame)) {
+                    // Advance watchBridge's ERTM receiver window.
+                }
+            }
+            byte[] rr = watchBridge.buildReceiverReady();
+            int drainedByAccept;
+            try (NormalLinkIdsSessionBridge.Output phoneOut = phoneBridge.acceptErtmFrame(rr)) {
+                drainedByAccept = phoneOut.ertmFrames().size();
+            }
+            assertFalse("Expected acceptErtmFrame to drain deferred IPv6", phoneBridge.hasDeferredIpv6());
+            assertTrue(drainedByAccept > 0);
+            long emittedAfterDrain = phoneBridge.idsIpv6FramesEmitted();
+            assertEquals(emittedBeforeHeld + drainedByAccept, emittedAfterDrain);
+
+            // A subsequent bare RR with no deferred IPv6 must not advance idsIpv6FramesEmitted.
+            try (NormalLinkIdsSessionBridge.Output phoneOut = phoneBridge.acceptErtmFrame(rr)) {
+                assertTrue(phoneOut.ertmFrames().isEmpty());
+                assertEquals(emittedAfterDrain, phoneBridge.idsIpv6FramesEmitted());
+            }
         } finally {
             if (phoneBridge != null) {
                 phoneBridge.close();

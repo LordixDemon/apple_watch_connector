@@ -851,6 +851,8 @@ final class OrdinaryIkeInformational {
             byte[] flags = notifies.get(5).data;
             byte[] wifi = notifies.get(6).data;
             byte[] prelude = notifies.get(7).data;
+            // Live Watch8,2 / watchOS 27.2.0 observed ver=24 with flags[0]=0x02
+            // ([2, 0, 0, 0, 0, 0, 0, 0]); keep 24..=32 and 8-byte flags accepted.
             boolean versionOk = version.length == 2
                     && version[0] == 0
                     && (version[1] & 0xFF) >= CURRENT_TERMINUS_VERSION

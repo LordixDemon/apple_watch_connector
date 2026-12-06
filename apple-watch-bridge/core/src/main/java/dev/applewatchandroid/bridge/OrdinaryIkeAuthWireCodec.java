@@ -502,6 +502,9 @@ final class OrdinaryIkeAuthWireCodec {
                 data[index] = notify.data.clone();
                 notify.destroy();
             }
+            // Live Watch8,2 / watchOS 27.2.0 responder metadata observed on wire:
+            // ver=24, devType=2, unlock=0x80, flags=[2, 0, 0, 0, 0, 0, 0, 0], wifi=1.
+            // Keep version range 24..=32 and 8-byte flags for forward compatibility.
             boolean versionOk = data[0].length == 2
                     && data[0][0] == 0
                     && unsigned(data[0][1]) >= OrdinaryIkeAuth.CURRENT_TERMINUS_VERSION

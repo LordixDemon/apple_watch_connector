@@ -79,8 +79,12 @@ final class ModernIdsMaintenanceController {
             try {
                 if (runner.activeIdsBridge == null) throw new IllegalStateException("No active normal session");
                 runner.activeIdsBridge.discoverNativeSnapshotService(discovery, ProtocolHost::log);
-                session.normalLink.sendNormalFrames(remoteCid, runner.activeIdsBridge.pollLinkDirectorAnnouncements(
-                        System.nanoTime() / 1_000_000L), "NATIVE SNAPSHOT SERVICE DISCOVERY");
+                List<byte[]> discoveryFrames = runner.activeIdsBridge.pollLinkDirectorAnnouncements(
+                        System.nanoTime() / 1_000_000L);
+                session.normalLink.sendNormalFrames(remoteCid, discoveryFrames, "NATIVE SNAPSHOT SERVICE DISCOVERY");
+                if (!discoveryFrames.isEmpty()) {
+                    session.postCommit.completePendingPostCommitSends(remoteCid);
+                }
             } catch (IllegalStateException unavailable) {
                 log("APPLICATION SERVICE DISCOVERY: unavailable on current session; no pairing or setup changes.");
             }
@@ -268,17 +272,37 @@ final class ModernIdsMaintenanceController {
 
     void markActivationPermitOnWireIfFlushed() {
         if (!session.postCommit.activationPermitAwaitingFlush
-                || session.postCommit.activationPermitL2capFrames <= 0
-                || runner.activeIdsBridge == null
+                || runner.activeIdsBridge == null) {
+            return;
+        }
+        boolean framesEmitted = session.postCommit.activationPermitL2capFrames > 0
+                || (session.postCommit.activationPermitBridgeFramesBaseline >= 0
+                        && runner.activeIdsBridge.idsIpv6FramesEmitted()
+                                > session.postCommit.activationPermitBridgeFramesBaseline);
+        if (!framesEmitted
                 || runner.activeIdsBridge.hasPendingApplicationFrames()
                 || runner.activeIdsBridge.hasDeferredIpv6()
                 || session.postCommit.pendingPostCommitSends.size() > 0) {
             return;
         }
         session.postCommit.activationPermitAwaitingFlush = false;
+        session.postCommit.activationPermitBridgeFramesBaseline = -1L;
         session.postCommit.activationPermitSentAtMs = BridgeClock.elapsedRealtime();
         log("POST-COMMIT: activation permit flushed after Handshake; awaiting Watch-driven "
                 + "ProxyActivation request for Albert HTTPS activation.");
+    }
+
+    void markActivationPermitAcknowledgedByPeer() {
+        if (!session.postCommit.activationPermitAwaitingFlush
+                && session.postCommit.activationPermitSentAtMs >= 0) {
+            return;
+        }
+        session.postCommit.activationPermitAwaitingFlush = false;
+        session.postCommit.activationPermitBridgeFramesBaseline = -1L;
+        if (session.postCommit.activationPermitSentAtMs < 0) {
+            session.postCommit.activationPermitSentAtMs = BridgeClock.elapsedRealtime();
+        }
+        log("POST-COMMIT: activation permit acknowledged by Watch IDS receipt; starting activation grace.");
     }
 
 

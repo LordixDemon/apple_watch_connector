@@ -34,6 +34,7 @@ final class NormalLinkIdsSessionBridge
 
     private boolean poisoned;
     private boolean closed;
+    private long idsIpv6FramesEmitted;
     private List<NativeApplicationServiceDiscovery.Endpoint> nativeSnapshotEndpoints = List.of();
     private NativeQuicSession nativeQuic;
     private WatchInternetRelaySession internetRelay;
@@ -834,6 +835,7 @@ final class NormalLinkIdsSessionBridge
                         clearIpv6);
                 if (frame != null) {
                     ertmFrames.add(frame);
+                    idsIpv6FramesEmitted++;
                 } else {
                     // The ERTM transmit window is full. The IDS coordinator has
                     // already accounted for this packet as sent, so dropping it
@@ -863,10 +865,15 @@ final class NormalLinkIdsSessionBridge
                 return;
             }
             ertmFrames.add(frame);
+            idsIpv6FramesEmitted++;
             deferredIpv6.remove(0);
             wipe(
                     head.clearIpv6Packet);
         }
+    }
+
+    long idsIpv6FramesEmitted() {
+        return idsIpv6FramesEmitted;
     }
 
     boolean hasDeferredIpv6() {

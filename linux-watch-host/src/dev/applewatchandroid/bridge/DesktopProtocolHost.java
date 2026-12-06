@@ -185,10 +185,14 @@ final class DesktopProtocolHost {
                 restored = new LinkedBlockingQueue<>(1);
         BlockingQueue<OutboundAppMessage> outbound = new LinkedBlockingQueue<>(32);
         LinuxIdentityStore installation = new LinuxIdentityStore(secrets, new SecureRandom());
-        try (LinuxHealthController health = new LinuxHealthController(
-                     BridgePaths.files(), secrets, installation, outbound, stop);
-             LinuxProtocolOutput output = new LinuxProtocolOutput(
-                     BridgePaths.files().resolve("protocol.log"), secrets, bonds, records, stop, health)) {
+        // Install LinuxProtocolOutput BEFORE LinuxHealthController so startup cache-restore
+        // logs (containing 'Δ') and shutdown logs always pass through the UTF-8 wire filter
+        // instead of the JVM's default platform console encoding (e.g. GBK on Chinese Windows).
+        try (LinuxProtocolOutput output = new LinuxProtocolOutput(
+                     BridgePaths.files().resolve("protocol.log"), secrets, bonds, records, stop);
+             LinuxHealthController health = new LinuxHealthController(
+                     BridgePaths.files(), secrets, installation, outbound, stop)) {
+            output.attachHealth(health);
             log("DESKTOP PROTOCOL RUNTIME: platform=" + platform.platformTag()
                     + " jarSha12=" + currentProtocolFingerprint()
                     + " gitRev=" + currentProtocolGitRevision()

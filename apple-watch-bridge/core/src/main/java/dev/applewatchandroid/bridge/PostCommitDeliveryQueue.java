@@ -35,6 +35,17 @@ final class PostCommitDeliveryQueue implements AutoCloseable {
         return pending.size();
     }
 
+    boolean hasPendingActivationPermit() {
+        for (var send : pending) {
+            AppleWatchPostCommitCoordinator.ActionType type = send.actionType();
+            if (type == AppleWatchPostCommitCoordinator.ActionType.SEND_ACTIVATION_PERMIT
+                    || type == AppleWatchPostCommitCoordinator.ActionType.SEND_ACTIVATION_RETRY) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     List<AppleWatchPostCommitCoordinator.Action> completeReceipt(
             IdsModernSessionCoordinator.SessionEvent event) {
         List<AppleWatchPostCommitCoordinator.Action> actions = new ArrayList<>();

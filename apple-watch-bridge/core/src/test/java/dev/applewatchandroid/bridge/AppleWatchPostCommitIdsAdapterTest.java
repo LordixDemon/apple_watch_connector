@@ -237,20 +237,35 @@ public final class AppleWatchPostCommitIdsAdapterTest {
             var normal = adapter.prepareSimple(action(start,
                     AppleWatchPostCommitCoordinator.ActionType.SEND_PAIRING_MODE_NORMAL));
             long sequence = normal.sequence();
+            var permit = adapter.prepareSimple(action(start,
+                    AppleWatchPostCommitCoordinator.ActionType.SEND_ACTIVATION_PERMIT));
+            long permitSequence = permit.sequence();
+            assertFalse(queue.hasPendingActivationPermit());
             queue.add(normal);
-            queue.add(adapter.prepareSimple(action(start,
-                    AppleWatchPostCommitCoordinator.ActionType.SEND_ACTIVATION_PERMIT)));
+            assertFalse(queue.hasPendingActivationPermit());
+            queue.add(permit);
+            assertTrue(queue.hasPendingActivationPermit());
             try (var wrong = IdsModernSessionCoordinator.SessionEvent.ack(1,
                     NanoRegistryPropertyCodec.CLASS_D_SERVICE, new IdsSocketPairCodec.AckMessage(IdsSocketPairCodec.COMMAND_ACK, 9999))) {
                 assertTrue(queue.completeReceipt(wrong).isEmpty());
                 assertEquals(2, queue.size());
+                assertTrue(queue.hasPendingActivationPermit());
             }
             try (var receipt = IdsModernSessionCoordinator.SessionEvent.ack(1,
                     NanoRegistryPropertyCodec.CLASS_D_SERVICE, new IdsSocketPairCodec.AckMessage(IdsSocketPairCodec.COMMAND_ACK, sequence))) {
                 queue.completeReceipt(receipt);
                 assertEquals(1, queue.size());
+                assertTrue(queue.hasPendingActivationPermit());
                 assertTrue(coordinator.snapshot().pairingModeNormalSent);
                 assertFalse(coordinator.snapshot().activationConfirmed);
+            }
+            try (var permitReceipt = IdsModernSessionCoordinator.SessionEvent.ack(1,
+                    IdsApplicationRoute.PB_BRIDGE_SERVICE, new IdsSocketPairCodec.AckMessage(IdsSocketPairCodec.COMMAND_ACK, permitSequence))) {
+                queue.completeReceipt(permitReceipt);
+                assertEquals(0, queue.size());
+                assertFalse(queue.hasPendingActivationPermit());
+                assertEquals(AppleWatchPostCommitCoordinator.ActionType.EXECUTE_ACTIVATION_HTTPS,
+                        coordinator.onActivationRequest(GENERATION).get(0).type);
             }
         }
     }

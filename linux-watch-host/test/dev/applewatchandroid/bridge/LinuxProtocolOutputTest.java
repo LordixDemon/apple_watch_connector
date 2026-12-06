@@ -56,10 +56,14 @@ public final class LinuxProtocolOutputTest {
                 throw new AssertionError("Journal rotation failed");
             }
             // Verify LinuxHealthController consumes private Health IPC frames while preserving
-            // BridgeApplicationEventCodec projection to stdout for Rust/Flutter.
+            // BridgeApplicationEventCodec projection to stdout for Rust/Flutter, and verify
+            // UTF-8 wire output + Windows CRLF stripping even when previous System.out is non-UTF-8.
             stop.set(false);
             ByteArrayOutputStream healthOut = new ByteArrayOutputStream();
-            System.setOut(new PrintStream(healthOut, true, StandardCharsets.UTF_8));
+            java.nio.charset.Charset nonUtf8 = java.nio.charset.Charset.isSupported("GBK")
+                    ? java.nio.charset.Charset.forName("GBK")
+                    : StandardCharsets.ISO_8859_1;
+            System.setOut(new PrintStream(healthOut, true, nonUtf8));
             byte[] aboutBytes = new byte[]{0x28, 83, 0x30, 1}; // field 5 batteryCapacity=83, field 6 charging=true
             byte[] appFrame;
             try (var appEvent = new BridgeApplicationEventCodec.Event(
@@ -73,18 +77,37 @@ public final class LinuxProtocolOutputTest {
                     + BridgeBase64.encodeToString(appFrame, BridgeBase64.NO_WRAP);
             LinuxIdentityStore idStore = new LinuxIdentityStore(secrets, new java.security.SecureRandom());
             var outbound = new LinkedBlockingQueue<OutboundAppMessage>(4);
-            try (var health = new LinuxHealthController(root, secrets, idStore, outbound, stop);
-                 var output = new LinuxProtocolOutput(root.resolve("health-protocol.log"), secrets, bonds, records, stop, health)) {
+            try (var output = new LinuxProtocolOutput(root.resolve("health-protocol.log"), secrets, bonds, records, stop);
+                 var health = new LinuxHealthController(root, secrets, idStore, outbound, stop)) {
+                output.attachHealth(health);
+                ProtocolHost.log("UTF8 PROBE: 中文 Watch8,2");
                 System.out.println(HealthDataEventCodec.PREFIX + "PRIVATE_HEALTH_CIPHERTEXT");
                 System.out.println(appLine);
+                // Simulate Windows CRLF framing on BRIDGE_TRANSPORT_V1:DOWN.
+                System.out.print("BRIDGE_TRANSPORT_V1:DOWN\r\n");
+                System.out.flush();
             }
-            String healthVisible = healthOut.toString(StandardCharsets.UTF_8);
-            String healthJournal = Files.readString(root.resolve("health-protocol.log"));
+            byte[] rawHealthBytes = healthOut.toByteArray();
+            String healthVisible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(rawHealthBytes))
+                    .toString();
+            String healthJournal = Files.readString(root.resolve("health-protocol.log"), StandardCharsets.UTF_8);
+            if (!healthVisible.contains("Δ") || !healthVisible.contains("中文 Watch8,2")) {
+                throw new AssertionError("UTF-8 characters were corrupted on non-UTF-8 previous PrintStream: " + healthVisible);
+            }
+            if (healthVisible.contains("\r") || healthJournal.contains("\r")) {
+                throw new AssertionError("CRLF carriage return leaked into wire output or journal");
+            }
             if (healthVisible.contains("PRIVATE_HEALTH_CIPHERTEXT") || healthJournal.contains("PRIVATE_HEALTH_CIPHERTEXT")) {
                 throw new AssertionError("Private Health IPC leaked to stdout or journal");
             }
             if (!healthVisible.contains("DESKTOP_ABOUT_V1:") || !healthVisible.contains("\"batteryLevel\":83")) {
                 throw new AssertionError("BridgeApplicationEventCodec was swallowed instead of projected: " + healthVisible);
+            }
+            if (!healthJournal.contains("LINUX HEALTH transport down")) {
+                throw new AssertionError("Windows CRLF BRIDGE_TRANSPORT_V1:DOWN did not trigger health.onTransportDown()");
             }
         } finally {
             System.setOut(console);

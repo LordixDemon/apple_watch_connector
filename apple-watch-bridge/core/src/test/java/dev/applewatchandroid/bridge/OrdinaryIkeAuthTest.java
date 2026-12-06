@@ -7,7 +7,9 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.Test;
 
 public final class OrdinaryIkeAuthTest {
@@ -263,6 +265,64 @@ public final class OrdinaryIkeAuthTest {
             if (request != null) {
                 request.destroy();
             }
+            fixture.destroy();
+        }
+    }
+
+    @Test
+    public void acceptsWatchOs27ResponderMetadataFlagsAndRejectsShortFlags() {
+        SecureRandom random = new SecureRandom();
+        AuthFixture fixture = AuthFixture.create(random, true);
+        try {
+            // Live Watch8,2 / watchOS 27.2.0 responder metadata:
+            // ver=24, devType=2, unlock=0x80, flags=[2, 0, 0, 0, 0, 0, 0, 0], wifi=1.
+            List<OrdinaryIkeAuthWireCodec.TypedBody> validBodies = new ArrayList<>();
+            OrdinaryIkeAuthWireCodec.addPrivateResponderBodies(validBodies, fixture.profile);
+            validBodies.set(5, new OrdinaryIkeAuthWireCodec.TypedBody(
+                    IkeV2Codec.PAYLOAD_NOTIFY,
+                    OrdinaryIkeAuthWireCodec.notifyBody(
+                            OrdinaryIkeAuth.NOTIFY_LOCAL_FLAGS,
+                            new byte[]{2, 0, 0, 0, 0, 0, 0, 0})));
+            byte[] encoded = OrdinaryIkeAuthWireCodec.encodePayloadChain(validBodies);
+            List<OrdinaryIkeAuthWireCodec.Payload> parsed =
+                    OrdinaryIkeAuthWireCodec.parsePayloadChain(IkeV2Codec.PAYLOAD_NOTIFY, encoded);
+            OrdinaryIkeAuthWireCodec.ParsedPrivateBatch batch =
+                    OrdinaryIkeAuthWireCodec.parsePrivateBatch(parsed, fixture.responderPrelude);
+            try {
+                assertEquals(2, batch.metadata.deviceType);
+                assertTrue(batch.metadata.keysAfterFirstUnlock);
+                assertTrue(batch.metadata.alwaysOnWifi);
+                assertAddressesEqual(fixture.addresses, batch.addresses);
+            } finally {
+                batch.addresses.destroy();
+                batch.metadata.destroy();
+                for (OrdinaryIkeAuthWireCodec.Payload payload : parsed) {
+                    payload.destroy();
+                }
+                wipe(encoded);
+            }
+
+            List<OrdinaryIkeAuthWireCodec.TypedBody> shortFlagsBodies = new ArrayList<>();
+            OrdinaryIkeAuthWireCodec.addPrivateResponderBodies(shortFlagsBodies, fixture.profile);
+            shortFlagsBodies.set(5, new OrdinaryIkeAuthWireCodec.TypedBody(
+                    IkeV2Codec.PAYLOAD_NOTIFY,
+                    OrdinaryIkeAuthWireCodec.notifyBody(
+                            OrdinaryIkeAuth.NOTIFY_LOCAL_FLAGS,
+                            new byte[7])));
+            byte[] badEncoded = OrdinaryIkeAuthWireCodec.encodePayloadChain(shortFlagsBodies);
+            List<OrdinaryIkeAuthWireCodec.Payload> badParsed =
+                    OrdinaryIkeAuthWireCodec.parsePayloadChain(IkeV2Codec.PAYLOAD_NOTIFY, badEncoded);
+            try {
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> OrdinaryIkeAuthWireCodec.parsePrivateBatch(badParsed, fixture.responderPrelude));
+            } finally {
+                for (OrdinaryIkeAuthWireCodec.Payload payload : badParsed) {
+                    payload.destroy();
+                }
+                wipe(badEncoded);
+            }
+        } finally {
             fixture.destroy();
         }
     }

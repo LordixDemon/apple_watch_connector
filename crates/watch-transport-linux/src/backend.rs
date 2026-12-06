@@ -95,13 +95,25 @@ impl LinuxBackend {
         }
     }
     fn java_command(&self) -> Command {
-        #[allow(unused_mut)]
         let mut command = Command::new(self.java());
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
+        // Non-English Windows (e.g. GBK/CP936, CP1251) and non-UTF-8 POSIX locales
+        // default JVM stdio to the OS codepage, breaking the Rust UTF-8 event pipe
+        // on non-ASCII log lines (such as 'Δ' or non-ASCII watch/notification text).
+        // Cover both JDK 17 (sun.*.encoding) and JDK 18+ (*.encoding) properties.
+        command.args([
+            "-Dfile.encoding=UTF-8",
+            "-Dsun.stdout.encoding=UTF-8",
+            "-Dsun.stderr.encoding=UTF-8",
+            "-Dsun.stdin.encoding=UTF-8",
+            "-Dstdout.encoding=UTF-8",
+            "-Dstderr.encoding=UTF-8",
+            "-Dstdin.encoding=UTF-8",
+        ]);
         command
     }
     fn host_class(&self) -> &'static str {
@@ -1278,5 +1290,29 @@ mod tests {
         assert!(switched.get("health").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn java_command_enforces_utf8_stdio_flags() {
+        let backend = LinuxBackend::new();
+        let command = backend.java_command();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        for required in [
+            "-Dfile.encoding=UTF-8",
+            "-Dsun.stdout.encoding=UTF-8",
+            "-Dsun.stderr.encoding=UTF-8",
+            "-Dsun.stdin.encoding=UTF-8",
+            "-Dstdout.encoding=UTF-8",
+            "-Dstderr.encoding=UTF-8",
+            "-Dstdin.encoding=UTF-8",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == required),
+                "missing JVM UTF-8 flag {required} in {args:?}"
+            );
+        }
     }
 }

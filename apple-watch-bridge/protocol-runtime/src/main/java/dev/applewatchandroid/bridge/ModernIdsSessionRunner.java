@@ -211,6 +211,7 @@ final class ModernIdsSessionRunner {
         session.postCommit.activationPermitSentAtMs = -1L;
         session.postCommit.activationPermitQueuedAtMs = -1L;
         session.postCommit.activationPermitL2capFrames = 0;
+        session.postCommit.activationPermitBridgeFramesBaseline = -1L;
         session.postCommit.activationPermitAwaitingFlush = false;
         session.postCommit.activationPermitResendCount = 0;
         session.postCommit.watchDrivenActivationObserved = false;
@@ -218,6 +219,10 @@ final class ModernIdsSessionRunner {
         if (session.postCommit.pendingWatchProxyActivation != null) {
             session.postCommit.pendingWatchProxyActivation.close();
             session.postCommit.pendingWatchProxyActivation = null;
+        }
+        if (session.postCommit.pendingWatchActivationSucceeded != null) {
+            session.postCommit.pendingWatchActivationSucceeded.close();
+            session.postCommit.pendingWatchActivationSucceeded = null;
         }
 
         if (session.activePairingSessionRecord.state().wireValue()
@@ -742,13 +747,18 @@ final class ModernIdsSessionRunner {
                 retryPendingErtmOnTimer(remoteCid);
             }
             session.postCommit.pollActivationProxy(remoteCid);
+            session.postCommit.driveActivationFallbackIfStalled(remoteCid);
             pollInitialWifiSync(remoteCid);
             session.postCommit.pumpStoredTwoWayPreferences(remoteCid);
             drainOutboundAppMessages(remoteCid);
             if (activeIdsBridge != null) {
                 flushPendingIdsFrames(remoteCid);
-                session.normalLink.sendNormalFrames(remoteCid, activeIdsBridge.pollLinkDirectorAnnouncements(
-                        System.nanoTime() / 1_000_000L), "NORMAL LINK DIRECTOR CONTROL");
+                List<byte[]> linkDirectorFrames = activeIdsBridge.pollLinkDirectorAnnouncements(
+                        System.nanoTime() / 1_000_000L);
+                session.normalLink.sendNormalFrames(remoteCid, linkDirectorFrames, "NORMAL LINK DIRECTOR CONTROL");
+                if (!linkDirectorFrames.isEmpty()) {
+                    session.postCommit.completePendingPostCommitSends(remoteCid);
+                }
             }
             long sliceMs =
                     pendingNanoSetup
@@ -1166,6 +1176,10 @@ final class ModernIdsSessionRunner {
 
     void markActivationPermitOnWireIfFlushed() {
         maintenance.markActivationPermitOnWireIfFlushed();
+    }
+
+    void markActivationPermitAcknowledgedByPeer() {
+        maintenance.markActivationPermitAcknowledgedByPeer();
     }
 
     void maybeStartNanoRegistryProbe(int remoteCid) throws Exception {

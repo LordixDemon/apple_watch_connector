@@ -23,7 +23,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
     private final PrintStream filtered;
     private final Journal journal;
     private final DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
-    private final LinuxHealthController health;
+    private volatile LinuxHealthController health;
 
     LinuxProtocolOutput(Path path, DesktopSecretStore secrets, BlockingQueue<Boolean> bonds,
                         BlockingQueue<Boolean> records, AtomicBoolean stop) throws IOException {
@@ -47,10 +47,16 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 byte[] bytes = line.toByteArray();
                 line.reset();
                 try {
-                    accept(new String(bytes, StandardCharsets.UTF_8), secrets, bonds, records);
+                    // Strip trailing CR so Windows PrintStream.println ("\r\n") matches exact markers
+                    // such as BRIDGE_TRANSPORT_V1:DOWN and keeps protocol.log LF-normalized.
+                    int length = bytes.length > 0 && bytes[bytes.length - 1] == '\r'
+                            ? bytes.length - 1
+                            : bytes.length;
+                    accept(new String(bytes, 0, length, StandardCharsets.UTF_8), secrets, bonds, records);
                 } catch (IOException failure) {
                     stop.set(true);
-                    previous.println("LINUX_OUTPUT_FAILED");
+                    writeUtf8Line("LINUX_OUTPUT_FAILED");
+                    previous.flush();
                     throw failure;
                 } finally { Arrays.fill(bytes, (byte) 0); }
             }
@@ -58,8 +64,19 @@ final class LinuxProtocolOutput implements AutoCloseable {
         System.setOut(filtered);
     }
 
+    void attachHealth(LinuxHealthController health) {
+        this.health = health;
+    }
+
+    private void writeUtf8Line(String line) throws IOException {
+        // System.out's platform encoding (e.g. GBK on Chinese Windows) can differ from UTF-8;
+        // Rust's event pipe always parses strict UTF-8 lines.
+        previous.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+    }
+
     private void accept(String text, DesktopSecretStore secrets, BlockingQueue<Boolean> bonds,
                         BlockingQueue<Boolean> records) throws IOException {
+        LinuxHealthController currentHealth = health;
         String prefix = text.startsWith(BOND_SECRET_PREFIX) ? BOND_SECRET_PREFIX
                 : text.startsWith(PAIRING_SESSION_PREFIX) ? PAIRING_SESSION_PREFIX : null;
         if (prefix == null) {
@@ -69,11 +86,11 @@ final class LinuxProtocolOutput implements AutoCloseable {
             }
             if ("BRIDGE_TRANSPORT_V1:DOWN".equals(text)) {
                 projector.reset();
-                if (health != null) {
-                    health.onTransportDown();
+                if (currentHealth != null) {
+                    currentHealth.onTransportDown();
                 }
             }
-            if (health != null && health.handleLine(text)) {
+            if (currentHealth != null && currentHealth.handleLine(text)) {
                 // Consume raw Health IPC frames inside JVM without exposing key/ciphertext to stdout or journal.
                 return;
             }
@@ -82,7 +99,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
                         text.substring(BridgeApplicationEventCodec.PREFIX.length()),
                         System.currentTimeMillis());
                 for (String wireLine : projected.wireLines()) {
-                    previous.write((wireLine + "\n").getBytes(StandardCharsets.UTF_8));
+                    writeUtf8Line(wireLine);
                 }
                 previous.flush();
                 journal.append(projected.logSummary());
@@ -90,9 +107,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
             }
             int preview = text.indexOf(" bodyPreview=");
             String visible = preview < 0 ? text : text.substring(0, preview) + "; body logged=false.";
-            // System.out's Windows console encoding can differ from UTF-8.
-            // Rust's event pipe has one explicit UTF-8 wire format.
-            previous.write((visible + "\n").getBytes(StandardCharsets.UTF_8));
+            writeUtf8Line(visible);
             previous.flush();
             journal.append(visible);
             return;
@@ -109,15 +124,15 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 try {
                     secrets.store("pairing.sealed", decoded);
                     secrets.publishPair(parsed);
-                    previous.println("LINUX_PAIR_ID_V1:" + OperationalSessionPolicy.pairingId(parsed));
-                    previous.println("LINUX_RECORD_STATE_V1:" + parsed.state());
+                    writeUtf8Line("LINUX_PAIR_ID_V1:" + OperationalSessionPolicy.pairingId(parsed));
+                    writeUtf8Line("LINUX_RECORD_STATE_V1:" + parsed.state());
                 } finally { parsed.destroy(); }
             }
             // store() has already performed fsync and authenticated readback.
             acknowledgments.offer(true);
         } catch (Exception failure) {
             acknowledgments.offer(false);
-            previous.println("LINUX_SECRET_STORE_FAILED");
+            writeUtf8Line("LINUX_SECRET_STORE_FAILED");
         } finally {
             if (decoded != null) Arrays.fill(decoded, (byte) 0);
             previous.flush();

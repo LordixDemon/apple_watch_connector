@@ -935,6 +935,10 @@ final class AppleWatchPostCommitIdsAdapter
             return output.outboundFrames();
         }
 
+        AppleWatchPostCommitCoordinator.ActionType actionType() {
+            return action.type;
+        }
+
         long sequence() {
             return sent.sequence;
         }

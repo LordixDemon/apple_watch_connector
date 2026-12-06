@@ -25,6 +25,7 @@ final class PostCommitActivationRunner {
     long activationPermitSentAtMs = -1L;
     long activationPermitQueuedAtMs = -1L;
     int activationPermitL2capFrames;
+    long activationPermitBridgeFramesBaseline = -1L;
     boolean activationPermitAwaitingFlush;
     int activationPermitResendCount;
     boolean watchDrivenActivationObserved;
@@ -87,6 +88,13 @@ final class PostCommitActivationRunner {
         activeActivationProxy = null;
         initialPropertiesReceived = false;
         readyToCommitIsPaired = false;
+        activationPermitSentAtMs = -1L;
+        activationPermitQueuedAtMs = -1L;
+        activationPermitL2capFrames = 0;
+        activationPermitBridgeFramesBaseline = -1L;
+        activationPermitAwaitingFlush = false;
+        activationPermitResendCount = 0;
+        watchDrivenActivationObserved = false;
         watchProxyActivationObserved = false;
         if (pendingWatchProxyActivation != null) {
             pendingWatchProxyActivation.close();
@@ -407,6 +415,8 @@ final class PostCommitActivationRunner {
         if (snapshot.activationConfirmed) {
             activationPermitSentAtMs = -1L;
             activationPermitQueuedAtMs = -1L;
+            activationPermitBridgeFramesBaseline = -1L;
+            activationPermitAwaitingFlush = false;
             return;
         }
         if (snapshot.gizmoFinishedBeforeSession) {
@@ -417,6 +427,8 @@ final class PostCommitActivationRunner {
             if (!accepted.isEmpty()) {
                 activationPermitSentAtMs = -1L;
                 activationPermitQueuedAtMs = -1L;
+                activationPermitBridgeFramesBaseline = -1L;
+                activationPermitAwaitingFlush = false;
                 log("ACTIVATION ALREADY FINISHED: flushed CanBeginActivation "
                         + "was answered only by empty pbbridge type 4; the "
                         + "Watch did not start ProxyActivation within "
@@ -435,6 +447,7 @@ final class PostCommitActivationRunner {
             activationPermitResendCount++;
             activationPermitSentAtMs = -1L;
             activationPermitL2capFrames = 0;
+            activationPermitBridgeFramesBaseline = -1L;
             activationPermitAwaitingFlush = false;
             AppleWatchPostCommitCoordinator.Action resend =
                     AppleWatchPostCommitCoordinator.Action.activation(
@@ -478,6 +491,8 @@ final class PostCommitActivationRunner {
             if (!accepted.isEmpty()) {
                 activationPermitSentAtMs = -1L;
                 activationPermitQueuedAtMs = -1L;
+                activationPermitBridgeFramesBaseline = -1L;
+                activationPermitAwaitingFlush = false;
                 log("ACTIVATION ALREADY FINISHED: flushed CanBeginActivation "
                         + "was answered only by empty pbbridge type 4; the "
                         + "Watch did not start ProxyActivation. Continuing "
@@ -490,6 +505,8 @@ final class PostCommitActivationRunner {
         }
         activationPermitSentAtMs = -1L;
         activationPermitQueuedAtMs = -1L;
+        activationPermitBridgeFramesBaseline = -1L;
+        activationPermitAwaitingFlush = false;
         log("ACTIVATION NOT REQUESTED: Watch sent no ProxyActivation within "
                 + ACTIVATION_REQUEST_GRACE_MS
                 + " ms; no Albert HTTPS exchange was performed. "
@@ -903,6 +920,13 @@ final class PostCommitActivationRunner {
                     activationPermitQueuedAtMs = BridgeClock.elapsedRealtime();
                 }
                 activationPermitL2capFrames += submittedFrames;
+                if (submittedFrames == 0 && session.idsSession.activeIdsBridge != null) {
+                    // Track the bridge's monotonic IDS IPv6 ERTM frame count so drains inside
+                    // acceptErtmFrame / pollLinkDirectorAnnouncements / appendIdsOutput (outside
+                    // flushPendingIdsFrames) still clear activationPermitAwaitingFlush.
+                    activationPermitBridgeFramesBaseline =
+                            session.idsSession.activeIdsBridge.idsIpv6FramesEmitted();
+                }
                 activationPermitAwaitingFlush = true;
                 if (submittedFrames == 0) {
                     log("POST-COMMIT PERMIT HELD: type=" + action.type

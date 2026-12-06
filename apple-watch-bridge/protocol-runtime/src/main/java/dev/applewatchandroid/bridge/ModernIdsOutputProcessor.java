@@ -362,7 +362,15 @@ final class ModernIdsOutputProcessor {
                     }
                 }
                 if (session.postCommit.activePostCommitAdapter != null) {
-                    session.postCommit.executePostCommitActions(session.postCommit.pendingPostCommitSends.completeReceipt(event), remoteCid);
+                    boolean permitPendingBeforeReceipt =
+                            session.postCommit.pendingPostCommitSends.hasPendingActivationPermit();
+                    List<AppleWatchPostCommitCoordinator.Action> receiptActions =
+                            session.postCommit.pendingPostCommitSends.completeReceipt(event);
+                    if (permitPendingBeforeReceipt
+                            && !session.postCommit.pendingPostCommitSends.hasPendingActivationPermit()) {
+                        runner.markActivationPermitAcknowledgedByPeer();
+                    }
+                    session.postCommit.executePostCommitActions(receiptActions, remoteCid);
                 }
                 log("IDS EVENT: type="
                         + event.type
