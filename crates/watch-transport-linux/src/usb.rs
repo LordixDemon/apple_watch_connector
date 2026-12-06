@@ -379,8 +379,11 @@ pub fn run(selected: &str) -> io::Result<()> {
     handle.clear_halt(pipes.acl_in).map_err(usb_error)?;
     handle.clear_halt(pipes.acl_out).map_err(usb_error)?;
     let descriptor = device.device_descriptor().map_err(usb_error)?;
-    if native && descriptor.vendor_id() == 0x0bda && descriptor.product_id() == 0xb00e {
-        realtek::initialize(&handle, pipes)?;
+    if native
+        && descriptor.vendor_id() == 0x0bda
+        && matches!(descriptor.product_id(), 0xb00e | 0x4853)
+    {
+        realtek::initialize(&handle, pipes, descriptor.product_id())?;
     }
     let stop = Arc::new(AtomicBool::new(false));
     let (send, messages) = mpsc::sync_channel(256);

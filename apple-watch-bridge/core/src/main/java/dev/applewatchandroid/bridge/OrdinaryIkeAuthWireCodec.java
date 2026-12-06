@@ -502,23 +502,31 @@ final class OrdinaryIkeAuthWireCodec {
                 data[index] = notify.data.clone();
                 notify.destroy();
             }
-            if (!Arrays.equals(
-                    data[0],
-                    new byte[]{0, OrdinaryIkeAuth.CURRENT_TERMINUS_VERSION})
+            boolean versionOk = data[0].length == 2
+                    && data[0][0] == 0
+                    && unsigned(data[0][1]) >= OrdinaryIkeAuth.CURRENT_TERMINUS_VERSION
+                    && unsigned(data[0][1]) <= 32;
+            boolean preludeOk = Arrays.equals(
+                    data[7],
+                    expectedRemotePrelude);
+            if (!versionOk
                     || data[3].length != 1
                     || data[4].length != 1
                     || (data[4][0] != 0
                     && data[4][0] != (byte) 0x80)
-                    || !Arrays.equals(data[5], new byte[8])
+                    || data[5].length != 8
                     || data[6].length != 1
                     || (data[6][0] != 0
                     && data[6][0] != 1)
-                    || !Arrays.equals(
-                    data[7],
-                    expectedRemotePrelude)) {
+                    || !preludeOk) {
                 throw new IllegalArgumentException(
                         "Ordinary responder private metadata "
-                                + "is invalid");
+                                + "is invalid: ver=" + Arrays.toString(data[0])
+                                + " devTypeLen=" + data[3].length
+                                + " unlock=" + Arrays.toString(data[4])
+                                + " flags=" + Arrays.toString(data[5])
+                                + " wifi=" + Arrays.toString(data[6])
+                                + " preludeOk=" + preludeOk);
             }
             String name =
                     decodeRequiredUtf8(

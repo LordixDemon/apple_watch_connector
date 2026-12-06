@@ -851,22 +851,29 @@ final class OrdinaryIkeInformational {
             byte[] flags = notifies.get(5).data;
             byte[] wifi = notifies.get(6).data;
             byte[] prelude = notifies.get(7).data;
-            if (!Arrays.equals(
-                    version,
-                    new byte[]{0, CURRENT_TERMINUS_VERSION})
+            boolean versionOk = version.length == 2
+                    && version[0] == 0
+                    && (version[1] & 0xFF) >= CURRENT_TERMINUS_VERSION
+                    && (version[1] & 0xFF) <= 32;
+            boolean preludeOk = Arrays.equals(
+                    prelude,
+                    expectedRemotePrelude);
+            if (!versionOk
                     || deviceType.length != 1
                     || unlock.length != 1
                     || (unlock[0] != 0
                     && unlock[0] != (byte) 0x80)
-                    || !Arrays.equals(flags, new byte[8])
+                    || flags.length != 8
                     || wifi.length != 1
                     || (wifi[0] != 0 && wifi[0] != 1)
-                    || !Arrays.equals(
-                    prelude,
-                    expectedRemotePrelude)) {
+                    || !preludeOk) {
                 throw new IllegalArgumentException(
                         "Metadata INFORMATIONAL fields "
-                                + "are invalid");
+                                + "are invalid: ver=" + Arrays.toString(version)
+                                + " unlock=" + Arrays.toString(unlock)
+                                + " flags=" + Arrays.toString(flags)
+                                + " wifi=" + Arrays.toString(wifi)
+                                + " preludeOk=" + preludeOk);
             }
             return new OrdinaryIkeAuth.ResponderMetadata(
                     decodeRequiredUtf8(

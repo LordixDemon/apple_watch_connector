@@ -58,7 +58,7 @@ Add-Type -Path (Join-Path $PSScriptRoot 'windows_controller_driver.cs')
 $parameters='HKLM:\SYSTEM\CurrentControlSet\Enum\'+$InstanceId+'\Device Parameters'
 $originalInf=(Get-PnpDeviceProperty -InstanceId $InstanceId -KeyName DEVPKEY_Device_DriverInfPath).Data
 $oldGuids=(Get-ItemProperty -LiteralPath $parameters -ErrorAction SilentlyContinue).DeviceInterfaceGUIDs
-$resolved=Resolve-WatchControllerRecovery -InstanceId $InstanceId -Service $service -CurrentInf $originalInf -CurrentGuids $oldGuids -LeasesRoot (Split-Path -LiteralPath $LeaseDirectory -Parent) -ExplicitRecoveryRecord $RecoveryRecord
+$resolved=Resolve-WatchControllerRecovery -InstanceId $InstanceId -Service $service -CurrentInf $originalInf -CurrentGuids $oldGuids -LeasesRoot ([IO.Path]::GetDirectoryName($LeaseDirectory)) -ExplicitRecoveryRecord $RecoveryRecord
 $originalInf=$resolved.inf
 $oldGuids=$resolved.guids
 $restore=$resolved.restore

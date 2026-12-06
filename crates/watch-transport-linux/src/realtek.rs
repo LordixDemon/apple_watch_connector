@@ -56,8 +56,8 @@ fn command(
     )))
 }
 
-fn patch(firmware: &[u8], rom: u8) -> io::Result<Vec<u8>> {
-    let invalid = || io::Error::other("Invalid installed RTL8821C firmware");
+fn patch(firmware: &[u8], rom: u8, expected_project: u8) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::other("Invalid installed Realtek firmware");
     if firmware.len() < 22
         || &firmware[..8] != b"Realtech"
         || firmware[firmware.len() - 4..] != [0x51, 0x04, 0xfd, 0x77]
@@ -81,7 +81,7 @@ fn patch(firmware: &[u8], rom: u8) -> io::Result<Vec<u8>> {
         }
         cursor -= length + 2;
     }
-    if project != Some(10) {
+    if project != Some(expected_project) {
         return Err(invalid());
     }
     let count = u16::from_le_bytes([firmware[12], firmware[13]]) as usize;
@@ -118,15 +118,33 @@ fn patch(firmware: &[u8], rom: u8) -> io::Result<Vec<u8>> {
     result.ok_or_else(invalid)
 }
 
-pub(super) fn initialize(handle: &DeviceHandle<Context>, pipes: Endpoints) -> io::Result<()> {
+pub(super) fn initialize(
+    handle: &DeviceHandle<Context>,
+    pipes: Endpoints,
+    product_id: u16,
+) -> io::Result<()> {
     command(handle, pipes, 0x0c03, &[])?;
     let version = command(handle, pipes, 0x1001, &[])?;
     if version.len() != 9 {
         return Err(io::Error::other("Invalid Realtek version response"));
     }
-    // RTL8821C's unpatched ROM: HCI/LMP 4.2, revision 12, manufacturer 0x005d.
+    let (expected_project, firmware_name, is_unpatched_rom) = match product_id {
+        // RTL8821C unpatched ROM: HCI/LMP 4.2, revision 12, manufacturer 0x005d, lmp_subver 0x8821.
+        0xb00e => (
+            10u8,
+            "rtl8821c_mp_chip_bt40_fw_asic_rom_patch_new",
+            version == [0, 8, 12, 0, 8, 0x5d, 0, 0x21, 0x88],
+        ),
+        // RTL8852B unpatched ROM: manufacturer 0x005d, lmp_subver 0x8852.
+        0x4853 => (
+            20u8,
+            "rtl8852b_mp_chip_bt40_fw_asic_rom_patch_new",
+            version[5..9] == [0x5d, 0, 0x52, 0x88],
+        ),
+        _ => return Ok(()),
+    };
     // Loaded firmware has another revision/subversion and is left in place.
-    if version != [0, 8, 12, 0, 8, 0x5d, 0, 0x21, 0x88] {
+    if !is_unpatched_rom {
         return Ok(());
     }
     let rom = command(handle, pipes, 0xfc6d, &[])?;
@@ -143,12 +161,12 @@ pub(super) fn initialize(handle: &DeviceHandle<Context>, pipes: Endpoints) -> io
         ));
     }
     let file = std::path::PathBuf::from(String::from_utf16_lossy(&directory[..count]))
-        .join("rtl8821c_mp_chip_bt40_fw_asic_rom_patch_new");
+        .join(firmware_name);
     if std::fs::metadata(&file)?.len() > 1024 * 1024 {
         return Err(io::Error::other("Installed Realtek firmware is oversized"));
     }
     let firmware = std::fs::read(file)?;
-    let bytes = patch(&firmware, rom[1])?;
+    let bytes = patch(&firmware, rom[1], expected_project)?;
     // The final fragment is required even for an exact multiple of 252 bytes.
     let fragments = bytes.len() / 252 + 1;
     let mut sequence = 0u8;
@@ -169,7 +187,7 @@ pub(super) fn initialize(handle: &DeviceHandle<Context>, pipes: Endpoints) -> io
     if updated.len() != 9 || updated[2..4] != firmware[10..12] || updated[7..9] != firmware[8..10] {
         return Err(io::Error::other("Realtek firmware version readback failed"));
     }
-    eprintln!("Realtek RTL8821C firmware restored and verified");
+    eprintln!("Realtek 0bda:{product_id:04x} firmware restored and verified");
     Ok(())
 }
 
@@ -183,16 +201,16 @@ mod tests {
     }
     #[test]
     fn cut_selection_and_firmware_version_are_validated() {
-        assert_eq!(patch(&fixture(), 1).unwrap(), [1, 2, 3, 4, 1, 2, 3, 4]);
-        assert!(patch(&fixture(), 0).is_err());
+        assert_eq!(patch(&fixture(), 1, 10).unwrap(), [1, 2, 3, 4, 1, 2, 3, 4]);
+        assert!(patch(&fixture(), 0, 10).is_err());
         for end in 0..fixture().len() {
-            assert!(patch(&fixture()[..end], 1).is_err());
+            assert!(patch(&fixture()[..end], 1, 10).is_err());
         }
         let mut wrong = fixture();
         wrong[31] = 13;
-        assert!(patch(&wrong, 1).is_err());
+        assert!(patch(&wrong, 1, 10).is_err());
         let mut wrong = fixture();
         wrong[18] = 0xff;
-        assert!(patch(&wrong, 1).is_err());
+        assert!(patch(&wrong, 1, 10).is_err());
     }
 }
