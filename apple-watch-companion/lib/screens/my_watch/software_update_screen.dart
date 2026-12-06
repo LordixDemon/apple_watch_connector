@@ -121,13 +121,24 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
     if (!Platform.isLinux || build == null) return null;
     if (!RegExp(r'^[0-9A-Za-z]{1,32}$').hasMatch(build)) return null;
     final env = Platform.environment;
-    final base = env['XDG_STATE_HOME'] ?? '${env['HOME']}/.local/state';
+    final xdg = env['XDG_STATE_HOME'];
+    final home = env['HOME'];
+    final base = (xdg != null && xdg.isNotEmpty)
+        ? xdg
+        : (home != null && home.isNotEmpty ? '$home/.local/state' : null);
+    if (base == null) return null;
     final file = File('$base/watch-companion/watch-update-terms-$build.txt');
     return file.existsSync() ? file : null;
   }
 
-  Future<void> _readTerms(File file, SoftwareUpdateState baseline) async {
-    final text = file.readAsStringSync();
+  Future<void> _readTerms(File file) async {
+    final String text;
+    try {
+      text = await file.readAsString();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
     final agreed = await Navigator.of(context).push<bool>(
       CupertinoPageRoute(
         builder: (context) => CupertinoPageScaffold(
@@ -463,17 +474,19 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
                   ),
                 ),
               ),
-            if (state.phase == 'AVAILABLE' &&
-                !state.termsAccepted &&
-                _termsFile(state.targetBuild) != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                child: CupertinoButton.filled(
-                  onPressed: !_sending
-                      ? () => _readTerms(_termsFile(state.targetBuild)!, state)
-                      : null,
-                  child: const Text('Read Terms and Conditions'),
-                ),
+            if (state.phase == 'AVAILABLE' && !state.termsAccepted)
+              Builder(
+                builder: (context) {
+                  final termsFile = _termsFile(state.targetBuild);
+                  if (termsFile == null) return const SizedBox.shrink();
+                  return Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                    child: CupertinoButton.filled(
+                      onPressed: !_sending ? () => _readTerms(termsFile) : null,
+                      child: const Text('Read Terms and Conditions'),
+                    ),
+                  );
+                },
               ),
             if (state.phase == 'AVAILABLE')
               Padding(

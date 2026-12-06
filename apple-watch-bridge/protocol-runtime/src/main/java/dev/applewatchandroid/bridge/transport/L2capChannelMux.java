@@ -39,6 +39,7 @@ public final class L2capChannelMux implements AutoCloseable {
     final ArrayDeque<byte[]> deferredBtClPdus = new ArrayDeque<>(MAX_FIXED_QUEUE_DEPTH);
     final Map<Integer, ArrayDeque<byte[]>> dynamicCidQueues = new HashMap<>();
     private volatile int extensiblePairPushHandle = 0x001B;
+    private volatile boolean extensiblePairPushHandleDiscovered;
 
     private volatile boolean disconnected;
     private volatile boolean closed;
@@ -64,9 +65,14 @@ public final class L2capChannelMux implements AutoCloseable {
         return extensiblePairPushHandle;
     }
 
+    public boolean hasDiscoveredExtensiblePairPushHandle() {
+        return extensiblePairPushHandleDiscovered;
+    }
+
     public void setExtensiblePairPushHandle(int handle) {
         if (handle > 0 && handle <= 0xFFFF) {
             extensiblePairPushHandle = handle;
+            extensiblePairPushHandleDiscovered = true;
         }
     }
 

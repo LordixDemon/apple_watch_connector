@@ -123,19 +123,24 @@ final class ModernIdsOutputProcessor {
                                 .PROTOBUF_RECEIVED
                         && IdsApplicationRoute.PB_BRIDGE_SERVICE.equals(
                                 event.topic)
-                        && event.protobufType
-                                == PbBridgeCodec.TYPE_PROXY_ACTIVATION
                         && session.postCommit.activePostCommitAdapter == null) {
-                    session.postCommit.watchProxyActivationObserved = true;
-                    if (session.postCommit.pendingWatchProxyActivation == null) {
-                        session.postCommit.pendingWatchProxyActivation = event.copy();
-                        log("WATCH PROXY ACTIVATION OBSERVED: stashing the "
-                                + "request and authorizing post-commit "
-                                + "without a this-session Class-C snapshot "
-                                + "(live 0.2.190).");
+                    if (event.protobufType == PbBridgeCodec.TYPE_PROXY_ACTIVATION) {
+                        session.postCommit.watchProxyActivationObserved = true;
+                        if (session.postCommit.pendingWatchProxyActivation == null) {
+                            session.postCommit.pendingWatchProxyActivation = event.copy();
+                            log("WATCH PROXY ACTIVATION OBSERVED: stashing the "
+                                    + "request and authorizing post-commit "
+                                    + "without a this-session Class-C snapshot "
+                                    + "(live 0.2.190).");
+                        }
+                        session.postCommit.startPostCommitIfAuthorized(
+                                remoteCid);
+                    } else if (event.protobufType == PbBridgeCodec.TYPE_ACTIVATION_SUCCEEDED
+                            && session.postCommit.pendingWatchActivationSucceeded == null) {
+                        session.postCommit.pendingWatchActivationSucceeded = event.copy();
+                        log("WATCH ACTIVATION SUCCEEDED (early type 4): stashing "
+                                + "until post-commit activation adapter starts.");
                     }
-                    session.postCommit.startPostCommitIfAuthorized(
-                            remoteCid);
                 }
                 if (SysdiagnoseArchiveInventory.TOPIC.equals(event.topic)
                         && (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_SENT

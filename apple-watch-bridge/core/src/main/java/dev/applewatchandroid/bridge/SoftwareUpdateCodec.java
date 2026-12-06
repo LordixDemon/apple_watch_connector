@@ -196,7 +196,7 @@ final class SoftwareUpdateCodec {
         try {
             for (Map.Entry<?, ?> entry : message.entrySet()) {
                 Object value = entry.getValue();
-                out.append(' ').append(entry.getKey());
+                out.append(' ').append(clip(String.valueOf(entry.getKey())));
                 if ("MessageType".equals(entry.getKey()) && value instanceof String text) out.append('=').append(clip(text));
                 else if (value instanceof Boolean || value instanceof Long) out.append('=').append(value);
                 else if (value instanceof byte[] bytes) out.append("[data ").append(bytes.length).append("B]");
@@ -213,7 +213,10 @@ final class SoftwareUpdateCodec {
     }
 
     private static void describeError(Archive archive, Map<?, ?> error, StringBuilder out, int depth) {
-        out.append(" | error ").append(archive.field(error, "NSDomain")).append(' ').append(error.get("NSCode"));
+        Object domain = archive.field(error, "NSDomain");
+        out.append(" | error ")
+                .append(domain instanceof String s ? clip(s) : String.valueOf(domain))
+                .append(' ').append(error.get("NSCode"));
         if (!(archive.field(error, "NSUserInfo") instanceof Map<?, ?> info)) return;
         describeUserInfo(archive, info, out, depth, 24);
     }

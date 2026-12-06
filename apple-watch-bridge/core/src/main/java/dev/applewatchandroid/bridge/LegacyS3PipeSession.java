@@ -255,14 +255,26 @@ final class LegacyS3PipeSession implements AutoCloseable {
 
     private StepOutcome handleSaInitRequest(byte[] relaySdu) {
         try {
+            long spiKey = LegacyTerminusIkeCodec.extractInitiatorSpiKey(relaySdu);
+            LegacyTerminusIkeCodec.ResponderSession existing = sessionsBySpi.get(spiKey);
+            if (existing != null && !existing.ikeAuthResponded()) {
+                String roleLabel = (existing == pairingSession) ? "PAIRING" : "ORDINARY";
+                return new StepOutcome(
+                        "IKE_SA_INIT RSP (" + roleLabel + " retransmit) " + existing.summary(),
+                        null,
+                        existing.relayResponseFrame(),
+                        peerMaterial != null,
+                        classDEsp != null,
+                        classCEsp != null);
+            }
             LegacyTerminusIkeCodec.ResponderSession session =
                     LegacyTerminusIkeCodec.respondToSaInit(random, relaySdu);
-            long spiKey = LegacyTerminusIkeCodec.extractInitiatorSpiKey(relaySdu);
+            boolean replacingPairing = (pairingSession != null && spiKey == pairingSpiKey);
             LegacyTerminusIkeCodec.ResponderSession old = sessionsBySpi.put(spiKey, session);
             if (old != null) {
                 old.close();
             }
-            boolean isPairing = !skipPairingSa && (pairingSession == null);
+            boolean isPairing = !skipPairingSa && (pairingSession == null || replacingPairing);
             if (isPairing) {
                 pairingSession = session;
                 pairingSpiKey = spiKey;
@@ -511,7 +523,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     || relayType == NetworkRelayPacketCodec.TYPE_KNOWN_IPV6_ESP_CLASS_C_ECT0) {
                 espPacket = body;
             } else if (relayType == NetworkRelayPacketCodec.TYPE_UNCOMPRESSED_IP
-                    && body.length >= 48 && (body[0] >>> 4) == 6 && (body[6] & 0xff) == 50) {
+                    && body.length >= 48 && ((body[0] & 0xf0) >>> 4) == 6 && (body[6] & 0xff) == 50) {
                 espPacket = Arrays.copyOfRange(body, 40, body.length);
             }
             if (espPacket != null && espPacket.length >= 8 + 16) {

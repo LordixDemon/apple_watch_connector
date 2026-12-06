@@ -91,6 +91,26 @@ public final class SmpEngineContractTest {
     }
 
     @Test
+    public void legacyS1S2PasskeyModeUsesKeyboardOnlyWithoutCt2OrGattPush() throws Exception {
+        SyntheticSmpWatch watch = SyntheticSmpWatch.forScPasskey(482913, true);
+        try (L2capChannelMux mux = new L2capChannelMux(watch)) {
+            SmpEngine engine = new SmpEngine(mux, new SecureRandom());
+            try (SmpBondResult result = engine.pair(
+                    new SmpAuthMode.LeScPasskey(false),
+                    timeoutMs -> 482913,
+                    null,
+                    (bond, sc, ediv, rand) -> assertTrue(sc),
+                    3_000L, 3_000L)) {
+                assertTrue(result.secureConnections());
+                assertEquals(BluetoothSmpCodec.IO_CAPABILITY_KEYBOARD_ONLY, watch.preq[1] & 0xFF);
+                assertEquals(0, watch.preq[3] & BluetoothSmpCodec.AUTH_CT2);
+                assertEquals(0x07, watch.preq[5] & 0xFF);
+                assertEquals(0x07, watch.preq[6] & 0xFF);
+            }
+        }
+    }
+
+    @Test
     public void leScOneWayOpticalOobAndMutualOob() throws Exception {
         byte[] peerOobKey = new byte[16];
         new SecureRandom().nextBytes(peerOobKey);

@@ -176,7 +176,24 @@ final class LegacyTerminusIkeCodec {
         private final byte[] skPr;
         private final byte[] relayResponseFrame;
         private final String summary;
-        private final Map<Integer, byte[][]> pendingSkfByMsgId = new LinkedHashMap<>();
+        private static final int MAX_PENDING_SKF_MESSAGES = 8;
+
+        private static final class SkfAssembly {
+            final byte[][] fragments;
+            int firstInnerPayload;
+
+            SkfAssembly(int totalFragments) {
+                this.fragments = new byte[totalFragments][];
+            }
+
+            void wipe() {
+                for (byte[] f : fragments) {
+                    if (f != null) Arrays.fill(f, (byte) 0);
+                }
+            }
+        }
+
+        private final Map<Integer, SkfAssembly> pendingSkfByMsgId = new LinkedHashMap<>();
         private boolean ikeAuthResponded;
         private byte[] initiatorChildSpi;
         private byte[] responderChildSpi;
@@ -261,7 +278,8 @@ final class LegacyTerminusIkeCodec {
                 if (dec.exchange() == -1) {
                     return new ProtectedSduOutcome(
                             String.format(Locale.US, "exchange=%d flags=0x%02X msgId=%d firstPayload=%d(unencrypted)",
-                                    dec.msgId(), dec.flags(), dec.firstInnerPayload(), dec.plaintext().length > 0 ? dec.plaintext()[0] & 0xff : -1),
+                                    dec.plaintext().length > 0 ? dec.plaintext()[0] & 0xff : -1,
+                                    dec.flags(), dec.msgId(), dec.firstInnerPayload()),
                             null, null, false);
                 }
                 return handleDecryptedMessage(
@@ -332,25 +350,44 @@ final class LegacyTerminusIkeCodec {
                     throw new IllegalArgumentException("Invalid SKF fragment indices " + fragNum + "/" + totalFrags);
                 }
                 DecryptedMessage dec = decryptProtectedPacket(ike, true);
-                byte[][] slots = pendingSkfByMsgId.computeIfAbsent(msgId, ignored -> new byte[totalFrags][]);
-                if (slots.length != totalFrags) {
+                SkfAssembly assembly = pendingSkfByMsgId.get(msgId);
+                if (assembly == null) {
+                    if (pendingSkfByMsgId.size() >= MAX_PENDING_SKF_MESSAGES) {
+                        var eldest = pendingSkfByMsgId.entrySet().iterator();
+                        if (eldest.hasNext()) {
+                            eldest.next().getValue().wipe();
+                            eldest.remove();
+                        }
+                    }
+                    assembly = new SkfAssembly(totalFrags);
+                    pendingSkfByMsgId.put(msgId, assembly);
+                }
+                if (assembly.fragments.length != totalFrags) {
+                    Arrays.fill(dec.plaintext, (byte) 0);
                     throw new IllegalArgumentException("Mismatched SKF total fragments");
                 }
-                slots[fragNum - 1] = dec.plaintext;
-                for (byte[] slot : slots) {
+                if (fragNum == 1) {
+                    // RFC 7383 §2.5.3: only Fragment #1 carries the Next Payload type for the reassembled message.
+                    assembly.firstInnerPayload = dec.firstInnerPayload;
+                }
+                if (assembly.fragments[fragNum - 1] != null) {
+                    Arrays.fill(assembly.fragments[fragNum - 1], (byte) 0);
+                }
+                assembly.fragments[fragNum - 1] = dec.plaintext;
+                for (byte[] slot : assembly.fragments) {
                     if (slot == null) {
                         return null;
                     }
                 }
                 pendingSkfByMsgId.remove(msgId);
                 ByteArrayOutputStream combined = new ByteArrayOutputStream();
-                for (byte[] slot : slots) {
+                for (byte[] slot : assembly.fragments) {
                     combined.writeBytes(slot);
                     Arrays.fill(slot, (byte) 0);
                 }
-                return new DecryptedPacket(exchange, flags, msgId, dec.firstInnerPayload, combined.toByteArray());
+                return new DecryptedPacket(exchange, flags, msgId, assembly.firstInnerPayload, combined.toByteArray());
             }
-            return new DecryptedPacket(-1, flags, exchange, firstPayload, new byte[0]);
+            return new DecryptedPacket(-1, flags, msgId, firstPayload, new byte[]{(byte) exchange});
         }
 
         byte[] encryptProtectedResponderRelaySdu(
@@ -484,7 +521,7 @@ final class LegacyTerminusIkeCodec {
             try {
                 int espOff = -1;
                 if (relayType == NetworkRelayPacketCodec.TYPE_UNCOMPRESSED_IP && body.length >= 48
-                        && (body[0] >>> 4) == 6 && (body[6] & 0xff) == 50) {
+                        && ((body[0] & 0xf0) >>> 4) == 6 && (body[6] & 0xff) == 50) {
                     espOff = 40;
                 } else if (relayType == NetworkRelayPacketCodec.TYPE_KNOWN_IPV6_ESP
                         || relayType == NetworkRelayPacketCodec.TYPE_KNOWN_IPV6_ESP_ECT0
@@ -685,10 +722,8 @@ final class LegacyTerminusIkeCodec {
             if (responderChildSpi != null) Arrays.fill(responderChildSpi, (byte) 0);
             if (childKeyMatI2R != null) Arrays.fill(childKeyMatI2R, (byte) 0);
             if (childKeyMatR2I != null) Arrays.fill(childKeyMatR2I, (byte) 0);
-            for (byte[][] slots : pendingSkfByMsgId.values()) {
-                for (byte[] s : slots) {
-                    if (s != null) Arrays.fill(s, (byte) 0);
-                }
+            for (SkfAssembly assembly : pendingSkfByMsgId.values()) {
+                assembly.wipe();
             }
             pendingSkfByMsgId.clear();
         }
@@ -999,26 +1034,34 @@ final class LegacyTerminusIkeCodec {
             byte[] priv = new byte[56];
             byte[] pub = new byte[56];
             byte[] sec = new byte[56];
-            X448.generatePrivateKey(random, priv);
-            X448.generatePublicKey(priv, 0, pub, 0);
-            if (!X448.calculateAgreement(priv, 0, peerPub, 0, sec, 0)) {
-                throw new IllegalArgumentException("Invalid X448 peer key");
+            try {
+                X448.generatePrivateKey(random, priv);
+                X448.generatePublicKey(priv, 0, pub, 0);
+                if (!X448.calculateAgreement(priv, 0, peerPub, 0, sec, 0)) {
+                    Arrays.fill(sec, (byte) 0);
+                    throw new IllegalArgumentException("Invalid X448 peer key");
+                }
+                return new DhExchange(pub, sec);
+            } finally {
+                Arrays.fill(priv, (byte) 0);
             }
-            Arrays.fill(priv, (byte) 0);
-            return new DhExchange(pub, sec);
         }
         if (group == DH_CURVE_25519) {
             if (peerPub.length != 32) throw new IllegalArgumentException("Invalid X25519 KE length");
             byte[] priv = new byte[32];
             byte[] pub = new byte[32];
             byte[] sec = new byte[32];
-            X25519.generatePrivateKey(random, priv);
-            X25519.generatePublicKey(priv, 0, pub, 0);
-            if (!X25519.calculateAgreement(priv, 0, peerPub, 0, sec, 0)) {
-                throw new IllegalArgumentException("Invalid X25519 peer key");
+            try {
+                X25519.generatePrivateKey(random, priv);
+                X25519.generatePublicKey(priv, 0, pub, 0);
+                if (!X25519.calculateAgreement(priv, 0, peerPub, 0, sec, 0)) {
+                    Arrays.fill(sec, (byte) 0);
+                    throw new IllegalArgumentException("Invalid X25519 peer key");
+                }
+                return new DhExchange(pub, sec);
+            } finally {
+                Arrays.fill(priv, (byte) 0);
             }
-            Arrays.fill(priv, (byte) 0);
-            return new DhExchange(pub, sec);
         }
         if (group == DH_ECP_256 || group == DH_ECP_384) {
             int coordLen = group == DH_ECP_256 ? 32 : 48;
@@ -1287,11 +1330,15 @@ final class LegacyTerminusIkeCodec {
             }
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (int i = 0; i < items.size(); i++) {
-            int next = (i + 1 < items.size()) ? items.get(i + 1).type : PAYLOAD_NONE;
-            out.writeBytes(genericPayload(next, items.get(i).body));
+        try {
+            for (int i = 0; i < items.size(); i++) {
+                int next = (i + 1 < items.size()) ? items.get(i + 1).type : PAYLOAD_NONE;
+                out.writeBytes(genericPayload(next, items.get(i).body));
+            }
+            return out.toByteArray();
+        } finally {
+            Arrays.fill(authBody, (byte) 0);
         }
-        return out.toByteArray();
     }
 
     static List<NotifyItem> parseNotifyPayloads(int firstPayload, byte[] plaintext) {
@@ -1458,15 +1505,33 @@ final class LegacyTerminusIkeCodec {
     }
 
     private static byte[] prfPlus(int prfId, byte[] key, byte[] seed, int outputLength) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(outputLength);
+        byte[] result = new byte[outputLength];
+        int written = 0;
         byte[] prev = new byte[0];
         int counter = 1;
-        while (out.size() < outputLength) {
-            prev = computePrf(prfId, key, concatenate(prev, seed, new byte[]{(byte) counter}));
-            out.writeBytes(prev);
-            counter++;
+        try {
+            while (written < outputLength) {
+                byte[] input = concatenate(prev, seed, new byte[]{(byte) counter});
+                byte[] next;
+                try {
+                    next = computePrf(prfId, key, input);
+                } finally {
+                    Arrays.fill(input, (byte) 0);
+                }
+                Arrays.fill(prev, (byte) 0);
+                prev = next;
+                int copy = Math.min(prev.length, outputLength - written);
+                System.arraycopy(prev, 0, result, written, copy);
+                written += copy;
+                counter++;
+            }
+            return result;
+        } catch (RuntimeException failure) {
+            Arrays.fill(result, (byte) 0);
+            throw failure;
+        } finally {
+            Arrays.fill(prev, (byte) 0);
         }
-        return Arrays.copyOf(out.toByteArray(), outputLength);
     }
 
     private static byte[] extractRelayIkePacket(byte[] relaySdu) {

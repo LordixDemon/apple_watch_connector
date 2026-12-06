@@ -942,10 +942,12 @@ final class NormalLinkPipeSession implements AutoCloseable {
                                 }
                                 if (legacyOutcome.relayResponseFrame != null) {
                                     try {
-                                        outbound.add(
-                                                transport.sendInformation(
-                                                        legacyOutcome.relayResponseFrame));
-                                        emittedInformation = true;
+                                        byte[] legacyFrame = enqueueOrSendOrdinaryRelay(
+                                                legacyOutcome.relayResponseFrame);
+                                        if (legacyFrame != null) {
+                                            outbound.add(legacyFrame);
+                                            emittedInformation = true;
+                                        }
                                     } finally {
                                         legacyOutcome.wipeResponse();
                                     }
@@ -1148,6 +1150,18 @@ final class NormalLinkPipeSession implements AutoCloseable {
         return emitted;
     }
 
+    private byte[] enqueueOrSendOrdinaryRelay(byte[] relay) {
+        if (transport.transmitBlocked() || !deferredOrdinary.isEmpty()
+                || transport.outstandingCount() >= L2capErtmSession.TARGET_TX_WINDOW) {
+            if (deferredOrdinary.size() >= 32) {
+                throw new IllegalStateException("ERTM deferred IKE queue full");
+            }
+            deferredOrdinary.addLast(relay.clone());
+            return null;
+        }
+        return transport.sendInformation(relay);
+    }
+
     private byte[] encodeOrdinary(
             OrdinaryClassDSession.Outbound ordinary) {
         byte[] relay = null;
@@ -1155,14 +1169,7 @@ final class NormalLinkPipeSession implements AutoCloseable {
             relay =
                     NetworkRelayPacketCodec.encodeIke(
                             ordinary.ikePacket);
-            if (transport.transmitBlocked() || !deferredOrdinary.isEmpty()
-                    || transport.outstandingCount() >= L2capErtmSession.TARGET_TX_WINDOW) {
-                if (deferredOrdinary.size() >= 32) throw new IllegalStateException("ERTM deferred IKE queue full");
-                deferredOrdinary.addLast(relay.clone());
-                return null;
-            }
-            return transport.sendInformation(
-                    relay);
+            return enqueueOrSendOrdinaryRelay(relay);
         } finally {
             wipe(relay);
             ordinary.destroy();

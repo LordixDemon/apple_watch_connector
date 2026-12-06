@@ -83,6 +83,9 @@ impl Observation {
                 && s.len() <= 32
                 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
         }
+        fn bounded_text(s: &str, max_len: usize) -> bool {
+            !s.is_empty() && s.len() <= max_len && !s.chars().any(|c| c.is_control())
+        }
         uuid(&self.pair_id)
             && uuid(&self.epoch)
             && (!self.known || self.observed_at > 0)
@@ -97,6 +100,14 @@ impl Observation {
             ]
             .iter()
             .all(|v| v.as_ref().is_none_or(|s| version(s)))
+            && self
+                .error_domain
+                .as_ref()
+                .is_none_or(|s| bounded_text(s, 128))
+            && self
+                .error_diagnostic
+                .as_ref()
+                .is_none_or(|s| bounded_text(s, 512))
             && (self.phase != Phase::Complete
                 || (self.known
                     && self.target_build.is_some()
@@ -142,6 +153,15 @@ mod tests {
         state.installed_build = state.target_build.clone();
         assert!(state.valid());
         state.progress = Some(f64::NAN);
+        assert!(!state.valid());
+        state.progress = None;
+        state.error_domain = Some("SUBErrorDomain".into());
+        state.error_diagnostic = Some("code=12".into());
+        assert!(state.valid());
+        state.error_domain = Some("bad\ndomain".into());
+        assert!(!state.valid());
+        state.error_domain = Some("SUBErrorDomain".into());
+        state.error_diagnostic = Some("x".repeat(513));
         assert!(!state.valid());
     }
 }

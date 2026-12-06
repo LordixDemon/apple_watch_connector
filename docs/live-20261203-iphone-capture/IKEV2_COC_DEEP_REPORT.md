@@ -86,7 +86,7 @@ On `0x003a`, opcode `0x01`/`0x05` registers `(svc_id, name)`, `0x02` accepts, `0
 | `0x08` | `CLinkHP` | `0x1512` | `0x290d` | `16716` | — | Idle |
 | `0x09` | `com.apple.ep` | `0x1613` | `0x2a0e` | `16717` | `18887` | Closed at `18885/18887` right before Service Changed indicate |
 | **`0x0a`** | **`com.apple.terminusLink`** | **`0x1714`** | **`0x2b0f`** | **`16979`** | **`21381`** | **NRLinkBluetoothPrelude + all 5 IKEv2 SAs + compressed ESP (`0x64/0x65/0x68/0x69`)** |
-| **`0x0b`** | **`com.apple.terminusLink.urgent`** | **`0x1815`** | **`0x2c10`** | **`17252`** | **`21383`** | **NRLinkBluetoothPrelude + urgent `ftype=0x03` ESP traffic (`0x72338032`, `0x72338232`, `0x7233c032`, `0x72668032`, `0x7266c232`)** |
+| **`0x0b`** | **`com.apple.terminusLink.urgent`** | **`0x1815`** | **`0x2c10`** | **`17252`** | **`21383`** | **NRLinkBluetoothPrelude + urgent `ftype=0x03` ESP traffic (`<redacted-esp-spis>`)** |
 
 Also observed on `0x003a`:
 - `16666 TX` / `16674 RX`: `0x90` parameter-negotiation frames (`11 B` each).
@@ -110,8 +110,8 @@ Running `decode_l2cap_signaling_channels` across the full `.pklg` confirmed 4 st
 - **I-frames (`>BBBH` 5-byte header + payload + 2-byte trailing FCS/trailer):**
   - `seq_b`, `ack_b`, `ftype`, `inner_len` (`uint16` BE; `len(pdu) == 5 + inner_len + 2`).
   - `ftype = 0x04`: **IKEv2 Point-to-Point** (cleartext 28B IKEv2 header at `pdu[5 : 5 + inner_len]`).
-  - `ftype = 0x03`: **ESP** (e.g., `0x791b32d2` on `0x1714`, and `0x72338032`/`0x72338232`/`0x7233c032`/`0x72668032`/`0x7266c232` on `0x1815`/`0x2c10`).
-  - `ftype = 0x64 / 0x65 / 0x68 / 0x69`: **Known-IPv6-header-compressed ESP** (`sentKnownIPv6Hdr_ESP`, `_ESP_ECT0`, `_ESP_ClassC`, `_ESP_ClassC_ECT0` in `companion_link_status_phone.txt`), carrying 4-byte SPIs `<redacted>`, `0x04477a84`, `0x0d3253c1`, `0x0da766d8`.
+  - `ftype = 0x03`: **ESP** (e.g., `<redacted>` on `0x1714`, and `<redacted-esp-spis>` on `0x1815`/`0x2c10`).
+  - `ftype = 0x64 / 0x65 / 0x68 / 0x69`: **Known-IPv6-header-compressed ESP** (`sentKnownIPv6Hdr_ESP`, `_ESP_ECT0`, `_ESP_ClassC`, `_ESP_ClassC_ECT0` in `companion_link_status_phone.txt`), carrying 4-byte ESP SPIs `<redacted>`.
 
 ### 4.2 All 5 IKEv2 Sessions (`h=0x04d`, `cid=0x1714`/`0x2b0f`)
 
@@ -134,8 +134,8 @@ Common `IKE_SA_INIT` parameters across all 5 sessions:
 - `NRLinkBluetooth[1, PRIMARY, Bluetooth(P), Ready, ipsec7]`:
   - `pipe`: `com.apple.terminusLink` (`pipeId = 5908` = `0x1714`)
   - `urgentPipe`: `com.apple.terminusLink.urgent` (`pipeId = 6165` = `0x1815`)
-  - `ikeSessionClassD = IKEv2Session[5, 8D8479234F190035-...]`
-  - `ikeSessionClassC = IKEv2Session[4, 468AB1CB331AF1B2-...]`
+  - `ikeSessionClassD = IKEv2Session[5, <spi-5>-...]`
+  - `ikeSessionClassC = IKEv2Session[4, <spi-4>-...]`
   - `sentIKEv2PointToPoint = 27`, `recvIKEv2PointToPoint = 25` (matches our `27 TX` / `27 RX` total minus the final `20740/20743` exchange after the snapshot).
 
 ---

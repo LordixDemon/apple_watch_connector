@@ -30,6 +30,7 @@ final class PostCommitActivationRunner {
     boolean watchDrivenActivationObserved;
     boolean watchProxyActivationObserved;
     IdsModernSessionCoordinator.SessionEvent pendingWatchProxyActivation;
+    IdsModernSessionCoordinator.SessionEvent pendingWatchActivationSucceeded;
     byte[] pendingActivationPayload;
     MobileActivationHttpProxy.ProxyResponse pendingActivationResponse;
     boolean postCommitCompleteLogged;
@@ -90,6 +91,10 @@ final class PostCommitActivationRunner {
         if (pendingWatchProxyActivation != null) {
             pendingWatchProxyActivation.close();
             pendingWatchProxyActivation = null;
+        }
+        if (pendingWatchActivationSucceeded != null) {
+            pendingWatchActivationSucceeded.close();
+            pendingWatchActivationSucceeded = null;
         }
     }
     /**
@@ -347,6 +352,19 @@ final class PostCommitActivationRunner {
                 stashed.close();
             }
         }
+        if (pendingWatchActivationSucceeded != null) {
+            IdsModernSessionCoordinator.SessionEvent stashed =
+                    pendingWatchActivationSucceeded;
+            pendingWatchActivationSucceeded = null;
+            log("POST-COMMIT: replaying stashed early Watch pbbridge type 4 (ActivationSucceeded) "
+                    + "into the activation adapter.");
+            try (AppleWatchPostCommitIdsAdapter.InboundResult incoming =
+                         activePostCommitAdapter.accept(stashed)) {
+                executePostCommitActions(incoming.actions(), remoteCid);
+            } finally {
+                stashed.close();
+            }
+        }
         session.idsSession.modernIdsReady = true;
     }
 
@@ -390,6 +408,25 @@ final class PostCommitActivationRunner {
             activationPermitSentAtMs = -1L;
             activationPermitQueuedAtMs = -1L;
             return;
+        }
+        if (snapshot.gizmoFinishedBeforeSession) {
+            List<AppleWatchPostCommitCoordinator.Action> accepted =
+                    activePostCommitCoordinator
+                            .onAlreadyActivatedWatchAccepted(
+                                    snapshot.generation);
+            if (!accepted.isEmpty()) {
+                activationPermitSentAtMs = -1L;
+                activationPermitQueuedAtMs = -1L;
+                log("ACTIVATION ALREADY FINISHED: flushed CanBeginActivation "
+                        + "was answered only by empty pbbridge type 4; the "
+                        + "Watch did not start ProxyActivation within "
+                        + ACTIVATION_REQUEST_GRACE_MS
+                        + " ms. Continuing setup without a new Albert exchange.");
+                executePostCommitActions(
+                        accepted,
+                        remoteCid);
+                return;
+            }
         }
         if (activationPermitResendCount < 2
                 && !snapshot.activationConfirmed

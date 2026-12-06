@@ -1405,7 +1405,15 @@ final class OrdinaryClassDSession implements AutoCloseable {
         if (addresses == null) {
             addresses = copyAddresses(responderProfile.addresses);
         }
-        establish(newKeys, newInitiatorChildSpi, newResponderChildSpi, addresses);
+        boolean established = false;
+        try {
+            establish(newKeys, newInitiatorChildSpi, newResponderChildSpi, addresses);
+            established = true;
+        } finally {
+            if (!established && addresses != null) {
+                addresses.destroy();
+            }
+        }
         phase = Phase.READY;
         logLinkDirector("LEGACY_S3 SA REPLACED: updated " + dataClass + " active SA & ESP; msgId=0/2");
     }

@@ -296,7 +296,8 @@ final class PairedWatchReconnectFlow {
                         peerVersion.features,
                         serviceAddedPdu,
                         "BT_CL SERVICE_ADDED com.apple.terminusLink",
-                        4_000L);
+                        4_000L,
+                        true);
             } catch (HostException serviceAddedTimedOut) {
                 if (serviceAddedTimedOut.getMessage() == null
                         || !serviceAddedTimedOut.getMessage().contains("Timed out waiting for BT_CL opcode")) {
@@ -313,7 +314,8 @@ final class PairedWatchReconnectFlow {
                         peerVersion.features,
                         remoteServicesPdu,
                         "BT_CL REMOTE_SERVICES com.apple.terminusLink / terminusPairing",
-                        4_000L);
+                        4_000L,
+                        true);
             }
         } else {
             byte[] remoteServicesPdu = HciCodec.buildRemoteServicesPdu(
@@ -327,7 +329,8 @@ final class PairedWatchReconnectFlow {
                     peerVersion.features,
                     remoteServicesPdu,
                     "BT_CL REMOTE_SERVICES com.apple.terminusLink / terminusPairing",
-                    ProtocolHost.BT_CL_TIMEOUT_MS);
+                    ProtocolHost.BT_CL_TIMEOUT_MS,
+                    false);
         }
         List<Integer> services = HciCodec.parseCommonServices(commonPdu);
         IdsPairedReconnectPolicy.AdvertisedMode mode =
@@ -766,7 +769,7 @@ final class PairedWatchReconnectFlow {
      */
     private void announceCompanionServices(int peerVersion, long peerFeatures)
             throws Exception {
-        announceService(peerVersion, peerFeatures, 0x11, 2, "com.apple.BT.TS", 1);
+        announceService(peerVersion, peerFeatures, 0x11, 2, "com.apple.BT.TS\0", 1);
         announceService(peerVersion, peerFeatures, 0x12, 0, "CBProxy\0", 1);
         announceService(peerVersion, peerFeatures, 0x13, 0, "com.apple.sharing.pautounlock\0", 1);
         announceService(peerVersion, peerFeatures, 0x15, 1, "com.apple.BTLEServer.classic\0", 1);
@@ -822,23 +825,29 @@ final class PairedWatchReconnectFlow {
             long peerFeatures,
             byte[] offerPdu,
             String label,
-            long timeoutMs) throws Exception {
+            long timeoutMs,
+            boolean ignoreEmptyCompanionReplies) throws Exception {
         try {
             session.sendL2cap(HciCodec.BT_CL_SIGNALING_CID, offerPdu, label);
             long deadline = BridgeClock.elapsedRealtime() + timeoutMs;
             while (true) {
+                long remaining = deadline - BridgeClock.elapsedRealtime();
+                if (remaining <= 0L) {
+                    throw new HostException("Timed out waiting for BT_CL opcode 0x02");
+                }
                 HciCodec.BtClPdu reply = session.awaitBtClOpcode(
                         HciCodec.BT_CL_SIGNALING_CID,
                         HciCodec.BT_CL_COMMON_SERVICES,
                         peerVersion,
                         peerFeatures,
                         offerPdu,
-                        Math.max(1L, deadline - BridgeClock.elapsedRealtime()));
+                        remaining);
                 List<Integer> ids = HciCodec.parseCommonServices(reply);
-                // A late reply for a companion registration is not our answer.
-                if (ids.isEmpty()
-                        || ids.contains(HciCodec.TERMINUS_LINK_SERVICE_ID)
-                        || ids.contains(HciCodec.TERMINUS_PAIRING_SERVICE_ID)) {
+                // A late reply for a companion registration (including an empty rejection)
+                // is not our answer when companion services were just announced.
+                if (ids.contains(HciCodec.TERMINUS_LINK_SERVICE_ID)
+                        || ids.contains(HciCodec.TERMINUS_PAIRING_SERVICE_ID)
+                        || (!ignoreEmptyCompanionReplies && ids.isEmpty())) {
                     return reply;
                 }
                 log("BT_CL COMPANION COMMON_SERVICES: ids=" + ids);

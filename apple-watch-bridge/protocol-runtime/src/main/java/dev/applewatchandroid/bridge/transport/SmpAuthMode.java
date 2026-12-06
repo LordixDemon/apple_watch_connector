@@ -50,10 +50,19 @@ public sealed interface SmpAuthMode extends AutoCloseable
     }
 
     /**
-     * LE Secure Connections 20-round 6-digit passkey pairing (omitting {@code CT2}), with
-     * automatic fallback to LE Legacy {@code SC=0} passkey if the Watch clears {@code SC}.
+     * LE Secure Connections 20-round 6-digit passkey pairing, with automatic fallback to
+     * LE Legacy {@code SC=0} passkey if the Watch clears {@code SC}.
+     *
+     * <p>When {@code iphoneLikeProfile} is {@code true} (Strategy 3), uses the iPhone-mirrored
+     * {@code KeyboardDisplay} + {@code CT2} + {@code EncKey|IdKey|LinkKey} request and post-PIN
+     * GATT push trigger. When {@code false} (Strategies 1 & 2 on older BT 4.0/4.2 watches),
+     * uses {@code KeyboardOnly} without {@code CT2}/{@code LinkKey} and skips the GATT push.</p>
      */
-    record LeScPasskey() implements SmpAuthMode {}
+    record LeScPasskey(boolean iphoneLikeProfile) implements SmpAuthMode {
+        public LeScPasskey() {
+            this(true);
+        }
+    }
 
     /**
      * LE Secure Connections Numeric Comparison ({@code DisplayYesNo}, {@code f4} + {@code g2}

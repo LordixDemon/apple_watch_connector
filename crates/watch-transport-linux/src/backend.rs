@@ -236,7 +236,7 @@ impl LinuxBackend {
         let Ok(mut child) = child else {
             return json!({"status":"UNAVAILABLE"});
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
@@ -506,11 +506,16 @@ impl LinuxBackend {
                         }) else {
                             return json!({"status":"REJECTED"});
                         };
-                        if state
-                            .update
-                            .as_ref()
-                            .and_then(|u| u.target_build.as_deref())
-                            != Some(build)
+                        let Some(update) = state.update.as_ref() else {
+                            return json!({"status":"REJECTED"});
+                        };
+                        if update.target_build.as_deref() != Some(build) {
+                            return json!({"status":"REJECTED"});
+                        }
+                        if method == "acceptSoftwareUpdateTerms"
+                            && (update.phase != watch_core::update::Phase::Available
+                                || update.terms_accepted
+                                || !update.terms_available)
                         {
                             return json!({"status":"REJECTED"});
                         }

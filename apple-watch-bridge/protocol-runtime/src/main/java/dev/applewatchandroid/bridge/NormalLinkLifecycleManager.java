@@ -576,6 +576,9 @@ final class NormalLinkLifecycleManager {
             try { session.sendL2cap(cid, confirmation, "BT_CL BACKGROUND REMOVE_CONFIRMATION"); }
             finally { HalTransportSession.wipe(confirmation); }
             log("BT_CL BACKGROUND SERVICE REMOVAL ACK: service=" + service);
+            if (service == HciCodec.TERMINUS_LINK_SERVICE_ID) {
+                log("BT_CL BACKGROUND SERVICE REMOVAL WARNING: Watch withdrew com.apple.terminusLink (service=2); Watch may have torn down pairing/setup graduation.");
+            }
         } else if (cid == BluetoothSmpCodec.FIXED_CID && opcode == BluetoothSmpCodec.PAIRING_FAILED) {
             session.failOnPostSmpPdu(l2cap.payload, "normal-link fixed channel");
         }

@@ -115,7 +115,7 @@ public final class LegacyPairingSupport {
         byte[] opticalKey = ctx.copyOpticalOobKey16();
         SmpAuthMode authMode = opticalKey != null
                 ? new SmpAuthMode.LeScOob(opticalKey)
-                : new SmpAuthMode.LeScPasskey();
+                : new SmpAuthMode.LeScPasskey(strategyId == PairingStrategyId.DIRECT_IPSEC_S3);
         if (opticalKey != null) {
             Arrays.fill(opticalKey, (byte) 0);
         }

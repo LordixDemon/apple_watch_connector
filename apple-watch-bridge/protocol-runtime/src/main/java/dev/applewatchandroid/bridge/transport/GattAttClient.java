@@ -29,6 +29,7 @@ public final class GattAttClient {
 
     private final L2capChannelMux mux;
     private volatile int discoveredMetadataHandle = DEFAULT_METADATA_HANDLE;
+    private volatile boolean discoveredMetadataHandlePresent;
 
     public GattAttClient(L2capChannelMux mux) {
         this.mux = Objects.requireNonNull(mux, "mux");
@@ -105,11 +106,18 @@ public final class GattAttClient {
             // individual step's wait below `deadline`; if a step must be skippable, fix it to
             // actually tolerate the Watch's real response (e.g. accept an ATT_ERROR_RSP), not
             // to abandon the request while it is still in flight.
-            probeHandleReadBestEffort(discoveredMetadataHandle, "meta", deadline);
-            // Mirror a real iPhone: Service Changed CCCD (indicate), "push" to 1F9636E6, then NANO.
-            // (iPhone does not enable the control characteristic CCCD.)
-            writeBestEffort(DEFAULT_SERVICE_CHANGED_CCCD_HANDLE, new byte[]{0x02, 0x00}, deadline, "Service Changed CCCD");
-            writeBestEffort(mux.extensiblePairPushHandle(), PUSH_TRIGGER, deadline, "push trigger");
+            boolean directIpsecS3 = strategyWireId == 3;
+            if (directIpsecS3 || discoveredMetadataHandlePresent) {
+                probeHandleReadBestEffort(discoveredMetadataHandle, "meta", deadline);
+            }
+            // Mirror a real iPhone on Strategy 3: Service Changed CCCD (indicate), "push" to 1F9636E6, then NANO.
+            // On Strategy 2 (older watchOS 3-6.1), avoid poking hardcoded Watch5,11 handles unless dynamically discovered.
+            if (directIpsecS3) {
+                writeBestEffort(DEFAULT_SERVICE_CHANGED_CCCD_HANDLE, new byte[]{0x02, 0x00}, deadline, "Service Changed CCCD");
+                writeBestEffort(mux.extensiblePairPushHandle(), PUSH_TRIGGER, deadline, "push trigger");
+            } else if (mux.hasDiscoveredExtensiblePairPushHandle()) {
+                writeBestEffort(mux.extensiblePairPushHandle(), PUSH_TRIGGER, deadline, "push trigger");
+            }
             writeCharacteristicScoped(controlHandle, nanoPayload, deadline);
             drainNotificationsBestEffort(150L);
             mux.transport().log(String.format(
@@ -267,6 +275,7 @@ public final class GattAttClient {
                         mux.setExtensiblePairPushHandle(ch.valueHandle());
                     } else if ((ch.properties() & 0x02) != 0 && (ch.properties() & 0x08) == 0) {
                         discoveredMetadataHandle = ch.valueHandle();
+                        discoveredMetadataHandlePresent = true;
                     }
                     if (ch.declarationHandle() > maxDecl) {
                         maxDecl = ch.declarationHandle();
@@ -283,8 +292,7 @@ public final class GattAttClient {
         if (foundControlHandle != null) {
             return foundControlHandle;
         }
-        probeExtensiblePairDescriptorsBestEffort(
-                range, Math.min(deadline, BridgeClock.elapsedRealtime() + 1_500L));
+        probeExtensiblePairDescriptorsBestEffort(range, deadline);
         throw new HostException("NRExtensiblePair control characteristic 5F6C6A23 not found");
     }
 

@@ -167,10 +167,24 @@ final class SoftwareUpdateSession implements AutoCloseable {
     /** Apple's published license text, saved so the companion can show it before Agree. */
     private void saveTerms() {
         if (!descriptor.hasTerms() || !validBuild(descriptor.build())) return;
+        Path target = checkpoint.resolveSibling("watch-update-terms-" + descriptor.build() + ".txt");
+        Path temp = checkpoint.resolveSibling("watch-update-terms-" + descriptor.build() + ".tmp");
         try {
-            Files.writeString(checkpoint.resolveSibling("watch-update-terms-" + descriptor.build() + ".txt"),
-                    descriptor.licenseTerms());
-        } catch (IOException unavailable) { /* Without the text the app offers no Agree button. */ }
+            Path parent = target.getParent();
+            if (parent != null) Files.createDirectories(parent);
+            if (Files.isSymbolicLink(target) || Files.isSymbolicLink(temp)) return;
+            Files.writeString(temp, descriptor.licenseTerms());
+            try {
+                Files.move(temp, target,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException fallback) {
+                Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException unavailable) {
+            try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            /* Without the text the app offers no Agree button. */
+        }
     }
     String currentTermsText() { return descriptor == null ? null : descriptor.licenseTerms(); }
     Long errorCode() { return error; }
