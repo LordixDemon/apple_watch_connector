@@ -32,6 +32,9 @@ final class HciCodec {
     static final int OPCODE_LE_READ_MAXIMUM_DATA_LENGTH = 0x202F;
     static final int OPCODE_LE_SET_DEFAULT_PHY = 0x2031;
     static final int OPCODE_LE_SET_PHY = 0x2032;
+    static final int OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS = 0x2041;
+    static final int OPCODE_LE_SET_EXTENDED_SCAN_ENABLE = 0x2042;
+    static final int OPCODE_LE_EXTENDED_CREATE_CONNECTION = 0x2043;
 
     static final int LE_PHY_1M_BIT = 0x01;
     static final int LE_PHY_2M_BIT = 0x02;
@@ -112,6 +115,13 @@ final class HciCodec {
         return HciLeCodec.leEventMask(dataLengthChange, phyUpdateComplete);
     }
 
+    static byte[] leEventMask(
+            boolean dataLengthChange,
+            boolean phyUpdateComplete,
+            boolean extendedLe) {
+        return HciLeCodec.leEventMask(dataLengthChange, phyUpdateComplete, extendedLe);
+    }
+
     static byte[] passiveScanParameters() {
         return HciLeCodec.passiveScanParameters();
     }
@@ -120,8 +130,16 @@ final class HciCodec {
         return HciLeCodec.activeScanParameters(ownAddressType);
     }
 
+    static byte[] extendedActiveScanParameters(int ownAddressType) {
+        return HciLeCodec.extendedActiveScanParameters(ownAddressType);
+    }
+
     static byte[] scanEnableParameters(boolean enabled) {
         return HciLeCodec.scanEnableParameters(enabled);
+    }
+
+    static byte[] extendedScanEnableParameters(boolean enabled) {
+        return HciLeCodec.extendedScanEnableParameters(enabled);
     }
 
     static byte[] advertisingParameters() {
@@ -266,6 +284,14 @@ final class HciCodec {
         return HciLeCodec.parseLegacyAdvertisingReports(event);
     }
 
+    static List<AdvertisingReport> parseExtendedAdvertisingReports(byte[] event) {
+        return HciLeCodec.parseExtendedAdvertisingReports(event);
+    }
+
+    static List<AdvertisingReport> parseAdvertisingReports(byte[] event) {
+        return HciLeCodec.parseAdvertisingReports(event);
+    }
+
     static WatchSetupPayload parseWatchSetupPayload(byte[] advertisingData) {
         return HciLeCodec.parseWatchSetupPayload(advertisingData);
     }
@@ -283,6 +309,22 @@ final class HciCodec {
             int peerAddressType,
             int ownAddressType) {
         return HciLeCodec.buildLeCreateConnectionParameters(
+                peerAddress,
+                peerAddressType,
+                ownAddressType);
+    }
+
+    static byte[] buildLeExtendedCreateConnectionParameters(
+            AdvertisingReport target,
+            int ownAddressType) {
+        return HciLeCodec.buildLeExtendedCreateConnectionParameters(target, ownAddressType);
+    }
+
+    static byte[] buildLeExtendedCreateConnectionParameters(
+            byte[] peerAddress,
+            int peerAddressType,
+            int ownAddressType) {
+        return HciLeCodec.buildLeExtendedCreateConnectionParameters(
                 peerAddress,
                 peerAddressType,
                 ownAddressType);
@@ -875,6 +917,7 @@ final class HciCodec {
         final byte[] data;
         final WatchSetupPayload setup;
         final LegacyWatchPairingCodec.LegacyAdvertisement legacySetup;
+        final boolean extendedReport;
 
         AdvertisingReport(
                 int eventType,
@@ -890,7 +933,27 @@ final class HciCodec {
                     rssi,
                     data,
                     setup,
-                    LegacyWatchPairingCodec.parseAdvertisement(data, setup));
+                    LegacyWatchPairingCodec.parseAdvertisement(data, setup),
+                    false);
+        }
+
+        AdvertisingReport(
+                int eventType,
+                int addressType,
+                byte[] address,
+                int rssi,
+                byte[] data,
+                WatchSetupPayload setup,
+                boolean extendedReport) {
+            this(
+                    eventType,
+                    addressType,
+                    address,
+                    rssi,
+                    data,
+                    setup,
+                    LegacyWatchPairingCodec.parseAdvertisement(data, setup),
+                    extendedReport);
         }
 
         AdvertisingReport(
@@ -901,6 +964,18 @@ final class HciCodec {
                 byte[] data,
                 WatchSetupPayload setup,
                 LegacyWatchPairingCodec.LegacyAdvertisement legacySetup) {
+            this(eventType, addressType, address, rssi, data, setup, legacySetup, false);
+        }
+
+        AdvertisingReport(
+                int eventType,
+                int addressType,
+                byte[] address,
+                int rssi,
+                byte[] data,
+                WatchSetupPayload setup,
+                LegacyWatchPairingCodec.LegacyAdvertisement legacySetup,
+                boolean extendedReport) {
             this.eventType = eventType;
             this.addressType = addressType;
             this.address = address;
@@ -908,6 +983,28 @@ final class HciCodec {
             this.data = data;
             this.setup = setup;
             this.legacySetup = legacySetup;
+            this.extendedReport = extendedReport;
+        }
+
+        boolean isConnectableUndirected() {
+            if (!extendedReport) {
+                return eventType == 0;
+            }
+            return (eventType & 0x01) != 0 && (eventType & 0x04) == 0 && (eventType & 0x08) == 0;
+        }
+
+        boolean isConnectable() {
+            if (!extendedReport) {
+                return eventType == 0 || eventType == 1;
+            }
+            return (eventType & 0x01) != 0 && (eventType & 0x08) == 0;
+        }
+
+        boolean isScanResponse() {
+            if (!extendedReport) {
+                return eventType == 4;
+            }
+            return (eventType & 0x08) != 0;
         }
 
         boolean isExpectedTarget() {
@@ -918,7 +1015,7 @@ final class HciCodec {
                     .isNetworkRelayAdvertisement(
                             setup.decodedIdentifier,
                             setup.decodedMetadata)
-                    && eventType == 0
+                    && isConnectableUndirected()
                     && (addressType == 0 || addressType == 1)
                     && rssi != 127
                     && rssi >= WATCH_MIN_RSSI_DBM;

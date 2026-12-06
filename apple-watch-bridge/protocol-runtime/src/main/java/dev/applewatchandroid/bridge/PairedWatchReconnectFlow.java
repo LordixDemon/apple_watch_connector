@@ -100,12 +100,10 @@ final class PairedWatchReconnectFlow {
                     targetAddressType, ownAddressType));
             session.resetObservedLeLinkState();
             session.createPending = true;
-            session.sendCommandStatus(
-                    HciCodec.OPCODE_LE_CREATE_CONNECTION,
-                    HciCodec.buildLeCreateConnectionParameters(
-                            targetAddress,
-                            targetAddressType,
-                            ownAddressType));
+            session.sendLeCreateConnection(
+                    targetAddress,
+                    targetAddressType,
+                    ownAddressType);
             try {
                 HciCodec.LeConnectionComplete connection =
                         normalLink.awaitConnectionComplete(targetAddress, targetAddressType);
@@ -135,16 +133,10 @@ final class PairedWatchReconnectFlow {
 
         if (session.connectionHandle == -1) {
             log("[WatchHal] PAIRED RECONNECT: scanning for Watch advertisement after respring/restart...");
-            session.scanEnabled = true;
-            session.sendCommandComplete(
-                    HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
-                    HciCodec.scanEnableParameters(true));
+            session.setLeScanEnabled(true);
 
             HciCodec.AdvertisingReport target = normalLink.awaitPairedTarget();
-            session.sendCommandComplete(
-                    HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
-                    HciCodec.scanEnableParameters(false));
-            session.scanEnabled = false;
+            session.setLeScanEnabled(false);
 
             if (target != null && session.connectionHandle == -1) {
                 if (target.setup != null) {
@@ -157,11 +149,7 @@ final class PairedWatchReconnectFlow {
                 }
                 session.resetObservedLeLinkState();
                 session.createPending = true;
-                session.sendCommandStatus(
-                        HciCodec.OPCODE_LE_CREATE_CONNECTION,
-                        HciCodec.buildLeCreateConnectionParameters(
-                                target,
-                                ownAddressType));
+                session.sendLeCreateConnection(target, ownAddressType);
                 HciCodec.LeConnectionComplete connection =
                         normalLink.awaitConnectionComplete(target);
                 session.createPending = false;

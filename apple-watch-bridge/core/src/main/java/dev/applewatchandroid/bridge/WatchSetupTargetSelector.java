@@ -15,13 +15,13 @@ final class WatchSetupTargetSelector {
         connectable.entrySet().removeIf(entry -> elapsedMs - entry.getValue() > RESPONSE_WINDOW_MS
                 || elapsedMs < entry.getValue());
         String address = report.addressType + ":" + HciCodec.toHex(report.address);
-        if (report.eventType == 0) {
+        if (report.isConnectableUndirected()) {
             connectable.remove(address);
             connectable.put(address, elapsedMs);
             if (connectable.size() > MAX_CANDIDATES) connectable.remove(connectable.keySet().iterator().next());
         }
         if (report.isExpectedTarget()) return report;
-        if (report.eventType != 4 || report.setup == null || !connectable.containsKey(address)) return null;
+        if (!report.isScanResponse() || report.setup == null || !connectable.containsKey(address)) return null;
         // The connectability comes from ADV_IND; all setup bytes come from the
         // actual SCAN_RSP. No identifiers, metadata or PIN binding are invented.
         var combined = new HciCodec.AdvertisingReport(0, report.addressType, report.address,

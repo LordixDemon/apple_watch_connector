@@ -563,4 +563,111 @@ public final class HciCodecTest {
         assertNull(HciCodec.parseLePhyUpdateComplete(new byte[]{0x3E, 5, 0x0C, 0x00, 0x42, 0x00, 0x02}));
         assertNull(HciCodec.parseLeDataLengthChange(new byte[]{0x3E, 10, 0x07, 0x42, 0x00}));
     }
+
+    @Test
+    public void buildsExtendedLeMasksScanAndCreateConnectionCommands() {
+        assertArrayEquals(
+                new byte[]{0x4B, 0x1A, 0, 0, 0, 0, 0, 0},
+                HciCodec.leEventMask(true, true, true));
+        assertArrayEquals(
+                new byte[]{0x0B, 0x12, 0, 0, 0, 0, 0, 0},
+                HciCodec.leEventMask(false, false, true));
+        assertArrayEquals(
+                new byte[]{0x01, 0x00, 0x01, 0x01, 0x60, 0x00, 0x60, 0x00},
+                HciCodec.extendedActiveScanParameters(1));
+        assertArrayEquals(
+                new byte[]{0x01, 0x00, 0x00, 0x00, 0x00, 0x00},
+                HciCodec.extendedScanEnableParameters(true));
+        assertArrayEquals(
+                new byte[]{0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+                HciCodec.extendedScanEnableParameters(false));
+
+        byte[] peerAddr = {0x06, 0x05, 0x04, 0x03, 0x02, (byte) 0xC2};
+        assertArrayEquals(
+                new byte[]{
+                        0x00, // Initiator_Filter_Policy
+                        0x01, // Own_Address_Type (random)
+                        0x01, // Peer_Address_Type (random)
+                        0x06, 0x05, 0x04, 0x03, 0x02, (byte) 0xC2,
+                        0x01, // Initiating_PHYs (LE 1M)
+                        0x60, 0x00, 0x60, 0x00,
+                        0x18, 0x00, 0x28, 0x00,
+                        0x00, 0x00, (byte) 0xF4, 0x01,
+                        0x00, 0x00, 0x00, 0x00
+                },
+                HciCodec.buildLeExtendedCreateConnectionParameters(peerAddr, 1, 1));
+    }
+
+    @Test
+    public void parsesExtendedAdvertisingReportsAndEnhancedConnectionComplete() {
+        byte[] adData = {
+                0x02, 0x01, 0x1A,
+                0x10, 0x16, 0x25, (byte) 0xFE, 0x06,
+                0x20, (byte) 0x86, (byte) 0x93, (byte) 0xF4, (byte) 0xCE,
+                0x64, 0x38, 0x50, 0x00, (byte) 0xD0, 0x10, 0x00
+        };
+        byte[] extEvent = new byte[4 + 24 + adData.length];
+        extEvent[0] = 0x3E;
+        extEvent[1] = (byte) (extEvent.length - 2);
+        extEvent[2] = 0x0D; // LE Extended Advertising Report
+        extEvent[3] = 0x01; // 1 report
+        extEvent[4] = 0x13; extEvent[5] = 0x00; // Legacy connectable scannable ADV_IND
+        extEvent[6] = 0x03; // Random Identity Address -> normalized to 1
+        extEvent[7] = 0x06; extEvent[8] = 0x05; extEvent[9] = 0x04;
+        extEvent[10] = 0x03; extEvent[11] = 0x02; extEvent[12] = (byte) 0xC2;
+        extEvent[13] = 0x01; // Primary PHY: 1M
+        extEvent[17] = (byte) 0xD8; // RSSI = -40 dBm
+        extEvent[27] = (byte) adData.length;
+        System.arraycopy(adData, 0, extEvent, 28, adData.length);
+
+        List<HciCodec.AdvertisingReport> reports = HciCodec.parseAdvertisingReports(extEvent);
+        assertEquals(1, reports.size());
+        HciCodec.AdvertisingReport report = reports.get(0);
+        assertTrue(report.extendedReport);
+        assertEquals(1, report.addressType);
+        assertTrue(report.isConnectableUndirected());
+        assertTrue(report.isConnectable());
+        assertFalse(report.isScanResponse());
+        assertTrue(report.isExpectedTarget());
+
+        // Split Extended ADV_IND + Extended SCAN_RSP joins cleanly through WatchSetupTargetSelector.
+        byte[] emptyFlags = {0x02, 0x01, 0x1A};
+        HciCodec.AdvertisingReport extAdvInd = new HciCodec.AdvertisingReport(
+                0x0013, 1, new byte[]{0x06, 0x05, 0x04, 0x03, 0x02, (byte) 0xC2},
+                -42, emptyFlags, null, true);
+        HciCodec.AdvertisingReport extScanRsp = new HciCodec.AdvertisingReport(
+                0x001B, 1, new byte[]{0x06, 0x05, 0x04, 0x03, 0x02, (byte) 0xC2},
+                -41, adData, HciCodec.parseWatchSetupPayload(adData), true);
+        assertTrue(extScanRsp.isScanResponse());
+        assertFalse(extScanRsp.isConnectable());
+        WatchSetupTargetSelector selector = new WatchSetupTargetSelector();
+        assertNull(selector.accept(extAdvInd, 100));
+        HciCodec.AdvertisingReport combined = selector.accept(extScanRsp, 250);
+        assertTrue(combined != null && combined.isExpectedTarget());
+
+        // LE Enhanced Connection Complete v1 (subevent 0x0A, 33 bytes total)
+        byte[] enhancedConn = new byte[33];
+        enhancedConn[0] = 0x3E;
+        enhancedConn[1] = 31;
+        enhancedConn[2] = 0x0A;
+        enhancedConn[3] = 0x00; // status
+        enhancedConn[4] = 0x45; enhancedConn[5] = 0x00; // handle 0x0045
+        enhancedConn[6] = 0x00; // central role
+        enhancedConn[7] = 0x03; // Random Identity Address -> normalized to 1
+        enhancedConn[8] = 0x06; enhancedConn[9] = 0x05; enhancedConn[10] = 0x04;
+        enhancedConn[11] = 0x03; enhancedConn[12] = 0x02; enhancedConn[13] = (byte) 0xC2;
+        HciCodec.LeConnectionComplete parsed = HciCodec.parseLeConnectionComplete(enhancedConn);
+        assertEquals(0, parsed.status);
+        assertEquals(0x0045, parsed.connectionHandle);
+        assertEquals(1, parsed.peerAddressType);
+        assertEquals("C2:02:03:04:05:06", HciCodec.formatLeAddress(parsed.peerAddress));
+
+        // Non-zero status in 0x0A is reported; truncated success 0x0A is ignored.
+        HciCodec.LeConnectionComplete failedEnhanced =
+                HciCodec.parseLeConnectionComplete(new byte[]{0x3E, 0x02, 0x0A, 0x3E});
+        assertEquals(0x3E, failedEnhanced.status);
+        assertNull(HciCodec.parseLeConnectionComplete(new byte[]{
+                0x3E, 0x13, 0x0A, 0x00, 0x45, 0x00, 0x00, 0x01,
+                1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0, 0, 0}));
+    }
 }

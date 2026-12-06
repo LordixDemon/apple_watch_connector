@@ -72,6 +72,7 @@ final class HalTransportSession {
     };
     volatile boolean initializedByUs;
     volatile boolean scanEnabled;
+    volatile boolean leExtendedMode;
     volatile boolean createPending;
     volatile int connectionHandle = -1;
     volatile int maximumAclDataLength = 0xFFFF;
@@ -244,9 +245,7 @@ final class HalTransportSession {
                 HciCodec.OPCODE_SET_EVENT_MASK,
                 HciCodec.classicEventMask());
         configureLocalLeCapabilities();
-        sendCommandComplete(
-                HciCodec.OPCODE_LE_SET_SCAN_PARAMETERS,
-                HciCodec.activeScanParameters(localIdentity.addressType()));
+        configureLeScanParameters();
 
         byte[] restoredSession = restoredPairingSessionRecords.poll(
                 operationalPairingId != null ? 5000 : 300, TimeUnit.MILLISECONDS);
@@ -385,12 +384,10 @@ final class HalTransportSession {
                                 }
                                 if (scanEnabled) {
                                     try {
-                                        sendCommandComplete(
-                                                HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
-                                                HciCodec.scanEnableParameters(false));
+                                        setLeScanEnabled(false);
                                     } catch (Exception ignored) {
+                                        scanEnabled = false;
                                     }
-                                    scanEnabled = false;
                                 }
                             }
                         }
@@ -419,13 +416,9 @@ final class HalTransportSession {
         if (operationalPairingId != null) {
             throw new HostException("Operational reconnect did not restore the confirmed pair; fresh pairing disabled");
         }
-        // Treat a successfully submitted enable as possibly effective even
-        // if its Command Complete is lost; cleanup must then send Disable.
-        scanEnabled = true;
-        sendCommandComplete(
-                HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
-                HciCodec.scanEnableParameters(true));
-        log("LE SCAN ACTIVE: FE25/subtype 06, "
+        setLeScanEnabled(true);
+        log((leExtendedMode ? "LE EXTENDED SCAN ACTIVE: " : "LE SCAN ACTIVE: ")
+                + "FE25/subtype 06, "
                 + "target=any Watch model/NetworkRelay strategy 4, "
                 + "model whitelist=false; compatibility checked during setup, "
                 + "RSSI >= -75 dBm.");
@@ -440,10 +433,7 @@ final class HalTransportSession {
                         && commonServices == null;
                 candidateAttempt++) {
         if (!scanEnabled) {
-            scanEnabled = true;
-            sendCommandComplete(
-                    HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
-                    HciCodec.scanEnableParameters(true));
+            setLeScanEnabled(true);
         }
         target = normalLink.awaitTarget();
         boolean legacyTargetSelected =
@@ -487,18 +477,11 @@ final class HalTransportSession {
                     + " rawLogged=false.");
         }
 
-        sendCommandComplete(
-                HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
-                HciCodec.scanEnableParameters(false));
-        scanEnabled = false;
+        setLeScanEnabled(false);
 
         resetObservedLeLinkState();
         createPending = true;
-        sendCommandStatus(
-                HciCodec.OPCODE_LE_CREATE_CONNECTION,
-                HciCodec.buildLeCreateConnectionParameters(
-                        target,
-                        localIdentity.addressType()));
+        sendLeCreateConnection(target, localIdentity.addressType());
         HciCodec.LeConnectionComplete connection =
                 normalLink.awaitConnectionComplete(target);
         createPending = false;
@@ -648,22 +631,26 @@ final class HalTransportSession {
         // NetworkRelay uses BT_CL. Serve peer ATT transactions centrally;
         // do not launch the unrelated legacy GATT client setup sequence.
 
-        try {
-            sendCommandComplete(
-                    HciCodec.OPCODE_LE_SET_ADVERTISING_PARAMETERS,
-                    HciCodec.advertisingParameters());
-            byte[] appleAdvPayload = new byte[]{
-                    (byte) 0xFF, 0x4C, 0x00, 0x10, 0x06, 0x01, 0x19, 0x00, 0x00, 0x00, 0x00
-            };
-            sendCommandComplete(
-                    HciCodec.OPCODE_LE_SET_ADVERTISING_DATA,
-                    HciCodec.advertisingData(appleAdvPayload, "iPhone"));
-            sendCommandComplete(
-                    HciCodec.OPCODE_LE_SET_ADVERTISE_ENABLE,
-                    HciCodec.advertiseEnableParameters(true));
-            log("BLE ADVERTISING ENABLED: Apple Setup Proximity Beacon active");
-        } catch (Exception e) {
-            log("BLE ADVERTISING ENABLE NOTICE: " + e.getMessage());
+        if (leExtendedMode) {
+            log("BLE ADVERTISING ENABLE NOTICE: skipped legacy proximity beacon in BT 5 extended LE mode.");
+        } else {
+            try {
+                sendCommandComplete(
+                        HciCodec.OPCODE_LE_SET_ADVERTISING_PARAMETERS,
+                        HciCodec.advertisingParameters());
+                byte[] appleAdvPayload = new byte[]{
+                        (byte) 0xFF, 0x4C, 0x00, 0x10, 0x06, 0x01, 0x19, 0x00, 0x00, 0x00, 0x00
+                };
+                sendCommandComplete(
+                        HciCodec.OPCODE_LE_SET_ADVERTISING_DATA,
+                        HciCodec.advertisingData(appleAdvPayload, "iPhone"));
+                sendCommandComplete(
+                        HciCodec.OPCODE_LE_SET_ADVERTISE_ENABLE,
+                        HciCodec.advertiseEnableParameters(true));
+                log("BLE ADVERTISING ENABLED: Apple Setup Proximity Beacon active");
+            } catch (Exception e) {
+                log("BLE ADVERTISING ENABLE NOTICE: " + e.getMessage());
+            }
         }
 
         if (target.setup == null || target.setup.watchSetupData.length != 12) {
@@ -1270,6 +1257,160 @@ final class HalTransportSession {
                 || label.contains("STALE FLOW RESET"));
     }
 
+    void configureLeScanParameters() throws Exception {
+        leExtendedMode = false;
+        clearLegacyLeStateBestEffort();
+        try {
+            sendCommandComplete(
+                    HciCodec.OPCODE_LE_SET_SCAN_PARAMETERS,
+                    HciCodec.activeScanParameters(localIdentity.addressType()));
+            return;
+        } catch (HostException rejected) {
+            if (!isCommandDisallowed(rejected)) {
+                throw rejected;
+            }
+            log("HCI LE SET SCAN PARAMETERS rejected (0x0C); retrying after HCI Reset + 100ms settle.");
+        }
+
+        reinitializeAfterResetForScan(true);
+        clearLegacyLeStateBestEffort();
+        try {
+            sendCommandComplete(
+                    HciCodec.OPCODE_LE_SET_SCAN_PARAMETERS,
+                    HciCodec.activeScanParameters(localIdentity.addressType()));
+            log("HCI LE SET SCAN PARAMETERS PASS after HCI Reset settle.");
+            return;
+        } catch (HostException rejectedAgain) {
+            if (!isCommandDisallowed(rejectedAgain)) {
+                throw rejectedAgain;
+            }
+            log("HCI LE SET SCAN PARAMETERS still rejected (0x0C) after reset; "
+                    + "switching to Bluetooth 5 Extended LE mode (0x2041/0x2042/0x2043).");
+        }
+
+        enableExtendedLeMode();
+    }
+
+    private void clearLegacyLeStateBestEffort() throws Exception {
+        sendCommandCompleteBestEffort(
+                HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
+                HciCodec.scanEnableParameters(false));
+        sendCommandCompleteBestEffort(
+                HciCodec.OPCODE_LE_SET_ADVERTISE_ENABLE,
+                HciCodec.advertiseEnableParameters(false));
+        sendCommandCompleteBestEffort(
+                HciCodec.OPCODE_LE_CREATE_CONNECTION_CANCEL,
+                new byte[0]);
+    }
+
+    private void reinitializeAfterResetForScan(boolean settleDelay) throws Exception {
+        sendCommandComplete(HciCodec.OPCODE_RESET, new byte[0]);
+        scanEnabled = false;
+        createPending = false;
+        if (settleDelay) {
+            BridgeClock.sleep(100);
+        }
+        byte[] randomAddress = null;
+        try {
+            randomAddress = localIdentity.address();
+            sendCommandComplete(
+                    HciCodec.OPCODE_LE_SET_RANDOM_ADDRESS,
+                    HciCodec.buildLeSetRandomAddressParameters(randomAddress));
+        } finally {
+            wipe(randomAddress);
+        }
+        sendCommandComplete(
+                HciCodec.OPCODE_SET_EVENT_MASK,
+                HciCodec.classicEventMask());
+        configureLocalLeCapabilities();
+    }
+
+    private void enableExtendedLeMode() throws Exception {
+        // Core Spec Vol 4 Part E §3.1.1 forbids mixing legacy and extended LE
+        // advertising/scanning commands without an intervening HCI_Reset.
+        reinitializeAfterResetForScan(false);
+        sendCommandCompleteBestEffort(
+                HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
+                HciCodec.extendedScanEnableParameters(false));
+        try {
+            sendCommandComplete(
+                    HciCodec.OPCODE_LE_SET_EVENT_MASK,
+                    HciCodec.leEventMask(
+                            localLeDataLengthSupported,
+                            localLe2mPhySupported,
+                            true));
+        } catch (HostException rejectedMask) {
+            if (!localLeDataLengthSupported && !localLe2mPhySupported) {
+                throw rejectedMask;
+            }
+            log("HCI LE SET EVENT MASK (extended): full mask rejected ("
+                    + safeMessage(rejectedMask) + "); falling back to base extended mask.");
+            localLeDataLengthSupported = false;
+            localLe2mPhySupported = false;
+            sendCommandComplete(
+                    HciCodec.OPCODE_LE_SET_EVENT_MASK,
+                    HciCodec.leEventMask(false, false, true));
+        }
+        sendCommandComplete(
+                HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS,
+                HciCodec.extendedActiveScanParameters(localIdentity.addressType()));
+        leExtendedMode = true;
+        log("HCI LE EXTENDED MODE ACTIVE: using BT 5.0 Extended Scan (0x2041/0x2042) "
+                + "+ Extended Create Connection (0x2043).");
+    }
+
+    void setLeScanEnabled(boolean enabled) throws Exception {
+        int opcode = leExtendedMode
+                ? HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE
+                : HciCodec.OPCODE_LE_SET_SCAN_ENABLE;
+        byte[] parameters = leExtendedMode
+                ? HciCodec.extendedScanEnableParameters(enabled)
+                : HciCodec.scanEnableParameters(enabled);
+        if (enabled) {
+            // Treat a successfully submitted enable as possibly effective even
+            // if its Command Complete is lost; cleanup must then send Disable.
+            scanEnabled = true;
+            sendCommandComplete(opcode, parameters);
+        } else {
+            sendCommandComplete(opcode, parameters);
+            scanEnabled = false;
+        }
+    }
+
+    void sendLeCreateConnection(
+            HciCodec.AdvertisingReport target,
+            int ownAddressType) throws Exception {
+        sendLeCreateConnection(target.address, target.addressType, ownAddressType);
+    }
+
+    void sendLeCreateConnection(
+            byte[] peerAddress,
+            int peerAddressType,
+            int ownAddressType) throws Exception {
+        int opcode = leExtendedMode
+                ? HciCodec.OPCODE_LE_EXTENDED_CREATE_CONNECTION
+                : HciCodec.OPCODE_LE_CREATE_CONNECTION;
+        byte[] parameters = leExtendedMode
+                ? HciCodec.buildLeExtendedCreateConnectionParameters(
+                        peerAddress, peerAddressType, ownAddressType)
+                : HciCodec.buildLeCreateConnectionParameters(
+                        peerAddress, peerAddressType, ownAddressType);
+        sendCommandStatus(opcode, parameters);
+    }
+
+    void sendCommandCompleteBestEffort(int opcode, byte[] parameters) throws Exception {
+        try {
+            sendCommandComplete(opcode, parameters);
+        } catch (HostException ignored) {
+            log("HCI PRECONDITION IGNORED: " + safeMessage(ignored) + ".");
+        }
+    }
+
+    private static boolean isCommandDisallowed(HostException error) {
+        String message = error.getMessage();
+        return message != null && message.contains("status=0x0C");
+    }
+
     HciCodec.CommandComplete sendCommandComplete(
             int opcode,
             byte[] parameters)
@@ -1548,11 +1689,18 @@ final class HalTransportSession {
         }
         try {
             if (scanEnabled) {
-                hci.sendHciCommand(HciCodec.buildCommand(
-                        HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
-                        HciCodec.scanEnableParameters(false)));
+                if (leExtendedMode) {
+                    hci.sendHciCommand(HciCodec.buildCommand(
+                            HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
+                            HciCodec.extendedScanEnableParameters(false)));
+                    log("CLEANUP: LE Extended Scan Disable sent.");
+                } else {
+                    hci.sendHciCommand(HciCodec.buildCommand(
+                            HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
+                            HciCodec.scanEnableParameters(false)));
+                    log("CLEANUP: LE Scan Disable sent.");
+                }
                 scanEnabled = false;
-                log("CLEANUP: LE Scan Disable sent.");
             }
             if (createPending && connectionHandle < 0) {
                 hci.sendHciCommand(HciCodec.buildCommand(
@@ -1583,6 +1731,7 @@ final class HalTransportSession {
             log("CLEANUP CLOSE WARNING: " + safeMessage(error));
         } finally {
             initializedByUs = false;
+            leExtendedMode = false;
             packets.clear();
             aclReassembler.reset();
             normalLink.fixedChannelRouter.setAttClientActive(false);

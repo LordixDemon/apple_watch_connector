@@ -455,7 +455,7 @@ public final class LegacyWatchPairingCodec {
                 return null;
             }
             String key = report.addressType + ":" + HciCodec.toHex(report.address);
-            if (report.eventType == 0) {
+            if (report.isConnectableUndirected()) {
                 Candidate existing = connectable.get(key);
                 LegacyAdvertisement mergedLegacy = report.legacySetup;
                 HciCodec.WatchSetupPayload mergedSetup = report.setup;
@@ -479,7 +479,7 @@ public final class LegacyWatchPairingCodec {
                 }
                 return null;
             }
-            if (report.eventType == 4) {
+            if (report.isScanResponse()) {
                 Candidate existing = connectable.get(key);
                 if (existing == null || report.legacySetup == null) {
                     return null;

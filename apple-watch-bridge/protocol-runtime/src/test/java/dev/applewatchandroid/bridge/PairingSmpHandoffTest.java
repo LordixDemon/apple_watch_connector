@@ -766,6 +766,147 @@ public final class PairingSmpHandoffTest {
         assertTrue(failed.getMessage().contains("Watch disconnected during LE link negotiation"));
     }
 
+    @Test public void preClearsLegacyLeStateWithSpecCorrectLengthsBeforeScanParameters() throws Exception {
+        session.localIdentity = testLocalIdentity();
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_SET_SCAN_ENABLE) {
+                assertEquals(5, cmd.length); // 3-byte HCI header + 2-byte {enable, filterDup}
+                assertArrayEquals(new byte[]{0x00, 0x00}, Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitComplete(opcode, 0x00);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_ADVERTISE_ENABLE) {
+                assertEquals(4, cmd.length); // 3-byte HCI header + 1-byte {enable}
+                assertArrayEquals(new byte[]{0x00}, Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitComplete(opcode, 0x0C); // already disabled -> best-effort ignored
+            } else if (opcode == HciCodec.OPCODE_LE_CREATE_CONNECTION_CANCEL) {
+                assertEquals(3, cmd.length);
+                emitComplete(opcode, 0x0C); // no connection pending -> best-effort ignored
+            } else if (opcode == HciCodec.OPCODE_LE_SET_SCAN_PARAMETERS) {
+                emitComplete(opcode, 0x00);
+            } else {
+                throw new AssertionError("Unexpected HCI opcode: 0x" + Integer.toHexString(opcode));
+            }
+        };
+
+        session.configureLeScanParameters();
+        assertFalse(session.leExtendedMode);
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_SET_SCAN_ENABLE,
+                HciCodec.OPCODE_LE_SET_ADVERTISE_ENABLE,
+                HciCodec.OPCODE_LE_CREATE_CONNECTION_CANCEL,
+                HciCodec.OPCODE_LE_SET_SCAN_PARAMETERS), controller.sentOpcodes());
+    }
+
+    @Test public void recoversFromTransient0x0COnScanParametersAfterResetSettle() throws Exception {
+        session.localIdentity = testLocalIdentity();
+        final int[] scanParamCalls = {0};
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_SET_SCAN_PARAMETERS) {
+                int attempt = ++scanParamCalls[0];
+                emitComplete(opcode, attempt == 1 ? 0x0C : 0x00);
+            } else if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
+                callbacks.hciEventReceived(new byte[]{
+                        0x0E, 0x0C, 0x01, 0x03, 0x20, 0x00,
+                        0x00, 0x00, 0, 0, 0, 0, 0, 0});
+            } else if (opcode == HciCodec.OPCODE_LE_CREATE_CONNECTION_CANCEL) {
+                emitComplete(opcode, 0x0C);
+            } else {
+                emitComplete(opcode, 0x00);
+            }
+        };
+
+        session.configureLeScanParameters();
+        assertFalse(session.leExtendedMode);
+        assertEquals(2, scanParamCalls[0]);
+        assertTrue(controller.sentOpcodes().contains(HciCodec.OPCODE_RESET));
+        assertFalse(controller.sentOpcodes().contains(HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS));
+        assertTrue(logs().contains("HCI LE SET SCAN PARAMETERS PASS after HCI Reset settle."));
+    }
+
+    @Test public void fallsBackToExtendedLeModeWhenLegacyScanParametersPersistentlyReturn0x0C() throws Exception {
+        session.localIdentity = testLocalIdentity();
+        final List<byte[]> extendedMasks = new ArrayList<>();
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_SET_SCAN_PARAMETERS) {
+                emitComplete(opcode, 0x0C);
+            } else if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
+                callbacks.hciEventReceived(new byte[]{
+                        0x0E, 0x0C, 0x01, 0x03, 0x20, 0x00,
+                        0x20, 0x01, 0, 0, 0, 0, 0, 0});
+            } else if (opcode == HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH) {
+                callbacks.hciEventReceived(new byte[]{
+                        0x0E, 0x0C, 0x01, 0x2F, 0x20, 0x00,
+                        (byte) 0xFB, 0x00, (byte) 0x48, 0x08,
+                        (byte) 0xFB, 0x00, (byte) 0x48, 0x08});
+            } else if (opcode == HciCodec.OPCODE_LE_SET_EVENT_MASK) {
+                extendedMasks.add(Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitComplete(opcode, 0x00);
+            } else if (opcode == HciCodec.OPCODE_LE_EXTENDED_CREATE_CONNECTION) {
+                assertEquals(29, cmd.length); // 3-byte header + 26-byte extended create params
+                callbacks.hciEventReceived(new byte[]{
+                        0x0F, 0x04, 0x00, 0x01,
+                        (byte) (opcode & 0xFF), (byte) ((opcode >> 8) & 0xFF)});
+            } else if (opcode == HciCodec.OPCODE_LE_SET_SCAN_ENABLE
+                    || opcode == HciCodec.OPCODE_LE_SET_ADVERTISE_ENABLE
+                    || opcode == HciCodec.OPCODE_LE_CREATE_CONNECTION_CANCEL) {
+                emitComplete(opcode, 0x0C);
+            } else {
+                emitComplete(opcode, 0x00);
+            }
+        };
+
+        session.configureLeScanParameters();
+        assertTrue(session.leExtendedMode);
+        assertTrue(logs().contains("HCI LE EXTENDED MODE ACTIVE"));
+        // Last LE Event Mask must include bits 9 (0x02) + 12 (0x10) alongside DLE/PHY -> 0x4B, 0x1A.
+        assertArrayEquals(
+                new byte[]{0x4B, 0x1A, 0, 0, 0, 0, 0, 0},
+                extendedMasks.get(extendedMasks.size() - 1));
+        assertTrue(controller.sentOpcodes().contains(HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS));
+
+        // Mode-aware scan enable/disable and create connection must use BT 5 extended opcodes.
+        controller.sentCommands.clear();
+        session.setLeScanEnabled(true);
+        assertTrue(session.scanEnabled);
+        session.setLeScanEnabled(false);
+        assertFalse(session.scanEnabled);
+        session.sendLeCreateConnection(
+                new byte[]{0x06, 0x05, 0x04, 0x03, 0x02, (byte) 0xC2}, 1, 1);
+
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
+                HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
+                HciCodec.OPCODE_LE_EXTENDED_CREATE_CONNECTION), controller.sentOpcodes());
+        assertArrayEquals(
+                new byte[]{0x01, 0x00, 0x00, 0x00, 0x00, 0x00},
+                Arrays.copyOfRange(controller.sentCommands.get(0), 3, controller.sentCommands.get(0).length));
+        assertArrayEquals(
+                new byte[]{0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+                Arrays.copyOfRange(controller.sentCommands.get(1), 3, controller.sentCommands.get(1).length));
+
+        // Cleanup must also send Extended Scan Disable when scanEnabled is active in extended mode.
+        controller.sentCommands.clear();
+        session.initializedByUs = true;
+        session.scanEnabled = true;
+        session.connectionHandle = -1;
+        session.cleanup();
+        assertEquals(List.of(HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE), controller.sentOpcodes());
+        assertFalse(session.leExtendedMode);
+    }
+
+    private void emitComplete(int opcode, int status) {
+        callbacks.hciEventReceived(new byte[]{
+                0x0E, 0x04, 0x01,
+                (byte) (opcode & 0xFF), (byte) ((opcode >> 8) & 0xFF),
+                (byte) status
+        });
+    }
+
+    private static BluetoothLocalIdentity testLocalIdentity() {
+        return BluetoothLocalIdentity.create(
+                new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC1},
+                new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16});
+    }
+
     private static final class FakeController implements BluetoothController {
         private final List<byte[]> sent = new ArrayList<>();
         private final List<byte[]> sentCommands = new ArrayList<>();

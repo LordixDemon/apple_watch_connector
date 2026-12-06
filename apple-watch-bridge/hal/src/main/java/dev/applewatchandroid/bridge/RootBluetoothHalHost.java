@@ -286,6 +286,38 @@ public final class RootBluetoothHalHost extends ProtocolHost {
                             + " exit="
                             + status);
         }
+        warnIfBleScanAlwaysEnabled();
+    }
+
+    private static void warnIfBleScanAlwaysEnabled() {
+        try {
+            java.lang.Process settings = new ProcessBuilder(
+                    "/system/bin/settings",
+                    "get",
+                    "global",
+                    "ble_scan_always_enabled")
+                    .redirectErrorStream(true)
+                    .start();
+            String value;
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(
+                            settings.getInputStream(),
+                            StandardCharsets.UTF_8))) {
+                value = reader.readLine();
+            }
+            int status = settings.waitFor();
+            if (status == 0 && "1".equals(value == null ? "" : value.trim())) {
+                log("HAL PRECONDITION WARNING: settings global ble_scan_always_enabled=1 "
+                        + "(Android Location Bluetooth scanning is enabled); stock Bluetooth/CHRE "
+                        + "may keep the controller in STATE_BLE_ON and trigger HCI 0x0C errors. "
+                        + "Disable Settings -> Location -> Location services -> Bluetooth scanning "
+                        + "if scan setup fails.");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable ignored) {
+            // Diagnostic only; do not block HAL ownership if settings lookup is unavailable.
+        }
     }
 
     private static BluetoothController openBluetoothController() throws HostException, IOException {

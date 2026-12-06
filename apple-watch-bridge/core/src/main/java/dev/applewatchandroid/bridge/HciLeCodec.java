@@ -20,8 +20,16 @@ final class HciLeCodec {
     }
 
     static byte[] leEventMask(boolean dataLengthChange, boolean phyUpdateComplete) {
+        return leEventMask(dataLengthChange, phyUpdateComplete, false);
+    }
+
+    static byte[] leEventMask(
+            boolean dataLengthChange,
+            boolean phyUpdateComplete,
+            boolean extendedLe) {
         int byte0 = 0x01 | 0x02 | 0x08 | (dataLengthChange ? 0x40 : 0);
-        int byte1 = phyUpdateComplete ? 0x08 : 0;
+        int byte1 = (phyUpdateComplete ? 0x08 : 0)
+                | (extendedLe ? (0x02 | 0x10) : 0);
         return new byte[]{(byte) byte0, (byte) byte1, 0, 0, 0, 0, 0, 0};
     }
 
@@ -36,8 +44,31 @@ final class HciLeCodec {
         return new byte[]{0x01, 0x60, 0x00, 0x60, 0x00, (byte) ownAddressType, 0x00};
     }
 
+    static byte[] extendedActiveScanParameters(int ownAddressType) {
+        if (ownAddressType != 0 && ownAddressType != 1) {
+            throw new IllegalArgumentException("Extended active scan needs a configured public or random address");
+        }
+        return new byte[]{
+                (byte) ownAddressType,
+                0x00,       // Basic unfiltered scanning policy
+                0x01,       // Scanning_PHYs: LE 1M PHY
+                0x01,       // Scan_Type[0]: active scan
+                0x60, 0x00, // Scan_Interval[0]: 60ms
+                0x60, 0x00  // Scan_Window[0]: 60ms
+        };
+    }
+
     static byte[] scanEnableParameters(boolean enabled) {
         return new byte[]{(byte) (enabled ? 1 : 0), 0x00};
+    }
+
+    static byte[] extendedScanEnableParameters(boolean enabled) {
+        return new byte[]{
+                (byte) (enabled ? 1 : 0),
+                0x00,       // Filter_Duplicates: disabled
+                0x00, 0x00, // Duration: scan continuously
+                0x00, 0x00  // Period: disabled
+        };
     }
 
     static byte[] advertisingParameters() {
@@ -122,6 +153,62 @@ final class HciLeCodec {
             return List.of();
         }
         return reports;
+    }
+
+    static List<HciCodec.AdvertisingReport> parseExtendedAdvertisingReports(byte[] event) {
+        if (!HciCodec.hasDeclaredEventLength(event, 2)
+                || HciCodec.unsigned(event[0]) != 0x3E
+                || HciCodec.unsigned(event[2]) != 0x0D) {
+            return List.of();
+        }
+        int end = HciCodec.unsigned(event[1]) + 2;
+        int count = HciCodec.unsigned(event[3]);
+        int offset = 4;
+        List<HciCodec.AdvertisingReport> reports = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            if (offset + 24 > end) {
+                return List.of();
+            }
+            int eventType = HciCodec.le16(event, offset);
+            int rawAddressType = HciCodec.unsigned(event[offset + 2]);
+            int addressType = normalizeResolvedAddressType(rawAddressType);
+            byte[] address = Arrays.copyOfRange(event, offset + 3, offset + 9);
+            int rssi = event[offset + 13];
+            int dataLength = HciCodec.unsigned(event[offset + 23]);
+            int dataStart = offset + 24;
+            if (dataStart + dataLength > end) {
+                return List.of();
+            }
+            byte[] data = Arrays.copyOfRange(event, dataStart, dataStart + dataLength);
+            reports.add(new HciCodec.AdvertisingReport(
+                    eventType,
+                    addressType,
+                    address,
+                    rssi,
+                    data,
+                    parseWatchSetupPayload(data),
+                    true));
+            offset = dataStart + dataLength;
+        }
+        if (offset != end) {
+            return List.of();
+        }
+        return reports;
+    }
+
+    static List<HciCodec.AdvertisingReport> parseAdvertisingReports(byte[] event) {
+        if (!HciCodec.hasDeclaredEventLength(event, 2)
+                || HciCodec.unsigned(event[0]) != 0x3E) {
+            return List.of();
+        }
+        int subevent = HciCodec.unsigned(event[2]);
+        if (subevent == 0x02) {
+            return parseLegacyAdvertisingReports(event);
+        }
+        if (subevent == 0x0D) {
+            return parseExtendedAdvertisingReports(event);
+        }
+        return List.of();
     }
 
     static HciCodec.WatchSetupPayload parseWatchSetupPayload(byte[] advertisingData) {
@@ -246,24 +333,79 @@ final class HciLeCodec {
         return parameters;
     }
 
+    static byte[] buildLeExtendedCreateConnectionParameters(
+            HciCodec.AdvertisingReport target,
+            int ownAddressType) {
+        return buildLeExtendedCreateConnectionParameters(
+                target.address,
+                target.addressType,
+                ownAddressType);
+    }
+
+    static byte[] buildLeExtendedCreateConnectionParameters(
+            byte[] peerAddress,
+            int peerAddressType,
+            int ownAddressType) {
+        if (peerAddress == null || peerAddress.length != 6) {
+            throw new IllegalArgumentException("LE address must contain six bytes");
+        }
+        if (peerAddressType != 0 && peerAddressType != 1) {
+            throw new IllegalArgumentException("Only public/random LE peer address is accepted");
+        }
+        if (ownAddressType != 0 && ownAddressType != 1) {
+            throw new IllegalArgumentException(
+                    "Own LE address type must be public or random");
+        }
+        byte[] parameters = new byte[26];
+        parameters[0] = 0x00; // Initiator_Filter_Policy: peer address
+        parameters[1] = (byte) ownAddressType;
+        parameters[2] = (byte) peerAddressType;
+        System.arraycopy(peerAddress, 0, parameters, 3, 6);
+        parameters[9] = 0x01; // Initiating_PHYs: LE 1M PHY
+        HciCodec.putLe16(parameters, 10, 0x0060); // Scan_Interval
+        HciCodec.putLe16(parameters, 12, 0x0060); // Scan_Window
+        HciCodec.putLe16(parameters, 14, 0x0018); // Connection_Interval_Min
+        HciCodec.putLe16(parameters, 16, 0x0028); // Connection_Interval_Max
+        HciCodec.putLe16(parameters, 18, 0x0000); // Max_Latency
+        HciCodec.putLe16(parameters, 20, 0x01F4); // Supervision_Timeout
+        HciCodec.putLe16(parameters, 22, 0x0000); // Min_CE_Length
+        HciCodec.putLe16(parameters, 24, 0x0000); // Max_CE_Length
+        return parameters;
+    }
+
     static HciCodec.LeConnectionComplete parseLeConnectionComplete(byte[] event) {
         if (!HciCodec.hasDeclaredEventLength(event, 2)
-                || HciCodec.unsigned(event[0]) != 0x3E
-                || HciCodec.unsigned(event[2]) != 0x01) {
+                || HciCodec.unsigned(event[0]) != 0x3E) {
+            return null;
+        }
+        int subevent = HciCodec.unsigned(event[2]);
+        if (subevent != 0x01 && subevent != 0x0A) {
             return null;
         }
         int status = HciCodec.unsigned(event[3]);
         if (status != 0) {
             return new HciCodec.LeConnectionComplete(status, -1, -1, new byte[0]);
         }
-        if (HciCodec.unsigned(event[1]) < 19 || event.length < 21) {
+        int minParamLength = subevent == 0x0A ? 31 : 19;
+        if (HciCodec.unsigned(event[1]) < minParamLength || event.length < minParamLength + 2) {
             return null;
         }
+        int rawPeerAddressType = HciCodec.unsigned(event[7]);
+        int peerAddressType = subevent == 0x0A
+                ? normalizeResolvedAddressType(rawPeerAddressType)
+                : rawPeerAddressType;
         return new HciCodec.LeConnectionComplete(
                 status,
                 HciCodec.le16(event, 4) & 0x0FFF,
-                HciCodec.unsigned(event[7]),
+                peerAddressType,
                 Arrays.copyOfRange(event, 8, 14));
+    }
+
+    private static int normalizeResolvedAddressType(int rawAddressType) {
+        if (rawAddressType == 2 || rawAddressType == 3) {
+            return rawAddressType & 0x01;
+        }
+        return rawAddressType;
     }
 
     static byte[] buildLeStartEncryptionParameters(

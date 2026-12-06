@@ -710,8 +710,6 @@ final class NormalLinkLifecycleManager {
         }
     }
 
-    private static final int OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS = 0x2041;
-    private static final int OPCODE_LE_SET_EXTENDED_SCAN_ENABLE = 0x2042;
     private static final long EXTENDED_SCAN_PROBE_MS = 15_000;
 
     /**
@@ -738,11 +736,12 @@ final class NormalLinkLifecycleManager {
             address = session.localIdentity.address();
             session.sendCommandComplete(HciCodec.OPCODE_LE_SET_RANDOM_ADDRESS,
                     HciCodec.buildLeSetRandomAddressParameters(address));
-            session.sendCommandComplete(OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS, new byte[]{
-                    (byte) session.localIdentity.addressType(), 0x00, 0x01,
-                    0x01, 0x60, 0x00, 0x60, 0x00});
-            session.sendCommandComplete(OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
-                    new byte[]{0x01, 0x00, 0x00, 0x00, 0x00, 0x00});
+            session.sendCommandComplete(
+                    HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS,
+                    HciCodec.extendedActiveScanParameters(session.localIdentity.addressType()));
+            session.sendCommandComplete(
+                    HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
+                    HciCodec.extendedScanEnableParameters(true));
         } catch (HalTransportSession.StopRequested stopped) {
             throw stopped;
         } catch (Exception unsupported) {
@@ -778,8 +777,9 @@ final class NormalLinkLifecycleManager {
             diagnostics.write("EXTENDED SCAN SUMMARY FINAL");
             try {
                 if (!session.stopRequested.get()) {
-                    session.sendCommandComplete(OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
-                            new byte[]{0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+                    session.sendCommandComplete(
+                            HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_ENABLE,
+                            HciCodec.extendedScanEnableParameters(false));
                 }
             } catch (Exception ignored) {
                 log("EXTENDED SCAN PROBE: disable was not confirmed; HAL close follows.");
@@ -787,28 +787,9 @@ final class NormalLinkLifecycleManager {
         }
     }
 
-    // LE Extended Advertising Report (subevent 0x0D); the setup payload field is
-    // filled by the same AD parser used for legacy reports.
+    // LE Extended Advertising Report (subevent 0x0D); delegated to HciCodec.
     static List<HciCodec.AdvertisingReport> parseExtendedAdvertisingReports(byte[] event) {
-        List<HciCodec.AdvertisingReport> reports = new java.util.ArrayList<>();
-        if (event.length < 4 || (event[0] & 0xff) != 0x3E || (event[2] & 0xff) != 0x0D) return reports;
-        int end = Math.min(event.length, (event[1] & 0xff) + 2);
-        int count = event[3] & 0xff;
-        int offset = 4;
-        for (int index = 0; index < count && offset + 24 <= end; index++) {
-            int eventType = (event[offset] & 0xff) | ((event[offset + 1] & 0xff) << 8);
-            int addressType = event[offset + 2] & 0xff;
-            byte[] address = java.util.Arrays.copyOfRange(event, offset + 3, offset + 9);
-            int rssi = event[offset + 13];
-            int dataLength = event[offset + 23] & 0xff;
-            int dataStart = offset + 24;
-            if (dataStart + dataLength > end) break;
-            byte[] data = java.util.Arrays.copyOfRange(event, dataStart, dataStart + dataLength);
-            reports.add(new HciCodec.AdvertisingReport(eventType, addressType, address, rssi, data,
-                    HciCodec.parseWatchSetupPayload(data)));
-            offset = dataStart + dataLength;
-        }
-        return reports;
+        return HciCodec.parseExtendedAdvertisingReports(event);
     }
 
     HciCodec.AdvertisingReport awaitTarget() throws Exception {
@@ -847,7 +828,7 @@ final class NormalLinkLifecycleManager {
                 if (packet.kind != HalTransportSession.PacketKind.EVENT) {
                     continue;
                 }
-                List<HciCodec.AdvertisingReport> reports = HciCodec.parseLegacyAdvertisingReports(packet.bytes);
+                List<HciCodec.AdvertisingReport> reports = HciCodec.parseAdvertisingReports(packet.bytes);
                 diagnostics.observe(packet.bytes, reports);
                 for (HciCodec.AdvertisingReport report : reports) {
                     if (report.address != null && rejectedSetupCandidates.contains(HciCodec.toHex(report.address))) {
@@ -857,7 +838,7 @@ final class NormalLinkLifecycleManager {
                             engine.accept(report, BridgeClock.elapsedRealtime());
                     if (matched != null) {
                         HciCodec.AdvertisingReport accepted =
-                                handleDiscoveredProfile(matched, engine, announced, report.eventType == 4);
+                                handleDiscoveredProfile(matched, engine, announced, report.isScanResponse());
                         if (accepted != null) {
                             return accepted;
                         }
@@ -874,7 +855,9 @@ final class NormalLinkLifecycleManager {
             engine.reset();
         }
         diagnostics.write("SCAN SUMMARY FINAL");
-        probeExtendedScan();
+        if (!session.leExtendedMode) {
+            probeExtendedScan();
+        }
         throw new HostException("Complete target Watch setup advertisement not found in "
                 + SCAN_TIMEOUT_MS + " ms; return the Watch to new-pair animation");
     }
@@ -1032,8 +1015,8 @@ final class NormalLinkLifecycleManager {
                 return null;
             }
             for (HciCodec.AdvertisingReport report
-                    : HciCodec.parseLegacyAdvertisingReports(packet.bytes)) {
-                if (report.eventType != 0 && report.eventType != 1) {
+                    : HciCodec.parseAdvertisingReports(packet.bytes)) {
+                if (!report.isConnectable()) {
                     continue;
                 }
                 if (session.peerConnectionAddress != null
