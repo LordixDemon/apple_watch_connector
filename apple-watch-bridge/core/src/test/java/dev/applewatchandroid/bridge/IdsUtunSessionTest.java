@@ -781,6 +781,7 @@ public final class IdsUtunSessionTest {
                     try (LegacyActivationProxy.CompletedResult c = completed) {
                         assertTrue(c.isSuccess());
                         assertEquals(200, c.statusCode());
+                        long actDataSeq;
                         try (IdsUtunSession.StepResult deliverStep = session.deliverActivationProxyResponse(
                                 c.attempt(), c.leg(),
                                 c.copyBody(), c.copyArchivedHeaders(), 1600L)) {
@@ -795,8 +796,26 @@ public final class IdsUtunSessionTest {
                             assertNotNull("Must send PBBridge ActivationData (type=2, isResponse=false)", actDataMsg);
                             assertEquals("ActivationData must correlate to Watch fetch UUID",
                                     fetchUuid, actDataMsg.peerResponseIdentifier);
+                            actDataSeq = actDataMsg.sequence;
+                            assertTrue("ActivationData TX event must include seq/otr/fragments diagnostics",
+                                    deliverStep.events().stream().anyMatch(e ->
+                                            e.kind() == IdsUtunSession.EventKind.STAGE3_PBBRIDGE_TX
+                                                    && e.summary().contains("seq=" + actDataSeq)
+                                                    && e.summary().contains("otr=false")
+                                                    && e.summary().contains("fragments=1")));
                             actDataRx.forEach(IdsSocketPairCodec.Message::destroy);
                         }
+                        List<IdsUtunSession.Event> actAckEvents = new ArrayList<>();
+                        for (byte[] seg : tcpUrgent.send(IdsSocketPairCodec.encodeAck(actDataSeq, false))) {
+                            try (IdsUtunSession.StepResult ackStep = session.acceptIdsBtLinkPayload(
+                                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1650L)) {
+                                actAckEvents.addAll(ackStep.events());
+                            }
+                        }
+                        assertTrue("Watch AckMessage for ActivationData must emit STAGE3_PBBRIDGE_RX diagnostic",
+                                actAckEvents.stream().anyMatch(e ->
+                                        e.kind() == IdsUtunSession.EventKind.STAGE3_PBBRIDGE_RX
+                                                && e.summary().contains("Watch ACKed ActivationData leg=ACTIVATION seq=" + actDataSeq)));
                     }
                 }
 

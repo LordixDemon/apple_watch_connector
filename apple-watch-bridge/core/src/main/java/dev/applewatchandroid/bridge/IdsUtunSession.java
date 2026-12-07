@@ -399,6 +399,8 @@ public final class IdsUtunSession implements AutoCloseable {
     private boolean watchBeganActivatingObserved;
     private boolean activationProxySeen;
     private boolean activationSessionLegDelivered;
+    private long activationSessionDataSequence = -1L;
+    private long activationFinalDataSequence = -1L;
     private int activationAttemptCounter;
     private int activeActivationAttempt;
     private ActivationLeg activeActivationLeg;
@@ -758,11 +760,13 @@ public final class IdsUtunSession implements AutoCloseable {
         PbBridgeCodec.ActivationData msg = new PbBridgeCodec.ActivationData(responseBody, archivedResponseHeaders);
         try {
             byte[] payload = PbBridgeCodec.encode(msg);
+            long seq = nextSocketPairSequence++;
+            int fragments;
             try {
-                sendAlloyProtobuf(
+                fragments = sendAlloyProtobuf(
                         lane,
                         PbBridgeCodec.SERVICE,
-                        nextSocketPairSequence++,
+                        seq,
                         0,
                         replyTo,
                         UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
@@ -775,17 +779,23 @@ public final class IdsUtunSession implements AutoCloseable {
             }
             if (leg == ActivationLeg.SESSION) {
                 activationSessionLegDelivered = true;
+                activationSessionDataSequence = seq;
+            } else {
+                activationFinalDataSequence = seq;
             }
             events.add(new Event(
                     EventKind.STAGE3_PBBRIDGE_TX,
                     String.format(
                             Locale.US,
-                            "ActivationData leg=%s attempt=%d bodyBytes=%d headerBytes=%d correlated=%s",
+                            "ActivationData leg=%s attempt=%d seq=%d bodyBytes=%d headerBytes=%d correlated=%s otr=%s fragments=%d",
                             leg,
                             attempt,
+                            seq,
                             responseBody.length,
                             archivedResponseHeaders.length,
-                            replyTo != null)));
+                            replyTo != null,
+                            lane.peerUsesPlaintextOtrEnvelope,
+                            fragments)));
         } finally {
             msg.destroy();
         }
@@ -1888,6 +1898,16 @@ public final class IdsUtunSession implements AutoCloseable {
             if (pbBridgeNormalSequence >= 0L && ack.sequence == pbBridgeNormalSequence) {
                 pbBridgeNormalAcknowledged = true;
                 maybeAdvanceStage3(nowMs, outbound, events);
+            }
+            if (activationSessionDataSequence >= 0L && ack.sequence == activationSessionDataSequence) {
+                events.add(new Event(
+                        EventKind.STAGE3_PBBRIDGE_RX,
+                        "Watch ACKed ActivationData leg=SESSION seq=" + ack.sequence));
+            }
+            if (activationFinalDataSequence >= 0L && ack.sequence == activationFinalDataSequence) {
+                events.add(new Event(
+                        EventKind.STAGE3_PBBRIDGE_RX,
+                        "Watch ACKed ActivationData leg=ACTIVATION seq=" + ack.sequence));
             }
             return;
         }
@@ -3508,7 +3528,7 @@ public final class IdsUtunSession implements AutoCloseable {
         return (msg != null && !msg.isBlank()) ? msg : error.getClass().getSimpleName();
     }
 
-    private void sendAlloyProtobuf(
+    private int sendAlloyProtobuf(
             DataLane lane,
             String topic,
             long sequence,
@@ -3520,7 +3540,7 @@ public final class IdsUtunSession implements AutoCloseable {
             byte[] payload,
             List<byte[]> outbound) {
         if (lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
-            return;
+            return 0;
         }
         IdsServiceMapState.OutgoingRoute route = serviceMap.routeOutgoing(topic);
         int wireFlags = route.includeTopic ? (flags | IdsSocketPairCodec.FLAG_HAS_TOPIC) : flags;
@@ -3547,9 +3567,9 @@ public final class IdsUtunSession implements AutoCloseable {
                         route.streamId,
                         sequence,
                         encoded);
-                sendSocketPairFrame(lane, wrapped, outbound);
+                return sendSocketPairFrame(lane, wrapped, outbound);
             } else {
-                sendSocketPairFrame(lane, encoded, outbound);
+                return sendSocketPairFrame(lane, encoded, outbound);
             }
         } finally {
             if (wrapped != null) {
@@ -3562,10 +3582,10 @@ public final class IdsUtunSession implements AutoCloseable {
         }
     }
 
-    private void sendSocketPairFrame(DataLane lane, byte[] frame, List<byte[]> outbound) {
+    private int sendSocketPairFrame(DataLane lane, byte[] frame, List<byte[]> outbound) {
         if (frame.length <= IdsSocketPairCodec.FRAGMENT_FRAME_LIMIT) {
             addEncodedTcpPackets(lane.tcp.send(frame), outbound);
-            return;
+            return 1;
         }
         long fragId = nextFragmentedMessageId++;
         List<byte[]> fragments = IdsSocketPairCodec.fragment(fragId, frame);
@@ -3576,6 +3596,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 Arrays.fill(frag, (byte) 0);
             }
         }
+        return fragments.size();
     }
 
     private String resolveIncomingTopic(

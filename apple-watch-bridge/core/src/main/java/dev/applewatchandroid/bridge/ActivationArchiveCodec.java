@@ -745,11 +745,46 @@ final class ActivationArchiveCodec {
                         objects,
                         reference,
                         label);
-        if (!(value instanceof String stringValue)) {
-            throw new IllegalArgumentException(
-                    label + " is not a string");
+        if (value instanceof String stringValue) {
+            return stringValue;
         }
-        return stringValue;
+        // Older Foundation archives (e.g. watchOS 5.x) can archive mutable strings as an
+        // NSKeyedArchiver dictionary with {"$class": NSMutableString/NSString, "NS.string": ...}.
+        if (value instanceof Map<?, ?>) {
+            Map<String, Object> dictionary =
+                    requireDictionary(
+                            value,
+                            label);
+            requireClass(
+                    objects,
+                    dictionary.get(
+                            "$class"),
+                    Set.of(
+                            "NSString",
+                            "NSMutableString"),
+                    "NSString");
+            if (dictionary.size() != 2
+                    || !dictionary.containsKey(
+                    "NS.string")) {
+                throw new IllegalArgumentException(
+                        label + " NSString wrapper is invalid");
+            }
+            Object raw =
+                    dictionary.get(
+                            "NS.string");
+            if (raw instanceof AppleBinaryPropertyList.Uid) {
+                raw =
+                        resolveObject(
+                                objects,
+                                raw,
+                                label);
+            }
+            if (raw instanceof String wrapped) {
+                return wrapped;
+            }
+        }
+        throw new IllegalArgumentException(
+                label + " is not a string");
     }
 
     private static byte[] requireDataObject(
@@ -761,11 +796,46 @@ final class ActivationArchiveCodec {
                         objects,
                         reference,
                         label);
-        if (!(value instanceof byte[] data)) {
-            throw new IllegalArgumentException(
-                    label + " is not data");
+        if (value instanceof byte[] data) {
+            return data.clone();
         }
-        return data.clone();
+        // Older CFNetwork/Foundation archives (verified on watchOS 5.3 / 16U569) archive
+        // an NSMutableData HTTP body as {"$class": NSMutableData/NSData, "NS.data": <bytes>}.
+        if (value instanceof Map<?, ?>) {
+            Map<String, Object> dictionary =
+                    requireDictionary(
+                            value,
+                            label);
+            requireClass(
+                    objects,
+                    dictionary.get(
+                            "$class"),
+                    Set.of(
+                            "NSData",
+                            "NSMutableData"),
+                    "NSData");
+            if (dictionary.size() != 2
+                    || !dictionary.containsKey(
+                    "NS.data")) {
+                throw new IllegalArgumentException(
+                        label + " NSData wrapper is invalid");
+            }
+            Object raw =
+                    dictionary.get(
+                            "NS.data");
+            if (raw instanceof AppleBinaryPropertyList.Uid) {
+                raw =
+                        resolveObject(
+                                objects,
+                                raw,
+                                label);
+            }
+            if (raw instanceof byte[] wrapped) {
+                return wrapped.clone();
+            }
+        }
+        throw new IllegalArgumentException(
+                label + " is not data");
     }
 
     private static double requireNumberObject(
