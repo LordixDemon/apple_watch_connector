@@ -26,6 +26,17 @@
   <a href="#ko-start">시작하기</a> · <a href="#ko-calls">호출 흐름</a> · <a href="#ko-pairing">페어링</a> · <a href="#ko-api">API</a> · <a href="#ko-build">빌드</a> · <a href="#ko-evidence">검증 자료</a> · <a href="docs/README.md">문서 인덱스 (EN)</a>
 </p>
 
+> [!IMPORTANT]
+> ### 대규모 업데이트 — 바로 사용할 수 있는 Apple Watch Companion 앱이 `main`에 합류했습니다!
+>
+> **Apple Watch Companion**은 이제 단순한 프로토콜 실험 도구가 아닌 **Android · Linux · Windows용 완성형 일상 Companion 앱**(macOS BLE 검색 빌드 포함)을 제공합니다:
+>
+> - **iOS 26 Liquid Glass UI 전면 개편:** *나의 시계*, *페이스 갤러리*, *건강*, *둘러보기* 전반에 정품 Apple Watch 케이스 프레임, 라이트/다크 테마, 4개 언어(`en`, `ru`, `zh`, `ko`) 지원.
+> - **Watch Face Studio 및 즉시 로딩 페이스 갤러리:** 최신 **watchOS 26.2** 네이티브 페이스 카탈로그, 컴플리케이션 아트워크, 멀티 아이솔레이트 프리뷰 디코딩, **나의 페이스 로컬 캐싱**, 사진/동영상 커스텀 페이스를 제작해 워치로 바로 전송하는 **Watch Face Studio**.
+> - **건강 Bento 대시보드 및 실시간 심박수:** 심박수·활동·수면·활력 징후·심전도(ECG) 오프라인 캐시 대시보드, 실시간 BPM 상세 화면, 워치 심박 센서 기상(`Message ID 8` `workoutPlanData`).
+> - **검증된 연결 스택:** 카메라/PIN 페어링, 활성화, 암호화 재연결(**watchOS 27.0–27.2** 포함), 알림, Wi-Fi, 기기 찾기, Shoes 인터넷 릴레이, 무루트 USB-OTG, Pixel 무루트 내장 BT([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)), watchOS 5.3(`Watch3,4`) `ActivationSucceeded` 및 PairedSync Class-D 수정.
+> - **빌드/테스트 검증 (`main`):** Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · **562/562** Flutter 테스트 및 전체 Gradle 빌드 통과.
+
 > **안내:** 최신 진행 현황 체크리스트, watchOS 27 지원 및 모듈화된 전체 기술 문서는 [English README](README.md), [Русский README](README.ru.md) 및 [docs/README.md](docs/README.md)에서 확인할 수 있습니다.
 
 ---

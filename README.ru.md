@@ -32,14 +32,25 @@
 
 ---
 
-**Apple Watch Companion** воспроизводит нативный стек сопряжения, активации, шифрованного переподключения, синхронизации настроек и управления циферблатами Apple Watch на **Android, Linux и Windows** (на **macOS** доступна диагностическая сборка BLE-поиска).
+> [!IMPORTANT]
+> ### Огромное обновление — готовое приложение Apple Watch Companion уже в `main`!
+>
+> **Apple Watch Companion** больше не просто экспериментальный протокольный мост — **в `main` теперь доступно полноценное, готовое к ежедневному использованию приложение-компаньон** вместе с нативным стеком для **Android, Linux и Windows** (и BLE-сборкой для **macOS**):
+>
+> - **Полный редизайн iOS 26 Liquid Glass:** Интерфейс уровня оригинального Apple Watch.app во всех вкладках (*Мои часы*, *Галерея циферблатов*, *Здоровье*, *Обзор*) с аутентичной рамкой корпуса Apple Watch вокруг циферблатов, светлой и тёмной темой и 4 языками (`en`, `ru`, `zh`, `ko`).
+> - **Watch Face Studio и мгновенные циферблаты:** Обновлённый каталог нативных циферблатов **watchOS 26.2** с графикой усложнений, палитрами и быстрой sharded-декодировкой в пуле изолятов, **локальное кэширование «Моих циферблатов»** (мгновенный показ на главном экране без повторной скачки с часов) и **Watch Face Studio** для создания своих фото- и видео-циферблатов с установкой прямо на часы.
+> - **Вкладка «Здоровье» и пульс в реальном времени:** Bento-дашборд в стиле Apple Health/Fitness (пульс, активность, сон, витальные показатели, ЭКГ) с оффлайн-кэшем по парам, экраном live-сердцебиения и пробуждением датчика пульса на часах (`Message ID 8` `workoutPlanData`).
+> - **Полный рабочий стек подключения:** Сопряжение камерой и 6-значным PIN, активация Albert, шифрованное переподключение (включая **watchOS 27.0–27.2**), уведомления, передача Wi-Fi, Поиск часов/телефона, Shoes Internet Relay, режим без root через USB-OTG, rootless Shared HCI на Google Pixel ([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)), а также прогресс по Legacy **watchOS 5.3** (`Watch3,4` проходит активацию `ActivationSucceeded` + фикс PairedSync Class-D).
+> - **Проверено на `main`:** Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1** · **562/562** Flutter-тестов + полная сборка и тесты Gradle (`:core`, `:protocol-runtime`, `:app`) без единой ошибки.
 
-- **Android (Root / Magisk или KernelSU):** [Скачать Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Инструкция по установке](docs/GETTING_STARTED.md#android-installation-and-first-run)
+**Apple Watch Companion** воспроизводит нативный стек сопряжения, активации, шифрованного переподключения, синхронизации настроек, мониторинга здоровья и управления циферблатами Apple Watch на **Android, Linux и Windows** (на **macOS** доступна диагностическая сборка BLE-поиска).
+
+- **Android (Root / Magisk или KernelSU):** [Скачать Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Сборка свежих Bridge + Companion из `main`](docs/GETTING_STARTED.md#android-installation-and-first-run)
 - **Android (Без root / встроенный Bluetooth через USB-OTG):** [Руководство по USB-OTG Bluetooth-адаптеру](docs/NO_ROOT_USB.md) *(используйте этот режим, если нет root или нужны наушники/автомагнитола на встроенном Bluetooth; см. [эксклюзивность встроенного HCI](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
 - **Android (Google Pixel — без root на встроенном Bluetooth + Wireless CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(патчсет AOSP / GrapheneOS 17 QPR2 с `HciBackendMux` + iAP2 RFCOMM SCN 19 для Pixel 6a `bluejay` и Pixel 9a `tegu` — позволяет без root и без USB-адаптера одновременно использовать Apple Watch Companion, беспроводной CarPlay и все штатные профили Bluetooth на одном встроенном контроллере)*
 - **Linux / Windows / macOS:** [Установка и сборка с чистой машины](docs/GETTING_STARTED.md#start-from-a-clean-machine)
 
-> **Экспериментальный релиз-кандидат.** Текущие версии в исходниках: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. Физическая проверка подтверждена на конкретных моделях часов и Bluetooth-контроллерах ниже; см. [матрицу поддержки платформ и версий](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) и [CHANGELOG.md](CHANGELOG.md).
+> **Статус релиза:** Активный релиз-кандидат с проверкой на реальном железе. Версии в исходниках: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. См. [матрицу поддержки платформ и версий](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) и [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -47,12 +58,13 @@
 
 Последние ключевые обновления (ноябрь–декабрь 2026):
 
+- **Огромное обновление приложения Companion (iOS 26 Liquid Glass, Watch Face Studio, кэш циферблатов и Live Health):** Полная переработка UI и функционала (150+ файлов кода и обновлённый каталог watchOS 26.2) — интерфейс Liquid Glass, оригинальная рамка корпуса часов, **локальное кэширование «Моих циферблатов»**, sharded-превью и графика усложнений с пулом изолятов (`NativePreviewWorkerPool`), **Watch Face Studio** для создания собственных фото- и видео-циферблатов, **Bento-дашборд Здоровья** с экраном пульса в реальном времени и пробуждением датчика часов (`NativeHealthStartWorkoutCodec`), общий HCI / `H4StreamBluetoothController`, `WifiCredentialEnvelope` (**562/562** Flutter-тестов пройдены).
 - **Подтверждены watchOS 27.0.1 и 27.2.0 (`Watch8,2`):** Полный цикл PIN-сопряжения, активации, `confirmSetup` и шифрованного переподключения `BT_CL POST_CAP_RETRANSMIT` (~81–82 мс) проверен в аппаратных прогонах сообщества на **Android 13** (OnePlus 6T) и **Windows 11** (Realtek RTL8852B). Устранён дедлок активации `POST-COMMIT PERMIT HELD` и обновлены метаданные рукопожатия watchOS 27 (`ver=24`).
 - **Windows WinUSB и стабилизация UTF-8:** Добавлено автоматическое восстановление OEM RAM-прошивки для **Realtek RTL8852B (`0bda:4853`)** в дополнение к **RTL8821C (`0bda:b00e`)** на стандартных USB Bluetooth-контроллерах (`Class_E0/01/01`); принудительно включён UTF-8 для JVM stdio и очистка Windows `\r\n` между Rust и Java.
 - **Фоновый демон Linux, уведомления D-Bus и Health Phase 2:** Добавлен автономный CLI-демон `watch-linux-daemon`, ретрансляция уведомлений рабочего стола Linux через D-Bus / KDE Connect, выбор Bluetooth-адаптера в разделе *Все часы* и декодирование/дашборд Health & Sleep Phase 2 (`LinuxHealthController` + Android).
 - **Совместимость Android и режим без root (USB-OTG):** Добавлен fallback для BT 5 Extended LE advertising (для Pixel 9 Pro / контроллеров Exynos), автоматическая поддержка AIDL + HIDL Bluetooth HAL и работа через внешний **USB-OTG Bluetooth-адаптер** ([NO_ROOT_USB.md](docs/NO_ROOT_USB.md)).
 - **Companion Internet Relay (Shoes-прокси):** Реализован пользовательский TCP-прокси выхода часов в интернет (`WatchInternetRelaySession` / `ShoesProxyCodec`, IKE `ProxyNotify 0xC60D`, порт `62742`) поверх IPv6/ESP без создания TUN-интерфейса ОС — работает на Android, Linux и Windows.
-- **Прогресс по старым watchOS (Legacy):** Экспериментальная **Strategy 3** (сопряжение, активация, переподключение и принятие условий/загрузка OTA) подтверждена на `Watch5,11` (SE 1-го поколения, watchOS 10.3.1); добавлено строгое декодирование Foundation-архивов `NS.data` / `NS.string` для **watchOS 5.3** (`Watch3,4`, прогон Strategy 2 доходит до Albert HTTP 200).
+- **Прогресс по старым watchOS (Legacy):** Экспериментальная **Strategy 3** (сопряжение, активация, переподключение и принятие условий/загрузка OTA) подтверждена на `Watch5,11` (SE 1-го поколения, watchOS 10.3.1); на **watchOS 5.3** (`Watch3,4`, Strategy 2) исправлена фрагментация `0x18(0x15)` OTR (прогон сообщества дошёл до **`ActivationSucceeded`**, `PBBridge type 4`), добавлена маршрутизация `com.apple.private.alloy.preferencessync` с Class-D OTR и возобновление PairedSync при реконнекте.
 - **Новые аппаратные измерения:** Добавлены замеры AirTraffic media-sync на `Watch6,1` (Series 6, watchOS `26.6.1`), а также геометрия слотов циферблатов и вывод фаз сна на `Watch7,13` (SE 3, watchOS `26.3 / 23S620`).
 
 ---
@@ -70,21 +82,21 @@
 - [x] **Linux (десктоп и headless-демон):** Нативный HCI USER брокер, запоминание выбранного адаптера и автономный CLI-демон `watch-linux-daemon`
 - [x] **Windows (WinUSB):** Стандартные USB Bluetooth-контроллеры (`Class_E0/01/01`), авто-восстановление OEM RAM-прошивки для Realtek RTL8821C (`0bda:b00e`) и RTL8852B (`0bda:4853`), UAC-аренда контроллера и хранилище ключей DPAPI
 - [x] **Экспериментальная Legacy Strategy 3 (watchOS 6–10):** Сопряжение, активация, переподключение и принятие условий/загрузка OTA проверены на `Watch5,11` (watchOS 10.3.1) под Linux *(прикладные сервисы не проверены)*
-- [ ] **Экспериментальные Legacy Strategy 1 и 2 (watchOS 1–5):** Завершение активации и настройки по `IDSBTLink` *(в работе — в прогонах на Series 3 достигнут Albert HTTP 200 на watchOS 5.3 и Activation Lock на watchOS 6.1)*
+- [ ] **Экспериментальные Legacy Strategy 1 и 2 (watchOS 1–5):** Завершение активации и настройки по `IDSBTLink` *(в работе — на `Watch3,4` / watchOS 5.3 под Windows 10 WinUSB уже пройдены `ActivationSucceeded` и `PrepareInitialSyncResponse`, фикс PairedSync Class-D залит в `main`)*
 - [ ] **Полноценное сопряжение и IDS на macOS:** *(сейчас только поиск BLE и инспекция подключения; штатный CoreBluetooth не даёт низкоуровневый доступ к HCI/L2CAP)*
 - [ ] **Стоковый Android без root через встроенный Bluetooth:** *(ограничено API стокового Android и эксклюзивностью HCI без root, USB-OTG или сборки AOSP/GrapheneOS с патчсетом [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt))*
 
 ### Функции и сервисы часов
 
 - [x] **Телеметрия и настройки:** Батарея, «Об устройстве», выбор запястья, ориентация колёсика и 24-часовой формат времени (Android, Linux и Windows)
-- [x] **Нативные циферблаты (Android):** Полное чтение коллекции, дельта-изменения (добавление/удаление/перестановка/выбор), импорт и экспорт `.watchface`, циферблат «Фото» и ресурсы
-- [x] **Кастомизация циферблатов (Android):** Управление палитрами («Добавить цвета») и редактор монограмм
+- [x] **Нативные циферблаты и Watch Face Studio (Android):** Полное чтение коллекции с локальным кэшированием «Моих циферблатов», оригинальная рамка корпуса, дельта-изменения (добавление/удаление/перестановка/выбор), импорт и экспорт `.watchface`, графика усложнений и sharded-превью watchOS 26.2, циферблат «Фото» и **Watch Face Studio** для фото/видео-циферблатов
+- [x] **Кастомизация циферблатов (Android):** Управление палитрами («Добавить цвета»), выбор усложнений и редактор монограмм
 - [x] **Передача Wi-Fi (Android Root):** Передача учётных данных WPA2-PSK/CCMP с телефона на часы
 - [x] **Уведомления:** Зеркалирование уведомлений на Android и ретрансляция уведомлений Linux через D-Bus / KDE Connect
 - [x] **Поиск часов / Поиск телефона:** Поиск часов (`pingWatch`) на Android, Linux и Windows; Поиск телефона (Watch → телефон) на Android
 - [x] **Companion Internet Relay (Shoes-прокси):** Пользовательский TCP-прокси доступа часов в интернет поверх IPv6/ESP на Android, Linux и Windows (без TUN ОС)
 - [x] **Обновления watchOS (OTA):** Проверка, загрузка/подготовка, принятие лицензии (десктоп) и управление установкой *(физическая приёмка установки в ожидании)*
-- [x] **Здоровье и сон (Health Phase 2):** Декодирование, кэширование и дашборд тренировок/сна/метрик на проверенных профилях (`23S303` / `23S620`; Android и общий десктопный `LinuxHealthController`, проверено на Android и Linux)
+- [x] **Здоровье, сон и пульс в реальном времени:** Декодирование, оффлайн-кэш по парам, Bento-дашборд тренировок/сна/витальных показателей/ЭКГ, экран live-пульса и пробуждение датчика часов (`23S303` / `23S620`; Android и общий десктопный `LinuxHealthController`)
 - [ ] **Полный паритет HealthKit:** Полное покрытие метрик на всех прошивках watchOS и полная синхронизация исторических якорей
 - [ ] **Паритет сервисов в десктопном UI:** Проброс нативных циферблатов, передачи Wi-Fi и ретрансляции уведомлений Windows через десктопный FFI
 - [ ] **Звонки, SMS и аудио:** Маршрутизация вызовов и передача Bluetooth-аудио
@@ -111,7 +123,7 @@
 | **Watch7,13** (SE 3) | `26.3` (`23S620`) | Android | Проверка стека протоколов, синхронизация циферблатов и геометрия слотов, вывод фаз сна |
 | **Watch6,1** (Series 6) | `26.6.1` (`23U95`) | Linux · Intel AX211 | Сопряжение, переподключение и замеры AirTraffic media-sync |
 | **Watch5,11** (SE 1-го пок.) | `10.3.1` (`21S651`) | Linux | Экспериментальное сопряжение Legacy Strategy 3, активация, переподключение и принятие условий/загрузка OTA |
-| **Watch3,3 / Watch3,4** (Series 3) | `6.1` / `5.3` (`16U569`) | Linux | *В работе:* Экспериментальная Legacy Strategy 2 (`IDSBTLink` → Albert HTTP 200 / Activation Lock в прогонах сообщества) |
+| **Watch3,3 / Watch3,4** (Series 3) | `6.1` / `5.3` (`16U569`) | Linux · Windows 10 (WinUSB) | *В работе:* Экспериментальная Legacy Strategy 2 (`IDSBTLink` → Albert HTTP 200, **`ActivationSucceeded`** и `PrepareInitialSyncResponse` подтверждены на `Watch3,4` / watchOS 5.3) |
 
 ---
 

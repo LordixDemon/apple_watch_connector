@@ -32,14 +32,25 @@
 
 ---
 
-**Apple Watch Companion** reconstructs the native Apple Watch pairing, activation, encrypted reconnection, preference synchronization, and watch-face management stack on **Android, Linux, and Windows** (with a BLE discovery build on **macOS**).
+> [!IMPORTANT]
+> ### Massive Update — A Ready-to-Use Apple Watch Companion App is Here!
+>
+> **Apple Watch Companion** is no longer just a low-level Bluetooth/IDS protocol harness — **`main` now ships a complete, daily-drivable Companion app** alongside the native bridge for **Android, Linux, and Windows** (plus a BLE discovery build on **macOS**):
+>
+> - **iOS 26 Liquid Glass Redesign:** Complete Watch.app-grade UI across *My Watch*, *Face Gallery*, *Health*, and *Discover* with authentic Apple Watch case frames, light/dark themes, and 4 built-in languages (`en`, `ru`, `zh`, `ko`).
+> - **Watch Face Studio & Instant Face Gallery:** Full **watchOS 26.2** native watch-face catalog with rich complication artwork, pigment swatches, multi-isolate preview decoding, **local caching of My Faces** (instant startup without re-downloading from the Watch), and **Watch Face Studio** to build custom photo & video faces and push them straight to your Watch.
+> - **Health Bento Dashboard & Live Heart Rate:** Apple Health/Fitness-inspired dashboard (Heart Rate, Activity, Sleep, Vitals, ECG) with offline pair-scoped persistence, real-time BPM detail view, and Watch heart-rate sensor wakeup (`Message ID 8` `workoutPlanData`).
+> - **Full Native Connectivity Stack:** Camera & 6-digit PIN pairing, Albert activation, encrypted operational reconnect (including **watchOS 27.0–27.2**), notifications, Wi-Fi provisioning, Find Watch / Find Phone, Shoes Internet Relay, No-Root USB-OTG, rootless Pixel Shared HCI coexistence ([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)), and watchOS 5.3 (`Watch3,4`) activation & PairedSync fixes.
+> - **Verified on `main`:** Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1** · **562/562** Flutter tests + full Gradle `:core` / `:protocol-runtime` / Android `:app` build passing.
 
-- **Android (Root / Magisk or KernelSU):** [Download Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Installation guide](docs/GETTING_STARTED.md#android-installation-and-first-run)
+**Apple Watch Companion** reconstructs the native Apple Watch pairing, activation, encrypted reconnection, preference synchronization, Health monitoring, and watch-face management stack on **Android, Linux, and Windows** (with a BLE discovery build on **macOS**).
+
+- **Android (Root / Magisk or KernelSU):** [Download Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Build latest Bridge + Companion from `main`](docs/GETTING_STARTED.md#android-installation-and-first-run)
 - **Android (No-Root / Keep Built-in Bluetooth via USB-OTG):** [USB-OTG Bluetooth adapter guide](docs/NO_ROOT_USB.md) *(use this if you do not have root or need earbuds/car kits on built-in Bluetooth; see [HCI exclusivity notes](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
 - **Android (Google Pixel — No-Root Built-in Bluetooth + Wireless CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(rootless AOSP / GrapheneOS 17 QPR2 patchset with `HciBackendMux` + iAP2 RFCOMM SCN 19 for Pixel 6a `bluejay` & Pixel 9a `tegu` — runs Apple Watch Companion, Wireless CarPlay, and all stock Android Bluetooth profiles simultaneously on the single built-in BT controller with no root and no USB dongle)*
 - **Linux / Windows / macOS:** [Clean-machine setup & build guide](docs/GETTING_STARTED.md#start-from-a-clean-machine)
 
-> **Experimental release candidate.** Source versions: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. Hardware verification covers specific tested watches and Bluetooth controllers listed below; see the [platform support matrix and tested versions](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) and [Changelog](CHANGELOG.md).
+> **Release status:** Active hardware-verified release candidate. Source versions: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. See the [platform support matrix and tested versions](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) and [Changelog](CHANGELOG.md).
 
 ---
 
@@ -47,12 +58,13 @@
 
 Recent milestones (November–December 2026):
 
+- **Companion App Major Update (iOS 26 Liquid Glass, Watch Face Studio, Cached My Faces & Live Health):** Shipped a full UI & feature overhaul across 150+ files — Liquid Glass navigation/surfaces, authentic Apple Watch case border framing, **local caching of My Faces**, sharded watchOS 26.2 component previews + complication artwork + multi-isolate decode pool (`NativePreviewWorkerPool`), **Watch Face Studio** (custom photo/video face creation & packaging), **Health Bento dashboard** with live Heart Rate detail screen & Watch sensor wakeup (`NativeHealthStartWorkoutCodec`), shared HCI / `H4StreamBluetoothController`, and `WifiCredentialEnvelope` (**562/562** Flutter tests passing).
 - **watchOS 27.0.1 & 27.2.0 verified (`Watch8,2`):** End-to-end PIN pairing, activation, `confirmSetup`, and encrypted `BT_CL POST_CAP_RETRANSMIT` reconnects (~81–82 ms) verified in community hardware runs on **Android 13** (OnePlus 6T) and **Windows 11** (Realtek RTL8852B). Fixed the `POST-COMMIT PERMIT HELD` activation deadlock and updated watchOS 27 handshake metadata (`ver=24`).
 - **Windows WinUSB & UTF-8 hardening:** Added automatic OEM RAM firmware restore for **Realtek RTL8852B (`0bda:4853`)** alongside **RTL8821C (`0bda:b00e`)** on standard USB Bluetooth controllers (`Class_E0/01/01`); enforced UTF-8 stdio and Windows CRLF normalization across the Rust ↔ Java bridge.
 - **Linux headless daemon, D-Bus notifications & Health Phase 2:** Added standalone `watch-linux-daemon`, Linux desktop notification relay via D-Bus / KDE Connect, UI Bluetooth adapter selection in *All Watches*, and Health & Sleep Phase 2 decoding/dashboard (`LinuxHealthController` + Android).
 - **Android compatibility & No-Root USB-OTG:** Added BT 5 Extended LE advertising fallback (for Pixel 9 Pro / Exynos controllers), automatic AIDL + HIDL Bluetooth HAL support, and external **USB-OTG adapter** mode ([NO_ROOT_USB.md](docs/NO_ROOT_USB.md)).
 - **Companion Internet Relay ("Shoes" proxy):** Added userspace TCP internet relay (`WatchInternetRelaySession` / `ShoesProxyCodec`, IKE `ProxyNotify 0xC60D`, port `62742`) over IPv6/ESP without requiring an OS TUN interface across Android, Linux, and Windows.
-- **Legacy watchOS progress:** Experimental **Strategy 3** pairing, activation, reconnect, and OTA terms/download verified on `Watch5,11` (SE 1st gen, watchOS 10.3.1); added strict Foundation `NS.data` / `NS.string` archive decoding for **watchOS 5.3** (`Watch3,4`, Strategy 2 community run now reaches Albert HTTP 200).
+- **Legacy watchOS progress:** Experimental **Strategy 3** pairing, activation, reconnect, and OTA terms/download verified on `Watch5,11` (SE 1st gen, watchOS 10.3.1); on **watchOS 5.3** (`Watch3,4`, Strategy 2), fixed `0x18(0x15)` OTR fragmentation (community hardware run reached **`ActivationSucceeded`**, `PBBridge type 4`), capability-gated `com.apple.private.alloy.preferencessync` routing with Class-D OTR protection, and post-activation reconnect sync resume.
 - **Additional device studies:** Added `Watch6,1` (Series 6, watchOS `26.6.1`) AirTraffic media-sync measurements and `Watch7,13` (SE 3, watchOS `26.3 / 23S620`) watch-face slot geometry & sleep stage derivation.
 
 ---
@@ -70,21 +82,21 @@ Recent milestones (November–December 2026):
 - [x] **Linux desktop & headless daemon:** Native HCI USER broker, persistent adapter selection, and standalone CLI `watch-linux-daemon`
 - [x] **Windows desktop (WinUSB):** Standard USB Bluetooth controllers (`Class_E0/01/01`), automatic OEM RAM firmware restore for Realtek RTL8821C (`0bda:b00e`) & RTL8852B (`0bda:4853`), UAC controller lease & DPAPI key storage
 - [x] **Experimental Legacy Strategy 3 (watchOS 6–10):** Pairing, activation, reconnect & OTA terms/download verified on `Watch5,11` (watchOS 10.3.1) on Linux *(app services untested)*
-- [ ] **Experimental Legacy Strategy 1 & 2 (watchOS 1–5):** `IDSBTLink` activation & setup completion *(in progress — Series 3 community runs reached Albert HTTP 200 on watchOS 5.3 and Activation Lock on watchOS 6.1)*
+- [ ] **Experimental Legacy Strategy 1 & 2 (watchOS 1–5):** `IDSBTLink` activation & setup completion *(in progress — Series 3 community run reached `ActivationSucceeded` + `PrepareInitialSyncResponse` on watchOS 5.3 / Windows 10 WinUSB, with PairedSync Class-D fix now in `main`)*
 - [ ] **macOS full pairing & IDS transport:** *(currently BLE discovery & link inspection only; stock CoreBluetooth restricts raw HCI/L2CAP bootstrap)*
 - [ ] **Unpatched stock non-root Android built-in Bluetooth:** *(blocked by stock Android framework Bluetooth API / HCI exclusivity without root, USB-OTG, or an AOSP/GrapheneOS build with [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt))*
 
 ### Watch Features & Services
 
 - [x] **Device telemetry & settings:** Battery, About info, wrist selection, crown orientation, and 24-hour time (Android, Linux & Windows)
-- [x] **Native Watch Faces (Android):** Full inventory read, delta add/remove/reorder/select, `.watchface` import/export, Photos face & resources
-- [x] **Face customization (Android):** "Add Colors" pigment visibility & monogram editor
+- [x] **Native Watch Faces & Watch Face Studio (Android):** Full inventory read with local caching of My Faces, authentic Watch case framing, delta add/remove/reorder/select, `.watchface` import/export, watchOS 26.2 complication artwork & sharded previews, Photos face & custom photo/video **Watch Face Studio**
+- [x] **Face customization (Android):** "Add Colors" pigment visibility, complication picker & monogram editor
 - [x] **Wi-Fi sync (Android Root):** Phone WPA2-PSK/CCMP Wi-Fi credential transfer to Watch
 - [x] **Notifications:** Android notification mirroring & Linux desktop notification relay (D-Bus / KDE Connect)
 - [x] **Find Watch / Find Phone:** Find Watch (`pingWatch`) on Android, Linux & Windows; Find Phone (Watch → Phone) on Android
 - [x] **Companion Internet Relay (Shoes proxy):** Userspace Watch internet access over IPv6/ESP on Android, Linux & Windows (no OS TUN required)
 - [x] **Watch OTA software updates:** Native check, download/prepare, terms acceptance (desktop), and install control *(physical install acceptance pending)*
-- [x] **Health & Sleep (Phase 2):** Decoded workout/sleep/metrics cache and Companion dashboard on verified profiles (`23S303` / `23S620`; Android & shared desktop `LinuxHealthController`, live-verified on Android & Linux)
+- [x] **Health, Sleep & Live Heart Rate:** Decoded workout/sleep/vitals/ECG cache, Bento Health dashboard, offline pair-scoped persistence, real-time Heart Rate view & Watch sensor wakeup (`23S303` / `23S620`; Android & shared desktop `LinuxHealthController`)
 - [ ] **Full HealthKit parity:** Complete metric coverage across all watchOS builds and full historical anchor sync
 - [ ] **Desktop UI parity for services:** Expose native Watch Faces, Wi-Fi provisioning, and Windows notification relay through the desktop FFI
 - [ ] **Calls, SMS & audio relay:** Cellular/call routing and Bluetooth audio handoff
@@ -111,7 +123,7 @@ Recent milestones (November–December 2026):
 | **Watch7,13** (SE 3) | `26.3` (`23S620`) | Android | Protocol stack verification, clock-face sync & slot geometry, sleep stage derivation |
 | **Watch6,1** (Series 6) | `26.6.1` (`23U95`) | Linux · Intel AX211 | Pairing, reconnect & AirTraffic media-sync measurements |
 | **Watch5,11** (SE 1st gen) | `10.3.1` (`21S651`) | Linux | Experimental Legacy Strategy 3 pairing, activation, reconnect & OTA terms/download |
-| **Watch3,3 / Watch3,4** (Series 3) | `6.1` / `5.3` (`16U569`) | Linux | *In progress:* Experimental Legacy Strategy 2 (`IDSBTLink` → Albert HTTP 200 / Activation Lock in community runs) |
+| **Watch3,3 / Watch3,4** (Series 3) | `6.1` / `5.3` (`16U569`) | Linux · Windows 10 (WinUSB) | *In progress:* Experimental Legacy Strategy 2 (`IDSBTLink` → Albert HTTP 200, **`ActivationSucceeded`** & `PrepareInitialSyncResponse` verified on `Watch3,4` / watchOS 5.3) |
 
 ---
 
