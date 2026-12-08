@@ -63,6 +63,7 @@ final class ModernIdsAppServiceBridge {
         OPERATIONAL_REQUESTS.expire(BridgeClock.elapsedRealtime());
         drainPhonePingReplies(remoteCid);
         advanceClockFaceDelta(remoteCid);
+        drainPendingFaceSelect(remoteCid);
         if (runner.activeIdsBridge == null || session.outboundAppMessages.isEmpty()) {
             return;
         }
@@ -96,6 +97,7 @@ final class ModernIdsAppServiceBridge {
                 }
                 if (msg.request != null && !OPERATIONAL_REQUESTS.canSend(msg.request, BridgeClock.elapsedRealtime())) continue;
                 if (msg.request != null && ClockFaceDeltaCommand.matches(msg.request.command())) {
+                    if (maybeParkFaceSelect(msg.request)) continue;
                     beginClockFaceDelta(msg.request, remoteCid);
                     continue;
                 }
@@ -303,18 +305,80 @@ final class ModernIdsAppServiceBridge {
         } finally { HalTransportSession.wipe(frame); }
     }
 
+    private boolean isClockFaceDeltaActive() {
+        return runner.clockFaceDelta != null && !runner.clockFaceDelta.terminal();
+    }
+
+    private boolean hasUnfinishedClockFaceReceive() throws IOException {
+        return session.activePairingSessionRecord != null
+                && clockFaceReceiver().unfinishedSessionForRecovery() != null;
+    }
+
+    private void expirePendingSelect(BridgeCommandCodec.Request request) {
+        publishCommandStatus(new BridgeCommandCodec.Status(
+                request.id(), request.epoch(), BridgeCommandCodec.Stage.EXPIRED));
+    }
+
+    private boolean maybeParkFaceSelect(BridgeCommandCodec.Request request) {
+        if (request == null || !request.command().startsWith(ClockFaceDeltaCommand.SELECT)) {
+            return false;
+        }
+        try {
+            boolean busyDelta = isClockFaceDeltaActive();
+            boolean receiving = hasUnfinishedClockFaceReceive();
+            if (!busyDelta && !receiving) {
+                return false;
+            }
+            if (busyDelta && runner.clockFaceDelta.kind() != ClockFaceDeltaPlan.Kind.SELECT) {
+                return false;
+            }
+            BridgeCommandCodec.Request superseded = runner.pendingSelectRequest;
+            runner.pendingSelectRequest = request;
+            if (superseded != null && !superseded.id().equals(request.id())) {
+                expirePendingSelect(superseded);
+            }
+            log("CLOCKFACE SELECT queued (latest-wins): awaiting current "
+                    + (busyDelta ? "face switch" : "incoming Watch sync") + ".");
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void drainPendingFaceSelect(int remoteCid) {
+        BridgeCommandCodec.Request pending = runner.pendingSelectRequest;
+        if (pending == null || runner.activeIdsBridge == null || isClockFaceDeltaActive()) return;
+        try {
+            if (hasUnfinishedClockFaceReceive()) return;
+        } catch (Exception ignored) {
+            return;
+        }
+        runner.pendingSelectRequest = null;
+        if (!OPERATIONAL_REQUESTS.canSend(pending, BridgeClock.elapsedRealtime())) return;
+        try {
+            beginClockFaceDelta(pending, remoteCid);
+        } catch (Exception err) {
+            OPERATIONAL_REQUESTS.failed(pending);
+            log("[OUTBOUND APP TX ERROR] failed queued face select: " + err.getMessage());
+        }
+    }
+
     void beginClockFaceDelta(BridgeCommandCodec.Request request, int remoteCid) throws Exception {
         if (session.operationalPairingId == null || runner.clockFaceObservationEpoch == null
                 || !runner.clockFaceObservationEpoch.equals(request.epoch()) || runner.activeIdsBridge == null
-                || runner.clockFaceDelta != null && !runner.clockFaceDelta.terminal()) throw new IllegalStateException("Native face delta is unavailable or busy");
+                || isClockFaceDeltaActive()) throw new IllegalStateException("Native face delta is unavailable or busy");
         ClockFaceSyncReceiver receiver = clockFaceReceiver();
         if (receiver.unfinishedSessionForRecovery() != null) throw new IllegalStateException("Native collection receive is unfinished");
         ClockFaceCollection baseline = receiver.snapshot();
+        ClockFaceDeltaCommand.Command parsed = ClockFaceDeltaCommand.parse(request.command());
+        boolean fastStructural = ClockFaceDeltaPlan.isFastStructuralCommit(parsed.kind());
         long unixMs = System.currentTimeMillis();
-        if (baseline.observedAt > unixMs || unixMs - baseline.observedAt > 300_000) {
+        long maxAgeMs = ClockFaceDeltaPlan.maxBaselineAgeMs(fastStructural);
+        if (baseline.observedAt > unixMs + ClockFaceDeltaPlan.BASELINE_FUTURE_SKEW_MS
+                || unixMs - baseline.observedAt > maxAgeMs) {
             throw new IllegalStateException("Refresh the native face collection before a mutation");
         }
-        ClockFaceDeltaPlan plan = ClockFaceDeltaCommand.parse(request.command()).plan(baseline,
+        ClockFaceDeltaPlan plan = parsed.plan(baseline,
                 BridgePaths.files().resolve("face-imports"));
         try {
             String deltaSession = java.time.format.DateTimeFormatter.ofPattern("'P'uuuu-MM-dd'T'HH:mm:ss.SSS", Locale.ROOT)
@@ -374,10 +438,33 @@ final class ModernIdsAppServiceBridge {
         finishClockFaceDeltaIfTerminal();
     }
 
+    void commitAndPublishFastClockFaceDelta() {
+        ClockFaceDeltaSession delta = runner.clockFaceDelta;
+        if (delta == null || !delta.fastStructuralCommit()
+                || delta.stage() != ClockFaceDeltaSession.Stage.APPLIED) {
+            return;
+        }
+        try {
+            clockFaceReceiver().commitFastStructuralDelta(
+                    delta.kind(),
+                    delta.face(),
+                    delta.expectedOrder(),
+                    delta.expectedSelected(),
+                    Math.max(System.currentTimeMillis(), delta.endUnixMs()));
+            publishClockFaceObservation(runner.clockFaceObservationEpoch);
+            log("CLOCKFACE DELTA FAST COMMIT: kind=" + delta.kind()
+                    + " applied on Watch END acceptance; full ZIP readback skipped.");
+        } catch (Exception failure) {
+            log("CLOCKFACE DELTA FAST COMMIT warning: " + safeMessage(failure));
+        }
+    }
+
     void finishClockFaceDeltaIfTerminal() {
         if (runner.clockFaceDelta == null || !runner.clockFaceDelta.terminal()) return;
         log("CLOCKFACE DELTA result: kind=" + runner.clockFaceDelta.kind() + " stage=" + runner.clockFaceDelta.stage()
-                + "; APPLIED is emitted only after matching committed native collection.");
+                + (runner.clockFaceDelta.fastStructuralCommit()
+                ? "; committed on authenticated Watch END response."
+                : "; APPLIED is emitted only after matching committed native collection."));
         if (runner.clockFaceDeltaRequest != null) {
             publishCommandStatus(new BridgeCommandCodec.Status(runner.clockFaceDeltaRequest.id(), runner.clockFaceDeltaRequest.epoch(),
                     runner.clockFaceDelta.stage() == ClockFaceDeltaSession.Stage.APPLIED
@@ -389,6 +476,10 @@ final class ModernIdsAppServiceBridge {
     }
 
     void clearClockFaceDeltaOnDisconnect() {
+        if (runner.pendingSelectRequest != null) {
+            expirePendingSelect(runner.pendingSelectRequest);
+            runner.pendingSelectRequest = null;
+        }
         if (runner.clockFaceDelta != null) { runner.clockFaceDelta.disconnected(); finishClockFaceDeltaIfTerminal(); }
     }
 

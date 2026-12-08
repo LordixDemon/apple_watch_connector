@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class UsbHciHostService extends Service {
     static final int TRANSACTION_START = IBinder.FIRST_CALL_TRANSACTION;
+    static final int TRANSACTION_START_SHARED_HCI = IBinder.FIRST_CALL_TRANSACTION + 1;
     static final String DESCRIPTOR = "dev.applewatchandroid.bridge.UsbHciHost";
 
     private final AtomicBoolean started = new AtomicBoolean();
@@ -32,15 +33,20 @@ public final class UsbHciHostService extends Service {
     private final Binder binder = new Binder() {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
-            if (code != TRANSACTION_START) return false;
+            if (code != TRANSACTION_START && code != TRANSACTION_START_SHARED_HCI) return false;
             if (Binder.getCallingUid() != Process.myUid()) return false;
             data.enforceInterface(DESCRIPTOR);
             String[] args = data.createStringArray();
-            String deviceName = data.readString();
+            String deviceName = code == TRANSACTION_START ? data.readString() : null;
+            ParcelFileDescriptor sharedHciFd =
+                    code == TRANSACTION_START_SHARED_HCI ? data.readFileDescriptor() : null;
             ParcelFileDescriptor stdin = data.readFileDescriptor();
             ParcelFileDescriptor stdout = data.readFileDescriptor();
             ParcelFileDescriptor status = data.readFileDescriptor();
-            if (stdin == null || stdout == null || status == null || args == null || !started.compareAndSet(false, true)) {
+            boolean validInput = stdin != null && stdout != null && status != null && args != null
+                    && (code == TRANSACTION_START || sharedHciFd != null);
+            if (!validInput || !started.compareAndSet(false, true)) {
+                closeQuietly(sharedHciFd);
                 closeQuietly(stdin);
                 closeQuietly(stdout);
                 closeQuietly(status);
@@ -48,7 +54,9 @@ public final class UsbHciHostService extends Service {
                 reply.writeInt(-1);
                 return true;
             }
-            Thread host = new Thread(() -> runHost(args, deviceName, stdin, stdout, status), "usb-hci-host");
+            Thread host = new Thread(
+                    () -> runHost(args, deviceName, sharedHciFd, stdin, stdout, status),
+                    code == TRANSACTION_START_SHARED_HCI ? "shared-hci-host" : "usb-hci-host");
             host.start();
             reply.writeNoException();
             reply.writeInt(Process.myPid());
@@ -56,8 +64,8 @@ public final class UsbHciHostService extends Service {
         }
     };
 
-    private void runHost(String[] args, String deviceName, ParcelFileDescriptor stdin,
-            ParcelFileDescriptor stdout, ParcelFileDescriptor status) {
+    private void runHost(String[] args, String deviceName, ParcelFileDescriptor sharedHciFd,
+            ParcelFileDescriptor stdin, ParcelFileDescriptor stdout, ParcelFileDescriptor status) {
         int exit = 1;
         PrintStream out = new PrintStream(new FileOutputStream(stdout.getFileDescriptor()), true,
                 StandardCharsets.UTF_8);
@@ -69,11 +77,16 @@ public final class UsbHciHostService extends Service {
             System.setProperty("watch.tmp", getCacheDir().getAbsolutePath());
             System.setProperty("watch.native.quic.path", getApplicationInfo().sourceDir
                     + "!/lib/arm64-v8a/libwatch_replicator_quic.so");
-            RealtekFirmwareLoader.installAssets(getAssets());
-            exit = UsbHciProtocolHost.run(getSystemService(UsbManager.class), deviceName, getCacheDir(), args);
+            if (sharedHciFd != null) {
+                exit = UsbHciProtocolHost.runSharedHci(sharedHciFd, getCacheDir(), args);
+            } else {
+                RealtekFirmwareLoader.installAssets(getAssets());
+                exit = UsbHciProtocolHost.run(getSystemService(UsbManager.class), deviceName, getCacheDir(), args);
+            }
         } catch (Throwable failure) {
             out.println("RESULT: FAIL — " + failure.getClass().getSimpleName() + ": " + failure.getMessage());
         } finally {
+            closeQuietly(sharedHciFd);
             out.flush();
             try (DataOutputStream result = new DataOutputStream(new FileOutputStream(status.getFileDescriptor()))) {
                 result.writeInt(exit);

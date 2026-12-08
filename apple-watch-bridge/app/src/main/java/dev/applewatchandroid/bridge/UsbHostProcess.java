@@ -57,30 +57,55 @@ final class UsbHostProcess extends java.lang.Process {
         watcher.start();
     }
 
-    /** Starts one host; arguments use the established root-host grammar. */
+    /** Starts one USB host; arguments use the established root-host grammar. */
     static UsbHostProcess start(Context context, String[] args, String deviceName) throws IOException {
+        return startInternal(context, args, deviceName, null);
+    }
+
+    /**
+     * Starts one native shared HCI host, transferring {@code sharedHciFd} to the
+     * isolated {@code :hci} process and closing the caller's descriptor copy.
+     */
+    static UsbHostProcess startSharedHci(
+            Context context, String[] args, ParcelFileDescriptor sharedHciFd) throws IOException {
+        if (sharedHciFd == null) {
+            throw new IOException("Shared HCI descriptor is required");
+        }
+        try {
+            return startInternal(context, args, null, sharedHciFd);
+        } finally {
+            SharedHciAccess.closeQuietly(sharedHciFd);
+        }
+    }
+
+    private static UsbHostProcess startInternal(
+            Context context, String[] args, String deviceName, ParcelFileDescriptor sharedHciFd)
+            throws IOException {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            throw new IOException("USB host must not be started on the main thread");
+            throw new IOException("Local HCI host must not be started on the main thread");
         }
         Context app = context.getApplicationContext();
         IOException last = null;
         // A just-discarded host process can still be bound while it dies; retry once.
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
-                return startOnce(app, args, deviceName);
+                return startOnce(app, args, deviceName, sharedHciFd);
             } catch (IOException failure) {
                 last = failure;
                 try { Thread.sleep(750); }
                 catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    throw new IOException("Interrupted while starting USB host", interrupted);
+                    throw new IOException("Interrupted while starting local HCI host", interrupted);
                 }
             }
         }
         throw last;
     }
 
-    private static UsbHostProcess startOnce(Context app, String[] args, String deviceName) throws IOException {
+    private static UsbHostProcess startOnce(
+            Context app, String[] args, String deviceName, ParcelFileDescriptor sharedHciFd)
+            throws IOException {
+        boolean sharedMode = sharedHciFd != null;
         AtomicReference<IBinder> bound = new AtomicReference<>();
         CountDownLatch ready = new CountDownLatch(1);
         ServiceConnection connection = new ServiceConnection() {
@@ -95,7 +120,7 @@ final class UsbHostProcess extends java.lang.Process {
         Intent intent = new Intent(app, UsbHciHostService.class);
         if (!app.bindService(intent, connection, Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT)) {
             app.unbindService(connection);
-            throw new IOException("Cannot bind the USB HCI host service");
+            throw new IOException("Cannot bind the local HCI host service");
         }
         ParcelFileDescriptor[] input = null, output = null, status = null;
         boolean success = false;
@@ -103,23 +128,30 @@ final class UsbHostProcess extends java.lang.Process {
         Parcel reply = Parcel.obtain();
         try {
             if (!ready.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS) || bound.get() == null) {
-                throw new IOException("USB HCI host service did not start");
+                throw new IOException("Local HCI host service did not start");
             }
             input = ParcelFileDescriptor.createPipe();
             output = ParcelFileDescriptor.createPipe();
             status = ParcelFileDescriptor.createPipe();
             data.writeInterfaceToken(UsbHciHostService.DESCRIPTOR);
             data.writeStringArray(args);
-            data.writeString(deviceName);
+            if (sharedMode) {
+                data.writeFileDescriptor(sharedHciFd.getFileDescriptor());
+            } else {
+                data.writeString(deviceName);
+            }
             data.writeFileDescriptor(input[0].getFileDescriptor());
             data.writeFileDescriptor(output[1].getFileDescriptor());
             data.writeFileDescriptor(status[1].getFileDescriptor());
-            if (!bound.get().transact(UsbHciHostService.TRANSACTION_START, data, reply, 0)) {
-                throw new IOException("USB HCI host refused the session");
+            int code = sharedMode
+                    ? UsbHciHostService.TRANSACTION_START_SHARED_HCI
+                    : UsbHciHostService.TRANSACTION_START;
+            if (!bound.get().transact(code, data, reply, 0)) {
+                throw new IOException("Local HCI host refused the session");
             }
             reply.readException();
             int pid = reply.readInt();
-            if (pid <= 0) throw new IOException("USB HCI host is already in use");
+            if (pid <= 0) throw new IOException("Local HCI host is already in use");
             // The remote ends now live in the host process only.
             input[0].close();
             output[1].close();
@@ -131,9 +163,9 @@ final class UsbHostProcess extends java.lang.Process {
             return process;
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            throw new IOException("Interrupted while binding USB HCI host", interrupted);
+            throw new IOException("Interrupted while binding local HCI host", interrupted);
         } catch (RemoteException | RuntimeException failure) {
-            throw new IOException("USB HCI host start failed: " + failure.getMessage(), failure);
+            throw new IOException("Local HCI host start failed: " + failure.getMessage(), failure);
         } finally {
             data.recycle();
             reply.recycle();

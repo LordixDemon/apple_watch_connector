@@ -39,35 +39,20 @@ final class ModernIdsMaintenanceController {
         if (runner.activeIdsBridge == null) {
             return;
         }
-        boolean any = false;
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            NormalLinkIdsSessionBridge.Output resets =
-                    runner.activeIdsBridge.resetStaleFlows();
-            if (resets.ertmFrames().isEmpty()
-                    && attempt == 1) {
-                resets.close();
-                return;
-            }
-            any = true;
-            runner.processModernIdsOutput(
-                    resets,
-                    remoteCid,
-                    "STALE FLOW RESET " + attempt);
-            flushPendingIdsFrames(remoteCid);
-            if (attempt < 3) {
-                try {
-                    Thread.sleep(700);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
+        NormalLinkIdsSessionBridge.Output resets =
+                runner.activeIdsBridge.resetStaleFlows();
+        if (resets.ertmFrames().isEmpty()) {
+            resets.close();
+            return;
         }
-        if (any) {
-            log("STALE FLOW RESET: proactive RFC 5961 resets fired; "
-                    + "the Watch should now drop its stale control TCB "
-                    + "and retry ids-control-channel (FUN_10035caa4).");
-        }
+        runner.processModernIdsOutput(
+                resets,
+                remoteCid,
+                "STALE FLOW RESET 1");
+        flushPendingIdsFrames(remoteCid);
+        log("STALE FLOW RESET: proactive RFC 5961 resets fired; "
+                + "the Watch should now drop its stale control TCB "
+                + "and retry ids-control-channel (FUN_10035caa4).");
     }
 
     /** Drains SEED_STALE_FLOW commands on the HAL thread. */
@@ -176,13 +161,28 @@ final class ModernIdsMaintenanceController {
             List<IdsStaleFlowRecord> observed =
                     runner.activeIdsBridge.staleFlowObservations();
             if (!observed.isEmpty()) {
-                IdsStaleFlowStore.merge(
-                        observed);
-                log("STALE FLOW STORE: persisted "
-                        + observed.size()
-                        + " observed flows ("
-                        + reason
-                        + ").");
+                List<IdsStaleFlowRecord> currentSession = new ArrayList<>();
+                long attachEpoch = runner.sessionAttachEpochMs;
+                for (IdsStaleFlowRecord record : observed) {
+                    if (attachEpoch <= 0L || record.lastSeenEpochMs >= attachEpoch) {
+                        currentSession.add(record);
+                    }
+                }
+                if (!currentSession.isEmpty()) {
+                    IdsStaleFlowStore.save(currentSession);
+                    log("STALE FLOW STORE: persisted "
+                            + currentSession.size()
+                            + " current-session flows ("
+                            + reason
+                            + ").");
+                } else {
+                    IdsStaleFlowStore.merge(observed);
+                    log("STALE FLOW STORE: persisted "
+                            + observed.size()
+                            + " observed flows ("
+                            + reason
+                            + ").");
+                }
             }
         } catch (RuntimeException failure) {
             log("STALE FLOW STORE persist failed: "

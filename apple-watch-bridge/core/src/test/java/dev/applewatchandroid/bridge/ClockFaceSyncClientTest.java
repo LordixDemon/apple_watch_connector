@@ -34,7 +34,7 @@ public final class ClockFaceSyncClientTest {
         var first = ClockFaceSyncHeaderCodec.decode(new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW, true));
         assertEquals(1, first.sequence()); assertEquals(Map.of(first.peer(), 1L), first.clocks());
         assertThrows(IllegalStateException.class, () -> new ClockFaceSyncClient(root, PAIR).remotePeerForDelta());
-        assertEquals(NOW + 60000, new ClockFaceSyncClient(root, PAIR).earliestFullRequestMs());
+        assertEquals(NOW + ClockFaceSyncClient.FULL_REQUEST_COOLDOWN_MS, new ClockFaceSyncClient(root, PAIR).earliestFullRequestMs());
         assertEquals((NOW - ClockFaceSyncHeaderCodec.APPLE_EPOCH_MS) / 1000.0, first.timestamp(), 0);
         assertThrows(IllegalArgumentException.class, () -> new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 1, true));
         var second = ClockFaceSyncHeaderCodec.decode(new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 2, false));
@@ -44,7 +44,7 @@ public final class ClockFaceSyncClientTest {
             var remote = ClockFaceSyncHeaderCodec.decode(frame.header);
             new ClockFaceSyncClient(root, PAIR).noteCommittedHeader(frame.header);
             assertEquals(remote.peer(), new ClockFaceSyncClient(root, PAIR).remotePeerForDelta());
-            var next = ClockFaceSyncHeaderCodec.decode(new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 60000, true));
+            var next = ClockFaceSyncHeaderCodec.decode(new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + ClockFaceSyncClient.FULL_REQUEST_COOLDOWN_MS, true));
             assertEquals(3, next.sequence()); assertEquals(first.peer(), next.peer());
             assertEquals(remote.clocks().get(remote.peer()), next.clocks().get(remote.peer()));
         }
@@ -122,8 +122,8 @@ public final class ClockFaceSyncClientTest {
         ClockFaceSyncClient client = new ClockFaceSyncClient(root, PAIR);
         var initial = ClockFaceSyncHeaderCodec.decode(client.reserveHeader(NOW, true));
         assertEquals(1, initial.sequence());
-        // Manual full request within 60s must still be blocked.
-        assertThrows(IllegalArgumentException.class, () -> client.reserveHeader(NOW + 5_000, true));
+        // Manual full request within cooldown must still be blocked.
+        assertThrows(IllegalArgumentException.class, () -> client.reserveHeader(NOW + 1_000, true));
 
         UUID watch = UUID.randomUUID();
         UUID epoch = UUID.randomUUID();
@@ -131,7 +131,7 @@ public final class ClockFaceSyncClientTest {
                 ClockFaceDeltaProtocolTest.FACE, ClockFaceDeltaProtocolTest.NEW_FACE);
         try (var delta = new ClockFaceDeltaSession(UUID.fromString(PAIR), epoch, watch, "P2026-10-06T04:30:00.000", plan, 0)) {
             // Cannot reserve readback before wire phases reach READBACK_WAIT.
-            assertThrows(IllegalStateException.class, () -> client.reserveMutationReadbackHeader(NOW + 5_000, delta, 0));
+            assertThrows(IllegalStateException.class, () -> client.reserveMutationReadbackHeader(NOW + 1_000, delta, 0));
 
             // Advance delta through 0x66 -> 0x67 -> 0x69 to READBACK_WAIT.
             byte[] hStart = client.reserveHeader(NOW + 1_000, false);
@@ -158,24 +158,25 @@ public final class ClockFaceSyncClientTest {
 
             // Foreign pair client must be rejected.
             ClockFaceSyncClient foreignClient = new ClockFaceSyncClient(root, UUID.randomUUID().toString());
-            assertThrows(IllegalStateException.class, () -> foreignClient.reserveMutationReadbackHeader(NOW + 5_000, delta, 10));
+            assertThrows(IllegalStateException.class, () -> foreignClient.reserveMutationReadbackHeader(NOW + 3_500, delta, 10));
 
-            // Single post-mutation confirmation readback succeeds inside the 60s window!
+            // Single post-mutation confirmation readback succeeds inside the cooldown window!
             var readback = ClockFaceSyncHeaderCodec.decode(
-                    new ClockFaceSyncClient(root, PAIR).reserveMutationReadbackHeader(NOW + 5_000, delta, 10));
+                    new ClockFaceSyncClient(root, PAIR).reserveMutationReadbackHeader(NOW + 3_500, delta, 10));
             assertEquals(5, readback.sequence());
             assertEquals(initial.peer(), readback.peer());
-            assertEquals(NOW + 5_000 + 60_000, new ClockFaceSyncClient(root, PAIR).earliestFullRequestMs());
+            assertEquals(NOW + 3_500 + ClockFaceSyncClient.FULL_REQUEST_COOLDOWN_MS,
+                    new ClockFaceSyncClient(root, PAIR).earliestFullRequestMs());
 
             // Second readback reservation for the same delta session is refused (strictly single-shot).
             assertThrows(IllegalStateException.class,
-                    () -> new ClockFaceSyncClient(root, PAIR).reserveMutationReadbackHeader(NOW + 6_000, delta, 11));
+                    () -> new ClockFaceSyncClient(root, PAIR).reserveMutationReadbackHeader(NOW + 4_000, delta, 11));
 
-            // Subsequent manual full request must wait full 60s from the readback timestamp.
+            // Subsequent manual full request must wait full cooldown from the readback timestamp.
             assertThrows(IllegalArgumentException.class,
-                    () -> new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 64_999, true));
+                    () -> new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 3_500 + ClockFaceSyncClient.FULL_REQUEST_COOLDOWN_MS - 1, true));
             var manualAfterCooldown = ClockFaceSyncHeaderCodec.decode(
-                    new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 65_000, true));
+                    new ClockFaceSyncClient(root, PAIR).reserveHeader(NOW + 3_500 + ClockFaceSyncClient.FULL_REQUEST_COOLDOWN_MS, true));
             assertEquals(6, manualAfterCooldown.sequence());
         }
     }

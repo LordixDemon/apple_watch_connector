@@ -121,7 +121,7 @@ public final class ClockFaceDeltaSessionTest {
         }
     }
 
-    @Test public void timeoutAtDeadlineDisconnectClockRegressionAndLatePacketsLeaveUnknown() {
+    @Test public void timeoutAtDeadlineDisconnectClockRegressionAndLatePacketsLeaveUnknown() throws Exception {
         for (int mode = 0; mode < 3; mode++) {
             try (var session = session(ClockFaceDeltaPlan.select(baseline(), FACE))) {
                 UUID id = send(session, 0x66, 1, 100);
@@ -132,8 +132,23 @@ public final class ClockFaceDeltaSessionTest {
                 assertFalse(respond(session, id, 0x66, 90_001));
             }
         }
-        try (var session = session(ClockFaceDeltaPlan.select(baseline(), FACE))) {
+        try (var session = session(ClockFaceDeltaPlan.duplicate(baseline(), FACE, NEW_FACE))) {
             completeWire(session); session.tick(180_009); assertEquals(UNKNOWN, session.stage());
+        }
+    }
+
+    @Test public void fastStructuralSelectReorderRemoveApplyImmediatelyOnCleanEndResponse() {
+        try (var session = session(ClockFaceDeltaPlan.select(baseline(), FACE))) {
+            assertTrue(session.fastStructuralCommit());
+            assertTrue(respond(session, send(session, 0x66, 1, 1), 0x66, 3));
+            assertEquals(BATCH_READY, session.stage());
+            assertTrue(respond(session, send(session, 0x67, 2, 4), 0x67, 6));
+            assertEquals(END_READY, session.stage());
+            assertTrue(respond(session, send(session, 0x69, 3, 7), 0x69, 9));
+            assertEquals(APPLIED, session.stage());
+            assertTrue(session.terminal());
+            assertEquals(FACE, session.expectedSelected());
+            assertEquals(NOW, session.endUnixMs());
         }
     }
 

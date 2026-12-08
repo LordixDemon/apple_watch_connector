@@ -10,6 +10,7 @@ import java.util.UUID;
 
 /** Pair-scoped SY service identity and counters; reserve before any network send. */
 final class ClockFaceSyncClient {
+    static final long FULL_REQUEST_COOLDOWN_MS = 5_000L;
     private final Path file;
     private final String pair;
     ClockFaceSyncClient(Path root, String pair) {
@@ -37,7 +38,7 @@ final class ClockFaceSyncClient {
         State state = read();
         if (unixMs <= ClockFaceSyncHeaderCodec.APPLE_EPOCH_MS || state.sequence == Long.MAX_VALUE
                 || (fullRequest && !mutationReadback && state.lastRequest != 0
-                        && (unixMs < state.lastRequest || unixMs - state.lastRequest < 60_000))) {
+                        && (unixMs < state.lastRequest || unixMs - state.lastRequest < FULL_REQUEST_COOLDOWN_MS))) {
             throw new IllegalArgumentException("Clockface request rate/time/counter limit");
         }
         state.sequence++;
@@ -63,8 +64,8 @@ final class ClockFaceSyncClient {
     }
     synchronized long earliestFullRequestMs() throws IOException {
         long last = read().lastRequest;
-        if (last > Long.MAX_VALUE - 60_000) throw new IOException("Invalid native full request timestamp");
-        return last == 0 ? 0 : last + 60_000;
+        if (last > Long.MAX_VALUE - FULL_REQUEST_COOLDOWN_MS) throw new IOException("Invalid native full request timestamp");
+        return last == 0 ? 0 : last + FULL_REQUEST_COOLDOWN_MS;
     }
     private State read() throws IOException {
         if (!Files.exists(file)) return new State();

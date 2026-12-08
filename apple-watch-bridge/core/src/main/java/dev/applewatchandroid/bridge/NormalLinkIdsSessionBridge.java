@@ -26,6 +26,8 @@ final class NormalLinkIdsSessionBridge
     /** Reserve 8 ERTM slots so Shoes bulk downloads never starve IDS/Health/Control. */
     private static final int INTERNET_RELAY_ERTM_CEILING =
             L2capErtmSession.TARGET_TX_WINDOW - 8;
+    /** Cap per-poll Internet Relay burst so BLE RX and IDS frames interleave smoothly. */
+    private static final int INTERNET_RELAY_MAX_BURST_FRAMES = 3;
 
     private final NormalLinkPipeSession normalLink;
     private final IdsModernSessionCoordinator ids;
@@ -365,8 +367,10 @@ final class NormalLinkIdsSessionBridge
         if (internetRelay == null || !deferredIpv6.isEmpty() || ids.hasPendingApplicationFrames()) {
             return;
         }
+        int[] emitted = {0};
         internetRelay.pollPackets((dataClass, clearIpv6) -> {
-            if (normalLink.ertmOutstandingCount() >= INTERNET_RELAY_ERTM_CEILING) {
+            if (emitted[0] >= INTERNET_RELAY_MAX_BURST_FRAMES
+                    || normalLink.ertmOutstandingCount() >= INTERNET_RELAY_ERTM_CEILING) {
                 return false;
             }
             byte[] frame = normalLink.sendIpv6(dataClass, clearIpv6);
@@ -374,6 +378,7 @@ final class NormalLinkIdsSessionBridge
                 return false;
             }
             ertmFrames.add(frame);
+            emitted[0]++;
             return true;
         });
     }

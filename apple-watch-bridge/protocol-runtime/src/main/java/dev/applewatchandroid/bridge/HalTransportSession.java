@@ -76,7 +76,13 @@ final class HalTransportSession {
     volatile boolean createPending;
     volatile int connectionHandle = -1;
     volatile int maximumAclDataLength = 0xFFFF;
+    private static final long ACL_CREDIT_TIMEOUT_MS = 10_000L;
+    private static final long ACL_CREDIT_WAIT_LOG_COOLDOWN_MS = 5_000L;
+    private static final long ACL_CREDIT_SLOW_WAIT_LOG_MS = 500L;
+    private static final long ACL_CREDIT_POLL_MS = 250L;
+
     long lastAclCreditStatusMs;
+    long lastAclCreditWaitLogMs;
     BluetoothLocalIdentity localIdentity;
     int peerConnectionAddressType = -1;
     byte[] peerConnectionAddress;
@@ -1206,25 +1212,7 @@ final class HalTransportSession {
                 maximumAclDataLength);
         try {
             for (int index = 0; index < fragments.size(); index++) {
-                long deadline = BridgeClock.elapsedRealtime() + 10_000;
-                boolean waited = false;
-                while (true) {
-                    checkStop();
-                    Throwable failure = callbackFailure.get();
-                    if (failure != null) throw new IllegalStateException("HCI callback failed", failure);
-                    if (aclCredits.tryReserve(handle)) break;
-                    if (BridgeClock.elapsedRealtime() >= deadline) {
-                        throw new IllegalStateException("Controller ACL credit timeout: " + aclCredits.summary());
-                    }
-                    if (!waited) log("HCI ACL CREDIT WAIT: " + aclCredits.summary());
-                    waited = true;
-                    try { aclCredits.awaitCredit(250); }
-                    catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException("ACL credit wait interrupted", interrupted);
-                    }
-                }
-                if (waited) log("HCI ACL CREDIT RESUMED: " + aclCredits.summary());
+                reserveAclCredit(handle);
                 byte[] acl = fragments.get(index);
                 if (suppressPacketBytes(label)) {
                     boolean routineNormalTx = !ModernIdsSessionRunner.WIRE_VERBOSE
@@ -1273,10 +1261,45 @@ final class HalTransportSession {
 
         } finally { fragments.forEach(HalTransportSession::wipe); }
         long now = BridgeClock.elapsedRealtime();
-        if (now - lastAclCreditStatusMs >= 10_000) {
+        if (now - lastAclCreditStatusMs >= ACL_CREDIT_TIMEOUT_MS) {
             lastAclCreditStatusMs = now;
             log("HCI ACL CREDIT STATUS: " + aclCredits.summary());
         }
+    }
+
+    private void reserveAclCredit(int handle) throws StopRequested {
+        long waitStart = BridgeClock.elapsedRealtime();
+        long deadline = waitStart + ACL_CREDIT_TIMEOUT_MS;
+        boolean waited = false;
+        boolean loggedWait = false;
+        while (true) {
+            checkStop();
+            Throwable failure = callbackFailure.get();
+            if (failure != null) throw new IllegalStateException("HCI callback failed", failure);
+            if (aclCredits.tryReserve(handle)) break;
+            long nowWait = BridgeClock.elapsedRealtime();
+            if (nowWait >= deadline) {
+                throw new IllegalStateException("Controller ACL credit timeout: " + aclCredits.summary());
+            }
+            if (!waited) {
+                waited = true;
+                if (nowWait - lastAclCreditWaitLogMs >= ACL_CREDIT_WAIT_LOG_COOLDOWN_MS) {
+                    lastAclCreditWaitLogMs = nowWait;
+                    loggedWait = true;
+                    log("HCI ACL CREDIT WAIT: " + aclCredits.summary());
+                }
+            } else if (!loggedWait && nowWait - waitStart >= ACL_CREDIT_SLOW_WAIT_LOG_MS) {
+                lastAclCreditWaitLogMs = nowWait;
+                loggedWait = true;
+                log("HCI ACL CREDIT WAIT (>500ms): " + aclCredits.summary());
+            }
+            try { aclCredits.awaitCredit(ACL_CREDIT_POLL_MS); }
+            catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("ACL credit wait interrupted", interrupted);
+            }
+        }
+        if (loggedWait) log("HCI ACL CREDIT RESUMED: " + aclCredits.summary());
     }
 
     static boolean suppressPacketBytes(
@@ -1300,7 +1323,19 @@ final class HalTransportSession {
             if (!isCommandDisallowed(rejected)) {
                 throw rejected;
             }
-            log("HCI LE SET SCAN PARAMETERS rejected (0x0C); retrying after HCI Reset + 100ms settle.");
+            if (localLe2mPhySupported) {
+                log("HCI LE SET SCAN PARAMETERS rejected (0x0C) on BT 5.0 controller; "
+                        + "switching directly to Bluetooth 5 Extended LE mode (0x2041/0x2042/0x2043).");
+                try {
+                    enableExtendedLeMode();
+                    return;
+                } catch (HostException extendedRejected) {
+                    log("HCI LE EXTENDED MODE fast switch failed ("
+                            + safeMessage(extendedRejected) + "); retrying legacy after HCI Reset + 100ms settle.");
+                }
+            } else {
+                log("HCI LE SET SCAN PARAMETERS rejected (0x0C); retrying after HCI Reset + 100ms settle.");
+            }
         }
 
         reinitializeAfterResetForScan(true);

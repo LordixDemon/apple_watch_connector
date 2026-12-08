@@ -11,6 +11,11 @@ import java.util.List;
  */
 final class HciLeCodec {
     private static final int LE_MAX_DATA_TIME_US = 17040;
+    private static final int LE_CONN_SCAN_INTERVAL = 0x0060;
+    private static final int LE_CONN_SCAN_WINDOW = 0x0060;
+    private static final int LE_CONN_INTERVAL_MIN = 0x000C; // 15ms
+    private static final int LE_CONN_INTERVAL_MAX = 0x0010; // 20ms
+    private static final int LE_CONN_SUPERVISION_TIMEOUT = 0x01F4;
 
     private HciLeCodec() {
     }
@@ -318,16 +323,16 @@ final class HciLeCodec {
                     "Own LE address type must be public or random");
         }
         byte[] parameters = new byte[25];
-        HciCodec.putLe16(parameters, 0, 0x0060);
-        HciCodec.putLe16(parameters, 2, 0x0060);
+        HciCodec.putLe16(parameters, 0, LE_CONN_SCAN_INTERVAL);
+        HciCodec.putLe16(parameters, 2, LE_CONN_SCAN_WINDOW);
         parameters[4] = 0x00;
         parameters[5] = (byte) peerAddressType;
         System.arraycopy(peerAddress, 0, parameters, 6, 6);
         parameters[12] = (byte) ownAddressType;
-        HciCodec.putLe16(parameters, 13, 0x0018);
-        HciCodec.putLe16(parameters, 15, 0x0028);
+        HciCodec.putLe16(parameters, 13, LE_CONN_INTERVAL_MIN);
+        HciCodec.putLe16(parameters, 15, LE_CONN_INTERVAL_MAX);
         HciCodec.putLe16(parameters, 17, 0x0000);
-        HciCodec.putLe16(parameters, 19, 0x01F4);
+        HciCodec.putLe16(parameters, 19, LE_CONN_SUPERVISION_TIMEOUT);
         HciCodec.putLe16(parameters, 21, 0x0000);
         HciCodec.putLe16(parameters, 23, 0x0000);
         return parameters;
@@ -362,12 +367,12 @@ final class HciLeCodec {
         parameters[2] = (byte) peerAddressType;
         System.arraycopy(peerAddress, 0, parameters, 3, 6);
         parameters[9] = 0x01; // Initiating_PHYs: LE 1M PHY
-        HciCodec.putLe16(parameters, 10, 0x0060); // Scan_Interval
-        HciCodec.putLe16(parameters, 12, 0x0060); // Scan_Window
-        HciCodec.putLe16(parameters, 14, 0x0018); // Connection_Interval_Min
-        HciCodec.putLe16(parameters, 16, 0x0028); // Connection_Interval_Max
+        HciCodec.putLe16(parameters, 10, LE_CONN_SCAN_INTERVAL); // Scan_Interval
+        HciCodec.putLe16(parameters, 12, LE_CONN_SCAN_WINDOW); // Scan_Window
+        HciCodec.putLe16(parameters, 14, LE_CONN_INTERVAL_MIN); // Connection_Interval_Min (15ms)
+        HciCodec.putLe16(parameters, 16, LE_CONN_INTERVAL_MAX); // Connection_Interval_Max (20ms)
         HciCodec.putLe16(parameters, 18, 0x0000); // Max_Latency
-        HciCodec.putLe16(parameters, 20, 0x01F4); // Supervision_Timeout
+        HciCodec.putLe16(parameters, 20, LE_CONN_SUPERVISION_TIMEOUT); // Supervision_Timeout
         HciCodec.putLe16(parameters, 22, 0x0000); // Min_CE_Length
         HciCodec.putLe16(parameters, 24, 0x0000); // Max_CE_Length
         return parameters;

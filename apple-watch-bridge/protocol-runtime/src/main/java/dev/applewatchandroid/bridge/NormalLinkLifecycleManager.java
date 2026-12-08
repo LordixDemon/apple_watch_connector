@@ -988,7 +988,13 @@ final class NormalLinkLifecycleManager {
         session.peerConnectionAddress = null;
     }
 
+    private static final long DEFAULT_PAIRED_SCAN_TIMEOUT_MS = 30_000L;
+
     HciCodec.AdvertisingReport awaitPairedTarget() throws Exception {
+        return awaitPairedTarget(DEFAULT_PAIRED_SCAN_TIMEOUT_MS);
+    }
+
+    HciCodec.AdvertisingReport awaitPairedTarget(long timeoutMs) throws Exception {
         byte[] peerIrk = null;
         byte[] peerIdentityAddr = null;
         if (session.activePairingSessionRecord != null && session.activePairingSessionRecord.bluetoothBond() != null) {
@@ -999,69 +1005,74 @@ final class NormalLinkLifecycleManager {
             }
         }
 
-        long deadline = BridgeClock.elapsedRealtime() + 30_000;
-        while (BridgeClock.elapsedRealtime() < deadline) {
-            HalTransportSession.Packet packet = session.nextPacket(deadline);
-            if (packet.kind != HalTransportSession.PacketKind.EVENT) {
-                continue;
-            }
-            HciCodec.LeConnectionComplete incoming =
-                    HciCodec.parseLeConnectionComplete(packet.bytes);
-            if (incoming != null && incoming.status == 0) {
-                session.connectionHandle = incoming.connectionHandle;
-                session.peerConnectionAddressType = incoming.peerAddressType;
-                session.peerConnectionAddress = incoming.peerAddress.clone();
-                log(String.format(
-                        Locale.US,
-                        "[WatchHal] PAIRED INCOMING LE ACL CONNECTED: handle=0x%04X",
-                        session.connectionHandle));
-                return null;
-            }
-            for (HciCodec.AdvertisingReport report
-                    : HciCodec.parseAdvertisingReports(packet.bytes)) {
-                if (!report.isConnectable()) {
+        long deadline = BridgeClock.elapsedRealtime() + timeoutMs;
+        try {
+            while (BridgeClock.elapsedRealtime() < deadline) {
+                HalTransportSession.Packet packet = session.nextPacket(deadline);
+                if (packet.kind != HalTransportSession.PacketKind.EVENT) {
                     continue;
                 }
-                if (session.peerConnectionAddress != null
-                        && Arrays.equals(report.address, session.peerConnectionAddress)) {
-                    log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by peer address.");
-                    return report;
-                }
-                if (peerIdentityAddr != null
-                        && Arrays.equals(report.address, peerIdentityAddr)) {
-                    log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by peer identity address.");
-                    return report;
-                }
-                if (peerIrk != null) {
-                    if (BleSecureConnectionsCrypto.matchesRpa(report.address, peerIrk)) {
-                        log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by IRK-resolved RPA (rssi=" + report.rssi + ").");
-                        return report;
-                    }
-                } else if (hasAppleManufacturerData(report.data) && report.rssi >= -50) {
-                    log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by Apple 0x004C connectable beacon (rssi=" + report.rssi + ").");
-                    return report;
-                }
-                if (report.setup != null && report.isExpectedTarget()) {
-                    log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by setup target.");
-                    return report;
-                }
-                if (session.activePairingSessionRecord != null
-                        && session.activePairingSessionRecord.isLegacyStrategy()
-                        && report.legacySetup != null
-                        && report.legacySetup.effectiveStrategy()
-                                == session.activePairingSessionRecord.pairingStrategy().wireId()
-                        && report.rssi >= -70) {
+                HciCodec.LeConnectionComplete incoming =
+                        HciCodec.parseLeConnectionComplete(packet.bytes);
+                if (incoming != null && incoming.status == 0) {
+                    session.connectionHandle = incoming.connectionHandle;
+                    session.peerConnectionAddressType = incoming.peerAddressType;
+                    session.peerConnectionAddress = incoming.peerAddress.clone();
                     log(String.format(
                             Locale.US,
-                            "[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by legacy S%d setup beacon (rssi=%d).",
-                            report.legacySetup.effectiveStrategy(),
-                            report.rssi));
-                    return report;
+                            "[WatchHal] PAIRED INCOMING LE ACL CONNECTED: handle=0x%04X",
+                            session.connectionHandle));
+                    return null;
+                }
+                for (HciCodec.AdvertisingReport report
+                        : HciCodec.parseAdvertisingReports(packet.bytes)) {
+                    if (!report.isConnectable()) {
+                        continue;
+                    }
+                    if (session.peerConnectionAddress != null
+                            && Arrays.equals(report.address, session.peerConnectionAddress)) {
+                        log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by peer address.");
+                        return report;
+                    }
+                    if (peerIdentityAddr != null
+                            && Arrays.equals(report.address, peerIdentityAddr)) {
+                        log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by peer identity address.");
+                        return report;
+                    }
+                    if (peerIrk != null) {
+                        if (BleSecureConnectionsCrypto.matchesRpa(report.address, peerIrk)) {
+                            log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by IRK-resolved RPA (rssi=" + report.rssi + ").");
+                            return report;
+                        }
+                    } else if (hasAppleManufacturerData(report.data) && report.rssi >= -50) {
+                        log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by Apple 0x004C connectable beacon (rssi=" + report.rssi + ").");
+                        return report;
+                    }
+                    if (report.setup != null && report.isExpectedTarget()) {
+                        log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by setup target.");
+                        return report;
+                    }
+                    if (session.activePairingSessionRecord != null
+                            && session.activePairingSessionRecord.isLegacyStrategy()
+                            && report.legacySetup != null
+                            && report.legacySetup.effectiveStrategy()
+                                    == session.activePairingSessionRecord.pairingStrategy().wireId()
+                            && report.rssi >= -70) {
+                        log(String.format(
+                                Locale.US,
+                                "[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by legacy S%d setup beacon (rssi=%d).",
+                                report.legacySetup.effectiveStrategy(),
+                                report.rssi));
+                        return report;
+                    }
                 }
             }
+            throw new HostException(
+                    "Paired Watch advertisement not found in " + timeoutMs + " ms");
+        } finally {
+            HalTransportSession.wipe(peerIrk);
+            HalTransportSession.wipe(peerIdentityAddr);
         }
-        throw new HostException(
-                "Paired Watch advertisement not found in 30000 ms");
     }
 
     static boolean hasAppleManufacturerData(byte[] data) {
@@ -1114,7 +1125,14 @@ final class NormalLinkLifecycleManager {
     HciCodec.LeConnectionComplete awaitConnectionComplete(
             byte[] expectedAddress,
             int expectedAddressType) throws Exception {
-        long deadline = BridgeClock.elapsedRealtime() + CONNECT_TIMEOUT_MS;
+        return awaitConnectionComplete(expectedAddress, expectedAddressType, CONNECT_TIMEOUT_MS);
+    }
+
+    HciCodec.LeConnectionComplete awaitConnectionComplete(
+            byte[] expectedAddress,
+            int expectedAddressType,
+            long timeoutMs) throws Exception {
+        long deadline = BridgeClock.elapsedRealtime() + timeoutMs;
         while (BridgeClock.elapsedRealtime() < deadline) {
             HalTransportSession.Packet packet = session.nextPacket(deadline);
             if (packet.kind != HalTransportSession.PacketKind.EVENT) {

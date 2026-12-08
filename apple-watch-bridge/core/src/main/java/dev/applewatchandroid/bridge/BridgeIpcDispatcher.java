@@ -250,37 +250,86 @@ public final class BridgeIpcDispatcher {
                                     String dashboardJson) {
         @Override public String toString() { return "Health summary observation (values withheld)"; }
     }
+    record LiveHeartRateObservation(UUID pair, UUID epoch, double bpm, long sampleTimestampMs,
+                                    long receivedAtMs, boolean speculative) {
+        @Override public String toString() { return "Live heart rate observation (values withheld)"; }
+    }
     interface OnHealthSummaryListener { void onHealthSummaryChanged(); }
     private final CopyOnWriteArrayList<OnHealthSummaryListener> healthSummaryListeners = new CopyOnWriteArrayList<>();
     private volatile HealthSummaryObservation healthSummary;
+    private volatile LiveHeartRateObservation liveHeartRate;
+    private volatile boolean liveHeartRateMonitorActive = false;
+    private volatile String watchWorkoutTriggerStatus = "IDLE";
+    private volatile long healthSyncCompletedAtMs = 0L;
+
     HealthSummaryObservation healthSummary(UUID pair, UUID epoch) {
         var value = healthSummary;
         return isConnected && value != null && value.pair().equals(pair) && value.epoch().equals(epoch) ? value : null;
     }
+    LiveHeartRateObservation liveHeartRate(UUID pair, UUID epoch) {
+        var value = liveHeartRate;
+        return isConnected && value != null && value.pair().equals(pair) && value.epoch().equals(epoch) ? value : null;
+    }
+    boolean isLiveHeartRateMonitorActive() { return isConnected && liveHeartRateMonitorActive; }
+    String watchWorkoutTriggerStatus() { return isConnected ? watchWorkoutTriggerStatus : "IDLE"; }
+    long healthSyncCompletedAtMs() { return healthSyncCompletedAtMs; }
+
     void addHealthSummaryListener(OnHealthSummaryListener listener) { healthSummaryListeners.addIfAbsent(listener); }
     void removeHealthSummaryListener(OnHealthSummaryListener listener) { healthSummaryListeners.remove(listener); }
-    void observeHealthSummary(UUID pair, UUID epoch, HealthObservationSummary.Snapshot snapshot) {
-        if (!isConnected || pair == null || epoch == null || snapshot == null) return;
-        healthSummary = new HealthSummaryObservation(pair, epoch, System.currentTimeMillis(), snapshot, null, null);
+    private void notifyHealthListeners() {
         for (OnHealthSummaryListener listener : healthSummaryListeners) {
             try { listener.onHealthSummaryChanged(); } catch (RuntimeException ignored) { }
         }
+    }
+    void observeHealthSummary(UUID pair, UUID epoch, HealthObservationSummary.Snapshot snapshot) {
+        if (!isConnected || pair == null || epoch == null || snapshot == null) return;
+        healthSummary = new HealthSummaryObservation(pair, epoch, System.currentTimeMillis(), snapshot, null, null);
+        healthSyncCompletedAtMs = System.currentTimeMillis();
+        notifyHealthListeners();
     }
     void observeHealthDashboard(UUID pair, UUID epoch, HealthDashboardProjector.Snapshot dashboard) {
         if (!isConnected || pair == null || epoch == null || dashboard == null) return;
         String json = HealthDashboardJsonCodec.encode(dashboard);
+        long now = System.currentTimeMillis();
         healthSummary = new HealthSummaryObservation(
-                pair, epoch, System.currentTimeMillis(), dashboard.observationSummary(), dashboard, json);
-        for (OnHealthSummaryListener listener : healthSummaryListeners) {
-            try { listener.onHealthSummaryChanged(); } catch (RuntimeException ignored) { }
+                pair, epoch, now, dashboard.observationSummary(), dashboard, json);
+        healthSyncCompletedAtMs = now;
+        notifyHealthListeners();
+    }
+    void observeLiveHeartRate(UUID pair, UUID epoch, double bpm, long sampleTimestampMs, boolean speculative) {
+        if (!isConnected || pair == null || epoch == null || !Double.isFinite(bpm) || bpm < 20.0 || bpm > 250.0) return;
+        long now = System.currentTimeMillis();
+        var prev = liveHeartRate;
+        if (prev != null && prev.pair().equals(pair) && prev.epoch().equals(epoch)
+                && sampleTimestampMs < prev.sampleTimestampMs()) {
+            return;
         }
+        liveHeartRate = new LiveHeartRateObservation(pair, epoch, bpm, sampleTimestampMs, now, speculative);
+        notifyHealthListeners();
+    }
+    void setLiveHeartRateMonitorActive(boolean active) {
+        if (liveHeartRateMonitorActive == active) return;
+        liveHeartRateMonitorActive = active;
+        notifyHealthListeners();
+    }
+    void setWatchWorkoutTriggerStatus(String status) {
+        String safe = status == null ? "IDLE" : status;
+        if (safe.equals(watchWorkoutTriggerStatus)) return;
+        watchWorkoutTriggerStatus = safe;
+        notifyHealthListeners();
+    }
+    void markHealthSyncCompleted() {
+        healthSyncCompletedAtMs = System.currentTimeMillis();
+        notifyHealthListeners();
     }
     void clearHealthSummary() {
-        if (healthSummary == null) return;
+        boolean changed = healthSummary != null || liveHeartRate != null || liveHeartRateMonitorActive
+                || !"IDLE".equals(watchWorkoutTriggerStatus);
         healthSummary = null;
-        for (OnHealthSummaryListener listener : healthSummaryListeners) {
-            try { listener.onHealthSummaryChanged(); } catch (RuntimeException ignored) { }
-        }
+        liveHeartRate = null;
+        liveHeartRateMonitorActive = false;
+        watchWorkoutTriggerStatus = "IDLE";
+        if (changed) notifyHealthListeners();
     }
 
     private BridgeIpcDispatcher() {
@@ -383,7 +432,12 @@ public final class BridgeIpcDispatcher {
         if (!connected) watchSettings.clear();
         if (!connected) { pigments.clear(); pigmentMirror = null; }
         if (!connected) { monograms.clear(); monogramMirror = null; }
-        if (!connected) { healthSummary = null; }
+        if (!connected) {
+            healthSummary = null;
+            liveHeartRate = null;
+            liveHeartRateMonitorActive = false;
+            watchWorkoutTriggerStatus = "IDLE";
+        }
         for (OnDeviceStateListener l : stateListeners) {
             try {
                 l.onConnectionStateChanged(connected, deviceName);

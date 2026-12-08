@@ -10,6 +10,8 @@ import java.util.UUID;
 final class NativeHealthInitialChangesCodec {
     static final int STATUS_CONTINUE = 1;
     static final int STATUS_CHANGES_REQUESTED = 4;
+    static final int PRIORITY_DEFAULT = 0;
+    static final int PRIORITY_URGENT = 2;
 
     private NativeHealthInitialChangesCodec() { }
     /** A Watch response may include its child sync identity; read-only status inspection never adopts it. */
@@ -17,13 +19,19 @@ final class NativeHealthInitialChangesCodec {
         return envelope.has(8) && !envelope.has(7) && !envelope.has(9);
     }
     static byte[] encode(HealthChangesSessionStore.State state) {
-        return encodeWithAnchors(state, null, STATUS_CHANGES_REQUESTED);
+        return encodeWithAnchors(state, null, STATUS_CHANGES_REQUESTED, PRIORITY_DEFAULT);
     }
     static byte[] encodeWithAnchors(HealthChangesSessionStore.State state,
                                     Map<Long, Long> anchors, int statusCode) {
+        return encodeWithAnchors(state, anchors, statusCode, PRIORITY_DEFAULT);
+    }
+    static byte[] encodeWithAnchors(HealthChangesSessionStore.State state,
+                                    Map<Long, Long> anchors, int statusCode, int priority) {
         if(state.phase()!=HealthChangesSessionStore.Phase.PREPARED)throw new IllegalArgumentException("Changes not durably prepared");
         if(statusCode!=STATUS_CONTINUE && statusCode!=STATUS_CHANGES_REQUESTED)
             throw new IllegalArgumentException("Unsupported Health sync status code");
+        if(priority < 0 || priority > 255)
+            throw new IllegalArgumentException("Invalid Health sync priority");
         var changes=new ByteArrayOutputStream();bytes(changes,2,uuid(state.session()));
         varint(changes,(3<<3)|1);long bits=Double.doubleToRawLongBits(state.startDate());
         for(int i=0;i<8;i++)changes.write((int)(bits>>>(8*i))&255);
@@ -42,7 +50,7 @@ final class NativeHealthInitialChangesCodec {
                 bytes(status,2,anchorMsg.toByteArray());
             }
         }
-        var frame=new ByteArrayOutputStream();frame.write(2);frame.write(0);frame.write(0);
+        var frame=new ByteArrayOutputStream();frame.write(2);frame.write(0);frame.write(priority & 0xff);
         number(frame,2,state.identity().version());bytes(frame,3,uuid(state.identity().persistent()));bytes(frame,4,uuid(state.identity().health()));
         bytes(frame,7,changes.toByteArray());bytes(frame,8,status.toByteArray());return frame.toByteArray();
     }

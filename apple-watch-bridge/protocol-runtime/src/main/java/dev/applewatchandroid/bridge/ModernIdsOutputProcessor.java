@@ -463,7 +463,15 @@ final class ModernIdsOutputProcessor {
                                         facePayload, System.currentTimeMillis(), BridgeClock.elapsedRealtime())) {
                                     if (previous == ClockFaceDeltaSession.Stage.START_WAIT) OPERATIONAL_REQUESTS.appResponse(
                                             event.topic, event.peerResponseIdentifier, ClockFaceSyncAccept.START, true, BridgeClock.elapsedRealtime());
-                                    log("CLOCKFACE DELTA RESPONSE: stage=" + runner.clockFaceDelta.stage() + "; state not inferred from ACK.");
+                                    boolean fastApplied = runner.clockFaceDelta.fastStructuralCommit()
+                                            && runner.clockFaceDelta.stage() == ClockFaceDeltaSession.Stage.APPLIED;
+                                    log("CLOCKFACE DELTA RESPONSE: stage=" + runner.clockFaceDelta.stage()
+                                            + (fastApplied
+                                            ? "; Watch END accepted."
+                                            : "; state not inferred from ACK."));
+                                    if (fastApplied) {
+                                        runner.appServices.commitAndPublishFastClockFaceDelta();
+                                    }
                                 }
                             } catch (IllegalArgumentException malformedIdentifier) {
                                 log("CLOCKFACE DELTA response identifier refused.");

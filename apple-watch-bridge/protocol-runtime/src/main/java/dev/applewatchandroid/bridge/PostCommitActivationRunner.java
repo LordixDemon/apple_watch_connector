@@ -130,11 +130,15 @@ final class PostCommitActivationRunner {
                 System.out.println("BRIDGE_TRANSPORT_V1:READY:" + epoch);
                 System.out.flush();
                 session.idsSession.publishClockFaceObservation(epoch);
+                queueInitialClockFaceFetchIfIncomplete(epoch);
                 try { session.idsSession.publishPigmentMirror(); }
                 catch (IOException invalidMirror) { log("PIGMENT MIRROR unavailable; no baseline seeded; values logged=false."); }
                 try { session.idsSession.publishMonogramMirror(); }
                 catch (IOException invalidMirror) { log("MONOGRAM MIRROR unavailable; values logged=false."); }
                 log("OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.");
+                if (ModernIdsSessionRunner.isInternetRelayEnabled()) {
+                    session.idsSession.activeIdsBridge.enableInternetRelay(ProtocolHost::log);
+                }
                 try {
                     session.idsSession.softwareUpdate = new SoftwareUpdateSession(UUID.fromString(session.operationalPairingId), epoch,
                             session.idsSession.activeIdsBridge.observedPeerProductVersion(), session.idsSession.activeIdsBridge.observedPeerBuildVersion(), BridgePaths.files());
@@ -1188,6 +1192,24 @@ final class PostCommitActivationRunner {
 
     static String hostSuffix(byte[] address) {
         return PostCommitCheckpointer.hostSuffix(address);
+    }
+
+    private void queueInitialClockFaceFetchIfIncomplete(UUID epoch) {
+        try {
+            if (!session.idsSession.clockFaceReceiver().snapshot().complete()) {
+                long nowElapsed = BridgeClock.elapsedRealtime();
+                BridgeCommandCodec.Request autoFaces = new BridgeCommandCodec.Request(
+                        UUID.randomUUID(), epoch, nowElapsed + 30_000L, "REQUEST_FACE_COLLECTION");
+                OutboundAppMessage msg = new OutboundAppMessage(
+                        IdsApplicationRoute.CLOCKFACE_SYNC_SERVICE, 0, new byte[0], true, autoFaces);
+                if (OPERATIONAL_REQUESTS.accept(autoFaces, nowElapsed,
+                        () -> offerOutbound(session.outboundAppMessages, msg))) {
+                    log("CLOCKFACE AUTO-FETCH queued: Watch collection incomplete or absent; requesting full collection.");
+                }
+            }
+        } catch (Exception unavailable) {
+            log("CLOCKFACE AUTO-FETCH skipped: " + safeMessage(unavailable));
+        }
     }
 
     boolean setupCompleted() {

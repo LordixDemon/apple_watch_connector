@@ -93,9 +93,23 @@ public final class OperationalWatchService extends Service implements Operationa
         OperationalWatchService service = active;
         return expectedEpoch != null && service != null && service.enqueueCommand(command, requestId, expectedEpoch);
     }
-    static boolean pullHealth() {
+    static OperationalHealthController.PullOutcome pullHealth() {
         OperationalWatchService service = active;
-        return service != null && service.health != null && service.health.requestHealthPull();
+        return service != null && service.health != null
+                ? service.health.requestHealthPullStatus()
+                : OperationalHealthController.PullOutcome.UNAVAILABLE;
+    }
+    static boolean startLiveHeartRate() {
+        OperationalWatchService service = active;
+        return service != null && service.health != null && service.health.startLiveHeartRate();
+    }
+    static void stopLiveHeartRate() {
+        OperationalWatchService service = active;
+        if (service != null && service.health != null) service.health.stopLiveHeartRate();
+    }
+    static boolean triggerHeartRateMeasurement() {
+        OperationalWatchService service = active;
+        return service != null && service.health != null && service.health.triggerHeartRateMeasurement();
     }
 
     private boolean enqueueCommand(String command) {
@@ -261,6 +275,7 @@ public final class OperationalWatchService extends Service implements Operationa
         byte[] publicKeys = null;
         byte[] plaintext = null;
         CarPlayBluetoothHandoffClient handoff = null;
+        android.os.ParcelFileDescriptor sharedHciFd = null;
         boolean handoffMayBePrepared = false;
         boolean resumed = false;
         boolean retry = false;
@@ -278,16 +293,29 @@ public final class OperationalWatchService extends Service implements Operationa
             wipe(publicKeys);
             publicKeys = bound;
             localIdentity = identityStore.localIdentity();
-            // No-root mode: an attached USB Bluetooth adapter is leased by the
-            // isolated :hci host and stock Bluetooth stays as the user left it.
+            // No-root modes: prefer an attached USB Bluetooth adapter, then a
+            // native system shared HCI mux (stock Bluetooth stays ON, no root).
             String usbAdapter = UsbBluetoothAccess.attached(this)
                     ? UsbBluetoothAccess.requireAdapter(this, this::log) : null;
-            if (usbAdapter != null) {
+            sharedHciFd = usbAdapter == null
+                    ? SharedHciAccess.tryOpen(this, this::log) : null;
+            String transportKind;
+            if (usbAdapter != null || sharedHciFd != null) {
                 if (stopping) return;
                 publishState(getString(R.string.connecting), false);
-                process = UsbHostProcess.start(this, new String[]{"--acknowledge-target", "CPH2653",
-                        "--operational-pairing", pairing}, usbAdapter);
+                String[] hostArgs = new String[]{"--acknowledge-target", "CPH2653",
+                        "--operational-pairing", pairing};
+                if (usbAdapter != null) {
+                    transportKind = "USB HCI";
+                    process = UsbHostProcess.start(this, hostArgs, usbAdapter);
+                } else {
+                    transportKind = "shared HCI";
+                    android.os.ParcelFileDescriptor fdToTransfer = sharedHciFd;
+                    sharedHciFd = null;
+                    process = UsbHostProcess.startSharedHci(this, hostArgs, fdToTransfer);
+                }
             } else {
+                transportKind = "root";
                 BluetoothManager manager = getSystemService(BluetoothManager.class);
                 BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
                 if (adapter == null) throw new IOException("Bluetooth adapter unavailable");
@@ -327,7 +355,7 @@ public final class OperationalWatchService extends Service implements Operationa
             wipe(localIdentity); localIdentity = null;
             wipe(publicKeys); publicKeys = null;
             if (stopping) writeLine("STOP");
-            log("OPERATIONAL SERVICE " + (usbAdapter != null ? "USB HCI" : "root")
+            log("OPERATIONAL SERVICE " + transportKind
                     + " started; setup=false; activation=false; freshPairing=false.");
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
@@ -429,7 +457,8 @@ public final class OperationalWatchService extends Service implements Operationa
                             ready = true;
                             failures = 0;
                             publishState(getString(R.string.watch_connected), true);
-                            health.replayHealthInbox();
+                            // Inbox replay runs once in health.handleHealthPeerIdentity() once the
+                            // peer Class-A key is bound, avoiding duplicate replay storms on connect.
                             sendCommand("REQUEST_DEVICE_ABOUT", java.util.UUID.randomUUID(), transportEpoch);
                             if (!initialWifiRequested) {
                                 initialWifiRequested = sendCommand(WifiNetworkSyncCodec.COMMAND, java.util.UUID.randomUUID(), transportEpoch);
@@ -459,6 +488,8 @@ public final class OperationalWatchService extends Service implements Operationa
             // only an already started transport is eligible for automatic reconnect.
             retry = !stopping && process != null;
         } finally {
+            SharedHciAccess.closeQuietly(sharedHciFd);
+            sharedHciFd = null;
             wipe(localIdentity); wipe(publicKeys); wipe(plaintext);
             if (rootProcess == process) {
                 rootInput = null;

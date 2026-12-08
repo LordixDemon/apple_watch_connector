@@ -16,6 +16,11 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
  * link-layer setup recovery for {@link NormalLinkLifecycleManager}.
  */
 final class PairedWatchReconnectFlow {
+    private static final long FAST_IRK_SCAN_TIMEOUT_MS = 4_000L;
+    private static final long DIRECT_CONNECT_TIMEOUT_MS = 2_500L;
+    private static final long FULL_SCAN_TIMEOUT_MS = 30_000L;
+    private static final long PRE_ENCRYPT_SETTLE_MS = 25L;
+
     private final HalTransportSession session;
     private final NormalLinkLifecycleManager normalLink;
 
@@ -92,8 +97,14 @@ final class PairedWatchReconnectFlow {
         session.connectionHandle = -1;
 
         int ownAddressType = session.localIdentity.addressType();
+        boolean preferScanFirst = targetAddressType == 1 && hasPeerIrk();
+        if (preferScanFirst) {
+            tryScanAndConnect(ownAddressType, FAST_IRK_SCAN_TIMEOUT_MS, true);
+        }
 
-        if (targetAddress != null && (targetAddressType == 0 || targetAddressType == 1)) {
+        if (session.connectionHandle == -1
+                && targetAddress != null
+                && (targetAddressType == 0 || targetAddressType == 1)) {
             log(String.format(
                     Locale.US,
                     "[WatchHal] PAIRED RECONNECT: initiating direct LE connection to Watch (type=%d ownType=%d)...",
@@ -106,15 +117,8 @@ final class PairedWatchReconnectFlow {
                     ownAddressType);
             try {
                 HciCodec.LeConnectionComplete connection =
-                        normalLink.awaitConnectionComplete(targetAddress, targetAddressType);
-                session.createPending = false;
-                session.connectionHandle = connection.connectionHandle;
-                session.peerConnectionAddressType = connection.peerAddressType;
-                session.peerConnectionAddress = connection.peerAddress.clone();
-                log(String.format(
-                        Locale.US,
-                        "[WatchHal] PAIRED DIRECT LE ACL CONNECTED: handle=0x%04X",
-                        session.connectionHandle));
+                        normalLink.awaitConnectionComplete(targetAddress, targetAddressType, DIRECT_CONNECT_TIMEOUT_MS);
+                recordLeConnection(connection, "PAIRED DIRECT LE ACL CONNECTED");
             } catch (HalTransportSession.StopRequested stopped) {
                 throw stopped;
             } catch (Exception directFailed) {
@@ -132,35 +136,7 @@ final class PairedWatchReconnectFlow {
         }
 
         if (session.connectionHandle == -1) {
-            log("[WatchHal] PAIRED RECONNECT: scanning for Watch advertisement after respring/restart...");
-            session.setLeScanEnabled(true);
-
-            HciCodec.AdvertisingReport target = normalLink.awaitPairedTarget();
-            session.setLeScanEnabled(false);
-
-            if (target != null && session.connectionHandle == -1) {
-                if (target.setup != null) {
-                    if (target.setup.decodedIdentifier != null) {
-                        session.activeWatchSetupIdentifier = target.setup.decodedIdentifier;
-                    }
-                    if (target.setup.decodedMetadata != null) {
-                        session.activeWatchSetupMetadata = target.setup.decodedMetadata;
-                    }
-                }
-                session.resetObservedLeLinkState();
-                session.createPending = true;
-                session.sendLeCreateConnection(target, ownAddressType);
-                HciCodec.LeConnectionComplete connection =
-                        normalLink.awaitConnectionComplete(target);
-                session.createPending = false;
-                session.connectionHandle = connection.connectionHandle;
-                session.peerConnectionAddressType = connection.peerAddressType;
-                session.peerConnectionAddress = connection.peerAddress.clone();
-                log(String.format(
-                        Locale.US,
-                        "[WatchHal] PAIRED LE ACL CONNECTED: handle=0x%04X",
-                        session.connectionHandle));
-            }
+            tryScanAndConnect(ownAddressType, FULL_SCAN_TIMEOUT_MS, false);
         }
 
         boolean isDirectIpsecLegacyS3 =
@@ -189,7 +165,7 @@ final class PairedWatchReconnectFlow {
 
         if (ltk != null) {
             try {
-                Thread.sleep(150);
+                Thread.sleep(PRE_ENCRYPT_SETTLE_MS);
             } catch (InterruptedException ignored) {}
             log("[WatchHal] PAIRED RECONNECT: starting LE link encryption with stored LTK...");
             try {
@@ -855,6 +831,79 @@ final class PairedWatchReconnectFlow {
         } finally {
             HalTransportSession.wipe(offerPdu);
         }
+    }
+
+    private boolean hasPeerIrk() {
+        if (session.activePairingSessionRecord == null
+                || session.activePairingSessionRecord.bluetoothBond() == null) {
+            return false;
+        }
+        byte[] irk = null;
+        try {
+            irk = BluetoothBondSecretRecord.extractPeerIdentityResolvingKey(
+                    session.activePairingSessionRecord.bluetoothBond());
+            return irk != null && irk.length == 16;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            HalTransportSession.wipe(irk);
+        }
+    }
+
+    private void tryScanAndConnect(
+            int ownAddressType,
+            long timeoutMs,
+            boolean allowTimeoutFallback) throws Exception {
+        log(allowTimeoutFallback
+                ? "[WatchHal] PAIRED RECONNECT: fast IRK scan for Watch advertisement..."
+                : "[WatchHal] PAIRED RECONNECT: scanning for Watch advertisement after respring/restart...");
+        session.setLeScanEnabled(true);
+        HciCodec.AdvertisingReport target = null;
+        try {
+            target = normalLink.awaitPairedTarget(timeoutMs);
+        } catch (HalTransportSession.StopRequested stopped) {
+            throw stopped;
+        } catch (HostException | java.util.concurrent.TimeoutException scanFailed) {
+            if (!allowTimeoutFallback) {
+                throw scanFailed;
+            }
+            log("[WatchHal] Fast IRK scan did not match within "
+                    + timeoutMs + " ms (" + safeMessage(scanFailed) + "); falling back to direct LE connection...");
+            return;
+        } finally {
+            try {
+                session.setLeScanEnabled(false);
+            } catch (Exception ignored) {
+            }
+        }
+        if (target != null && session.connectionHandle == -1) {
+            if (target.setup != null) {
+                if (target.setup.decodedIdentifier != null) {
+                    session.activeWatchSetupIdentifier = target.setup.decodedIdentifier;
+                }
+                if (target.setup.decodedMetadata != null) {
+                    session.activeWatchSetupMetadata = target.setup.decodedMetadata;
+                }
+            }
+            session.resetObservedLeLinkState();
+            session.createPending = true;
+            session.sendLeCreateConnection(target, ownAddressType);
+            HciCodec.LeConnectionComplete connection =
+                    normalLink.awaitConnectionComplete(target);
+            recordLeConnection(connection, "PAIRED LE ACL CONNECTED");
+        }
+    }
+
+    private void recordLeConnection(HciCodec.LeConnectionComplete connection, String logLabel) {
+        session.createPending = false;
+        session.connectionHandle = connection.connectionHandle;
+        session.peerConnectionAddressType = connection.peerAddressType;
+        session.peerConnectionAddress = connection.peerAddress.clone();
+        log(String.format(
+                Locale.US,
+                "[WatchHal] %s: handle=0x%04X",
+                logLabel,
+                session.connectionHandle));
     }
 
 }

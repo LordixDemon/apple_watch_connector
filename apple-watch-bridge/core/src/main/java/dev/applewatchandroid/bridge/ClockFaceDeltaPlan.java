@@ -190,6 +190,25 @@ final class ClockFaceDeltaPlan implements AutoCloseable {
         return Math.min(1800000L, 90000L + (batchCount() <= 1 ? 0 : bytes / 8192 * 1000));
     }
 
+    static final long STRUCTURAL_BASELINE_MAX_AGE_MS = 86_400_000L;
+    static final long MUTATION_BASELINE_MAX_AGE_MS = 300_000L;
+    static final long BASELINE_FUTURE_SKEW_MS = 5_000L;
+
+    static boolean isFastStructuralCommit(Kind kind) {
+        return kind == Kind.SELECT || kind == Kind.REORDER || kind == Kind.REMOVE;
+    }
+
+    static long maxBaselineAgeMs(boolean fastStructural) {
+        return fastStructural ? STRUCTURAL_BASELINE_MAX_AGE_MS : MUTATION_BASELINE_MAX_AGE_MS;
+    }
+
+    boolean fastStructuralCommit() {
+        return isFastStructuralCommit(kind);
+    }
+
+    List<String> expectedOrder() { return expectedOrder; }
+    String expectedSelected() { return expectedSelected; }
+
     boolean matches(ClockFaceCollection observed) {
         if (closed || observed == null || !observed.complete() || observed.observedAt <= baselineObservedAt) return false;
         if (expectedOrder != null && !expectedOrder.equals(observed.ordered)

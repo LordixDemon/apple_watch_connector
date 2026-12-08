@@ -29,7 +29,9 @@ final class IdsApplicationMessageAllocator
     private long nextSequence;
     private boolean exhausted;
     private boolean closed;
+    private static final int ROLLING_HEALTH_UUID_WINDOW = 1024;
     private final java.util.Set<UUID> clientIds=new java.util.HashSet<>();
+    private final java.util.LinkedHashSet<UUID> rollingHealthIds=new java.util.LinkedHashSet<>();
 
     IdsApplicationMessageAllocator(
             SecureRandom random) {
@@ -102,6 +104,32 @@ final class IdsApplicationMessageAllocator
         var metadata=allocate(IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE|IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
                 null,message.toString().toUpperCase(java.util.Locale.ROOT));
         clientIds.add(message);return metadata;
+    }
+
+    /**
+     * Bounded rolling dedup ledger for long-lived Health sync & live HR monitoring sessions
+     * so periodic/live pulls never exhaust the IDS controller after 256 requests while still
+     * refusing duplicate UUID reuse within the recent 1,024-request window.
+     */
+    synchronized IdsModernSessionCoordinator.MessageMetadata nextRollingHealthRequest(UUID message) {
+        requireOpen();
+        if (message == null || message.version() != 4 || message.variant() != 2
+                || rollingHealthIds.contains(message) || clientIds.contains(message)) {
+            throw new IllegalArgumentException("Invalid/repeated Health message UUID");
+        }
+        var metadata = allocate(
+                IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE | IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                null,
+                message.toString().toUpperCase(java.util.Locale.ROOT));
+        if (rollingHealthIds.size() >= ROLLING_HEALTH_UUID_WINDOW) {
+            var oldest = rollingHealthIds.iterator();
+            if (oldest.hasNext()) {
+                oldest.next();
+                oldest.remove();
+            }
+        }
+        rollingHealthIds.add(message);
+        return metadata;
     }
 
     synchronized IdsModernSessionCoordinator.MessageMetadata
@@ -251,6 +279,8 @@ final class IdsApplicationMessageAllocator
         closed = true;
         random = null;
         clientIds.clear();
+        rollingHealthIds.clear();
+        rollingHealthIds.clear();
     }
 
     /** Test-only construction at the uint32 boundary. */

@@ -559,7 +559,7 @@ final class IdsModernApplicationSender {
         }
         IdsApplicationRoute route = IdsApplicationRoute.forTopic(topic);
         IdsModernSessionCoordinator.DataState state = coord.requireJoinedDataState(route.serviceConnectorName.encode());
-        IdsModernSessionCoordinator.MessageMetadata metadata = healthMessage!=null ? coord.applicationMessages.nextHealthRequest(healthMessage)
+        IdsModernSessionCoordinator.MessageMetadata metadata = healthMessage!=null ? coord.applicationMessages.nextRollingHealthRequest(healthMessage)
                 : requestReply ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
                 : WifiNetworkSyncCodec.TOPIC.equals(topic) ? coord.applicationMessages.nextOneWayRequestingAppAck()
                 : coord.applicationMessages.nextOneWay();

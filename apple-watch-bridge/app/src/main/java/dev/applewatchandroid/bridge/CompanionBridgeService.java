@@ -125,9 +125,28 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             OperationalWatchService.stopPhonePing() ? "STOPPED" : "UNAVAILABLE"));
                     return;
                 }
+                if ("saveWifiCredentials".equals(method)) {
+                    handleSaveWifiCredentials(data, requestId, message.replyTo);
+                    return;
+                }
                 if ("pullHealth".equals(method)) {
+                    var pullStatus = OperationalWatchService.pullHealth();
+                    reply(message.replyTo, RESPONSE, response(requestId, pullStatus.name()));
+                    return;
+                }
+                if ("startLiveHeartRate".equals(method)) {
                     reply(message.replyTo, RESPONSE, response(requestId,
-                            OperationalWatchService.pullHealth() ? "QUEUED" : "UNAVAILABLE"));
+                            OperationalWatchService.startLiveHeartRate() ? "STARTED" : "UNAVAILABLE"));
+                    return;
+                }
+                if ("stopLiveHeartRate".equals(method)) {
+                    OperationalWatchService.stopLiveHeartRate();
+                    reply(message.replyTo, RESPONSE, response(requestId, "STOPPED"));
+                    return;
+                }
+                if ("triggerHeartRateMeasurement".equals(method)) {
+                    reply(message.replyTo, RESPONSE, response(requestId,
+                            OperationalWatchService.triggerHeartRateMeasurement() ? "SENT" : "UNAVAILABLE"));
                     return;
                 }
                 String command;
@@ -136,7 +155,16 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 if ("pingWatch".equals(method)) command = "PING_WATCH";
                 else if ("refreshWatchState".equals(method)) command = "REQUEST_DEVICE_ABOUT";
                 else if ("refreshFaceCollection".equals(method)) command = "REQUEST_FACE_COLLECTION";
-                else if ("syncWifi".equals(method)) command = WifiNetworkSyncCodec.COMMAND;
+                else if ("syncWifi".equals(method)) {
+                    boolean savedInline = saveInlineWifiCredentialsIfProvided(data);
+                    if (!BridgeIpcDispatcher.getInstance().isConnected()
+                            || OperationalWatchService.readyEpoch() == null) {
+                        reply(message.replyTo, RESPONSE, response(requestId,
+                                savedInline ? "STORED" : "UNAVAILABLE"));
+                        return;
+                    }
+                    command = WifiNetworkSyncCodec.COMMAND;
+                }
                 else if (java.util.Set.of("querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate").contains(method)) {
                     String pair = text(data, "pairId", 36);
                     expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
@@ -152,18 +180,18 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 }
                 else if ("setActiveFace".equals(method)) {
                     nativeFaceTarget = NtkFacePayloadCodec.uuid(text(data, "faceId", 36));
-                    requireNativeFace(nativeFaceTarget, false);
+                    requireNativeFace(nativeFaceTarget, false, false);
                     command = ClockFaceDeltaCommand.SELECT + nativeFaceTarget;
                 }
                 else if ("duplicateNativeFace".equals(method)) {
                     String source = NtkFacePayloadCodec.uuid(text(data, "sourceFaceId", 36));
-                    requireNativeFace(source, true);
+                    requireNativeFace(source, true, true);
                     nativeFaceTarget = requestId;
                     command = ClockFaceDeltaCommand.DUPLICATE + source + ":" + nativeFaceTarget;
                 }
                 else if ("removeNativeFace".equals(method)) {
                     nativeFaceTarget = NtkFacePayloadCodec.uuid(text(data, "faceId", 36));
-                    requireNativeFace(nativeFaceTarget, false);
+                    requireNativeFace(nativeFaceTarget, false, false);
                     if (BridgeIpcDispatcher.getInstance().clockFaces().ordered().size() < 2)
                         throw new IllegalArgumentException("The final Watch face cannot be removed");
                     command = ClockFaceDeltaCommand.REMOVE + nativeFaceTarget;
@@ -172,7 +200,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     var order = data.getStringArrayList("faceIds");
                     var current = BridgeIpcDispatcher.getInstance().clockFaces();
                     if (order == null || current == null || order.isEmpty()) throw new IllegalArgumentException("Missing face order");
-                    requireNativeFace(order.get(0), false);
+                    requireNativeFace(order.get(0), false, false);
                     if (order.size() != current.ordered().size() || !new java.util.HashSet<>(order).equals(new java.util.HashSet<>(current.ordered())))
                         throw new IllegalArgumentException("Face order must be an exact permutation");
                     command = ClockFaceDeltaCommand.REORDER + String.join(",", order);
@@ -180,11 +208,11 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 else if ("updateNativeFace".equals(method) || "addNativeFace".equals(method)) {
                     boolean add = "addNativeFace".equals(method);
                     nativeFaceTarget = add ? requestId : NtkFacePayloadCodec.uuid(text(data, "faceId", 36));
-                    if (!add) requireNativeFace(nativeFaceTarget, false);
+                    if (!add) requireNativeFace(nativeFaceTarget, false, true);
                     else {
                         var current = BridgeIpcDispatcher.getInstance().clockFaces();
                         if (current == null || current.ordered().isEmpty()) throw new IllegalArgumentException("Read faces before importing");
-                        requireNativeFace(current.ordered().get(0), false);
+                        requireNativeFace(current.ordered().get(0), false, true);
                     }
                     byte[] payload = data.getByteArray(add ? "archive" : "configuration");
                     if (payload == null || payload.length == 0 || payload.length > ClockFaceDeltaCommand.MAX_PAYLOAD_BYTES)
@@ -277,11 +305,57 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         return value;
     }
 
-    private static void requireNativeFace(String id, boolean duplicate) {
+    private void handleSaveWifiCredentials(Bundle data, String requestId, Messenger replyTo) {
+        try {
+            if (Boolean.TRUE.equals(data.get("clear"))) {
+                BridgeWifiCredentialStore.clear(this);
+                reply(replyTo, RESPONSE, response(requestId, "CLEARED"));
+                publishState();
+                return;
+            }
+            storeWifiCredentials(text(data, "ssid", 64), text(data, "password", 128));
+            reply(replyTo, RESPONSE, response(requestId, "STORED"));
+            publishState();
+        } finally {
+            data.remove("password");
+        }
+    }
+
+    private boolean saveInlineWifiCredentialsIfProvided(Bundle data) {
+        try {
+            String ssid = data.getString("ssid");
+            String password = data.getString("password");
+            if (ssid == null && password == null) {
+                return false;
+            }
+            if (ssid == null || ssid.isEmpty() || password == null || password.isEmpty()) {
+                throw new IllegalArgumentException("Both Wi-Fi SSID and password are required");
+            }
+            storeWifiCredentials(text(data, "ssid", 64), text(data, "password", 128));
+            publishState();
+            return true;
+        } finally {
+            data.remove("password");
+        }
+    }
+
+    private void storeWifiCredentials(String ssid, String password) {
+        try {
+            BridgeWifiCredentialStore.save(this, ssid, password);
+        } catch (IllegalArgumentException invalid) {
+            throw invalid;
+        } catch (Exception failed) {
+            throw new IllegalStateException("Wi-Fi credential storage failed");
+        }
+    }
+
+    private static void requireNativeFace(String id, boolean duplicate, boolean requireFresh) {
         var observation = BridgeIpcDispatcher.getInstance().clockFaces();
         long now = System.currentTimeMillis();
+        long maxAgeMs = ClockFaceDeltaPlan.maxBaselineAgeMs(!requireFresh);
         if (observation == null || !observation.complete() || !BridgeIpcDispatcher.getInstance().isConnected()
-                || observation.observedAt() > now || now - observation.observedAt() > 300_000
+                || observation.observedAt() > now + ClockFaceDeltaPlan.BASELINE_FUTURE_SKEW_MS
+                || now - observation.observedAt() > maxAgeMs
                 || !observation.ordered().contains(id)
                 || duplicate && observation.faces().stream().noneMatch(face -> face.id().equals(id)
                     && (face.archiveBase64() != null || face.packageDigest() != null))) {
@@ -299,6 +373,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         state.putAll(CompanionSessionState.snapshot());
         state.putBoolean("bluetoothPermission", checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
                 == PackageManager.PERMISSION_GRANTED);
+        String savedWifiSsid = BridgeWifiCredentialStore.savedSsid(this);
+        if (!savedWifiSsid.isEmpty()) state.putString("savedWifiSsid", savedWifiSsid);
         state.putIntArray("supportedStrategies", new int[]{4, 3, 2, 1});
         state.putLong("observedAt", System.currentTimeMillis());
         String pair = OperationalWatchService.currentPairing();
@@ -356,6 +432,18 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 state.putDouble("pigmentPreferenceSourceTimestamp", pigments.sourceTimestamp());
                 state.putLong("pigmentPreferenceObservedAt", pigments.observedAt());
                 if (pigments.names() != null) state.putStringArrayList("pigmentPreferenceNames", new java.util.ArrayList<>(pigments.names()));
+            }
+            state.putBoolean("liveHeartRateActive", dispatcher.isLiveHeartRateMonitorActive());
+            state.putString("watchWorkoutTriggerStatus", dispatcher.watchWorkoutTriggerStatus());
+            if (dispatcher.healthSyncCompletedAtMs() > 0) {
+                state.putLong("healthSyncCompletedAtMs", dispatcher.healthSyncCompletedAtMs());
+            }
+            var liveHr = dispatcher.liveHeartRate(UUID.fromString(pair), epoch);
+            if (liveHr != null) {
+                state.putDouble("liveHeartRateBpm", liveHr.bpm());
+                state.putLong("liveHeartRateTimestampMs", liveHr.sampleTimestampMs());
+                state.putLong("liveHeartRateReceivedAtMs", liveHr.receivedAtMs());
+                state.putBoolean("liveHeartRateSpeculative", liveHr.speculative());
             }
             var health = dispatcher.healthSummary(UUID.fromString(pair), epoch);
             if (health != null) {

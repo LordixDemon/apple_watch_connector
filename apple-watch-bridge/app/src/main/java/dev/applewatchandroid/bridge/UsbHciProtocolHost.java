@@ -5,6 +5,7 @@ import static dev.applewatchandroid.bridge.HalTransportSession.StopRequested;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.os.Process;
 
 import java.io.File;
@@ -19,13 +20,52 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Unprivileged replacement for {@link RootBluetoothHalHost}: the same protocol
- * session and stdin/stdout contract, driven over an external USB Bluetooth
- * adapter inside the Bridge's isolated {@code :hci} process.
+ * session and stdin/stdout contract, driven over either an external USB
+ * Bluetooth adapter or a system-provided native shared HCI mux inside the
+ * Bridge's isolated {@code :hci} process.
  */
 final class UsbHciProtocolHost extends ProtocolHost {
+    @FunctionalInterface
+    private interface ControllerFactory {
+        BluetoothController open() throws Exception;
+    }
+
     private UsbHciProtocolHost() { }
 
     static int run(UsbManager usb, String deviceName, File lockDirectory, String[] args) {
+        return runController(
+                () -> {
+                    UsbDevice device = select(usb, deviceName);
+                    log("USB BLUETOOTH ADAPTER: " + UsbBluetoothController.describe(device) + ".");
+                    return new UsbBluetoothController(usb, device);
+                },
+                "no-root USB HCI mode",
+                "USB HCI",
+                "usb-hci.lock",
+                lockDirectory,
+                args);
+    }
+
+    static int runSharedHci(ParcelFileDescriptor sharedHciFd, File lockDirectory, String[] args) {
+        return runController(
+                () -> {
+                    log("SHARED HCI MUX: native system Bluetooth H4 channel attached; stock Bluetooth ON.");
+                    return new SharedHciBluetoothController(sharedHciFd);
+                },
+                "native shared HCI mux mode (no root, stock Bluetooth ON)",
+                "shared HCI",
+                "shared-hci.lock",
+                lockDirectory,
+                args);
+    }
+
+    private static int runController(
+            ControllerFactory controllerFactory,
+            String modeDescription,
+            String transportLabel,
+            String lockFileName,
+            File lockDirectory,
+            String[] args) {
         AtomicBoolean stopRequested = new AtomicBoolean();
         BlockingQueue<char[]> pinInputs = new LinkedBlockingQueue<>(1);
         BlockingQueue<Boolean> bondStoreResults = new LinkedBlockingQueue<>(1);
@@ -36,7 +76,7 @@ final class UsbHciProtocolHost extends ProtocolHost {
         BlockingQueue<byte[]> opticalCodes = new LinkedBlockingQueue<>(1);
         BlockingQueue<OutboundAppMessage> outboundAppMessages = new LinkedBlockingQueue<>(32);
         HalTransportSession session = null;
-        UsbBluetoothController controller = null;
+        BluetoothController controller = null;
         RandomAccessFile ownershipFile = null;
         FileLock ownershipLock = null;
         boolean operationalMode = false;
@@ -56,22 +96,25 @@ final class UsbHciProtocolHost extends ProtocolHost {
                         + "; modern Strategy 4 remains highest priority.");
             }
             operationalMode = invocation.operationalPairing != null;
-            ownershipFile = new RandomAccessFile(new File(lockDirectory, "usb-hci.lock"), "rw");
+            ownershipFile = new RandomAccessFile(new File(lockDirectory, lockFileName), "rw");
             ownershipLock = ownershipFile.getChannel().tryLock();
-            if (ownershipLock == null) throw new HostException("Another bridge session owns the USB adapter");
+            if (ownershipLock == null) {
+                throw new HostException("Another bridge session owns the " + transportLabel + " transport");
+            }
+            File filesDir = new File(System.getProperty("watch.files", lockDirectory.getAbsolutePath()));
             RootWifiNetworkReader.installPlatformReader(() -> {
-                throw new IOException("Wi-Fi credential sync needs root; join Wi-Fi on the Watch instead");
+                byte[] archive = BridgeWifiCredentialStore.readCurrentArchive(filesDir);
+                if (archive != null) return archive;
+                throw new IOException("No saved Wi-Fi credentials; enter Wi-Fi SSID and password in Companion");
             });
             HalCommandReader.start(stopRequested, pinInputs, bondStoreResults, pairingSessionStoreResults,
                     localIdentityRecords, localIdsPublicRecords, restoredPairingSessionRecords,
                     opticalCodes, outboundAppMessages);
             log("TARGET: manufacturer=" + Build.MANUFACTURER + " model=" + Build.MODEL
-                    + " sdk=" + Build.VERSION.SDK_INT + "; no-root USB HCI mode.");
+                    + " sdk=" + Build.VERSION.SDK_INT + "; " + modeDescription + ".");
             log("APP UID: uid=" + Process.myUid() + "; root not used.");
 
-            UsbDevice device = select(usb, deviceName);
-            log("USB BLUETOOTH ADAPTER: " + UsbBluetoothController.describe(device) + ".");
-            controller = new UsbBluetoothController(usb, device);
+            controller = controllerFactory.open();
             session = new HalTransportSession(controller, stopRequested, pinInputs, bondStoreResults,
                     pairingSessionStoreResults, localIdentityRecords, localIdsPublicRecords,
                     restoredPairingSessionRecords, outboundAppMessages, invocation.commit,
@@ -91,13 +134,13 @@ final class UsbHciProtocolHost extends ProtocolHost {
                 log("RESULT: STOPPED — operational session ended; setup replay attempted=false.");
             } else if (session.legacyPairingCompleted()) {
                 log("RESULT: PASS — [EXPERIMENTAL LEGACY] Apple Watch legacy pairing/reconnect milestone completed "
-                        + "over USB HCI (SMP bond + AWP2 session record persisted; secret bytes logged=false).");
+                        + "over " + transportLabel + " (SMP bond + AWP2 session record persisted; secret bytes logged=false).");
             } else if (invocation.commit && !session.setupCompleted()) {
                 exitStatus = 2;
                 log("RESULT: INCOMPLETE — transport returned before verified Watch setup and reconnect completion.");
             } else {
                 log("RESULT: PASS — pairing, LE Secure Connections OOB authentication, link encryption, "
-                        + "BT_CL handoff, IDS and setup barriers completed over USB HCI; "
+                        + "BT_CL handoff, IDS and setup barriers completed over " + transportLabel + "; "
                         + "continuity material persisted only as Android-Keystore AES-GCM ciphertext; "
                         + "secret bytes logged=false.");
             }
@@ -116,7 +159,9 @@ final class UsbHciProtocolHost extends ProtocolHost {
             log("RESULT: FAIL — " + error.getClass().getSimpleName() + ": " + safeMessage(error));
         } finally {
             if (session != null) session.cleanup();
-            if (controller != null) controller.close();
+            if (controller != null) {
+                try { controller.close(); } catch (Exception ignored) { }
+            }
             byte[] pending;
             while ((pending = localIdentityRecords.poll()) != null) Arrays.fill(pending, (byte) 0);
             while ((pending = localIdsPublicRecords.poll()) != null) Arrays.fill(pending, (byte) 0);

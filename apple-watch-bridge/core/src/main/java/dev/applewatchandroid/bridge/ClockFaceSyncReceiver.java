@@ -116,16 +116,7 @@ final class ClockFaceSyncReceiver {
                 if (state.records.size() <= state.highestSeenBatch) throw invalid("unresolved batch gap at END");
                 ClockFaceCollection collection = project(state);
                 collection.observedAt = receivedAt;
-                Map<String, Object> envelope = new LinkedHashMap<>();
-                envelope.put("pairing", pairing);
-                envelope.put("session", session);
-                envelope.put("collection", collection.encode());
-                byte[] encoded = AppleBinaryPropertyList.encode(envelope);
-                try {
-                    String snapshot = ClockFaceSyncJournal.sha256(encoded);
-                    ClockFaceSyncJournal.atomicWrite(directory.resolve(snapshot + ".snapshot"), encoded);
-                    state.snapshot = snapshot;
-                } finally { Arrays.fill(encoded, (byte) 0); }
+                state.snapshot = persistSnapshot(session, collection);
             }
             state.finishedSession = state.session;
             state.finishedAborted = aborted;
@@ -140,6 +131,75 @@ final class ClockFaceSyncReceiver {
     }
 
     synchronized ClockFaceCollection snapshot() throws IOException { return readSnapshot(readState().snapshot); }
+
+    /**
+     * Persists a Watch-accepted structural delta ({@code SELECT}, {@code REORDER},
+     * or {@code REMOVE}) immediately after the Watch's authenticated {@code END}
+     * response confirms commit without rollback or error, avoiding a slow full
+     * ZIP-archive reset download on every face switch.
+     */
+    synchronized ClockFaceCollection commitFastStructuralDelta(
+            ClockFaceDeltaPlan.Kind kind,
+            String faceId,
+            List<String> expectedOrder,
+            String expectedSelected,
+            long observedAt) throws IOException {
+        if (!ClockFaceDeltaPlan.isFastStructuralCommit(kind)) {
+            throw invalid("non-structural fast commit");
+        }
+        State state = readState();
+        ClockFaceCollection collection = readSnapshot(state.snapshot);
+        if (!collection.complete()) throw invalid("incomplete snapshot for fast delta");
+        switch (kind) {
+            case SELECT -> {
+                String id = NtkFacePayloadCodec.uuid(expectedSelected);
+                if (!collection.ordered.contains(id)) throw invalid("unknown selected face");
+                collection.selected = id;
+                collection.selectionKnown = true;
+            }
+            case REORDER -> {
+                if (expectedOrder == null || expectedOrder.size() != collection.ordered.size()) {
+                    throw invalid("invalid reorder list");
+                }
+                collection.ordered.clear();
+                collection.ordered.addAll(expectedOrder);
+                collection.orderKnown = true;
+            }
+            case REMOVE -> {
+                String id = NtkFacePayloadCodec.uuid(faceId);
+                collection.configurations.remove(id);
+                collection.archives.remove(id);
+                collection.packageDigests.remove(id);
+                collection.ordered.clear();
+                if (expectedOrder != null) collection.ordered.addAll(expectedOrder);
+                collection.orderKnown = true;
+                collection.selected = expectedSelected == null ? "" : NtkFacePayloadCodec.uuid(expectedSelected);
+                collection.selectionKnown = !collection.selected.isEmpty();
+            }
+            default -> throw invalid("unsupported fast commit");
+        }
+        collection.observedAt = Math.max(collection.observedAt + 1, observedAt);
+        state.snapshot = persistSnapshot(state.finishedSession, collection);
+        factsFingerprint = null;
+        cachedFacts = null;
+        saveState(state);
+        return collection;
+    }
+
+    private String persistSnapshot(String sessionId, ClockFaceCollection collection) throws IOException {
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("pairing", pairing);
+        envelope.put("session", sessionId);
+        envelope.put("collection", collection.encode());
+        byte[] encoded = AppleBinaryPropertyList.encode(envelope);
+        try {
+            String snapshot = ClockFaceSyncJournal.sha256(encoded);
+            ClockFaceSyncJournal.atomicWrite(directory.resolve(snapshot + ".snapshot"), encoded);
+            return snapshot;
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+        }
+    }
 
     /** Explicit owner-thread startup maintenance; constructing a read-only receiver never deletes files. */
     synchronized int compactJournal() throws IOException {

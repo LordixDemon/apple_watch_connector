@@ -17,6 +17,11 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
 final class ModernIdsSessionRunner {
     static final boolean WIRE_VERBOSE =
             "true".equalsIgnoreCase(System.getProperty("watch.wire.verbose"));
+    private static final int MAX_STALE_FLOW_SEEDS = 16;
+
+    static boolean isInternetRelayEnabled() {
+        return !"false".equalsIgnoreCase(System.getProperty("watch.internet.relay"));
+    }
     private final HalTransportSession session;
     NormalLinkIdsSessionBridge activeIdsBridge;
     IdsBootstrapState activeIdsBootstrap;
@@ -37,6 +42,7 @@ final class ModernIdsSessionRunner {
     UUID pigmentMirrorPair;
     ClockFaceDeltaSession clockFaceDelta;
     BridgeCommandCodec.Request clockFaceDeltaRequest;
+    BridgeCommandCodec.Request pendingSelectRequest;
     boolean clockFaceDeltaReadRequested;
     final BulletinTransportSession bulletinTransport = new BulletinTransportSession();
     final BulletinTransportSession bulletinSettingsTransport = new BulletinTransportSession();
@@ -61,6 +67,7 @@ final class ModernIdsSessionRunner {
     long lastPendingStallLogMs = -1L;
     long lastKeepalivePollMs = 0L;
     long lastTcpRetransmitMs;
+    long sessionAttachEpochMs;
     int ertmStallTxSeq = -1;
     int ertmStallSends;
     long ertmStallNextMs;
@@ -331,6 +338,11 @@ final class ModernIdsSessionRunner {
                             || seed.matchesAddresses(storedLocalD, storedRemoteD,
                                     storedLocalC, storedRemoteC)) matchingSeeds.add(seed);
                 }
+                if (matchingSeeds.size() > MAX_STALE_FLOW_SEEDS) {
+                    matchingSeeds.sort((a, b) -> Long.compare(b.lastSeenEpochMs, a.lastSeenEpochMs));
+                    matchingSeeds = new ArrayList<>(matchingSeeds.subList(0, MAX_STALE_FLOW_SEEDS));
+                }
+                sessionAttachEpochMs = System.currentTimeMillis();
                 ids.seedStaleFlows(matchingSeeds);
                 log("STALE FLOW STORE: seeded " + matchingSeeds.size()
                         + "; excluded incompatible address quartets="
@@ -408,7 +420,8 @@ final class ModernIdsSessionRunner {
                             pipe,
                             ids);
             ids = null;
-            if (!"false".equalsIgnoreCase(System.getProperty("watch.internet.relay"))) {
+            if (session.operationalPairingId == null
+                    && isInternetRelayEnabled()) {
                 bridge.enableInternetRelay(ProtocolHost::log);
             }
             if ("true".equalsIgnoreCase(System.getProperty("watch.airtraffic.enabled"))) {

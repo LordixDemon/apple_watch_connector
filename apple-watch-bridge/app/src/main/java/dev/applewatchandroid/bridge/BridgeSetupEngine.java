@@ -436,6 +436,7 @@ final class BridgeSetupEngine implements AutoCloseable {
             byte[] localIdentityRecord = null;
             byte[] idsPublicBundle = null;
             CarPlayBluetoothHandoffClient handoffClient = null;
+            android.os.ParcelFileDescriptor sharedHciFd = null;
             boolean handoffMayBePrepared = false;
             boolean handoffPrepared = false;
             boolean handoffResumed = false;
@@ -455,11 +456,14 @@ final class BridgeSetupEngine implements AutoCloseable {
                 idsPublicBundle = boundPublicBundle;
                 localIdentityRecord =
                         deriveStableLocalIdentityRecord();
-                // No-root mode: an attached USB adapter replaces the HAL lease, so
-                // stock Bluetooth may stay on and no CarPlay handoff is needed.
+                // No-root modes: prefer an attached USB adapter, then a native
+                // system shared HCI mux (stock Bluetooth ON, no root). Neither
+                // needs root or a CarPlay Bluetooth-off handoff.
                 String usbAdapter = UsbBluetoothAccess.attached(context)
                         ? UsbBluetoothAccess.requireAdapter(context, this::appendLog) : null;
-                if (usbAdapter == null) {
+                sharedHciFd = usbAdapter == null
+                        ? SharedHciAccess.tryOpen(context, this::appendLog) : null;
+                if (usbAdapter == null && sharedHciFd == null) {
                     int bluetoothState = stockBluetoothState();
                     CarPlayBluetoothHandoffClient.Status handoffStatus =
                             CarPlayBluetoothHandoffClient.Status
@@ -526,7 +530,7 @@ final class BridgeSetupEngine implements AutoCloseable {
                     if (replacedPair != null) retirePairForOpticalReplacement(replacedPair);
                     else if (encryptedPairingSessionFile.exists()) throw new IOException("A saved pair appeared before optical setup");
                 }
-                if (usbAdapter != null) {
+                if (usbAdapter != null || sharedHciFd != null) {
                     java.util.List<String> hostArgs = new java.util.ArrayList<>(java.util.List.of(
                             "--acknowledge-target", TARGET_ACK));
                     if (operationalPairing != null) {
@@ -539,7 +543,14 @@ final class BridgeSetupEngine implements AutoCloseable {
                     if (operationalPairing == null && effectiveStrategies.includesExperimental()) {
                         hostArgs.add("--strategies=" + effectiveStrategies.toCsv());
                     }
-                    process = UsbHostProcess.start(context, hostArgs.toArray(new String[0]), usbAdapter);
+                    if (usbAdapter != null) {
+                        process = UsbHostProcess.start(context, hostArgs.toArray(new String[0]), usbAdapter);
+                    } else {
+                        android.os.ParcelFileDescriptor fdToTransfer = sharedHciFd;
+                        sharedHciFd = null;
+                        process = UsbHostProcess.startSharedHci(
+                                context, hostArgs.toArray(new String[0]), fdToTransfer);
+                    }
                 } else {
                     String apk = context.getApplicationInfo().sourceDir;
                     String rootMain = handoffPrepared
@@ -775,6 +786,8 @@ final class BridgeSetupEngine implements AutoCloseable {
                         + ": "
                         + safeMessage(error));
             } finally {
+                SharedHciAccess.closeQuietly(sharedHciFd);
+                sharedHciFd = null;
                 if (handoffMayBePrepared
                         && !handoffResumed
                         && handoffClient != null) {

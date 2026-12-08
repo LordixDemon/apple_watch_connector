@@ -63,34 +63,103 @@ final class HealthInboundJournal {
         } finally { if (temporary != null) Files.deleteIfExists(temporary); wipe(record); }
     }
     /** Replay original metadata, including its original transport epoch. Never restage or delete it. */
-    synchronized int replay(Reader reader) throws IOException {
+    int replay(Reader reader) throws IOException {
         if (reader == null) throw new IllegalArgumentException("Missing Health inbox reader");
-        if (!Files.exists(directory)) return 0;
-        java.util.List<Path> records = new java.util.ArrayList<>();
-        long total = 0; int entries = 0;
-        try (var paths = Files.newDirectoryStream(directory)) {
-            for (Path path : paths) {
-                if (!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid Health inbox entry");
-                if (++entries > MAX_RECORDS || (total += Files.size(path)) > MAX_TOTAL_BYTES) {
-                    throw new IOException("Health inbox replay budget exceeded");
+        java.util.List<Path> records;
+        synchronized (this) {
+            if (!Files.exists(directory)) return 0;
+            records = new java.util.ArrayList<>();
+            long total = 0;
+            int entries = 0;
+            try (var paths = Files.newDirectoryStream(directory)) {
+                for (Path path : paths) {
+                    if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("Invalid Health inbox entry");
+                    }
+                    if (++entries > MAX_RECORDS || (total += Files.size(path)) > MAX_TOTAL_BYTES) {
+                        throw new IOException("Health inbox replay budget exceeded");
+                    }
+                    if (path.getFileName().toString().endsWith(".aoverc")) records.add(path);
                 }
-                if (path.getFileName().toString().endsWith(".aoverc")) records.add(path);
             }
         }
         records.sort(java.util.Comparator.comparing(path -> path.getFileName().toString()));
         int replayed = 0;
         for (Path path : records) {
-            if (Files.size(path) > HealthDataEventCodec.MAX_FRAME) throw new IOException("Oversized Health inbox record");
-            byte[] bytes = Files.readAllBytes(path);
+            byte[] bytes;
+            try {
+                if (!Files.exists(path)) continue;
+                if (Files.size(path) > HealthDataEventCodec.MAX_FRAME) {
+                    throw new IOException("Oversized Health inbox record");
+                }
+                bytes = Files.readAllBytes(path);
+            } catch (NoSuchFileException evictedConcurrently) {
+                continue;
+            }
             try (var event = HealthDataEventCodec.decode(bytes)) {
                 if (!pair.equals(event.pair) || !path.getFileName().toString().equals(event.messageId + ".aoverc")) {
                     throw new IOException("Health inbox record identity mismatch");
                 }
-                reader.accept(event); replayed++;
-            } catch (IllegalArgumentException invalid) { throw new IOException("Invalid Health inbox record",invalid); }
-            finally { wipe(bytes); }
+                reader.accept(event);
+                replayed++;
+            } catch (IllegalArgumentException invalid) {
+                throw new IOException("Invalid Health inbox record", invalid);
+            } finally {
+                wipe(bytes);
+            }
         }
         return replayed;
     }
+
+    /**
+     * Deletes a single staged inbox record after its observations have been durably
+     * persisted or its status response has been processed, keeping the inbox below
+     * {@link #MAX_RECORDS} across long-running live sessions.
+     */
+    synchronized boolean evictProcessed(UUID messageId) {
+        if (messageId == null || !Files.exists(directory)) return false;
+        Path target = directory.resolve(messageId + ".aoverc");
+        try {
+            if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                return Files.deleteIfExists(target);
+            }
+        } catch (IOException ignored) { }
+        return false;
+    }
+
+    /**
+     * Prunes the oldest staged {@code .aoverc} records (and stale {@code .tmp} leftovers)
+     * so the inbox remains under {@code keepMax} records when a device streams heavily.
+     */
+    synchronized int pruneOldest(int keepMax) {
+        if (keepMax < 0 || !Files.exists(directory)) return 0;
+        java.util.List<Path> records = new java.util.ArrayList<>();
+        int deleted = 0;
+        try (var paths = Files.newDirectoryStream(directory)) {
+            for (Path path : paths) {
+                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) continue;
+                String name = path.getFileName().toString();
+                if (name.endsWith(".tmp")) {
+                    if (Files.deleteIfExists(path)) deleted++;
+                } else if (name.endsWith(".aoverc")) {
+                    records.add(path);
+                }
+            }
+            if (records.size() <= keepMax) return deleted;
+            records.sort((a, b) -> {
+                try {
+                    return Files.getLastModifiedTime(a).compareTo(Files.getLastModifiedTime(b));
+                } catch (IOException ignored) {
+                    return a.getFileName().toString().compareTo(b.getFileName().toString());
+                }
+            });
+            int removeCount = records.size() - keepMax;
+            for (int i = 0; i < removeCount; i++) {
+                if (Files.deleteIfExists(records.get(i))) deleted++;
+            }
+        } catch (IOException ignored) { }
+        return deleted;
+    }
+
     private static void wipe(byte[] value) { if(value != null) Arrays.fill(value,(byte)0); }
 }
