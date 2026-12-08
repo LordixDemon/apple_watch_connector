@@ -37,7 +37,8 @@ internal object BridgeStateProjection {
         data.getString("deviceName")?.let { put("deviceName", it) }
         for (key in listOf("pairId", "pairState", "productType", "buildVersion", "connectionStatus",
                 "setupPhase", "discoveredProductType", "discoveredWatchOs", "activationTitle",
-                "activationMessage", "bridgeJournal", "identityError", "softwareUpdateJson")) {
+                "activationMessage", "bridgeJournal", "identityError", "softwareUpdateJson",
+                "savedWifiSsid")) {
             data.getString(key)?.let { put(key, it) }
         }
         for (key in listOf("identityKnown", "hasPair", "operationalEligible", "activationConfirmed",
@@ -129,6 +130,13 @@ internal object BridgeStateProjection {
         }
         if (data.containsKey("healthPresent")) put("healthPresent", data.getBoolean("healthPresent"))
         if (data.containsKey("healthObservedAt")) put("healthObservedAt", data.getLong("healthObservedAt"))
+        if (data.containsKey("healthSyncCompletedAtMs")) put("healthSyncCompletedAtMs", data.getLong("healthSyncCompletedAtMs"))
+        if (data.containsKey("liveHeartRateActive")) put("liveHeartRateActive", data.getBoolean("liveHeartRateActive"))
+        if (data.containsKey("liveHeartRateBpm")) put("liveHeartRateBpm", data.getDouble("liveHeartRateBpm"))
+        if (data.containsKey("liveHeartRateTimestampMs")) put("liveHeartRateTimestampMs", data.getLong("liveHeartRateTimestampMs"))
+        if (data.containsKey("liveHeartRateReceivedAtMs")) put("liveHeartRateReceivedAtMs", data.getLong("liveHeartRateReceivedAtMs"))
+        if (data.containsKey("liveHeartRateSpeculative")) put("liveHeartRateSpeculative", data.getBoolean("liveHeartRateSpeculative"))
+        data.getString("watchWorkoutTriggerStatus")?.let { put("watchWorkoutTriggerStatus", it) }
         data.getString("healthDashboardJson")?.let {
             if (it.length <= 131_072) put("healthDashboardJson", it)
         }

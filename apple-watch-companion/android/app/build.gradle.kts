@@ -32,10 +32,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     defaultConfig {
         applicationId = "dev.applewatchandroid.companion.apple_watch_companion"
         buildConfigField("boolean", "NATIVE_FACE_PROFILE_ISOLATED", "false")
@@ -59,7 +55,7 @@ android {
         externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     }
     testBuildType = "release"
-    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/opticalAssets"))
+    sourceSets.getByName("main").assets.directories.add(layout.buildDirectory.dir("generated/opticalAssets").get().asFile.path)
 
     buildTypes {
         // Opt-in measurement app keeps the installed Companion and its drafts.
@@ -91,6 +87,12 @@ if (enableOpticalAssetGeneration) {
     logger.lifecycle("Using prebuilt optical asset; building native optical_reader library")
 } else {
     logger.lifecycle("Skipping optical reader/asset build: pinOnly=$pinOnlyBuild hasOpticalInputs=$hasOpticalInputs hasPrebuiltOpticalAsset=$hasPrebuiltOpticalAsset")
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
 }
 
 flutter {

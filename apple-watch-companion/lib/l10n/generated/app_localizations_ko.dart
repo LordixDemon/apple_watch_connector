@@ -2160,4 +2160,259 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get forgetSavedWatchAction => '제거';
+
+  @override
+  String get customFaceStudioTitle => '커스텀 페이스 스튜디오';
+
+  @override
+  String get customFaceStudioSubtitle => '3D 심도 레이어, 베젤, 사진 및 라이브 만화경';
+
+  @override
+  String get customFaceStudioNew => '커스텀 페이스 만들기';
+
+  @override
+  String get customFaceEnginePhotos3d => '3D 심도 페이스';
+
+  @override
+  String get customFaceEngineKaleidoscope => '라이브 만화경';
+
+  @override
+  String get customFaceTabPresets => '프리셋';
+
+  @override
+  String get customFaceTabBackdrop => '배경';
+
+  @override
+  String get customFaceTabLayers => '베젤 & 3D';
+
+  @override
+  String get customFaceTabClock => '시계';
+
+  @override
+  String get customFaceTabMotion => '모션';
+
+  @override
+  String get customFaceTabComplications => '컴플리케이션';
+
+  @override
+  String get customFaceDepthOverClock => '시간 앞에 배치 (3D)';
+
+  @override
+  String get customFaceDepthBadge => '3D 심도 활성';
+
+  @override
+  String get customFaceSavedDrafts => '내 커스텀 디자인';
+
+  @override
+  String get customFaceSaveDraft => '초안 저장';
+
+  @override
+  String get customFaceDraftSaved => '내 커스텀 디자인에 저장됨';
+
+  @override
+  String get customFaceExportPackage => '.watchface 내보내기';
+
+  @override
+  String get customFaceExported => '.watchface 패키지 내보냄';
+
+  @override
+  String get customFaceAddToWatch => 'Apple Watch에 설치';
+
+  @override
+  String get customFaceConnectToInstall =>
+      '설치하려면 워치를 연결하세요 (저장 및 내보내기는 오프라인 가능)';
+
+  @override
+  String get customFacePickPhoto => '사진 선택';
+
+  @override
+  String get customFaceAddText => '텍스트 추가';
+
+  @override
+  String get customFaceAddEmblem => '엠블럼 추가';
+
+  @override
+  String get customFaceDragHint => '워치 화면에서 직접 드래그해 이동';
+
+  @override
+  String get customFaceCrownPreview => 'Digital Crown 회전 미리보기';
+
+  @override
+  String get customFaceUndo => '실행 취소';
+
+  @override
+  String get customFaceRedo => '다시 실행';
+
+  @override
+  String get customFaceSurpriseMe => '랜덤 디자인';
+
+  @override
+  String get customFaceRemixImport => '.watchface 리믹스';
+
+  @override
+  String get customFaceAutoTheme => '사진 자동 테마';
+
+  @override
+  String get customFaceDepthBrush => '3D 심도 브러시';
+
+  @override
+  String get customFaceBrushErase => '지우개';
+
+  @override
+  String get customFaceBrushClear => '마스크 지우기';
+
+  @override
+  String get customFaceBrushHint => '사진 위를 직접 칠해 피사체를 시계 앞으로 띄우세요';
+
+  @override
+  String get customFaceAddSticker => 'PNG 스티커';
+
+  @override
+  String get customFaceMotionLive => '라이브 모션 (손목 올릴 때)';
+
+  @override
+  String get customFaceMotionImportVideo => '비디오 가져오기';
+
+  @override
+  String get customFaceMotionGenerate => '배경 애니메이션 생성';
+
+  @override
+  String get customFaceMotionActive => '라이브 모션 활성';
+
+  @override
+  String get customFaceAllWatchColors => '전체 186개 watchOS 색상';
+
+  @override
+  String get customFaceStyleColor => '필터 색상';
+
+  @override
+  String get customFaceNumerals => '숫자 표기 (15)';
+
+  @override
+  String get customFaceAotBrightness => '상시 표시 밝기';
+
+  @override
+  String get customFaceComplicationPods => '위젯 프레임 포드';
+
+  @override
+  String get customFaceSlides => '앨범 슬라이드';
+
+  @override
+  String get customFaceAddSlide => '슬라이드 추가';
+
+  @override
+  String get customFaceLayerStack => '레이어 스택';
+
+  @override
+  String get wifiCredentialsTitle => '워치용 Wi-Fi';
+
+  @override
+  String get wifiCredentialsHint =>
+      'WPA2 Wi-Fi 이름과 비밀번호를 입력하세요. Bridge가 Android Keystore에 암호화하여 저장하고 설정 및 동기화 시 워치로 전송합니다.';
+
+  @override
+  String get wifiSsidPlaceholder => 'Wi-Fi 이름 (SSID)';
+
+  @override
+  String get wifiPasswordPlaceholder => '비밀번호 (8–63자)';
+
+  @override
+  String get wifiSendToWatch => '저장 후 워치로 전송';
+
+  @override
+  String get wifiSaveForSetup => 'Wi-Fi 저장';
+
+  @override
+  String get wifiSendExisting => '저장된 / 휴대폰 Wi-Fi 전송';
+
+  @override
+  String get wifiClearSaved => '저장된 Wi-Fi 삭제';
+
+  @override
+  String wifiSavedSubtitle(String ssid) {
+    return '저장됨: $ssid';
+  }
+
+  @override
+  String get wifiSavedHint =>
+      'Wi-Fi가 Bridge에 암호화되어 저장되었습니다. 워치 설정 또는 연결 시 자동으로 전송됩니다.';
+
+  @override
+  String get wifiClearedHint => '저장된 Wi-Fi 정보가 Bridge에서 삭제되었습니다.';
+
+  @override
+  String get wifiInvalidPasswordHint =>
+      '네트워크 이름(1–32바이트)과 ASCII WPA2 비밀번호(8–63자)를 입력하세요.';
+
+  @override
+  String get searchSettings => '설정 검색';
+
+  @override
+  String get searchSettingsNoMatches => '일치하는 설정 없음';
+
+  @override
+  String get healthTab => '건강';
+
+  @override
+  String get fitnessMode => '피트니스';
+
+  @override
+  String get healthMode => '건강';
+
+  @override
+  String get healthCategories => '건강 카테고리';
+
+  @override
+  String get pinnedSection => '고정됨';
+
+  @override
+  String get trendsSection => '추세';
+
+  @override
+  String get sleepScoreLabel => '수면 점수';
+
+  @override
+  String get stepCountLabel => '걸음 수';
+
+  @override
+  String get stepDistanceLabel => '이동 거리';
+
+  @override
+  String get newFacesHeroTitle => '새로운 시계 페이스';
+
+  @override
+  String get newFacesHeroSubtitle => '최신 Apple Watch 페이스.';
+
+  @override
+  String get watchInfoTitle => '시계 정보';
+
+  @override
+  String get addWatchAction => '시계 추가';
+
+  @override
+  String get currentFaceBadge => '현재 시계 페이스';
+
+  @override
+  String get faceColorsTitle => '페이스 색상';
+
+  @override
+  String get heartCategory => '심장';
+
+  @override
+  String get sleepCategory => '수면';
+
+  @override
+  String get vitalsCategory => '활력 징후';
+
+  @override
+  String get workoutsCategory => '운동';
+
+  @override
+  String get ultraCategory => 'Ultra 및 퍼포먼스';
+
+  @override
+  String get activityDetailTitle => '활동 링';
+
+  @override
+  String get viewAllFaces => '모두 보기';
 }

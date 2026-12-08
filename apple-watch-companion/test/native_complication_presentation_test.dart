@@ -213,6 +213,24 @@ void main() {
         'Received location',
       );
       expect(jsonEncode(value), before);
+      expect(
+        names.title({
+          'descriptor': {
+            'containerBundleIdentifier': 'com.apple.findmy.finddevices',
+            'extensionBundleIdentifier':
+                'com.apple.findmy.finddevices.FindDevicesWidgetExtension',
+            'kind': 'com.apple.findmy.finddevices.widget',
+          },
+        }),
+        'Find Devices',
+      );
+      expect(
+        names.title({
+          'bundle app identifier': 'com.apple.NanoSleep.watchkitapp',
+          'bundle identifier': 'com.apple.NanoSleepComplication',
+        }),
+        'Sleep',
+      );
     },
   );
   test('Opaque JSON is never shown as a fallback title', () {

@@ -51,7 +51,10 @@ final class WatchFeatures {
     'setNativeMonogram' => 'nativeFaces',
     'setWatchSetting' => 'watchSettings',
     'refreshWatchState' => 'telemetry',
-    'pullHealth' => 'health',
+    'pullHealth' ||
+    'startLiveHeartRate' ||
+    'stopLiveHeartRate' ||
+    'triggerHeartRateMeasurement' => 'health',
     'querySoftwareUpdate' ||
     'checkSoftwareUpdate' ||
     'downloadSoftwareUpdate' ||

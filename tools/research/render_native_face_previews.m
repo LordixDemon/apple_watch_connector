@@ -4,6 +4,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <dlfcn.h>
 #import "native_face_layer_inspection.h"
+#import "native_face_bundle_enumeration.h"
 
 // Build-time renderer only. No paired device, Replicator or Watch collection API.
 static id get(id object, NSString *name) {
@@ -86,18 +87,11 @@ int main(int argc, const char **argv) {
             @"AppleLanguages": @[@"en"], @"AppleLocale": @"en_US"} forName:NSArgumentDomain];
         if (!dlopen("/System/Library/PrivateFrameworks/NanoTimeKit.framework/NanoTimeKit", RTLD_NOW)) return 3;
         id device = get(NSClassFromString(@"CLKDevice"), @"currentDevice");
-        NSMutableDictionary *bundles = NSMutableDictionary.dictionary;
-        void (^observe)(id) = ^(id bundle) {
-            id face = ((id (*)(id, SEL, id))objc_msgSend)(bundle,
-                NSSelectorFromString(@"defaultFaceForDevice:"), device);
-            NSDictionary *json = face ? get(face, @"JSONObjectRepresentation") : nil;
-            NSString *family = json[@"bundle id"] ? [@"bundle:" stringByAppendingString:json[@"bundle id"]]
-                : json[@"face type"] ? [@"type:" stringByAppendingString:json[@"face type"]] : nil;
-            if (family) bundles[family] = bundle;
-        };
-        ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(
-            get(NSClassFromString(@"NTKFaceBundleManager"), @"sharedManager"),
-            NSSelectorFromString(@"enumerateFaceBundlesOnDevice:includingLegacy:withBlock:"), device, YES, observe);
+        NSMutableDictionary *factories = NSMutableDictionary.dictionary;
+        ntkSimEnumerateAllFaces(device, ^(NSString *family, id bundle, NSString *titleFallback, id (^makeFace)(void)) {
+            (void)bundle; (void)titleFallback;
+            factories[family] = [makeFace copy];
+        });
         if (deviceMasks) {
             if (![NSProcessInfo.processInfo.environment[@"SIMULATOR_ROOT"] length]) return 8;
             Method method = class_getClassMethod(NSClassFromString(@"NTKCollieFaceView"),
@@ -130,15 +124,15 @@ int main(int argc, const char **argv) {
                 NSString *key = row[@"key"], *family = row[@"family"];
                 if (![requested isKindOfClass:NSDictionary.class] || ![key isKindOfClass:NSString.class]
                         || ![hex numberOfMatchesInString:key options:0 range:NSMakeRange(0, key.length)]
-                        || requested[@"customData"] || requested[@"resource directory"]
+                        || !ntkSimIsAllowedStaticCustomData(requested) || requested[@"resource directory"]
                         || requested[@"complications"] || (requested[@"customization"] &&
                             ![requested[@"customization"] isKindOfClass:NSDictionary.class])) return 4;
                 NSString *requestedFamily = requested[@"bundle id"]
                     ? [@"bundle:" stringByAppendingString:requested[@"bundle id"]]
                     : requested[@"face type"] ? [@"type:" stringByAppendingString:requested[@"face type"]] : nil;
                 if (![family isEqual:requestedFamily]) return 4;
-                id face = ((id (*)(id, SEL, id))objc_msgSend)(bundles[family],
-                    NSSelectorFromString(@"defaultFaceForDevice:"), device);
+                id (^makeFace)(void) = factories[family];
+                id face = makeFace ? makeFace() : nil;
                 if (!face || get(face, @"resourceDirectory")) {
                     [rejections addObject:@{@"key": key, @"family": family,
                         @"reason": face ? @"resource-required" : @"native-face-unavailable"}];

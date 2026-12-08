@@ -5,13 +5,17 @@ import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/native_face_options.dart';
 import '../../services/optical/optical_reader.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/bluetooth_adapter_section.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/ios_nav_bar.dart';
+import '../../widgets/liquid_glass/ios26_controls.dart';
 import '../../widgets/watch_connection_card.dart';
 import '../../widgets/watch_setup_panel.dart';
 import '../face_gallery/native_face_preview.dart';
+import '../my_watch/about_device_screen.dart';
 import 'optical_pairing_lab_screen.dart';
 import 'watch_diagnostics_screen.dart';
 import 'widgets/connection_action_section.dart';
@@ -102,15 +106,44 @@ class WatchConnectionScreen extends StatelessWidget {
     BuildContext context,
     WatchConnectionProvider connection,
   ) async {
-    final status = await connection.command('syncWifi');
+    final state = connection.state;
+    final canSendNow = state.connected && state.operationalEligible;
+    final choice = await showWifiCredentialsDialog(
+      context,
+      initialSsid: state.savedWifiSsid,
+      canSendNow: canSendNow,
+      hasSaved: state.savedWifiSsid.isNotEmpty,
+    );
+    if (choice == null || !context.mounted) return;
+    final status = switch (choice) {
+      WifiCredentialsSaveAndSend(:final ssid, :final password) =>
+        canSendNow
+            ? await connection.command('syncWifi', {
+                'ssid': ssid,
+                'password': password,
+              })
+            : await connection.command('saveWifiCredentials', {
+                'ssid': ssid,
+                'password': password,
+              }),
+      WifiCredentialsSendExisting() => await connection.command('syncWifi'),
+      WifiCredentialsClear() => await connection.command(
+        'saveWifiCredentials',
+        {'clear': true},
+      ),
+    };
     if (context.mounted) {
-      await showWifiSyncReceiptDialog(context, queued: status == 'QUEUED');
+      await showWifiSyncReceiptDialog(context, status: status);
     }
   }
 
-  ({Widget? preview, int? batteryLevel, bool? isCharging}) _optionalWatchVisuals(
-    BuildContext context,
-  ) {
+  ({
+    Widget? preview,
+    int? batteryLevel,
+    bool? isCharging,
+    bool hasWatchProvider,
+  })
+  _optionalWatchVisuals(BuildContext context) {
     try {
       final slice = context.select<
         WatchProvider,
@@ -143,7 +176,7 @@ class WatchConnectionScreen extends StatelessWidget {
         if (selectedFace != null && profile != null) {
           preview = NativeFacePreview(
             template: profile,
-            width: 38,
+            width: 40,
             configuration: selectedFace.configuration,
             fallbackToDefault: false,
           );
@@ -153,9 +186,15 @@ class WatchConnectionScreen extends StatelessWidget {
         preview: preview,
         batteryLevel: slice.batteryLevel,
         isCharging: slice.isCharging,
+        hasWatchProvider: true,
       );
     } on ProviderNotFoundException {
-      return (preview: null, batteryLevel: null, isCharging: null);
+      return (
+        preview: null,
+        batteryLevel: null,
+        isCharging: null,
+        hasWatchProvider: false,
+      );
     }
   }
 
@@ -205,117 +244,130 @@ class WatchConnectionScreen extends StatelessWidget {
 
     final canOpticalPair =
         enabled && !state.busy && !state.connected && state.bluetoothPermission;
-    final canSyncWifi =
-        enabled && state.connected && state.operationalEligible;
+    final canSyncWifi = enabled && state.wifiAvailable;
 
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
+      navigationBar: iosNavigationBar(title: s.allWatches),
       child: CustomScrollView(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
         slivers: [
-          CupertinoSliverNavigationBar(
-            largeTitle: Text(s.allWatches),
-            backgroundColor: IosColors.barBackground,
-            border: const Border(
-              bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(height: 10),
-                BluetoothAdapterSection(connection: connection),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: WatchConnectionCard(
-                    state: state,
-                    activeFacePreview: visuals.preview,
-                    batteryLevel: visuals.batteryLevel,
-                    isCharging: visuals.isCharging,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                ConnectionStatusNotices(
-                  connection: connection,
-                  enabled: enabled,
-                ),
-                if (showSetupPanel) ...[
-                  const SizedBox(height: 16),
+          SliverSafeArea(
+            bottom: false,
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 12),
+                  BluetoothAdapterSection(connection: connection),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: WatchSetupPanel(connection: connection),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: CompanionSpacing.pageInset,
+                    ),
+                    child: WatchConnectionCard(
+                      state: state,
+                      showSelectedCheckmark: state.hasPair,
+                      onInfoTap: state.hasPair && visuals.hasWatchProvider
+                          ? () => Navigator.of(context).push(
+                              CupertinoPageRoute(
+                                builder: (_) => const AboutDeviceScreen(),
+                              ),
+                            )
+                          : null,
+                      activeFacePreview: visuals.preview,
+                      batteryLevel: visuals.batteryLevel,
+                      isCharging: visuals.isCharging,
+                    ),
                   ),
-                ],
-                const SizedBox(height: 18),
-                ConnectionPrimaryActionSection(
-                  connection: connection,
-                  enabled: enabled,
-                  onConfirmSetup: () => _confirm(context, connection),
-                  onResumeSync: () => _resumeSync(context, connection),
-                ),
-                if (showLegacyToggle)
+                  const SizedBox(height: 10),
+                  ConnectionStatusNotices(
+                    connection: connection,
+                    enabled: enabled,
+                  ),
+                  if (showSetupPanel) ...[
+                    const SizedBox(height: 16),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: CompanionSpacing.pageInset,
+                      ),
+                      child: WatchSetupPanel(connection: connection),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  ConnectionPrimaryActionSection(
+                    connection: connection,
+                    enabled: enabled,
+                    onConfirmSetup: () => _confirm(context, connection),
+                    onResumeSync: () => _resumeSync(context, connection),
+                  ),
+                  if (showLegacyToggle)
+                    IosListSection(
+                      children: [
+                        IosListTile(
+                          title: s.includeLegacyWatches,
+                          subtitle: s.includeLegacyWatchesSubtitle,
+                          showChevron: false,
+                          trailing: Ios26Switch(
+                            key: const ValueKey(
+                              'include-legacy-strategies-switch',
+                            ),
+                            value: connection.includeLegacyStrategies,
+                            onChanged: enabled
+                                ? connection.setIncludeLegacyStrategies
+                                : null,
+                          ),
+                        ),
+                      ],
+                    ),
                   IosListSection(
                     children: [
-                      IosListTile(
-                        title: s.includeLegacyWatches,
-                        subtitle: s.includeLegacyWatchesSubtitle,
-                        showChevron: false,
-                        trailing: CupertinoSwitch(
-                          key: const ValueKey(
-                            'include-legacy-strategies-switch',
-                          ),
-                          value: connection.includeLegacyStrategies,
-                          activeTrackColor: IosColors.systemGreen,
-                          onChanged: enabled
-                              ? connection.setIncludeLegacyStrategies
+                      if (connection.platform.opticalPairing)
+                        IosListTile(
+                          icon: CupertinoIcons.camera_fill,
+                          iconBackgroundColor: IosColors.systemOrange,
+                          title: s.opticalPairWithCamera,
+                          enabled: canOpticalPair,
+                          onTap: canOpticalPair ? () => _scan(context) : null,
+                        ),
+                      if (state.wifiAvailable)
+                        IosListTile(
+                          icon: CupertinoIcons.wifi,
+                          iconBackgroundColor: IosColors.systemBlue,
+                          title: s.syncCurrentWifi,
+                          subtitle: state.savedWifiSsid.isNotEmpty
+                              ? s.wifiSavedSubtitle(state.savedWifiSsid)
                               : null,
+                          enabled: canSyncWifi,
+                          onTap: canSyncWifi
+                              ? () => _syncWifi(context, connection)
+                              : null,
+                        ),
+                      IosListTile(
+                        icon: CupertinoIcons.waveform_path_ecg,
+                        iconBackgroundColor: IosColors.systemGray,
+                        title: s.watchDiagnostics,
+                        onTap: () => Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => const WatchDiagnosticsScreen(),
+                          ),
                         ),
                       ),
                     ],
                   ),
-                IosListSection(
-                  children: [
-                    if (connection.platform.opticalPairing)
-                      IosListTile(
-                        icon: CupertinoIcons.camera_fill,
-                        iconBackgroundColor: IosColors.systemOrange,
-                        title: s.opticalPairWithCamera,
-                        enabled: canOpticalPair,
-                        onTap: canOpticalPair ? () => _scan(context) : null,
-                      ),
-                    if (state.wifiAvailable)
-                      IosListTile(
-                        icon: CupertinoIcons.wifi,
-                        iconBackgroundColor: IosColors.systemBlue,
-                        title: s.syncCurrentWifi,
-                        enabled: canSyncWifi,
-                        onTap: canSyncWifi
-                            ? () => _syncWifi(context, connection)
-                            : null,
-                      ),
-                    IosListTile(
-                      icon: CupertinoIcons.waveform_path_ecg,
-                      iconBackgroundColor: IosColors.systemGray,
-                      title: s.watchDiagnostics,
-                      onTap: () => Navigator.of(context).push(
-                        CupertinoPageRoute(
-                          builder: (_) => const WatchDiagnosticsScreen(),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                SavedWatchSection(
-                  state: state,
-                  enabled: enabled,
-                  onForgetWatch: () => _confirmUnpair(context, connection),
-                ),
-              ],
+                  SavedWatchSection(
+                    state: state,
+                    enabled: enabled,
+                    onForgetWatch: () => _confirmUnpair(context, connection),
+                  ),
+                ],
+              ),
             ),
           ),
           const SliverSafeArea(
             top: false,
-            sliver: SliverToBoxAdapter(child: SizedBox(height: 32)),
+            sliver: SliverToBoxAdapter(child: SizedBox(height: 36)),
           ),
         ],
       ),

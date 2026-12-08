@@ -139,7 +139,8 @@ final class WatchConnectionState {
       discoveredProductType,
       discoveredWatchOs,
       journal,
-      backendError;
+      backendError,
+      savedWifiSsid;
   final int? challengeId;
   final String challengeTitle, challengeMessage;
   final List<String> challengeFields;
@@ -166,6 +167,7 @@ final class WatchConnectionState {
     this.pairingAvailable = true,
     this.discoveryAvailable = false,
     this.wifiAvailable = true,
+    this.savedWifiSsid = '',
     this.bluetoothLink = false,
     this.backendError = '',
     this.pairId = '',
@@ -224,6 +226,7 @@ final class WatchConnectionState {
     pairingAvailable: data['pairingAvailable'] != false,
     discoveryAvailable: data['discoveryAvailable'] == true,
     wifiAvailable: data['wifiAvailable'] != false,
+    savedWifiSsid: data['savedWifiSsid'] as String? ?? '',
     bluetoothLink: data['bluetoothLink'] == true,
     adapterSelectionAvailable: data['adapterSelectionAvailable'] == true,
     adapterSelectionBusy: data['adapterSelectionBusy'] == true,
@@ -377,6 +380,7 @@ final class WatchConnectionState {
           pairingAvailable == other.pairingAvailable &&
           discoveryAvailable == other.discoveryAvailable &&
           wifiAvailable == other.wifiAvailable &&
+          savedWifiSsid == other.savedWifiSsid &&
           bluetoothLink == other.bluetoothLink &&
           pairId == other.pairId &&
           productType == other.productType &&

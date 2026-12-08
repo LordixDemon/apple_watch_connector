@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import "native_face_bundle_enumeration.h"
 
 // Read-only research tool, compiled for watchOS Simulator. It never opens a transport,
 // changes a face collection, or creates a production template from guessed fields.
@@ -26,20 +27,30 @@ int main(void) {
             id manager = send0(NSClassFromString(@"NTKFaceBundleManager"), @"sharedManager");
             if (!device || !manager) { fprintf(stderr, "Native simulator device unavailable\n"); return 2; }
             NSMutableArray *rows = [NSMutableArray array];
-            void (^observe)(id) = ^(id bundle) {
+            ntkSimEnumerateAllFaces(device, ^(NSString *enumFamily, id bundle, NSString *titleFallback, id (^makeFace)(void)) {
+                (void)enumFamily;
                 @try {
-                    id face = send1(bundle, @"defaultFaceForDevice:", device);
+                    id face = makeFace();
                     if (!face) return;
                     id slots = send0(face, @"_complicationSlotDescriptors");
                     NSMutableDictionary *families = [NSMutableDictionary dictionary];
                     if ([slots isKindOfClass:NSDictionary.class]) {
                         for (NSString *slot in slots) {
-                            id descriptor = slots[slot];
-                            id ranked = send0(descriptor, @"familiesRankedList");
-                            if ([ranked isKindOfClass:NSArray.class]) families[slot] = ranked;
-                            // Clear only the transient prototype: never ship simulator-specific intents.
                             ((void (*)(id, SEL, id, id))objc_msgSend)(face,
                                 NSSelectorFromString(@"setComplication:forSlot:"), nil, slot);
+                        }
+                        for (NSString *slot in slots) {
+                            id descriptor = slots[slot];
+                            id ranked = send0(descriptor, @"familiesRankedList");
+                            // Resolve the exact JSON wire key for this complication slot.
+                            ((void (*)(id, SEL, id, id))objc_msgSend)(face,
+                                NSSelectorFromString(@"setComplication:forSlot:"),
+                                send0(NSClassFromString(@"NTKComplication"), @"calendarTimelineComplication"), slot);
+                            NSDictionary *probeJson = send0(face, @"JSONObjectRepresentation");
+                            NSString *wireKey = [probeJson[@"complications"] allKeys].firstObject ?: slot;
+                            ((void (*)(id, SEL, id, id))objc_msgSend)(face,
+                                NSSelectorFromString(@"setComplication:forSlot:"), nil, slot);
+                            if ([ranked isKindOfClass:NSArray.class]) families[wireKey] = ranked;
                         }
                     }
                     // Some native defaults serialize a legacy token until they
@@ -105,9 +116,12 @@ int main(void) {
                             NSSelectorFromString(@"selectOption:forCustomEditMode:slot:"), original, mode, nil);
                     }
                     BOOL resources = ((BOOL (*)(id, SEL))objc_msgSend)(face, NSSelectorFromString(@"shouldIncludeResourceDirectoryForSharing"));
+                    NSString *title = bundle ? (send1(bundle, @"galleryTitleForDevice:", device) ?: @"")
+                        : ([face respondsToSelector:NSSelectorFromString(@"name")] ? (send0(face, @"name") ?: @"") : @"");
+                    if (!title.length && titleFallback.length) title = titleFallback;
                     NSMutableDictionary *row = [@{
-                        @"bundle": send0([bundle class], @"identifier") ?: @"",
-                        @"title": send1(bundle, @"galleryTitleForDevice:", device) ?: @"",
+                        @"bundle": bundle ? (send0([bundle class], @"identifier") ?: @"") : @"",
+                        @"title": title,
                         @"configuration": config,
                         @"requiresResources": @(resources),
                         @"slotFamilies": families,
@@ -121,9 +135,7 @@ int main(void) {
                 } @catch (NSException *exception) {
                     fprintf(stderr, "Bundle unavailable: %s\n", exception.reason.UTF8String);
                 }
-            };
-            ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(manager,
-                NSSelectorFromString(@"enumerateFaceBundlesOnDevice:includingLegacy:withBlock:"), device, YES, observe);
+            });
             NSError *error = nil;
             NSData *json = [NSJSONSerialization dataWithJSONObject:rows options:NSJSONWritingPrettyPrinted error:&error];
             if (!json) { fprintf(stderr, "Native JSON unavailable: %s\n", error.localizedDescription.UTF8String); return 3; }

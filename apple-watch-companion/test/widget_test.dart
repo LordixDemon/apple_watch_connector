@@ -15,6 +15,8 @@ import 'package:apple_watch_companion/services/watch_face_catalog.dart';
 import 'package:apple_watch_companion/services/watch_face_codec.dart';
 import 'package:http/http.dart' as http;
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
+import 'package:apple_watch_companion/widgets/ios_nav_bar.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'package:apple_watch_companion/widgets/watch_face_view.dart';
 
 class _MockHttpClient extends http.BaseClient {
@@ -90,12 +92,12 @@ void main() {
     await tester.tap(find.text('Все часы'));
     await tester.pumpAndSettle();
     expect(find.text('Bridge недоступен'), findsOneWidget);
-    await tester.tap(find.byType(CupertinoNavigationBarBackButton));
+    await tester.tap(find.byType(LiquidGlassBackButton));
     await tester.pumpAndSettle();
 
     await tester.tap(
       find.descendant(
-        of: find.byType(CupertinoTabBar),
+        of: find.byType(LiquidGlassTabBar),
         matching: find.text("Циферблаты"),
       ),
     );
@@ -168,13 +170,13 @@ void main() {
     await tester.tap(find.text('All Watches'));
     await tester.pumpAndSettle();
     expect(find.text('Bridge is unavailable'), findsOneWidget);
-    await tester.tap(find.byType(CupertinoNavigationBarBackButton));
+    await tester.tap(find.byType(LiquidGlassBackButton));
     await tester.pumpAndSettle();
 
     // Switch to Face Gallery tab
     await tester.tap(
       find.descendant(
-        of: find.byType(CupertinoTabBar),
+        of: find.byType(LiquidGlassTabBar),
         matching: find.text("Face Gallery"),
       ),
     );

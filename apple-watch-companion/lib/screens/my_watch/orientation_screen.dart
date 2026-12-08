@@ -1,9 +1,11 @@
-import '../../l10n/strings.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
+import '../../l10n/strings.dart';
 import '../../models/native_watch_settings.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_nav_bar.dart';
+import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import '../../widgets/native_watch_settings_panel.dart';
 
 class OrientationScreen extends StatelessWidget {
@@ -15,30 +17,24 @@ class OrientationScreen extends StatelessWidget {
       (p) => p.nativeSettings,
     );
     final setWatchSetting = context.read<WatchProvider>().setWatchSetting;
+    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
-      navigationBar: CupertinoNavigationBar(
-        backgroundColor: IosColors.barBackground,
-        border: const Border(
-          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
-        ),
-        middle: Text(
-          s.orientationTime,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+      navigationBar: iosNavigationBar(
+        title: s.orientationTime,
         previousPageTitle: s.general,
       ),
-      child: SafeArea(
-        child: ListView(
-          children: [
-            const SizedBox(height: 12),
-            NativeWatchSettingsPanel(
-              settings: settings,
-              onChange: setWatchSetting,
-            ),
-          ],
+      child: ListView(
+        padding: EdgeInsets.only(
+          top: MediaQuery.paddingOf(context).top + 66,
+          bottom: bottomClearance,
         ),
+        children: [
+          NativeWatchSettingsPanel(
+            settings: settings,
+            onChange: setWatchSetting,
+          ),
+        ],
       ),
     );
   }

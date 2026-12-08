@@ -24,7 +24,7 @@ void main() {
         (profile) => profile.title('en') == 'Lunar',
       );
       expect(lunar.editSection('content')!.vertical, true);
-      expect(profiles.expand((profile) => profile.editSections), hasLength(68));
+      expect(profiles.expand((profile) => profile.editSections), hasLength(73));
       for (final profile in profiles) {
         for (final section in profile.editSections) {
           expect(profile.options[section.field], containsAll(section.values));
@@ -144,7 +144,7 @@ void main() {
       final first = NativeFaceGallery.load();
       expect(identical(first, NativeFaceGallery.load()), isTrue);
       final templates = await first;
-      expect(templates.length, 50);
+      expect(templates.length, 56);
       expect(templates.map((v) => v.family).toSet().length, templates.length);
       expect(
         templates.map((v) => v.previewAsset).toSet().length,
@@ -169,12 +169,15 @@ void main() {
         final config = NativeWatchFaceArchive.configuration(template.package());
         expect(NativeWatchFaceArchive.familyIdentity(config), template.family);
         expect(config, jsonDecode(template.configurationJson));
-        for (final key in [
-          'complications',
-          'resource directory',
-          'customData',
-        ]) {
+        for (final key in ['complications', 'resource directory']) {
           expect(config.containsKey(key), isFalse);
+        }
+        if (template.family == 'bundle:com.apple.NTKAkitaFaceBundle') {
+          final customData = config['customData'] as Map;
+          expect(customData.keys, ['morphConfig']);
+          expect(customData['morphConfig'], isA<String>());
+        } else {
+          expect(config.containsKey('customData'), isFalse);
         }
         final defaults = config['customization'] as Map? ?? const {};
         for (final field in template.options.keys) {
@@ -199,6 +202,51 @@ void main() {
         'Modular Ultra',
       );
       expect(templates.any((v) => v.family.startsWith('type:')), isTrue);
+      // Verify newly unlocked watchOS 26.2 resource-free families & localization
+      const expectedNew = {
+        'type:blackcomb': ('Meridian', 'Меридиан'),
+        'type:whistler-subdials': ('Modular Compact', 'Модули (компактный)'),
+        'bundle:com.apple.NTKAkitaFaceBundle': ('Artist', 'Творчество'),
+        'bundle:com.apple.NTKEsterbrookFaceBundle': ('Snoopy', 'Снупи'),
+        'bundle:com.apple.watchface.Pride2025': (
+          'Pride Harmony',
+          'Прайд\u00a0— гармония',
+        ),
+        'bundle:com.apple.NTKUnity2025FaceBundle': (
+          'Unity Rhythm',
+          'Ритм единства',
+        ),
+      };
+      for (final entry in expectedNew.entries) {
+        final profile = NativeFaceGallery.profile(entry.key)!;
+        expect(profile.title('en'), entry.value.$1);
+        expect(profile.title('ru-RU'), entry.value.$2);
+        expect(profile.title('zh-Hans'), isNotEmpty);
+        expect(profile.title('ko_KR'), isNotEmpty);
+      }
+      final artist = NativeFaceGallery.profile(
+        'bundle:com.apple.NTKAkitaFaceBundle',
+      )!;
+      final artistConfig =
+          jsonDecode(artist.configurationJson) as Map<String, dynamic>;
+      expect(
+        () => artist.package(
+          configuration: {
+            ...artistConfig,
+            'customData': {'morphConfig': 'ok', 'injected': 'bad'},
+          },
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => artist.package(
+          configuration: {
+            ...artistConfig,
+            'customData': {'morphConfig': 123},
+          },
+        ),
+        throwsFormatException,
+      );
     },
   );
 

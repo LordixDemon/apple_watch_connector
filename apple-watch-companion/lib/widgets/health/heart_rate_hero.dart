@@ -6,26 +6,75 @@ import '../../theme/health_colors.dart';
 import '../../theme/ios_colors.dart';
 import 'health_primitives.dart';
 
-/// Heart Rate hero tile with intraday sparkline chart and daily min/max/avg range.
+/// Heart Rate hero tile with intraday sparkline chart, daily min/max/avg range,
+/// live Watch HR merge, and one-tap navigation to the real-time Heart Rate screen.
 class HeartRateHeroCard extends StatelessWidget {
   final VitalsDashboard vitals;
+  final LiveHeartRateState? liveHeartRate;
+  final bool connected;
+  final VoidCallback? onOpenDetail;
+  final VoidCallback? onMeasureNow;
 
-  const HeartRateHeroCard({super.key, required this.vitals});
+  const HeartRateHeroCard({
+    super.key,
+    required this.vitals,
+    this.liveHeartRate,
+    this.connected = false,
+    this.onOpenDetail,
+    this.onMeasureNow,
+  });
+
+  TimedMetricPoint? _effectiveLatest() {
+    final hist = vitals.heartRate;
+    final live = liveHeartRate;
+    if (live != null &&
+        live.hasReading &&
+        live.sampleTimestampMs != null &&
+        live.sampleTimestampMs! > 0) {
+      final livePt = TimedMetricPoint(
+        timestampMs: live.sampleTimestampMs!,
+        value: live.bpm!,
+      );
+      if (hist == null || livePt.timestampMs >= hist.timestampMs) {
+        return livePt;
+      }
+    }
+    return hist;
+  }
+
+  List<TimedMetricPoint> _effectiveSeries(TimedMetricPoint? latest) {
+    final base = vitals.heartRateSeries;
+    if (latest == null) return base;
+    if (base.isEmpty) return [latest];
+    if (latest.timestampMs > base.last.timestampMs) {
+      return [...base, latest];
+    }
+    return base;
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
-    final latest = vitals.heartRate;
+    final u = HealthUnits.of(s.localeName);
+    final latest = _effectiveLatest();
+    final series = _effectiveSeries(latest);
     final hasRange =
         vitals.heartRateTodayMin != null &&
         vitals.heartRateTodayMax != null &&
         vitals.heartRateTodayAvg != null;
+    final liveActive = connected && (liveHeartRate?.monitorActive ?? false);
 
-    return Container(
+    final content = Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: HealthColors.metricTileBackground,
         borderRadius: BorderRadius.circular(14),
+        border: liveActive
+            ? Border.all(
+                color: IosColors.systemPink.withValues(alpha: 0.45),
+                width: 0.8,
+              )
+            : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -50,6 +99,56 @@ class HeartRateHeroCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (connected && onMeasureNow != null) ...[
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: onMeasureNow,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: liveActive
+                          ? IosColors.systemGreen.withValues(alpha: 0.20)
+                          : IosColors.systemPink.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: liveActive
+                            ? IosColors.systemGreen.withValues(alpha: 0.45)
+                            : IosColors.systemPink.withValues(alpha: 0.42),
+                        width: 0.6,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (liveActive) ...[
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: const BoxDecoration(
+                              color: IosColors.systemGreen,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Text(
+                          liveActive ? s.live : u.measureShort,
+                          style: TextStyle(
+                            color: liveActive
+                                ? IosColors.systemGreen
+                                : IosColors.systemPink,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               if (latest != null) ...[
                 const SizedBox(width: 8),
                 Text(
@@ -57,7 +156,16 @@ class HeartRateHeroCard extends StatelessWidget {
                   style: const TextStyle(
                     color: IosColors.secondaryLabel,
                     fontSize: 12,
+                    fontFeatures: [FontFeature.tabularFigures()],
                   ),
+                ),
+              ],
+              if (onOpenDetail != null) ...[
+                const SizedBox(width: 4),
+                const Icon(
+                  CupertinoIcons.chevron_forward,
+                  color: IosColors.systemGray2,
+                  size: 13,
                 ),
               ],
             ],
@@ -74,6 +182,7 @@ class HeartRateHeroCard extends StatelessWidget {
                     color: IosColors.label,
                     fontSize: 34,
                     fontWeight: FontWeight.w800,
+                    fontFeatures: [FontFeature.tabularFigures()],
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -102,13 +211,13 @@ class HeartRateHeroCard extends StatelessWidget {
               ),
             ),
           ],
-          if (vitals.heartRateSeries.isNotEmpty) ...[
+          if (series.isNotEmpty) ...[
             const SizedBox(height: 12),
             SizedBox(
               height: 112,
               width: double.infinity,
               child: CustomPaint(
-                painter: _HeartRateChartPainter(points: vitals.heartRateSeries),
+                painter: _HeartRateChartPainter(points: series),
               ),
             ),
             const SizedBox(height: 4),
@@ -116,15 +225,15 @@ class HeartRateHeroCard extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Text(
-                  HealthFormat.clock(vitals.heartRateSeries.first.timestampMs),
+                  HealthFormat.clock(series.first.timestampMs),
                   style: const TextStyle(
                     color: IosColors.secondaryLabel,
                     fontSize: 10,
                   ),
                 ),
-                if (vitals.heartRateSeries.length > 1)
+                if (series.length > 1)
                   Text(
-                    HealthFormat.clock(vitals.heartRateSeries.last.timestampMs),
+                    HealthFormat.clock(series.last.timestampMs),
                     style: const TextStyle(
                       color: IosColors.secondaryLabel,
                       fontSize: 10,
@@ -135,6 +244,13 @@ class HeartRateHeroCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+
+    if (onOpenDetail == null) return content;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onOpenDetail,
+      child: content,
     );
   }
 }

@@ -35,7 +35,8 @@
 **Apple Watch Companion** воспроизводит нативный стек сопряжения, активации, шифрованного переподключения, синхронизации настроек и управления циферблатами Apple Watch на **Android, Linux и Windows** (на **macOS** доступна диагностическая сборка BLE-поиска).
 
 - **Android (Root / Magisk или KernelSU):** [Скачать Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Инструкция по установке](docs/GETTING_STARTED.md#android-installation-and-first-run)
-- **Android (Без root / сохранить встроенный Bluetooth):** [Руководство по USB-OTG Bluetooth-адаптеру](docs/NO_ROOT_USB.md) *(используйте этот режим, если нет root или нужны наушники/автомагнитола на встроенном Bluetooth; см. [эксклюзивность встроенного HCI](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
+- **Android (Без root / встроенный Bluetooth через USB-OTG):** [Руководство по USB-OTG Bluetooth-адаптеру](docs/NO_ROOT_USB.md) *(используйте этот режим, если нет root или нужны наушники/автомагнитола на встроенном Bluetooth; см. [эксклюзивность встроенного HCI](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
+- **Android (Google Pixel — без root на встроенном Bluetooth + Wireless CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(патчсет AOSP / GrapheneOS 17 QPR2 с `HciBackendMux` + iAP2 RFCOMM SCN 19 для Pixel 6a `bluejay` и Pixel 9a `tegu` — позволяет без root и без USB-адаптера одновременно использовать Apple Watch Companion, беспроводной CarPlay и все штатные профили Bluetooth на одном встроенном контроллере)*
 - **Linux / Windows / macOS:** [Установка и сборка с чистой машины](docs/GETTING_STARTED.md#start-from-a-clean-machine)
 
 > **Экспериментальный релиз-кандидат.** Текущие версии в исходниках: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. Физическая проверка подтверждена на конкретных моделях часов и Bluetooth-контроллерах ниже; см. [матрицу поддержки платформ и версий](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) и [CHANGELOG.md](CHANGELOG.md).
@@ -65,12 +66,13 @@
 - [x] **Шифрованное рабочее переподключение:** Переподключение сохранённой пары, включая `BT_CL POST_CAP_RETRANSMIT` для watchOS 27
 - [x] **Android Root Bridge:** Модуль Magisk и KernelSU, AIDL + HIDL Bluetooth HAL, fallback BT 5 Extended LE
 - [x] **Android без root (USB-OTG):** Внешний USB Bluetooth-адаптер — встроенный Bluetooth телефона остаётся свободным
+- [x] **Google Pixel без root (Shared HCI Mux + Wireless CarPlay):** Патчсет AOSP / GrapheneOS 17 QPR2 ([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)) для одновременной работы Apple Watch, беспроводного CarPlay (iAP2) и всех штатных профилей Bluetooth на встроенном контроллере
 - [x] **Linux (десктоп и headless-демон):** Нативный HCI USER брокер, запоминание выбранного адаптера и автономный CLI-демон `watch-linux-daemon`
 - [x] **Windows (WinUSB):** Стандартные USB Bluetooth-контроллеры (`Class_E0/01/01`), авто-восстановление OEM RAM-прошивки для Realtek RTL8821C (`0bda:b00e`) и RTL8852B (`0bda:4853`), UAC-аренда контроллера и хранилище ключей DPAPI
 - [x] **Экспериментальная Legacy Strategy 3 (watchOS 6–10):** Сопряжение, активация, переподключение и принятие условий/загрузка OTA проверены на `Watch5,11` (watchOS 10.3.1) под Linux *(прикладные сервисы не проверены)*
 - [ ] **Экспериментальные Legacy Strategy 1 и 2 (watchOS 1–5):** Завершение активации и настройки по `IDSBTLink` *(в работе — в прогонах на Series 3 достигнут Albert HTTP 200 на watchOS 5.3 и Activation Lock на watchOS 6.1)*
 - [ ] **Полноценное сопряжение и IDS на macOS:** *(сейчас только поиск BLE и инспекция подключения; штатный CoreBluetooth не даёт низкоуровневый доступ к HCI/L2CAP)*
-- [ ] **Android без root через встроенный Bluetooth:** *(ограничено API Android и эксклюзивностью HCI без root или USB-OTG)*
+- [ ] **Стоковый Android без root через встроенный Bluetooth:** *(ограничено API стокового Android и эксклюзивностью HCI без root, USB-OTG или сборки AOSP/GrapheneOS с патчсетом [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt))*
 
 ### Функции и сервисы часов
 
@@ -120,7 +122,8 @@
 | Платформа | Раздел | Основной путь |
 | --- | --- | --- |
 | **Android (Root)** | [Установка на Android](docs/GETTING_STARTED.md#android-installation-and-first-run) | Установите Magisk/KernelSU ZIP модуля Bridge, поставьте Companion APK с тем же ключом подписи, выполните сопряжение камерой или PIN-кодом |
-| **Android (Без root)** | [USB-OTG инструкция](docs/NO_ROOT_USB.md) | Подключите совместимый USB Bluetooth-адаптер через OTG — root не нужен, встроенный Bluetooth телефона продолжает работать |
+| **Android (Без root USB-OTG)** | [USB-OTG инструкция](docs/NO_ROOT_USB.md) | Подключите совместимый USB Bluetooth-адаптер через OTG — root не нужен, встроенный Bluetooth телефона продолжает работать |
+| **Android (Pixel без root + CarPlay)** | [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) | Патчсет AOSP / GrapheneOS 17 QPR2 (`HciBackendMux` + iAP2 для Pixel 6a / 9a) — Apple Watch, беспроводной CarPlay и все штатные профили Bluetooth одновременно на встроенном чипе, без root и без USB-донгла |
 | **Linux** | [Подключение на Linux](docs/GETTING_STARTED.md#linux-connection) | Выполните `python3 tools/build.py linux`, установите HCI-брокер (`setcap`), запустите Companion (или соберите `watch-linux-daemon` отдельно через Cargo) |
 | **Windows** | [Подключение на Windows](docs/GETTING_STARTED.md#windows-connection) | Выполните `python tools/build.py windows`, затем `.\tools\run_windows_companion.ps1` (временно арендует контроллер через WinUSB и возвращает штатный драйвер при выходе) |
 | **macOS** | [Диагностика macOS](docs/GETTING_STARTED.md#macos-discovery-build) | `python3 tools/build.py macos` — диагностическая сборка поиска BLE (`operational_ids` пока не реализован) |
@@ -148,6 +151,7 @@ python tools/build.py windows      # Сборка Windows Companion + WinUSB bro
 | **[Функции и сервисы часов](docs/FEATURES_AND_SERVICES.md)** | Нативные циферблаты (дельта-транзакции, `.watchface`, Фото), настройки/палитры/монограммы, уведомления, Wi-Fi, Health Phase 2, QUIC и AirTraffic |
 | **[Диагностика и справочник](docs/DIAGNOSTICS_AND_REFERENCE.md)** | Поиск проблемного слоя, сбор логов, операционный whitelist, root stdin/исследовательские команды, карта исходников и глоссарий |
 | **[Android без root (USB-OTG)](docs/NO_ROOT_USB.md)** | Работа через внешний USB Bluetooth-адаптер на Android без root или с сохранением встроенного Bluetooth |
+| **[Pixel без root: встроенный BT + Wireless CarPlay](https://github.com/LordixDemon/pixel-carplay-watch-bt)** | Патчсет AOSP / GrapheneOS 17 QPR2 (`HciBackendMux` + iAP2) для одновременной работы Apple Watch, беспроводного CarPlay и штатного Bluetooth на Google Pixel без root |
 | **[Экспериментальное сопряжение (Legacy)](docs/EXPERIMENTAL_LEGACY_PAIRING.md)** | Legacy Strategy 1 / 2 / 3 (watchOS 1–10): статус и инструкции тестирования |
 | **[Сборка и выпуск релизов](docs/BUILD_AND_RELEASE.md)** | Матрица поддержки кандидатов, подпись дистрибутивов и аудит Linux-пакетов |
 | **[Локализация](docs/LOCALIZATION.md)** | Добавление и обновление переводов Companion (`en`, `ru`, `zh`, `ko`) |

@@ -4,47 +4,58 @@ import '../l10n/strings.dart';
 import '../models/native_face_collection.dart';
 import '../screens/face_gallery/native_face_preview.dart';
 import '../services/native_face_options.dart';
+import '../theme/companion_spacing.dart';
 import '../theme/ios_colors.dart';
-import 'apple_watch_case_frame.dart';
 import 'ios_list_section.dart';
 import 'ios_list_tile.dart';
 import 'native_face_status.dart';
+import 'watch_face_border_frame.dart';
 
 /// Authentic iOS Watch.app "My Faces" horizontal carousel.
 /// Uses the same operation owner as the gallery and editors.
 class NativeFaceCollectionPanel extends StatelessWidget {
   final NativeFaceController controller;
+  final NativeFaceCollection? cachedCollection;
   final VoidCallback? manage;
   final void Function(NativeWatchFace)? openFace;
   final String Function(NativeWatchFace)? faceTitle;
   final String? productType;
+  final String? monogramText;
 
   const NativeFaceCollectionPanel({
     super.key,
     required this.controller,
+    this.cachedCollection,
     this.manage,
     this.openFace,
     this.faceTitle,
     this.productType,
+    this.monogramText,
   });
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: controller,
     builder: (context, _) {
-      final collection = controller.collection;
+      final live = controller.collection;
+      final usingCache =
+          live.displayOrder.isEmpty &&
+          cachedCollection != null &&
+          cachedCollection!.displayOrder.isNotEmpty;
+      final collection = usingCache ? cachedCollection! : live;
       final status = nativeFaceStatus(
         controller.result,
         refresh: controller.lastOperationWasRefresh,
       );
-      final finish = AppleWatchFinish.forProductType(productType);
       return Padding(
         padding: const EdgeInsets.only(top: 18, bottom: 10),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.symmetric(
+                horizontal: CompanionSpacing.pageInset,
+              ),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   const headingStyle = TextStyle(
@@ -125,42 +136,52 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                 },
               ),
             ),
-            if (!collection.known)
+            if (!live.complete && !usingCache)
               IosListSection(
                 children: [
-                  IosListTile(title: Strings.current.collectionNotReceivedYet),
+                  IosListTile(
+                    title: live.known
+                        ? Strings.current.partialCollectionReceived
+                        : Strings.current.collectionNotReceivedYet,
+                    showChevron: false,
+                  ),
+                  if (live.connected)
+                    IosListTile(
+                      title: Strings.current.refreshFromWatch,
+                      isAccentAction: true,
+                      showChevron: false,
+                      enabled: !controller.busy,
+                      trailing: controller.busy
+                          ? const CupertinoActivityIndicator(radius: 9)
+                          : null,
+                      onTap: controller.busy ? null : controller.refresh,
+                    ),
                 ],
               ),
-            if (collection.known && !collection.complete)
-              IosListSection(
-                children: [
-                  IosListTile(title: Strings.current.partialCollectionReceived),
-                ],
-              ),
-            if (collection.complete && collection.ordered.isEmpty)
+            if (live.complete && live.ordered.isEmpty && !usingCache)
               IosListSection(
                 children: [
                   IosListTile(title: Strings.current.collectionIsEmpty),
                 ],
               ),
             if (collection.displayOrder.isNotEmpty) ...[
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final cardWidth = ((constraints.maxWidth - 32) / 2.65).clamp(
-                    112.0,
-                    140.0,
+                  // Measured iOS 26.2 My Faces geometry (`47_my_watch_multi_faces.png`):
+                  // 20pt side inset, 15pt gap, ~132.7×158pt outer FaceBorder frame.
+                  final cardWidth =
+                      ((constraints.maxWidth -
+                                  CompanionSpacing.pageInset * 2) /
+                              2.7)
+                          .clamp(112.0, 134.0);
+                  final screenWidth = WatchFaceBorderFrame.innerWidthFor(
+                    cardWidth,
                   );
-                  // Reserve 8px horizontal margin for the selected green ring
-                  // so Titanium Ultra bezels + Digital Crown + Action Button fit.
-                  final screenWidth =
-                      AppleWatchCaseFrame.screenWidthForOuterWidth(
-                        cardWidth - 8,
-                      );
                   final style = CupertinoTheme.of(context).textTheme.textStyle
                       .copyWith(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w400,
                         letterSpacing: -0.1,
                         color: IosColors.label,
                       );
@@ -182,22 +203,37 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                     if (text.height > labelHeight) labelHeight = text.height;
                     text.dispose();
                   }
-                  final caseVisualHeight = AppleWatchCaseFrame.outerHeightFor(
-                    screenWidth,
-                    selected: true,
+                  final frameVisualHeight = WatchFaceBorderFrame.outerHeightFor(
+                    cardWidth,
                   );
+                  final showQuickSelect =
+                      !usingCache &&
+                      live.complete &&
+                      collection.displayOrder.length > 1;
+                  const quickSelectHeight = 32.0;
+                  final activeSelected = usingCache
+                      ? collection.selected
+                      : controller.activeSelectedId;
+                  final catalog = collection.cachedComplicationCatalog;
                   return SizedBox(
-                    height: caseVisualHeight + 10 + labelHeight,
+                    height:
+                        frameVisualHeight +
+                        10 +
+                        labelHeight +
+                        (showQuickSelect ? quickSelectHeight + 6 : 0),
                     child: ListView.separated(
                       key: const ValueKey('native-my-faces-carousel'),
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: CompanionSpacing.pageInset,
+                      ),
                       scrollDirection: Axis.horizontal,
+                      cacheExtent: 260,
                       itemCount: collection.displayOrder.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 16),
+                      separatorBuilder: (_, _) => const SizedBox(width: 15),
                       itemBuilder: (context, index) {
                         final id = collection.displayOrder[index];
                         final face = collection.face(id);
-                        final selected = id == collection.selected;
+                        final selected = id == activeSelected;
                         final template = face == null
                             ? null
                             : NativeFaceOptions.profile(face);
@@ -208,24 +244,25 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                           hint: selected
                               ? Strings.current.selectedOnWatch
                               : null,
-                          child: CupertinoButton(
-                            padding: EdgeInsets.zero,
-                            onPressed: face != null && openFace != null
-                                ? () => openFace!(face)
-                                : null,
-                            child: RepaintBoundary(
-                              child: SizedBox(
-                                width: cardWidth,
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.start,
-                                  children: [
-                                    SizedBox(
-                                      height: caseVisualHeight,
-                                      child: Center(
-                                        child: AppleWatchCaseFrame(
-                                          screenWidth: screenWidth,
-                                          finish: finish,
-                                          selected: selected,
+                          child: RepaintBoundary(
+                            child: SizedBox(
+                              width: cardWidth,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.start,
+                                children: [
+                                  CupertinoButton(
+                                    padding: EdgeInsets.zero,
+                                    onPressed:
+                                        !usingCache &&
+                                            face != null &&
+                                            openFace != null
+                                        ? () => openFace!(face)
+                                        : null,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        WatchFaceBorderFrame(
+                                          outerWidth: cardWidth,
                                           child: template == null
                                               ? const ColoredBox(
                                                   color: CupertinoColors.black,
@@ -241,28 +278,38 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                                                   template: template,
                                                   width: screenWidth,
                                                   configuration:
-                                                      face!.configuration,
+                                                      face!.cachedConfiguration,
+                                                  configurationKey: face
+                                                      .cachedConfigurationKey,
                                                   fallbackToDefault: false,
+                                                  clipRounded: false,
+                                                  monogramText: monogramText,
+                                                  complicationCatalog: catalog,
                                                 ),
                                         ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    ExcludeSemantics(
-                                      child: Text(
-                                        titles[index],
-                                        textAlign: TextAlign.center,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: style.copyWith(
-                                          color: selected
-                                              ? IosColors.label
-                                              : IosColors.secondaryLabel,
+                                        const SizedBox(height: 8),
+                                        ExcludeSemantics(
+                                          child: Text(
+                                            titles[index],
+                                            textAlign: TextAlign.center,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: style,
+                                          ),
                                         ),
-                                      ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (showQuickSelect && face != null) ...[
+                                    const SizedBox(height: 6),
+                                    _buildQuickSelectFooter(
+                                      id: id,
+                                      selected: selected,
+                                      width: cardWidth,
+                                      height: quickSelectHeight,
                                     ),
                                   ],
-                                ),
+                                ],
                               ),
                             ),
                           ),
@@ -294,4 +341,43 @@ class NativeFaceCollectionPanel extends StatelessWidget {
       );
     },
   );
+
+  Widget _buildQuickSelectFooter({
+    required String id,
+    required bool selected,
+    required double width,
+    required double height,
+  }) {
+    return SizedBox(
+      height: height,
+      width: width,
+      child: selected
+          ? const Center(
+              child: Icon(
+                CupertinoIcons.checkmark_circle_fill,
+                size: 18,
+                color: IosColors.systemGreen,
+              ),
+            )
+          : CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: const Size(44, 28),
+              color: IosColors.systemOrange.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(14),
+              onPressed: controller.canSelect
+                  ? () => controller.select(id)
+                  : null,
+              child: Text(
+                Strings.current.nativeFaceSetActive,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: IosColors.systemOrange,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+    );
+  }
 }

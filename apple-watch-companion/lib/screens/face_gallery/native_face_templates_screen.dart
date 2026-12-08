@@ -7,17 +7,22 @@ import '../../services/native_face_gallery.dart';
 import '../../services/native_gallery_collections.dart';
 import '../../services/native_watch_face_import.dart';
 import '../../services/watch_face_files.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
+import '../../widgets/liquid_glass/liquid_glass_surface.dart';
+import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'native_face_creation_screen.dart';
 import 'native_face_import_screen.dart';
 import 'native_face_presentation.dart';
 import 'native_gallery_card.dart';
 import 'native_face_grid_screen.dart';
 import 'native_face_photos_screen.dart';
+import 'studio/custom_face_studio_screen.dart';
+import 'widgets/bento_face_gallery.dart';
 
 class NativeFaceTemplatesScreen extends StatefulWidget {
   final bool gallery;
@@ -36,6 +41,46 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
   final _profiles = NativeGalleryCollections.load();
   final _search = TextEditingController();
   bool _openingImport = false;
+  List<NativeGallerySection>? _cachedSource;
+  List<BentoGalleryRow> _cachedBentoRows = const [];
+  String? _cachedQuery;
+  String? _cachedLocale;
+  List<NativeGallerySection> _cachedFiltered = const [];
+
+  List<BentoGalleryRow> _bentoRowsFor(List<NativeGallerySection> allSections) {
+    if (!identical(_cachedSource, allSections)) {
+      _cachedSource = allSections;
+      _cachedBentoRows = BentoFaceGallerySliver.buildRows(allSections);
+      _cachedQuery = null;
+    }
+    return _cachedBentoRows;
+  }
+
+  List<NativeGallerySection> _filterSections(
+    List<NativeGallerySection> allSections,
+    String query,
+    String locale,
+  ) {
+    if (query.isEmpty) return allSections;
+    if (identical(_cachedSource, allSections) &&
+        _cachedQuery == query &&
+        _cachedLocale == locale) {
+      return _cachedFiltered;
+    }
+    _cachedSource = allSections;
+    _cachedQuery = query;
+    _cachedLocale = locale;
+    _cachedFiltered = allSections
+        .where(
+          (v) =>
+              v.title(locale).toLowerCase().contains(query) ||
+              v.variants.any(
+                (f) => f.template.title(locale).toLowerCase().contains(query),
+              ),
+        )
+        .toList();
+    return _cachedFiltered;
+  }
   @override
   void dispose() {
     _search.dispose();
@@ -109,6 +154,39 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
         : variant.template.withConfiguration(variant.configurationJson),
   );
 
+  void _openStudio() {
+    Navigator.of(context, rootNavigator: true).push(
+      CupertinoPageRoute(builder: (_) => const CustomFaceStudioScreen()),
+    );
+  }
+
+  Widget _buildGalleryTrailing(
+    BuildContext context,
+    NativeFaceController controller,
+    AppLocalizations s,
+  ) {
+    return LiquidGlassActionPill(
+      height: 36,
+      actions: [
+        Semantics(
+          label: s.customFaceStudioTitle,
+          button: true,
+          child: CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(34, 34),
+            onPressed: _openStudio,
+            child: const Icon(
+              CupertinoIcons.wand_stars,
+              size: 19,
+              color: IosColors.systemOrange,
+            ),
+          ),
+        ),
+        _buildImportTrailing(context, controller, s),
+      ],
+    );
+  }
+
   Widget _buildImportTrailing(
     BuildContext context,
     NativeFaceController controller,
@@ -123,12 +201,12 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
           button: true,
           enabled: canImport,
           child: CupertinoButton(
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(36, 36),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(34, 34),
             onPressed: canImport ? () => _importDirectly(controller) : null,
             child: Icon(
               CupertinoIcons.arrow_down_doc,
-              size: 22,
+              size: 19,
               color: canImport
                   ? IosColors.systemOrange
                   : IosColors.systemGray2,
@@ -141,24 +219,34 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
 
   Widget _buildSearchField(AppLocalizations s) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+      padding: const EdgeInsets.fromLTRB(
+        CompanionSpacing.pageInset,
+        8,
+        CompanionSpacing.pageInset,
+        12,
+      ),
       // Cupertino exposes the placeholder as the editable field's
       // label only while empty. Keep its accessible name after typing
       // without announcing the placeholder twice in an empty field.
       child: Semantics(
         label: _search.text.isEmpty ? null : s.nativeFaceSearch,
-        child: CupertinoSearchTextField(
-          controller: _search,
-          placeholder: s.nativeFaceSearch,
-          backgroundColor: IosColors.secondarySystemBackground,
-          style: const TextStyle(color: IosColors.label, fontSize: 16),
-          placeholderStyle: const TextStyle(
-            color: IosColors.secondaryLabel,
-            fontSize: 16,
+        child: SizedBox(
+          height: 44,
+          child: CupertinoSearchTextField(
+            controller: _search,
+            placeholder: s.nativeFaceSearch,
+            backgroundColor: IosColors.searchFieldBackground,
+            style: const TextStyle(color: IosColors.label, fontSize: 16),
+            placeholderStyle: const TextStyle(
+              color: IosColors.secondaryLabel,
+              fontSize: 16,
+            ),
+            itemColor: IosColors.secondaryLabel,
+            borderRadius: BorderRadius.circular(22),
+            prefixInsets: const EdgeInsetsDirectional.fromSTEB(14, 0, 6, 0),
+            suffixInsets: const EdgeInsetsDirectional.fromSTEB(0, 0, 12, 0),
+            onChanged: (_) => setState(() {}),
           ),
-          itemColor: IosColors.secondaryLabel,
-          borderRadius: BorderRadius.circular(10),
-          onChanged: (_) => setState(() {}),
         ),
       ),
     );
@@ -245,31 +333,24 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
           final allSections = snapshot.data;
           final faces = allSections == null
               ? const <NativeGallerySection>[]
-              : allSections
-                    .where(
-                      (v) =>
-                          v
-                              .title(s.localeName)
-                              .toLowerCase()
-                              .contains(query) ||
-                          v.variants.any(
-                            (f) => f.template
-                                .title(s.localeName)
-                                .toLowerCase()
-                                .contains(query),
-                          ),
-                    )
-                    .toList();
+              : _filterSections(allSections, query, s.localeName);
           final showAll = allSections != null && query.isEmpty;
+          final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(
+            context,
+          );
           return CustomScrollView(
+            cacheExtent: 360,
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
             slivers: [
               CupertinoSliverNavigationBar(
                 largeTitle: Text(s.faceGallery),
-                backgroundColor: IosColors.barBackground,
-                border: const Border(
-                  bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
-                ),
-                trailing: _buildImportTrailing(context, controller, s),
+                // Opaque OLED black avoids a redundant full-width BackdropFilter
+                // directly beneath the trailing LiquidGlassActionPill every frame.
+                backgroundColor: IosColors.systemBackground,
+                border: null,
+                trailing: _buildGalleryTrailing(context, controller, s),
               ),
               SliverToBoxAdapter(child: _buildSearchField(s)),
               SliverToBoxAdapter(child: _buildStatusBanner(controller)),
@@ -306,10 +387,21 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
                   ),
                 )
               else ...[
-                if (showAll)
+                if (showAll) ...[
+                  BentoFaceGallerySliver(
+                    rows: _bentoRowsFor(allSections),
+                    controller: controller,
+                    finish: finish,
+                    onSelectVariant: _openVariant,
+                  ),
                   SliverToBoxAdapter(
                     child: IosListSection(
-                      margin: const EdgeInsets.fromLTRB(16, 6, 16, 14),
+                      margin: const EdgeInsets.fromLTRB(
+                        CompanionSpacing.pageInset,
+                        6,
+                        CompanionSpacing.pageInset,
+                        16,
+                      ),
                       children: [
                         IosListTile(
                           icon: CupertinoIcons.square_grid_2x2_fill,
@@ -325,37 +417,36 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
                             ),
                           ),
                         ),
-                      ],
-                    ),
-                  ),
-                SliverList(
-                  delegate: SliverChildBuilderDelegate((context, index) {
-                    if (index == faces.length) {
-                      return IosListSection(
-                        margin: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                        children: [
+                        IosListTile(
+                          icon: CupertinoIcons.wand_stars,
+                          iconBackgroundColor: IosColors.systemIndigo,
+                          title: s.customFaceStudioTitle,
+                          subtitle: s.customFaceStudioSubtitle,
+                          onTap: _openStudio,
+                        ),
+                        if (widget.localDesigns != null)
                           IosListTile(
                             icon: CupertinoIcons.rectangle_stack_fill,
                             iconBackgroundColor: IosColors.systemGray,
                             title: s.nativeFaceLocalLibrary,
                             onTap: widget.localDesigns,
                           ),
-                        ],
+                      ],
+                    ),
+                  ),
+                ] else
+                  SliverList(
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      return _buildSectionTile(
+                        context,
+                        faces[index],
+                        controller,
+                        finish,
+                        index > 0,
                       );
-                    }
-                    return _buildSectionTile(
-                      context,
-                      faces[index],
-                      controller,
-                      finish,
-                      index > 0,
-                    );
-                  }, childCount: faces.length + (widget.localDesigns == null ? 0 : 1)),
-                ),
-                const SliverSafeArea(
-                  top: false,
-                  sliver: SliverToBoxAdapter(child: SizedBox(height: 24)),
-                ),
+                    }, childCount: faces.length),
+                  ),
+                SliverToBoxAdapter(child: SizedBox(height: bottomClearance)),
               ],
             ],
           );
@@ -422,11 +513,30 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
                       ),
                     );
                   }
+                  final showStudioHeader = query.isEmpty;
+                  final leadingCount = showStudioHeader ? 1 : 0;
                   return ListView.builder(
                     itemCount:
-                        faces.length + (widget.localDesigns == null ? 0 : 1),
+                        leadingCount +
+                        faces.length +
+                        (widget.localDesigns == null ? 0 : 1),
                     itemBuilder: (_, index) {
-                      if (index == faces.length) {
+                      if (showStudioHeader && index == 0) {
+                        return IosListSection(
+                          margin: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+                          children: [
+                            IosListTile(
+                              icon: CupertinoIcons.wand_stars,
+                              iconBackgroundColor: IosColors.systemIndigo,
+                              title: s.customFaceStudioTitle,
+                              subtitle: s.customFaceStudioSubtitle,
+                              onTap: _openStudio,
+                            ),
+                          ],
+                        );
+                      }
+                      final faceIndex = index - leadingCount;
+                      if (faceIndex == faces.length) {
                         return IosListSection(
                           children: [
                             IosListTile(
@@ -438,10 +548,10 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
                       }
                       return _buildSectionTile(
                         context,
-                        faces[index],
+                        faces[faceIndex],
                         controller,
                         finish,
-                        index > 0,
+                        faceIndex > 0,
                       );
                     },
                   );
@@ -509,6 +619,7 @@ class NativeGallerySectionRow extends StatelessWidget {
             height: cardHeight,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
+              cacheExtent: 260,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               itemCount: section.variants.length,
               separatorBuilder: (_, _) => const SizedBox(width: 14),

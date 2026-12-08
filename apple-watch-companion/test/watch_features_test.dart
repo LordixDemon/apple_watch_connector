@@ -99,7 +99,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('AVAILABLE FEATURES'), findsOneWidget);
+    expect(find.text('Available Features'), findsOneWidget);
     expect(find.text('Not supported yet'), findsNWidgets(9));
     expect(find.text('Available'), findsNothing);
     expect(tester.takeException(), isNull);

@@ -24,6 +24,8 @@ import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
 import 'package:apple_watch_companion/widgets/health/vitals_section_card.dart';
+import 'package:apple_watch_companion/widgets/ios_nav_bar.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'package:apple_watch_companion/widgets/notification_relay_panel.dart';
 
 class _StubTransport implements BridgeTransport {
@@ -114,7 +116,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(
-        tester.widget<CupertinoTabBar>(find.byType(CupertinoTabBar)).items,
+        tester.widget<LiquidGlassTabBar>(find.byType(LiquidGlassTabBar)).items,
         hasLength(2),
       );
       expect(find.text('WATCH COMPANION'), findsOneWidget);
@@ -128,7 +130,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(
-        tester.widget<CupertinoTabBar>(find.byType(CupertinoTabBar)).items,
+        tester.widget<LiquidGlassTabBar>(find.byType(LiquidGlassTabBar)).items,
         hasLength(3),
       );
 
@@ -362,8 +364,8 @@ void main() {
 
       expect(find.text('watchOS 11.4'), findsOneWidget);
       expect(find.textContaining('null'), findsNothing);
-      final navBar = tester.widget<CupertinoNavigationBar>(
-        find.byType(CupertinoNavigationBar),
+      final navBar = tester.widget<Ios26NavigationBar>(
+        find.byType(Ios26NavigationBar),
       );
       expect(navBar.previousPageTitle, 'Discover');
 

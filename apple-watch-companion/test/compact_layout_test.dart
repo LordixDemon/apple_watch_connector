@@ -9,7 +9,10 @@ import 'package:apple_watch_companion/services/native_gallery_collections.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
 import 'package:apple_watch_companion/widgets/ios_list_tile.dart';
+import 'package:apple_watch_companion/widgets/ios_nav_bar.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'package:apple_watch_companion/widgets/watch_connection_card.dart';
+import 'package:apple_watch_companion/screens/face_gallery/face_gallery_tab.dart';
 import 'package:apple_watch_companion/screens/face_gallery/native_face_library_screen.dart';
 import 'package:apple_watch_companion/screens/face_gallery/native_face_grid_screen.dart';
 import 'package:flutter/cupertino.dart';
@@ -86,7 +89,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Bridge is unavailable'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.byType(CupertinoNavigationBarBackButton));
+      await tester.tap(find.byType(LiquidGlassBackButton));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(
         find.text('Edit'),
@@ -98,11 +101,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(NativeFaceLibraryScreen), findsOneWidget);
       // Original Edit is a presented library, above the app's tabs.
-      expect(find.byType(CupertinoTabBar), findsNothing);
+      expect(find.byType(LiquidGlassTabBar), findsNothing);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.text('Done'));
+      await tester.tap(find.bySemanticsLabel('Done'));
       await tester.pumpAndSettle();
-      expect(find.byType(CupertinoTabBar), findsOneWidget);
+      expect(find.byType(LiquidGlassTabBar), findsOneWidget);
       await tester.tap(find.text('Face Gallery').last);
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.bySemanticsLabel('Import Watch Face'), findsOneWidget);
@@ -111,16 +114,41 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 50));
       });
       await tester.pumpAndSettle();
+      final galleryScroll = find
+          .descendant(
+            of: find.byType(FaceGalleryTab),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('See All Watch Faces'),
+        240,
+        scrollable: galleryScroll,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('See All Watch Faces'));
       await tester.pumpAndSettle();
       expect(find.byType(NativeFaceGridScreen), findsOneWidget);
-      expect(find.byType(CupertinoTabBar), findsOneWidget);
+      expect(find.byType(LiquidGlassTabBar), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.byType(CupertinoNavigationBarBackButton));
+      await tester.tap(find.byType(LiquidGlassBackButton));
+      await tester.pumpAndSettle();
+      final gallerySearchField = find.descendant(
+        of: find.byType(FaceGalleryTab),
+        matching: find.byType(CupertinoSearchTextField),
+      );
+      await tester.scrollUntilVisible(
+        gallerySearchField,
+        -240,
+        scrollable: galleryScroll,
+      );
       await tester.pumpAndSettle();
       final editableSemantics = find
           .descendant(
-            of: find.byType(CupertinoTextField),
+            of: find.descendant(
+              of: find.byType(FaceGalleryTab),
+              matching: find.byType(CupertinoTextField),
+            ),
             matching: find.byType(Semantics),
           )
           .first;
@@ -129,7 +157,7 @@ void main() {
         'Search',
       );
       await tester.enterText(
-        find.byType(CupertinoSearchTextField),
+        gallerySearchField,
         'no matching native family',
       );
       await tester.pump();

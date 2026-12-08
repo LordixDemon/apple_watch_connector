@@ -143,4 +143,34 @@ void main() {
     expect(() => control.group(config)!.labels.clear(), throwsUnsupportedError);
     expect(() => control.path.clear(), throwsUnsupportedError);
   });
+
+  test(
+    'Stripes exposes 9 dynamic slotted stripe color controls gated by detail count',
+    () async {
+      await NativeFaceGallery.load();
+      final stripes = NativeFaceGallery.profile(
+        'bundle:com.apple.NTKMargaritaFaceBundle',
+      )!;
+      expect(stripes.controls, hasLength(9));
+      final config =
+          jsonDecode(stripes.configurationJson) as Map<String, dynamic>;
+      // Default detail is 9 -> all 9 stripe controls active
+      expect(
+        stripes.controls.where((c) => c.group(config) != null),
+        hasLength(9),
+      );
+      expect(stripes.controls.first.title('en'), 'Stripe 1');
+      expect(stripes.controls.first.title('ru-RU'), 'Полоса 1');
+      // Switching detail to 3 activates only Stripes 1..3
+      stripes.selectOption(config, 'detail', '3');
+      final active = stripes.controls
+          .where((c) => c.group(config) != null)
+          .toList();
+      expect(active, hasLength(3));
+      expect(active[0].select(config, 'orange'), isTrue);
+      expect(config['customization']['color']['slots']['0'], 'orange');
+      expect(stripes.controls[4].select(config, 'orange'), isFalse);
+      expect(stripes.package(configuration: config), isNotEmpty);
+    },
+  );
 }

@@ -41,6 +41,13 @@ class WatchProvider extends ChangeNotifier {
   late final StreamSubscription<Map<String, dynamic>> _monogramOperations;
   bool _disposed = false;
   bool _faceProfilesRequested = false;
+  bool _faceProfilesLoaded = false;
+  NativeFaceCollection? _cachedFaceCollection;
+  NativeFaceCollection? _lastSyncedLiveCollection;
+  String? _lastSavedFaceCollectionJson;
+  String? _cachedHealthPairId;
+  HealthDashboard? _cachedHealthDashboard;
+  String? _lastSavedHealthDashboardJson;
 
   final WatchObservationController _observations;
   WatchDevice get _device => _observations.device;
@@ -90,11 +97,94 @@ class WatchProvider extends ChangeNotifier {
     _observeMonogram();
     _observations.addListener(_observeMonogram);
     _observations.addListener(_changed);
+    _cachedFaceCollection = NativeFaceCollection.fromCacheJson(
+      storage.loadCachedFaceCollection(),
+    );
+    final savedHealth = HealthDashboard.decodeCacheEnvelope(
+      storage.loadCachedHealthDashboard(),
+    );
+    if (savedHealth != null) {
+      _cachedHealthPairId = savedHealth.pairId;
+      _cachedHealthDashboard = savedHealth.dashboard;
+    }
+    _syncCachedFaceCollection();
+    _syncCachedHealthDashboard();
+    if (!_faceProfilesRequested &&
+        (nativeFaces.collection.faces.isNotEmpty ||
+            (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
+      _faceProfilesRequested = true;
+      unawaited(_loadFaceProfiles());
+    }
+  }
+
+  void _syncCachedFaceCollection() {
+    final live = nativeFaces.collection;
+    if (identical(live, _lastSyncedLiveCollection) ||
+        live == _lastSyncedLiveCollection) {
+      return;
+    }
+    _lastSyncedLiveCollection = live;
+    if (live.pair != null &&
+        _cachedFaceCollection?.pair != null &&
+        live.pair != _cachedFaceCollection!.pair) {
+      _cachedFaceCollection = null;
+      _lastSavedFaceCollectionJson = null;
+      unawaited(_storage.clearCachedFaceCollection());
+    }
+    if (live.connected &&
+        live.complete &&
+        live.faces.isNotEmpty &&
+        live.pair != null) {
+      final encoded = live.toCacheJson();
+      if (encoded != null && encoded != _lastSavedFaceCollectionJson) {
+        _lastSavedFaceCollectionJson = encoded;
+        _cachedFaceCollection = NativeFaceCollection.fromCacheJson(encoded);
+        unawaited(_storage.saveCachedFaceCollection(encoded));
+      }
+    }
+  }
+
+  void _syncCachedHealthDashboard() {
+    final currentPair = _observations.device.id;
+    if (currentPair.isNotEmpty &&
+        _cachedHealthPairId != null &&
+        currentPair != _cachedHealthPairId) {
+      _cachedHealthPairId = null;
+      _cachedHealthDashboard = null;
+      _lastSavedHealthDashboardJson = null;
+      unawaited(_storage.clearCachedHealthDashboard());
+    }
+    final raw = _observations.rawHealthDashboardJson;
+    final live = _observations.healthDashboard;
+    if (raw != null &&
+        live != null &&
+        currentPair.isNotEmpty &&
+        raw != _lastSavedHealthDashboardJson) {
+      final envelope = HealthDashboard.encodeCacheEnvelope(
+        pairId: currentPair,
+        rawDashboardJson: raw,
+        observedAtMs: live.generatedAtMs,
+        productType: live.product,
+      );
+      if (envelope != null) {
+        _lastSavedHealthDashboardJson = raw;
+        final decoded = HealthDashboard.decodeCacheEnvelope(envelope);
+        if (decoded != null) {
+          _cachedHealthPairId = decoded.pairId;
+          _cachedHealthDashboard = decoded.dashboard;
+        }
+        unawaited(_storage.saveCachedHealthDashboard(envelope));
+      }
+    }
   }
 
   void _changed() {
     if (_disposed) return;
-    if (!_faceProfilesRequested && nativeFaces.collection.faces.isNotEmpty) {
+    _syncCachedFaceCollection();
+    _syncCachedHealthDashboard();
+    if (!_faceProfilesRequested &&
+        (nativeFaces.collection.faces.isNotEmpty ||
+            (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
       _faceProfilesRequested = true;
       unawaited(_loadFaceProfiles());
     }
@@ -117,6 +207,7 @@ class WatchProvider extends ChangeNotifier {
   Future<void> _loadFaceProfiles() async {
     try {
       await NativeFaceGallery.load();
+      _faceProfilesLoaded = true;
       if (!_disposed) notifyListeners();
     } catch (_) {
       _faceProfilesRequested = false;
@@ -173,6 +264,14 @@ class WatchProvider extends ChangeNotifier {
   NativePigmentPreferences get pigmentPreferences =>
       _observations.pigmentPreferences;
   NativeFaceCollection get faceCollection => nativeFaces.collection;
+
+  /// True once firmware face profiles are ready so cached/live My Faces cards
+  /// immediately rebuild with their verified previews.
+  bool get faceProfilesLoaded => _faceProfilesLoaded;
+
+  /// Last complete My Faces snapshot persisted locally for instant display on
+  /// cold start or transient Watch disconnects (never authorizes mutations).
+  NativeFaceCollection? get cachedFaceCollection => _cachedFaceCollection;
   Future<String> setWatchSetting(NativeWatchSetting setting, bool value) =>
       _bridge.setWatchSetting(setting, value);
   Future<bool> stopPhonePing() => _bridge.stopPhonePing();
@@ -183,9 +282,17 @@ class WatchProvider extends ChangeNotifier {
   bool get hasHealthObservation => _observations.hasHealthObservation;
   SleepSummary? get sleep => _observations.sleep;
   bool get hasSleepObservation => _observations.hasSleepObservation;
-  HealthDashboard? get healthDashboard => _observations.healthDashboard;
-  bool get hasHealthDashboard => _observations.hasHealthDashboard;
+  HealthDashboard? get healthDashboard =>
+      _observations.healthDashboard ?? _cachedHealthDashboard;
+  bool get hasHealthDashboard => healthDashboard != null;
+  bool get isHealthCached =>
+      _observations.healthDashboard == null && _cachedHealthDashboard != null;
+  LiveHeartRateState get liveHeartRate => _observations.liveHeartRate;
   Future<String> pullHealth() => _bridge.pullHealth();
+  Future<String> startLiveHeartRate() => _bridge.startLiveHeartRate();
+  Future<String> stopLiveHeartRate() => _bridge.stopLiveHeartRate();
+  Future<String> triggerHeartRateMeasurement() =>
+      _bridge.triggerHeartRateMeasurement();
   List<WatchFace> get localFaceDesigns => _faces.designs;
   List<WatchFace> get remoteFaces => _faces.remote;
   bool get isLoading => _isLoading;
@@ -234,6 +341,14 @@ class WatchProvider extends ChangeNotifier {
 
   Future<void> clearLocalPairing() async {
     if (_disposed) return;
+    _lastSyncedLiveCollection = nativeFaces.collection;
+    _cachedFaceCollection = null;
+    _lastSavedFaceCollectionJson = null;
+    _cachedHealthPairId = null;
+    _cachedHealthDashboard = null;
+    _lastSavedHealthDashboardJson = null;
+    await _storage.clearCachedFaceCollection();
+    await _storage.clearCachedHealthDashboard();
     _observations.disconnectLocally();
     await _storage.saveDevice(_device);
     if (!_disposed) _changed();
@@ -245,7 +360,17 @@ class WatchProvider extends ChangeNotifier {
     try {
       final applied = await _bridge.unpairWatch();
       if (_disposed) return;
-      if (applied) _observations.disconnectLocally();
+      if (applied) {
+        _lastSyncedLiveCollection = nativeFaces.collection;
+        _cachedFaceCollection = null;
+        _lastSavedFaceCollectionJson = null;
+        _cachedHealthPairId = null;
+        _cachedHealthDashboard = null;
+        _lastSavedHealthDashboardJson = null;
+        await _storage.clearCachedFaceCollection();
+        await _storage.clearCachedHealthDashboard();
+        _observations.disconnectLocally();
+      }
       await _storage.saveDevice(_device);
     } finally {
       _isLoading = false;

@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <CommonCrypto/CommonDigest.h>
+#import "native_face_bundle_enumeration.h"
 
 // Simulator-only native color data. Never opens a Watch transport or library.
 static id get(id o, NSString *s) { return ((id (*)(id, SEL))objc_msgSend)(o, NSSelectorFromString(s)); }
@@ -46,10 +47,9 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
     __block NSUInteger images = 0;
     __block BOOL invalidImage = NO;
     NSMutableSet *imageDigests = NSMutableSet.set;
-    void (^observe)(id) = ^(id bundle) { @try {
-        id face = ((id (*)(id, SEL, id))objc_msgSend)(bundle, NSSelectorFromString(@"defaultFaceForDevice:"), device);
+    void (^observeFace)(id) = ^(id face) { @try {
         NSDictionary *initial = face ? get(face, @"JSONObjectRepresentation") : nil;
-        if (!initial || initial[@"customData"] || initial[@"resource directory"] || get(face, @"resourceDirectory")) return;
+        if (!initial || !ntkSimIsAllowedStaticCustomData(initial) || initial[@"resource directory"] || get(face, @"resourceDirectory")) return;
         for (NSString *slot in get(face, @"_complicationSlotDescriptors"))
             ((void (*)(id, SEL, id, id))objc_msgSend)(face, NSSelectorFromString(@"setComplication:forSlot:"), nil, slot);
         id config = ((id (*)(id, SEL, id, id, id))objc_msgSend)(get(NSClassFromString(@"NTKFaceConfiguration"), @"alloc"),
@@ -169,8 +169,10 @@ int main(int argc, const char *argv[]) { @autoreleasepool {
             @"pigmentEditOption": @(flag(face, @"supportsPigmentEditOption")),
             @"pigmentUI": @(flag(face, @"supportsPigmentUI")), @"sections": sections}];
     } @catch (NSException *error) { fprintf(stderr, "Native pigment unavailable: %s\n", error.reason.UTF8String); }};
-    ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(get(NSClassFromString(@"NTKFaceBundleManager"), @"sharedManager"),
-        NSSelectorFromString(@"enumerateFaceBundlesOnDevice:includingLegacy:withBlock:"), device, YES, observe);
+    ntkSimEnumerateAllFaces(device, ^(NSString *family, id bundle, NSString *titleFallback, id (^makeFace)(void)) {
+        (void)family; (void)bundle; (void)titleFallback;
+        observeFace(makeFace());
+    });
     if (invalidImage) return 5;
     NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
     if (!data || data.length > 32 * 1024 * 1024 || !rows.count) return 4;

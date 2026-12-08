@@ -35,7 +35,8 @@
 **Apple Watch Companion** reconstructs the native Apple Watch pairing, activation, encrypted reconnection, preference synchronization, and watch-face management stack on **Android, Linux, and Windows** (with a BLE discovery build on **macOS**).
 
 - **Android (Root / Magisk or KernelSU):** [Download Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Installation guide](docs/GETTING_STARTED.md#android-installation-and-first-run)
-- **Android (No-Root / Keep Built-in Bluetooth):** [USB-OTG Bluetooth adapter guide](docs/NO_ROOT_USB.md) *(use this if you do not have root or need earbuds/car kits on built-in Bluetooth; see [HCI exclusivity notes](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
+- **Android (No-Root / Keep Built-in Bluetooth via USB-OTG):** [USB-OTG Bluetooth adapter guide](docs/NO_ROOT_USB.md) *(use this if you do not have root or need earbuds/car kits on built-in Bluetooth; see [HCI exclusivity notes](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
+- **Android (Google Pixel — No-Root Built-in Bluetooth + Wireless CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(rootless AOSP / GrapheneOS 17 QPR2 patchset with `HciBackendMux` + iAP2 RFCOMM SCN 19 for Pixel 6a `bluejay` & Pixel 9a `tegu` — runs Apple Watch Companion, Wireless CarPlay, and all stock Android Bluetooth profiles simultaneously on the single built-in BT controller with no root and no USB dongle)*
 - **Linux / Windows / macOS:** [Clean-machine setup & build guide](docs/GETTING_STARTED.md#start-from-a-clean-machine)
 
 > **Experimental release candidate.** Source versions: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. Hardware verification covers specific tested watches and Bluetooth controllers listed below; see the [platform support matrix and tested versions](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) and [Changelog](CHANGELOG.md).
@@ -65,12 +66,13 @@ Recent milestones (November–December 2026):
 - [x] **Encrypted operational reconnect:** Saved-pair reconnect including watchOS 27 `BT_CL POST_CAP_RETRANSMIT`
 - [x] **Android Root Bridge:** Magisk & KernelSU module, AIDL + HIDL Bluetooth HAL, BT 5 Extended LE fallback
 - [x] **Android No-Root USB-OTG mode:** External USB Bluetooth adapter transport keeping built-in phone Bluetooth free
+- [x] **Google Pixel No-Root Shared HCI Mux + Wireless CarPlay:** Rootless AOSP / GrapheneOS 17 QPR2 coexistence patchset ([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)) sharing the built-in Bluetooth controller across Apple Watch, Wireless CarPlay (iAP2), and all stock Android Bluetooth profiles
 - [x] **Linux desktop & headless daemon:** Native HCI USER broker, persistent adapter selection, and standalone CLI `watch-linux-daemon`
 - [x] **Windows desktop (WinUSB):** Standard USB Bluetooth controllers (`Class_E0/01/01`), automatic OEM RAM firmware restore for Realtek RTL8821C (`0bda:b00e`) & RTL8852B (`0bda:4853`), UAC controller lease & DPAPI key storage
 - [x] **Experimental Legacy Strategy 3 (watchOS 6–10):** Pairing, activation, reconnect & OTA terms/download verified on `Watch5,11` (watchOS 10.3.1) on Linux *(app services untested)*
 - [ ] **Experimental Legacy Strategy 1 & 2 (watchOS 1–5):** `IDSBTLink` activation & setup completion *(in progress — Series 3 community runs reached Albert HTTP 200 on watchOS 5.3 and Activation Lock on watchOS 6.1)*
 - [ ] **macOS full pairing & IDS transport:** *(currently BLE discovery & link inspection only; stock CoreBluetooth restricts raw HCI/L2CAP bootstrap)*
-- [ ] **Stock non-root Android built-in Bluetooth:** *(blocked by Android framework Bluetooth API / HCI exclusivity without root or USB-OTG)*
+- [ ] **Unpatched stock non-root Android built-in Bluetooth:** *(blocked by stock Android framework Bluetooth API / HCI exclusivity without root, USB-OTG, or an AOSP/GrapheneOS build with [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt))*
 
 ### Watch Features & Services
 
@@ -120,7 +122,8 @@ Pick your platform and follow the step-by-step instructions in **[docs/GETTING_S
 | Platform | Path | Highlights |
 | --- | --- | --- |
 | **Android (Root)** | [Android Installation](docs/GETTING_STARTED.md#android-installation-and-first-run) | Flash the Magisk/KernelSU Bridge ZIP, install matching-key Companion APK, pair via camera or 6-digit PIN |
-| **Android (No-Root)** | [USB-OTG Guide](docs/NO_ROOT_USB.md) | Plug in a supported USB Bluetooth dongle via OTG — no root required, built-in Bluetooth stays active |
+| **Android (No-Root USB-OTG)** | [USB-OTG Guide](docs/NO_ROOT_USB.md) | Plug in a supported USB Bluetooth dongle via OTG — no root required, built-in Bluetooth stays active |
+| **Android (Pixel No-Root + CarPlay)** | [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) | Rootless AOSP / GrapheneOS 17 QPR2 `HciBackendMux` + iAP2 patchset (Pixel 6a / 9a) — Apple Watch, Wireless CarPlay, and all stock BT profiles simultaneously on built-in Bluetooth, no root or USB dongle |
 | **Linux** | [Linux Connection](docs/GETTING_STARTED.md#linux-connection) | Run `python3 tools/build.py linux`, install the narrow `setcap` HCI broker, launch Companion (or build `watch-linux-daemon` separately via Cargo) |
 | **Windows** | [Windows Connection](docs/GETTING_STARTED.md#windows-connection) | Run `python tools/build.py windows`, then `.\tools\run_windows_companion.ps1` (leases WinUSB on exit-restorable controller) |
 | **macOS** | [macOS Discovery](docs/GETTING_STARTED.md#macos-discovery-build) | `python3 tools/build.py macos` — diagnostic BLE discovery build (`operational_ids` not yet implemented) |
@@ -148,6 +151,7 @@ All technical specifications, protocol diagrams, IPC registries, build guides, a
 | **[Features & Watch Services](docs/FEATURES_AND_SERVICES.md)** | Native Watch Faces (delta transactions, `.watchface`, Photos), settings/pigments/monograms, notifications, Wi-Fi, Health Phase 2, QUIC & AirTraffic |
 | **[Diagnostics & Reference](docs/DIAGNOSTICS_AND_REFERENCE.md)** | Layer-by-layer troubleshooting, log collection, operational whitelist, root stdin/research commands, source map & glossary |
 | **[Android No-Root USB-OTG](docs/NO_ROOT_USB.md)** | External USB Bluetooth dongle setup for unrooted Android phones or Bluetooth coexistence |
+| **[Pixel No-Root Built-in BT + Wireless CarPlay](https://github.com/LordixDemon/pixel-carplay-watch-bt)** | Companion AOSP / GrapheneOS 17 QPR2 patchset (`HciBackendMux` + iAP2) enabling rootless Apple Watch + Wireless CarPlay + stock Bluetooth coexistence on Google Pixel |
 | **[Experimental Legacy Pairing](docs/EXPERIMENTAL_LEGACY_PAIRING.md)** | Legacy Strategy 1 / 2 / 3 (watchOS 1–10) status and testing instructions |
 | **[Build & Release Guide](docs/BUILD_AND_RELEASE.md)** | Release candidate support matrix, distribution signing & Linux artifact auditing |
 | **[Localization Guide](docs/LOCALIZATION.md)** | Translating the Companion app (`en`, `ru`, `zh`, `ko`) |

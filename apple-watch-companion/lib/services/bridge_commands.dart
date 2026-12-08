@@ -250,6 +250,18 @@ mixin BridgeCommands {
   /// Queue receipt only. Triggers an on-demand read-only Health Changes pull.
   Future<String> pullHealth() => _invokeReceiptStatus('pullHealth');
 
+  /// Starts low-latency live Watch Heart Rate polling + instant speculative HR delivery.
+  Future<String> startLiveHeartRate() =>
+      _invokeReceiptStatus('startLiveHeartRate');
+
+  /// Stops active live Watch Heart Rate polling.
+  Future<String> stopLiveHeartRate() =>
+      _invokeReceiptStatus('stopLiveHeartRate');
+
+  /// Sends native watchOS NanoSync Message ID 8 (StartWorkoutApp) to wake Watch optical PPG.
+  Future<String> triggerHeartRateMeasurement() =>
+      _invokeReceiptStatus('triggerHeartRateMeasurement');
+
   /// Queue receipt only; inventory changes only on a committed Watch observation.
   Future<String> refreshFaceCollection() async {
     try {

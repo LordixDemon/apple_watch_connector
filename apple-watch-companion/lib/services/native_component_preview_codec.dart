@@ -71,15 +71,30 @@ abstract final class NativeComponentPreviewCodec {
         palette[index * 4 + channel] = value.round().clamp(0, alpha);
       }
     }
-    final indices = ByteData.sublistView(plane);
     final rgba = Uint32List(width * height);
     final packed = Uint32List.view(palette.buffer);
-    for (var index = 0; index < rgba.length; index++) {
-      final color = indices.getUint16(index * 2, Endian.little);
-      if (color >= classes) {
-        throw const FormatException('Native component index exceeded.');
+    if (Endian.host == Endian.little && plane.offsetInBytes.isEven) {
+      final indices = Uint16List.view(
+        plane.buffer,
+        plane.offsetInBytes,
+        rgba.length,
+      );
+      for (var index = 0; index < rgba.length; index++) {
+        final color = indices[index];
+        if (color >= classes) {
+          throw const FormatException('Native component index exceeded.');
+        }
+        rgba[index] = packed[color];
       }
-      rgba[index] = packed[color];
+    } else {
+      final indices = ByteData.sublistView(plane);
+      for (var index = 0; index < rgba.length; index++) {
+        final color = indices.getUint16(index * 2, Endian.little);
+        if (color >= classes) {
+          throw const FormatException('Native component index exceeded.');
+        }
+        rgba[index] = packed[color];
+      }
     }
     return (width: width, height: height, rgba: Uint8List.view(rgba.buffer));
   }

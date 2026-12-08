@@ -2224,4 +2224,262 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get forgetSavedWatchAction => 'Remove Watch';
+
+  @override
+  String get customFaceStudioTitle => 'Custom Face Studio';
+
+  @override
+  String get customFaceStudioSubtitle =>
+      '3D depth layers, dials, photos & live kaleidoscope';
+
+  @override
+  String get customFaceStudioNew => 'Create Custom Face';
+
+  @override
+  String get customFaceEnginePhotos3d => '3D Depth Face';
+
+  @override
+  String get customFaceEngineKaleidoscope => 'Live Kaleidoscope';
+
+  @override
+  String get customFaceTabPresets => 'Presets';
+
+  @override
+  String get customFaceTabBackdrop => 'Backdrop';
+
+  @override
+  String get customFaceTabLayers => 'Dial & 3D';
+
+  @override
+  String get customFaceTabClock => 'Clock';
+
+  @override
+  String get customFaceTabMotion => 'Motion';
+
+  @override
+  String get customFaceTabComplications => 'Widgets';
+
+  @override
+  String get customFaceDepthOverClock => '3D In Front of Clock';
+
+  @override
+  String get customFaceDepthBadge => '3D Depth Active';
+
+  @override
+  String get customFaceSavedDrafts => 'My Custom Designs';
+
+  @override
+  String get customFaceSaveDraft => 'Save Draft';
+
+  @override
+  String get customFaceDraftSaved => 'Saved to My Custom Designs';
+
+  @override
+  String get customFaceExportPackage => 'Export .watchface';
+
+  @override
+  String get customFaceExported => 'Exported .watchface package';
+
+  @override
+  String get customFaceAddToWatch => 'Add to Apple Watch';
+
+  @override
+  String get customFaceConnectToInstall =>
+      'Connect Watch to install (you can still save & export)';
+
+  @override
+  String get customFacePickPhoto => 'Choose Photo';
+
+  @override
+  String get customFaceAddText => 'Add Text';
+
+  @override
+  String get customFaceAddEmblem => 'Add Emblem';
+
+  @override
+  String get customFaceDragHint => 'Drag on Watch screen to position layer';
+
+  @override
+  String get customFaceCrownPreview => 'Digital Crown Rotation';
+
+  @override
+  String get customFaceUndo => 'Undo';
+
+  @override
+  String get customFaceRedo => 'Redo';
+
+  @override
+  String get customFaceSurpriseMe => 'Surprise Me';
+
+  @override
+  String get customFaceRemixImport => 'Remix .watchface';
+
+  @override
+  String get customFaceAutoTheme => 'Auto-Theme from Photo';
+
+  @override
+  String get customFaceDepthBrush => '3D Depth Brush';
+
+  @override
+  String get customFaceBrushErase => 'Eraser';
+
+  @override
+  String get customFaceBrushClear => 'Clear Mask';
+
+  @override
+  String get customFaceBrushHint =>
+      'Paint directly over your photo to lift the subject in front of the clock';
+
+  @override
+  String get customFaceAddSticker => 'Add PNG';
+
+  @override
+  String get customFaceMotionLive => 'Live Motion (Wrist Raise)';
+
+  @override
+  String get customFaceMotionImportVideo => 'Import Video';
+
+  @override
+  String get customFaceMotionGenerate => 'Animate Canvas';
+
+  @override
+  String get customFaceMotionActive => 'Live Motion Active';
+
+  @override
+  String get customFaceAllWatchColors => 'All 186 watchOS Colors';
+
+  @override
+  String get customFaceStyleColor => 'Filter Color';
+
+  @override
+  String get customFaceNumerals => 'Numerals Script';
+
+  @override
+  String get customFaceAotBrightness => 'Always-On Brightness';
+
+  @override
+  String get customFaceComplicationPods => 'Widget Frame Pods';
+
+  @override
+  String get customFaceSlides => 'Album Slides';
+
+  @override
+  String get customFaceAddSlide => 'Add Slide';
+
+  @override
+  String get customFaceLayerStack => 'Layer Stack';
+
+  @override
+  String get wifiCredentialsTitle => 'Wi-Fi for Watch';
+
+  @override
+  String get wifiCredentialsHint =>
+      'Enter your WPA2 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.';
+
+  @override
+  String get wifiSsidPlaceholder => 'Wi-Fi name (SSID)';
+
+  @override
+  String get wifiPasswordPlaceholder => 'Password (8–63 characters)';
+
+  @override
+  String get wifiSendToWatch => 'Save & Send to Watch';
+
+  @override
+  String get wifiSaveForSetup => 'Save Wi-Fi';
+
+  @override
+  String get wifiSendExisting => 'Send saved / phone Wi-Fi';
+
+  @override
+  String get wifiClearSaved => 'Clear saved Wi-Fi';
+
+  @override
+  String wifiSavedSubtitle(String ssid) {
+    return 'Saved: $ssid';
+  }
+
+  @override
+  String get wifiSavedHint =>
+      'Wi-Fi saved encrypted in Bridge. It will be sent automatically during watch setup or when you connect.';
+
+  @override
+  String get wifiClearedHint =>
+      'Saved Wi-Fi credentials were removed from Bridge.';
+
+  @override
+  String get wifiInvalidPasswordHint =>
+      'Enter a network name (1–32 bytes) and an ASCII WPA2 password (8–63 characters).';
+
+  @override
+  String get searchSettings => 'Search Settings';
+
+  @override
+  String get searchSettingsNoMatches => 'No matching settings';
+
+  @override
+  String get healthTab => 'Health';
+
+  @override
+  String get fitnessMode => 'Fitness';
+
+  @override
+  String get healthMode => 'Health';
+
+  @override
+  String get healthCategories => 'Health Categories';
+
+  @override
+  String get pinnedSection => 'Pinned';
+
+  @override
+  String get trendsSection => 'Trends';
+
+  @override
+  String get sleepScoreLabel => 'Sleep Score';
+
+  @override
+  String get stepCountLabel => 'Step Count';
+
+  @override
+  String get stepDistanceLabel => 'Step Distance';
+
+  @override
+  String get newFacesHeroTitle => 'New Watch Faces';
+
+  @override
+  String get newFacesHeroSubtitle => 'The latest Apple Watch faces.';
+
+  @override
+  String get watchInfoTitle => 'About Watch';
+
+  @override
+  String get addWatchAction => 'Add Watch';
+
+  @override
+  String get currentFaceBadge => 'Current Watch Face';
+
+  @override
+  String get faceColorsTitle => 'Face Colors';
+
+  @override
+  String get heartCategory => 'Heart';
+
+  @override
+  String get sleepCategory => 'Sleep';
+
+  @override
+  String get vitalsCategory => 'Vitals';
+
+  @override
+  String get workoutsCategory => 'Workouts';
+
+  @override
+  String get ultraCategory => 'Ultra & Performance';
+
+  @override
+  String get activityDetailTitle => 'Activity Rings';
+
+  @override
+  String get viewAllFaces => 'See All';
 }

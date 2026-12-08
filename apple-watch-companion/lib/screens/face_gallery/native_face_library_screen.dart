@@ -5,24 +5,30 @@ import '../../controllers/native_face_controller.dart';
 import '../../l10n/strings.dart';
 import '../../models/native_face_collection.dart';
 import '../../services/native_face_options.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
-import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
+import '../../widgets/liquid_glass/liquid_glass_surface.dart';
 import '../../widgets/native_face_status.dart';
+import '../../widgets/watch_face_border_frame.dart';
 import 'native_face_preview.dart';
 
-/// My Faces' Edit sheet shares the controller that owns all native writes.
+/// iOS 26.2 "My Faces (N)" modal sheet (`48_my_faces_edit_multi.png`):
+/// `#1C1C1E` sheet surface, top-right solid orange circular `✓` button, red `⊖`
+/// delete triggers, "Current Watch Face" subtitle, and `≡` reorder handles.
 class NativeFaceLibraryScreen extends StatefulWidget {
   final NativeFaceController controller;
   final String Function(NativeWatchFace) faceTitle;
   final void Function(NativeWatchFace) openFace;
+  final String? monogramText;
   const NativeFaceLibraryScreen({
     super.key,
     required this.controller,
     required this.faceTitle,
     required this.openFace,
+    this.monogramText,
   });
 
   @override
@@ -107,7 +113,6 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final finish = AppleWatchFinish.maybeOf(context);
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
@@ -128,22 +133,18 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
           controller.result,
           refresh: controller.lastOperationWasRefresh,
         );
+        final sheetTitle = order.isNotEmpty
+            ? s.myFacesCount(order.length)
+            : s.myFaces;
         return CupertinoPageScaffold(
-          backgroundColor: IosColors.systemBackground,
+          backgroundColor: IosColors.modalSheetBackground,
           navigationBar: iosNavigationBar(
             automaticallyImplyLeading: false,
-            title: s.myFaces,
-            trailing: CupertinoButton(
-              padding: EdgeInsets.zero,
-              minimumSize: const Size(44, 44),
+            backgroundColor: IosColors.modalSheetBackground,
+            title: sheetTitle,
+            trailing: LiquidGlassConfirmButton(
+              semanticLabel: s.nativeFaceLibraryDone,
               onPressed: () => Navigator.pop(context),
-              child: Text(
-                s.nativeFaceLibraryDone,
-                style: const TextStyle(
-                  color: IosColors.systemOrange,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
             ),
           ),
           child: SafeArea(
@@ -153,6 +154,7 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                 if (!collection.known || !collection.complete)
                   SliverToBoxAdapter(
                     child: IosListSection(
+                      backgroundColor: IosColors.elevatedBackground,
                       children: [
                         IosListTile(
                           title: collection.known
@@ -164,7 +166,9 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                     ),
                   ),
                 SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: CompanionSpacing.pageInset,
+                  ),
                   sliver: SliverReorderableList(
                     itemCount: order.length,
                     onReorderStart: (_) =>
@@ -174,14 +178,16 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                       animation: animation,
                       builder: (context, child) => DecoratedBox(
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(
+                            CompanionSpacing.cardRadius,
+                          ),
                           boxShadow: [
                             BoxShadow(
                               color: CupertinoColors.black.withValues(
-                                alpha: 0.45,
+                                alpha: 0.48,
                               ),
-                              blurRadius: 16,
-                              offset: const Offset(0, 6),
+                              blurRadius: 18,
+                              offset: const Offset(0, 8),
                             ),
                           ],
                         ),
@@ -203,9 +209,11 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                       final isFirst = index == 0;
                       final isLast = index == order.length - 1;
                       final radius = BorderRadius.vertical(
-                        top: isFirst ? const Radius.circular(12) : Radius.zero,
+                        top: isFirst
+                            ? const Radius.circular(CompanionSpacing.cardRadius)
+                            : Radius.zero,
                         bottom: isLast
-                            ? const Radius.circular(12)
+                            ? const Radius.circular(CompanionSpacing.cardRadius)
                             : Radius.zero,
                       );
                       return ClipRRect(
@@ -213,7 +221,7 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                         borderRadius: radius,
                         child: Container(
                           decoration: BoxDecoration(
-                            color: IosColors.secondaryGroupedBackground,
+                            color: IosColors.elevatedBackground,
                             border: isLast
                                 ? null
                                 : const Border(
@@ -227,7 +235,7 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                             children: [
                               CupertinoButton(
                                 padding: const EdgeInsets.only(
-                                  left: 12,
+                                  left: 14,
                                   right: 4,
                                 ),
                                 minimumSize: const Size(44, 44),
@@ -248,30 +256,37 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                               Expanded(
                                 child: IosListTile(
                                   title: title,
-                                  leading: AppleWatchCaseFrame(
-                                    screenWidth: 28,
-                                    finish: finish,
-                                    selected: id == collection.selected,
+                                  showChevron: false,
+                                  leading: WatchFaceBorderFrame(
+                                    outerWidth: 62,
                                     child: template == null
                                         ? const ColoredBox(
                                             color: CupertinoColors.black,
                                             child: Center(
                                               child: Icon(
                                                 CupertinoIcons.clock,
-                                                size: 14,
+                                                size: 18,
                                                 color: IosColors.secondaryLabel,
                                               ),
                                             ),
                                           )
                                         : NativeFacePreview(
                                             template: template,
-                                            width: 28,
-                                            configuration: face!.configuration,
+                                            width: WatchFaceBorderFrame
+                                                .innerWidthFor(62),
+                                            configuration:
+                                                face!.cachedConfiguration,
+                                            configurationKey:
+                                                face.cachedConfigurationKey,
                                             fallbackToDefault: false,
+                                            clipRounded: false,
+                                            monogramText: widget.monogramText,
+                                            complicationCatalog: collection
+                                                .cachedComplicationCatalog,
                                           ),
                                   ),
                                   subtitle: id == collection.selected
-                                      ? s.selectedOnWatch
+                                      ? s.currentFaceBadge
                                       : null,
                                   onTap: face != null && pending == null
                                       ? () => widget.openFace(face)
@@ -303,7 +318,7 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                                   child: ExcludeSemantics(
                                     child: SizedBox(
                                       width: 44,
-                                      height: 48,
+                                      height: 52,
                                       child: Icon(
                                         CupertinoIcons.line_horizontal_3,
                                         size: 20,
@@ -325,7 +340,7 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                 if (status.isNotEmpty)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+                      padding: const EdgeInsets.fromLTRB(24, 14, 24, 4),
                       child: Text(
                         status,
                         style: const TextStyle(
@@ -337,7 +352,7 @@ class _NativeFaceLibraryScreenState extends State<NativeFaceLibraryScreen> {
                   ),
                 SliverToBoxAdapter(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
                     child: CupertinoButton(
                       onPressed: collection.connected && !controller.busy
                           ? controller.refresh

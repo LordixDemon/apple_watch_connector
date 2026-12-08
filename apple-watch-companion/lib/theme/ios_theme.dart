@@ -1,7 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'ios_colors.dart';
 
-/// Cupertino dark theme configured to mirror Apple's iOS Watch.app.
+/// Cupertino OLED dark theme calibrated to Apple's iOS 26.2 Watch.app.
 class IosTheme {
   IosTheme._();
 
@@ -11,7 +11,7 @@ class IosTheme {
       primaryColor: IosColors.systemOrange,
       // High-contrast black text on Watch Orange filled buttons (~10:1 WCAG AAA).
       primaryContrastingColor: CupertinoColors.black,
-      barBackgroundColor: IosColors.barBackground,
+      barBackgroundColor: CupertinoColors.transparent,
       scaffoldBackgroundColor: IosColors.systemBackground,
       textTheme: CupertinoTextThemeData(
         primaryColor: IosColors.systemOrange,
@@ -33,7 +33,8 @@ class IosTheme {
           color: IosColors.label,
           fontSize: 34.0,
           fontWeight: FontWeight.w700,
-          letterSpacing: 0.37,
+          letterSpacing: 0.25,
+          height: 1.12,
         ),
         navActionTextStyle: TextStyle(
           inherit: false,
@@ -50,7 +51,7 @@ class IosTheme {
         tabLabelTextStyle: TextStyle(
           fontSize: 10.0,
           fontWeight: FontWeight.w500,
-          letterSpacing: -0.2,
+          letterSpacing: -0.15,
         ),
       ),
     );

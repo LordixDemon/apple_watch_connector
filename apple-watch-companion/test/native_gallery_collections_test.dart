@@ -4,13 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:apple_watch_companion/services/native_face_gallery.dart';
 import 'package:apple_watch_companion/services/native_configured_previews.dart';
+import 'package:apple_watch_companion/services/native_component_previews.dart';
 import 'package:apple_watch_companion/services/native_gallery_collections.dart';
 import 'package:apple_watch_companion/screens/face_gallery/native_face_templates_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
-    'All 210 factory appearance presets retain family metadata and leave default profiles immutable',
+    'All 230 factory appearance presets retain family metadata and leave default profiles immutable',
     () async {
       final profiles = await NativeFaceGallery.load();
       final before = {for (final p in profiles) p.family: p.configurationJson};
@@ -18,8 +19,14 @@ void main() {
         'assets/native_faces/gallery_collections_26_2.json',
       );
       final rows = NativeGalleryCollections.decode(raw);
-      expect(rows, hasLength(50));
-      expect(rows.expand((s) => s.variants), hasLength(210));
+      expect(rows, hasLength(56));
+      expect(rows.expand((s) => s.variants), hasLength(230));
+      final loadedSections = await NativeGalleryCollections.load();
+      final photosSection = loadedSections.singleWhere(
+        (s) => s.variants.any((v) => v.template.requiresPhotos),
+      );
+      expect(photosSection.title('en'), 'Photos');
+      expect(photosSection.title('ru-RU'), 'Фото');
       final california = rows.singleWhere((s) => s.title('en') == 'California');
       expect(california.variants, hasLength(6));
       final preset = california.variants.first;
@@ -47,13 +54,21 @@ void main() {
           );
           expect(candidate.options, same(variant.template.options));
           expect(candidate.package(), isNotEmpty);
+          final configured = await NativeConfiguredPreviews.resolve(
+            variant.template.family,
+            variant.configuration,
+          );
+          final component = configured == null
+              ? await NativeComponentPreviews.resolveAsync(
+                  variant.template.family,
+                  variant.configuration,
+                )
+              : null;
           expect(
-            await NativeConfiguredPreviews.resolve(
-              variant.template.family,
-              variant.configuration,
-            ),
-            isNotNull,
-            reason: 'Every gallery card needs an exact native appearance image',
+            configured != null || component != null,
+            isTrue,
+            reason:
+                'Every gallery card needs an exact native appearance image (${variant.template.family})',
           );
           expect(
             variant.template.configurationJson,

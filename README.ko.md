@@ -37,7 +37,8 @@
 <h2 align="center">⚠️ watchOS 26.2 (23S303)에서만 테스트되었습니다</h2>
 
 **Android Magisk 모듈:** [Bridge 0.2.427 ZIP 다운로드](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [설치 방법](#ko-android-install)
-**Android 무루트 / Bluetooth 공존 경로:** [USB-OTG Bluetooth 어댑터 안내](docs/NO_ROOT_USB.md) *(워치 연결 중에도 휴대폰 기본 Bluetooth(이어폰, 차량 등)를 계속 사용해야 한다면 이 경로를 사용하세요. [내장 HCI 단독 점유 분석](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md) 참고)*
+**Android 무루트 / Bluetooth 공존 경로 (USB-OTG):** [USB-OTG Bluetooth 어댑터 안내](docs/NO_ROOT_USB.md) *(워치 연결 중에도 휴대폰 기본 Bluetooth(이어폰, 차량 등)를 계속 사용해야 한다면 이 경로를 사용하세요. [내장 HCI 단독 점유 분석](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md) 참고)*
+**Android (Google Pixel 무루트 내장 Bluetooth + 무선 CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(Pixel 6a `bluejay` 및 Pixel 9a `tegu`용 AOSP / GrapheneOS 17 QPR2 `HciBackendMux` + iAP2 패치셋 — 루트나 USB 동글 없이 단일 내장 Bluetooth 컨트롤러에서 Apple Watch, 무선 CarPlay 및 모든 기본 Android Bluetooth 프로필을 동시에 사용)*
 
 **네이티브 Bluetooth/IDS 프로토콜과 공통 Flutter Companion으로 Apple Watch를 Android, Linux, Windows에 연결합니다. macOS도 같은 인터페이스를 사용하지만 Bluetooth 백엔드 기능은 제한적입니다.**
 

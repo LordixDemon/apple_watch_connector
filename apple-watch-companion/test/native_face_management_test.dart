@@ -640,7 +640,7 @@ void main() {
     },
   );
   test(
-    'Refreshing a stale baseline cannot report a mutation as applied if the Watch changed it',
+    'Refreshing a stale baseline cannot report a heavy mutation as applied if the Watch changed it',
     () async {
       final events = StreamController<dynamic>();
       final bridge = WatchBridgeService(events: events.stream);
@@ -660,10 +660,68 @@ void main() {
         writes++;
         return {'status': 'QUEUED', 'faceId': second};
       });
-      expect(await controller.select(second), false);
+      expect(await controller.duplicate(first), false);
       expect(writes, 0);
       expect(controller.result, NativeFaceResult.conflict);
       expect(controller.lastOperationWasRefresh, false);
+      controller.dispose();
+      bridge.dispose();
+      await events.close();
+    },
+  );
+  test(
+    'Fast face select skips 4-minute full refresh and coalesces rapid taps cleanly',
+    () async {
+      final events = StreamController<dynamic>();
+      final bridge = WatchBridgeService(events: events.stream);
+      final controller = NativeFaceController(bridge);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      const third = '33333333-3333-3333-3333-333333333333';
+      events.add({
+        'type': 'connection',
+        'data': report(
+          now - 300000,
+          order: [first, second, third],
+          selected: first,
+        ),
+      });
+      await Future<void>.delayed(Duration.zero);
+      final selectedCalls = <String>[];
+      var refreshCalls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'refreshFaceCollection') {
+          refreshCalls++;
+          return {'status': 'QUEUED', 'requestId': first};
+        }
+        if (call.method == 'setActiveFace') {
+          final id = (call.arguments as Map)['faceId'] as String;
+          selectedCalls.add(id);
+          return {'status': 'QUEUED', 'requestId': id};
+        }
+        fail('Unexpected call: ${call.method}');
+      });
+      final firstSwitch = controller.select(second);
+      await Future<void>.delayed(Duration.zero);
+      expect(refreshCalls, 0);
+      expect(selectedCalls, [second]);
+      expect(controller.activeSelectedId, second);
+      // Rapid tap to third face while second is still in flight coalesces cleanly.
+      final secondSwitch = controller.select(third);
+      expect(controller.activeSelectedId, third);
+      events.add({
+        'type': 'connection',
+        'data': report(now, order: [first, second, third], selected: second),
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await firstSwitch, isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(selectedCalls, [second, third]);
+      events.add({
+        'type': 'connection',
+        'data': report(now + 1, order: [first, second, third], selected: third),
+      });
+      expect(await secondSwitch, isTrue);
+      expect(controller.collection.selected, third);
       controller.dispose();
       bridge.dispose();
       await events.close();

@@ -26,6 +26,7 @@ import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
 import 'package:apple_watch_companion/services/watch_face_cache.dart';
+import 'package:apple_watch_companion/widgets/ios_nav_bar.dart';
 import 'package:apple_watch_companion/widgets/watch_features_panel.dart';
 
 class _TestTransport implements BridgeTransport {
@@ -374,13 +375,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(GestureGuideScreen), findsOneWidget);
       expect(find.text('Apple Watch Controls'), findsOneWidget);
-      await tester.tap(find.byType(CupertinoNavigationBarBackButton));
+      await tester.tap(find.byType(LiquidGlassBackButton));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Notification Mirroring'));
       await tester.pumpAndSettle();
       expect(find.byType(NotificationsScreen), findsOneWidget);
-      await tester.tap(find.byType(CupertinoNavigationBarBackButton));
+      await tester.tap(find.byType(LiquidGlassBackButton));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('HAL Support & Diagnostics'));

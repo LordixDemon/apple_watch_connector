@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../controllers/native_face_controller.dart';
 import '../../controllers/native_face_transient_preview.dart';
 import '../../l10n/strings.dart';
+import '../../models/native_face_collection.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/native_complication_choices.dart';
 import '../../services/native_complication_presentation.dart';
@@ -16,6 +17,10 @@ import '../../services/native_intent_variants.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/ios_nav_bar.dart';
+import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/watch_face_border_frame.dart';
+import 'native_complication_picker.dart';
 import 'native_face_editor_screen.dart';
 import 'native_face_monogram_section.dart';
 import 'native_face_presentation.dart';
@@ -23,7 +28,6 @@ import 'native_face_preview.dart';
 import 'widgets/native_face_complications_section.dart';
 import 'widgets/native_face_customization_section.dart';
 import 'widgets/native_face_pickers.dart';
-import 'widgets/native_face_preview_header.dart';
 
 /// A native configuration draft, never a locally invented installed Watch face.
 class NativeFaceCreationScreen extends StatefulWidget {
@@ -251,15 +255,16 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
       return false;
     }
     final current = (_configuration['complications'] as Map?)?[slot];
-    final choices = _sameTarget(controller)
-        ? NativeComplicationChoices.forTemplateSlot(
-            widget.template,
-            slot,
-            controller.collection,
-            template: current,
-          )
-        : const <NativeComplicationChoice>[];
-    return choices.isEmpty;
+    final items = NativeComplicationChoices.pickerItemsForTemplateSlot(
+      widget.template,
+      slot,
+      _sameTarget(controller)
+          ? controller.collection
+          : const NativeFaceCollection(),
+      template: current,
+      locale: Strings.current.localeName,
+    );
+    return items.isEmpty;
   }
 
   Future<void> _chooseComplication(
@@ -268,27 +273,27 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
   ) async {
     if (!_slotAvailable(slot) || _isFixedBuiltInSlot(slot, controller)) return;
     final current = (_configuration['complications'] as Map?)?[slot];
-    final choices = _sameTarget(controller)
-        ? NativeComplicationChoices.forTemplateSlot(
-            widget.template,
-            slot,
-            controller.collection,
-            template: current,
-          )
-        : const <NativeComplicationChoice>[];
-    final titles = <String, String>{
-      '': Strings.current.nativeFaceNoComplication,
-    };
-    for (final choice in choices) {
-      titles[jsonEncode(choice.value)] = choice.title;
-    }
+    final locale = Strings.of(context).localeName;
+    final catalog = _sameTarget(controller)
+        ? controller.collection.complicationCatalog
+        : const <String, dynamic>{};
+    final items = NativeComplicationChoices.pickerItemsForTemplateSlot(
+      widget.template,
+      slot,
+      _sameTarget(controller)
+          ? controller.collection
+          : const NativeFaceCollection(),
+      template: current,
+      locale: locale,
+    );
     final pair = controller.collection.pair,
         epoch = controller.collection.epoch;
-    final selected = await _pick(
-      _slotTitle(slot),
-      List.unmodifiable(titles.keys),
-      current == null ? '' : jsonEncode(current),
-      (token) => titles[token]!,
+    final selected = await pushNativeComplicationPicker(
+      context,
+      title: _slotTitle(slot),
+      items: items,
+      currentValue: current,
+      presentation: _names(catalog),
     );
     if (!mounted ||
         _adding ||
@@ -445,47 +450,136 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
           _resultIsRefresh ? controller.result : _result,
           refresh: _resultIsRefresh,
         );
+        final faceTitle = widget.template.title(Strings.of(context).localeName);
+        final description = widget.template.description(
+          Strings.of(context).localeName,
+        );
+        final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(
+          context,
+        );
+        const detailOuterWidth = 126.0;
+        final detailScreenWidth = WatchFaceBorderFrame.innerWidthFor(
+          detailOuterWidth,
+        );
         return CupertinoPageScaffold(
           backgroundColor: IosColors.systemBackground,
-          navigationBar: CupertinoNavigationBar(
-            backgroundColor: IosColors.barBackground,
-            border: const Border(
-              bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
-            ),
-            middle: Text(
-              widget.template.title(Strings.of(context).localeName),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          child: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: ListView(
-                    children: [
-                      NativeFacePreviewHeader(
-                        template: widget.template,
-                        preview: _preview,
-                        previewWidth: 112,
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        captionStyle: const TextStyle(
-                          color: IosColors.secondaryLabel,
-                        ),
-                        hintPadding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 4,
+          navigationBar: iosNavigationBar(title: faceTitle),
+          child: Column(
+            children: [
+              SizedBox(height: MediaQuery.paddingOf(context).top + 54),
+              // Sticky iOS 26.2 Gallery Detail header (`42_modular_face_detail_top.png`)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    ListenableBuilder(
+                      listenable: _preview,
+                      builder: (context, _) => WatchFaceBorderFrame(
+                        outerWidth: detailOuterWidth,
+                        child: NativeFacePreview(
+                          template: widget.template,
+                          configuration: _preview.configuration,
+                          width: detailScreenWidth,
+                          clipRounded: false,
+                          monogramText: context
+                              .read<WatchProvider>()
+                              .monogramSync
+                              .text,
+                          complicationCatalog: catalog,
                         ),
                       ),
-                      for (final field in widget.template.editableFields)
+                    ),
+                    const SizedBox(width: 18),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            faceTitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: IosColors.label,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.45,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 8,
+                            ),
+                            minimumSize: const Size(0, 34),
+                            borderRadius: BorderRadius.circular(18),
+                            color: canAdd
+                                ? IosColors.systemOrange
+                                : IosColors.tertiarySystemBackground,
+                            disabledColor: IosColors.tertiarySystemBackground,
+                            onPressed: canAdd ? () => _add(controller) : null,
+                            child: _adding
+                                ? const CupertinoActivityIndicator(radius: 9)
+                                : Text(
+                                    Strings.current.nativeFaceAddToWatch,
+                                    style: TextStyle(
+                                      color: canAdd
+                                          ? CupertinoColors.black
+                                          : IosColors.secondaryLabel,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.1,
+                                    ),
+                                  ),
+                          ),
+                          if (status.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              status,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: IosColors.secondaryLabel,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(height: 0.5, color: IosColors.separator),
+              Expanded(
+                child: ListView(
+                  padding: EdgeInsets.only(top: 6, bottom: bottomClearance),
+                  children: [
+                    if (description != null && description.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                        child: Text(
+                          description,
+                          style: const TextStyle(
+                            color: IosColors.secondaryLabel,
+                            fontSize: 14,
+                            height: 1.38,
+                          ),
+                        ),
+                      ),
+                    for (final field in widget.template.editableFields)
                         () {
                           final pigmentSection = widget.template.pigmentSection(
                             field,
                           );
-                          final selectedToken = NativeFaceControl.read(
-                            _configuration,
-                            ['customization', field],
-                          ).toString();
+                          final selectedToken =
+                              NativeFaceControl.read(
+                                _configuration,
+                                ['customization', field],
+                              )?.toString() ??
+                              '';
                           return NativeFaceFieldSection(
                             field: field,
                             title: _fieldTitle(field),
@@ -584,38 +678,10 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
                                   });
                                 },
                         ),
-                    ],
-                  ),
+                  ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (status.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            status,
-                            style: const TextStyle(
-                              color: IosColors.secondaryLabel,
-                            ),
-                          ),
-                        ),
-                      SizedBox(
-                        width: double.infinity,
-                        child: CupertinoButton.filled(
-                          onPressed: canAdd ? () => _add(controller) : null,
-                          child: _adding
-                              ? const CupertinoActivityIndicator()
-                              : Text(Strings.current.nativeFaceAddToWatch),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },

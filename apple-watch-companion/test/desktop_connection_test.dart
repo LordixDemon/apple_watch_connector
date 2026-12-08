@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:apple_watch_companion/screens/connection/watch_connection_screen.dart';
 import 'package:apple_watch_companion/widgets/bluetooth_adapter_section.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -613,7 +614,9 @@ void main() {
         expect(find.text('Face Gallery'), findsNothing);
         expect(find.text('Discover'), findsWidgets);
         expect(
-          tester.widget<CupertinoTabBar>(find.byType(CupertinoTabBar)).items,
+          tester
+              .widget<LiquidGlassTabBar>(find.byType(LiquidGlassTabBar))
+              .items,
           hasLength(2),
         );
         await tester.tap(find.text('All Watches'));

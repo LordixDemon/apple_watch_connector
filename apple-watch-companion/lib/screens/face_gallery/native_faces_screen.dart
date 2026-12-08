@@ -16,6 +16,7 @@ import 'native_face_templates_screen.dart';
 import 'native_face_presentation.dart';
 import 'native_face_import_screen.dart';
 import 'native_face_preview.dart';
+import 'studio/custom_face_studio_screen.dart';
 
 class NativeFacesScreen extends StatefulWidget {
   final bool importOnOpen;
@@ -55,9 +56,10 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
         _autoRefreshedEpoch != collection.epoch &&
         !controller.busy &&
         (!collection.complete ||
-            DateTime.now().millisecondsSinceEpoch -
-                    (collection.observedAt ?? 0) >
-                240000)) {
+            (widget.gallery &&
+                DateTime.now().millisecondsSinceEpoch -
+                        (collection.observedAt ?? 0) >
+                    240000))) {
       _autoRefreshedEpoch = collection.epoch;
       await controller.refresh();
     }
@@ -189,12 +191,22 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
                           template: template,
                           configuration: face.configuration,
                           fallbackToDefault: false,
+                          monogramText: context
+                              .read<WatchProvider>()
+                              .monogramSync
+                              .text,
+                          complicationCatalog: collection.complicationCatalog,
                         ),
                         _ => const Icon(CupertinoIcons.clock),
                       },
                       subtitle: nativeFaceSummary(face),
-                      trailingText: id == collection.selected
+                      trailingText: id == controller.activeSelectedId
                           ? Strings.current.selectedOnWatch
+                          : null,
+                      trailing:
+                          id != controller.activeSelectedId &&
+                              collection.complete
+                          ? _buildQuickSelectButton(controller, id)
                           : null,
                       onTap: () {
                         final pair = collection.pair;
@@ -223,6 +235,17 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
             ),
             IosListSection(
               children: [
+                IosListTile(
+                  title: Strings.of(context).customFaceStudioNew,
+                  subtitle: Strings.of(context).customFaceStudioSubtitle,
+                  icon: CupertinoIcons.wand_stars,
+                  iconBackgroundColor: IosColors.systemIndigo,
+                  onTap: () => Navigator.of(context, rootNavigator: true).push(
+                    CupertinoPageRoute(
+                      builder: (_) => const CustomFaceStudioScreen(),
+                    ),
+                  ),
+                ),
                 IosListTile(
                   title: Strings.current.nativeFaceAdd,
                   icon: CupertinoIcons.add,
@@ -291,6 +314,24 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
                 ],
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuickSelectButton(NativeFaceController controller, String id) {
+    return CupertinoButton(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      minimumSize: const Size(44, 30),
+      color: IosColors.systemOrange.withValues(alpha: 0.16),
+      borderRadius: BorderRadius.circular(14),
+      onPressed: controller.canSelect ? () => controller.select(id) : null,
+      child: Text(
+        Strings.current.nativeFaceSetActive,
+        style: const TextStyle(
+          color: IosColors.systemOrange,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );

@@ -1992,5 +1992,342 @@
   "forgetSavedWatchAction": "Remove Watch",
   "@forgetSavedWatchAction": {
     "description": "Destructive confirmation action to remove the saved watch pairing."
+  },
+  "customFaceStudioTitle": "Custom Face Studio",
+  "@customFaceStudioTitle": {
+    "description": "Title of the native custom watch face studio."
+  },
+  "customFaceStudioSubtitle": "3D depth layers, dials, photos & live kaleidoscope",
+  "@customFaceStudioSubtitle": {
+    "description": "Subtitle on the Face Gallery entry card for Custom Face Studio."
+  },
+  "customFaceStudioNew": "Create Custom Face",
+  "@customFaceStudioNew": {
+    "description": "Action button to create a new custom watch face."
+  },
+  "customFaceEnginePhotos3d": "3D Depth Face",
+  "@customFaceEnginePhotos3d": {
+    "description": "Studio engine option using native watchOS Photos v2 with 3D foreground depth layer."
+  },
+  "customFaceEngineKaleidoscope": "Live Kaleidoscope",
+  "@customFaceEngineKaleidoscope": {
+    "description": "Studio engine option using native watchOS 60 FPS custom Kaleidoscope."
+  },
+  "customFaceTabPresets": "Presets",
+  "@customFaceTabPresets": {
+    "description": "Studio tab for templates and saved drafts."
+  },
+  "customFaceTabBackdrop": "Backdrop",
+  "@customFaceTabBackdrop": {
+    "description": "Studio tab for backgrounds, photos, and color grading."
+  },
+  "customFaceTabLayers": "Dial & 3D",
+  "@customFaceTabLayers": {
+    "description": "Studio tab for bezels, emblems, text, and 3D depth over clock."
+  },
+  "customFaceTabClock": "Clock",
+  "@customFaceTabClock": {
+    "description": "Studio tab for watchOS clock font, size, color, and filter style."
+  },
+  "customFaceTabMotion": "Motion",
+  "@customFaceTabMotion": {
+    "description": "Studio tab for Kaleidoscope geometry style and Digital Crown preview."
+  },
+  "customFaceTabComplications": "Widgets",
+  "@customFaceTabComplications": {
+    "description": "Studio tab for native watchOS complications."
+  },
+  "customFaceDepthOverClock": "3D In Front of Clock",
+  "@customFaceDepthOverClock": {
+    "description": "Toggle placing a bezel, emblem, or text layer in front of the live watchOS time digits."
+  },
+  "customFaceDepthBadge": "3D Depth Active",
+  "@customFaceDepthBadge": {
+    "description": "Indicator badge when the current design includes a native foreground layer over the watchOS clock."
+  },
+  "customFaceSavedDrafts": "My Custom Designs",
+  "@customFaceSavedDrafts": {
+    "description": "Section header for locally saved custom watch face designs."
+  },
+  "customFaceSaveDraft": "Save Draft",
+  "@customFaceSaveDraft": {
+    "description": "Action to save the current custom watch face design locally."
+  },
+  "customFaceDraftSaved": "Saved to My Custom Designs",
+  "@customFaceDraftSaved": {
+    "description": "Confirmation status after saving a custom design draft."
+  },
+  "customFaceExportPackage": "Export .watchface",
+  "@customFaceExportPackage": {
+    "description": "Action to export a native watchOS .watchface package file."
+  },
+  "customFaceExported": "Exported .watchface package",
+  "@customFaceExported": {
+    "description": "Confirmation status after exporting a .watchface file."
+  },
+  "customFaceAddToWatch": "Add to Apple Watch",
+  "@customFaceAddToWatch": {
+    "description": "Primary CTA button to compile and install the custom watch face onto Apple Watch."
+  },
+  "customFaceConnectToInstall": "Connect Watch to install (you can still save & export)",
+  "@customFaceConnectToInstall": {
+    "description": "Hint shown below Add button when Apple Watch is disconnected."
+  },
+  "customFacePickPhoto": "Choose Photo",
+  "@customFacePickPhoto": {
+    "description": "Button to pick a background photo from device storage."
+  },
+  "customFaceAddText": "Add Text",
+  "@customFaceAddText": {
+    "description": "Button to add a custom text/brand layer."
+  },
+  "customFaceAddEmblem": "Add Emblem",
+  "@customFaceAddEmblem": {
+    "description": "Button to add a vector emblem/sticker layer."
+  },
+  "customFaceDragHint": "Drag on Watch screen to position layer",
+  "@customFaceDragHint": {
+    "description": "Short interactive hint when a layer or photo is selected."
+  },
+  "customFaceCrownPreview": "Digital Crown Rotation",
+  "@customFaceCrownPreview": {
+    "description": "Slider label previewing live Digital Crown kaleidoscope animation."
+  },
+  "customFaceUndo": "Undo",
+  "@customFaceUndo": {
+    "description": "Undo last edit in Custom Face Studio."
+  },
+  "customFaceRedo": "Redo",
+  "@customFaceRedo": {
+    "description": "Redo reverted edit in Custom Face Studio."
+  },
+  "customFaceSurpriseMe": "Surprise Me",
+  "@customFaceSurpriseMe": {
+    "description": "Generates a random harmonic custom watch face."
+  },
+  "customFaceRemixImport": "Remix .watchface",
+  "@customFaceRemixImport": {
+    "description": "Import an existing Photos or Kaleidoscope .watchface file to remix it."
+  },
+  "customFaceAutoTheme": "Auto-Theme from Photo",
+  "@customFaceAutoTheme": {
+    "description": "Extracts matching accent and watchOS clock colors from the selected photo."
+  },
+  "customFaceDepthBrush": "3D Depth Brush",
+  "@customFaceDepthBrush": {
+    "description": "Interactive brush lifting painted photo areas in front of the live clock."
+  },
+  "customFaceBrushErase": "Eraser",
+  "@customFaceBrushErase": {
+    "description": "Erase mode for the 3D Depth Brush."
+  },
+  "customFaceBrushClear": "Clear Mask",
+  "@customFaceBrushClear": {
+    "description": "Clears all 3D Depth Brush strokes."
+  },
+  "customFaceBrushHint": "Paint directly over your photo to lift the subject in front of the clock",
+  "@customFaceBrushHint": {
+    "description": "Short guidance shown while 3D Depth Brush mode is active."
+  },
+  "customFaceAddSticker": "Add PNG",
+  "@customFaceAddSticker": {
+    "description": "Button to import a transparent PNG/WebP sticker or logo layer."
+  },
+  "customFaceMotionLive": "Live Motion (Wrist Raise)",
+  "@customFaceMotionLive": {
+    "description": "Section title for watchOS 26.2 video animation on wrist raise."
+  },
+  "customFaceMotionImportVideo": "Import Video",
+  "@customFaceMotionImportVideo": {
+    "description": "Button to pick a short video clip for Live Motion."
+  },
+  "customFaceMotionGenerate": "Animate Canvas",
+  "@customFaceMotionGenerate": {
+    "description": "Button to generate a procedural H.264 Live Motion clip from the current canvas."
+  },
+  "customFaceMotionActive": "Live Motion Active",
+  "@customFaceMotionActive": {
+    "description": "Badge shown when a Live Motion video clip is attached to the watch face."
+  },
+  "customFaceAllWatchColors": "All 186 watchOS Colors",
+  "@customFaceAllWatchColors": {
+    "description": "Opens the full watchOS 26.2 time-color pigment picker."
+  },
+  "customFaceStyleColor": "Filter Color",
+  "@customFaceStyleColor": {
+    "description": "Opens the watchOS 26.2 style-color pigment picker for Duotone/Tritone/Monotone."
+  },
+  "customFaceNumerals": "Numerals Script",
+  "@customFaceNumerals": {
+    "description": "Picker for watchOS 26.2 numeral scripts (15 scripts)."
+  },
+  "customFaceAotBrightness": "Always-On Brightness",
+  "@customFaceAotBrightness": {
+    "description": "Slider controlling watchOS imageAOTBrightness in Always-On Display."
+  },
+  "customFaceComplicationPods": "Widget Frame Pods",
+  "@customFaceComplicationPods": {
+    "description": "Selector for decorative framing pods behind watchOS complications."
+  },
+  "customFaceSlides": "Album Slides",
+  "@customFaceSlides": {
+    "description": "Label for the multi-slide cycling album strip."
+  },
+  "customFaceAddSlide": "Add Slide",
+  "@customFaceAddSlide": {
+    "description": "Button adding another slide to the watch face album (up to 24)."
+  },
+  "customFaceLayerStack": "Layer Stack",
+  "@customFaceLayerStack": {
+    "description": "Header for the layer Z-order and visibility list."
+  },
+  "wifiCredentialsTitle": "Wi-Fi for Watch",
+  "@wifiCredentialsTitle": {
+    "description": "Dialog title for entering or managing WPA2 Wi-Fi credentials sent to the watch."
+  },
+  "wifiCredentialsHint": "Enter your WPA2 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.",
+  "@wifiCredentialsHint": {
+    "description": "Explanation shown in the Wi-Fi credentials dialog."
+  },
+  "wifiSsidPlaceholder": "Wi-Fi name (SSID)",
+  "@wifiSsidPlaceholder": {
+    "description": "Placeholder for Wi-Fi SSID input field."
+  },
+  "wifiPasswordPlaceholder": "Password (8–63 characters)",
+  "@wifiPasswordPlaceholder": {
+    "description": "Placeholder for WPA2 Wi-Fi password input field."
+  },
+  "wifiSendToWatch": "Save & Send to Watch",
+  "@wifiSendToWatch": {
+    "description": "Primary action when watch is connected: save Wi-Fi credentials and send to watch."
+  },
+  "wifiSaveForSetup": "Save Wi-Fi",
+  "@wifiSaveForSetup": {
+    "description": "Primary action when watch is disconnected: save Wi-Fi credentials for automatic setup transfer."
+  },
+  "wifiSendExisting": "Send saved / phone Wi-Fi",
+  "@wifiSendExisting": {
+    "description": "Action to send already-saved or root-detected phone Wi-Fi without re-entering the password."
+  },
+  "wifiClearSaved": "Clear saved Wi-Fi",
+  "@wifiClearSaved": {
+    "description": "Destructive action removing saved Wi-Fi credentials from Bridge."
+  },
+  "wifiSavedSubtitle": "Saved: {ssid}",
+  "@wifiSavedSubtitle": {
+    "description": "Subtitle on the Wi-Fi row showing the currently saved network SSID.",
+    "placeholders": {
+      "ssid": {
+        "type": "String"
+      }
+    }
+  },
+  "wifiSavedHint": "Wi-Fi saved encrypted in Bridge. It will be sent automatically during watch setup or when you connect.",
+  "@wifiSavedHint": {
+    "description": "Confirmation message after saving Wi-Fi credentials."
+  },
+  "wifiClearedHint": "Saved Wi-Fi credentials were removed from Bridge.",
+  "@wifiClearedHint": {
+    "description": "Confirmation message after clearing saved Wi-Fi credentials."
+  },
+  "wifiInvalidPasswordHint": "Enter a network name (1–32 bytes) and an ASCII WPA2 password (8–63 characters).",
+  "@wifiInvalidPasswordHint": {
+    "description": "Validation message shown when Wi-Fi SSID or password fails WPA2 rules."
+  },
+  "searchSettings": "Search Settings",
+  "@searchSettings": {
+    "description": "Placeholder text in the My Watch inline settings search bar."
+  },
+  "searchSettingsNoMatches": "No matching settings",
+  "@searchSettingsNoMatches": {
+    "description": "Empty state shown when inline Watch settings search returns no rows."
+  },
+  "healthTab": "Health",
+  "@healthTab": {
+    "description": "Bottom tab label for the combined Health & Fitness tab."
+  },
+  "fitnessMode": "Fitness",
+  "@fitnessMode": {
+    "description": "Segmented switcher label for Fitness rings and trends view."
+  },
+  "healthMode": "Health",
+  "@healthMode": {
+    "description": "Segmented switcher label for Health summary and categories view."
+  },
+  "healthCategories": "Health Categories",
+  "@healthCategories": {
+    "description": "Section heading above the grouped Health categories card."
+  },
+  "pinnedSection": "Pinned",
+  "@pinnedSection": {
+    "description": "Section heading above pinned Health summary metric cards."
+  },
+  "trendsSection": "Trends",
+  "@trendsSection": {
+    "description": "Section heading above Fitness trends bento card."
+  },
+  "sleepScoreLabel": "Sleep Score",
+  "@sleepScoreLabel": {
+    "description": "Card title for the derived sleep quality score."
+  },
+  "stepCountLabel": "Step Count",
+  "@stepCountLabel": {
+    "description": "Fitness bento card title for daily step count."
+  },
+  "stepDistanceLabel": "Step Distance",
+  "@stepDistanceLabel": {
+    "description": "Fitness bento card title for daily walking/running distance."
+  },
+  "newFacesHeroTitle": "New Watch Faces",
+  "@newFacesHeroTitle": {
+    "description": "Editorial hero card title at the top of the Face Gallery."
+  },
+  "newFacesHeroSubtitle": "The latest Apple Watch faces.",
+  "@newFacesHeroSubtitle": {
+    "description": "Editorial hero card caption in the Face Gallery."
+  },
+  "watchInfoTitle": "About Watch",
+  "@watchInfoTitle": {
+    "description": "Navigation bar title for the Watch Info (i) details screen."
+  },
+  "addWatchAction": "Add Watch",
+  "@addWatchAction": {
+    "description": "Action pill label inside the All Watches modal sheet."
+  },
+  "currentFaceBadge": "Current Watch Face",
+  "@currentFaceBadge": {
+    "description": "Muted subtitle on the active face row inside the Edit My Faces sheet."
+  },
+  "faceColorsTitle": "Face Colors",
+  "@faceColorsTitle": {
+    "description": "Modal sheet title for the seasonal watch face color pigment catalog."
+  },
+  "heartCategory": "Heart",
+  "@heartCategory": {
+    "description": "Health category row label for Heart Rate, HRV, and ECG."
+  },
+  "sleepCategory": "Sleep",
+  "@sleepCategory": {
+    "description": "Health category row label for Sleep and Sleep Score."
+  },
+  "vitalsCategory": "Vitals",
+  "@vitalsCategory": {
+    "description": "Health category row label for Vitals (SpO2, Respiratory, Wrist Temp)."
+  },
+  "workoutsCategory": "Workouts",
+  "@workoutsCategory": {
+    "description": "Health category row label for recorded Workouts."
+  },
+  "ultraCategory": "Ultra & Performance",
+  "@ultraCategory": {
+    "description": "Health category row label for Running Power, Depth, and Effort metrics."
+  },
+  "activityDetailTitle": "Activity Rings",
+  "@activityDetailTitle": {
+    "description": "Detail screen title for Activity Rings daily & 7-day breakdown."
+  },
+  "viewAllFaces": "See All",
+  "@viewAllFaces": {
+    "description": "Button label to view all watch faces in a full grid."
   }
 }

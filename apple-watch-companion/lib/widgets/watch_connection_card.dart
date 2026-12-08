@@ -3,16 +3,19 @@ import '../l10n/strings.dart';
 import '../models/pairing_strategy.dart';
 import '../models/watch_connection_state.dart';
 import '../models/watch_model_catalog.dart';
+import '../theme/companion_spacing.dart';
 import '../theme/ios_colors.dart';
 import 'apple_watch_case_frame.dart';
 import 'setup_progress_label.dart';
 
-/// Authentic iOS Watch.app Watch summary card with miniature metallic Apple Watch
-/// hardware frame (showing live active face when available), model hierarchy,
-/// live connection indicator, tactile press highlight, and optional chevron.
+/// Authentic iOS 26.2 Watch summary card (`26 pt` corner radius, specular rim,
+/// miniature metallic Apple Watch hardware frame with live active face, model
+/// hierarchy, live connection status, optional orange `✓` and `(i)` button).
 class WatchConnectionCard extends StatefulWidget {
   final WatchConnectionState state;
   final bool showChevron;
+  final bool showSelectedCheckmark;
+  final VoidCallback? onInfoTap;
   final Widget? activeFacePreview;
   final int? batteryLevel;
   final bool? isCharging;
@@ -22,6 +25,8 @@ class WatchConnectionCard extends StatefulWidget {
     super.key,
     required this.state,
     this.showChevron = false,
+    this.showSelectedCheckmark = false,
+    this.onInfoTap,
     this.activeFacePreview,
     this.batteryLevel,
     this.isCharging,
@@ -87,17 +92,26 @@ class _WatchConnectionCardState extends State<WatchConnectionCard> {
     final card = AnimatedContainer(
       duration: const Duration(milliseconds: 80),
       curve: Curves.easeOut,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       decoration: BoxDecoration(
         color: widget.onTap != null && _pressed
             ? IosColors.cellHighlight
             : IosColors.secondaryGroupedBackground,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(CompanionSpacing.cardRadius),
+        border: Border.all(color: IosColors.cardSpecularBorder, width: 0.5),
       ),
       child: Row(
         children: [
+          if (widget.showSelectedCheckmark && state.hasPair) ...[
+            const Icon(
+              CupertinoIcons.check_mark,
+              color: IosColors.systemOrange,
+              size: 18,
+            ),
+            const SizedBox(width: 12),
+          ],
           AppleWatchCaseFrame(
-            screenWidth: 38,
+            screenWidth: 40,
             finish: finish,
             showBands: true,
             child:
@@ -117,9 +131,9 @@ class _WatchConnectionCardState extends State<WatchConnectionCard> {
                       ? state.modelName
                       : s.noPairedWatch,
                   style: const TextStyle(
-                    fontSize: 20,
+                    fontSize: 19,
                     fontWeight: FontWeight.w600,
-                    letterSpacing: -0.45,
+                    letterSpacing: -0.42,
                     color: IosColors.label,
                   ),
                 ),
@@ -198,7 +212,19 @@ class _WatchConnectionCardState extends State<WatchConnectionCard> {
               ],
             ),
           ),
-          if (widget.showChevron) ...[
+          if (widget.onInfoTap != null) ...[
+            const SizedBox(width: 8),
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(36, 36),
+              onPressed: widget.onInfoTap,
+              child: const Icon(
+                CupertinoIcons.info_circle,
+                color: IosColors.systemOrange,
+                size: 24,
+              ),
+            ),
+          ] else if (widget.showChevron) ...[
             const SizedBox(width: 8),
             const Icon(
               CupertinoIcons.chevron_forward,

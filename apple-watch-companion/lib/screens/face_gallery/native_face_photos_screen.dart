@@ -229,7 +229,7 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
   }
 
   Future<void> _editPhoto(int index) async {
-    if (_processing) return;
+    if (_processing || index < 0 || index >= _photos.length) return;
     setState(() => _processing = true);
     try {
       final source = await NativeFacePhotos.decode(_photos[index].jpeg);
@@ -252,16 +252,38 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
   }
 
   void _movePhoto(int index, int offset) {
+    final target = index + offset;
+    if (index < 0 ||
+        index >= _photos.length ||
+        target < 0 ||
+        target >= _photos.length) {
+      return;
+    }
     setState(() {
       final photo = _photos.removeAt(index);
-      _photos.insert(index + offset, photo);
+      _photos.insert(target, photo);
+      if (_editingPhoto == index) {
+        _editingPhoto = target;
+      } else if (_editingPhoto != null) {
+        if (index < _editingPhoto! && target >= _editingPhoto!) {
+          _editingPhoto = _editingPhoto! - 1;
+        } else if (index > _editingPhoto! && target <= _editingPhoto!) {
+          _editingPhoto = _editingPhoto! + 1;
+        }
+      }
       _changed = true;
     });
   }
 
   void _removePhoto(int index) {
+    if (index < 0 || index >= _photos.length) return;
     setState(() {
       _photos.removeAt(index);
+      if (_editingPhoto == index) {
+        _editingPhoto = null;
+      } else if (_editingPhoto != null && _editingPhoto! > index) {
+        _editingPhoto = _editingPhoto! - 1;
+      }
       _changed = true;
     });
   }
@@ -283,11 +305,13 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
       _resultIsRefresh = false;
     });
     try {
+      final originalConfigJson =
+          widget.face?.configurationJson ?? _album?.configurationJson;
       final package = _album != null
           ? await NativeFacePhotos.editPackage(
               _album!,
               _photos,
-              configurationJson: widget.face!.configurationJson!,
+              configurationJson: originalConfigJson ?? '{}',
               changeTimeLayout: _layoutChanged,
               alignment: _alignment,
               scale: _scale,
@@ -304,7 +328,7 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
           ? await c.replaceResources(
               widget.face!.id,
               package,
-              originalJson: widget.face!.configurationJson!,
+              originalJson: originalConfigJson ?? '{}',
               originalArchiveHash: _album!.archiveHash,
               pair: widget.pair,
               epoch: widget.epoch,

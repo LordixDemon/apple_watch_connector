@@ -67,7 +67,7 @@ void main() {
       final profiles = await NativeFaceGallery.load();
       expect(
         profiles.where((p) => p.complicationLayout != null),
-        hasLength(40),
+        hasLength(45),
       );
       for (final profile in profiles) {
         final layout = profile.complicationLayout;
@@ -92,6 +92,25 @@ void main() {
         ),
         'Top Middle',
       );
+      // Verify newly added slot-bearing families including Solar Graph
+      for (final family in [
+        'type:solar',
+        'type:blackcomb',
+        'type:whistler-subdials',
+        'bundle:com.apple.watchface.Pride2025',
+        'bundle:com.apple.NTKUnity2025FaceBundle',
+      ]) {
+        final profile = profiles.singleWhere((p) => p.family == family);
+        expect(profile.complicationLayout, isNotNull, reason: family);
+        expect(
+          profile.complicationLayout!.order,
+          isNotEmpty,
+          reason: family,
+        );
+      }
+      final solar = profiles.singleWhere((p) => p.family == 'type:solar');
+      expect(solar.complicationLayout!.order, containsAll(['top right', 'bottom']));
+      expect(solar.complicationLayout!.title('top right', 'ru-RU'), isNotEmpty);
     },
   );
 

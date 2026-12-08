@@ -3,6 +3,7 @@ import '../../l10n/strings.dart';
 import '../../services/native_gallery_collections.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/apple_watch_case_frame.dart';
+import '../../widgets/watch_face_border_frame.dart';
 import 'native_face_preview.dart';
 
 /// The same native preset and editor action in horizontal rows and All Faces.
@@ -29,12 +30,9 @@ class NativeGalleryCard extends StatelessWidget {
 
   static final Map<String, double> _labelHeightCache = {};
 
-  /// Outer height of the framed Apple Watch hardware preview for a card of
-  /// width [width].
-  static double previewHeight(double width) {
-    final screenWidth = AppleWatchCaseFrame.screenWidthForOuterWidth(width);
-    return AppleWatchCaseFrame.outerHeightFor(screenWidth);
-  }
+  /// Outer height of the iOS 26.2 FaceBorder preview for a card of width [width].
+  static double previewHeight(double width) =>
+      WatchFaceBorderFrame.outerHeightFor(width);
 
   static double labelHeight(
     BuildContext context,
@@ -86,7 +84,7 @@ class NativeGalleryCard extends StatelessWidget {
                 ),
           ].whereType<String>().toSet().join(', ')
         : '';
-    final screenWidth = AppleWatchCaseFrame.screenWidthForOuterWidth(width);
+    final screenWidth = WatchFaceBorderFrame.innerWidthFor(width);
     return RepaintBoundary(
       child: Semantics(
         label: labels.isEmpty ? title : '$title, $labels',
@@ -98,14 +96,15 @@ class NativeGalleryCard extends StatelessWidget {
             width: width,
             child: Column(
               children: [
-                AppleWatchCaseFrame(
-                  screenWidth: screenWidth,
-                  finish: finish,
+                WatchFaceBorderFrame(
+                  outerWidth: width,
                   child: NativeFacePreview(
                     template: profile,
                     configuration: configuration,
+                    configurationKey: variant.configurationKey,
                     width: screenWidth,
                     fallbackToDefault: false,
+                    clipRounded: false,
                   ),
                 ),
                 const SizedBox(height: 10),

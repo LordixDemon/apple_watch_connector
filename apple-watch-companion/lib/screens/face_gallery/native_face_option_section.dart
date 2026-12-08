@@ -77,19 +77,26 @@ class _NativeFaceOptionSectionState extends State<NativeFaceOptionSection> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: IosColors.secondarySystemBackground,
-            borderRadius: BorderRadius.circular(8),
+            color: selected
+                ? IosColors.editorSelectionGreen
+                : IosColors.elevatedBackground,
+            borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: selected ? IosColors.systemOrange : IosColors.separator,
-              width: selected ? 2 : 1,
+              color: selected
+                  ? IosColors.editorSelectionGreen
+                  : IosColors.cardSpecularBorder,
+              width: selected ? 1.5 : 0.8,
             ),
           ),
           child: Text(
             label.toUpperCase(),
             textAlign: TextAlign.center,
             style: _textStyle().copyWith(
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               color: widget.onSelected == null
                   ? IosColors.secondaryLabel
+                  : selected
+                  ? CupertinoColors.black
                   : IosColors.label,
             ),
           ),

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'native_component_preview_codec.dart';
 import 'native_component_previews.dart';
 import 'native_preview_decode_queue.dart';
+import 'native_preview_worker_pool.dart';
 
 @immutable
 final class NativeComponentPreviewImage
@@ -47,62 +48,73 @@ final class NativeComponentPreviewImage
   ImageStreamCompleter loadImage(
     NativeComponentPreviewImage key,
     ImageDecoderCallback decode,
-  ) => OneFrameImageStreamCompleter(_load());
+  ) {
+    final completer = _CancellableComponentCompleter();
+    _load(completer);
+    return completer;
+  }
 
-  Future<ImageInfo> _load() => NativePreviewDecodeQueue.shared.run(() async {
+  Future<void> _load(_CancellableComponentCompleter completer) async {
     try {
-      final match = _path.firstMatch(request.asset);
-      if (match == null || cacheWidth < 1 || cacheWidth > 1024) {
-        throw const FormatException('Invalid native component image key.');
-      }
-      final program = await _program(request.asset);
-      final watch = kProfileMode ? (Stopwatch()..start()) : null;
-      final pixels = await compute(_reconstruct, (
-        data: program,
-        digest: match.group(1)!,
-        colors: request.colors,
-      ), debugLabel: 'Native component pixels');
-      if (watch != null && _workerMicros.length < 10000) {
-        _workerMicros.add(watch.elapsedMicroseconds);
-      }
-      final buffer = await ui.ImmutableBuffer.fromUint8List(pixels.rgba);
-      ui.ImageDescriptor? descriptor;
-      ui.Codec? codec;
-      try {
-        descriptor = ui.ImageDescriptor.raw(
-          buffer,
-          width: pixels.width,
-          height: pixels.height,
-          pixelFormat: ui.PixelFormat.rgba8888,
-        );
-        codec = await descriptor.instantiateCodec(
-          targetWidth: cacheWidth.clamp(1, pixels.width),
-        );
-        final frame = await codec.getNextFrame();
-        return ImageInfo(
-          image: frame.image,
-          scale: 1,
-          debugLabel: request.asset,
-        );
-      } finally {
-        codec?.dispose();
-        descriptor?.dispose();
-        buffer.dispose();
-      }
-    } catch (_) {
+      final info = await NativePreviewDecodeQueue.shared.run(
+        () async {
+          final match = _path.firstMatch(request.asset);
+          if (match == null || cacheWidth < 1 || cacheWidth > 1024) {
+            throw const FormatException('Invalid native component image key.');
+          }
+          final program = await _program(request.asset);
+          if (!completer.isStillNeeded) {
+            throw const NativePreviewCancelledException();
+          }
+          final watch = kProfileMode ? (Stopwatch()..start()) : null;
+          final pixels = await NativePreviewWorkerPool.shared.decodeComponent(
+            data: program,
+            digest: match.group(1)!,
+            colors: request.colors,
+          );
+          if (watch != null && _workerMicros.length < 10000) {
+            _workerMicros.add(watch.elapsedMicroseconds);
+          }
+          if (!completer.isStillNeeded) {
+            throw const NativePreviewCancelledException();
+          }
+          final buffer = await ui.ImmutableBuffer.fromUint8List(pixels.rgba);
+          ui.ImageDescriptor? descriptor;
+          ui.Codec? codec;
+          try {
+            descriptor = ui.ImageDescriptor.raw(
+              buffer,
+              width: pixels.width,
+              height: pixels.height,
+              pixelFormat: ui.PixelFormat.rgba8888,
+            );
+            codec = await descriptor.instantiateCodec(
+              targetWidth: cacheWidth.clamp(1, pixels.width),
+            );
+            final frame = await codec.getNextFrame();
+            return ImageInfo(
+              image: frame.image,
+              scale: 1,
+              debugLabel: request.asset,
+            );
+          } finally {
+            codec?.dispose();
+            descriptor?.dispose();
+            buffer.dispose();
+          }
+        },
+        shouldRun: () => completer.isStillNeeded,
+        prioritize: true,
+      );
+      completer.deliver(info);
+    } on NativePreviewCancelledException {
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
+    } catch (error, stack) {
       if (kProfileMode) _errors++;
       scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
-      rethrow;
+      completer.fail(error, stack);
     }
-  });
-
-  static ({int width, int height, Uint8List rgba}) _reconstruct(
-    ({Uint8List data, String digest, List<double> colors}) request,
-  ) => NativeComponentPreviewCodec.decode(
-    request.data,
-    request.digest,
-    request.colors,
-  );
+  }
 
   static Future<Uint8List> _program(String asset) async {
     final cached = _programs.remove(asset);
@@ -116,9 +128,10 @@ final class NativeComponentPreviewImage
         if (data.length > NativeComponentPreviewCodec.maxEncodedBytes) {
           throw const FormatException('Native component program exceeded.');
         }
-        if (data.length <= 256 * 1024) {
+        if (data.length <= 2 * 1024 * 1024) {
           while (_programs.isNotEmpty &&
-              (_programs.length >= 4 || _bytes + data.length > 256 * 1024)) {
+              (_programs.length >= 16 ||
+                  _bytes + data.length > 2 * 1024 * 1024)) {
             _bytes -= _programs.remove(_programs.keys.first)!.length;
           }
           _programs[asset] = data;
@@ -140,4 +153,21 @@ final class NativeComponentPreviewImage
   @override
   int get hashCode =>
       Object.hash(request.asset, Object.hashAll(request.colors), cacheWidth);
+}
+
+final class _CancellableComponentCompleter extends ImageStreamCompleter {
+  bool _hadListener = false;
+
+  bool get isStillNeeded => !_hadListener || hasListeners;
+
+  @override
+  void addListener(ImageStreamListener listener) {
+    _hadListener = true;
+    super.addListener(listener);
+  }
+
+  void deliver(ImageInfo image) => setImage(image);
+
+  void fail(Object error, StackTrace stack) =>
+      reportError(exception: error, stack: stack);
 }

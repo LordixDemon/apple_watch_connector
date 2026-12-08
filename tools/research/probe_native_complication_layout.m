@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import "native_face_bundle_enumeration.h"
 
 // Build-time, transient watchOS Simulator models only. No collection/transport API.
 static id get(id object, NSString *selector) {
@@ -18,7 +19,7 @@ static NSArray *hidden(id face, NSDictionary *json, id device, NSArray *slots) {
     if (!configuration) @throw [NSException exceptionWithName:@"InvalidConfiguration" reason:@"No configuration" userInfo:nil];
     ((void (*)(id, SEL, id))objc_msgSend)(face, NSSelectorFromString(@"applyConfiguration:"), configuration);
     NSDictionary *actual = get(face, @"JSONObjectRepresentation");
-    if (![actual[@"customization"] isEqual:json[@"customization"]]) return nil;
+    if (![(actual[@"customization"] ?: @{}) isEqual:(json[@"customization"] ?: @{})]) return nil;
     NSArray *visible = get(face, @"allVisibleComplicationsForCurrentConfiguration");
     if (![visible isKindOfClass:NSArray.class]) @throw [NSException exceptionWithName:@"InvalidSlots" reason:@"No native slot list" userInfo:nil];
     NSMutableArray *result = NSMutableArray.array;
@@ -59,7 +60,7 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         if ((argc != 2 && argc != 3) || ![NSProcessInfo.processInfo.environment[@"SIMULATOR_ROOT"] length]) return 2;
         NSData *input = [NSData dataWithContentsOfFile:@(argv[1])];
-        NSDictionary *document = input.length <= 1024 * 1024
+        NSDictionary *document = input.length <= 4 * 1024 * 1024
             ? [NSJSONSerialization JSONObjectWithData:input options:0 error:nil] : nil;
         NSArray *profiles = document[@"templates"];
         if (![profiles isKindOfClass:NSArray.class] || profiles.count > 256) return 2;
@@ -67,25 +68,20 @@ int main(int argc, const char **argv) {
             @"AppleLanguages": @[@"en-US"], @"AppleLocale": @"en_US"} forName:NSArgumentDomain];
         if (!dlopen("/System/Library/PrivateFrameworks/NanoTimeKit.framework/NanoTimeKit", RTLD_NOW)) return 3;
         id device = get(NSClassFromString(@"CLKDevice"), @"currentDevice");
-        NSMutableDictionary *bundles = NSMutableDictionary.dictionary;
-        void (^observe)(id) = ^(id bundle) {
-            id face = one(bundle, @"defaultFaceForDevice:", device);
-            NSDictionary *json = face ? get(face, @"JSONObjectRepresentation") : nil;
-            NSString *family = json[@"bundle id"] ? [@"bundle:" stringByAppendingString:json[@"bundle id"]]
-                : json[@"face type"] ? [@"type:" stringByAppendingString:json[@"face type"]] : nil;
-            if (family) bundles[family] = bundle;
-        };
-        ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(
-            get(NSClassFromString(@"NTKFaceBundleManager"), @"sharedManager"),
-            NSSelectorFromString(@"enumerateFaceBundlesOnDevice:includingLegacy:withBlock:"), device, YES, observe);
+        NSMutableDictionary *factories = NSMutableDictionary.dictionary;
+        ntkSimEnumerateAllFaces(device, ^(NSString *family, id bundle, NSString *titleFallback, id (^makeFace)(void)) {
+            (void)bundle; (void)titleFallback;
+            factories[family] = [makeFace copy];
+        });
         NSMutableArray *rows = NSMutableArray.array, *rejected = NSMutableArray.array;
         for (NSDictionary *profile in profiles) {
             NSString *family = profile[@"family"];
             if (argc == 3 && ![family isEqual:@(argv[2])]) continue;
             @try {
-                id face = one(bundles[family], @"defaultFaceForDevice:", device);
+                id (^makeFace)(void) = factories[family];
+                id face = makeFace ? makeFace() : nil;
                 NSDictionary *baseline = profile[@"configuration"];
-                if (!face || get(face, @"resourceDirectory") || baseline[@"customData"] || baseline[@"resource directory"] || baseline[@"complications"]) continue;
+                if (!face || get(face, @"resourceDirectory") || !ntkSimIsAllowedStaticCustomData(baseline) || baseline[@"resource directory"] || baseline[@"complications"]) continue;
                 NSArray *slots = get(face, @"orderedComplicationSlots");
                 if (![slots isKindOfClass:NSArray.class] || slots.count > 32) continue;
                 for (NSString *slot in get(face, @"_complicationSlotDescriptors"))

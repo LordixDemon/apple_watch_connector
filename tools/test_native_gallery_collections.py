@@ -38,10 +38,12 @@ class NativeGalleryCollectionsTest(unittest.TestCase):
         value = json.loads((root / 'apple-watch-companion/assets/native_faces/gallery_collections_26_2.json').read_text())
         self.assertEqual(value['factoryVariants'], 223)
         self.assertEqual(value['factorySections'], 53)
-        self.assertEqual(len(value['sections']), 50)
-        self.assertEqual(sum(len(r['variants']) for r in value['sections']), 210)
-        self.assertEqual(sum(value['unresolvedFamilies'].values()), 13)
+        self.assertEqual(len(value['sections']), 56)
+        self.assertEqual(sum(len(r['variants']) for r in value['sections']), 230)
+        self.assertEqual(value['unresolvedFamilies'], {})
         for row in value['sections']:
+            self.assertIn('en', row['titles'])
+            self.assertIn('ru', row['titles'])
             for variant in row['variants']:
                 self.assertEqual(set(variant), {'family', 'customization'})
 

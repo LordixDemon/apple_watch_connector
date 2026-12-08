@@ -11,6 +11,7 @@ import 'package:apple_watch_companion/services/rust/rust_core_api.dart';
 import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/theme/ios_theme.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/ios26_controls.dart';
 import 'package:apple_watch_companion/widgets/watch_connection_card.dart';
 import 'package:apple_watch_companion/widgets/watch_setup_panel.dart';
 import 'package:flutter/cupertino.dart';
@@ -500,14 +501,14 @@ void main() {
         final toggleFinder = find.byKey(
           const ValueKey('include-legacy-strategies-switch'),
         );
-        expect(tester.widget<CupertinoSwitch>(toggleFinder).value, isFalse);
+        expect(tester.widget<Ios26Switch>(toggleFinder).value, isFalse);
 
         await tester.ensureVisible(toggleFinder);
         await tester.tap(toggleFinder);
         await tester.pump();
 
         expect(provider.includeLegacyStrategies, isTrue);
-        expect(tester.widget<CupertinoSwitch>(toggleFinder).value, isTrue);
+        expect(tester.widget<Ios26Switch>(toggleFinder).value, isTrue);
 
         await tester.ensureVisible(find.text('Find a Watch'));
         await tester.tap(find.text('Find a Watch'));

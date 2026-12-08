@@ -42,6 +42,8 @@ class AppleWatchCaseFrame extends StatelessWidget {
   final AppleWatchFinish finish;
   final bool selected;
   final bool showBands;
+  final bool showShadow;
+  final bool dimmed;
 
   const AppleWatchCaseFrame({
     super.key,
@@ -50,6 +52,8 @@ class AppleWatchCaseFrame extends StatelessWidget {
     this.finish = AppleWatchFinish.midnightAluminum,
     this.selected = false,
     this.showBands = false,
+    this.showShadow = true,
+    this.dimmed = false,
   });
 
   double get screenHeight => screenWidth * 1.22;
@@ -251,37 +255,51 @@ class AppleWatchCaseFrame extends StatelessWidget {
             top: ringPad + bandExtension,
             width: caseWidth,
             height: caseHeight,
-            child: Container(
-              padding: EdgeInsets.all(bezel),
+            child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: caseGradient,
                 borderRadius: BorderRadius.circular(outerRadius),
-                boxShadow: [
-                  BoxShadow(
-                    color: CupertinoColors.black.withValues(alpha: 0.55),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
+                boxShadow: showShadow
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x8C000000),
+                          blurRadius: 10,
+                          offset: Offset(0, 4),
+                        ),
+                      ]
+                    : null,
               ),
-              child: Container(
-                padding: EdgeInsets.all(innerGap),
-                decoration: BoxDecoration(
-                  color: CupertinoColors.black,
-                  borderRadius: BorderRadius.circular(
-                    (outerRadius - bezel * 0.7).clamp(6.0, outerRadius),
+              child: Padding(
+                padding: EdgeInsets.all(bezel),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: CupertinoColors.black,
+                    borderRadius: BorderRadius.circular(
+                      (outerRadius - bezel * 0.7).clamp(6.0, outerRadius),
+                    ),
+                    border: Border.all(
+                      color: const Color(0x14FFFFFF),
+                      width: 0.5,
+                    ),
                   ),
-                  border: Border.all(
-                    color: CupertinoColors.white.withValues(alpha: 0.08),
-                    width: 0.5,
-                  ),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(screenRadius),
-                  child: SizedBox(
-                    width: screenWidth,
-                    height: screenHeight,
-                    child: child,
+                  child: Padding(
+                    padding: EdgeInsets.all(innerGap),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(screenRadius),
+                      child: SizedBox(
+                        width: screenWidth,
+                        height: screenHeight,
+                        child: dimmed
+                            ? Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  child,
+                                  const ColoredBox(color: Color(0x3D000000)),
+                                ],
+                              )
+                            : child,
+                      ),
+                    ),
                   ),
                 ),
               ),

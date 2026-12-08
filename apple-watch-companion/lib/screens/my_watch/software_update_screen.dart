@@ -6,10 +6,13 @@ import '../../l10n/strings.dart';
 import '../../models/software_update_state.dart';
 import '../../models/watch_telemetry.dart';
 import '../../providers/watch_provider.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/ios_nav_bar.dart';
+import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 
 class SoftwareUpdateScreen extends StatefulWidget {
   final String? previousPageTitle;
@@ -276,24 +279,19 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
             !state.termsAccepted &&
             state.phase == 'AVAILABLE');
 
+    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
-      navigationBar: CupertinoNavigationBar(
-        backgroundColor: IosColors.barBackground,
-        border: const Border(
-          bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
-        ),
-        middle: Text(
-          s.softwareUpdate,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+      navigationBar: iosNavigationBar(
+        title: s.softwareUpdate,
         previousPageTitle: widget.previousPageTitle ?? s.general,
       ),
-      child: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.symmetric(vertical: 20),
-          children: [
+      child: ListView(
+        padding: EdgeInsets.only(
+          top: MediaQuery.paddingOf(context).top + 70,
+          bottom: bottomClearance,
+        ),
+        children: [
             Center(
               child: AppleWatchCaseFrame(
                 screenWidth: 52,
@@ -330,12 +328,23 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
               ),
             if (hasUpdateDetails)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                padding: const EdgeInsets.fromLTRB(
+                  CompanionSpacing.pageInset,
+                  20,
+                  CompanionSpacing.pageInset,
+                  0,
+                ),
                 child: Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: IosColors.secondaryGroupedBackground,
-                    borderRadius: BorderRadius.circular(14),
+                    borderRadius: BorderRadius.circular(
+                      CompanionSpacing.cardRadius,
+                    ),
+                    border: Border.all(
+                      color: IosColors.cardSpecularBorder,
+                      width: 0.5,
+                    ),
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -585,7 +594,6 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
               ),
           ],
         ),
-      ),
-    );
+      );
   }
 }

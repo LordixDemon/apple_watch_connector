@@ -457,8 +457,6 @@ void main() {
       expect(find.text('ACTIVITY'), findsOneWidget);
       expect(find.text('Paused'), findsOneWidget);
       expect(find.text('485 / 600 kcal'), findsOneWidget);
-      expect(find.text('VITALS'), findsOneWidget);
-      expect(find.text('74'), findsOneWidget);
 
       // Toggle to 7 Days and 30 Days trend
       await tester.tap(find.text('7 Days'));
@@ -470,7 +468,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      // Scroll down through ECG, Ultra & Performance, Sleep Hypnogram, and Workouts + GPS Route
+      // Scroll through iOS 26.2 Fitness Bento (Steps/Distance/Trends), Vitals,
+      // ECG, Ultra & Performance, Sleep Hypnogram, and Workouts + GPS Route.
+      await tester.scrollUntilVisible(
+        find.text('VITALS'),
+        240,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('VITALS'), findsOneWidget);
+      expect(find.text('74'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('ECG RECORDINGS'),
         240,

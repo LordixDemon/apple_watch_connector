@@ -2,8 +2,10 @@ package dev.applewatchandroid.companion.apple_watch_companion
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
@@ -16,6 +18,7 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
     private val main = Handler(Looper.getMainLooper())
     private var closed = false
     private var pending: MethodChannel.Result? = null
+    private var pendingRequest: Int = 0
     private var bytes: ByteArray? = null
     private var activeWrite: ActiveWrite? = null
 
@@ -25,34 +28,83 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
 
     init {
         channel.setMethodCallHandler { call, result ->
-            if (call.method != "save") { result.notImplemented(); return@setMethodCallHandler }
+            if (closed) {
+                result.error("UNAVAILABLE", "File dialog closed", null); return@setMethodCallHandler
+            }
             if (pending != null || activeWrite != null) {
                 result.error("BUSY", "A file dialog is already open", null); return@setMethodCallHandler
             }
-            val payload = call.argument<ByteArray>("bytes")
-            val name = call.argument<String>("name")
-            val requestedMime = call.argument<String>("mimeType")
-            val mimeType = if (requestedMime in ALLOWED_MIME_TYPES) requestedMime!! else "application/octet-stream"
-            if (payload == null || payload.size > 16 * 1024 * 1024 || name == null || name.isBlank() || name.contains('/') || name.contains('\\')) {
-                result.error("INVALID", "Invalid export file", null); return@setMethodCallHandler
+            when (call.method) {
+                "save" -> {
+                    val payload = call.argument<ByteArray>("bytes")
+                    val name = call.argument<String>("name")
+                    val requestedMime = call.argument<String>("mimeType")
+                    val mimeType = if (requestedMime in ALLOWED_MIME_TYPES) requestedMime!! else "application/octet-stream"
+                    if (payload == null || payload.size > 16 * 1024 * 1024 || name == null || name.isBlank() || name.contains('/') || name.contains('\\')) {
+                        result.error("INVALID", "Invalid export file", null); return@setMethodCallHandler
+                    }
+                    pending = result
+                    pendingRequest = REQUEST_SAVE
+                    bytes = payload.copyOf()
+                    try {
+                        activity.startActivityForResult(
+                            Intent(Intent.ACTION_CREATE_DOCUMENT)
+                                // Defaulting to application/octet-stream avoids DocumentsUI appending .zip to .watchface/.watchlayout.
+                                .addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType(mimeType)
+                                .putExtra(Intent.EXTRA_TITLE, name),
+                            REQUEST_SAVE,
+                        )
+                    } catch (_: Exception) {
+                        finishError("Could not open the save dialog")
+                    }
+                }
+                "pickVideo" -> {
+                    pending = result
+                    pendingRequest = REQUEST_PICK_VIDEO
+                    try {
+                        activity.startActivityForResult(
+                            Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("video/*"),
+                            REQUEST_PICK_VIDEO,
+                        )
+                    } catch (_: Exception) {
+                        finishError("Could not open the video picker")
+                    }
+                }
+                else -> result.notImplemented()
             }
-            pending = result; bytes = payload.copyOf()
-            try {
-                activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
-                    // Defaulting to application/octet-stream avoids DocumentsUI appending .zip to .watchface/.watchlayout.
-                    .addCategory(Intent.CATEGORY_OPENABLE).setType(mimeType)
-                    .putExtra(Intent.EXTRA_TITLE, name), REQUEST)
-            } catch (_: Exception) { finishError("Could not open the save dialog") }
         }
     }
 
     fun activityResult(request: Int, status: Int, data: Intent?): Boolean {
-        if (request != REQUEST) return false
+        if (request != REQUEST_SAVE && request != REQUEST_PICK_VIDEO) return false
         val result = pending ?: return true
+        val expected = pendingRequest
         val payload = bytes
         pending = null
+        pendingRequest = 0
         bytes = null
+        if (request != expected) {
+            payload?.fill(0)
+            result.error("UNAVAILABLE", "Unexpected file picker response", null)
+            return true
+        }
         val uri = data?.data
+        if (request == REQUEST_PICK_VIDEO) {
+            if (status != Activity.RESULT_OK || uri == null) {
+                result.success(null)
+                return true
+            }
+            val size = queryDocumentSize(uri)
+            if (size != null && size > MAX_VIDEO_INPUT_BYTES) {
+                result.error("OVERSIZED", "Video exceeds 80 MiB.", null)
+                return true
+            }
+            result.success(uri.toString())
+            return true
+        }
         if (status != Activity.RESULT_OK || uri == null || payload == null) {
             payload?.fill(0)
             result.success(false)
@@ -90,11 +142,33 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         return true
     }
 
+    private fun queryDocumentSize(uri: Uri): Long? {
+        return try {
+            activity.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                    cursor.getLong(idx)
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun finishError(message: String) {
         pending?.error("UNAVAILABLE", message, null)
         bytes?.fill(0)
         bytes = null
         pending = null
+        pendingRequest = 0
         val write = activeWrite
         activeWrite = null
         if (write != null && write.completed.compareAndSet(false, true)) {
@@ -112,7 +186,9 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
     }
 
     companion object {
-        private const val REQUEST = 4817
+        private const val REQUEST_SAVE = 4817
+        private const val REQUEST_PICK_VIDEO = 4818
+        private const val MAX_VIDEO_INPUT_BYTES = 80L * 1024L * 1024L
         private val ALLOWED_MIME_TYPES = setOf(
             "application/octet-stream",
             "application/json",

@@ -28,6 +28,7 @@ import 'package:apple_watch_companion/services/native_gallery_collections.dart';
 import 'package:apple_watch_companion/services/native_face_photos.dart';
 import 'package:apple_watch_companion/services/watch_face_files.dart';
 import 'package:apple_watch_companion/screens/face_gallery/native_face_photos_screen.dart';
+import 'package:apple_watch_companion/widgets/ios_nav_bar.dart';
 import 'package:apple_watch_companion/services/native_intent_parameters.dart';
 import 'package:apple_watch_companion/widgets/ios_list_tile.dart';
 import 'native_intent_variants_test.dart' as presets;
@@ -438,7 +439,14 @@ void main() {
             await tester.pumpAndSettle();
             await tester.tap(find.text('Middle'));
             await tester.pumpAndSettle();
-            await tester.tap(find.text('Weekly Walking Distance').first);
+            await tester.enterText(
+              find.byType(CupertinoSearchTextField),
+              'Weekly Walking Distance',
+            );
+            await tester.pumpAndSettle();
+            await tester.tap(
+              find.widgetWithText(IosListTile, 'Weekly Walking Distance').first,
+            );
             await tester.pumpAndSettle();
           }
           await tester.scrollUntilVisible(
@@ -924,22 +932,26 @@ void main() {
       await tester.ensureVisible(find.text('Top'));
       await tester.tap(find.text('Top'));
       await tester.pumpAndSettle();
-      expect(
-        find.widgetWithText(CupertinoActionSheetAction, 'date'),
-        findsOneWidget,
-      );
-      expect(
-        find.widgetWithText(CupertinoActionSheetAction, 'battery'),
-        findsOneWidget,
-      );
-      await tester.tap(find.widgetWithText(CupertinoActionSheetAction, 'None'));
+      await tester.enterText(find.byType(CupertinoSearchTextField), 'date');
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(IosListTile, 'date'), findsOneWidget);
+      await tester.enterText(find.byType(CupertinoSearchTextField), 'Battery');
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(IosListTile, 'Battery'), findsOneWidget);
+      await tester.enterText(find.byType(CupertinoSearchTextField), '');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(IosListTile, 'None'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Top'));
       await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(CupertinoActionSheetAction, 'date'));
+      await tester.enterText(find.byType(CupertinoSearchTextField), 'date');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(IosListTile, 'date'));
       await tester.pumpAndSettle();
       expect(find.text('date'), findsOneWidget);
       await tester.tap(find.text('Top'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(CupertinoSearchTextField), 'Battery');
       await tester.pumpAndSettle();
       // A reconnect while the picker is open invalidates its selection.
       events.add({
@@ -947,12 +959,10 @@ void main() {
         'data': {...report, 'faceCollectionEpoch': facts.second},
       });
       await tester.pump();
-      await tester.tap(
-        find.widgetWithText(CupertinoActionSheetAction, 'battery'),
-      );
+      await tester.tap(find.widgetWithText(IosListTile, 'Battery'));
       await tester.pumpAndSettle();
       expect(find.text('date'), findsOneWidget);
-      expect(find.text('battery'), findsNothing);
+      expect(find.text('Battery'), findsNothing);
       expect(calls, ['updateNativeFace']);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
@@ -1295,6 +1305,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('Photo Color'), 150);
+      await tester.ensureVisible(find.text('Photo Color'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Photo Color'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(CupertinoSearchTextField), 'orange');
@@ -1827,8 +1839,16 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('Bottom'));
         await tester.pumpAndSettle();
-        expect(find.text('native-kind'), findsOneWidget);
-        await tester.tap(find.text('Cancel'));
+        await tester.enterText(
+          find.byType(CupertinoSearchTextField),
+          'native-kind',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.widgetWithText(IosListTile, 'native-kind'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byType(LiquidGlassBackButton));
         await tester.pumpAndSettle();
         unawaited(
           Navigator.of(

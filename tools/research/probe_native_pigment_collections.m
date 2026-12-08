@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import "native_face_bundle_enumeration.h"
 
 // Read-only, simulator-only collection metadata; never connects to a Watch.
 static id get(id o, NSString *s) { return ((id (*)(id, SEL))objc_msgSend)(o, NSSelectorFromString(s)); }
@@ -22,10 +23,9 @@ int main(void) { @autoreleasepool {
     }
     NSMutableArray *rows = NSMutableArray.array;
     __block BOOL failed = NO;
-    void (^observe)(id) = ^(id bundle) { @try {
-        id face = ((id (*)(id, SEL, id))objc_msgSend)(bundle, NSSelectorFromString(@"defaultFaceForDevice:"), device);
+    void (^observeFace)(id) = ^(id face) { @try {
         NSDictionary *initial = face ? get(face, @"JSONObjectRepresentation") : nil;
-        if (!initial || initial[@"customData"] || initial[@"resource directory"] || get(face, @"resourceDirectory") || !flag(face, @"supportsPigmentUI")) return;
+        if (!initial || !ntkSimIsAllowedStaticCustomData(initial) || initial[@"resource directory"] || get(face, @"resourceDirectory") || !flag(face, @"supportsPigmentUI")) return;
         BOOL globalColor = NO;
         for (id section in get(face, @"editOptionsForCustomEditModes")) {
             NSUInteger mode = ((NSUInteger (*)(id, SEL))objc_msgSend)(section, NSSelectorFromString(@"mode"));
@@ -58,8 +58,10 @@ int main(void) { @autoreleasepool {
         [rows addObject:@{@"family": family, @"baseline": baseline[@"customization"] ?: @{},
             @"defaultCustomization": defaultCustomization, @"values": values}];
     } @catch (NSException *error) { failed = YES; fprintf(stderr, "Collection unavailable: %s\n", error.reason.UTF8String); }};
-    ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(get(NSClassFromString(@"NTKFaceBundleManager"), @"sharedManager"),
-        NSSelectorFromString(@"enumerateFaceBundlesOnDevice:includingLegacy:withBlock:"), device, YES, observe);
+    ntkSimEnumerateAllFaces(device, ^(NSString *family, id bundle, NSString *titleFallback, id (^makeFace)(void)) {
+        (void)family; (void)bundle; (void)titleFallback;
+        observeFace(makeFace());
+    });
     NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"defaults": [defaults.allObjects sortedArrayUsingSelector:@selector(compare:)], @"families": rows} options:0 error:nil];
     if (failed || !data || data.length > 8 * 1024 * 1024 || !rows.count) return 4;
     fwrite(data.bytes, 1, data.length, stdout); return 0;

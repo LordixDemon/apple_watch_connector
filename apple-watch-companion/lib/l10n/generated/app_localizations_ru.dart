@@ -2226,4 +2226,261 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get forgetSavedWatchAction => 'Удалить';
+
+  @override
+  String get customFaceStudioTitle => 'Конструктор циферблатов';
+
+  @override
+  String get customFaceStudioSubtitle =>
+      '3D-слои поверх часов, безели, фото и живой калейдоскоп';
+
+  @override
+  String get customFaceStudioNew => 'Создать свой циферблат';
+
+  @override
+  String get customFaceEnginePhotos3d => '3D Глубина';
+
+  @override
+  String get customFaceEngineKaleidoscope => 'Живой калейдоскоп';
+
+  @override
+  String get customFaceTabPresets => 'Пресеты';
+
+  @override
+  String get customFaceTabBackdrop => 'Фон';
+
+  @override
+  String get customFaceTabLayers => 'Безель и 3D';
+
+  @override
+  String get customFaceTabClock => 'Часы';
+
+  @override
+  String get customFaceTabMotion => 'Движение';
+
+  @override
+  String get customFaceTabComplications => 'Виджеты';
+
+  @override
+  String get customFaceDepthOverClock => '3D поверх времени';
+
+  @override
+  String get customFaceDepthBadge => '3D-слой активен';
+
+  @override
+  String get customFaceSavedDrafts => 'Мои кастомные дизайны';
+
+  @override
+  String get customFaceSaveDraft => 'Сохранить черновик';
+
+  @override
+  String get customFaceDraftSaved => 'Сохранено в «Мои кастомные дизайны»';
+
+  @override
+  String get customFaceExportPackage => 'Экспорт .watchface';
+
+  @override
+  String get customFaceExported => 'Файл .watchface экспортирован';
+
+  @override
+  String get customFaceAddToWatch => 'Установить на Apple Watch';
+
+  @override
+  String get customFaceConnectToInstall =>
+      'Подключите часы для установки (сохранение и экспорт доступны офлайн)';
+
+  @override
+  String get customFacePickPhoto => 'Выбрать фото';
+
+  @override
+  String get customFaceAddText => 'Добавить текст';
+
+  @override
+  String get customFaceAddEmblem => 'Добавить эмблему';
+
+  @override
+  String get customFaceDragHint => 'Перетаскивайте слой прямо на экране часов';
+
+  @override
+  String get customFaceCrownPreview => 'Вращение Digital Crown';
+
+  @override
+  String get customFaceUndo => 'Отменить';
+
+  @override
+  String get customFaceRedo => 'Повторить';
+
+  @override
+  String get customFaceSurpriseMe => 'Удиви меня';
+
+  @override
+  String get customFaceRemixImport => 'Ремикс .watchface';
+
+  @override
+  String get customFaceAutoTheme => 'Авто-палитра по фото';
+
+  @override
+  String get customFaceDepthBrush => '3D-кисть глубины';
+
+  @override
+  String get customFaceBrushErase => 'Ластик';
+
+  @override
+  String get customFaceBrushClear => 'Очистить маску';
+
+  @override
+  String get customFaceBrushHint =>
+      'Рисуйте прямо по фото — объект выйдет поверх живых цифр часов';
+
+  @override
+  String get customFaceAddSticker => 'PNG-стикер';
+
+  @override
+  String get customFaceMotionLive => 'Живая анимация (при поднятии руки)';
+
+  @override
+  String get customFaceMotionImportVideo => 'Выбрать видео';
+
+  @override
+  String get customFaceMotionGenerate => 'Оживить фон';
+
+  @override
+  String get customFaceMotionActive => 'Анимация активна';
+
+  @override
+  String get customFaceAllWatchColors => 'Все 186 цветов watchOS';
+
+  @override
+  String get customFaceStyleColor => 'Цвет фильтра';
+
+  @override
+  String get customFaceNumerals => 'Система цифр (15)';
+
+  @override
+  String get customFaceAotBrightness => 'Яркость Always-On';
+
+  @override
+  String get customFaceComplicationPods => 'Рамки виджетов';
+
+  @override
+  String get customFaceSlides => 'Слайды альбома';
+
+  @override
+  String get customFaceAddSlide => 'Слайд';
+
+  @override
+  String get customFaceLayerStack => 'Слои';
+
+  @override
+  String get wifiCredentialsTitle => 'Wi-Fi для часов';
+
+  @override
+  String get wifiCredentialsHint =>
+      'Введите имя и пароль сети Wi-Fi (WPA2). Bridge сохранит их в зашифрованном виде в Android Keystore и передаст часам при настройке и подключении.';
+
+  @override
+  String get wifiSsidPlaceholder => 'Имя сети Wi-Fi (SSID)';
+
+  @override
+  String get wifiPasswordPlaceholder => 'Пароль (8–63 символа)';
+
+  @override
+  String get wifiSendToWatch => 'Сохранить и отправить';
+
+  @override
+  String get wifiSaveForSetup => 'Сохранить Wi-Fi';
+
+  @override
+  String get wifiSendExisting => 'Отправить сохранённый / с телефона';
+
+  @override
+  String get wifiClearSaved => 'Удалить сохранённый Wi-Fi';
+
+  @override
+  String wifiSavedSubtitle(String ssid) {
+    return 'Сохранено: $ssid';
+  }
+
+  @override
+  String get wifiSavedHint =>
+      'Сеть Wi-Fi сохранена в зашифрованном виде в Bridge и будет автоматически передана часам при настройке или подключении.';
+
+  @override
+  String get wifiClearedHint => 'Сохранённые данные Wi-Fi удалены из Bridge.';
+
+  @override
+  String get wifiInvalidPasswordHint =>
+      'Введите имя сети (1–32 байта) и ASCII-пароль WPA2 (8–63 символа).';
+
+  @override
+  String get searchSettings => 'Поиск в Настройках';
+
+  @override
+  String get searchSettingsNoMatches => 'Ничего не найдено';
+
+  @override
+  String get healthTab => 'Здоровье';
+
+  @override
+  String get fitnessMode => 'Фитнес';
+
+  @override
+  String get healthMode => 'Здоровье';
+
+  @override
+  String get healthCategories => 'Категории Здоровья';
+
+  @override
+  String get pinnedSection => 'Закрепленное';
+
+  @override
+  String get trendsSection => 'Тренды';
+
+  @override
+  String get sleepScoreLabel => 'Оценка сна';
+
+  @override
+  String get stepCountLabel => 'Шаги';
+
+  @override
+  String get stepDistanceLabel => 'Дистанция';
+
+  @override
+  String get newFacesHeroTitle => 'Новые циферблаты';
+
+  @override
+  String get newFacesHeroSubtitle => 'Новейшие циферблаты Apple Watch.';
+
+  @override
+  String get watchInfoTitle => 'О часах';
+
+  @override
+  String get addWatchAction => 'Добавить часы';
+
+  @override
+  String get currentFaceBadge => 'Текущий циферблат';
+
+  @override
+  String get faceColorsTitle => 'Цвета циферблатов';
+
+  @override
+  String get heartCategory => 'Сердце';
+
+  @override
+  String get sleepCategory => 'Сон';
+
+  @override
+  String get vitalsCategory => 'Основные показатели';
+
+  @override
+  String get workoutsCategory => 'Тренировки';
+
+  @override
+  String get ultraCategory => 'Ultra и показатели';
+
+  @override
+  String get activityDetailTitle => 'Кольца активности';
+
+  @override
+  String get viewAllFaces => 'Все';
 }

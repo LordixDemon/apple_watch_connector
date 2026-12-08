@@ -2,6 +2,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import "native_face_bundle_enumeration.h"
 
 static id companionStyle(id object) {
     SEL selector = NSSelectorFromString(@"swatchStyle");
@@ -50,11 +51,9 @@ int main(int argc, const char *argv[]) {
         dlopen("/System/Library/PrivateFrameworks/NanoTimeKitCompanion.framework/NanoTimeKitCompanion", RTLD_NOW);
         id device = get(NSClassFromString(@"CLKDevice"), @"currentDevice");
         NSMutableArray *rows = NSMutableArray.array;
-        void (^observe)(id) = ^(id bundle) { @try {
-            id face = ((id (*)(id, SEL, id))objc_msgSend)(bundle,
-                NSSelectorFromString(@"defaultFaceForDevice:"), device);
+        void (^observeFace)(id) = ^(id face) { @try {
             NSDictionary *initial = face ? get(face, @"JSONObjectRepresentation") : nil;
-            if (!initial || initial[@"customData"] || initial[@"resource directory"] || get(face, @"resourceDirectory")) return;
+            if (!initial || !ntkSimIsAllowedStaticCustomData(initial) || initial[@"resource directory"] || get(face, @"resourceDirectory")) return;
             for (NSString *slot in get(face, @"_complicationSlotDescriptors"))
                 ((void (*)(id, SEL, id, id))objc_msgSend)(face, NSSelectorFromString(@"setComplication:forSlot:"), nil, slot);
             initial = get(face, @"JSONObjectRepresentation");
@@ -116,9 +115,10 @@ int main(int argc, const char *argv[]) {
         } @catch (NSException *error) {
             fprintf(stderr, "Native sections unavailable: %s\n", error.reason.UTF8String);
         }};
-        ((void (*)(id, SEL, id, BOOL, id))objc_msgSend)(
-            get(NSClassFromString(@"NTKFaceBundleManager"), @"sharedManager"),
-            NSSelectorFromString(@"enumerateFaceBundlesOnDevice:includingLegacy:withBlock:"), device, YES, observe);
+        ntkSimEnumerateAllFaces(device, ^(NSString *family, id bundle, NSString *titleFallback, id (^makeFace)(void)) {
+            (void)family; (void)bundle; (void)titleFallback;
+            observeFace(makeFace());
+        });
         NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
         if (!data || data.length > 16 * 1024 * 1024 || !rows.count) return 4;
         fwrite(data.bytes, 1, data.length, stdout);

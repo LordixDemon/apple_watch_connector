@@ -27,6 +27,7 @@ import 'package:apple_watch_companion/widgets/ios_list_tile.dart';
 import 'package:apple_watch_companion/widgets/native_face_collection_panel.dart';
 import 'package:apple_watch_companion/widgets/notification_relay_panel.dart';
 import 'package:apple_watch_companion/widgets/watch_connection_card.dart';
+import 'package:apple_watch_companion/widgets/watch_face_border_frame.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -256,7 +257,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.byType(AppleWatchCaseFrame), findsOneWidget);
+      expect(find.byType(WatchFaceBorderFrame), findsOneWidget);
+      expect(find.byType(AppleWatchCaseFrame), findsNothing);
       controller.dispose();
       bridge.dispose();
     },
@@ -311,7 +313,7 @@ void main() {
       final ecg = EcgRecord(
         startMs: now,
         endMs: now + 30000,
-        classificationCode: 1,
+        classificationCode: 3,
         classificationLabel: 'Sinus Rhythm',
         averageHeartRateBpm: 68,
         samplingFrequencyHz: 512,

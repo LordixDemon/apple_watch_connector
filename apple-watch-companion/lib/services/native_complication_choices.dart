@@ -3,8 +3,25 @@ import '../models/native_face_collection.dart';
 import 'native_face_options.dart';
 import 'native_face_gallery.dart';
 import 'native_complication_presentation.dart';
+import 'native_complication_visuals.dart';
 
 typedef NativeComplicationChoice = ({String title, Map<String, dynamic> value});
+
+/// Grouped iOS Watch.app complication picker item with localized App section
+/// and genuine watchOS 26.2 complication artwork thumbnail.
+final class NativeComplicationPickerItem {
+  final String title;
+  final String section;
+  final Map<String, dynamic> value;
+  final String? artworkAsset;
+
+  const NativeComplicationPickerItem({
+    required this.title,
+    required this.section,
+    required this.value,
+    this.artworkAsset,
+  });
+}
 
 /// Firmware slot descriptors rank alternative ClockKit families. If that slot
 /// schema is unknown, preserve the conservative incumbent-family fallback.
@@ -44,6 +61,136 @@ abstract final class NativeComplicationChoices {
     final families = profile.slotFamilies[slot];
     if (families == null || families.isEmpty) return const [];
     return _choices(profile.family, slot, collection, families, template, null);
+  }
+
+  /// Grouped iOS Watch.app picker items for an installed Watch face slot,
+  /// merging Watch-observed providers with verified watchOS 26.2 built-ins.
+  static List<NativeComplicationPickerItem> pickerItemsForFaceSlot(
+    NativeWatchFace face,
+    String slot,
+    NativeFaceCollection collection, {
+    Object? template,
+    String Function(Map<String, dynamic>)? titleForObserved,
+    String locale = 'en',
+  }) {
+    final observed = forFaceSlot(
+      face,
+      slot,
+      collection,
+      template: template,
+      titleForObserved: titleForObserved,
+    );
+    final slotFamilies = NativeFaceOptions.slotFamilies(
+      face.bundle,
+      slot,
+      face: face,
+    );
+    return _mergePickerItems(
+      observed,
+      slotFamilies: slotFamilies,
+      incumbent: template,
+      catalog: collection.complicationCatalog,
+      locale: locale,
+    );
+  }
+
+  /// Grouped iOS Watch.app picker items for a new face creation draft slot,
+  /// merging Watch-observed providers with verified watchOS 26.2 built-ins.
+  static List<NativeComplicationPickerItem> pickerItemsForTemplateSlot(
+    NativeFaceTemplate profile,
+    String slot,
+    NativeFaceCollection collection, {
+    Object? template,
+    String locale = 'en',
+  }) {
+    final families = profile.slotFamilies[slot];
+    if (families == null || families.isEmpty) return const [];
+    final observed = forTemplateSlot(
+      profile,
+      slot,
+      collection,
+      template: template,
+    );
+    return _mergePickerItems(
+      observed,
+      slotFamilies: families,
+      incumbent: template,
+      catalog: collection.complicationCatalog,
+      locale: locale,
+    );
+  }
+
+  static List<NativeComplicationPickerItem> _mergePickerItems(
+    List<NativeComplicationChoice> observed, {
+    required List<int>? slotFamilies,
+    required Object? incumbent,
+    required Map<String, dynamic> catalog,
+    required String locale,
+  }) {
+    final presentation = NativeComplicationPresentation(catalog);
+    final items = <NativeComplicationPickerItem>[];
+    final seenIds = <String>{};
+    final coveredBuiltins = <String>{};
+
+    for (final choice in observed) {
+      final key = _identity(choice.value);
+      if (!seenIds.add(key)) continue;
+      final matched = NativeComplicationVisuals.matchConfiguration(
+        choice.value,
+      );
+      if (matched != null) {
+        coveredBuiltins.add(matched.id);
+      }
+      final section =
+          matched?.sectionTitle(locale) ??
+          NativeComplicationVisuals.sectionTitleForConfiguration(
+            choice.value,
+            locale,
+          );
+      items.add(
+        NativeComplicationPickerItem(
+          title: choice.title,
+          section: section,
+          value: choice.value,
+          artworkAsset: matched?.thumbnailAsset,
+        ),
+      );
+    }
+
+    if (slotFamilies != null &&
+        slotFamilies.isNotEmpty &&
+        NativeComplicationVisuals.isLoaded) {
+      for (final builtin in NativeComplicationVisuals.pickableForFamilies(
+        slotFamilies,
+      )) {
+        final wire = builtin.wire;
+        if (wire == null) continue;
+        if (coveredBuiltins.contains(builtin.id)) continue;
+        final source =
+            incumbent is Map<String, dynamic> &&
+                presentation.sameConfiguration(wire, incumbent)
+            ? incumbent
+            : wire;
+        final key = _identity(source);
+        if (!seenIds.add(key)) continue;
+        final copy = jsonDecode(jsonEncode(source)) as Map<String, dynamic>;
+        items.add(
+          NativeComplicationPickerItem(
+            title: builtin.title(locale),
+            section: builtin.sectionTitle(locale),
+            value: copy,
+            artworkAsset: builtin.thumbnailAsset,
+          ),
+        );
+      }
+    }
+
+    items.sort((a, b) {
+      final secCmp = a.section.toLowerCase().compareTo(b.section.toLowerCase());
+      if (secCmp != 0) return secCmp;
+      return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    });
+    return List.unmodifiable(items);
   }
 
   static List<NativeComplicationChoice> _choices(

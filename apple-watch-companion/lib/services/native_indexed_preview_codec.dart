@@ -45,15 +45,30 @@ abstract final class NativeIndexedPreviewCodec {
         }
       }
     }
-    final indexView = ByteData.sublistView(indices);
     final palette = Uint32List.view(colors.buffer);
     final pixels = Uint32List(f.width * f.height);
-    for (var i = 0; i < pixels.length; i++) {
-      final index = indexView.getUint16(i * 2, Endian.little);
-      if (index >= f.classes) {
-        throw const FormatException('Native preview index outside palette.');
+    if (Endian.host == Endian.little && indices.offsetInBytes.isEven) {
+      final fastIndices = Uint16List.view(
+        indices.buffer,
+        indices.offsetInBytes,
+        pixels.length,
+      );
+      for (var i = 0; i < pixels.length; i++) {
+        final index = fastIndices[i];
+        if (index >= f.classes) {
+          throw const FormatException('Native preview index outside palette.');
+        }
+        pixels[i] = palette[index];
       }
-      pixels[i] = palette[index];
+    } else {
+      final indexView = ByteData.sublistView(indices);
+      for (var i = 0; i < pixels.length; i++) {
+        final index = indexView.getUint16(i * 2, Endian.little);
+        if (index >= f.classes) {
+          throw const FormatException('Native preview index outside palette.');
+        }
+        pixels[i] = palette[index];
+      }
     }
     final rgba = Uint8List.view(pixels.buffer);
     if (!premultiply &&

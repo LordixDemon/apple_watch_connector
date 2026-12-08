@@ -24,6 +24,8 @@ class WatchObservationController extends ChangeNotifier {
   bool _hasHealthObservation = false;
   SleepSummary? _sleep;
   HealthDashboard? _healthDashboard;
+  LiveHeartRateState _liveHeartRate = const LiveHeartRateState();
+  String? _rawHealthDashboardJson;
   PhoneFindState _phoneFind = const PhoneFindState();
   NotificationRelayState _notifications = const NotificationRelayState();
   SoftwareUpdateState _softwareUpdate = const SoftwareUpdateState();
@@ -45,6 +47,8 @@ class WatchObservationController extends ChangeNotifier {
     _softwareUpdate = bridge.softwareUpdate;
     _sleep = bridge.sleepSummary;
     _healthDashboard = bridge.healthDashboard;
+    _liveHeartRate = bridge.liveHeartRate;
+    _rawHealthDashboardJson = bridge.rawHealthDashboardJson;
     _nativeSettings = bridge.nativeSettings;
     _monogram = bridge.monogramPreferences;
     _pigmentPreferences = bridge.pigmentPreferences;
@@ -60,6 +64,8 @@ class WatchObservationController extends ChangeNotifier {
   bool get hasSleepObservation => _sleep != null;
   HealthDashboard? get healthDashboard => _healthDashboard;
   bool get hasHealthDashboard => _healthDashboard != null;
+  LiveHeartRateState get liveHeartRate => _liveHeartRate;
+  String? get rawHealthDashboardJson => _rawHealthDashboardJson;
   PhoneFindState get phoneFind => _phoneFind;
   NotificationRelayState get notifications => _notifications;
   SoftwareUpdateState get softwareUpdate => _softwareUpdate;
@@ -84,6 +90,8 @@ class WatchObservationController extends ChangeNotifier {
     _softwareUpdate = const SoftwareUpdateState();
     _sleep = null;
     _healthDashboard = null;
+    _liveHeartRate = const LiveHeartRateState();
+    _rawHealthDashboardJson = null;
     _pigmentPreferences = const NativePigmentPreferences.unknown();
     _monogram = const NativeMonogramPreferences.unknown();
     _pigmentMirror = null;
@@ -112,7 +120,9 @@ class WatchObservationController extends ChangeNotifier {
             _notifications != state.notifications ||
             _softwareUpdate != state.softwareUpdate ||
             _sleep != state.sleep ||
-            _healthDashboard != state.healthDashboard;
+            _healthDashboard != state.healthDashboard ||
+            _liveHeartRate != state.liveHeartRate ||
+            _rawHealthDashboardJson != state.rawHealthDashboardJson;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -131,6 +141,8 @@ class WatchObservationController extends ChangeNotifier {
         _softwareUpdate = state.softwareUpdate;
         _sleep = state.sleep;
         _healthDashboard = state.healthDashboard;
+        _liveHeartRate = state.liveHeartRate;
+        _rawHealthDashboardJson = state.rawHealthDashboardJson;
         _changed();
       }),
     );

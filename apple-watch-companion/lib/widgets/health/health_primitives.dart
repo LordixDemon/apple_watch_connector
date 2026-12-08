@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/health_colors.dart';
 import '../../theme/ios_colors.dart';
 
@@ -173,39 +174,303 @@ final class HealthUnits {
     if (localeCode == 'en') return fallback;
     if (localeCode == 'ru') {
       return switch (code) {
-        1 => 'Синусовый ритм',
-        2 => 'Фибрилляция предсердий',
-        3 => 'Низкий пульс',
-        4 => 'Высокий пульс',
-        5 => 'Неопределённый результат',
-        6 => 'Плохая запись',
+        1 => 'Плохая запись',
+        2 => 'Неопределённый результат',
+        3 => 'Синусовый ритм',
+        4 || 8 || 9 => 'Фибрилляция предсердий',
+        5 => 'Пульс выше 120',
+        6 => 'Пульс ниже 50',
+        7 => 'Высокий пульс',
+        10 => 'Пульс выше 150',
         _ => fallback,
       };
     }
     if (localeCode == 'zh') {
       return switch (code) {
-        1 => '窦性心律',
-        2 => '房颤',
-        3 => '心率偏低',
-        4 => '心率偏高',
-        5 => '结果不明确',
-        6 => '记录质量不佳',
+        1 => '记录质量不佳',
+        2 => '结果不明确',
+        3 => '窦性心律',
+        4 || 8 || 9 => '房颤',
+        5 => '心率高于 120',
+        6 => '心率低于 50',
+        7 => '心率偏高',
+        10 => '心率高于 150',
         _ => fallback,
       };
     }
     if (localeCode == 'ko') {
       return switch (code) {
-        1 => '동리듬',
-        2 => '심방세동',
-        3 => '낮은 심박수',
-        4 => '높은 심박수',
-        5 => '판독 불가',
-        6 => '측정 불량',
+        1 => '측정 불량',
+        2 => '판독 불가',
+        3 => '동리듬',
+        4 || 8 || 9 => '심방세동',
+        5 => '심박수 120 초과',
+        6 => '심박수 50 미만',
+        7 => '높은 심박수',
+        10 => '심박수 150 초과',
         _ => fallback,
       };
     }
     return fallback;
   }
+
+  String formatAge(Duration age) {
+    final totalSec = age.inSeconds < 0 ? 0 : age.inSeconds;
+    if (totalSec < 10) {
+      return switch (localeCode) {
+        'ru' => 'Только что',
+        'zh' => '刚刚',
+        'ko' => '방금',
+        _ => 'Just now',
+      };
+    }
+    if (totalSec < 60) {
+      return switch (localeCode) {
+        'ru' => '$totalSec сек назад',
+        'zh' => '$totalSec秒前',
+        'ko' => '$totalSec초 전',
+        _ => '${totalSec}s ago',
+      };
+    }
+    final totalMin = totalSec ~/ 60;
+    if (totalMin < 60) {
+      return switch (localeCode) {
+        'ru' => '$totalMin мин назад',
+        'zh' => '$totalMin分钟前',
+        'ko' => '$totalMin분 전',
+        _ => '${totalMin}m ago',
+      };
+    }
+    final totalHours = totalMin ~/ 60;
+    if (totalHours < 24) {
+      return switch (localeCode) {
+        'ru' => '$totalHours ч назад',
+        'zh' => '$totalHours小时前',
+        'ko' => '$totalHours시간 전',
+        _ => '${totalHours}h ago',
+      };
+    }
+    final totalDays = totalHours ~/ 24;
+    return switch (localeCode) {
+      'ru' => '$totalDays дн назад',
+      'zh' => '$totalDays天前',
+      'ko' => '$totalDays일 전',
+      _ => '${totalDays}d ago',
+    };
+  }
+
+  ({String label, Color color}) heartRateZone(double bpm) {
+    if (bpm < 60) {
+      return (
+        label: switch (localeCode) {
+          'ru' => 'Покой',
+          'zh' => '静息',
+          'ko' => '안정',
+          _ => 'Resting',
+        },
+        color: IosColors.systemTeal,
+      );
+    }
+    if (bpm < 100) {
+      return (
+        label: switch (localeCode) {
+          'ru' => 'Норма',
+          'zh' => '正常',
+          'ko' => '정상',
+          _ => 'Normal',
+        },
+        color: IosColors.systemGreen,
+      );
+    }
+    if (bpm < 130) {
+      return (
+        label: switch (localeCode) {
+          'ru' => 'Умеренная',
+          'zh' => '中等强度',
+          'ko' => '보통',
+          _ => 'Moderate',
+        },
+        color: IosColors.systemYellow,
+      );
+    }
+    if (bpm < 155) {
+      return (
+        label: switch (localeCode) {
+          'ru' => 'Кардио',
+          'zh' => '有氧',
+          'ko' => '유산소',
+          _ => 'Cardio',
+        },
+        color: IosColors.systemOrange,
+      );
+    }
+    return (
+      label: switch (localeCode) {
+        'ru' => 'Пик',
+        'zh' => '峰值',
+        'ko' => '최대',
+        _ => 'Peak',
+      },
+      color: IosColors.systemPink,
+    );
+  }
+
+  String get syncedBadge => switch (localeCode) {
+    'ru' => 'СИНХРОНИЗИРОВАНО',
+    'zh' => '已同步',
+    'ko' => '동기화됨',
+    _ => 'SYNCED',
+  };
+
+  String get healthSyncRateLimited => switch (localeCode) {
+    'ru' => 'Синхронизация уже выполнена недавно — попробуйте через пару секунд.',
+    'zh' => '刚刚已同步，请几秒后再试。',
+    'ko' => '방금 동기화되었습니다. 잠시 후 다시 시도하세요.',
+    _ => 'Recently synced — try again in a few seconds.',
+  };
+
+  String get measurePulse => switch (localeCode) {
+    'ru' => 'Измерить пульс',
+    'zh' => '测量心率',
+    'ko' => '심박수 측정',
+    _ => 'Measure Heart Rate',
+  };
+
+  String get measureShort => switch (localeCode) {
+    'ru' => 'Измерить',
+    'zh' => '测量',
+    'ko' => '측정',
+    _ => 'Measure',
+  };
+
+  String get stopLive => switch (localeCode) {
+    'ru' => 'Остановить',
+    'zh' => '停止监测',
+    'ko' => '중지',
+    _ => 'Stop Live',
+  };
+
+  String get wakeWatchSensor => switch (localeCode) {
+    'ru' => 'Датчик часов',
+    'zh' => '唤醒手表传感器',
+    'ko' => '워치 센서 깨우기',
+    _ => 'Wake Watch Sensor',
+  };
+
+  String get liveMonitoringBadge => switch (localeCode) {
+    'ru' => 'В РЕАЛЬНОМ ВРЕМЕНИ',
+    'zh' => '实时监测',
+    'ko' => '실시간',
+    _ => 'LIVE',
+  };
+
+  String get waitingForWatchSensor => switch (localeCode) {
+    'ru' => 'ОЖИДАНИЕ ДАТЧИКА',
+    'zh' => '等待传感器',
+    'ko' => '센서 대기 중',
+    _ => 'LISTENING',
+  };
+
+  String get latestReadingBadge => switch (localeCode) {
+    'ru' => 'ПОСЛЕДНЕЕ ИЗМЕРЕНИЕ',
+    'zh' => '最近记录',
+    'ko' => '최근 측정',
+    _ => 'LATEST READING',
+  };
+
+  String get watchPpgTip => switch (localeCode) {
+    'ru' =>
+      'Для непрерывного потока 1 Гц откройте приложение «Пульс» на Apple Watch или нажмите «Датчик часов».',
+    'zh' => '在 Apple Watch 上打开“心率”应用或轻点“唤醒手表传感器”以开启连续 1 Hz 光学监测。',
+    'ko' =>
+      '연속 1 Hz 실시간 측정을 위해 Apple Watch에서 심박수 앱을 열거나 ‘워치 센서 깨우기’를 탭하세요.',
+    _ =>
+      'Open the Heart Rate app on Apple Watch or tap Wake Watch Sensor for continuous 1 Hz optical readings.',
+  };
+
+  String get watchSensorSent => switch (localeCode) {
+    'ru' => 'Запрос отправлен на Apple Watch…',
+    'zh' => '已向 Apple Watch 发送启动请求…',
+    'ko' => 'Apple Watch에 센서 요청을 보냈습니다…',
+    _ => 'Wakeup request sent to Apple Watch…',
+  };
+
+  String get watchSensorStarted => switch (localeCode) {
+    'ru' => 'Датчик на Apple Watch активирован.',
+    'zh' => 'Apple Watch 传感器已启动。',
+    'ko' => 'Apple Watch 센서가 활성화되었습니다.',
+    _ => 'Apple Watch optical sensor activated.',
+  };
+
+  String get watchSensorFailed => switch (localeCode) {
+    'ru' => 'Откройте приложение «Пульс» на часах вручную — экран сразу покажет поток.',
+    'zh' => '请在手表上手动打开“心率”应用，屏幕将实时显示心率。',
+    'ko' => '워치에서 심박수 앱을 직접 열면 이 화면에 실시간으로 표시됩니다.',
+    _ => 'Open the Heart Rate app directly on your Watch — readings stream here automatically.',
+  };
+
+  String get watchDisconnectedHint => switch (localeCode) {
+    'ru' => 'Часы не подключены — показаны сохранённые данные.',
+    'zh' => '手表未连接，当前显示已缓存数据。',
+    'ko' => '워치가 연결되지 않아 저장된 데이터를 표시합니다.',
+    _ => 'Watch offline — showing last synced readings.',
+  };
+
+  String get intradayChartTitle => switch (localeCode) {
+    'ru' => 'ПУЛЬС ЗА ДЕНЬ',
+    'zh' => '今日心率曲线',
+    'ko' => '오늘의 심박수',
+    _ => 'TODAY’S HEART RATE',
+  };
+
+  String get scrubChartHint => switch (localeCode) {
+    'ru' => 'Проведите по графику для точного значения',
+    'zh' => '拖动图表查看具体时间点心率',
+    'ko' => '차트를 드래그하여 시간별 심박수 확인',
+    _ => 'Drag chart to inspect readings',
+  };
+
+  String get minLabel => switch (localeCode) {
+    'ru' => 'Мин',
+    'zh' => '最低',
+    'ko' => '최저',
+    _ => 'Min',
+  };
+
+  String get avgLabel => switch (localeCode) {
+    'ru' => 'Средн.',
+    'zh' => '平均',
+    'ko' => '평균',
+    _ => 'Avg',
+  };
+
+  String get maxLabel => switch (localeCode) {
+    'ru' => 'Макс',
+    'zh' => '最高',
+    'ko' => '최고',
+    _ => 'Max',
+  };
+
+  String get recentReadingsTitle => switch (localeCode) {
+    'ru' => 'ПОСЛЕДНИЕ ИЗМЕРЕНИЯ',
+    'zh' => '近期测量记录',
+    'ko' => '최근 측정 기록',
+    _ => 'RECENT READINGS',
+  };
+
+  String get noReadingsYet => switch (localeCode) {
+    'ru' => 'Измерений пульса пока нет. Нажмите «Измерить пульс» и откройте «Пульс» на часах.',
+    'zh' => '暂无心率记录。请点击“测量心率”并在手表上打开心率应用。',
+    'ko' => '아직 심박수 기록이 없습니다. ‘심박수 측정’을 누르고 워치에서 심박수 앱을 열어보세요.',
+    _ => 'No heart rate readings yet. Tap Measure Heart Rate and open Heart Rate on your Watch.',
+  };
+
+  String get sevenDayHistoryTitle => switch (localeCode) {
+    'ru' => 'ИСТОРИЯ ЗА 7 ДНЕЙ',
+    'zh' => '近 7 天记录',
+    'ko' => '최근 7일 기록',
+    _ => '7-DAY HISTORY',
+  };
 
   String localizeWorkoutTitle(int activityType, String fallback) {
     if (localeCode == 'en') return fallback;
@@ -315,7 +580,7 @@ abstract final class HealthFormat {
   }
 }
 
-/// Standard rounded dark card container shared across Health dashboard sections.
+/// Standard iOS 26.2 rounded Bento dark card container shared across Health sections.
 class HealthSectionCard extends StatelessWidget {
   final Widget child;
 
@@ -324,14 +589,16 @@ class HealthSectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.symmetric(
+        horizontal: CompanionSpacing.pageInset,
+      ),
       child: Container(
         padding: const EdgeInsets.all(18),
         decoration: BoxDecoration(
           color: IosColors.secondaryGroupedBackground,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(CompanionSpacing.cardRadius),
           border: Border.all(
-            color: IosColors.separator.withValues(alpha: 0.45),
+            color: IosColors.cardSpecularBorder,
             width: 0.5,
           ),
         ),
@@ -455,10 +722,10 @@ class HealthMetricTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: HealthColors.metricTileBackground,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

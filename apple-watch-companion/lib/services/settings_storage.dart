@@ -9,6 +9,8 @@ class SettingsStorage {
   static const _keySettings = 'aw_settings_v1';
   static const _keyDevice = 'aw_device_v1';
   static const _keyInstalledFaces = 'aw_installed_faces_v1';
+  static const _keyCachedFaceCollection = 'aw_cached_face_collection_v1';
+  static const _keyCachedHealthDashboard = 'aw_cached_health_dashboard_v1';
   static const _keyPigmentFavorites = 'aw_native_pigment_favorites_v1';
   static const _keyPigmentIntents = 'aw_native_pigment_intents_v2';
   static const _keyFaceEditIntents = 'aw_native_face_edit_intents_v1';
@@ -24,6 +26,17 @@ class SettingsStorage {
 
   Future<void> saveIncludeLegacyStrategies(bool value) async {
     await _prefs.setBool(_keyIncludeLegacyStrategies, value);
+  }
+
+  String? loadCachedHealthDashboard() =>
+      _prefs.getString(_keyCachedHealthDashboard);
+
+  Future<void> saveCachedHealthDashboard(String value) async {
+    await _prefs.setString(_keyCachedHealthDashboard, value);
+  }
+
+  Future<void> clearCachedHealthDashboard() async {
+    await _prefs.remove(_keyCachedHealthDashboard);
   }
 
   String? loadMonogramIntents() => _prefs.getString(_keyMonogramIntents);
@@ -179,5 +192,16 @@ class SettingsStorage {
 
   Future<void> saveInstalledFaceIds(List<String> ids) async {
     await _prefs.setStringList(_keyInstalledFaces, ids);
+  }
+
+  String? loadCachedFaceCollection() =>
+      _prefs.getString(_keyCachedFaceCollection);
+
+  Future<void> saveCachedFaceCollection(String value) async {
+    await _prefs.setString(_keyCachedFaceCollection, value);
+  }
+
+  Future<void> clearCachedFaceCollection() async {
+    await _prefs.remove(_keyCachedFaceCollection);
   }
 }

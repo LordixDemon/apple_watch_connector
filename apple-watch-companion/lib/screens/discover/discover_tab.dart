@@ -4,10 +4,12 @@ import 'package:provider/provider.dart';
 import '../../models/watch_face.dart';
 import '../../models/watch_features.dart';
 import '../../providers/watch_connection_provider.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
+import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import '../../widgets/watch_face_view.dart';
 import '../connection/watch_connection_screen.dart';
 import '../connection/watch_diagnostics_screen.dart';
@@ -43,16 +45,18 @@ class DiscoverTab extends StatelessWidget {
     final finish = productType == null
         ? AppleWatchFinish.titaniumUltra
         : AppleWatchFinish.forProductType(productType);
+    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       child: CustomScrollView(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
         slivers: [
           CupertinoSliverNavigationBar(
             largeTitle: Text(s.discover),
             backgroundColor: IosColors.barBackground,
-            border: const Border(
-              bottom: BorderSide(color: IosColors.hairlineBorder, width: 0.5),
-            ),
+            border: null,
           ),
           SliverToBoxAdapter(
             child: Column(
@@ -60,7 +64,9 @@ class DiscoverTab extends StatelessWidget {
               children: [
                 const SizedBox(height: 10),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: CompanionSpacing.pageInset,
+                  ),
                   child: _DiscoverHeroCard(
                     kicker: s.newInWatchos11,
                     title: s.appleWatchUltra2OnAndroid,
@@ -152,10 +158,7 @@ class DiscoverTab extends StatelessWidget {
               ],
             ),
           ),
-          const SliverSafeArea(
-            top: false,
-            sliver: SliverToBoxAdapter(child: SizedBox(height: 24)),
-          ),
+          SliverToBoxAdapter(child: SizedBox(height: bottomClearance)),
         ],
       ),
     );
@@ -179,15 +182,15 @@ class _DiscoverHeroCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF232327), Color(0xFF141416)],
+          colors: [Color(0xFF252630), Color(0xFF16161A)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: IosColors.separator, width: 0.5),
+        borderRadius: BorderRadius.circular(CompanionSpacing.cardRadius),
+        border: Border.all(color: IosColors.cardSpecularBorder, width: 0.5),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {

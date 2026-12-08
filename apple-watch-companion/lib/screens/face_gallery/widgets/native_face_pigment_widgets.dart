@@ -107,14 +107,20 @@ class _NativePigmentShadeSliderState extends State<NativePigmentShadeSlider> {
   @override
   void initState() {
     super.initState();
-    _percent = widget.pigment.percentFor(widget.selected)!;
+    _percent =
+        widget.pigment.percentFor(widget.selected) ??
+        widget.pigment.defaultPercent ??
+        50;
   }
 
   @override
   void didUpdateWidget(NativePigmentShadeSlider oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selected != widget.selected || widget.onSelected == null) {
-      _percent = widget.pigment.percentFor(widget.selected)!;
+      _percent =
+          widget.pigment.percentFor(widget.selected) ??
+          widget.pigment.defaultPercent ??
+          50;
     }
   }
 

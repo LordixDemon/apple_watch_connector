@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import '../l10n/strings.dart';
+import 'native_complication_visuals.dart';
 import 'native_intent_identity.dart';
 import 'native_intent_parameters.dart';
 
@@ -147,6 +148,9 @@ final class NativeComplicationPresentation {
     if (legacy == null) {
       final hint = _hint(_bundleIdentity(value));
       if (hint != null) return hint;
+      // Match exact verified built-in wire identities (never loose app/bundle substitution).
+      final exactWire = _exactBuiltinTitle(value);
+      if (exactWire != null) return exactWire;
     }
     if (legacy is Map) {
       final embeddedName = _name(legacy['displayName']);
@@ -167,6 +171,18 @@ final class NativeComplicationPresentation {
     return _name(value['bundle identifier']) ??
         _name(value['app']) ??
         Strings.current.nativeFaceUnknownComplication;
+  }
+
+  String? _exactBuiltinTitle(Map value) {
+    if (!NativeComplicationVisuals.isLoaded) return null;
+    final key = _canonical(value);
+    for (final builtin in NativeComplicationVisuals.builtinComplications) {
+      final wire = builtin.wire;
+      if (wire != null && _canonical(wire) == key) {
+        return builtin.title(Strings.current.localeName);
+      }
+    }
+    return null;
   }
 
   static String? _name(Object? value) =>

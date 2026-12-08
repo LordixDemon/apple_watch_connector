@@ -1,9 +1,10 @@
+import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import '../../../controllers/native_face_transient_preview.dart';
 import '../../../l10n/strings.dart';
 import '../../../services/native_face_gallery.dart';
 import '../../../theme/ios_colors.dart';
-import '../../../widgets/apple_watch_case_frame.dart';
+import '../../../widgets/watch_face_border_frame.dart';
 import '../native_face_preview.dart';
 
 /// Live face preview header shared between NativeFaceEditorScreen and NativeFaceCreationScreen.
@@ -14,6 +15,10 @@ class NativeFacePreviewHeader extends StatelessWidget {
   final EdgeInsetsGeometry padding;
   final TextStyle captionStyle;
   final EdgeInsetsGeometry hintPadding;
+  final String? monogramText;
+  final Map<String, dynamic>? complicationCatalog;
+  final Uint8List? photoBytes;
+  final bool showDescription;
 
   const NativeFacePreviewHeader({
     super.key,
@@ -26,25 +31,32 @@ class NativeFacePreviewHeader extends StatelessWidget {
       fontSize: 13,
     ),
     this.hintPadding = const EdgeInsets.only(top: 4),
+    this.monogramText,
+    this.complicationCatalog,
+    this.photoBytes,
+    this.showDescription = true,
   });
 
   @override
   Widget build(BuildContext context) {
-    final finish = AppleWatchFinish.maybeOf(context);
+    final locale = Strings.of(context).localeName;
+    final description = showDescription ? template.description(locale) : null;
     return Padding(
       padding: padding,
       child: ListenableBuilder(
         listenable: preview,
         builder: (context, _) => Column(
           children: [
-            AppleWatchCaseFrame(
+            WatchFaceBorderFrame.fromScreenWidth(
               screenWidth: previewWidth,
-              finish: finish,
-              showBands: true,
               child: NativeFacePreview(
                 template: template,
                 configuration: preview.configuration,
                 width: previewWidth,
+                clipRounded: false,
+                monogramText: monogramText,
+                complicationCatalog: complicationCatalog,
+                photoBytes: photoBytes,
               ),
             ),
             const SizedBox(height: 12),
@@ -53,17 +65,31 @@ class NativeFacePreviewHeader extends StatelessWidget {
               configuration: preview.configuration,
               style: captionStyle,
             ),
-            Padding(
-              padding: hintPadding,
-              child: Text(
-                Strings.current.nativeFaceStylePreviewHint,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 12,
+            if (description != null && description.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+                child: Text(
+                  description,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 13,
+                    height: 1.35,
+                  ),
+                ),
+              )
+            else
+              Padding(
+                padding: hintPadding,
+                child: Text(
+                  Strings.current.nativeFaceStylePreviewHint,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 12,
+                  ),
                 ),
               ),
-            ),
           ],
         ),
       ),

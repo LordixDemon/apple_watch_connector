@@ -3,10 +3,10 @@ import 'package:flutter/cupertino.dart';
 import '../theme/ios_colors.dart';
 import '../theme/companion_spacing.dart';
 
-/// Grouped iOS list tile matching native iOS Settings / Watch.app cells:
-/// 16px horizontal padding, 17pt SF-style typography, glossy 29x29 squircle
-/// icon badges, and debounced tactile `#2C2C2E` highlight on tap without
-/// flickering while scrolling.
+/// Grouped iOS 26.2 list tile calibrated to Watch.app / Settings cells:
+/// `52 pt` minimum height, `16 pt` horizontal padding, `17 pt` SF Pro typography,
+/// circular `29 × 29` glossy icon badges, optional left checkmark slot (for
+/// Complication Picker), and debounced tactile `#2C2C2E` press highlight.
 class IosListTile extends StatefulWidget {
   final String title;
   final String? subtitle;
@@ -14,11 +14,15 @@ class IosListTile extends StatefulWidget {
   final IconData? icon;
   final Color? iconColor;
   final Color? iconBackgroundColor;
+  final bool circularIconBadge;
+  final bool showLeadingCheckmark;
+  final bool reserveLeadingCheckmarkSlot;
   final Widget? trailing;
   final String? trailingText;
   final VoidCallback? onTap;
   final bool showChevron;
   final bool isDestructive;
+  final bool isAccentAction;
   final bool enabled;
 
   const IosListTile({
@@ -29,11 +33,15 @@ class IosListTile extends StatefulWidget {
     this.icon,
     this.iconColor = CupertinoColors.white,
     this.iconBackgroundColor = IosColors.systemBlue,
+    this.circularIconBadge = true,
+    this.showLeadingCheckmark = false,
+    this.reserveLeadingCheckmarkSlot = false,
     this.trailing,
     this.trailingText,
     this.onTap,
     this.showChevron = true,
     this.isDestructive = false,
+    this.isAccentAction = false,
     this.enabled = true,
   });
 
@@ -60,7 +68,7 @@ class _IosListTileState extends State<IosListTile> {
   void _onPointerDown(PointerDownEvent event) {
     _downPosition = event.position;
     _highlightTimer?.cancel();
-    _highlightTimer = Timer(const Duration(milliseconds: 50), () {
+    _highlightTimer = Timer(const Duration(milliseconds: 45), () {
       if (_downPosition != null) _setPressed(true);
     });
   }
@@ -90,13 +98,25 @@ class _IosListTileState extends State<IosListTile> {
           : CupertinoColors.transparent,
       child: ConstrainedBox(
         constraints: const BoxConstraints(
-          minHeight: CompanionSpacing.minimumTapExtent,
+          minHeight: CompanionSpacing.rowMinHeight,
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
           child: Row(
             children: [
-              if (widget.leading != null) ...[
+              if (widget.reserveLeadingCheckmarkSlot) ...[
+                SizedBox(
+                  width: 29,
+                  child: widget.showLeadingCheckmark
+                      ? const Icon(
+                          CupertinoIcons.check_mark,
+                          color: IosColors.systemOrange,
+                          size: 18,
+                        )
+                      : null,
+                ),
+                const SizedBox(width: 15),
+              ] else if (widget.leading != null) ...[
                 widget.leading!,
                 const SizedBox(width: 14),
               ] else if (widget.icon != null) ...[
@@ -105,6 +125,7 @@ class _IosListTileState extends State<IosListTile> {
                   iconColor: widget.iconColor ?? CupertinoColors.white,
                   backgroundColor:
                       widget.iconBackgroundColor ?? IosColors.systemBlue,
+                  circular: widget.circularIconBadge,
                   enabled: widget.enabled,
                 ),
                 const SizedBox(width: 15),
@@ -149,6 +170,8 @@ class _IosListTileState extends State<IosListTile> {
           ? IosColors.systemGray2
           : widget.isDestructive
           ? IosColors.systemRed
+          : widget.isAccentAction
+          ? IosColors.systemOrange
           : IosColors.label,
       fontSize: 17,
       fontWeight: FontWeight.w400,
@@ -225,12 +248,14 @@ class _IosIconBadge extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
   final Color backgroundColor;
+  final bool circular;
   final bool enabled;
 
   const _IosIconBadge({
     required this.icon,
     required this.iconColor,
     required this.backgroundColor,
+    required this.circular,
     required this.enabled,
   });
 
@@ -253,9 +278,10 @@ class _IosIconBadge extends StatelessWidget {
             end: Alignment.bottomCenter,
             colors: [topColor, bottomColor],
           ),
-          borderRadius: BorderRadius.circular(7),
+          shape: circular ? BoxShape.circle : BoxShape.rectangle,
+          borderRadius: circular ? null : BorderRadius.circular(8),
         ),
-        child: Icon(icon, color: iconColor, size: 17),
+        child: Icon(icon, color: iconColor, size: 16),
       ),
     );
   }

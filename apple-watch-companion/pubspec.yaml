@@ -77,11 +77,17 @@ flutter:
     - assets/native_faces/pigment_collections_26_2.json
     - assets/native_faces/pigment_swatches/
     - assets/native_faces/complication_labels.json
+    - assets/native_faces/complication_slot_frames_26_2.json
+    - assets/native_faces/builtin_complications_26_2.json
+    - assets/native_faces/face_descriptions_26_2.json
+    - assets/native_faces/complication_artwork/
     - assets/native_faces/previews/
     - assets/native_faces/configured_previews.json
     - assets/native_faces/configured_previews/
     - assets/native_faces/configured_preview_indexes/
     - assets/native_faces/component_previews/
+    - assets/native_faces/component_previews_sharded.json
+    - assets/native_faces/component_preview_indexes/
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

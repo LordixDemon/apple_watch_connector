@@ -159,7 +159,10 @@ final class NativePigmentChoice {
       row['automatic'],
     );
   }
-  String title(String language) => titles[language] ?? titles['en']!;
+  String title(String language) =>
+      titles[language] ??
+      titles[language.split(RegExp('[-_]')).first] ??
+      titles['en']!;
 }
 
 final class NativeFacePigmentSection {

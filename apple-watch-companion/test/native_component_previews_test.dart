@@ -312,4 +312,170 @@ void main() {
       expect(queue.active, 0);
     },
   );
+  test(
+    'Sharded v2 NFCP records validate integrity, isolate fixed colors, and decode continuous shades',
+    () {
+      final nfcDigest = 'a' * 64;
+      final nfcLeaf = '$nfcDigest.nfc';
+      final fixedKey = 'ab${'1' * 62}';
+      final shadeKey = 'ab${'2' * 62}';
+      final shardMap = {
+        'version': 2,
+        'prefix': 'ab',
+        'assets': [nfcLeaf],
+        'entries': {
+          fixedKey: {
+            'f': 'color',
+            'b': 'fixed.blue',
+            'a': 0,
+            'r': 1,
+            'c': [0.1, 0.4, 0.9],
+          },
+          shadeKey: {
+            'f': 'color',
+            'b': 'standard.orange',
+            'a': 0,
+            'r': 1,
+            's': [
+              [
+                [1.0, 0.8, 0.6],
+                [1.0, 0.5, 0.2],
+                [0.6, 0.2, 0.0],
+              ],
+            ],
+            'p': {
+              '0': [1.0, 1.0, 1.0],
+            },
+          },
+        },
+      };
+      final raw = Uint8List.fromList(utf8.encode(jsonEncode(shardMap)));
+      final digest = sha256.convert(raw).toString();
+      final decoded = NativeComponentPreviews.decodeShard(
+        raw,
+        expectedPrefix: 'ab',
+        expectedSha256: digest,
+        expectedCount: 2,
+        expectedBytes: raw.length,
+      );
+      expect(decoded, hasLength(2));
+      final fixedDef = decoded[fixedKey]!;
+      expect(fixedDef.fixedColors, [0.1, 0.4, 0.9]);
+      expect(fixedDef.palettes, isEmpty);
+      final shadeDef = decoded[shadeKey]!;
+      expect(shadeDef.fixedColors, isNull);
+      expect(shadeDef.palettes, hasLength(1));
+      expect(shadeDef.percentColors[0], [1.0, 1.0, 1.0]);
+      // Fixed record rejects shade fractions; shade record rejects noncanonical :0.50
+      expect(
+        NativeComponentPreviews.resolve(
+          'type:test',
+          {'customization': {'color': 'fixed.blue:0.25'}},
+          entries: decoded,
+        ),
+        isNull,
+      );
+      // Integrity failures are rejected
+      expect(
+        () => NativeComponentPreviews.decodeShard(
+          raw,
+          expectedPrefix: 'ab',
+          expectedSha256: '0' * 64,
+          expectedCount: 2,
+          expectedBytes: raw.length,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => NativeComponentPreviews.decodeShard(
+          raw,
+          expectedPrefix: 'cd',
+          expectedSha256: digest,
+          expectedCount: 2,
+          expectedBytes: raw.length,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => NativeComponentPreviewDefinition.fromShardJson({
+          'f': 'color',
+          'b': 'bad',
+          'a': 0,
+          'r': 1,
+          'c': [0.1, 0.2, 0.3],
+          's': [
+            [
+              [0.0, 0.0, 0.0],
+              [0.5, 0.5, 0.5],
+              [1.0, 1.0, 1.0],
+            ],
+          ],
+        }, [nfcLeaf]),
+        throwsFormatException,
+      );
+    },
+  );
+  test(
+    'Published sharded NFCP v2 catalog resolves and decodes real watchOS 26.2 families',
+    () async {
+      final profiles = await NativeFaceGallery.load();
+      await NativeComponentPreviews.load();
+      var decodedCount = 0;
+      for (final family in [
+        'bundle:com.apple.NTKSeltzerFaceBundle',
+        'bundle:com.apple.NTKCollieFaceBundle',
+        'type:whistler-subdials',
+        'bundle:com.apple.NTKFoghornFaceBundle',
+        'type:utility rich',
+      ]) {
+        final profile = profiles.singleWhere((p) => p.family == family);
+        final config =
+            jsonDecode(profile.configurationJson) as Map<String, dynamic>;
+        final req = await NativeComponentPreviews.resolveAsync(family, config);
+        if (req == null) continue;
+        final bytes = Uint8List.sublistView(await rootBundle.load(req.asset));
+        final digest = req.asset.split('/').last.split('.').first;
+        final pixels = NativeComponentPreviewCodec.decode(
+          bytes,
+          digest,
+          req.colors,
+        );
+        expect(pixels.width, 422);
+        expect(pixels.height, 514);
+        expect(pixels.rgba.length, 422 * 514 * 4);
+        decodedCount++;
+      }
+      expect(decodedCount, greaterThanOrEqualTo(3));
+      // Verify continuous shade slider resolves cleanly on Lunar
+      final lunar = profiles.singleWhere(
+        (p) => p.family == 'bundle:com.apple.NTKSeltzerFaceBundle',
+      );
+      final lunarCfg =
+          jsonDecode(lunar.configurationJson) as Map<String, dynamic>;
+      final shadePigment = lunar
+          .pigmentSection('color')!
+          .options['standard.orange']!;
+      lunarCfg['customization']['color'] = shadePigment.tokenAt(25);
+      final shadeReq = await NativeComponentPreviews.resolveAsync(
+        lunar.family,
+        lunarCfg,
+      );
+      expect(shadeReq, isNotNull);
+      final shadeBytes = Uint8List.sublistView(
+        await rootBundle.load(shadeReq!.asset),
+      );
+      final shadePixels = NativeComponentPreviewCodec.decode(
+        shadeBytes,
+        shadeReq.asset.split('/').last.split('.').first,
+        shadeReq.colors,
+      );
+      expect(shadePixels.rgba.length, 422 * 514 * 4);
+      // Verify fixed-only color strictly rejects shade fractions
+      lunarCfg['customization']['color'] = 'standard.red:0.25';
+      expect(
+        await NativeComponentPreviews.resolveAsync(lunar.family, lunarCfg),
+        isNull,
+      );
+    },
+  );
 }

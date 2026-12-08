@@ -96,7 +96,9 @@ final class NativeFaceControl {
   }
 
   static String? localized(Map<String, String> labels, String locale) =>
-      labels[locale] ?? labels[locale.split('_').first] ?? labels['en'];
+      labels[locale] ??
+      labels[locale.split(RegExp('[-_]')).first] ??
+      labels['en'];
 
   static List<String> _path(Object? raw) {
     final path = List<String>.from(raw as List);

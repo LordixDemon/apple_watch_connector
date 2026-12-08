@@ -2115,4 +2115,257 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get forgetSavedWatchAction => '移除';
+
+  @override
+  String get customFaceStudioTitle => '自定义表盘工作室';
+
+  @override
+  String get customFaceStudioSubtitle => '3D 景深图层、表圈、照片与动态万花筒';
+
+  @override
+  String get customFaceStudioNew => '创建自定义表盘';
+
+  @override
+  String get customFaceEnginePhotos3d => '3D 景深表盘';
+
+  @override
+  String get customFaceEngineKaleidoscope => '动态万花筒';
+
+  @override
+  String get customFaceTabPresets => '预设';
+
+  @override
+  String get customFaceTabBackdrop => '背景';
+
+  @override
+  String get customFaceTabLayers => '表圈与3D';
+
+  @override
+  String get customFaceTabClock => '时钟';
+
+  @override
+  String get customFaceTabMotion => '动态';
+
+  @override
+  String get customFaceTabComplications => '复杂功能';
+
+  @override
+  String get customFaceDepthOverClock => '置于时间前方 (3D)';
+
+  @override
+  String get customFaceDepthBadge => '已启用 3D 景深';
+
+  @override
+  String get customFaceSavedDrafts => '我的自定义设计';
+
+  @override
+  String get customFaceSaveDraft => '保存草稿';
+
+  @override
+  String get customFaceDraftSaved => '已保存到我的自定义设计';
+
+  @override
+  String get customFaceExportPackage => '导出 .watchface';
+
+  @override
+  String get customFaceExported => '已导出 .watchface 文件';
+
+  @override
+  String get customFaceAddToWatch => '安装到 Apple Watch';
+
+  @override
+  String get customFaceConnectToInstall => '连接手表即可安装（离线也可保存和导出）';
+
+  @override
+  String get customFacePickPhoto => '选择照片';
+
+  @override
+  String get customFaceAddText => '添加文字';
+
+  @override
+  String get customFaceAddEmblem => '添加徽章';
+
+  @override
+  String get customFaceDragHint => '在手表屏幕上直接拖动图层位置';
+
+  @override
+  String get customFaceCrownPreview => '数码表冠旋转预览';
+
+  @override
+  String get customFaceUndo => '撤销';
+
+  @override
+  String get customFaceRedo => '重做';
+
+  @override
+  String get customFaceSurpriseMe => '随机灵感';
+
+  @override
+  String get customFaceRemixImport => '导入编辑 .watchface';
+
+  @override
+  String get customFaceAutoTheme => '从照片自动配色';
+
+  @override
+  String get customFaceDepthBrush => '3D 景深画笔';
+
+  @override
+  String get customFaceBrushErase => '橡皮擦';
+
+  @override
+  String get customFaceBrushClear => '清除遮罩';
+
+  @override
+  String get customFaceBrushHint => '直接在照片上涂抹，让主体浮现于实时时钟前方';
+
+  @override
+  String get customFaceAddSticker => 'PNG 贴纸';
+
+  @override
+  String get customFaceMotionLive => '抬腕动态视频';
+
+  @override
+  String get customFaceMotionImportVideo => '选择视频';
+
+  @override
+  String get customFaceMotionGenerate => '生成动态背景';
+
+  @override
+  String get customFaceMotionActive => '动态效果已启用';
+
+  @override
+  String get customFaceAllWatchColors => '全部 186 种 watchOS 颜色';
+
+  @override
+  String get customFaceStyleColor => '滤镜颜色';
+
+  @override
+  String get customFaceNumerals => '数字字形 (15)';
+
+  @override
+  String get customFaceAotBrightness => '常亮显示亮度';
+
+  @override
+  String get customFaceComplicationPods => '组件边框胶囊';
+
+  @override
+  String get customFaceSlides => '多图幻灯片';
+
+  @override
+  String get customFaceAddSlide => '添加幻灯片';
+
+  @override
+  String get customFaceLayerStack => '图层堆栈';
+
+  @override
+  String get wifiCredentialsTitle => '手表 Wi-Fi';
+
+  @override
+  String get wifiCredentialsHint =>
+      '输入 WPA2 Wi-Fi 名称和密码。Bridge 会将其加密保存在 Android Keystore 中，并在配对设置和同步时发送给手表。';
+
+  @override
+  String get wifiSsidPlaceholder => 'Wi-Fi 名称 (SSID)';
+
+  @override
+  String get wifiPasswordPlaceholder => '密码（8–63 位字符）';
+
+  @override
+  String get wifiSendToWatch => '保存并发送到手表';
+
+  @override
+  String get wifiSaveForSetup => '保存 Wi-Fi';
+
+  @override
+  String get wifiSendExisting => '发送已保存 / 手机 Wi-Fi';
+
+  @override
+  String get wifiClearSaved => '清除已保存的 Wi-Fi';
+
+  @override
+  String wifiSavedSubtitle(String ssid) {
+    return '已保存：$ssid';
+  }
+
+  @override
+  String get wifiSavedHint => 'Wi-Fi 已加密保存在 Bridge 中，将在手表设置或连接时自动发送。';
+
+  @override
+  String get wifiClearedHint => '已从 Bridge 中删除保存的 Wi-Fi 凭据。';
+
+  @override
+  String get wifiInvalidPasswordHint =>
+      '请输入网络名称（1–32 字节）和 ASCII WPA2 密码（8–63 位字符）。';
+
+  @override
+  String get searchSettings => '搜索设置';
+
+  @override
+  String get searchSettingsNoMatches => '未找到匹配的设置';
+
+  @override
+  String get healthTab => '健康';
+
+  @override
+  String get fitnessMode => '健身';
+
+  @override
+  String get healthMode => '健康';
+
+  @override
+  String get healthCategories => '健康类别';
+
+  @override
+  String get pinnedSection => '已固定';
+
+  @override
+  String get trendsSection => '趋势';
+
+  @override
+  String get sleepScoreLabel => '睡眠评分';
+
+  @override
+  String get stepCountLabel => '步数';
+
+  @override
+  String get stepDistanceLabel => '步行距离';
+
+  @override
+  String get newFacesHeroTitle => '新表盘';
+
+  @override
+  String get newFacesHeroSubtitle => '最新 Apple Watch 表盘。';
+
+  @override
+  String get watchInfoTitle => '关于手表';
+
+  @override
+  String get addWatchAction => '添加手表';
+
+  @override
+  String get currentFaceBadge => '当前表盘';
+
+  @override
+  String get faceColorsTitle => '表盘颜色';
+
+  @override
+  String get heartCategory => '心脏';
+
+  @override
+  String get sleepCategory => '睡眠';
+
+  @override
+  String get vitalsCategory => '生命体征';
+
+  @override
+  String get workoutsCategory => '体能训练';
+
+  @override
+  String get ultraCategory => 'Ultra 与体能';
+
+  @override
+  String get activityDetailTitle => '健身记录圆环';
+
+  @override
+  String get viewAllFaces => '查看全部';
 }

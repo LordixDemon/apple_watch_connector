@@ -278,7 +278,7 @@ class NativeFacePhotoTimeLayoutControls extends StatelessWidget {
           child: CupertinoSlidingSegmentedControl<int>(
             backgroundColor: IosColors.secondarySystemBackground,
             thumbColor: IosColors.tertiarySystemBackground,
-            groupValue: alignment,
+            groupValue: alignment.clamp(0, 1),
             children: {
               0: Text(s.nativePhotoLeading),
               1: Text(s.nativePhotoTrailing),
@@ -295,14 +295,15 @@ class NativeFacePhotoTimeLayoutControls extends StatelessWidget {
           children: [
             IosListTile(
               enabled: enabled,
-              title: scaleLabels[scale],
+              title: scaleLabels[scale.clamp(0, scaleLabels.length - 1)],
               onTap: enabled
                   ? () async {
+                      final safeScale = scale.clamp(0, scaleLabels.length - 1);
                       final chosen = await Navigator.of(context).push<String>(
                         CupertinoPageRoute(
                           builder: (_) => NativeFaceValuePicker(
                             title: s.nativePhotoTimeSize,
-                            selected: '$scale',
+                            selected: '$safeScale',
                             values: const ['0', '1', '2', '3'],
                             label: (key) => scaleLabels[int.parse(key)],
                           ),

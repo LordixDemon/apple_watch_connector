@@ -48,7 +48,7 @@ void main() {
       final cards = tester
           .widgetList<NativeGalleryCard>(find.byType(NativeGalleryCard))
           .toList();
-      expect(cards.length, lessThan(211)); // GridView builds only nearby rows.
+      expect(cards.length, lessThan(231)); // GridView builds only nearby rows.
       expect(cards.first.variant.template.title('en'), 'Activity Analog');
       final exact = cards.first.variant;
       await tester.tap(
@@ -72,7 +72,7 @@ void main() {
           break;
         }
       }
-      expect(find.byKey(const ValueKey('native-all-face-210')), findsOneWidget);
+      expect(find.byKey(const ValueKey('native-all-face-230')), findsOneWidget);
       expect(tester.takeException(), isNull);
       expect(controller.result, NativeFaceResult.idle);
       semantics.dispose();

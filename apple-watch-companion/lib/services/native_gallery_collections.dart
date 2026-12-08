@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/services.dart';
+import 'native_configured_previews.dart';
 import 'native_face_gallery.dart';
+import 'native_watch_face_archive.dart';
 
 /// Native factory order and appearance presets. No simulator intents or identity.
 abstract final class NativeGalleryCollections {
@@ -11,10 +13,12 @@ abstract final class NativeGalleryCollections {
         Error.throwWithStackTrace(e, st);
       });
   static Future<List<NativeGallerySection>> _load() async {
-    final profiles = await NativeFaceGallery.load();
-    final raw = await rootBundle.loadString(
-      'assets/native_faces/gallery_collections_26_2.json',
-    );
+    final loaded = await Future.wait<Object>([
+      NativeFaceGallery.load(),
+      rootBundle.loadString('assets/native_faces/gallery_collections_26_2.json'),
+    ]);
+    final profiles = loaded[0] as List<NativeFaceTemplate>;
+    final raw = loaded[1] as String;
     if (raw.length > 256 * 1024) {
       throw const FormatException('Gallery metadata exceeds limit.');
     }
@@ -28,10 +32,9 @@ abstract final class NativeGalleryCollections {
       (p) => p.requiresPhotos && !represented.contains(p.family),
     )) {
       sections.add(
-        NativeGallerySection(
-          {'en': profile.title('en')},
-          [NativeGalleryVariant(profile, profile.configurationJson)],
-        ),
+        NativeGallerySection(profile.titles, [
+          NativeGalleryVariant(profile, profile.configurationJson),
+        ]),
       );
     }
     return List.unmodifiable(sections);
@@ -88,13 +91,27 @@ abstract final class NativeGalleryCollections {
           throw const FormatException('Unavailable gallery family.');
         }
         final values = _customization(item['customization'], 0);
-        final config =
-            jsonDecode(template.configurationJson) as Map<String, dynamic>;
+        final config = Map<String, dynamic>.of(template.defaultConfiguration);
         config['customization'] = values;
         final json = jsonEncode(config);
-        // Validate the exact existing resource-free family/archive boundary.
-        template.withConfiguration(json);
-        variants.add(NativeGalleryVariant(template, json));
+        // Validate the exact existing resource-free family/archive boundary
+        // without re-decoding the entire JSON payload twice per variant.
+        if (utf8.encode(json).length >
+                NativeWatchFaceArchive.maxConfigurationBytes ||
+            NativeWatchFaceArchive.familyIdentity(config) != template.family ||
+            config.containsKey('resource directory') ||
+            !NativeFaceTemplate.hasAllowedCustomData(template.family, config)) {
+          throw const FormatException(
+            'Gallery preset does not match its native family.',
+          );
+        }
+        variants.add(
+          NativeGalleryVariant._preparsed(
+            template,
+            json,
+            NativeGalleryVariant._freeze(config) as Map<String, dynamic>,
+          ),
+        );
       }
       result.add(NativeGallerySection(titles, variants));
     }
@@ -139,9 +156,21 @@ final class NativeGallerySection {
 final class NativeGalleryVariant {
   final NativeFaceTemplate template;
   final String configurationJson;
+  final Map<String, dynamic>? _preparsed;
   late final Map<String, dynamic> configuration =
-      _freeze(jsonDecode(configurationJson)) as Map<String, dynamic>;
-  NativeGalleryVariant(this.template, this.configurationJson);
+      _preparsed ??
+      (_freeze(jsonDecode(configurationJson)) as Map<String, dynamic>);
+  late final String? configurationKey = NativeConfiguredPreviews.keyFor(
+    template.family,
+    configuration,
+  );
+  NativeGalleryVariant(this.template, this.configurationJson)
+    : _preparsed = null;
+  NativeGalleryVariant._preparsed(
+    this.template,
+    this.configurationJson,
+    Map<String, dynamic> preparsed,
+  ) : _preparsed = preparsed;
 
   // Reused by every gallery view. Editors receive configurationJson and make
   // their own draft; a preview must never change a catalog preset.

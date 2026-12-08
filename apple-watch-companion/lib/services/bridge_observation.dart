@@ -28,6 +28,8 @@ final class BridgeObservation {
   final SoftwareUpdateState softwareUpdate;
   final SleepSummary? sleep;
   final HealthDashboard? healthDashboard;
+  final LiveHeartRateState liveHeartRate;
+  final String? rawHealthDashboardJson;
 
   const BridgeObservation(
     this.device,
@@ -42,6 +44,8 @@ final class BridgeObservation {
     this.softwareUpdate = const SoftwareUpdateState(),
     this.sleep,
     this.healthDashboard,
+    this.liveHeartRate = const LiveHeartRateState(),
+    this.rawHealthDashboardJson,
   ]);
 
   factory BridgeObservation.decode(
@@ -104,6 +108,12 @@ final class BridgeObservation {
       softwareUpdate,
       SleepSummary.fromBridge(data),
       resolvedHealthDashboard,
+      LiveHeartRateState.fromBridge(data),
+      connected &&
+              data['healthPresent'] == true &&
+              data['healthDashboardJson'] is String
+          ? data['healthDashboardJson'] as String
+          : null,
     );
   }
 }

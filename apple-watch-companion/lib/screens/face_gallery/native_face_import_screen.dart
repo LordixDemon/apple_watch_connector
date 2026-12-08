@@ -7,8 +7,8 @@ import '../../services/native_face_gallery.dart';
 import '../../services/native_face_options.dart';
 import '../../services/native_watch_face_import.dart';
 import '../../theme/ios_colors.dart';
-import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_nav_bar.dart';
+import '../../widgets/watch_face_border_frame.dart';
 import 'native_face_presentation.dart';
 
 /// Review is read-only; one explicit ADD retains the captured pair/epoch.
@@ -125,7 +125,6 @@ class _NativeFaceImportScreenState extends State<NativeFaceImportScreen> {
     builder: (context, _) {
       final controller = widget.controller;
       final s = Strings.of(context);
-      final finish = AppleWatchFinish.maybeOf(context);
       final status = !_sameTarget
           ? s.nativeFaceConflict
           : nativeFaceStatus(
@@ -160,10 +159,8 @@ class _NativeFaceImportScreenState extends State<NativeFaceImportScreen> {
               Center(
                 child: _preview == null
                     ? _missingPreview()
-                    : AppleWatchCaseFrame(
-                        screenWidth: 132,
-                        finish: finish,
-                        showBands: true,
+                    : WatchFaceBorderFrame.fromScreenWidth(
+                        screenWidth: 136,
                         child: Image.memory(
                           _preview,
                           fit: BoxFit.cover,

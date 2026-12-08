@@ -11,6 +11,7 @@ import 'sleep_summary.dart';
 
 export 'health/activity_dashboard.dart';
 export 'health/ecg_record.dart';
+export 'health/live_heart_rate_state.dart';
 export 'health/performance_dashboard.dart';
 export 'health/sleep_timeline_segment.dart';
 export 'health/timed_metric_point.dart';
@@ -112,6 +113,59 @@ final class HealthDashboard {
       }
     }
     return null;
+  }
+
+  /// Encodes a pair-scoped local offline cache envelope for [SettingsStorage].
+  static String? encodeCacheEnvelope({
+    required String pairId,
+    required String rawDashboardJson,
+    int? observedAtMs,
+    String? productType,
+  }) {
+    if (pairId.isEmpty ||
+        rawDashboardJson.isEmpty ||
+        rawDashboardJson.length > maxJsonChars) {
+      return null;
+    }
+    return jsonEncode({
+      'v': 1,
+      'pairId': pairId,
+      'observedAtMs': observedAtMs ?? 0,
+      'productType': productType,
+      'dashboardJson': rawDashboardJson,
+    });
+  }
+
+  /// Decodes a pair-scoped offline cache envelope with `live: false`.
+  static ({String pairId, HealthDashboard dashboard})? decodeCacheEnvelope(
+    String? encoded,
+  ) {
+    if (encoded == null || encoded.isEmpty) return null;
+    try {
+      final env = jsonDecode(encoded);
+      if (env is! Map || env['v'] != 1) return null;
+      final pairId = env['pairId'];
+      final rawJson = env['dashboardJson'];
+      if (pairId is! String ||
+          pairId.isEmpty ||
+          rawJson is! String ||
+          rawJson.isEmpty ||
+          rawJson.length > maxJsonChars) {
+        return null;
+      }
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return null;
+      final dashboard = _decodeDashboardMap(
+        decoded,
+        live: false,
+        observedAtFallbackMs: HealthJson.nonNegativeInt(env['observedAtMs']),
+        product: HealthJson.optionalString(env['productType']),
+      );
+      if (dashboard == null) return null;
+      return (pairId: pairId, dashboard: dashboard);
+    } catch (_) {
+      return null;
+    }
   }
 
   static HealthDashboard? _decodeDashboardMap(

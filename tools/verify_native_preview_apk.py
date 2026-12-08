@@ -11,10 +11,14 @@ from pathlib import Path
 
 PACKAGED = 'assets/flutter_assets/assets/native_faces/'
 DIRECTORIES = ('configured_previews', 'configured_preview_indexes', 'pigment_swatches',
-               'previews', 'component_previews')
-ROOT_FILES = ('watchos_26_2.json', 'configured_previews.json', 'edit_sections_26_2.json', 'pigments_26_2.json',
-              'pigment_collections_26_2.json', 'complication_layouts_26_2.json',
-              'gallery_collections_26_2.json')
+               'previews', 'component_previews', 'component_preview_indexes',
+               'complication_artwork')
+ROOT_FILES = ('watchos_26_2.json', 'photos_26_2.json', 'configured_previews.json',
+              'component_previews_sharded.json', 'edit_sections_26_2.json',
+              'pigments_26_2.json', 'pigment_collections_26_2.json',
+              'complication_layouts_26_2.json', 'gallery_collections_26_2.json',
+              'complication_labels.json', 'complication_slot_frames_26_2.json',
+              'builtin_complications_26_2.json', 'face_descriptions_26_2.json')
 
 
 def digest(stream):

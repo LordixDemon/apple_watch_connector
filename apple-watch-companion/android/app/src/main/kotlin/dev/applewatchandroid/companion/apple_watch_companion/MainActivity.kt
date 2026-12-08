@@ -6,6 +6,7 @@ import io.flutter.embedding.engine.FlutterEngine
 class MainActivity : FlutterActivity() {
     private var bridge: CompanionFlutterBridge? = null
     private var faceFiles: WatchFaceFilesAdapter? = null
+    private var studioVideo: CustomFaceVideoAdapter? = null
     private var nativeText: NativeTextAdapter? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -18,6 +19,8 @@ class MainActivity : FlutterActivity() {
         bridge = CompanionFlutterBridge(this, flutterEngine)
         faceFiles?.close()
         faceFiles = WatchFaceFilesAdapter(this, flutterEngine)
+        studioVideo?.close()
+        studioVideo = CustomFaceVideoAdapter(this, flutterEngine)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -25,6 +28,8 @@ class MainActivity : FlutterActivity() {
         bridge = null
         faceFiles?.close()
         faceFiles = null
+        studioVideo?.close()
+        studioVideo = null
         nativeText?.close()
         nativeText = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -44,6 +49,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         nativeText?.close()
         nativeText = null
+        studioVideo?.close()
+        studioVideo = null
         faceFiles?.close()
         faceFiles = null
         bridge?.close()

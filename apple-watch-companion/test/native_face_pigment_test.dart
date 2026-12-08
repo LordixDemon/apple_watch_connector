@@ -133,10 +133,10 @@ void main() {
     () async {
       final profiles = await NativeFaceGallery.load();
       final sections = profiles.expand((p) => p.pigmentSections).toList();
-      expect(sections, hasLength(38));
+      expect(sections, hasLength(42));
       expect(
         sections.expand((s) => s.options.values).where((p) => p.supportsShade),
-        hasLength(475),
+        hasLength(513),
       );
       final legacy = profiles.singleWhere(
         (p) => p.family == 'type:simple rich',
@@ -174,6 +174,23 @@ void main() {
             pigment.defaultPercent,
           );
         }
+      }
+      for (final family in [
+        'type:blackcomb',
+        'type:whistler-subdials',
+        'bundle:com.apple.NTKEsterbrookFaceBundle',
+        'bundle:com.apple.NTKUnity2025FaceBundle',
+      ]) {
+        final section = profiles
+            .singleWhere((p) => p.family == family)
+            .pigmentSection('color');
+        expect(section, isNotNull, reason: family);
+        expect(section!.options, isNotEmpty, reason: family);
+        expect(
+          section.choices.values.first.title('ru-RU'),
+          isNotEmpty,
+          reason: family,
+        );
       }
     },
   );

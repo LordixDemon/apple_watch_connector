@@ -9,22 +9,43 @@ import 'heart_rate_hero.dart';
 /// of all observed physiological vitals and 7-day heart/apnea alerts.
 class VitalsSectionCard extends StatelessWidget {
   final VitalsDashboard vitals;
+  final LiveHeartRateState? liveHeartRate;
+  final bool connected;
+  final VoidCallback? onOpenHeartRate;
+  final VoidCallback? onMeasureHeartRate;
 
-  const VitalsSectionCard({super.key, required this.vitals});
+  const VitalsSectionCard({
+    super.key,
+    required this.vitals,
+    this.liveHeartRate,
+    this.connected = false,
+    this.onOpenHeartRate,
+    this.onMeasureHeartRate,
+  });
 
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
     final tiles = _buildVitalTiles(s);
+    final hasHeartHero =
+        vitals.heartRate != null ||
+        vitals.heartRateSeries.isNotEmpty ||
+        (liveHeartRate?.hasReading ?? false);
 
     return HealthSectionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           HealthSectionTitle(s.healthVitalsSection),
-          if (vitals.heartRate != null || vitals.heartRateSeries.isNotEmpty) ...[
+          if (hasHeartHero) ...[
             const SizedBox(height: 14),
-            HeartRateHeroCard(vitals: vitals),
+            HeartRateHeroCard(
+              vitals: vitals,
+              liveHeartRate: liveHeartRate,
+              connected: connected,
+              onOpenDetail: onOpenHeartRate,
+              onMeasureNow: onMeasureHeartRate,
+            ),
           ],
           if (tiles.isNotEmpty) ...[
             const SizedBox(height: 14),

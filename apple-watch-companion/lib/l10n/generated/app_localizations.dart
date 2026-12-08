@@ -4060,6 +4060,504 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remove Watch'**
   String get forgetSavedWatchAction;
+
+  /// Title of the native custom watch face studio.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom Face Studio'**
+  String get customFaceStudioTitle;
+
+  /// Subtitle on the Face Gallery entry card for Custom Face Studio.
+  ///
+  /// In en, this message translates to:
+  /// **'3D depth layers, dials, photos & live kaleidoscope'**
+  String get customFaceStudioSubtitle;
+
+  /// Action button to create a new custom watch face.
+  ///
+  /// In en, this message translates to:
+  /// **'Create Custom Face'**
+  String get customFaceStudioNew;
+
+  /// Studio engine option using native watchOS Photos v2 with 3D foreground depth layer.
+  ///
+  /// In en, this message translates to:
+  /// **'3D Depth Face'**
+  String get customFaceEnginePhotos3d;
+
+  /// Studio engine option using native watchOS 60 FPS custom Kaleidoscope.
+  ///
+  /// In en, this message translates to:
+  /// **'Live Kaleidoscope'**
+  String get customFaceEngineKaleidoscope;
+
+  /// Studio tab for templates and saved drafts.
+  ///
+  /// In en, this message translates to:
+  /// **'Presets'**
+  String get customFaceTabPresets;
+
+  /// Studio tab for backgrounds, photos, and color grading.
+  ///
+  /// In en, this message translates to:
+  /// **'Backdrop'**
+  String get customFaceTabBackdrop;
+
+  /// Studio tab for bezels, emblems, text, and 3D depth over clock.
+  ///
+  /// In en, this message translates to:
+  /// **'Dial & 3D'**
+  String get customFaceTabLayers;
+
+  /// Studio tab for watchOS clock font, size, color, and filter style.
+  ///
+  /// In en, this message translates to:
+  /// **'Clock'**
+  String get customFaceTabClock;
+
+  /// Studio tab for Kaleidoscope geometry style and Digital Crown preview.
+  ///
+  /// In en, this message translates to:
+  /// **'Motion'**
+  String get customFaceTabMotion;
+
+  /// Studio tab for native watchOS complications.
+  ///
+  /// In en, this message translates to:
+  /// **'Widgets'**
+  String get customFaceTabComplications;
+
+  /// Toggle placing a bezel, emblem, or text layer in front of the live watchOS time digits.
+  ///
+  /// In en, this message translates to:
+  /// **'3D In Front of Clock'**
+  String get customFaceDepthOverClock;
+
+  /// Indicator badge when the current design includes a native foreground layer over the watchOS clock.
+  ///
+  /// In en, this message translates to:
+  /// **'3D Depth Active'**
+  String get customFaceDepthBadge;
+
+  /// Section header for locally saved custom watch face designs.
+  ///
+  /// In en, this message translates to:
+  /// **'My Custom Designs'**
+  String get customFaceSavedDrafts;
+
+  /// Action to save the current custom watch face design locally.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Draft'**
+  String get customFaceSaveDraft;
+
+  /// Confirmation status after saving a custom design draft.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved to My Custom Designs'**
+  String get customFaceDraftSaved;
+
+  /// Action to export a native watchOS .watchface package file.
+  ///
+  /// In en, this message translates to:
+  /// **'Export .watchface'**
+  String get customFaceExportPackage;
+
+  /// Confirmation status after exporting a .watchface file.
+  ///
+  /// In en, this message translates to:
+  /// **'Exported .watchface package'**
+  String get customFaceExported;
+
+  /// Primary CTA button to compile and install the custom watch face onto Apple Watch.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to Apple Watch'**
+  String get customFaceAddToWatch;
+
+  /// Hint shown below Add button when Apple Watch is disconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Watch to install (you can still save & export)'**
+  String get customFaceConnectToInstall;
+
+  /// Button to pick a background photo from device storage.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Photo'**
+  String get customFacePickPhoto;
+
+  /// Button to add a custom text/brand layer.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Text'**
+  String get customFaceAddText;
+
+  /// Button to add a vector emblem/sticker layer.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Emblem'**
+  String get customFaceAddEmblem;
+
+  /// Short interactive hint when a layer or photo is selected.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag on Watch screen to position layer'**
+  String get customFaceDragHint;
+
+  /// Slider label previewing live Digital Crown kaleidoscope animation.
+  ///
+  /// In en, this message translates to:
+  /// **'Digital Crown Rotation'**
+  String get customFaceCrownPreview;
+
+  /// Undo last edit in Custom Face Studio.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo'**
+  String get customFaceUndo;
+
+  /// Redo reverted edit in Custom Face Studio.
+  ///
+  /// In en, this message translates to:
+  /// **'Redo'**
+  String get customFaceRedo;
+
+  /// Generates a random harmonic custom watch face.
+  ///
+  /// In en, this message translates to:
+  /// **'Surprise Me'**
+  String get customFaceSurpriseMe;
+
+  /// Import an existing Photos or Kaleidoscope .watchface file to remix it.
+  ///
+  /// In en, this message translates to:
+  /// **'Remix .watchface'**
+  String get customFaceRemixImport;
+
+  /// Extracts matching accent and watchOS clock colors from the selected photo.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Theme from Photo'**
+  String get customFaceAutoTheme;
+
+  /// Interactive brush lifting painted photo areas in front of the live clock.
+  ///
+  /// In en, this message translates to:
+  /// **'3D Depth Brush'**
+  String get customFaceDepthBrush;
+
+  /// Erase mode for the 3D Depth Brush.
+  ///
+  /// In en, this message translates to:
+  /// **'Eraser'**
+  String get customFaceBrushErase;
+
+  /// Clears all 3D Depth Brush strokes.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Mask'**
+  String get customFaceBrushClear;
+
+  /// Short guidance shown while 3D Depth Brush mode is active.
+  ///
+  /// In en, this message translates to:
+  /// **'Paint directly over your photo to lift the subject in front of the clock'**
+  String get customFaceBrushHint;
+
+  /// Button to import a transparent PNG/WebP sticker or logo layer.
+  ///
+  /// In en, this message translates to:
+  /// **'Add PNG'**
+  String get customFaceAddSticker;
+
+  /// Section title for watchOS 26.2 video animation on wrist raise.
+  ///
+  /// In en, this message translates to:
+  /// **'Live Motion (Wrist Raise)'**
+  String get customFaceMotionLive;
+
+  /// Button to pick a short video clip for Live Motion.
+  ///
+  /// In en, this message translates to:
+  /// **'Import Video'**
+  String get customFaceMotionImportVideo;
+
+  /// Button to generate a procedural H.264 Live Motion clip from the current canvas.
+  ///
+  /// In en, this message translates to:
+  /// **'Animate Canvas'**
+  String get customFaceMotionGenerate;
+
+  /// Badge shown when a Live Motion video clip is attached to the watch face.
+  ///
+  /// In en, this message translates to:
+  /// **'Live Motion Active'**
+  String get customFaceMotionActive;
+
+  /// Opens the full watchOS 26.2 time-color pigment picker.
+  ///
+  /// In en, this message translates to:
+  /// **'All 186 watchOS Colors'**
+  String get customFaceAllWatchColors;
+
+  /// Opens the watchOS 26.2 style-color pigment picker for Duotone/Tritone/Monotone.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter Color'**
+  String get customFaceStyleColor;
+
+  /// Picker for watchOS 26.2 numeral scripts (15 scripts).
+  ///
+  /// In en, this message translates to:
+  /// **'Numerals Script'**
+  String get customFaceNumerals;
+
+  /// Slider controlling watchOS imageAOTBrightness in Always-On Display.
+  ///
+  /// In en, this message translates to:
+  /// **'Always-On Brightness'**
+  String get customFaceAotBrightness;
+
+  /// Selector for decorative framing pods behind watchOS complications.
+  ///
+  /// In en, this message translates to:
+  /// **'Widget Frame Pods'**
+  String get customFaceComplicationPods;
+
+  /// Label for the multi-slide cycling album strip.
+  ///
+  /// In en, this message translates to:
+  /// **'Album Slides'**
+  String get customFaceSlides;
+
+  /// Button adding another slide to the watch face album (up to 24).
+  ///
+  /// In en, this message translates to:
+  /// **'Add Slide'**
+  String get customFaceAddSlide;
+
+  /// Header for the layer Z-order and visibility list.
+  ///
+  /// In en, this message translates to:
+  /// **'Layer Stack'**
+  String get customFaceLayerStack;
+
+  /// Dialog title for entering or managing WPA2 Wi-Fi credentials sent to the watch.
+  ///
+  /// In en, this message translates to:
+  /// **'Wi-Fi for Watch'**
+  String get wifiCredentialsTitle;
+
+  /// Explanation shown in the Wi-Fi credentials dialog.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your WPA2 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.'**
+  String get wifiCredentialsHint;
+
+  /// Placeholder for Wi-Fi SSID input field.
+  ///
+  /// In en, this message translates to:
+  /// **'Wi-Fi name (SSID)'**
+  String get wifiSsidPlaceholder;
+
+  /// Placeholder for WPA2 Wi-Fi password input field.
+  ///
+  /// In en, this message translates to:
+  /// **'Password (8–63 characters)'**
+  String get wifiPasswordPlaceholder;
+
+  /// Primary action when watch is connected: save Wi-Fi credentials and send to watch.
+  ///
+  /// In en, this message translates to:
+  /// **'Save & Send to Watch'**
+  String get wifiSendToWatch;
+
+  /// Primary action when watch is disconnected: save Wi-Fi credentials for automatic setup transfer.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Wi-Fi'**
+  String get wifiSaveForSetup;
+
+  /// Action to send already-saved or root-detected phone Wi-Fi without re-entering the password.
+  ///
+  /// In en, this message translates to:
+  /// **'Send saved / phone Wi-Fi'**
+  String get wifiSendExisting;
+
+  /// Destructive action removing saved Wi-Fi credentials from Bridge.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear saved Wi-Fi'**
+  String get wifiClearSaved;
+
+  /// Subtitle on the Wi-Fi row showing the currently saved network SSID.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved: {ssid}'**
+  String wifiSavedSubtitle(String ssid);
+
+  /// Confirmation message after saving Wi-Fi credentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Wi-Fi saved encrypted in Bridge. It will be sent automatically during watch setup or when you connect.'**
+  String get wifiSavedHint;
+
+  /// Confirmation message after clearing saved Wi-Fi credentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved Wi-Fi credentials were removed from Bridge.'**
+  String get wifiClearedHint;
+
+  /// Validation message shown when Wi-Fi SSID or password fails WPA2 rules.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a network name (1–32 bytes) and an ASCII WPA2 password (8–63 characters).'**
+  String get wifiInvalidPasswordHint;
+
+  /// Placeholder text in the My Watch inline settings search bar.
+  ///
+  /// In en, this message translates to:
+  /// **'Search Settings'**
+  String get searchSettings;
+
+  /// Empty state shown when inline Watch settings search returns no rows.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching settings'**
+  String get searchSettingsNoMatches;
+
+  /// Bottom tab label for the combined Health & Fitness tab.
+  ///
+  /// In en, this message translates to:
+  /// **'Health'**
+  String get healthTab;
+
+  /// Segmented switcher label for Fitness rings and trends view.
+  ///
+  /// In en, this message translates to:
+  /// **'Fitness'**
+  String get fitnessMode;
+
+  /// Segmented switcher label for Health summary and categories view.
+  ///
+  /// In en, this message translates to:
+  /// **'Health'**
+  String get healthMode;
+
+  /// Section heading above the grouped Health categories card.
+  ///
+  /// In en, this message translates to:
+  /// **'Health Categories'**
+  String get healthCategories;
+
+  /// Section heading above pinned Health summary metric cards.
+  ///
+  /// In en, this message translates to:
+  /// **'Pinned'**
+  String get pinnedSection;
+
+  /// Section heading above Fitness trends bento card.
+  ///
+  /// In en, this message translates to:
+  /// **'Trends'**
+  String get trendsSection;
+
+  /// Card title for the derived sleep quality score.
+  ///
+  /// In en, this message translates to:
+  /// **'Sleep Score'**
+  String get sleepScoreLabel;
+
+  /// Fitness bento card title for daily step count.
+  ///
+  /// In en, this message translates to:
+  /// **'Step Count'**
+  String get stepCountLabel;
+
+  /// Fitness bento card title for daily walking/running distance.
+  ///
+  /// In en, this message translates to:
+  /// **'Step Distance'**
+  String get stepDistanceLabel;
+
+  /// Editorial hero card title at the top of the Face Gallery.
+  ///
+  /// In en, this message translates to:
+  /// **'New Watch Faces'**
+  String get newFacesHeroTitle;
+
+  /// Editorial hero card caption in the Face Gallery.
+  ///
+  /// In en, this message translates to:
+  /// **'The latest Apple Watch faces.'**
+  String get newFacesHeroSubtitle;
+
+  /// Navigation bar title for the Watch Info (i) details screen.
+  ///
+  /// In en, this message translates to:
+  /// **'About Watch'**
+  String get watchInfoTitle;
+
+  /// Action pill label inside the All Watches modal sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Watch'**
+  String get addWatchAction;
+
+  /// Muted subtitle on the active face row inside the Edit My Faces sheet.
+  ///
+  /// In en, this message translates to:
+  /// **'Current Watch Face'**
+  String get currentFaceBadge;
+
+  /// Modal sheet title for the seasonal watch face color pigment catalog.
+  ///
+  /// In en, this message translates to:
+  /// **'Face Colors'**
+  String get faceColorsTitle;
+
+  /// Health category row label for Heart Rate, HRV, and ECG.
+  ///
+  /// In en, this message translates to:
+  /// **'Heart'**
+  String get heartCategory;
+
+  /// Health category row label for Sleep and Sleep Score.
+  ///
+  /// In en, this message translates to:
+  /// **'Sleep'**
+  String get sleepCategory;
+
+  /// Health category row label for Vitals (SpO2, Respiratory, Wrist Temp).
+  ///
+  /// In en, this message translates to:
+  /// **'Vitals'**
+  String get vitalsCategory;
+
+  /// Health category row label for recorded Workouts.
+  ///
+  /// In en, this message translates to:
+  /// **'Workouts'**
+  String get workoutsCategory;
+
+  /// Health category row label for Running Power, Depth, and Effort metrics.
+  ///
+  /// In en, this message translates to:
+  /// **'Ultra & Performance'**
+  String get ultraCategory;
+
+  /// Detail screen title for Activity Rings daily & 7-day breakdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Activity Rings'**
+  String get activityDetailTitle;
+
+  /// Button label to view all watch faces in a full grid.
+  ///
+  /// In en, this message translates to:
+  /// **'See All'**
+  String get viewAllFaces;
 }
 
 class _AppLocalizationsDelegate
