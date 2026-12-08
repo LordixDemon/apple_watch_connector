@@ -1742,6 +1742,526 @@ public final class IdsUtunSessionTest {
         }
     }
 
+    @Test
+    public void watchOs53PairedSyncUsesPreferencessyncWithClassDOtrAndLogsAppAcks() {
+        SecureRandom rng = new SecureRandom();
+        byte[] phoneBtAddr = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC1};
+        UUID phoneIdsUuid = UUID.randomUUID();
+        byte[] realBundle;
+        try (IdsMessageProtectionIdentity mp = IdsMessageProtectionIdentity.generate(rng)) {
+            realBundle = IdsMessageProtectionIdentity.bindPublicBundle(mp.publicBundle(), phoneIdsUuid.toString());
+        }
+        try (LegacyOtrUrgentFixture fx = openWatchOs53OtrFixture(
+                rng, phoneIdsUuid, phoneBtAddr, realBundle, false, true, false)) {
+            // 1. Watch3,4 (16U569) sends legacy PropertiesChanged with NRMiniUUIDSet lacking 36A0EB23.
+            NanoRegistryPropertyCodec.PropertiesChanged watchProps = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    true,
+                    List.of(
+                            new NanoRegistryPropertyCodec.Property("productType",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("Watch3,4")),
+                            new NanoRegistryPropertyCodec.Property("systemBuildVersion",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("16U569")),
+                            new NanoRegistryPropertyCodec.Property("capabilities",
+                                    new NanoRegistryPropertyCodec.PropertyValue(
+                                            null, null, null, new byte[]{0x01, 0x02, 0x03, 0x04},
+                                            null, null, null, null, null, null, null, Boolean.TRUE)),
+                            new NanoRegistryPropertyCodec.Property("preferredLanguages",
+                                    NanoRegistryPropertyCodec.PropertyValue.array(
+                                            List.of(NanoRegistryPropertyCodec.PropertyValue.string("en-US")))),
+                            new NanoRegistryPropertyCodec.Property("currentUserLocale",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("en_US"))),
+                    700_000_000.0);
+            IdsSocketPairCodec.ProtobufMessage propsEnv = NanoRegistryPropertyCodec.envelope(
+                    10L, 12, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    NanoRegistryPropertyCodec.CLASS_C_SERVICE, watchProps, null);
+            List<IdsSocketPairCodec.Message> afterProps = sendWatchOtrAndDecode(
+                    fx, 1, 12, 10L, IdsSocketPairCodec.encodeProtobuf(propsEnv), 1300L);
+            propsEnv.destroy();
+            watchProps.destroy();
+
+            assertEquals("ABSENT", fx.session.pairedSyncCapabilityStatus());
+            assertEquals(PairedSyncCodec.FALLBACK_SERVICE, fx.session.resolvedPairedSyncTopic());
+
+            // 2. ACK CONFIGURE -> NORMAL -> ACK NORMAL -> ActivationSucceeded -> LanguageAndLocaleStatus -> ACK Normal(36).
+            IdsSocketPairCodec.ProtobufMessage configureMsg = findOtrInnerProtobuf(
+                    afterProps, NanoRegistryClassDCodec.TYPE_PAIRING_MODE, false);
+            assertNotNull("Expected CONFIGURE in OTR", configureMsg);
+            long configureSeq = configureMsg.sequence;
+            afterProps.forEach(IdsSocketPairCodec.Message::destroy);
+
+            List<IdsSocketPairCodec.Message> normalFrames = sendWatchOtrAndDecode(
+                    fx, 0, 0, 0L, IdsSocketPairCodec.encodeAck(configureSeq, false), 1350L);
+            IdsSocketPairCodec.ProtobufMessage normalMsg = findOtrInnerProtobuf(
+                    normalFrames, NanoRegistryClassDCodec.TYPE_PAIRING_MODE, false);
+            assertNotNull("Expected NORMAL in OTR", normalMsg);
+            long normalSeq = normalMsg.sequence;
+            normalFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+            sendWatchOtrAndDecode(fx, 0, 0, 0L, IdsSocketPairCodec.encodeAck(normalSeq, false), 1400L)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+
+            // Watch reports BeganActivating(3) + ActivationSucceeded(4) + LanguageAndLocaleStatus(20, 1).
+            PbBridgeCodec.BeganActivating began = new PbBridgeCodec.BeganActivating();
+            IdsSocketPairCodec.ProtobufMessage beganEnv = PbBridgeCodec.envelope(
+                    11L, 13, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT), PbBridgeCodec.SERVICE, began, null);
+            sendWatchOtrAndDecode(fx, 1, 13, 11L, IdsSocketPairCodec.encodeProtobuf(beganEnv), 1450L)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+            beganEnv.destroy();
+
+            PbBridgeCodec.ActivationSucceeded actOk = new PbBridgeCodec.ActivationSucceeded();
+            IdsSocketPairCodec.ProtobufMessage actOkEnv = PbBridgeCodec.envelope(
+                    12L, 13, 0, null, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, actOk, null);
+            sendWatchOtrAndDecode(fx, 1, 13, 12L, IdsSocketPairCodec.encodeProtobuf(actOkEnv), 1500L)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+            actOkEnv.destroy();
+            assertTrue(fx.session.activationConfirmed());
+
+            PbBridgeCodec.LanguageAndLocaleStatus langOk = new PbBridgeCodec.LanguageAndLocaleStatus(1);
+            IdsSocketPairCodec.ProtobufMessage langOkEnv = PbBridgeCodec.envelope(
+                    13L, 13, 0, null, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, langOk, null);
+            List<IdsSocketPairCodec.Message> afterLang = sendWatchOtrAndDecode(
+                    fx, 1, 13, 13L, IdsSocketPairCodec.encodeProtobuf(langOkEnv), 1550L);
+            langOkEnv.destroy();
+            IdsSocketPairCodec.ProtobufMessage nrNormal = findOtrInnerProtobuf(
+                    afterLang, PbBridgeCodec.TYPE_UPDATE_NANO_REGISTRY_NORMAL, false);
+            assertNotNull("Expected UpdateNanoRegistryNormal(36)", nrNormal);
+            long nrNormalSeq = nrNormal.sequence;
+            afterLang.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // 3. ACK UpdateNanoRegistryNormal(36) -> verify initialSyncStarted uses preferencessync + Class D(2)!
+            List<IdsSocketPairCodec.Message> prepFrames = sendWatchOtrAndDecode(
+                    fx, 0, 0, 0L, IdsSocketPairCodec.encodeAck(nrNormalSeq, false), 1600L);
+            OtrWrappedProtobuf buddyFinished = findOtrWrappedProtobuf(prepFrames, PbBridgeCodec.TYPE_PUSH_CONTROLLER);
+            OtrWrappedProtobuf prepSync = findOtrWrappedProtobuf(prepFrames, PbBridgeCodec.TYPE_PREPARE_INITIAL_SYNC);
+            OtrWrappedProtobuf psyStarted = findOtrWrappedProtobuf(prepFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+            assertNotNull("Must send PushBuddyFinished(3)", buddyFinished);
+            assertEquals("PBBridge PushBuddyFinished must stay Class C(1)", 1, buddyFinished.protectionClass);
+            assertNotNull("Must send PrepareInitialSync(21)", prepSync);
+            assertEquals("PBBridge PrepareInitialSync must stay Class C(1)", 1, prepSync.protectionClass);
+            assertNotNull("Must send PairedSync initialSyncStarted(0)", psyStarted);
+            assertEquals("watchOS 5.3 initialSyncStarted must route to com.apple.private.alloy.preferencessync",
+                    PairedSyncCodec.FALLBACK_SERVICE, psyStarted.pb.topic);
+            assertEquals("com.apple.private.alloy.preferencessync must use OTR protectionClass=D(2)",
+                    2, psyStarted.protectionClass);
+            String prepUuid = prepSync.pb.messageUuid;
+            prepFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // 4. Watch replies PrepareInitialSyncResponse(18) -> BOTH PSY completion and past-initial-sync MUST use preferencessync + Class D(2)!
+            PbBridgeCodec.PrepareInitialSyncResponse prepResp = new PbBridgeCodec.PrepareInitialSyncResponse();
+            IdsSocketPairCodec.ProtobufMessage prepRespEnv = PbBridgeCodec.envelope(
+                    14L, 13, 0, prepUuid, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, prepResp, null);
+            List<IdsSocketPairCodec.Message> completionFrames = sendWatchOtrAndDecode(
+                    fx, 1, 13, 14L, IdsSocketPairCodec.encodeProtobuf(prepRespEnv), 1650L);
+            prepRespEnv.destroy();
+
+            OtrWrappedProtobuf syncProgress = findOtrWrappedProtobuf(completionFrames, PbBridgeCodec.TYPE_UPDATE_SYNC_PROGRESS);
+            assertNotNull("Must send UpdateSyncProgress(19)", syncProgress);
+            assertEquals("PBBridge UpdateSyncProgress must stay Class C(1)", 1, syncProgress.protectionClass);
+
+            List<OtrWrappedProtobuf> completionDefaults = findAllOtrWrappedProtobufs(
+                    completionFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+            assertEquals("Must publish both PSYWatchSyncState/ClientState and nanoprefsyncd past-initial-sync",
+                    2, completionDefaults.size());
+            OtrWrappedProtobuf psyDone = completionDefaults.get(0);
+            OtrWrappedProtobuf npsDone = completionDefaults.get(1);
+            assertEquals("watchOS 5.3 PSY completion must route to com.apple.private.alloy.preferencessync",
+                    PairedSyncCodec.FALLBACK_SERVICE, psyDone.pb.topic);
+            assertEquals("watchOS 5.3 PSY completion must use OTR protectionClass=D(2)", 2, psyDone.protectionClass);
+            assertEquals("nanoprefsyncd past-initial-sync must route to com.apple.private.alloy.preferencessync",
+                    PairedSyncCodec.FALLBACK_SERVICE, npsDone.pb.topic);
+            assertEquals("nanoprefsyncd past-initial-sync must use OTR protectionClass=D(2)", 2, npsDone.protectionClass);
+
+            PairedSyncCodec.UserDefaultsMessage decodedPsy = PairedSyncCodec.decodeInbound(psyDone.pb.payload);
+            PairedSyncCodec.UserDefaultsMessage decodedNps = PairedSyncCodec.decodeInbound(npsDone.pb.payload);
+            assertEquals(PairedSyncCodec.DOMAIN, decodedPsy.domain);
+            assertEquals(PairedSyncCodec.NANOPREFSYNCD_DOMAIN, decodedNps.domain);
+            decodedPsy.destroy();
+            decodedNps.destroy();
+
+            long psyDoneSeq = psyDone.pb.sequence;
+            String psyDoneUuid = psyDone.pb.messageUuid;
+            long npsDoneSeq = npsDone.pb.sequence;
+            String npsDoneUuid = npsDone.pb.messageUuid;
+            int psyStreamId = psyDone.pb.streamId;
+            completionFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // 5. Watch sends transport AckMessage + application AppAckMessage(0x07) for both -> logged & tracked!
+            List<IdsUtunSession.Event> ackEvents = new ArrayList<>();
+            for (long seq : new long[]{psyDoneSeq, npsDoneSeq}) {
+                byte[] otrAck = buildOtrMessageFrame(1, false, false, 0, 3, 0, 0L, IdsSocketPairCodec.encodeAck(seq, false));
+                for (byte[] seg : fx.watchUrg.send(otrAck)) {
+                    try (IdsUtunSession.StepResult s = fx.session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1700L)) {
+                        ackEvents.addAll(s.events());
+                    }
+                }
+            }
+            assertTrue("Must log Watch ACK for PairedSync initialSyncCompletion",
+                    ackEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.STAGE3_PAIRED_SYNC_RX
+                            && e.summary().contains("Watch ACKed PairedSync initialSyncCompletion seq=" + psyDoneSeq)));
+            assertTrue("Must log Watch ACK for nanoprefsyncd past-initial-sync",
+                    ackEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.STAGE3_PAIRED_SYNC_RX
+                            && e.summary().contains("Watch ACKed nanoprefsyncd past-initial-sync seq=" + npsDoneSeq)));
+
+            IdsSocketPairCodec.AppAckMessage psyAppAck = new IdsSocketPairCodec.AppAckMessage(
+                    15L, psyStreamId, psyDoneUuid, PairedSyncCodec.FALLBACK_SERVICE);
+            IdsSocketPairCodec.AppAckMessage npsAppAck = new IdsSocketPairCodec.AppAckMessage(
+                    16L, psyStreamId, npsDoneUuid, PairedSyncCodec.FALLBACK_SERVICE);
+            List<IdsUtunSession.Event> appAckEvents = new ArrayList<>();
+            List<byte[]> appAckReplies = new ArrayList<>();
+            for (IdsSocketPairCodec.AppAckMessage aa : List.of(psyAppAck, npsAppAck)) {
+                byte[] raw = IdsSocketPairCodec.encodeAppAck(aa);
+                byte[] otr = buildOtrMessageFrame(1, false, false, 2, 3, psyStreamId, aa.sequence, raw);
+                for (byte[] seg : fx.watchUrg.send(otr)) {
+                    try (IdsUtunSession.StepResult s = fx.session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1750L)) {
+                        appAckEvents.addAll(s.events());
+                        appAckReplies.addAll(s.outboundPayloads());
+                    }
+                }
+                aa.destroy();
+            }
+            assertTrue(fx.session.pairedSyncCompletionAppAcked());
+            assertTrue(fx.session.nanoPrefSyncCompletionAppAcked());
+            assertTrue("Must log Watch AppAck for PairedSync initialSyncCompletion",
+                    appAckEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.STAGE3_PAIRED_SYNC_RX
+                            && e.summary().contains("Watch AppACKed PairedSync initialSyncCompletion")));
+            assertTrue("Must log Watch AppAck for nanoprefsyncd past-initial-sync",
+                    appAckEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.STAGE3_PAIRED_SYNC_RX
+                            && e.summary().contains("Watch AppACKed nanoprefsyncd past-initial-sync")));
+            List<IdsSocketPairCodec.Message> phoneAckForAppAcks =
+                    decodeSocketPairFromWire(fx.watchUrg, fx.watchSp, appAckReplies);
+            assertEquals("Phone must transport-ACK Watch AppAck(15)",
+                    1L, countOtrAcks(phoneAckForAppAcks, 15L, true));
+            assertEquals("Phone must transport-ACK Watch AppAck(16)",
+                    1L, countOtrAcks(phoneAckForAppAcks, 16L, true));
+            phoneAckForAppAcks.forEach(IdsSocketPairCodec.Message::destroy);
+        }
+    }
+
+    @Test
+    public void watchAdvertisingPairedSyncCapabilityRoutesPsyToPreferredClassCAndPastInitialSyncToClassD() {
+        SecureRandom rng = new SecureRandom();
+        byte[] phoneBtAddr = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC1};
+        UUID phoneIdsUuid = UUID.randomUUID();
+        byte[] realBundle;
+        try (IdsMessageProtectionIdentity mp = IdsMessageProtectionIdentity.generate(rng)) {
+            realBundle = IdsMessageProtectionIdentity.bindPublicBundle(mp.publicBundle(), phoneIdsUuid.toString());
+        }
+        try (LegacyOtrUrgentFixture fx = openWatchOs53OtrFixture(
+                rng, phoneIdsUuid, phoneBtAddr, realBundle, false, true, false)) {
+            // Watch advertises capability 36a0eb23-e045-4e99-9d71-8fb9a853ada7 -> PREFERRED_SERVICE (Class C) for PSY!
+            NanoRegistryPropertyCodec.PropertiesChanged watchProps = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    true,
+                    List.of(
+                            new NanoRegistryPropertyCodec.Property("productType",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("Watch5,4")),
+                            new NanoRegistryPropertyCodec.Property("systemBuildVersion",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("17S84")),
+                            new NanoRegistryPropertyCodec.Property("capabilities",
+                                    NanoRegistryUuidSetCodec.encode(List.of("36a0eb23-e045-4e99-9d71-8fb9a853ada7")))),
+                    700_000_000.0);
+            IdsSocketPairCodec.ProtobufMessage propsEnv = NanoRegistryPropertyCodec.envelope(
+                    10L, 12, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    NanoRegistryPropertyCodec.CLASS_C_SERVICE, watchProps, null);
+            List<IdsSocketPairCodec.Message> afterProps = sendWatchOtrAndDecode(
+                    fx, 1, 12, 10L, IdsSocketPairCodec.encodeProtobuf(propsEnv), 1300L);
+            propsEnv.destroy();
+            watchProps.destroy();
+
+            assertEquals("PRESENT", fx.session.pairedSyncCapabilityStatus());
+            assertEquals(PairedSyncCodec.PREFERRED_SERVICE, fx.session.resolvedPairedSyncTopic());
+
+            IdsSocketPairCodec.ProtobufMessage configureMsg = findOtrInnerProtobuf(
+                    afterProps, NanoRegistryClassDCodec.TYPE_PAIRING_MODE, false);
+            assertNotNull(configureMsg);
+            long configureSeq = configureMsg.sequence;
+            afterProps.forEach(IdsSocketPairCodec.Message::destroy);
+
+            List<IdsSocketPairCodec.Message> normalFrames = sendWatchOtrAndDecode(
+                    fx, 0, 0, 0L, IdsSocketPairCodec.encodeAck(configureSeq, false), 1350L);
+            long normalSeq = findOtrInnerProtobuf(normalFrames, NanoRegistryClassDCodec.TYPE_PAIRING_MODE, false).sequence;
+            normalFrames.forEach(IdsSocketPairCodec.Message::destroy);
+            sendWatchOtrAndDecode(fx, 0, 0, 0L, IdsSocketPairCodec.encodeAck(normalSeq, false), 1400L)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+
+            PbBridgeCodec.BeganActivating began = new PbBridgeCodec.BeganActivating();
+            IdsSocketPairCodec.ProtobufMessage beganEnv = PbBridgeCodec.envelope(
+                    11L, 13, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT), PbBridgeCodec.SERVICE, began, null);
+            sendWatchOtrAndDecode(fx, 1, 13, 11L, IdsSocketPairCodec.encodeProtobuf(beganEnv), 1450L)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+            beganEnv.destroy();
+
+            PbBridgeCodec.ActivationSucceeded actOk = new PbBridgeCodec.ActivationSucceeded();
+            IdsSocketPairCodec.ProtobufMessage actOkEnv = PbBridgeCodec.envelope(
+                    12L, 13, 0, null, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, actOk, null);
+            sendWatchOtrAndDecode(fx, 1, 13, 12L, IdsSocketPairCodec.encodeProtobuf(actOkEnv), 1500L)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+            actOkEnv.destroy();
+
+            PbBridgeCodec.LanguageAndLocaleStatus langOk = new PbBridgeCodec.LanguageAndLocaleStatus(1);
+            IdsSocketPairCodec.ProtobufMessage langOkEnv = PbBridgeCodec.envelope(
+                    13L, 13, 0, null, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, langOk, null);
+            List<IdsSocketPairCodec.Message> afterLang = sendWatchOtrAndDecode(
+                    fx, 1, 13, 13L, IdsSocketPairCodec.encodeProtobuf(langOkEnv), 1550L);
+            langOkEnv.destroy();
+            long nrNormalSeq = findOtrInnerProtobuf(afterLang, PbBridgeCodec.TYPE_UPDATE_NANO_REGISTRY_NORMAL, false).sequence;
+            afterLang.forEach(IdsSocketPairCodec.Message::destroy);
+
+            List<IdsSocketPairCodec.Message> prepFrames = sendWatchOtrAndDecode(
+                    fx, 0, 0, 0L, IdsSocketPairCodec.encodeAck(nrNormalSeq, false), 1600L);
+            OtrWrappedProtobuf psyStarted = findOtrWrappedProtobuf(prepFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+            OtrWrappedProtobuf prepSync = findOtrWrappedProtobuf(prepFrames, PbBridgeCodec.TYPE_PREPARE_INITIAL_SYNC);
+            assertNotNull(psyStarted);
+            assertEquals(PairedSyncCodec.PREFERRED_SERVICE, psyStarted.pb.topic);
+            assertEquals("preferencessync.pairedsync must use Class C(1)", 1, psyStarted.protectionClass);
+            String prepUuid = prepSync.pb.messageUuid;
+            prepFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+            PbBridgeCodec.PrepareInitialSyncResponse prepResp = new PbBridgeCodec.PrepareInitialSyncResponse();
+            IdsSocketPairCodec.ProtobufMessage prepRespEnv = PbBridgeCodec.envelope(
+                    14L, 13, 0, prepUuid, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, prepResp, null);
+            List<IdsSocketPairCodec.Message> completionFrames = sendWatchOtrAndDecode(
+                    fx, 1, 13, 14L, IdsSocketPairCodec.encodeProtobuf(prepRespEnv), 1650L);
+            prepRespEnv.destroy();
+
+            List<OtrWrappedProtobuf> completionDefaults = findAllOtrWrappedProtobufs(
+                    completionFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+            assertEquals(2, completionDefaults.size());
+            assertEquals(PairedSyncCodec.PREFERRED_SERVICE, completionDefaults.get(0).pb.topic);
+            assertEquals("PSY completion on .pairedsync must use Class C(1)", 1, completionDefaults.get(0).protectionClass);
+            assertEquals(PairedSyncCodec.FALLBACK_SERVICE, completionDefaults.get(1).pb.topic);
+            assertEquals("nanoprefsyncd past-initial-sync must ALWAYS use Class D(2)", 2, completionDefaults.get(1).protectionClass);
+            completionFrames.forEach(IdsSocketPairCodec.Message::destroy);
+        }
+    }
+
+    @Test
+    public void legacyReconnectResumesPostActivationPairedSyncWhenSessionStoppedBeforeSyncComplete() {
+        SecureRandom rng = new SecureRandom();
+        byte[] phoneBtAddr = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC1};
+        UUID phoneIdsUuid = UUID.randomUUID();
+
+        // 1. Reconnect with resumePostActivationSync=true (e.g. saved durable state == ACTIVATION_CONFIRMED).
+        try (LegacyOtrUrgentFixture fx = openWatchOs53OtrFixture(
+                rng, phoneIdsUuid, phoneBtAddr, null, true, false, true)) {
+            NanoRegistryPropertyCodec.PropertiesChanged watchProps = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    true,
+                    List.of(
+                            new NanoRegistryPropertyCodec.Property("productType",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("Watch3,4")),
+                            new NanoRegistryPropertyCodec.Property("systemBuildVersion",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("16U569"))),
+                    700_000_000.0);
+            IdsSocketPairCodec.ProtobufMessage propsEnv = NanoRegistryPropertyCodec.envelope(
+                    10L, 12, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    NanoRegistryPropertyCodec.CLASS_C_SERVICE, watchProps, null);
+            List<IdsSocketPairCodec.Message> afterProps = sendWatchOtrAndDecode(
+                    fx, 1, 12, 10L, IdsSocketPairCodec.encodeProtobuf(propsEnv), 1300L);
+            propsEnv.destroy();
+            watchProps.destroy();
+
+            assertTrue("Must NOT send PairingMode CONFIGURE/NORMAL on reconnect",
+                    findOtrWrappedProtobuf(afterProps, NanoRegistryClassDCodec.TYPE_PAIRING_MODE) == null);
+            assertTrue("Must NOT re-push PushBuddyFinished on reconnect",
+                    findOtrWrappedProtobuf(afterProps, PbBridgeCodec.TYPE_PUSH_CONTROLLER) == null);
+            OtrWrappedProtobuf psyStarted = findOtrWrappedProtobuf(afterProps, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+            assertNotNull("Resume-sync reconnect must publish initialSyncStarted first", psyStarted);
+            assertEquals(PairedSyncCodec.FALLBACK_SERVICE, psyStarted.pb.topic);
+            assertEquals(2, psyStarted.protectionClass);
+            long startedSeq = psyStarted.pb.sequence;
+            afterProps.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // Watch ACKs initialSyncStarted -> Phone immediately publishes UpdateSyncProgress(1.0,3) + completion + past-initial-sync on Class D(2)!
+            List<IdsSocketPairCodec.Message> completionFrames = sendWatchOtrAndDecode(
+                    fx, 0, 0, 0L, IdsSocketPairCodec.encodeAck(startedSeq, false), 1350L);
+            assertTrue(fx.session.pairedSyncSent());
+            assertNotNull("Resume-sync reconnect must send UpdateSyncProgress(1.0,3)",
+                    findOtrWrappedProtobuf(completionFrames, PbBridgeCodec.TYPE_UPDATE_SYNC_PROGRESS));
+            List<OtrWrappedProtobuf> completionDefaults = findAllOtrWrappedProtobufs(
+                    completionFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+            assertEquals(2, completionDefaults.size());
+            assertEquals(PairedSyncCodec.FALLBACK_SERVICE, completionDefaults.get(0).pb.topic);
+            assertEquals(2, completionDefaults.get(0).protectionClass);
+            assertEquals(PairedSyncCodec.FALLBACK_SERVICE, completionDefaults.get(1).pb.topic);
+            assertEquals(2, completionDefaults.get(1).protectionClass);
+            completionFrames.forEach(IdsSocketPairCodec.Message::destroy);
+        }
+
+        // 2. Normal operational reconnect (resumePostActivationSync=false) must NOT emit PairedSync!
+        try (LegacyOtrUrgentFixture fx = openWatchOs53OtrFixture(
+                rng, phoneIdsUuid, phoneBtAddr, null, true, false, false)) {
+            NanoRegistryPropertyCodec.PropertiesChanged watchProps = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    true,
+                    List.of(new NanoRegistryPropertyCodec.Property("productType",
+                            NanoRegistryPropertyCodec.PropertyValue.string("Watch3,4"))),
+                    700_000_000.0);
+            IdsSocketPairCodec.ProtobufMessage propsEnv = NanoRegistryPropertyCodec.envelope(
+                    10L, 12, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    NanoRegistryPropertyCodec.CLASS_C_SERVICE, watchProps, null);
+            List<IdsSocketPairCodec.Message> afterProps = sendWatchOtrAndDecode(
+                    fx, 1, 12, 10L, IdsSocketPairCodec.encodeProtobuf(propsEnv), 1300L);
+            propsEnv.destroy();
+            watchProps.destroy();
+            assertFalse("Normal reconnect must not re-publish PairedSync", fx.session.pairedSyncSent());
+            assertTrue(findAllOtrWrappedProtobufs(afterProps, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS).isEmpty());
+            afterProps.forEach(IdsSocketPairCodec.Message::destroy);
+        }
+    }
+
+    private record OtrWrappedProtobuf(int protectionClass, int priorityCode, IdsSocketPairCodec.ProtobufMessage pb) {}
+
+    private static LegacyOtrUrgentFixture openWatchOs53OtrFixture(
+            SecureRandom rng,
+            UUID phoneIdsUuid,
+            byte[] phoneBtAddr,
+            byte[] realBundle,
+            boolean reconnectMode,
+            boolean commitAuthorized,
+            boolean resumePostActivationSync) {
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        IdsUtunSession session = IdsUtunSession.create(
+                rng, phoneIdsUuid, phoneBtAddr, realBundle,
+                reconnectMode, commitAuthorized, resumePostActivationSync, 1000L);
+        Ipv6TcpStream watchCtrl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 51000L);
+        IdsControlChannelCodec.StreamDecoder watchCtrlDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+        Ipv6TcpStream watchUrg = null;
+        IdsSocketPairCodec.StreamDecoder watchSp = null;
+        try {
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchCtrl.startActiveOpen()), 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] p : feedWireToPeerTcp(watchCtrl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(p, 1060L)) {
+                }
+            }
+            IdsControlChannelCodec.HelloMessage watchHello = new IdsControlChannelCodec.HelloMessage(
+                    "5", "Watch OS", "5.3", "16U569", "Watch3,4",
+                    12L, 0L, 12L, UUID.randomUUID(), UUID.randomUUID(), 0xFFL, 7);
+            try {
+                for (byte[] seg : watchCtrl.send(IdsControlChannelCodec.encodeFramed(watchHello))) {
+                    try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                        feedWireAndDecodeControl(watchCtrl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                    }
+                }
+            } finally {
+                watchHello.destroy();
+            }
+            IdsControlChannelCodec.SetupChannelMessage setupUrg = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    14221, 1025, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null,
+                    "idstest", "localdelivery", "UTunDelivery-Default-Urgent", null);
+            try {
+                for (byte[] seg : watchCtrl.send(IdsControlChannelCodec.encodeFramed(setupUrg))) {
+                    try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1120L)) {
+                        feedWireAndDecodeControl(watchCtrl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                    }
+                }
+            } finally {
+                setupUrg.destroy();
+            }
+            watchUrg = Ipv6TcpStream.active(zero, zero, 14221, 1025, 61000L);
+            watchSp = new IdsSocketPairCodec.StreamDecoder();
+            List<byte[]> synAckUrg;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchUrg.startActiveOpen()), 1150L)) {
+                synAckUrg = s.outboundPayloads();
+            }
+            List<byte[]> initOut = new ArrayList<>();
+            for (byte[] p : feedWireToPeerTcp(watchUrg, synAckUrg)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(p, 1160L)) {
+                    initOut.addAll(s.outboundPayloads());
+                }
+            }
+            for (byte[] seg : watchUrg.send(IdsSocketPairCodec.encodeHandshake(4L))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1170L)) {
+                    initOut.addAll(s.outboundPayloads());
+                }
+            }
+            decodeSocketPairFromWire(watchUrg, watchSp, initOut)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+            return new LegacyOtrUrgentFixture(session, watchCtrl, watchCtrlDec, watchUrg, watchSp);
+        } catch (RuntimeException failure) {
+            if (watchSp != null) watchSp.close();
+            if (watchUrg != null) watchUrg.close();
+            watchCtrlDec.close();
+            watchCtrl.close();
+            session.close();
+            throw failure;
+        }
+    }
+
+    private static List<IdsSocketPairCodec.Message> sendWatchOtrAndDecode(
+            LegacyOtrUrgentFixture fx,
+            int protClass,
+            int streamId,
+            long seq,
+            byte[] innerSocketPairFrame,
+            long nowMs) {
+        byte[] otr = buildOtrMessageFrame(1, false, false, protClass, 3, streamId, seq, innerSocketPairFrame);
+        return sendWatchAndDecode(fx.session, fx.watchUrg, fx.watchSp, otr, nowMs);
+    }
+
+    private static List<OtrWrappedProtobuf> findAllOtrWrappedProtobufs(
+            List<IdsSocketPairCodec.Message> frames, int protobufType) {
+        List<OtrWrappedProtobuf> found = new ArrayList<>();
+        for (IdsSocketPairCodec.Message m : frames) {
+            if (m instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18) {
+                byte[] body = unk.copyBody();
+                if (body.length > 8 && (body[0] & 0x80) == 0) {
+                    int protClass = body[1] & 0x03;
+                    int prioCode = (body[1] >>> 6) & 0x03;
+                    IdsSocketPairCodec.Message inner = IdsSocketPairCodec.decode(Arrays.copyOfRange(body, 8, body.length));
+                    if (inner instanceof IdsSocketPairCodec.ProtobufMessage pb && pb.protobufType == protobufType) {
+                        found.add(new OtrWrappedProtobuf(protClass, prioCode, pb));
+                    } else if (inner != null) {
+                        inner.destroy();
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    private static OtrWrappedProtobuf findOtrWrappedProtobuf(
+            List<IdsSocketPairCodec.Message> frames, int protobufType) {
+        List<OtrWrappedProtobuf> all = findAllOtrWrappedProtobufs(frames, protobufType);
+        if (all.isEmpty()) {
+            return null;
+        }
+        for (int i = 1; i < all.size(); i++) {
+            all.get(i).pb.destroy();
+        }
+        return all.get(0);
+    }
+
+    private static IdsSocketPairCodec.ProtobufMessage findOtrInnerProtobuf(
+            List<IdsSocketPairCodec.Message> frames, int protobufType, boolean response) {
+        for (IdsSocketPairCodec.Message m : frames) {
+            IdsSocketPairCodec.Message inner = unwrapPlaintextOtrIfWrapped(m);
+            if (inner instanceof IdsSocketPairCodec.ProtobufMessage pb
+                    && pb.protobufType == protobufType
+                    && pb.response == response) {
+                return pb;
+            }
+            if (inner != null && inner != m) {
+                inner.destroy();
+            }
+        }
+        return null;
+    }
+
     private static long countOtrAcks(
             List<IdsSocketPairCodec.Message> frames, long expectedSeq, boolean requireOtr0x18) {
         return frames.stream().filter(m -> {

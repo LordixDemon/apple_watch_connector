@@ -257,6 +257,11 @@ public final class LegacyPairingSupport {
         int pendingChallengeAttempt = 0;
         IdsUtunSession.ActivationLeg pendingChallengeLeg = null;
         boolean challengeAttached = false;
+        boolean resumePostActivationSync = reconnectMode
+                && workingRecord != null
+                && workingRecord.state() != null
+                && workingRecord.state().ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal()
+                && workingRecord.state().ordinal() < PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE.ordinal();
         ArrayDeque<byte[]> pendingOutbound = new ArrayDeque<>();
         try (IdsBtLinkTransport link = new IdsBtLinkTransport(ctx.mux(), channel);
              IdsUtunSession utun = IdsUtunSession.create(
@@ -266,6 +271,7 @@ public final class LegacyPairingSupport {
                      localIdsBundle,
                      reconnectMode,
                      ctx.config().commitAuthorized(),
+                     resumePostActivationSync,
                      startMs);
              LegacyActivationProxy activationProxy = new LegacyActivationProxy()) {
             ctx.ui().attachActivationChallenge();
@@ -273,11 +279,12 @@ public final class LegacyPairingSupport {
             if (reconnectMode) {
                 ctx.ui().log(String.format(
                         Locale.US,
-                        "[EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S%d localCID=0x%04X remoteCID=0x%04X fcs=%s.",
+                        "[EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S%d localCID=0x%04X remoteCID=0x%04X fcs=%s resumeSync=%s.",
                         ctx.requestedStrategy().wireId(),
                         channel.localCid(),
                         channel.remoteCid(),
-                        channel.fcs()));
+                        channel.fcs(),
+                        resumePostActivationSync));
             }
             try {
                 while (link.isOpen()) {
