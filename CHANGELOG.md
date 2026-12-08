@@ -15,7 +15,9 @@ shared Rust crates **0.1.1**. No public stable release is declared.
   Persist the installation target before submission; do not automatically retry
   installation. Confirm completion against the authenticated post-restart build.
   Agreements/passcode and download/signature/admission checks remain Watch-owned.
-  watchOS 27 pairing and physical OTA acceptance remain untested; macOS OTA is unavailable.
+  watchOS 27 (`Watch8,2`, `27.0.1` / `27.2.0`) pairing, activation, and reconnect
+  have since been verified in community hardware runs on Android 13 and Windows 11;
+  physical end-to-end OTA installation acceptance remains untested and macOS OTA is unavailable.
 
 - Discover every model using the supported NetworkRelay advertisement format,
   independently of the display catalog and setup compatibility range.

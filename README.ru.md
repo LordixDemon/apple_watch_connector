@@ -1,0 +1,162 @@
+<p align="center">
+  <img src="docs/assets/watch-companion-header.svg" alt="Apple Watch Companion — телефон и компьютер: Android, Linux, Windows и macOS" width="100%">
+</p>
+
+<h1 align="center">Apple Watch Companion</h1>
+
+<p align="center">
+  <strong>Android · Linux · Windows · macOS</strong><br>
+  Подключение Apple Watch без iPhone через нативные протоколы Bluetooth / IDS и единый Flutter Companion.<br>
+  BLE · uIKE · IPsec · IDS · Нативные циферблаты · Flutter · Java · Rust
+</p>
+
+<p align="center">
+  <a href="README.md"><img src="docs/assets/language-en.svg" alt="English" width="136" height="42"></a>
+  &nbsp;
+  <a href="README.ru.md"><img src="docs/assets/language-ru.svg" alt="Русский" width="136" height="42"></a>
+  &nbsp;
+  <a href="README.ko.md"><img src="docs/assets/language-ko.svg" alt="한국어" width="136" height="42"></a>
+  &nbsp;
+  <a href="https://www.youtube.com/watch?v=5zvBRTuSM30"><img src="docs/assets/video.svg" alt="Видео подключения к Android" width="224" height="42"></a>
+  &nbsp;
+  <a href="docs/DONATIONS.md"><img src="docs/assets/support.svg" alt="Поддержать разработчика" width="224" height="42"></a>
+</p>
+
+<p align="center">
+  <a href="#что-нового">Что нового</a> ·
+  <a href="#статус-и-дорожная-карта">Статус и чеклист</a> ·
+  <a href="#проверенное-оборудование-и-ос">Проверенные устройства</a> ·
+  <a href="#быстрый-старт">Быстрый старт</a> ·
+  <a href="#документация">Документация</a>
+</p>
+
+---
+
+**Apple Watch Companion** воспроизводит нативный стек сопряжения, активации, шифрованного переподключения, синхронизации настроек и управления циферблатами Apple Watch на **Android, Linux и Windows** (на **macOS** доступна диагностическая сборка BLE-поиска).
+
+- **Android (Root / Magisk или KernelSU):** [Скачать Bridge 0.2.427 ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [Инструкция по установке](docs/GETTING_STARTED.md#android-installation-and-first-run)
+- **Android (Без root / сохранить встроенный Bluetooth):** [Руководство по USB-OTG Bluetooth-адаптеру](docs/NO_ROOT_USB.md) *(используйте этот режим, если нет root или нужны наушники/автомагнитола на встроенном Bluetooth; см. [эксклюзивность встроенного HCI](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md))*
+- **Linux / Windows / macOS:** [Установка и сборка с чистой машины](docs/GETTING_STARTED.md#start-from-a-clean-machine)
+
+> **Экспериментальный релиз-кандидат.** Текущие версии в исходниках: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. Физическая проверка подтверждена на конкретных моделях часов и Bluetooth-контроллерах ниже; см. [матрицу поддержки платформ и версий](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) и [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## Что нового
+
+Последние ключевые обновления (ноябрь–декабрь 2026):
+
+- **Подтверждены watchOS 27.0.1 и 27.2.0 (`Watch8,2`):** Полный цикл PIN-сопряжения, активации, `confirmSetup` и шифрованного переподключения `BT_CL POST_CAP_RETRANSMIT` (~81–82 мс) проверен в аппаратных прогонах сообщества на **Android 13** (OnePlus 6T) и **Windows 11** (Realtek RTL8852B). Устранён дедлок активации `POST-COMMIT PERMIT HELD` и обновлены метаданные рукопожатия watchOS 27 (`ver=24`).
+- **Windows WinUSB и стабилизация UTF-8:** Добавлено автоматическое восстановление OEM RAM-прошивки для **Realtek RTL8852B (`0bda:4853`)** в дополнение к **RTL8821C (`0bda:b00e`)** на стандартных USB Bluetooth-контроллерах (`Class_E0/01/01`); принудительно включён UTF-8 для JVM stdio и очистка Windows `\r\n` между Rust и Java.
+- **Фоновый демон Linux, уведомления D-Bus и Health Phase 2:** Добавлен автономный CLI-демон `watch-linux-daemon`, ретрансляция уведомлений рабочего стола Linux через D-Bus / KDE Connect, выбор Bluetooth-адаптера в разделе *Все часы* и декодирование/дашборд Health & Sleep Phase 2 (`LinuxHealthController` + Android).
+- **Совместимость Android и режим без root (USB-OTG):** Добавлен fallback для BT 5 Extended LE advertising (для Pixel 9 Pro / контроллеров Exynos), автоматическая поддержка AIDL + HIDL Bluetooth HAL и работа через внешний **USB-OTG Bluetooth-адаптер** ([NO_ROOT_USB.md](docs/NO_ROOT_USB.md)).
+- **Companion Internet Relay (Shoes-прокси):** Реализован пользовательский TCP-прокси выхода часов в интернет (`WatchInternetRelaySession` / `ShoesProxyCodec`, IKE `ProxyNotify 0xC60D`, порт `62742`) поверх IPv6/ESP без создания TUN-интерфейса ОС — работает на Android, Linux и Windows.
+- **Прогресс по старым watchOS (Legacy):** Экспериментальная **Strategy 3** (сопряжение, активация, переподключение и принятие условий/загрузка OTA) подтверждена на `Watch5,11` (SE 1-го поколения, watchOS 10.3.1); добавлено строгое декодирование Foundation-архивов `NS.data` / `NS.string` для **watchOS 5.3** (`Watch3,4`, прогон Strategy 2 доходит до Albert HTTP 200).
+- **Новые аппаратные измерения:** Добавлены замеры AirTraffic media-sync на `Watch6,1` (Series 6, watchOS `26.6.1`), а также геометрия слотов циферблатов и вывод фаз сна на `Watch7,13` (SE 3, watchOS `26.3 / 23S620`).
+
+---
+
+## Статус и дорожная карта
+
+### Транспорт, сопряжение и платформы
+
+- [x] **Современный протокол Strategy 4 (watchOS 9–27):** BLE/FE25 → BT_CL → uIKE → SMP → IPsec/ESP → NetworkRelay → NWSC → IDS
+- [x] **Первичное сопряжение и активация:** 6-значный PIN (Android, Linux, Windows), оптическое сопряжение камерой (Android), активация Albert и `confirmSetup`
+- [x] **Шифрованное рабочее переподключение:** Переподключение сохранённой пары, включая `BT_CL POST_CAP_RETRANSMIT` для watchOS 27
+- [x] **Android Root Bridge:** Модуль Magisk и KernelSU, AIDL + HIDL Bluetooth HAL, fallback BT 5 Extended LE
+- [x] **Android без root (USB-OTG):** Внешний USB Bluetooth-адаптер — встроенный Bluetooth телефона остаётся свободным
+- [x] **Linux (десктоп и headless-демон):** Нативный HCI USER брокер, запоминание выбранного адаптера и автономный CLI-демон `watch-linux-daemon`
+- [x] **Windows (WinUSB):** Стандартные USB Bluetooth-контроллеры (`Class_E0/01/01`), авто-восстановление OEM RAM-прошивки для Realtek RTL8821C (`0bda:b00e`) и RTL8852B (`0bda:4853`), UAC-аренда контроллера и хранилище ключей DPAPI
+- [x] **Экспериментальная Legacy Strategy 3 (watchOS 6–10):** Сопряжение, активация, переподключение и принятие условий/загрузка OTA проверены на `Watch5,11` (watchOS 10.3.1) под Linux *(прикладные сервисы не проверены)*
+- [ ] **Экспериментальные Legacy Strategy 1 и 2 (watchOS 1–5):** Завершение активации и настройки по `IDSBTLink` *(в работе — в прогонах на Series 3 достигнут Albert HTTP 200 на watchOS 5.3 и Activation Lock на watchOS 6.1)*
+- [ ] **Полноценное сопряжение и IDS на macOS:** *(сейчас только поиск BLE и инспекция подключения; штатный CoreBluetooth не даёт низкоуровневый доступ к HCI/L2CAP)*
+- [ ] **Android без root через встроенный Bluetooth:** *(ограничено API Android и эксклюзивностью HCI без root или USB-OTG)*
+
+### Функции и сервисы часов
+
+- [x] **Телеметрия и настройки:** Батарея, «Об устройстве», выбор запястья, ориентация колёсика и 24-часовой формат времени (Android, Linux и Windows)
+- [x] **Нативные циферблаты (Android):** Полное чтение коллекции, дельта-изменения (добавление/удаление/перестановка/выбор), импорт и экспорт `.watchface`, циферблат «Фото» и ресурсы
+- [x] **Кастомизация циферблатов (Android):** Управление палитрами («Добавить цвета») и редактор монограмм
+- [x] **Передача Wi-Fi (Android Root):** Передача учётных данных WPA2-PSK/CCMP с телефона на часы
+- [x] **Уведомления:** Зеркалирование уведомлений на Android и ретрансляция уведомлений Linux через D-Bus / KDE Connect
+- [x] **Поиск часов / Поиск телефона:** Поиск часов (`pingWatch`) на Android, Linux и Windows; Поиск телефона (Watch → телефон) на Android
+- [x] **Companion Internet Relay (Shoes-прокси):** Пользовательский TCP-прокси доступа часов в интернет поверх IPv6/ESP на Android, Linux и Windows (без TUN ОС)
+- [x] **Обновления watchOS (OTA):** Проверка, загрузка/подготовка, принятие лицензии (десктоп) и управление установкой *(физическая приёмка установки в ожидании)*
+- [x] **Здоровье и сон (Health Phase 2):** Декодирование, кэширование и дашборд тренировок/сна/метрик на проверенных профилях (`23S303` / `23S620`; Android и общий десктопный `LinuxHealthController`, проверено на Android и Linux)
+- [ ] **Полный паритет HealthKit:** Полное покрытие метрик на всех прошивках watchOS и полная синхронизация исторических якорей
+- [ ] **Паритет сервисов в десктопном UI:** Проброс нативных циферблатов, передачи Wi-Fi и ретрансляции уведомлений Windows через десктопный FFI
+- [ ] **Звонки, SMS и аудио:** Маршрутизация вызовов и передача Bluetooth-аудио
+- [ ] **Постоянное хранилище StateReplicator QUIC:** Полная файловая синхронизация StateReplicator на watchOS 26+ *(реализованы обнаружение и QUIC-зонд)*
+- [ ] **Полная медиа-синхронизация AirTraffic:** Передача музыки и подкастов *(реализован opt-in `AirTrafficSessionController` и задокументированы замеры на Watch6,1)*
+
+### Инженерия, сборка и распространение
+
+- [x] **Локализация Flutter Companion:** Английский (`en`), русский (`ru`), китайский (`zh`) и корейский (`ko`)
+- [x] **Модульный рантайм и аудит релизов:** Общий Java-модуль `protocol-runtime`, строгие lock-файлы Gradle и воспроизводимый аудит Linux-пакетов
+- [x] **Единая подпись релизных Android APK и сборщик Magisk ZIP**
+- [ ] **Открытый конвейер сборки оптической камеры:** Сборка Android-приложения с камерным сопряжением без внешних файлов прошивки `VisualPairing` *(PIN-only сборки уже автоматически пропускают оптические ассеты)*
+- [ ] **Подписанные публичные сборки:** Автоматические готовые релизы для Android (Bridge + Companion), Linux и Windows
+
+---
+
+## Проверенное оборудование и ОС
+
+| Apple Watch | watchOS | Хост / Контроллер | Что проверено физически |
+| --- | --- | --- | --- |
+| **Watch8,2** | `27.2.0` | Windows 11 · Realtek RTL8852B (`0bda:4853`) | PIN-сопряжение, активация, `confirmSetup`, шифрованное переподключение (`POST_CAP_RETRANSMIT` 81 мс, сессия 436 с+ — прогон сообщества) |
+| **Watch8,2** | `27.0.1` (`24R365`) | Android 13 · OnePlus 6T | Рабочее переподключение (`POST_CAP_RETRANSMIT` 82 мс), `OPERATIONAL IDS READY`, `APP_RESPONSE_RECEIVED` (прогон сообщества) |
+| **Watch7,5** (Ultra 2) | `26.2` (`23S303`) | Android (OnePlus 13 `CPH2653`) · Linux Mint 22.3 (Intel AX211) · Windows 10 (Realtek `0bda:b00e`) | Камерное и PIN-сопряжение, активация, переподключение, циферблаты, Wi-Fi, батарея, настройки, уведомления, Поиск телефона |
+| **Watch7,13** (SE 3) | `26.3` (`23S620`) | Android | Проверка стека протоколов, синхронизация циферблатов и геометрия слотов, вывод фаз сна |
+| **Watch6,1** (Series 6) | `26.6.1` (`23U95`) | Linux · Intel AX211 | Сопряжение, переподключение и замеры AirTraffic media-sync |
+| **Watch5,11** (SE 1-го пок.) | `10.3.1` (`21S651`) | Linux | Экспериментальное сопряжение Legacy Strategy 3, активация, переподключение и принятие условий/загрузка OTA |
+| **Watch3,3 / Watch3,4** (Series 3) | `6.1` / `5.3` (`16U569`) | Linux | *В работе:* Экспериментальная Legacy Strategy 2 (`IDSBTLink` → Albert HTTP 200 / Activation Lock в прогонах сообщества) |
+
+---
+
+## Быстрый старт
+
+Выберите платформу и перейдите к пошаговой инструкции в **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)** *(техническая документация в `docs/` ведётся на английском как единый источник правды)*:
+
+| Платформа | Раздел | Основной путь |
+| --- | --- | --- |
+| **Android (Root)** | [Установка на Android](docs/GETTING_STARTED.md#android-installation-and-first-run) | Установите Magisk/KernelSU ZIP модуля Bridge, поставьте Companion APK с тем же ключом подписи, выполните сопряжение камерой или PIN-кодом |
+| **Android (Без root)** | [USB-OTG инструкция](docs/NO_ROOT_USB.md) | Подключите совместимый USB Bluetooth-адаптер через OTG — root не нужен, встроенный Bluetooth телефона продолжает работать |
+| **Linux** | [Подключение на Linux](docs/GETTING_STARTED.md#linux-connection) | Выполните `python3 tools/build.py linux`, установите HCI-брокер (`setcap`), запустите Companion (или соберите `watch-linux-daemon` отдельно через Cargo) |
+| **Windows** | [Подключение на Windows](docs/GETTING_STARTED.md#windows-connection) | Выполните `python tools/build.py windows`, затем `.\tools\run_windows_companion.ps1` (временно арендует контроллер через WinUSB и возвращает штатный драйвер при выходе) |
+| **macOS** | [Диагностика macOS](docs/GETTING_STARTED.md#macos-discovery-build) | `python3 tools/build.py macos` — диагностическая сборка поиска BLE (`operational_ids` пока не реализован) |
+
+Базовые команды проверки и сборки из корня репозитория:
+
+```sh
+python3 tools/build.py core        # Тесты Rust workspace и Clippy
+python3 tools/build.py linux       # Сборка Linux Companion + HCI broker + Java runtime (на Linux)
+python tools/build.py windows      # Сборка Windows Companion + WinUSB broker + Java runtime (на Windows)
+```
+
+---
+
+## Документация
+
+Все технические спецификации, схемы протоколов, справочник IPC API, инструкции по сборке и отчёты по оборудованию вынесены в [`docs/`](docs/README.md):
+
+| Документ | Содержание |
+| --- | --- |
+| **[Индекс документации](docs/README.md)** | Полный каталог всех руководств, архитектурных разборов и аппаратных отчётов |
+| **[Установка, сборка и обновления](docs/GETTING_STARTED.md)** | Настройка чистой машины, версии SDK, Android/Linux/Windows/macOS, OTA-обновления, бэкап и откат |
+| **[Стек протоколов и сопряжение](docs/PROTOCOL_STACK.md)** | Полный стек BLE → uIKE → SMP → IPsec → NetworkRelay → NWSC → IDS, пошаговое сопряжение, активация, переподключение и маршруты IDS |
+| **[Архитектура и IPC API](docs/ARCHITECTURE_AND_API.md)** | Структура репозитория, диаграммы архитектуры, карты вызовов Companion ↔ Watch и полный реестр IPC API |
+| **[Функции и сервисы часов](docs/FEATURES_AND_SERVICES.md)** | Нативные циферблаты (дельта-транзакции, `.watchface`, Фото), настройки/палитры/монограммы, уведомления, Wi-Fi, Health Phase 2, QUIC и AirTraffic |
+| **[Диагностика и справочник](docs/DIAGNOSTICS_AND_REFERENCE.md)** | Поиск проблемного слоя, сбор логов, операционный whitelist, root stdin/исследовательские команды, карта исходников и глоссарий |
+| **[Android без root (USB-OTG)](docs/NO_ROOT_USB.md)** | Работа через внешний USB Bluetooth-адаптер на Android без root или с сохранением встроенного Bluetooth |
+| **[Экспериментальное сопряжение (Legacy)](docs/EXPERIMENTAL_LEGACY_PAIRING.md)** | Legacy Strategy 1 / 2 / 3 (watchOS 1–10): статус и инструкции тестирования |
+| **[Сборка и выпуск релизов](docs/BUILD_AND_RELEASE.md)** | Матрица поддержки кандидатов, подпись дистрибутивов и аудит Linux-пакетов |
+| **[Локализация](docs/LOCALIZATION.md)** | Добавление и обновление переводов Companion (`en`, `ru`, `zh`, `ko`) |
+| **[История изменений (Changelog)](CHANGELOG.md)** | Хронологический журнал релизов, прорывов по протоколам и исправлений |
+
+---
+
+## Лицензия и примечания
+
+- Лицензии сторонних зависимостей указаны в манифестах модулей и файлах уведомлений.
+- Все публичные примеры, аппаратные отчёты и тестовые фикстуры содержат анонимизированные идентификаторы устройств и ключей; рабочая идентификация всегда формируется динамически при сопряжении.
+- Apple, Apple Watch, watchOS и iPhone являются товарными знаками Apple Inc. Это независимый исследовательский проект совместимости, не связанный с Apple Inc. и не одобренный ею.

@@ -11,9 +11,9 @@
 </p>
 
 <p align="center">
-  <a href="README.md#english"><img src="docs/assets/language-en.svg" alt="English" width="136" height="42"></a>
+  <a href="README.md"><img src="docs/assets/language-en.svg" alt="English" width="136" height="42"></a>
   &nbsp;
-  <a href="README.md#russian"><img src="docs/assets/language-ru.svg" alt="Русский" width="136" height="42"></a>
+  <a href="README.ru.md"><img src="docs/assets/language-ru.svg" alt="Русский" width="136" height="42"></a>
   &nbsp;
   <a href="#korean"><img src="docs/assets/language-ko.svg" alt="한국어" width="136" height="42"></a>
   &nbsp;
@@ -23,8 +23,10 @@
 </p>
 
 <p align="center">
-  <a href="#ko-start">시작하기</a> · <a href="#ko-calls">호출 흐름</a> · <a href="#ko-pairing">페어링</a> · <a href="#ko-api">API</a> · <a href="#ko-build">빌드</a> · <a href="#ko-evidence">검증 자료</a>
+  <a href="#ko-start">시작하기</a> · <a href="#ko-calls">호출 흐름</a> · <a href="#ko-pairing">페어링</a> · <a href="#ko-api">API</a> · <a href="#ko-build">빌드</a> · <a href="#ko-evidence">검증 자료</a> · <a href="docs/README.md">문서 인덱스 (EN)</a>
 </p>
+
+> **안내:** 최신 진행 현황 체크리스트, watchOS 27 지원 및 모듈화된 전체 기술 문서는 [English README](README.md), [Русский README](README.ru.md) 및 [docs/README.md](docs/README.md)에서 확인할 수 있습니다.
 
 ---
 

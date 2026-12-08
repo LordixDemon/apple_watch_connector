@@ -85,5 +85,5 @@ TYAfk1SRP3CxhcZULoFpgLNYe4GzfQ6sxw
 
 <p align="center">
   Thank you for supporting the project! · Спасибо за поддержку проекта!<br>
-  <a href="../README.md#english">← English README</a> · <a href="../README.md#russian">← README на русском</a>
+  <a href="../README.md">← English README</a> · <a href="../README.ru.md">← README на русском</a> · <a href="../README.ko.md">← 한국어 README</a>
 </p>

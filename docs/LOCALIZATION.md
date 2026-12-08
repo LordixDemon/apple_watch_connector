@@ -1,8 +1,8 @@
 # Application localization
 
-Bridge 0.2.377 and Companion 1.0.8 use English as the primary language.
-Companion ships English (`app_en.arb`), Russian (`app_ru.arb`), and
-Simplified Chinese (`app_zh.arb`) catalogs; a phone configured for any other
+Bridge and Companion use English as the primary language.
+Companion ships English (`app_en.arb`), Russian (`app_ru.arb`),
+Simplified Chinese (`app_zh.arb`), and Korean (`app_ko.arb`) catalogs; a device configured for any other
 language falls back to English. This changes application presentation; it does
 not send a language or region setting to the Watch.
 

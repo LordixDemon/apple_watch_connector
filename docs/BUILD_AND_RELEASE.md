@@ -1,14 +1,11 @@
 # Watch Companion release candidates
 
 This is a test candidate, not a declaration of complete Watch.app parity.
-Supported physical evidence: Ultra 2 (`Watch7,5`), watchOS 26.2. Android pairing,
-activation and reconnect are verified. Linux Mint 22.3 x86_64 pairing,
-activation, visible watch face and reconnect are verified. Windows 10 x64 with
-Realtek `0bda:b00e` also has physical PIN, activation and encrypted reconnect
-evidence. Other models/controllers need their own hardware acceptance run.
+Supported physical evidence: Ultra 2 (`Watch7,5`, watchOS `26.2 / 23S303` on Android OnePlus 13 `CPH2653`, Linux Mint 22.3 x86_64 / Intel AX211, and Windows 10 x64 / Realtek `0bda:b00e`), `Watch8,2` (watchOS `27.2.0` on Windows 11 / Realtek `0bda:4853` and watchOS `27.0.1 / 24R365` reconnect on Android 13 / OnePlus 6T), SE 3 (`Watch7,13`, watchOS `26.3 / 23S620`), Series 6 (`Watch6,1`, watchOS `26.6.1 / 23U95`), and experimental Legacy Strategy 3 on SE 1st gen (`Watch5,11`, watchOS `10.3.1 / 21S651` on Linux). Other models/controllers need their own hardware acceptance run.
 
-For installation from a clean machine, use the executable sequences in the
-README: [English](../README.md#en-start) / [Русский](../README.md#ru-start).
+For installation from a clean machine, use the executable sequences in
+[GETTING_STARTED.md](GETTING_STARTED.md#start-from-a-clean-machine) (see also
+[English README](../README.md) / [Русский README](../README.ru.md)).
 They cover host dependencies, SDK selection, Android prerequisites and ADB,
 Linux broker setup, Windows controller selection/recovery, macOS discovery,
 logs and saved-pair updates. This document covers candidate auditing and signing.
@@ -28,24 +25,22 @@ identity always comes from authenticated discovery/pairing records.
 
 | Service | Android | Linux | Windows | macOS |
 | --- | --- | --- | --- | --- |
-| New pairing / activation / saved-pair reconnect | Physically verified | Physically verified | Physically verified on the controller above | Incomplete; BLE discovery/link only |
+| New pairing / activation / saved-pair reconnect | Physically verified (`Watch7,5 / 26.2`, `Watch8,2 / 27.0.1`) | Physically verified (`Watch7,5`, `Watch6,1`, Legacy S3 `Watch5,11`) | Physically verified (`0bda:b00e` / `26.2`, `0bda:4853` / `27.2.0`) | Incomplete; BLE discovery/link only |
 | Native face library and mutations | Implemented; readback required | Not exposed by desktop FFI | Not exposed by desktop FFI | Not exposed by desktop FFI |
-| Battery / About; wrist, orientation, 24-hour setting | Native observations and three whitelisted writes | Not exposed by desktop FFI | Not exposed by desktop FFI | Not exposed by desktop FFI |
-| Phone Wi-Fi profile transfer | Tested WPA2-PSK/CCMP network | Unavailable | Unavailable | Unavailable |
-| Notification relay / Find Phone | Implemented, permission and acceptance limits apply | Unavailable | Unavailable | Unavailable |
-| Native software updates | Implemented; device test pending | Shared HAL/FFI implemented; device test pending | Shared HAL/FFI implemented; device test pending | Unavailable |
-| Complete Health, app management, calls/audio | Incomplete | Unavailable | Unavailable | Unavailable |
+| Battery / About; wrist, orientation, 24-hour setting | Native observations and three whitelisted writes | Exposed via desktop FFI (`refreshWatchState`, `setWatchSetting`) | Exposed via desktop FFI (`refreshWatchState`, `setWatchSetting`) | Not exposed by desktop FFI |
+| Phone Wi-Fi profile transfer | Tested WPA2-PSK/CCMP network (root mode) | Unavailable | Unavailable | Unavailable |
+| Notification relay / Find Watch / Find Phone | Notification relay, Find Watch & Find Phone implemented (permission/acceptance limits apply) | D-Bus / KDE Connect notification relay (`watch_notify_relay.py`) & Find Watch (`pingWatch`); Find Phone unavailable | Find Watch (`pingWatch`); notification relay & Find Phone unavailable | Unavailable |
+| Native software updates | Query, scan, download, install implemented; physical install test pending | Shared HAL/FFI incl. terms acceptance (`UPDATE_TERMS`); physical install test pending | Shared HAL/FFI incl. terms acceptance (`UPDATE_TERMS`); physical install test pending | Unavailable |
+| Companion Internet Relay (Shoes proxy) | Implemented (`WatchInternetRelaySession`) | Implemented (`WatchInternetRelaySession`) | Implemented (`WatchInternetRelaySession`) | Unavailable |
+| Health & Sleep | Phase 2 decode/dashboard on verified profiles (`23S303`, `23S620`); full HealthKit parity incomplete | Phase 2 decode/dashboard (`LinuxHealthController` + cache); full HealthKit parity incomplete | Shared `DesktopProtocolHost` / `LinuxHealthController` wired; full HealthKit parity incomplete | Unavailable |
+| App management, calls/audio | Incomplete | Unavailable | Unavailable | Unavailable |
 
 The UI reads backend-declared feature groups. Unsupported sections/actions are
 hidden; the Available Features panel explains what is implemented. Operational
 IDS readiness is a connection state and never enables application services by
 itself. An absent feature declaration is shown as unknown.
 
-Android root HAL access remains restricted to OnePlus CPH2653; testing one phone
-does not establish support for every Android Bluetooth HAL. Stock global IRK
-alignment/rollback refuses configs containing another bonded device; ordinary
-bond import preserves unrelated config bytes and uses the authenticated record's
-identity, without compiled-in personal addresses.
+The `Build.MANUFACTURER` / `Build.MODEL` gate in `RootBluetoothHalHost` has been removed (while `--acknowledge-target CPH2653` remains a static CLI safety token in `HalHostArguments`), and root HAL evidence spans OnePlus 13 (`CPH2653`) and OnePlus 6T (Android 13); however, testing specific phones does not establish support for every Android Bluetooth HAL. Stock global IRK alignment/rollback refuses configs containing another bonded device; ordinary bond import preserves unrelated config bytes and uses the authenticated record's identity, without compiled-in personal addresses.
 
 ## Windows installation and verification
 
@@ -71,7 +66,7 @@ of the original Bluetooth driver on exit and test crash, sleep, unplug and
 reboot recovery before releasing each candidate. Preserve the lease's
 `original.json` recovery record until restoration is confirmed. The latest
 controller-selection/staging refactor has local tests, but needs a new physical
-Windows acceptance run. See [Windows connection](../README.md#en-windows).
+Windows acceptance run. See [Windows connection](GETTING_STARTED.md#windows-connection).
 
 ## macOS status
 
@@ -191,18 +186,20 @@ includes only five allowlisted files, normalizes ZIP metadata and atomically
 replaces previous archives. Its outputs stay under the ignored build directory.
 Review the built APK for private strings before publishing; checksum and source
 revision belong in the release notes. Install the ZIP in Magisk and reboot the
-phone; follow [English](../README.md#en-android-install) /
-[Русский](../README.md#ru-android-install) for the remaining setup.
+phone; follow [Android installation and first run](GETTING_STARTED.md#android-installation-and-first-run)
+for the remaining setup.
 
 ### Companion inputs and distribution keys
 
-The camera decoder's build step currently depends on an external pinned
+The optional optical camera decoder's build step depends on an external pinned
 `VisualPairing` firmware input and the private asset-generation tooling under
-`research-tools`. Those inputs are absent from this source checkout. A clean
-Android package build is therefore an open release gate until that asset
-pipeline is made distributable or optional with an explicit unavailable
-capability. Compiling Kotlin with `-x prepareOpticalAsset` checks source changes
-only; it does not produce or validate a working camera-pairing release.
+`research-tools`. Those inputs are absent from this source checkout.
+`apple-watch-companion/android/app/build.gradle.kts` now automatically skips
+`prepareOpticalAsset` and the native optical reader when those inputs are
+missing (unless `-PrequireOpticalAsset=true` is passed), allowing clean
+PIN-only Android builds (`--dart-define=OPTICAL_PAIRING=false`, optionally
+`-PpinOnly=true`). However, building a camera-pairing release remains an open
+release gate until the optical asset pipeline is made distributable.
 
 Ordinary `tools/build.py android` creates local debug-signed test artifacts.
 Distribution builds require one external signing-properties file shared by both
