@@ -35,7 +35,7 @@
 > - **Watch Face Studio 및 즉시 로딩 페이스 갤러리:** 최신 **watchOS 26.2** 네이티브 페이스 카탈로그, 컴플리케이션 아트워크, 멀티 아이솔레이트 프리뷰 디코딩, **나의 페이스 로컬 캐싱**, 사진/동영상 커스텀 페이스를 제작해 워치로 바로 전송하는 **Watch Face Studio**.
 > - **건강 Bento 대시보드 및 실시간 심박수:** 심박수·활동·수면·활력 징후·심전도(ECG) 오프라인 캐시 대시보드, 실시간 BPM 상세 화면, 워치 심박 센서 기상(`Message ID 8` `workoutPlanData`).
 > - **검증된 연결 스택:** 카메라/PIN 페어링, 활성화, 암호화 재연결(**watchOS 27.0–27.2** 포함), 알림, Wi-Fi, 기기 찾기, Shoes 인터넷 릴레이, 무루트 USB-OTG, Pixel 무루트 내장 BT([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)), watchOS 5.3(`Watch3,4`) `ActivationSucceeded` 및 PairedSync Class-D 수정.
-> - **빌드/테스트 검증 (`main`):** Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · **562/562** Flutter 테스트 및 전체 Gradle 빌드 통과.
+> - **최신 APK / Magisk ZIP 다운로드 ([v1.0.88-bridge-0.2.431](https://github.com/LordixDemon/apple_watch_connector/releases/tag/v1.0.88-bridge-0.2.431)):** [Companion 1.0.88 APK](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-companion-1.0.88.apk) · [Bridge 0.2.431 Magisk ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-magisk-0.2.431.zip) · [Bridge 0.2.431 APK (무루트 / Pixel)](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-0.2.431.apk) · **562/562** Flutter 테스트 및 전체 Gradle 빌드 통과.
 
 > **안내:** 최신 진행 현황 체크리스트, watchOS 27 지원 및 모듈화된 전체 기술 문서는 [English README](README.md), [Русский README](README.ru.md) 및 [docs/README.md](docs/README.md)에서 확인할 수 있습니다.
 
@@ -47,7 +47,7 @@
 
 <h2 align="center">⚠️ watchOS 26.2 (23S303)에서만 테스트되었습니다</h2>
 
-**Android Magisk 모듈:** [Bridge 0.2.427 ZIP 다운로드](https://github.com/LordixDemon/apple_watch_connector/releases/download/magisk-0.2.427/apple-watch-bridge-magisk-0.2.427.zip) · [설치 방법](#ko-android-install)
+**Android 최신 릴리스 (동일 서명 Companion + Bridge):** [Companion 1.0.88 APK 다운로드](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-companion-1.0.88.apk) · [Bridge 0.2.431 Magisk ZIP (Root)](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-magisk-0.2.431.zip) · [Bridge 0.2.431 APK (무루트 USB-OTG / Pixel)](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-0.2.431.apk) · [설치 방법](#ko-android-install)
 **Android 무루트 / Bluetooth 공존 경로 (USB-OTG):** [USB-OTG Bluetooth 어댑터 안내](docs/NO_ROOT_USB.md) *(워치 연결 중에도 휴대폰 기본 Bluetooth(이어폰, 차량 등)를 계속 사용해야 한다면 이 경로를 사용하세요. [내장 HCI 단독 점유 분석](docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md) 참고)*
 **Android (Google Pixel 무루트 내장 Bluetooth + 무선 CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(Pixel 6a `bluejay` 및 Pixel 9a `tegu`용 AOSP / GrapheneOS 17 QPR2 `HciBackendMux` + iAP2 패치셋 — 루트나 USB 동글 없이 단일 내장 Bluetooth 컨트롤러에서 Apple Watch, 무선 CarPlay 및 모든 기본 Android Bluetooth 프로필을 동시에 사용)*
 
