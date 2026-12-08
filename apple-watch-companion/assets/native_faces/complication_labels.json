@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source": "iOS 26.2 (23C54) NanoWeatherComplicationsCompanion.framework/en.lproj/NanoWeatherComplications-Localizable.strings",
+  "source": "watchOS 26.2 (23S303) & iOS 26.2 (23C54) native complication localizations",
   "labels": [
     {
       "identity": {
@@ -9,7 +9,12 @@
         "kind": "com.apple.weather.widget.uv"
       },
       "sourceKey": "UVI_COMPLICATION_NAME",
-      "labels": {"en": "UV Index"}
+      "labels": {
+        "en": "UV Index",
+        "ru": "УФ‑индекс",
+        "zh": "紫外线指数",
+        "ko": "자외선 지수"
+      }
     },
     {
       "identity": {
@@ -18,7 +23,96 @@
         "kind": "com.apple.weather.widget.wind"
       },
       "sourceKey": "WIND_COMPLICATION_NAME",
-      "labels": {"en": "Wind"}
+      "labels": {
+        "en": "Wind",
+        "ru": "Ветер",
+        "zh": "风",
+        "ko": "바람"
+      }
+    },
+    {
+      "identity": {
+        "containerBundleIdentifier": "com.apple.weather.watchapp",
+        "extensionBundleIdentifier": "com.apple.weather.watchapp.widgets",
+        "kind": "com.apple.weather.widget.airquality"
+      },
+      "sourceKey": "AIR_QUALITY_INDEX_COMPLICATION_NAME",
+      "labels": {
+        "en": "Air Quality Index",
+        "ru": "Качество воздуха",
+        "zh": "空气质量指数",
+        "ko": "대기질 지수"
+      }
+    },
+    {
+      "identity": {
+        "containerBundleIdentifier": "com.apple.weather.watchapp",
+        "extensionBundleIdentifier": "com.apple.weather.watchapp.widgets",
+        "kind": "com.apple.weather.widget.conditions"
+      },
+      "sourceKey": "CONDITIONS_COMPLICATION_NAME",
+      "labels": {
+        "en": "Conditions",
+        "ru": "Погодные условия",
+        "zh": "天气状况",
+        "ko": "기상 상태"
+      }
+    },
+    {
+      "identity": {
+        "containerBundleIdentifier": "com.apple.weather.watchapp",
+        "extensionBundleIdentifier": "com.apple.weather.watchapp.widgets",
+        "kind": "com.apple.weather.widget.rain"
+      },
+      "sourceKey": "PRECIPITATION_CHANCE_COMPLICATION_NAME",
+      "labels": {
+        "en": "Rain",
+        "ru": "Дождь",
+        "zh": "雨",
+        "ko": "비"
+      }
+    },
+    {
+      "identity": {
+        "containerBundleIdentifier": "com.apple.findmy.finddevices",
+        "extensionBundleIdentifier": "com.apple.findmy.finddevices.FindDevicesWidgetExtension",
+        "kind": "com.apple.findmy.finddevices.widget"
+      },
+      "sourceKey": "APP_NAME",
+      "labels": {
+        "ru": "Найти устройства",
+        "zh": "查找设备",
+        "ko": "기기 찾기",
+        "en": "Find Devices"
+      }
+    },
+    {
+      "identity": {
+        "containerBundleIdentifier": "com.apple.findmy.finditems",
+        "extensionBundleIdentifier": "com.apple.findmy.finditems.FindItemsWidgetExtension",
+        "kind": "com.apple.findmy.finditems.widget"
+      },
+      "sourceKey": "APP_NAME",
+      "labels": {
+        "ru": "Найти вещи",
+        "zh": "查找物品",
+        "ko": "물품 찾기",
+        "en": "Find Items"
+      }
+    },
+    {
+      "identity": {
+        "containerBundleIdentifier": "com.apple.findmy.findpeople",
+        "extensionBundleIdentifier": "com.apple.findmy.findpeople.FindPeopleWidgetExtension",
+        "kind": "com.apple.findmy.findpeople.widget"
+      },
+      "sourceKey": "APP_NAME",
+      "labels": {
+        "ru": "Найти людей",
+        "zh": "查找联系人",
+        "ko": "사람 찾기",
+        "en": "Find People"
+      }
     }
   ],
   "bundleLabels": [
@@ -29,7 +123,104 @@
       },
       "source": "watchOS 26.2 (23S303) LevelComplicationDataSource / LevelComplication.strings/sl.lproj; English translation",
       "sourceKey": "LEVEL_COMPLICATION_NAME",
-      "labels": {"en": "Level", "sl": "Libela"}
+      "labels": {
+        "en": "Level",
+        "sl": "Libela",
+        "ru": "Уровень",
+        "zh": "水平仪",
+        "ko": "수평계"
+      }
+    },
+    {
+      "identity": {
+        "bundle app identifier": "com.apple.NanoCompass.watchkitapp",
+        "bundle identifier": "com.apple.NanoCompass.complications.compass"
+      },
+      "sourceKey": "COMPASS_COMPLICATION_NAME",
+      "labels": {
+        "en": "Compass",
+        "ru": "Компас",
+        "zh": "指南针",
+        "ko": "나침반"
+      }
+    },
+    {
+      "identity": {
+        "bundle app identifier": "com.apple.NanoCompass.watchkitapp",
+        "bundle identifier": "com.apple.NanoCompass.complications.waypoints"
+      },
+      "sourceKey": "WAYPOINTS_COMPLICATION_NAME",
+      "labels": {
+        "en": "Compass Waypoints",
+        "ru": "Путевые точки",
+        "zh": "指南针航点",
+        "ko": "나침반 경유지"
+      }
+    },
+    {
+      "identity": {
+        "bundle app identifier": "com.apple.NanoCompass.watchkitapp",
+        "bundle identifier": "com.apple.NanoCompass.complications.elevation"
+      },
+      "sourceKey": "ELEVATION_COMPLICATION_NAME",
+      "labels": {
+        "en": "Elevation",
+        "ru": "Высота",
+        "zh": "海拔",
+        "ko": "고도"
+      }
+    },
+    {
+      "identity": {
+        "bundle app identifier": "com.apple.Mind",
+        "bundle identifier": "com.apple.MindComplicationBundle"
+      },
+      "sourceKey": "APP_NAME",
+      "labels": {
+        "en": "Mindfulness",
+        "ru": "Осознанность",
+        "zh": "正念",
+        "ko": "마음 챙기기"
+      }
+    },
+    {
+      "identity": {
+        "bundle app identifier": "com.apple.NanoSleep.watchkitapp",
+        "bundle identifier": "com.apple.NanoSleepComplication"
+      },
+      "sourceKey": "APP_NAME",
+      "labels": {
+        "en": "Sleep",
+        "ru": "Сон",
+        "zh": "睡眠",
+        "ko": "수면"
+      }
+    },
+    {
+      "identity": {
+        "bundle app identifier": "com.apple.NanoMenstrualCycles",
+        "bundle identifier": "com.apple.NanoMenstrualCyclesComplication"
+      },
+      "sourceKey": "APP_NAME",
+      "labels": {
+        "en": "Cycle Tracking",
+        "ru": "Дневник цикла",
+        "zh": "经期跟踪",
+        "ko": "생리 주기 추적"
+      }
+    },
+    {
+      "identity": {
+        "bundle app identifier": "com.apple.SessionTrackerApp",
+        "bundle identifier": "com.apple.WorkoutComplicationBundle"
+      },
+      "sourceKey": "WORKOUT_TITLE_NONE",
+      "labels": {
+        "en": "Workout",
+        "ru": "Тренировка",
+        "zh": "体能训练",
+        "ko": "운동"
+      }
     }
   ]
 }

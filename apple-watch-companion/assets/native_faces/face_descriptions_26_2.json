@@ -1,0 +1,342 @@
+{
+  "schema": 1,
+  "source": "watchOS 26.2 (23S303) & iOS 26.2 (23C54) native face descriptions",
+  "descriptions": {
+    "type:activity analog rich": {
+      "en": "This face prominently displays Activity rings and comes in two styles. One style organizes Activity into the familiar Move, Exercise, and Stand rings design. The other style uses subdials to show each ring and your progress toward your goals.",
+      "ru": "В центральной части этого циферблата отображаются кольца Активности в двух стилях на выбор. Один из них представляет данные Активности в виде колец подвижности, упражнений и разминки с уже знакомым дизайном. В другом стиле каждое кольцо и прогресс на пути к целям за день отображаются на круговых субшкалах.",
+      "zh": "这款表盘突出显示健身圆环，并提供两种样式。一种样式将“健身记录”纳入大家熟悉的活动、锻炼和站立圆环设计。另一种样式使用子表盘显示每个圆环，以及你达成目标的进度。",
+      "ko": "이 페이스는 활동 링을 전면에 보여주며, 두 가지 스타일 중에서 선택할 수 있습니다. 첫 번째 스타일은 움직이기, 운동하기, 일어서기 활동을 친숙한 링 디자인으로 보여주고, 또 다른 스타일은 각각의 활동 링과 목표 진행 상황을 하위 문자판 형식으로 보여줍니다."
+    },
+    "type:activity digital rich": {
+      "en": "Designed for at-a-glance Activity tracking, this face displays Move, Exercise, and Stand progress in text and has three complication slots.",
+      "ru": "Созданный для беглого просмотра данных Активности, этот циферблат отображает прогресс по кольцам подвижности, упражнений и разминки в текстовом виде. Доступно три слота расширений.",
+      "zh": "这一设计可快速浏览“健身记录”，此表盘通过文字显示活动、锻炼和站立进度，而且有三个复杂功能栏。",
+      "ko": "활동 추이를 한눈에 볼 수 있도록 디자인한 이 페이스는 움직이기, 운동하기, 일어서기 목표의 진행 상황을 텍스트로 표시하며, 세 곳에 컴플리케이션을 배치할 수 있습니다."
+    },
+    "bundle:com.apple.NTKAkitaFaceBundle": {
+      "en": "Created in collaboration with artist Geoff McFetridge, this face is a dynamic piece of art that’s unique to Apple Watch. The portrait algorithmically changes every time you tap the face, and there are millions of combinations.",
+      "ru": "Этот уникальный циферблат — динамический шедевр, созданный в сотрудничестве с Джеффом Макфетриджем для Apple Watch. При каждом касании циферблата портрет меняется. Алгоритм обеспечивает миллионы комбинаций.",
+      "zh": "此表盘是一款Apple Watch专属的动态艺术表盘，它诞生于与艺术家Geoff McFetridge的合作中。每次轻点表盘时画像都会通过算法自动变换，向你呈现数百万种不同组合。",
+      "ko": "아티스트 제프 맥페트리지(Geoff McFetridge)와의 콜라보로 탄생한 이 페이스는 Apple Watch에서만 즐길 수 있는 다이내믹한 예술 작품입니다. 페이스를 탭할 때마다 얼굴 그림이 수백만 개의 콤비네이션 중에서 알고리즘을 기반으로 바뀝니다."
+    },
+    "type:breathe rich": {
+      "en": "Take a breath by raising your wrist and following the motion of the Breathe face. Choose your favorite from four styles, each one designed to help you take a full, relaxing breath. Inspired by Breathe in the Mindfulness app, the face uses the same rhythm and 8.5 second timing to invoke relaxation.",
+      "ru": "Переведите дыхание: следя за циферблатом «Дыхание», делайте вдохи и выдохи. Выберите один из четырех вариантов, каждый из которых поможет дышать глубоко и расслабиться. Как и в функции «Дыхание» в приложении «Осознанность», на циферблате отображается тот же расслабляющий дыхательный ритм с фазами по 8,5 c.",
+      "zh": "抬起手腕，随着“呼吸”表盘上的指引动作深呼吸。四款不同风格的表盘供你挑选，每一款设计都旨在帮助你进行放松、彻底的深呼吸。表盘的灵感源自“正念”App中的“呼吸”，并使用了相同的节律和8.5秒计时，助你进入松弛状态。",
+      "ko": "손목을 들고 심호흡 페이스의 움직임에 따라 심호흡을 해보십시오. 긴장을 풀고 심호흡을 충분히 할 수 있도록 디자인된 네 개의 스타일 중에서 좋아하는 스타일을 선택할 수 있습니다. 마음 챙기기 앱의 심호흡을 본떠서 만든 이 페이스는 같은 리듬을 사용하며 편안함을 불러일으키기 위해 8.5초의 타이밍을 사용합니다."
+    },
+    "type:california": {
+      "en": "This is the first Apple Watch face with a California dial — a mix of Roman and Arabic numerals. You can also customize the numbers to be all Roman, Arabic, Arabic-Indic, Devanagari, or Chinese. Once you select a background color, the hands and complications change color to match.",
+      "ru": "Это первый циферблат Apple Watch со шкалой «Калифорния» — смесь римских и арабских цифр. Вы также можете использовать латинские, арабские, индо‑арабские, китайские цифры и деванагари. Стрелки часов и расширения меняют цвет в соответствии с выбранным цветом фона.",
+      "zh": "Apple Watch首款拥有“加州”刻度的表盘：罗马数字和阿拉伯数字的天作之合。你还可以自定义数字风格，使用全罗马数字、全阿拉伯数字、阿拉伯印度文、天城文或汉字。选好背景颜色之后，指针和复杂功能的颜色会相应更改，以与之搭配。",
+      "ko": "로마 숫자와 아라비아 숫자를 함께 탑재한 캘리포니아 다이얼의 첫 번째 Apple Watch 페이스입니다. 숫자를 전부 로마 숫자, 아라비아 숫자, 아라비아 인도식 숫자, 데바나가리 숫자 또는 한자 숫자로 사용자화할 수도 있습니다. 배경 색상을 선택하면 시계 침과 컴플리케이션이 배경 색상에 맞춰 자동으로 설정됩니다."
+    },
+    "bundle:com.apple.NTKAlaskanFaceBundle.NTKSharkFaceBundle": {
+      "en": "Tap the bezel surrounding the main 12-hour dial on this face, and it transforms into a chronograph. Record time on scales of 60, 30, 6, or 3 seconds. Or select the tachymeter timescale to measure speed based on time traveled over a fixed distance.",
+      "ru": "Коснитесь ободка вокруг 12‑часовых делений на этом циферблате — и он превратится в хронограф. Засекайте время на метках, соответствующих 60, 30, 6 или 3 секундам. Вы также можете выбрать тахиметрическую шкалу, чтобы рассчитывать скорость на основании времени в пути на заданном расстоянии.",
+      "zh": "轻点此表盘上环绕12小时主刻度盘的表圈，它会变成计时码表。记录标度为60秒、30秒、6秒或3秒的时间。或者选择视距仪时间标度来测量不同时间内经过固定距离的速度。",
+      "ko": "이 시계 페이스에 탑재된 12시간 문자판 주위의 베젤을 탭하면 크로노그래프로 변신합니다. 60, 30, 6 또는 3초 단위로 시간을 기록합니다. 또는, 타키미터 시계 눈금을 선택하여 고정된 거리를 이동한 시간에 기반한 속도를 측정할 수 있습니다."
+    },
+    "type:color rich": {
+      "en": "The Color face is a bold analog face that lets you select a style, configure your color, and customize the monogram.",
+      "ru": "Циферблат «Цвет» — яркий аналоговый циферблат с возможностью выбора стиля, цвета и монограммы.",
+      "zh": "“彩色”表盘是一款鲜明的指针式表盘，你可以选择样式，配置属于自己的颜色并自定义字母组合。",
+      "ko": "컬러 페이스는 스타일을 선택하고, 색상을 구성할 수 있으며, 모노그램을 사용자화할 수 있는 볼드 아날로그 페이스입니다."
+    },
+    "bundle:com.apple.NTKProteusFaceBundle": {
+      "en": "Inspired by the passage of time, the Contour face gradually changes to highlight the current hour. The numerals are a custom font designed to fit into the edge of the display and move seamlessly from one hour to the next.",
+      "ru": "Вдохновленный течением времени циферблат «Контур» постепенно меняется, выделяя текущий час. Шрифт для этого циферблата разработан таким образом, чтобы цифры умещались на гранях дисплея и плавно перетекали от часа к часу.",
+      "zh": "灵感源自时间的流逝，“轮廓”表盘会逐渐变换以突出显示当前这一小时。数字采用自定义字体，专为适合屏幕边缘而设计，并从这一小时向下一小时顺滑移动。",
+      "ko": "시간의 흐름에서 영감을 받아 제작된 윤곽 페이스는 현재 시각을 하이라이트하며 서서히 변합니다. 숫자는 디스플레이 가장자리에 맞게 디자인된 사용자 설정 서체로, 현재 시간에서 다음 시간으로 끊임없이 움직입니다."
+    },
+    "bundle:com.apple.NTKAlaskanFaceBundle.NTKTroutFaceBundle": {
+      "en": "The Count Up face can be used to track elapsed time. Simply tap the main 12-hour dial to align the marker on the outer bezel with the minute hand. Turn the Digital Crown to set the starting point of the timer, then tap the dial again to begin tracking the time. When you’re finished, you can stop the timer by tapping the red elapsed time button.",
+      "ru": "На циферблате «Дайвер» удобно отслеживать истекшее время. Коснитесь основной 12‑часовой шкалы, чтобы выровнять маркер на внешнем ободке по минутной стрелке. Задайте время включения таймера поворотом колесика Digital Crown, затем коснитесь шкалы еще раз, чтобы начать отсчет. Когда нужно остановить таймер, коснитесь красной кнопки истекшего времени.",
+      "zh": "“正计时”表盘可用于记录累计时间。只需轻点12小时主刻度盘将外圈的标记与分针对齐。旋转数码表冠设定计时器的起始点，再轻点刻度盘开始计时。完成后，轻点红色累计时间按钮即可停止计时。",
+      "ko": "경과 시간을 추적하는 데 카운트업 페이스를 사용할 수 있습니다. 12시간 문자판을 탭하여 바깥쪽 베젤에 있는 마커를 분침에 맞춰 정렬하십시오. Digital Crown을 돌려서 타이머의 시작점을 설정한 다음 문자판을 다시 탭하면 시간 추적이 시작됩니다. 시간 추적이 끝나면 빨간색 경과 시간 버튼을 탭하여 타이머를 중단할 수 있습니다."
+    },
+    "bundle:com.apple.NTKExactitudesFaceBundle": {
+      "en": "This watch face separates hours, minutes, and seconds onto separate dials for precise timekeeping. Tapping the face expands the minutes and seconds dials by 5 times, revealing smaller increments of time for even more precision. Exactograph comes in a variety of color combinations and includes four customizable complications.",
+      "ru": "На этом циферблате часы, минуты и секунды отображаются на трех отдельных шкалах, помогая Вам еще точнее следить за временем. Если коснуться циферблата, шкалы с минутами и секундами увеличатся в 5 раз и станут детальнее. Циферблат Exactograph доступен в различных цветовых комбинациях и включает четыре настраиваемых расширения.",
+      "zh": "这款表盘在不同刻度盘上分别显示小时、分钟和秒钟，以实现精确计时。轻点表盘可将分针和秒针刻度盘放大5倍，更精确地显示较小的时间增量。“精准时图”表盘有多种色彩组合可选，并包括四个可自定义的复杂功能。",
+      "ko": "시, 분, 초를 각각 분리된 다이얼에 표시하여 시간을 정확하게 측정할 수 있도록 디자인된 시계 페이스입니다. 시계 페이스를 탭하면 ‘분’과 ‘초’ 다이얼이 5배 확대되어 미세한 시간 단위까지 훨씬 정밀하게 확인할 수 있습니다. 이그잭토그라프는 다양한 색상 조합으로 제공되며, 사용자 설정이 가능한 4개의 컴플리케이션을 포함합니다."
+    },
+    "bundle:com.apple.NTKWarlockFaceBundle": {
+      "en": "This watch face was designed to bring the beauty of Liquid Glass to your wrist. A colorful, abstract background swirls in response to movement. Custom numerals show how Liquid Glass refracts the color behind it. You can choose to see the full background, or see color only through the numerals. Flow is available in two font options and a range of colors.",
+      "ru": "Этот циферблат приносит красоту Liquid Glass прямо на Ваше запястье. Красочный абстрактный фон переливается в ответ на Ваши движения. Сквозь уникальные прозрачные цифры видно, как Liquid Glass преломляет цвета. Вы можете выбрать, какой фон будет видно сквозь цифры, — с рисунком или одноцветный. Для циферблата «Поток» доступны два варианта шрифта и широкий выбор цветов.",
+      "zh": "这款表盘的设计让Liquid Glass之美触手可及。色彩缤纷的抽象背景会跟随你的动作旋转律动。自定义数字演绎Liquid Glass与数字后方色彩的折射交互。你可以选择全屏显示色彩，也可选择仅透过数字显示色彩。“流动”表盘提供两种字体选项，更有多种配色可选。",
+      "ko": "Liquid Glass의 아름다움을 손목 위에서 감상할 수 있도록 디자인된 시계 페이스입니다. 컬러풀하고 추상적인 배경이 움직임에 반응하여 소용돌이치듯 변화하며, 사용자 설정 숫자 너머로 배경 색상이 Liquid Glass를 통해 굴절되어 나타납니다. 배경 전체를 표시하거나, 숫자 부분에만 색이 비치도록 선택할 수 있습니다. 플로우는 두 가지 서체 옵션과 다양한 색상을 조합하여 사용자화할 수 있습니다."
+    },
+    "bundle:com.apple.NTKKapacitorFaceBundle": {
+      "en": "Flux combines typography with color and movement to show the passing time. Color fills the face from the bottom as seconds count up and the numerals snap into new forms when the minute changes. Both the colors and numerals are consistently in flux.",
+      "ru": "Циферблат «Заливка» сочетает в себе идеи типографики и современного дизайна, воплощенные в цвете и движении. Иллюстрируя ход времени, циферблат «наливается» цветом снизу вверх по мере отсчета секунд, а при смене минут цифры обретают новые формы. И цвета, и цифры находятся в непрерывном потоке движения.",
+      "zh": "“流转”将文字与色彩和运动融为一体，共同展现时光的流逝。色彩随秒数增加逐渐自下而上填充表盘，数字在分钟数变动时跃然呈现新样式。颜色与数字都在不断流转变幻。",
+      "ko": "색상과 숫자가 끊임없이 변화한다는 의미의 ‘플럭스(Flux)’는 타이포그래피와 색상, 움직임의 조화를 통해 시간의 흐름을 표현합니다. 색상이 화면 하단에서부터 1초마다 한 칸씩 채워지며, 분이 바뀌면서 숫자도 새로운 형태로 변환됩니다."
+    },
+    "bundle:com.apple.NTKAlaskanFaceBundle.NTKSalmonFaceBundle": {
+      "en": "Inspired by classic watches that show the difference between local and Greenwich Mean Time, this face has two dials: a 12-hour inner dial that displays local time, and a 24-hour outer dial that lets you track a second time zone. Choose from a list of curated city names, or add one from your World Clock list. The duotone colors of the face reflect day and night, as well as sunrise and sunset times of your chosen city.",
+      "ru": "Идея этого циферблата заимствована у классических часов, показывающих разницу между местным временем и временем по Гринвичу. На нем есть две шкалы: 12-часовая внутренняя для местного времени и 24-часовая внешняя для второго часового пояса. Выберите город из предложенных или добавьте нужный из собственного списка мировых часов. Два цвета обозначают день и ночь, а также время восхода и захода солнца в выбранном городе.",
+      "zh": "受到显示当地时间与格林威治标准时间时差的经典手表启发，此表盘拥有两个刻度盘：显示当地时间的12小时内侧刻度盘，以及可让你跟踪第二个时区的24小时外侧刻度盘。从精心挑选的城市名称列表中进行选择，或者从“世界时钟”列表进行添加。双色版表盘反映了你所选城市的白天和夜晚，以及日出和日落时间。",
+      "ko": "현지 시각과 그리니치 표준시(GMT) 간의 시차를 표시하는 클래식 시계에서 영감을 받은 이 시계 페이스는 두 개의 문자판을 탑재합니다. 안쪽에 위치한 12시간 문자판은 현지 시각을 표시하고 바깥쪽에 위치한 24시간 문자판은 두 번째 시간대를 보여줍니다. 도시는 큐레이트된 도시 이름 목록에서 선택하거나 세계 시계 목록에서 선택하여 추가할 수 있습니다. 페이스에 사용된 두 개의 색상은 선택한 도시의 밤과 낮, 일출과 일몰을 반영합니다."
+    },
+    "type:whistler-analog": {
+      "en": "The Infograph face makes the most of precise, information rich complications. Inspired by classic sport watches, this face features up to eight complication slots.",
+      "ru": "Циферблат «Инфограф» поможет извлечь максимум из точных и информативных расширений. Созданный в стиле классических спортивных часов, этот циферблат может содержать до восьми слотов расширений.",
+      "zh": "“图文”表盘最大限度地利用了一系列精准、信息丰富的复杂功能。灵感源自经典运动手表，此表盘可容纳多达八个复杂功能栏。",
+      "ko": "인포그래프는 정밀하고 정보가 풍부한 컴플리케이션을 탑재한 페이스입니다. 클래식 스포츠 워치를 본떠서 만든 이 페이스는 최대 8개의 컴플리케이션을 담을 수 있습니다."
+    },
+    "type:kaleidoscope rich": {
+      "en": "Inspired by the patterns and imagery created by a kaleidoscope, this face uses a custom algorithm to analyze the photo you pick, find the most interesting elements, and create a beautiful face that moves throughout the day. Tap the face and then turn the Digital Crown to move the image forward and backward. Available in three styles.",
+      "ru": "Этот циферблат вдохновлен калейдоскопическими орнаментами и рисунками. С помощью специального алгоритма он находит интересные фрагменты на выбранном Вами фото и создает из них уникальный дизайн, меняющийся в течение суток. Можно смещать изображение вперед или назад, коснувшись циферблата и затем поворачивая колесико Digital Crown. Доступны три стиля на выбор.",
+      "zh": "灵感来自于万花筒创造的图案和图像，这款表盘使用自定义算法来分析你挑选的照片，寻找最有趣的元素，并创建全天内动态变换的精美表盘。轻点表盘然后旋转数码表冠即可前后移动图像。三种风格任你选择。",
+      "ko": "만화경의 패턴과 이미지를 본따 만든 이 페이스는 사용자가 고른 사진을 사용자화된 알고리즘으로 분석하여 가장 흥미로운 요소를 파악하고, 이를 바탕으로 하루 종일 움직이는 아름다운 패턴을 만들어냅니다. 페이스를 탭하고 Digital Crown을 돌리면 이미지를 앞뒤로 움직일 수 있으며, 세 가지 다른 스타일을 적용할 수 있습니다."
+    },
+    "bundle:com.apple.NTKSeltzerFaceBundle": {
+      "en": "This face depicts the relationship of the date and time to the phases of the moon. You can choose from Chinese, Hebrew, Hijri, Korean, Vietnamese and several Indian calendars, and the dial brings the lunar phases and dates together. You can also tap the face and then turn the Digital Crown to cycle through the month and compare the Lunar date to the Gregorian date. Available in digital and analog time.",
+      "ru": "На этом циферблате наглядно представлено соотношение даты и времени с фазами Луны. На выбор доступны несколько вариантов календарей: китайский, еврейский, корейский, вьетнамский, календарь Хиджры и несколько индийских версий. На каждом календаре фазы Луны будут соотноситься с датами на шкале циферблата. Вы также можете сравнивать даты по лунному и григорианскому календарям, коснувшись циферблата и прокручивая колесико Digital Crown. Доступно отображение времени в цифровом и аналоговом форматах.",
+      "zh": "此表盘诠释了日期时间与月相之间的关系。你可以选择农历、希伯来历、伊斯兰历、韩国历、越南历和几种印度历法，刻度盘会显示相应的月相和日期。你还可以轻点表盘并旋转数码表冠浏览各月份，以及比较农历和公历日期。时间可通过数字或指针显示。",
+      "ko": "이 페이스는 날짜 및 시간에 따른 달의 위상 변화를 표현합니다. 중국력, 히브리력, 히즈라력, 한국음력, 베트남력 및 여러 인도력 중 하나를 선택할 수 있으며, 문자판에 달의 위상과 날짜가 함께 표시됩니다. 페이스를 탭한 다음 Digital Crown을 돌려서 한 달의 주기를 살펴볼 수 있으며, 태음력 날짜와 양력(그레고리력) 날짜를 비교할 수 있습니다. 디지털 및 아날로그 버전으로 사용 가능합니다."
+    },
+    "bundle:com.apple.NTKCollieFaceBundle": {
+      "en": "This face features the Memoji you have created and all these characters:\n🐭🐙🐮🦒🦈🦉🐗🐵🤖🐱🐶👽🦊💩🐷🐼🐰🐔🦄🦁🐲💀🐻🐯🐨🦖👻",
+      "ru": "Этот циферблат представляет Ваши Memoji и все эти персонажи: 🐭🐙🐮🦒🦈🦉🐗🐵🤖🐱🐶👽🦊💩🐷🐼🐰🐔🦄🦁🐲💀🐻🐯🐨🦖👻",
+      "zh": "此表盘包括你创建的拟我表情和以下所有卡通人物：\n🐭🐙🐮🦒🦈🦉🐗🐵🤖🐱🐶👽🦊💩🐷🐼🐰🐔🦄🦁🐲💀🐻🐯🐨🦖👻",
+      "ko": "이 페이스에는 사용자가 생성한 미모지 및 다음 모든 캐릭터가 포함됩니다.\n🐭🐙🐮🦒🦈🦉🐗🐵🤖🐱🐶👽🦊💩🐷🐼🐰🐔🦄🦁🐲💀🐻🐯🐨🦖👻"
+    },
+    "type:blackcomb": {
+      "en": "This face features a black or white dial that fills the screen and four subdial complications you can customize.",
+      "ru": "На этом циферблате — черно-белая шкала, заполняющая дисплей, и четыре расширения в виде настраиваемых субшкал.",
+      "zh": "此表盘包括可填满屏幕的黑色或白色刻度盘，以及四个可自定义的子表盘复杂功能。",
+      "ko": "이 페이스는 화면을 채우는 검은색 또는 흰색 문자판 및 사용자화할 수 있는 네 개의 하위 문자판 컴플리케이션을 탑재합니다."
+    },
+    "bundle:com.apple.NTKKuiperFaceBundle": {
+      "en": "Metropolitan is a classic, type-driven watch face. You can dynamically change the style and weight of the custom-designed numbers by tapping the face and then turning the Digital Crown. The numbers also rotate to become hour markers when your wrist is down. You can select the background color and up to four complications.",
+      "ru": "Мегаполис — это классически оформленный циферблат с акцентом на шрифте. Коснувшись циферблата и затем поворачивая колесико Digital Crown, можно динамически менять стиль и форму цифр, создавая их уникальный дизайн. Если опустить запястье, цифры, развернувшись, превращаются в часовые деления. Можно выбрать цвет фона и до четырех расширений.",
+      "zh": "大都会是一款独具风格的经典表盘。轻点表盘然后旋转数码表冠，个性化的数字设计便会随之风格百变，字体粗细亦可灵动变换。垂腕时，数字还可旋转为小时标记。你可以选择不同背景颜色和最多四个复杂功能。",
+      "ko": "메트로폴리탄은 클래식한 스타일의 활자 기반 시계 페이스입니다. 숫자에 사용자 설정 디자인을 적용할 수 있으며, 페이스를 탭하고 Digital Crown을 돌리면 숫자의 스타일이나 굵기가 역동적으로 변화합니다. 손목을 내리면 숫자가 회전하면서 시간을 나타내는 아워 마크로 바뀝니다. 또한 배경 색상을 선택하고 최대 4개의 컴플리케이션을 배치할 수 있습니다."
+    },
+    "type:whistler-digital": {
+      "en": "The most flexible digital-style face, Modular offers six complication slots in an easy-to-read, typographic interface. You can choose the most important information you’d like to see at a glance.",
+      "ru": "Наиболее гибко настраиваемый и выполненный в стиле цифровых часов, циферблат «Модули» предлагает шесть слотов расширений с предельно ясным типографическим интерфейсом. Вы можете выбрать, какая информация будет видна при беглом просмотре.",
+      "zh": "最灵活的数码风格表盘，“模块”提供了六个复杂功能栏，界面排版清晰易读。你可以选择罗列最重要的信息，轻松一瞥即可看见。",
+      "ko": "가장 높은 활용도를 자랑하는 디지털 스타일의 모듈은 컴플리케이션을 여섯 곳에 배치할 수 있고 읽기 쉬운 타이포그래픽의 인터페이스를 제공합니다. 가장 중요한 정보를 선택하여 한 눈에 빠르게 볼 수 있습니다."
+    },
+    "type:whistler-subdials": {
+      "en": "This face brings even more focus and flexibility to the Modular set of faces. You can choose up to three complications as well as a digital or analog dial.",
+      "ru": "Этот циферблат уделяет еще большее внимание и придает еще большую гибкость набору Модульных циферблатов. Вы можете выбрать до трех расширений, а также цифровую или аналоговую шкалу.",
+      "zh": "此表盘的表盘模块组合更集中，也更灵活。选择数字或指针刻度盘之余，你还可选择最多三个复杂功能。",
+      "ko": "모듈 페이스에서 한 걸음 더 나아가 집중과 융통성을 추가한 페이스입니다. 최대 3개의 컴플리케이션을 선택할 수 있고, 문자판을 디지털 또는 아날로그 간에 선택할 수 있습니다."
+    },
+    "bundle:com.apple.NTKCloudrakerFaceBundle": {
+      "en": "This face features digital time and up to three complications. Two of them are large, rectangular options giving you the ability to see more details in the complications you care about most.",
+      "ru": "На этом циферблате отображается время в цифровом формате и до трех расширений. Два из них — прямоугольные элементы, крупный размер которых позволяет показывать важную для Вас информацию более подробно.",
+      "zh": "此表盘以数字时间为特色，可添加最多三个复杂功能。其中两个复杂功能区为大长方形，可供你查看重要复杂功能的更多细节。",
+      "ko": "이 페이스에는 디지털 시간 및 최대 세 가지 컴플리케이션이 있습니다. 그 중 두 개는 크기가 크며, 직사각형 옵션은 사용자가 가장 선호하는 컴플리케이션에서 더 자세한 정보를 볼 수 있게 해줍니다."
+    },
+    "bundle:com.apple.NTKFoghornFaceBundle": {
+      "en": "Designed to make the most of the Apple Watch Ultra display, Modular Ultra is a flexible, digital watch face. It offers up to seven customizable complications and six options for the size and layout of the time. The bezel can show depth, elevation, training status, or the seconds counting up in a minute. This face also features a night version that shifts to red light and helps you retain your ability to see in the dark.",
+      "ru": "Универсальный цифровой циферблат «Модульный Ultra» задействует все возможности дисплея Apple Watch Ultra. На него можно добавить до 7 настраиваемых расширений, а для цифр, показывающих время, доступно 6 вариантов размера и расположения. На ободке может отображаться глубина, высота, статус тренировки или счет секунд. У этого циферблата также есть ночная версия: ее цвета смещены к красной части спектра, что поможет лучше видеть в темноте.",
+      "zh": "Ultra模块是一款灵活多变的数字表盘，设计旨在激发Apple Watch Ultra显示屏的最大潜力。表盘提供最多七个可自定义的复杂功能，以及六个选项，用于调整时间大小和布局。表圈可显示水深、高度、训练状态或一分钟内秒数计数。表盘还有独特的夜视版本，夜间切换为红光，助你在黑暗中看清内容。",
+      "ko": "Apple Watch Ultra 디스플레이를 최대한으로 활용할 수 있도록 디자인된 모듈 Ultra는 유연성이 돋보이는 디지털 시계 페이스입니다. 이 페이스는 사용자화가 가능한 7개의 컴플리케이션을 제공하며, 시간 표시의 크기 및 레이아웃을 총 6가지 옵션으로 조절할 수 있습니다. 베젤부에서는 수심, 고도, 훈련 상태 또는 초시계를 표시할 수 있습니다. 어두운 곳에서도 잘 보이도록 야간용 빨간색 버전도 제공됩니다."
+    },
+    "type:motion": {
+      "en": "The Motion face is available in three collections. The Jellyfish collection features six species of jellyfish shot in slow motion. A different jellyfish emerges every time you raise your wrist or tap the display.",
+      "ru": "Циферблат «Движение» — это циферблат, доступный в трех коллекциях. Коллекция «Медузы» насчитывает шесть медуз, снятых в замедленном движении. Медузы сменяют друг друга каждый раз, когда Вы поднимаете запястье или касаетесь дисплея.",
+      "zh": "“动态”表盘包含三个精选系列。“水母”系列精选六种水母，以慢动作拍摄。每次抬起手腕或轻点屏幕时都会显示不同的水母。",
+      "ko": "모션 페이스는 세 개의 모음 중에서 선택할 수 있습니다. 해파리 모음은 슬로 모션으로 촬영한 여섯 종류의 해파리를 담았습니다. 손목을 올리거나 화면을 탭할 때마다 다양한 해파리의 아름다운 움직임을 감상할 수 있습니다."
+    },
+    "type:victory analog rich": {
+      "en": "Designed in partnership with Nike, this analog-style face prominently displays the time and includes a permanent complication for launching the Nike Run Club App. This face uses Futura, the iconic font from Nike’s Just Do It campaign.",
+      "ru": "Разработанный совместно с Nike, этот циферблат выполнен в стиле аналоговых часов. Центральное место на нем занимает отображение времени, включающее в себя постоянное расширение для запуска приложения Nike Run Club. Циферблат использует культовый шрифт Futura, известный по рекламной кампании Nike «Just Do It».",
+      "zh": "与Nike合作设计，这款指针风格的表盘以醒目的方式显示时间，并始终包含用于启动Nike Run Club App的复杂功能。表盘字体为Futura，是Nike “Just Do It”宣传语的标志性字体。",
+      "ko": "Nike와 제휴하여 디자인된 이 아날로그 스타일의 페이스는 시간을 뚜렷하게 표시하고 Nike Run Club 앱을 실행할 수 있는 컴플리케이션이 항상 배치됩니다. 이 페이스는 Nike의 ‘Just Do It’ 캠페인에 사용된 대표적인 퓨우트라 서체를 사용합니다."
+    },
+    "bundle:com.apple.NTKMagmaFaceBundle": {
+      "en": "This watch face moves with you. The digital numerals react to every step, jump, or move of your wrist. You can tap the display to also set things in motion.",
+      "ru": "Этот циферблат движется вместе с Вами. Цифры реагируют на каждый шаг, прыжок и движение запястья. Чтобы объекты на циферблате пришли в движение, также можно коснуться дисплея часов.",
+      "zh": "表盘会随着你一起移动。你迈开每一步、每次跳跃或每次摆动手腕，数字都会随之变化。你可以轻点屏幕，让表盘上的内容也动起来。",
+      "ko": "이 시계 페이스는 사용자와 함께 움직입니다. 걷거나 점프할 때마다, 또는 손목의 움직임에 따라 디지털 숫자가 반응합니다. 디스플레이를 탭해서도 움직이게 할 수 있습니다."
+    },
+    "bundle:com.apple.NTKShibaFaceBundle": {
+      "en": "Based on Modular Compact, this face features a custom dial with three designs and each design lets you choose up to three complications.",
+      "ru": "Созданный на основе циферблата «Модули (компактный)», этот циферблат обладает настраиваемой шкалой с тремя вариантами дизайна на выбор. К каждому из них можно добавить до трех расширений.",
+      "zh": "以紧凑模块为基础，此表盘包含三款自定义刻度盘设计，每款可选取最多三个复杂功能。",
+      "ko": "콤팩트 모듈을 기반으로 한 이 페이스는 3개의 디자인과 함께 사용자가 설정할 수 있는 문자판을 제공하며, 각각의 디자인마다 최대 3개의 컴플리케이션을 선택할 수 있습니다."
+    },
+    "type:victory digital rich": {
+      "en": "Designed in partnership with Nike, this digital-style face prominently displays the time and includes a permanent complication for launching the Nike Run Club App. This face uses Futura, the iconic font from Nike’s Just Do It campaign.",
+      "ru": "Разработанный совместно с Nike, этот циферблат выполнен в стиле цифровых часов. Центральное место на нем занимает отображение времени, включающее в себя постоянное расширение для запуска приложения Nike Run Club. Циферблат использует культовый шрифт Futura, известный по рекламной кампании Nike «Just Do It».",
+      "zh": "与Nike合作设计，这款数字风格的表盘以醒目的方式显示时间，并始终包含用于启动Nike Run Club App的复杂功能。表盘字体为Futura，是Nike “Just Do It”宣传语的标志性字体。",
+      "ko": "Nike와 제휴하여 디자인된 이 디지털 스타일의 페이스는 시간을 뚜렷하게 표시하고 Nike Run Club 앱을 실행할 수 있는 컴플리케이션이 항상 배치됩니다. 이 페이스는 Nike의 ‘Just Do It’ 캠페인에 사용된 대표적인 퓨우트라 서체를 사용합니다."
+    },
+    "bundle:com.apple.NTKVivaldiFaceBundle": {
+      "en": "Designed in partnership with Nike, this watch face combines digital and analog timekeeping. Custom numerals display the hour and minutes while the lines of the globe light up with each passing second. The watch face also features four customizable complications.",
+      "ru": "Разработанный в сотрудничестве с Nike, дизайн этого циферблата сочетает в себе цифровой и аналоговый форматы отображения времени. Часы и минуты представлены в виде цифр уникальной формы, а линии сетчатого шара подсвечиваются каждую секунду. Циферблат также можно дополнить четырьмя индивидуально настраиваемыми расширениями.",
+      "zh": "此表盘为Apple与Nike联袂设计，融合了数字和指针两种时间显示方式。自定义数字显示小时和分钟，由线条组成的地球随每一秒的流逝逐渐点亮。此表盘具有四种可自定义的复杂功能。",
+      "ko": "나이키(Nike)와의 파트너십을 바탕으로 디자인된 이 시계 페이스는 디지털과 아날로그가 어우러진 시간 기록 방식을 선보입니다. 특별 디자인된 숫자로 시간과 분을 표시하고, 지구본 위에 그어진 선에 매초 하나씩 불이 들어옵니다. 또한 사용자화가 가능한 4개의 컴플리케이션을 배치할 수 있습니다."
+    },
+    "type:olympus": {
+      "en": "This face features analog, digital, and Windrunner-inspired designs. It’s customizable in a variety of ways and includes up to five complications.",
+      "ru": "На этом циферблате сочетаются элементы аналогового и цифрового стилей, а также вдохновленное стилистикой Windrunner оформление. Для циферблата доступны варианты персональной настройки и до пяти расширений.",
+      "zh": "此表盘包括指针、数字和灵感源自Windrunner的设计。表盘可通过多种方式自定义，你还可选择最多五个复杂功能。",
+      "ko": "이 페이스는 아날로그, 디지털 및 윈드러너에서 영감을 받은 디자인을 제공합니다. 다양한 방법으로 사용자화할 수 있으며 최대 5개의 컴플리케이션을 추가할 수 있습니다."
+    },
+    "bundle:com.apple.NTKBigNumeralsDigitalFaceBundle": {
+      "en": "This face displays large numbers in a font designed specifically for Apple Watch.",
+      "ru": "На этом циферблате отображаются крупные цифры, выполненные созданным специально для Apple Watch шрифтом.",
+      "zh": "此表盘以专为Apple Watch设计的字体显示大号数字。",
+      "ko": "Apple Watch를 위해 특별히 디자인된 서체로 숫자를 크게 표시한 페이스입니다."
+    },
+    "bundle:com.apple.NTKBigNumeralsAnalogFaceBundle": {
+      "en": "This face displays large numbers in a font designed specifically for Apple Watch.",
+      "ru": "На этом циферблате отображаются крупные цифры, выполненные созданным специально для Apple Watch шрифтом.",
+      "zh": "此表盘以专为Apple Watch设计的字体显示大号数字。",
+      "ko": "Apple Watch를 위해 특별히 디자인된 서체로 숫자를 크게 표시한 페이스입니다."
+    },
+    "bundle:com.apple.NTKCrosswindFaceBundle": {
+      "en": "Palette uses dynamic color to highlight different elements of the watch face. Gradients follow the hands and change as the second hand sweeps around the face. You can choose from a variety of color combinations and select up to four complications.",
+      "ru": "Характерная особенность Палитры — это динамичная смена цвета, которым выделяются различные элементы циферблата. Градиентные тени следуют за стрелками часов и обновляются по мере движения секундной стрелки. Доступны различные цветовые комбинации и до четырех расширений.",
+      "zh": "“调色盘”使用鲜活的颜色凸显不同的表盘元素。色彩随指针呈现渐变效果，并随秒针扫过表盘而变化。你可以随心选择多种色彩组合，还可选择最多四项复杂功能。",
+      "ko": "팔레트는 역동적인 색상으로 시계 페이스의 다채로운 요소를 돋보이게 합니다. 시계 바늘에 맞춰 형성된 그라디언트가 페이스를 도는 초침을 따라 변화합니다. 다양한 색상 조합을 선택할 수 있으며, 컴플리케이션을 네 개까지 배치할 수 있습니다."
+    },
+    "bundle:com.apple.NTKSnowglobeFaceBundle": {
+      "en": "Created in collaboration with Joi Fulton, this face is a dynamic piece of art that’s unique to Apple Watch. The characters react if you tap on the face.",
+      "ru": "Этот циферблат — динамически меняющееся произведение искусства, созданное вместе с художницей Джои Фултон специально для Apple Watch. Подвижные персонажи реагируют на касания циферблата.",
+      "zh": "此表盘是与Joi Fulton共同创作的作品，呈现了Apple Watch独有的动态艺术。轻点表盘，与画中角色欢乐互动。",
+      "ko": "조이 풀턴(Joi Fulton)과의 콜라보로 탄생한 이 페이스는 Apple Watch에서만 즐길 수 있는 다이내믹한 예술 작품입니다. 페이스를 탭하면 캐릭터들이 다채롭게 반응합니다."
+    },
+    "bundle:com.apple.watchface.Pride2025": {
+      "en": "Inspired by LGBTQ+ communities, this watch face shows the colors of several Pride flags moving in harmony. Blocks of color come together to create numerals, which represent the hour. These shapes ripple continuously and change forms on the hour to create the next numeral. When your wrist is down, the solid blocks of color dim and change to colorful lines.",
+      "ru": "На этом циферблате, вдохновленном сообществами ЛГБТК+, представлены гармонично переливающиеся цвета нескольких флагов прайда. Цветные блоки притягиваются друг к другу, создавая цифры для обозначения часа. Эти фигуры находятся в постоянном движении и меняют форму с наступлением нового часа, превращаясь в следующую по счету цифру. Когда Вы опускаете запястье с часами, монолитные цветные блоки затемняются и рассыпаются в красочные линии.",
+      "zh": "这款表盘展示了多种彩虹旗帜颜色的和谐律动。色块汇聚在一起形成数字，代表小时。这些形状不断起伏，并在整点时变换为下一个数字。垂腕时，纯色块会变暗并幻化为彩色线条。",
+      "ko": "LGBTQ+ 커뮤니티에서 영감을 받아 제작된 이 시계 페이스는 여러 프라이드 깃발의 색상이 조화롭게 어우러지며 움직이는 모습을 담아냅니다. 색상 블록들이 한데 모여 시간을 숫자로 표현하며, 이 숫자들은 계속해서 잔물결을 일으키며 형태를 바꿔 다음 시각을 표시합니다. 손목을 내리면 색상 블록이 희미해지면서 컬러풀한 선으로 바뀝니다."
+    },
+    "bundle:com.apple.NTKLilypadFaceBundle": {
+      "en": "This face brings together colors that represent the LGBTQ community. The threads morph to create the time and respond to the movement of your wrist. You can also tap each thread to send a vibration across them.",
+      "ru": "Этот циферблат сочетает в себе цвета, которые символизируют сообщество ЛГБТК. Нити плавно меняют форму, отображая время и реагируя на движения запястья. Если коснуться любой из нитей, то они завибрируют, как струны.",
+      "zh": "此表盘带来LGBTQ群体的专属颜色。线条摇身一变，用于呈现时间并响应手腕活动。你还可以轻点每个线条发送振动。",
+      "ko": "LGBTQ 커뮤니티를 상징하는 여러 색상을 하나로 아우르는 페이스입니다. 스레드가 변화하며 시간을 나타내고, 손목의 움직임에 반응합니다. 각각의 스레드를 탭해서 스레드 전체에 진동을 전달할 수 있습니다."
+    },
+    "bundle:com.apple.NanoTimeKit.NTKPrideWeaveFaceBundle": {
+      "en": "Inspired by multiple Pride flags, this face honors the LGBTQ community. Weaving the colors together represents the combined strength and mutual support of the movement. The threads move if you tap the face and then turn the Digital Crown.",
+      "ru": "Этот циферблат создан в честь ЛГБТК-сообщества и вдохновлен различными флагами прайда. Переплетение цветов символизирует силу единения и взаимную поддержку всех, кто ассоциирует себя с этим движением. Нити оживают и движутся, когда Вы касаетесь циферблата и затем прокручиваете колесико Digital Crown.",
+      "zh": "此表盘的灵感源自多种彩虹旗帜，表达了对LGBTQ人群的尊重。编织在一起的色彩代表着运动中团结和互助的力量。轻点表盘然后旋转数码表冠，编织线会随之浮动。",
+      "ko": "이 페이스는 여러 개의 프라이드 깃발에 영감을 받아 성 소수자 커뮤니티를 존중하는 마음으로 제작되었습니다. 다양하게 결합된 색상은 연대의 결속력과 사회 운동에 대한 상호 지원을 의미합니다. 페이스를 탭하고 Digital Crown을 돌리면 스레드가 움직입니다."
+    },
+    "type:simple rich": {
+      "en": "The Simple face can be as minimal or as feature-rich as you choose. Without complications and a dial, it shows only hands on a black background. Adding complications makes it more informative while preserving its elegance.",
+      "ru": "Циферблат «Простой» может быть минималистичным или функционально-насыщенным — решаете Вы. Без расширений и круговой шкалы он показывает только две стрелки на черном фоне. С расширениями циферблат становится более информативным, сохраняя при этом свою элегантность.",
+      "zh": "“简约”表盘可以极简约也可以极丰富，全看你的选择。若不加入复杂功能和刻度盘，这一表盘只显示黑色背景和指针。添加复杂功能则可在保留其优雅外观之余提供更多信息。",
+      "ko": "심플 페이스는 사용자가 원하는 대로 디스플레이를 미니멀하게 유지할 수도 있고 많은 기능을 담을 수도 있습니다. 컴플리케이션과 문자판을 없애면 검은 바탕에 시곗바늘만 깔끔하게 표시됩니다. 반면 컴플리케이션을 추가하면 고유의 정갈함은 유지하면서 풍부한 정보를 제공합니다."
+    },
+    "bundle:com.apple.NTKEsterbrookFaceBundle": {
+      "en": "Featuring the world famous beagle Snoopy, this face showcases the Peanuts canine’s playful spirit.",
+      "ru": "Встречайте самого известного в мире бигля — Снупи! Этот циферблат посвящен игривой натуре знаменитого пса.",
+      "zh": "此表盘的主角是Peanuts漫画中闻名世界的比格犬史努比，展现了这只小狗顽皮有趣的性格。",
+      "ko": "전 세계적으로 사랑받는 만화 피너츠(Peanuts)를 대표하는 비글강아지 스누피의 일상을 재미나게 표현한 페이스입니다."
+    },
+    "bundle:com.apple.NTKGladiusFaceBundle": {
+      "en": "This face features classic hour marks on a luminous dial. The light and shadow shift throughout the day in response to the position of the sun. You can choose from a variety of color options and select two customizable complications.",
+      "ru": "На этом светящемся циферблате отображаются классические часовые метки. Свет и тени смещаются в течение дня в зависимости от положения солнца. Вы можете выбрать один из доступных цветов циферблата, а также установить два настраиваемых расширения.",
+      "zh": "此表盘独具特色，包含经典小时标记和发光刻度盘。光影在一天中随太阳位置不断变换。有多种颜色供你选择，同时可选两种自定义复杂功能。",
+      "ko": "이 페이스는 빛나는 문자판에 클래식한 시각 표시를 사용하며, 태양의 위치에 따라 하루 종일 빛과 그림자가 변화합니다. 다양한 색상 옵션 중에서 원하는 색상을 선택할 수 있으며, 사용자화할 수 있는 두 개의 컴플리케이션을 제공합니다."
+    },
+    "type:sidereal": {
+      "en": "The Solar faces are inspired by an ancient standard of timekeeping: the Sun. This face features a 24 hour, circular dial that tracks the sun as well as an analog or digital dial that moves opposite the Sun’s path. The position of the Sun and its elevation are tracked by lines bisecting the dial that change as the days get longer or shorter depending on your location and the time of year. The blue of the dial also represents the Sun’s effect on the color of the sky where you are. Tapping the face and then turning the Digital Crown traces the sun’s arc across the day.",
+      "ru": "Тематика солнечных циферблатов основана на древнем способе определения времени — ориентировании по Солнцу. Этот циферблат представляет собой 24‑часовую круговую шкалу, по которой можно отслеживать движение Солнца, а также аналоговую или цифровую шкалу, перемещающуюся напротив его круговой траектории. Положение Солнца и его высоту относительно горизонта можно отследить по пересекающим шкалу линиям, которые меняются по мере увеличения или уменьшения продолжительности светового дня в зависимости от геопозиции и времени года. Оттенки синего на циферблате также отражают влияние солнечного света на цвет небосклона там, где Вы находитесь. Коснувшись циферблата и затем поворачивая колесико Digital Crown, можно проследить за движением Солнца по дуге в течение суток.",
+      "zh": "“太阳”表盘的灵感源自古老的计时标准：太阳。此表盘以24小时圆环刻度盘呈现，记录太阳轨迹的同时，另有一个指针或数字刻度盘沿太阳轨迹反向移动。太阳的位置和高度通过线条跟踪，将刻度盘一分为二，并根据你的位置和一年中所处时间，随白昼长短而更迭。刻度盘之蓝还代表着你所在位置的天空受太阳影响所呈现的颜色。轻点表盘然后旋转数码表冠可跟踪太阳一天内的行走弧度。",
+      "ko": "태양 페이스는 고대에 시간을 측정하는 기준이었던 태양을 현대적으로 재해석한 페이스입니다. 24시간이 표시된 원형 문자판이 태양을 추적하며, 아날로그 또는 디지털 문자판이 태양의 궤도와 반대로 움직이는 모습을 볼 수 있습니다. 문자판을 이등분하는 선을 기준으로 태양의 위치 및 고도를 추적하며, 이 선은 사용자의 위치 및 연중 시기에 따른 낮 길이의 변화에 맞춰 바뀝니다. 문자판의 파란색은 사용자가 위치한 곳의 하늘 색깔이 태양에 의해 변화하는 모습을 그대로 반영합니다. 페이스를 탭하고 Digital Crown을 돌려서 태양의 하루 궤도를 추적할 수 있습니다."
+    },
+    "type:solar": {
+      "en": "The Solar Graph face shows the position of the Sun in the sky at the current time. Turning the Digital Crown shows the Sun’s progress, with markers for sunrise, solar noon, twilight, sunset, and solar midnight.",
+      "ru": "Циферблат «Солнце (графика)» показывает положение Солнца на небосклоне в текущий момент. Поворачивая колесико Digital Crown, можно стать свидетелем движения Солнца на небе с указателями рассвета, солнечного полудня, сумерек, заката и астрономической полуночи.",
+      "zh": "“太阳轨迹图”表盘会显示太阳当前在天空中的位置。旋转数码表冠可显示太阳轨迹变化，和日出、正午、黄昏、日落和子夜标记。",
+      "ko": "태양 그래프 페이스는 하늘에 있는 태양의 위치를 현재 시각으로 보여줍니다. Digital Crown을 돌리면 태양의 진행 상태를 볼 수 있으며, 일출, 태양 정오, 황혼, 일몰, 태양 자정이 언제인지 표시합니다."
+    },
+    "bundle:com.apple.NTKMargaritaFaceBundle": {
+      "en": "The Stripes face is one of the most customizable faces on Apple Watch. Select the number of stripes you want, choose colors, and rotate the angle. Create combinations that reflect your sense of style, express your national pride, announce your commitment to a cause, or show support for your favorite team.",
+      "ru": "Из всех циферблатов «Полосы» имеет наибольшее количество вариантов настроек на Apple Watch. Выберите количество полос, подберите к ним цвета и поверните под нужным углом. Создавайте комбинации, наилучшим образом отражающие Ваш стиль или выражающие национальную гордость. Вы также можете заявить о своей приверженности к какому‑то делу или поддержке любимой команды.",
+      "zh": "“条纹”表盘是Apple Watch上最适合自定义的表盘之一。可以自行选择条纹数量、颜色，还可以旋转角度。制作出展现你个人风格的元素组合、表达民族自豪感、宣告对目标的承诺，或是体现对你喜爱的团队的支持。",
+      "ko": "스트라이프 페이스는 Apple Watch에서 가장 많이 사용자화할 수 있는 앱 중에 하나입니다. 원하는 스트라이프 개수 및 색상을 선택하고, 각도를 회전시키십시오. 본인의 센스를 잘 보여주거나, 국가에 대한 자긍심을 표현하거나, 대의에 대한 각오를 표시하거나, 응원하는 팀에 대한 서포트를 나타내는 조합으로 만들어볼 수 있습니다."
+    },
+    "type:timelapse": {
+      "en": "The Timelapse face dynamically illustrates the passage of time using time-lapse photography. It features a collection of six landscapes and cityscapes which dynamically adjust to show the time of day in your location.",
+      "ru": "Циферблат «Таймлапс» динамически иллюстрирует ход времени с помощью замедленной фотосъемки. Представлена коллекция из шести ландшафтов и фотографий городов, динамически настраивающихся для показа времени дня в Вашей геопозиции.",
+      "zh": "“延时摄影”表盘使用延时摄影技术拍摄，生动演绎了时间的流逝。精选六处景点及城市风光并通过动态调整来显示你所在地的时间。",
+      "ko": "타임랩스 페이스는 타임랩스 비디오로 시간의 흐름을 역동적으로 촬영한 영상을 제공합니다. 유명한 6곳의 자연 및 도시 풍경을 사용자가 있는 지역의 시간에 맞춰 보여줍니다."
+    },
+    "bundle:com.apple.NTKGreyhoundFaceBundle": {
+      "en": "Designed to celebrate typography, this face features three custom type styles: Classic, Modern, and Rounded. You can choose either four numerals or twelve, and display them in Arabic, Arabic Indic, Devanagari, Roman, or Chinese. When you select twelve numerals, you can also add a complication.",
+      "ru": "Этот циферблат воздает должное типографике и представляет три шрифта на выбор: классический, современный и закругленный. Можно выбрать набор из 4 или 12 знаков и отобразить их арабскими, индо‑арабскими, деванагарскими, римскими или китайскими цифрами. При выборе 12‑цифрового варианта можно также добавить расширение.",
+      "zh": "为庆祝字体排印而设计，此表盘拥有三种自定义样式：经典、现代和圆体。你可以选择四个数字或十二个数字，并以阿拉伯数字、阿拉伯印度文数字、天城文数字、罗马数字或中文数字显示。选择十二个数字时，还可以添加复杂功能。",
+      "ko": "타이포그래피를 염두에 두고 디자인된 이 시계 페이스는 클래식, 모던, 라운드라는 세 개의 맞춤형 스타일을 탑재합니다. 숫자를 4개 또는 12개 선택할 수 있으며, 아라비아 숫자, 아라비아 인도식 숫자, 데바나가리 숫자, 로마 숫자 또는 중국 숫자 중에 골라서 표시할 수 있습니다. 숫자를 12개 선택하는 경우 컴플리케이션을 추가할 수도 있습니다."
+    },
+    "bundle:com.apple.NTKRenegadeFaceBundle": {
+      "en": "This face is inspired by the colors of the Pan-African Flag. The shapes change as you move creating a face that’s unique to you.",
+      "ru": "На этом циферблате, вдохновленном панафриканским флагом, фигуры меняются по мере Вашего движения, создавая уникальный стиль.",
+      "zh": "此表盘的灵感源自泛非三色旗的颜色。图案随着你的动作而变化，创造出专属于你的表盘。",
+      "ko": "이 페이스는 범아프리카 깃발에서 영감을 받아 제작되었으며, 사용자의 움직임에 따라 모양이 변하면서 사용자만을 위한 고유한 페이스를 만들어냅니다."
+    },
+    "bundle:com.apple.RhizomeFace": {
+      "en": "This face celebrates the beauty of Black unity. When you raise your wrist, flowers fill with vibrant hues to symbolize generations of growth achieved in the face of historical and contemporary challenges. Available in single-bloom or full-bloom designs, this face can be customized with different color options and up to four corner complications.",
+      "ru": "Этот циферблат посвящен красоте и единству панафриканского сообщества. Когда Вы поднимаете запястье, цветы на циферблате вспыхивают яркими оттенками, символизируя рост и развитие сообщества на протяжении поколений вопреки историческим трудностям и современным проблемам. Для циферблата можно выбрать расцветку, один из двух вариантов дизайна (с одним цветком или со множеством) и до четырех расширений, расположенных по углам.",
+      "zh": "此表盘旨在庆祝黑人团结之美。抬腕时，花朵绽放出明艳色彩，象征着面对今昔挑战，一代又一代人的长足发展。表盘包含一花独放和繁花盛放两款设计，可自定义不同颜色，最多可在四角添加复杂功能。",
+      "ko": "이 페이스는 흑인 사회의 단결이 지닌 아름다움을 기리기 위해 디자인되었습니다. 손목을 올리면 과거부터 현재까지 이어져온 여러 도전 과제에 맞서 성장과 발전을 일군 세대를 상징하는 선명한 색상의 꽃이 화면을 채웁니다. 한 송이 꽃이 활짝 피는 디자인 또는 여러 송이의 꽃이 만개하는 디자인 중에 선택할 수 있으며, 다양한 색상 옵션과 최대 4개의 모서리 컴플리케이션을 활용하여 이 페이스를 사용자화할 수 있습니다."
+    },
+    "bundle:com.apple.NTKColtanFaceBundle": {
+      "en": "This face is inspired by Afrofuturism — a philosophy that explores the experience of the African diaspora through science, technology, and self-empowerment. The hour and minute hands emit light to express the idea of being seen and unseen by revealing their position along with other elements of the face. Available in red and green or black and white, this face can also be tailored with hour pills and, with the circular dial, up to four corner complications.",
+      "ru": "Дизайн этого циферблата вдохновлен афрофутуризмом — философией, исследующей опыт африканской диаспоры через призму науки, технологий и самовыражения. Часовая и минутная стрелки выражают идею видимости и невидимости: излучая свет, они обозначают свое положение на циферблате вместе с другими его элементами. Доступный в двух цветовых вариантах — красно-зеленом и черно-белом, — этот циферблат можно дополнить часовыми делениями. Для круговой шкалы можно выбрать до четырех расширений, расположенных по краям.",
+      "zh": "此表盘的灵感源自非洲未来主义，一种通过科学、技术和自我赋权来探讨非洲侨民境遇的哲学理念。时针和分针会发出光芒，与表盘其他元素一起显露位置，从而表达出“被看到”与“未被看到”的理念。此表盘有红绿或黑白双色可选，还可选择胶囊风格小时刻度，如选择圆环刻度盘，最多可在四角添加复杂功能。",
+      "ko": "이 시계 페이스는 과학과 기술, 자기 권한 강화를 통해 아프리카 디아스포라의 역사와 경험을 고찰하는 ‘아프로퓨처리즘’ 철학에서 영감을 받아 제작되었습니다. 빛을 발하는 시침과 분침이 이동하면서 시계 페이스 안의 여러 요소가 나타났다가 사라지는 모습을 통해 밝음 뒤에 가려진 어둠을 형상화합니다. 시계 페이스는 레드/그린 또는 블랙/화이트 중 선택할 수 있으며, 알약 모양의 시간 눈금 및 원형 문자판으로 사용자화할 수 있고, 최대 4개의 모서리에 컴플리케이션을 추가할 수 있습니다."
+    },
+    "bundle:com.apple.NTKExtragalacticFaceBundle": {
+      "en": "Inspired by the creative process of mosaic, this watch face symbolizes the vibrancy of Black communities and the power of unity. When you raise your wrist, elements on the face unite to show the time. Red, black, and green represent the Pan-African flag, and you can customize the face by adding an accent color.",
+      "ru": "Вдохновленный творческой природой мозаики, этот циферблат воплощает энергию Черной диаспоры и силу единства. При каждом поднятии запястья элементы на циферблате объединяются и показывают время. Сочетание красного, черного и зеленого символизирует панафриканский флаг, а общее оформление циферблата можно изменить, добавив акцентный цвет.",
+      "zh": "这款表盘的灵感源自马赛克的创作过程，象征着黑人群体的蓬勃生机和团结力量。抬腕时，表盘上的元素会汇集到一起以显示时间。红色、黑色和绿色象征着泛非三色旗，你可以添加配色自定义表盘。",
+      "ko": "모자이크의 창조적인 과정에서 영감을 얻은 이 시계 페이스는 흑인 사회의 활력과 단결된 힘을 상징합니다. 사용자가 손목을 올리면 페이스의 요소들이 하나의 형태를 이루면서 시간을 표시합니다. 빨간색, 검은색, 녹색은 범아프리카 국기를 나타내며, 강조 색상을 추가하여 페이스를 사용자화할 수 있습니다."
+    },
+    "bundle:com.apple.NTKUnity2025FaceBundle": {
+      "en": "This Black Unity face is inspired by the rhythm of humanity. When you raise your wrist, the Pan-African colors flow across the screen to reveal the hour. The hour number is dynamic and animates every time you tap the display. Available with and without hourly chimes, this face can be customized with different color options and up to two corner complications.",
+      "ru": "Циферблат Black Unity вдохновлен ритмом жизни человечества. Каждый раз, когда Вы поднимаете запястье, по экрану переливаются цвета панафриканского сообщества, показывая время. Число, обозначающее часы, динамически меняется и сопровождается анимацией при каждом касании дисплея. Циферблат можно дополнить звуком, который будет оповещать о наступлении нового часа. Также можно выбрать расцветку и до двух расширений, расположенных по углам.",
+      "zh": "此Black Unity表盘灵感来自人性之韵。抬腕时，屏幕上泛非色彩缓缓流动，显示整点时间。每次轻点屏幕，时间数字便可跃然呈现。此表盘提供逐时铃声，可自定义不同颜色，最多可在两角添加复杂功能。",
+      "ko": "이 Black Unity 페이스는 인류의 리듬에서 영감을 받아 제작되었습니다. 손목을 올리면 범아프리카 색상이 화면 전체에 흐르며 시간을 표시합니다. 디스플레이를 탭할 때마다 시간을 나타내는 숫자가 동적으로 변화합니다. 매시간 차임을 울리거나 울리지 않게 할 수 있으며, 다양한 색상 옵션과 최대 2개의 모서리 컴플리케이션을 활용하여 이 페이스를 사용자화할 수 있습니다."
+    },
+    "type:utility rich": {
+      "en": "With four complication slots and four dial styles, the Utility face maintains legibility and practicality while offering an information-rich display.",
+      "ru": "Циферблат «Служебный» предлагает четыре слота расширений и четыре стиля круговой шкалы. Сочетает наглядность и практичность с информационной насыщенностью.",
+      "zh": "“实用”表盘有四个复杂功能栏和四个刻度样式，兼顾清晰度和实用度，同时显示丰富的信息。",
+      "ko": "컴플리케이션을 위치할 네 곳의 공간과 네 개의 문자판 스타일을 갖춘 유틸리티 페이스는 높은 가독성과 실용성을 제공하는 동시에 풍부한 정보를 디스플레이에 담을 수 있습니다."
+    },
+    "bundle:com.apple.NTKGalleonFaceBundle": {
+      "en": "Wayfinder features a bezel you can tap to switch between a compass or time. When it’s dark, the dial can automatically turn red to help you retain your ability to see. Signal strength automatically appears when your watch connects to cellular and you can choose from up to eight other complications.",
+      "ru": "Циферблат «Проводник» оформлен ободком, которого можно касаться для переключения между компасом и часами. Когда вокруг темно, цвет шкалы может автоматически меняться на красный для лучшей видимости в темноте. Уровень сигнала отображается автоматически при подключении часов к сотовой сети. Также можно выбрать до восьми различных расширений.",
+      "zh": "寻路者包含特色表圈，轻点即可在指南针或时间之间切换。黑暗环境下，刻度盘可自动变为红色，让你在黑暗中看清内容。手表接入蜂窝网络时，信号强度将自动显示。你可以选择最多其他八个复杂功能。",
+      "ko": "길잡이 페이스는 베젤을 탭하여 나침반 또는 시계 사이에 전환하는 기능을 선보입니다. 어두운 곳에서는 사용자의 눈에 잘 띌 수 있도록 다이얼이 자동으로 빨갛게 변합니다. 시계가 셀룰러에 연결되면 신호 강도가 자동으로 나타나며, 8개의 컴플리케이션 중에서 원하는 항목을 선택할 수 있습니다."
+    },
+    "bundle:com.apple.NTKLeghornFaceBundle": {
+      "en": "This watch face gives you a sense of direction while you’re exploring. Waypoints from Compass, Maps, and suggested locations are integrated into the dial. You can tap the top of the dial to target a single Waypoint, or tap the bottom of the dial to change the radius. There are three corner complications, as well as a larger complication that’s highly visible for when you’re on the move.",
+      "ru": "Этот циферблат поможет сориентироваться во время похода. На циферблате отображаются путевые точки из Компаса и Карт, а также предложенные геопозиции. Чтобы выбрать путевую точку, достаточно коснуться верхней части шкалы, а чтобы изменить радиус — ее нижней части. На циферблате расположены три угловых расширения и одно более крупное, которое отчетливо видно при движении.",
+      "zh": "这款表盘可在探索途中为你指引方向。刻度盘集成了来自“指南针”、“地图”和建议位置的航点。你可以轻点刻度盘顶部选定单个航点，或轻点刻度盘底部更改半径。表盘可在三角添加复杂功能，且提供一个较大的复杂功能区，让你在行进中也能一眼看清。",
+      "ko": "어딘가를 탐험하는 동안 방향을 파악할 수 있도록 도와주는 시계 페이스입니다. 나침반과 지도의 경유지 및 제안된 위치가 다이얼에 통합되어 있습니다. 다이얼 상단을 탭하여 특정 경유지를 목표로 설정하거나, 다이얼 하단을 탭하여 반경을 변경할 수 있습니다. 모서리에 배치하는 3개의 컴플리케이션과 함께, 이동 중에도 확인하기 쉬운 큰 컴플리케이션이 하나 제공됩니다."
+    },
+    "bundle:com.apple.NTKGlobetrotterFaceBundle": {
+      "en": "Inspired by classic designs, this face lets you track the time in all 24 time zones at once. The locations along the outer dial represent the different time zones while the inner dial shows the current time in each location. Tapping the globe centers it to the timezone you’re in which is also noted by the arrow at 6 o’clock. The sun and moon icons represent sunrise and sunset where you are and the light and dark zones on the globe reflect night and day moving across the Earth. Available with both analog and digital time.",
+      "ru": "На этом циферблате, вдохновленном классическими дизайнами, можно отслеживать время во всех 24 часовых поясах одновременно. На внешней шкале показаны локации в разных часовых поясах, а на внутренней шкале — текущее время для каждой локации. Коснитесь глобуса, чтобы показать в центре свой часовой пояс, который также обозначен под стрелкой, указывающей на 6 часов. Значки солнца и луны показывают время рассвета и заката там, где Вы находитесь, а светлая и темная зоны глобуса показывают движение ночи и дня по планете. Время можно отображать в аналоговом или цифровом формате.",
+      "zh": "灵感源自经典设计，此表盘使你可以同时关注24个时区的时间。外侧刻度盘的地点代表不同时区，内侧刻度盘则显示每处地点的当前时间。轻点地球仪可将你所在时区居中，同时还会通过6点钟方向的箭头示意。太阳和月亮图标代表你所在地的日出和日落，地球仪上的明暗区域则映衬着地球上经过的日与夜。提供指针和数字时间标度。",
+      "ko": "클래식한 디자인에서 영감을 받은 이 페이스는 24개 시간대의 시간을 한 번에 확인할 수 있습니다. 바깥쪽 다이얼은 다른 시간대의 위치를 나타내고, 안쪽 다이얼은 각 위치의 현재 시간을 나타냅니다. 지구본을 탭하면 사용자가 있는 곳의 시간대로 맞춰지고, 6시 방향에 있는 화살표도 이 위치의 시간을 표시합니다. 태양과 달 아이콘은 사용자가 있는 곳의 일출과 일몰을 나타내며 지구본의 밝고 어두운 영역은 지구를 가로질러 이동하는 밤낮을 나타냅니다. 아날로그 및 디지털 시계 모두 사용할 수 있습니다."
+    },
+    "type:x-large rich": {
+      "en": "This simple, digital-style face boldly displays the time, either full-screen by itself, or above a single oversized complication that puts the information you care about most front and center.",
+      "ru": "Этот простой, выполненный в стиле цифровых часов циферблат размашисто показывает время на полный экран: без других элементов или над одним расширением крупного размера, в котором наиболее важная для Вас информация отображается нагляднее всего.",
+      "zh": "此数码风格的简洁表盘以粗体形式显示时间，可以全屏显示时间，也可以在超大的单个复杂功能上方显示时间，将你最为关注的信息放在显眼的位置。",
+      "ko": "시간을 분명하게 알아볼 수 있도록 화면 전체에 시간만 표시하거나, 가장 중요한 정보를 전면 중앙에 배치하는 한 개의 대형 컴플리케이션 위에 시간을 표시하는, 단순화된 디지털 스타일의 시계 페이스입니다."
+    },
+    "bundle:com.apple.NTKParmesanFaceBundle": {
+      "en": "See your favorite photos as a watch face. You can cycle through photos you choose or a synced album. You can also cycle through photos of specific people, places, pets, and cities from your photo library. A new photo appears every time you raise your wrist or tap the display. \n \nPhotos are cropped to fit the display, integrate the time, and focus on the people or subjects within them. You can choose from three different type styles and select up to 6 photos.",
+      "ru": "Ваши любимые фото могут отображаться на циферблате по кругу: синхронизируйте фото из личной подборки или целый альбом. Вы также можете прокручивать фото определенных людей, мест, питомцев или городов из своей медиатеки. Новое фото появляется каждый раз, когда Вы поднимаете запястье или касаетесь дисплея. \n \nВсе фото автоматически обрезаются так, чтобы они помещались на дисплее и удачно располагали на себе время, а люди или объекты при этом были в фокусе. Вы можете выбрать до 6 различных фото и задать любой из трех стилей шрифта.",
+      "zh": "将喜爱的照片设为表盘。你可以循环显示所选照片或同步相簿，还可以循环显示照片图库中特定人物、地点、宠物和城市的照片。每次抬腕或轻点屏幕均会显示新照片。\n\n照片会经过剪裁以适合屏幕大小，同时会与时间整合，并聚焦于人物或主体。你可以在三种不同样式中选择，并最多选取6张照片。",
+      "ko": "좋아하는 사진을 시계 페이스로 설정해 보십시오. 선택한 사진이나 동기화된 앨범 내의 사진이 순환하며 표시됩니다. 사진 보관함 내의 특정 인물이나 장소, 반려동물 및 도시 사진을 따라 순환할 수도 있습니다. 손목을 들어올리거나 디스플레이를 탭할 때마다 새로운 사진이 나타납니다.\n \n시간을 적절한 형태로 표시하고 사람 또는 피사체에 집중할 수 있도록 사진을 디스플레이 영역에 맞춰 조절합니다. 세 가지의 활자 스타일 중에서 고를 수 있으며, 사진은 최대 6장까지 선택할 수 있습니다."
+    }
+  }
+}
