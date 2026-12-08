@@ -1995,36 +1995,10 @@ public final class IdsUtunSession implements AutoCloseable {
                                     seq,
                                     payload.length,
                                     innerKind)));
-                    if (!encrypted && depth < 2 && isCompleteSocketPairFrame(payload)) {
-                        IdsSocketPairCodec.Message inner = null;
-                        try {
-                            inner = IdsSocketPairCodec.decode(payload);
-                            lane.peerUsesPlaintextOtrEnvelope = true;
-                            lane.otrVersion = version;
-                            long ackedSeq = -1L;
-                            if (seq > 0L && isAckableInnerSocketPair(inner)) {
-                                sendSocketPairAck(lane, seq, outbound);
-                                ackedSeq = seq;
-                            }
-                            if (inner instanceof IdsSocketPairCodec.FragmentMessage frag) {
-                                IdsSocketPairCodec.Message reassembled = lane.fragments.accept(frag);
-                                if (reassembled != null) {
-                                    try {
-                                        handleSocketPairMessage(lane, reassembled, nowMs, outbound, events, depth + 1, protectionClass, ackedSeq);
-                                    } finally {
-                                        reassembled.destroy();
-                                    }
-                                }
-                            } else {
-                                handleSocketPairMessage(lane, inner, nowMs, outbound, events, depth + 1, protectionClass, ackedSeq);
-                            }
-                        } catch (IllegalArgumentException ignoredMalformedInner) {
-                            // Logged above via SOCKETPAIR_OTR_RX without leaking payload bytes.
-                        } finally {
-                            if (inner != null) {
-                                inner.destroy();
-                            }
-                        }
+                    if (!encrypted) {
+                        dispatchPlaintextOtrPayload(
+                                lane, payload, seq, protectionClass, true, version,
+                                nowMs, outbound, events, depth);
                     }
                 } finally {
                     Arrays.fill(payload, (byte) 0);
@@ -2057,34 +2031,10 @@ public final class IdsUtunSession implements AutoCloseable {
                                     seq,
                                     payload.length,
                                     innerKind)));
-                    if (!encrypted && depth < 2 && isCompleteSocketPairFrame(payload)) {
-                        IdsSocketPairCodec.Message inner = null;
-                        try {
-                            inner = IdsSocketPairCodec.decode(payload);
-                            long ackedSeq = -1L;
-                            if (seq > 0L && isAckableInnerSocketPair(inner)) {
-                                sendSocketPairAck(lane, seq, outbound);
-                                ackedSeq = seq;
-                            }
-                            if (inner instanceof IdsSocketPairCodec.FragmentMessage frag) {
-                                IdsSocketPairCodec.Message reassembled = lane.fragments.accept(frag);
-                                if (reassembled != null) {
-                                    try {
-                                        handleSocketPairMessage(lane, reassembled, nowMs, outbound, events, depth + 1, -1, ackedSeq);
-                                    } finally {
-                                        reassembled.destroy();
-                                    }
-                                }
-                            } else {
-                                handleSocketPairMessage(lane, inner, nowMs, outbound, events, depth + 1, -1, ackedSeq);
-                            }
-                        } catch (IllegalArgumentException ignoredMalformedInner) {
-                            // Logged above via SOCKETPAIR_OTR_RX.
-                        } finally {
-                            if (inner != null) {
-                                inner.destroy();
-                            }
-                        }
+                    if (!encrypted) {
+                        dispatchPlaintextOtrPayload(
+                                lane, payload, seq, -1, false, 0,
+                                nowMs, outbound, events, depth);
                     }
                 } finally {
                     Arrays.fill(payload, (byte) 0);
@@ -3490,25 +3440,10 @@ public final class IdsUtunSession implements AutoCloseable {
                 payload,
                 null);
         byte[] encoded = null;
-        byte[] wrapped = null;
         try {
             encoded = IdsSocketPairCodec.encodeData(dataMsg);
-            if (lane.peerUsesPlaintextOtrEnvelope) {
-                wrapped = encodePlaintextOtrMessage(
-                        lane.otrVersion,
-                        protectionClassForTopic(topic),
-                        lane.otrPriorityCode(),
-                        route.streamId,
-                        dataSeq,
-                        encoded);
-                sendSocketPairFrame(lane, wrapped, outbound);
-            } else {
-                sendSocketPairFrame(lane, encoded, outbound);
-            }
+            sendAlloySocketPairFrame(lane, topic, route.streamId, dataSeq, encoded, outbound);
         } finally {
-            if (wrapped != null) {
-                Arrays.fill(wrapped, (byte) 0);
-            }
             if (encoded != null) {
                 Arrays.fill(encoded, (byte) 0);
             }
@@ -3556,30 +3491,139 @@ public final class IdsUtunSession implements AutoCloseable {
                 payload,
                 null);
         byte[] encoded = null;
-        byte[] wrapped = null;
         try {
             encoded = IdsSocketPairCodec.encodeProtobuf(pb);
-            if (lane.peerUsesPlaintextOtrEnvelope) {
-                wrapped = encodePlaintextOtrMessage(
-                        lane.otrVersion,
-                        protectionClassForTopic(topic),
-                        lane.otrPriorityCode(),
-                        route.streamId,
-                        sequence,
-                        encoded);
-                return sendSocketPairFrame(lane, wrapped, outbound);
-            } else {
-                return sendSocketPairFrame(lane, encoded, outbound);
-            }
+            return sendAlloySocketPairFrame(lane, topic, route.streamId, sequence, encoded, outbound);
         } finally {
-            if (wrapped != null) {
-                Arrays.fill(wrapped, (byte) 0);
-            }
             if (encoded != null) {
                 Arrays.fill(encoded, (byte) 0);
             }
             pb.destroy();
         }
+    }
+
+    /**
+     * Sends an encoded Alloy SocketPair frame (DataMessage / ProtobufMessage), matching
+     * Apple's IDSSocketPairConnection sendDataMessage:canFragment: + _queueNextOutgoingData:
+     * when the peer uses plaintext 0x18 (OTRMessage) envelopes, inner frames larger than
+     * FRAGMENT_FRAME_LIMIT (8000 bytes) are fragmented into 0x15 (FragmentedMessage) slices
+     * first, and each 0x15 fragment is wrapped in its own 0x18 (OTRMessage) carrying the
+     * original protectionClass, priority, streamId, and sequenceNumber.
+     *
+     * Wrapping 0x18 outside each 0x15 fragment is required because Apple's
+     * IDSSocketPairConnection _processIncomingMessage: unwraps 0x18 before reassembling
+     * 0x15; bare 0x15 chunks carrying an inner 0x18 reassemble into a raw 0x18 frame that
+     * IDSUTunConnection never unwraps or ACKs.
+     */
+    private int sendAlloySocketPairFrame(
+            DataLane lane,
+            String topic,
+            int streamId,
+            long sequence,
+            byte[] innerFrame,
+            List<byte[]> outbound) {
+        if (!lane.peerUsesPlaintextOtrEnvelope) {
+            return sendSocketPairFrame(lane, innerFrame, outbound);
+        }
+        int protectionClass = protectionClassForTopic(topic);
+        int priorityCode = lane.otrPriorityCode();
+        if (innerFrame.length <= IdsSocketPairCodec.FRAGMENT_FRAME_LIMIT) {
+            sendPlaintextOtrPayload(lane, protectionClass, priorityCode, streamId, sequence, innerFrame, outbound);
+            return 1;
+        }
+        long fragId = nextFragmentedMessageId++;
+        List<byte[]> fragments = IdsSocketPairCodec.fragment(fragId, innerFrame);
+        try {
+            for (byte[] frag : fragments) {
+                sendPlaintextOtrPayload(lane, protectionClass, priorityCode, streamId, sequence, frag, outbound);
+            }
+            return fragments.size();
+        } finally {
+            for (byte[] frag : fragments) {
+                Arrays.fill(frag, (byte) 0);
+            }
+        }
+    }
+
+    private void sendPlaintextOtrPayload(
+            DataLane lane,
+            int protectionClass,
+            int priorityCode,
+            int streamId,
+            long sequence,
+            byte[] payload,
+            List<byte[]> outbound) {
+        byte[] wrapped = encodePlaintextOtrMessage(
+                lane.otrVersion,
+                protectionClass,
+                priorityCode,
+                streamId,
+                sequence,
+                payload);
+        try {
+            addEncodedTcpPackets(lane.tcp.send(wrapped), outbound);
+        } finally {
+            Arrays.fill(wrapped, (byte) 0);
+        }
+    }
+
+    private void dispatchPlaintextOtrPayload(
+            DataLane lane,
+            byte[] payload,
+            long seq,
+            int protectionClass,
+            boolean markPlaintextOtrEnvelope,
+            int otrVersion,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events,
+            int depth) {
+        if (depth >= 2 || !isCompleteSocketPairFrame(payload)) {
+            return;
+        }
+        IdsSocketPairCodec.Message inner = null;
+        try {
+            inner = IdsSocketPairCodec.decode(payload);
+            if (markPlaintextOtrEnvelope) {
+                lane.peerUsesPlaintextOtrEnvelope = true;
+                lane.otrVersion = otrVersion;
+            }
+            if (inner instanceof IdsSocketPairCodec.FragmentMessage frag) {
+                IdsSocketPairCodec.Message reassembled = lane.fragments.accept(frag);
+                if (reassembled != null) {
+                    try {
+                        ackAndHandleOtrInner(lane, reassembled, seq, protectionClass, nowMs, outbound, events, depth);
+                    } finally {
+                        reassembled.destroy();
+                    }
+                }
+            } else {
+                ackAndHandleOtrInner(lane, inner, seq, protectionClass, nowMs, outbound, events, depth);
+            }
+        } catch (IllegalArgumentException ignoredMalformedInner) {
+            // Logged above via SOCKETPAIR_OTR_RX without leaking payload bytes.
+        } finally {
+            if (inner != null) {
+                inner.destroy();
+            }
+        }
+    }
+
+    private void ackAndHandleOtrInner(
+            DataLane lane,
+            IdsSocketPairCodec.Message message,
+            long seq,
+            int protectionClass,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events,
+            int depth) {
+        long ackedSeq = -1L;
+        if (seq > 0L && isAckableInnerSocketPair(message)) {
+            sendSocketPairAck(lane, seq, outbound);
+            ackedSeq = seq;
+        }
+        handleSocketPairMessage(lane, message, nowMs, outbound, events, depth + 1, protectionClass, ackedSeq);
     }
 
     private int sendSocketPairFrame(DataLane lane, byte[] frame, List<byte[]> outbound) {
@@ -3712,8 +3756,7 @@ public final class IdsUtunSession implements AutoCloseable {
 
     private static boolean isAckableInnerSocketPair(IdsSocketPairCodec.Message inner) {
         return inner instanceof IdsSocketPairCodec.ProtobufMessage
-                || inner instanceof IdsSocketPairCodec.DataMessage
-                || inner instanceof IdsSocketPairCodec.FragmentMessage;
+                || inner instanceof IdsSocketPairCodec.DataMessage;
     }
 
     private static void coalesceRedundantPureTcpAcks(List<byte[]> outbound) {

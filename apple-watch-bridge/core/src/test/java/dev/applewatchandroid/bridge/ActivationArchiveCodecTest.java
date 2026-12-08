@@ -261,49 +261,49 @@ public final class ActivationArchiveCodecTest {
         int requestIdx = ((AppleBinaryPropertyList.Uid) top.get(ActivationArchiveCodec.REQUEST_KEY)).value();
         Map<String, Object> request = new LinkedHashMap<>((Map<String, Object>) objects.get(requestIdx));
 
-        int bodyIdx = ((AppleBinaryPropertyList.Uid) request.get("__nsurlrequest_proto_prop_obj_20")).value();
-        byte[] rawBody = (byte[]) objects.get(bodyIdx);
-        int dataClassIdx = objects.size();
-        LinkedHashMap<String, Object> dataClass = new LinkedHashMap<>();
-        dataClass.put("$classname", uidDataRef ? "NSData" : "NSMutableData");
-        dataClass.put("$classes", uidDataRef
-                ? List.of("NSData", "NSObject")
-                : List.of("NSMutableData", "NSData", "NSObject"));
-        objects.add(dataClass);
-        Object dataFieldValue = rawBody;
-        if (uidDataRef) {
-            int rawBodyIdx = objects.size();
-            objects.add(rawBody);
-            dataFieldValue = new AppleBinaryPropertyList.Uid(rawBodyIdx);
-        }
-        LinkedHashMap<String, Object> dataWrapper = new LinkedHashMap<>();
-        dataWrapper.put("$class", new AppleBinaryPropertyList.Uid(dataClassIdx));
-        dataWrapper.put("NS.data", dataFieldValue);
-        objects.set(bodyIdx, dataWrapper);
-
-        int methodIdx = ((AppleBinaryPropertyList.Uid) request.get("__nsurlrequest_proto_prop_obj_18")).value();
-        String rawMethod = (String) objects.get(methodIdx);
-        int strClassIdx = objects.size();
-        LinkedHashMap<String, Object> strClass = new LinkedHashMap<>();
-        strClass.put("$classname", uidStringRef ? "NSString" : "NSMutableString");
-        strClass.put("$classes", uidStringRef
-                ? List.of("NSString", "NSObject")
-                : List.of("NSMutableString", "NSString", "NSObject"));
-        objects.add(strClass);
-        Object strFieldValue = rawMethod;
-        if (uidStringRef) {
-            int rawStrIdx = objects.size();
-            objects.add(rawMethod);
-            strFieldValue = new AppleBinaryPropertyList.Uid(rawStrIdx);
-        }
-        LinkedHashMap<String, Object> strWrapper = new LinkedHashMap<>();
-        strWrapper.put("$class", new AppleBinaryPropertyList.Uid(strClassIdx));
-        strWrapper.put("NS.string", strFieldValue);
-        objects.set(methodIdx, strWrapper);
+        wrapArchivedField(
+                objects,
+                ((AppleBinaryPropertyList.Uid) request.get("__nsurlrequest_proto_prop_obj_20")).value(),
+                uidDataRef ? "NSData" : "NSMutableData",
+                uidDataRef ? List.of("NSData", "NSObject") : List.of("NSMutableData", "NSData", "NSObject"),
+                "NS.data",
+                uidDataRef);
+        wrapArchivedField(
+                objects,
+                ((AppleBinaryPropertyList.Uid) request.get("__nsurlrequest_proto_prop_obj_18")).value(),
+                uidStringRef ? "NSString" : "NSMutableString",
+                uidStringRef ? List.of("NSString", "NSObject") : List.of("NSMutableString", "NSString", "NSObject"),
+                "NS.string",
+                uidStringRef);
 
         objects.set(requestIdx, request);
         root.put("$objects", objects);
         return AppleBinaryPropertyList.encode(root);
+    }
+
+    private static void wrapArchivedField(
+            List<Object> objects,
+            int fieldIdx,
+            String className,
+            List<String> classHierarchy,
+            String fieldKey,
+            boolean indirectUid) {
+        Object rawValue = objects.get(fieldIdx);
+        int classIdx = objects.size();
+        LinkedHashMap<String, Object> descriptor = new LinkedHashMap<>();
+        descriptor.put("$classname", className);
+        descriptor.put("$classes", classHierarchy);
+        objects.add(descriptor);
+        Object fieldValue = rawValue;
+        if (indirectUid) {
+            int rawValueIdx = objects.size();
+            objects.add(rawValue);
+            fieldValue = new AppleBinaryPropertyList.Uid(rawValueIdx);
+        }
+        LinkedHashMap<String, Object> wrapper = new LinkedHashMap<>();
+        wrapper.put("$class", new AppleBinaryPropertyList.Uid(classIdx));
+        wrapper.put(fieldKey, fieldValue);
+        objects.set(fieldIdx, wrapper);
     }
 
     @SuppressWarnings("unchecked")

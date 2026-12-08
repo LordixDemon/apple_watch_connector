@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -1464,6 +1466,324 @@ public final class IdsUtunSessionTest {
                 assertTrue("diagnosticSummary must report otrRx=2 unkSpRx=2",
                         session.diagnosticSummary().contains("otrRx=2 unkSpRx=2"));
             }
+        }
+    }
+
+    @Test
+    public void fragmentedOtrActivationDataWrapsEach0x15FragmentInside0x18OtrEnvelope() {
+        // Watch3,4 running watchOS 5.3 (16U569): ctrlVer=5, capFlags=0xFF, svcMin=7 (Issue #24 profile).
+        try (LegacyOtrUrgentFixture fixture = openWatchOs53UrgentFixture(14221, 71000L, 81000L);
+             IdsSocketPairCodec.FragmentReassembler watchFragReassembler =
+                     new IdsSocketPairCodec.FragmentReassembler()) {
+            // Watch sends ProxyActivation (leg=ACTIVATION) wrapped in plaintext 0x18.
+            byte[] archivedReq = Base64.getMimeDecoder().decode(ActivationArchiveCodecTest.FOUNDATION_REQUEST_ARCHIVE);
+            PbBridgeCodec.ActivationFetchRequest fetch = new PbBridgeCodec.ActivationFetchRequest(archivedReq);
+            IdsSocketPairCodec.ProtobufMessage fetchEnv = PbBridgeCodec.envelope(
+                    120L, 13, IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    null, UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    PbBridgeCodec.SERVICE, fetch, null);
+            byte[] watchOtrFetch = buildOtrMessageFrame(
+                    1, false, false, 1, 3, 13, 120L, IdsSocketPairCodec.encodeProtobuf(fetchEnv));
+            fetchEnv.destroy();
+            fetch.destroy();
+            sendWatchAndDecode(fixture.session, fixture.watchUrg, fixture.watchSp, watchOtrFetch, 1300L)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+
+            IdsUtunSession.PendingActivationRequest pending = fixture.session.pollPendingActivationRequest();
+            assertNotNull("ProxyActivation inside 0x18 must enqueue PendingActivationRequest", pending);
+            assertEquals(IdsUtunSession.ActivationLeg.ACTIVATION, pending.leg());
+
+            // Exact payload sizes from Issue #24 watchOS 5.3 ACTIVATION response (9164B body + 944B headers).
+            byte[] activationBody = new byte[9164];
+            byte[] archivedHeaders = new byte[944];
+            for (int i = 0; i < activationBody.length; i++) {
+                activationBody[i] = (byte) ((i * 31 + 7) & 0xFF);
+            }
+            for (int i = 0; i < archivedHeaders.length; i++) {
+                archivedHeaders[i] = (byte) ((i * 17 + 3) & 0xFF);
+            }
+
+            long expectedSeq;
+            try (pending;
+                 IdsUtunSession.StepResult deliverStep = fixture.session.deliverActivationProxyResponse(
+                         pending.attempt(), pending.leg(), activationBody, archivedHeaders, 1400L)) {
+                assertTrue("ActivationData TX must log otr=true fragments=2",
+                        deliverStep.events().stream().anyMatch(e ->
+                                e.kind() == IdsUtunSession.EventKind.STAGE3_PBBRIDGE_TX
+                                        && e.summary().contains("leg=ACTIVATION")
+                                        && e.summary().contains("otr=true")
+                                        && e.summary().contains("fragments=2")));
+
+                List<IdsSocketPairCodec.Message> wireFrames =
+                        decodeSocketPairFromWire(fixture.watchUrg, fixture.watchSp, deliverStep.outboundPayloads());
+                assertEquals("Oversized OTR ActivationData must emit exactly 2 outer 0x18 frames", 2, wireFrames.size());
+
+                long fragId = -1L;
+                int otrStreamId = -1;
+                long otrSeq = -1L;
+                IdsSocketPairCodec.Message reassembled = null;
+
+                // Simulate Apple's exact IDSSocketPairConnection _processIncomingMessage: order:
+                // 1) unwrap outer 0x18 OTRMessage FIRST,
+                // 2) reassemble inner 0x15 FragmentedMessage SECOND.
+                for (int i = 0; i < wireFrames.size(); i++) {
+                    IdsSocketPairCodec.Message frame = wireFrames.get(i);
+                    assertTrue("Fragment " + i + " MUST be wrapped inside outer 0x18 OTRMessage (never bare 0x15)",
+                            frame instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18);
+                    IdsSocketPairCodec.UnknownMessage otr = (IdsSocketPairCodec.UnknownMessage) frame;
+                    byte[] body = otr.copyBody();
+                    assertEquals("Plaintext OTR header ver=1 enc=0 shouldEnc=0", 0x01, body[0] & 0xFF);
+                    assertEquals("PBBridge on Urgent lane must be prio=300 (3<<6) | protClass=1 (Class C)",
+                            0xC1, body[1] & 0xFF);
+                    int sid = ((body[2] & 0xFF) << 8) | (body[3] & 0xFF);
+                    long seq = ((body[4] & 0xFFL) << 24)
+                            | ((body[5] & 0xFFL) << 16)
+                            | ((body[6] & 0xFFL) << 8)
+                            | (body[7] & 0xFFL);
+                    if (i == 0) {
+                        otrStreamId = sid;
+                        otrSeq = seq;
+                        assertEquals("First 0x15 fragment wire frame must be exactly FRAGMENT_FRAME_LIMIT (8000B)",
+                                IdsSocketPairCodec.FRAGMENT_FRAME_LIMIT, body.length - 8);
+                    } else {
+                        assertEquals("All OTR fragments must carry the same streamId", otrStreamId, sid);
+                        assertEquals("All OTR fragments must carry the same sequenceNumber", otrSeq, seq);
+                    }
+
+                    IdsSocketPairCodec.Message inner = unwrapPlaintextOtr(otr);
+                    assertTrue("Outer 0x18 must wrap inner 0x15 FragmentMessage",
+                            inner instanceof IdsSocketPairCodec.FragmentMessage);
+                    IdsSocketPairCodec.FragmentMessage frag = (IdsSocketPairCodec.FragmentMessage) inner;
+                    try {
+                        assertEquals(i, frag.fragmentIndex);
+                        assertEquals(2, frag.totalFragmentCount);
+                        if (i == 0) {
+                            fragId = frag.fragmentedMessageId;
+                        } else {
+                            assertEquals(fragId, frag.fragmentedMessageId);
+                        }
+                        IdsSocketPairCodec.Message maybeDone = watchFragReassembler.accept(frag);
+                        if (i == 0) {
+                            assertEquals(null, maybeDone);
+                        } else {
+                            reassembled = maybeDone;
+                        }
+                    } finally {
+                        frag.destroy();
+                    }
+                }
+                wireFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+                assertNotNull("Watch must reassemble complete ProtobufMessage from 0x18(0x15) fragments", reassembled);
+                try {
+                    assertTrue("Reassembled inner message must be ProtobufMessage (not nested 0x18!)",
+                            reassembled instanceof IdsSocketPairCodec.ProtobufMessage);
+                    IdsSocketPairCodec.ProtobufMessage pb = (IdsSocketPairCodec.ProtobufMessage) reassembled;
+                    assertEquals(PbBridgeCodec.TYPE_PROXY_ACTIVATION, pb.protobufType);
+                    assertFalse(pb.response);
+                    assertEquals(otrSeq, pb.sequence);
+                    expectedSeq = pb.sequence;
+                    PbBridgeCodec.ActivationData decoded = PbBridgeCodec.decodeActivationData(pb.payload);
+                    try {
+                        assertArrayEquals("Reassembled activation body must match byte-for-byte",
+                                activationBody, decoded.activationData());
+                        assertArrayEquals("Reassembled activation headers must match byte-for-byte",
+                                archivedHeaders, decoded.archivedResponseHeaders());
+                    } finally {
+                        decoded.destroy();
+                    }
+                } finally {
+                    reassembled.destroy();
+                }
+            }
+
+            // Watch ACKs the reassembled ActivationData sequence inside plaintext 0x18.
+            byte[] watchAck = buildOtrMessageFrame(
+                    1, false, false, 0, 3, 0, 0L, IdsSocketPairCodec.encodeAck(expectedSeq, false));
+            List<IdsUtunSession.Event> ackEvents = new ArrayList<>();
+            for (byte[] seg : fixture.watchUrg.send(watchAck)) {
+                try (IdsUtunSession.StepResult ackStep = fixture.session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1450L)) {
+                    ackEvents.addAll(ackStep.events());
+                }
+            }
+            assertTrue("Watch OTR AckMessage must confirm ActivationData leg=ACTIVATION",
+                    ackEvents.stream().anyMatch(e ->
+                            e.kind() == IdsUtunSession.EventKind.STAGE3_PBBRIDGE_RX
+                                    && e.summary().contains("Watch ACKed ActivationData leg=ACTIVATION seq=" + expectedSeq)));
+        }
+    }
+
+    @Test
+    public void inboundFragmentedOtr0x18ReassemblesAndAcksOnlyOnceOnCompletion() {
+        try (LegacyOtrUrgentFixture fixture = openWatchOs53UrgentFixture(14222, 72000L, 82000L)) {
+            // Build an oversized (> 8000B) Watch PropertiesChanged ProtobufMessage, fragment into 0x15,
+            // and wrap each 0x15 inside 0x18(seq=250) exactly like Apple's IDSSocketPairConnection.
+            byte[] bigBlob = new byte[9000];
+            Arrays.fill(bigBlob, (byte) 0x5A);
+            NanoRegistryPropertyCodec.PropertiesChanged watchProps = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    true,
+                    List.of(
+                            new NanoRegistryPropertyCodec.Property(
+                                    "productType", NanoRegistryPropertyCodec.PropertyValue.string("Watch3,4")),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "largeBlob", NanoRegistryPropertyCodec.PropertyValue.data(bigBlob))),
+                    700_000_002.0);
+            IdsSocketPairCodec.ProtobufMessage watchPropsEnv = NanoRegistryPropertyCodec.envelope(
+                    250L, 2, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    NanoRegistryPropertyCodec.CLASS_C_SERVICE, watchProps, null);
+            byte[] encodedProps = IdsSocketPairCodec.encodeProtobuf(watchPropsEnv);
+            watchPropsEnv.destroy();
+            watchProps.destroy();
+
+            List<byte[]> frags = IdsSocketPairCodec.fragment(9L, encodedProps);
+            assertEquals(2, frags.size());
+
+            // Fragment 0/2: must NOT send premature AckMessage(250) and must NOT mark properties received yet.
+            byte[] otrFrag0 = buildOtrMessageFrame(1, false, false, 1, 3, 2, 250L, frags.get(0));
+            List<IdsSocketPairCodec.Message> afterFrag0 =
+                    sendWatchAndDecode(fixture.session, fixture.watchUrg, fixture.watchSp, otrFrag0, 1400L);
+            assertFalse("Incomplete fragment 0/2 must not mark watch properties received",
+                    fixture.session.watchPropertiesReceived());
+            assertEquals("Incomplete OTR fragment 0/2 must NOT send premature AckMessage(250)",
+                    0L, countOtrAcks(afterFrag0, 250L, false));
+            afterFrag0.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // Fragment 1/2: must reassemble, record watch properties, and send EXACTLY ONE AckMessage(250) in 0x18.
+            byte[] otrFrag1 = buildOtrMessageFrame(1, false, false, 1, 3, 2, 250L, frags.get(1));
+            List<IdsSocketPairCodec.Message> afterFrag1 =
+                    sendWatchAndDecode(fixture.session, fixture.watchUrg, fixture.watchSp, otrFrag1, 1450L);
+            assertTrue("Completed 0x18(0x15) fragments must deliver reassembled PropertiesChanged",
+                    fixture.session.watchPropertiesReceived());
+            assertEquals("Completed OTR fragmented message must send exactly ONE AckMessage(250)",
+                    1L, countOtrAcks(afterFrag1, 250L, true));
+            afterFrag1.forEach(IdsSocketPairCodec.Message::destroy);
+        }
+    }
+
+    private static LegacyOtrUrgentFixture openWatchOs53UrgentFixture(
+            int urgentLocalPort, long ctrlIsn, long urgentIsn) {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        IdsUtunSession session = IdsUtunSession.create(rng, UUID.randomUUID(), null, false, 1000L);
+        Ipv6TcpStream watchCtrl = Ipv6TcpStream.active(zero, zero, 1024, 1024, ctrlIsn);
+        IdsControlChannelCodec.StreamDecoder watchCtrlDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+        Ipv6TcpStream watchUrg = null;
+        IdsSocketPairCodec.StreamDecoder watchSp = null;
+        try {
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchCtrl.startActiveOpen()), 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] p : feedWireToPeerTcp(watchCtrl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(p, 1060L)) { }
+            }
+            IdsControlChannelCodec.HelloMessage watchHello = new IdsControlChannelCodec.HelloMessage(
+                    "5", "Watch OS", "5.3", "16U569", "Watch3,4",
+                    12L, 0L, 12L, UUID.randomUUID(), UUID.randomUUID(), 0xFFL, 7);
+            try {
+                for (byte[] seg : watchCtrl.send(IdsControlChannelCodec.encodeFramed(watchHello))) {
+                    try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                        feedWireAndDecodeControl(watchCtrl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                    }
+                }
+            } finally {
+                watchHello.destroy();
+            }
+
+            IdsControlChannelCodec.SetupChannelMessage setupUrg = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                    IdsControlChannelCodec.PROTOCOL_TCP,
+                    urgentLocalPort, 1025, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null,
+                    "idstest", "localdelivery", "UTunDelivery-Default-Urgent", null);
+            try {
+                for (byte[] seg : watchCtrl.send(IdsControlChannelCodec.encodeFramed(setupUrg))) {
+                    try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1120L)) {
+                        feedWireAndDecodeControl(watchCtrl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                    }
+                }
+            } finally {
+                setupUrg.destroy();
+            }
+
+            watchUrg = Ipv6TcpStream.active(zero, zero, urgentLocalPort, 1025, urgentIsn);
+            watchSp = new IdsSocketPairCodec.StreamDecoder();
+            List<byte[]> synAckUrg;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchUrg.startActiveOpen()), 1150L)) {
+                synAckUrg = s.outboundPayloads();
+            }
+            List<byte[]> initOut = new ArrayList<>();
+            for (byte[] p : feedWireToPeerTcp(watchUrg, synAckUrg)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(p, 1160L)) {
+                    initOut.addAll(s.outboundPayloads());
+                }
+            }
+            for (byte[] seg : watchUrg.send(IdsSocketPairCodec.encodeHandshake(4L))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1170L)) {
+                    initOut.addAll(s.outboundPayloads());
+                }
+            }
+            decodeSocketPairFromWire(watchUrg, watchSp, initOut)
+                    .forEach(IdsSocketPairCodec.Message::destroy);
+            return new LegacyOtrUrgentFixture(session, watchCtrl, watchCtrlDec, watchUrg, watchSp);
+        } catch (RuntimeException failure) {
+            if (watchSp != null) watchSp.close();
+            if (watchUrg != null) watchUrg.close();
+            watchCtrlDec.close();
+            watchCtrl.close();
+            session.close();
+            throw failure;
+        }
+    }
+
+    private static long countOtrAcks(
+            List<IdsSocketPairCodec.Message> frames, long expectedSeq, boolean requireOtr0x18) {
+        return frames.stream().filter(m -> {
+            if (requireOtr0x18 && !(m instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18)) {
+                return false;
+            }
+            IdsSocketPairCodec.Message inner = unwrapPlaintextOtrIfWrapped(m);
+            try {
+                return inner instanceof IdsSocketPairCodec.AckMessage ack && ack.sequence == expectedSeq;
+            } finally {
+                if (inner != m && inner != null) inner.destroy();
+            }
+        }).count();
+    }
+
+    private static final class LegacyOtrUrgentFixture implements AutoCloseable {
+        final IdsUtunSession session;
+        final Ipv6TcpStream watchCtrl;
+        final IdsControlChannelCodec.StreamDecoder watchCtrlDec;
+        final Ipv6TcpStream watchUrg;
+        final IdsSocketPairCodec.StreamDecoder watchSp;
+
+        LegacyOtrUrgentFixture(
+                IdsUtunSession session,
+                Ipv6TcpStream watchCtrl,
+                IdsControlChannelCodec.StreamDecoder watchCtrlDec,
+                Ipv6TcpStream watchUrg,
+                IdsSocketPairCodec.StreamDecoder watchSp) {
+            this.session = session;
+            this.watchCtrl = watchCtrl;
+            this.watchCtrlDec = watchCtrlDec;
+            this.watchUrg = watchUrg;
+            this.watchSp = watchSp;
+        }
+
+        @Override
+        public void close() {
+            watchSp.close();
+            watchUrg.close();
+            watchCtrlDec.close();
+            watchCtrl.close();
+            session.close();
         }
     }
 
