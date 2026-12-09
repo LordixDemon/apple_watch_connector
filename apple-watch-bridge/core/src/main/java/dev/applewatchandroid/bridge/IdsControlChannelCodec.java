@@ -52,6 +52,18 @@ public final class IdsControlChannelCodec {
                 message);
     }
 
+    /** Frames a raw control-channel payload (plaintext or SecMP v2 ciphertext) with its uint16BE length prefix. */
+    public static byte[] framePayload(byte[] payload) {
+        if (payload == null || payload.length == 0 || payload.length > MAX_PAYLOAD_LENGTH) {
+            throw new IllegalArgumentException("IDS control payload length is invalid");
+        }
+        byte[] framed = new byte[OUTER_HEADER_LENGTH + payload.length];
+        framed[0] = (byte) (payload.length >>> 8);
+        framed[1] = (byte) payload.length;
+        System.arraycopy(payload, 0, framed, OUTER_HEADER_LENGTH, payload.length);
+        return framed;
+    }
+
     public static Message decodeFramed(
             byte[] frame) {
         return IdsControlChannelWireCodec.decodeFramed(
@@ -507,6 +519,36 @@ public final class IdsControlChannelCodec {
 
         synchronized List<Message> push(
                 byte[] tcpBytes) {
+            List<byte[]> rawFrames = pushRawFrames(tcpBytes);
+            List<Message> output = new ArrayList<>(rawFrames.size());
+            try {
+                for (byte[] payload : rawFrames) {
+                    output.add(
+                            legacyLenient
+                                    ? IdsControlChannelWireCodec.decodePayloadLegacyLenient(payload)
+                                    : decodePayload(payload));
+                }
+                return List.copyOf(output);
+            } catch (RuntimeException failure) {
+                for (Message message : output) {
+                    message.destroy();
+                }
+                fail();
+                throw failure;
+            } finally {
+                for (byte[] payload : rawFrames) {
+                    IdsControlChannelWireCodec.wipe(payload);
+                }
+            }
+        }
+
+        /**
+         * Deframes length-prefixed control-channel payloads ({@code [u16BE len][payload]})
+         * without decoding them yet so encrypted {@code SecMP v2} frames can be decrypted before
+         * control-message parsing.
+         */
+        synchronized List<byte[]> pushRawFrames(
+                byte[] tcpBytes) {
             requireUsable();
             if (tcpBytes == null
                     || (long) buffer.length
@@ -532,7 +574,7 @@ public final class IdsControlChannelCodec {
                     tcpBytes.length);
             IdsControlChannelWireCodec.wipe(previous);
 
-            List<Message> output =
+            List<byte[]> output =
                     new ArrayList<>();
             int consumed = 0;
             try {
@@ -553,21 +595,13 @@ public final class IdsControlChannelCodec {
                             < frameLength) {
                         break;
                     }
-                    byte[] payload =
+                    output.add(
                             Arrays.copyOfRange(
                                     buffer,
                                     consumed
                                             + OUTER_HEADER_LENGTH,
                                     consumed
-                                            + frameLength);
-                    try {
-                        output.add(
-                                legacyLenient
-                                        ? IdsControlChannelWireCodec.decodePayloadLegacyLenient(payload)
-                                        : decodePayload(payload));
-                    } finally {
-                        IdsControlChannelWireCodec.wipe(payload);
-                    }
+                                            + frameLength));
                     consumed += frameLength;
                 }
                 if (consumed != 0) {
@@ -579,11 +613,10 @@ public final class IdsControlChannelCodec {
                                     previous.length);
                     IdsControlChannelWireCodec.wipe(previous);
                 }
-                return List.copyOf(
-                        output);
+                return output;
             } catch (RuntimeException failure) {
-                for (Message message : output) {
-                    message.destroy();
+                for (byte[] payload : output) {
+                    IdsControlChannelWireCodec.wipe(payload);
                 }
                 fail();
                 throw failure;

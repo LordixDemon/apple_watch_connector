@@ -201,6 +201,7 @@ final class DesktopProtocolHost {
             RootWifiNetworkReader.installPlatformReader(platform.wifiReader());
             identities.offer(installation.bluetoothRecord());
             ids.offer(installation.idsPublicBundle());
+            ProtocolHost.setControlChannelCrypto(installation.controlChannelCrypto());
             String pair = resume ? restoreSession(secrets, restored) : null;
             COMPANION_DISCOVERY.set(!resume);
             StrategyPolicy effective = resume ? StrategyPolicy.PRODUCTION_DEFAULT : strategyPolicy;

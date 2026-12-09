@@ -560,6 +560,7 @@ final class HalHciTransportAdapter implements HciTransport {
                 new SecureRandom(),
                 legacyOpticalOobKey,
                 session.localIdsPublicBundle,
+                ProtocolHost.controlChannelCrypto(),
                 productType,
                 watchOsVersion,
                 localIdsDeviceUuid,

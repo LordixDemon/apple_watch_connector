@@ -180,6 +180,25 @@ public final class IdsControlChannelWireCodec {
         };
     }
 
+    /** Returns {@code true} iff {@code payload} parses strictly as a plaintext SetupChannel frame. */
+    static boolean isValidPlaintextSetupChannel(byte[] payload) {
+        if (payload == null || payload.length < SETUP_HEADER_LENGTH) {
+            return false;
+        }
+        int type = payload[0] & 0xff;
+        if (type != IdsControlChannelCodec.TYPE_SETUP_CHANNEL
+                && type != IdsControlChannelCodec.TYPE_SETUP_CHANNEL_FOR_DIRECT_MESSAGE) {
+            return false;
+        }
+        try {
+            IdsControlChannelCodec.SetupChannelMessage parsed = parseSetupChannel(payload);
+            parsed.destroy();
+            return true;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
     private static byte[] encodeHello(
             IdsControlChannelCodec.HelloMessage message) {
         message.requireValid();

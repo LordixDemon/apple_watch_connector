@@ -392,7 +392,14 @@ public final class IdsUtunSession implements AutoCloseable {
     private final boolean resumePostActivationSync;
     private final String expectedPeerBuildVersion;
     private final int strategyWireId;
+    private final IdsControlChannelCrypto controlChannelCrypto;
+    private final boolean expectEncryptedControlChannel;
     private final long createdAtMs;
+
+    private byte[] peerClassDPublicKey;
+    private byte[] peerClassCPublicKey;
+    private byte[] peerClassAPublicKey;
+    private String observedPeerIdsDeviceId;
 
     private Ipv6TcpStream controlStream;
     private IdsControlChannelCodec.StreamDecoder controlDecoder =
@@ -426,6 +433,13 @@ public final class IdsUtunSession implements AutoCloseable {
     private int controlMessagesRx;
     private int encryptControlChannelRxFlags = -1;
     private boolean controlHelloStallDiagnosticLogged;
+    private boolean controlChannelEncrypted;
+    private boolean controlChannelEncryptedRxObserved;
+    private boolean controlChannelPeerEncryptingMissingPeerKey;
+    private boolean controlChannelMissingKeyDiagnosticLogged;
+    private int encryptedControlMessagesRx;
+    private int encryptedControlMessagesTx;
+    private int encryptedControlDecryptFailures;
 
     private IdsControlChannelCodec.HelloMessage peerHello;
     private boolean localHelloSent;
@@ -539,6 +553,9 @@ public final class IdsUtunSession implements AutoCloseable {
             boolean resumePostActivationSync,
             String expectedPeerBuildVersion,
             int strategyWireId,
+            IdsControlChannelCrypto controlChannelCrypto,
+            byte[] peerClassDPublicKey,
+            boolean expectEncryptedControlChannel,
             long nowMs) {
         this.random = random == null ? new SecureRandom() : random;
         this.localInstanceId = UUID.randomUUID();
@@ -555,6 +572,12 @@ public final class IdsUtunSession implements AutoCloseable {
                         ? expectedPeerBuildVersion.trim()
                         : null;
         this.strategyWireId = strategyWireId;
+        this.controlChannelCrypto = controlChannelCrypto;
+        this.expectEncryptedControlChannel = reconnectMode && expectEncryptedControlChannel;
+        if (peerClassDPublicKey != null && peerClassDPublicKey.length > 0) {
+            IdsMessageProtectionIdentity.validatePublic(peerClassDPublicKey);
+            this.peerClassDPublicKey = peerClassDPublicKey.clone();
+        }
         this.createdAtMs = nowMs;
         this.lastKeepAliveAtMs = nowMs;
     }
@@ -566,7 +589,8 @@ public final class IdsUtunSession implements AutoCloseable {
             boolean reconnectMode,
             long nowMs) {
         return new IdsUtunSession(
-                random, localIdsDeviceUuid, localBluetoothAddressLe6, null, reconnectMode, false, false, null, 0, nowMs);
+                random, localIdsDeviceUuid, localBluetoothAddressLe6, null, reconnectMode, false, false, null, 0,
+                null, null, false, nowMs);
     }
 
     public static IdsUtunSession create(
@@ -587,6 +611,9 @@ public final class IdsUtunSession implements AutoCloseable {
                 false,
                 null,
                 0,
+                null,
+                null,
+                false,
                 nowMs);
     }
 
@@ -609,6 +636,9 @@ public final class IdsUtunSession implements AutoCloseable {
                 resumePostActivationSync,
                 null,
                 0,
+                null,
+                null,
+                false,
                 nowMs);
     }
 
@@ -633,6 +663,39 @@ public final class IdsUtunSession implements AutoCloseable {
                 resumePostActivationSync,
                 expectedPeerBuildVersion,
                 strategyWireId,
+                null,
+                null,
+                false,
+                nowMs);
+    }
+
+    public static IdsUtunSession create(
+            SecureRandom random,
+            UUID localIdsDeviceUuid,
+            byte[] localBluetoothAddressLe6,
+            byte[] localIdsPublicBundle,
+            boolean reconnectMode,
+            boolean commitAuthorized,
+            boolean resumePostActivationSync,
+            String expectedPeerBuildVersion,
+            int strategyWireId,
+            IdsControlChannelCrypto controlChannelCrypto,
+            byte[] peerClassDPublicKey,
+            boolean expectEncryptedControlChannel,
+            long nowMs) {
+        return new IdsUtunSession(
+                random,
+                localIdsDeviceUuid,
+                localBluetoothAddressLe6,
+                localIdsPublicBundle,
+                reconnectMode,
+                commitAuthorized,
+                resumePostActivationSync,
+                expectedPeerBuildVersion,
+                strategyWireId,
+                controlChannelCrypto,
+                peerClassDPublicKey,
+                expectEncryptedControlChannel,
                 nowMs);
     }
 
@@ -778,7 +841,14 @@ public final class IdsUtunSession implements AutoCloseable {
         // 3. Proactive local Hello if TCP 1024 established and Watch waits for Phone to speak first.
         if (controlTcpEstablished
                 && !localHelloSent
+                && !controlChannelPeerEncryptingMissingPeerKey
                 && (nowMs - controlEstablishedAtMs) >= PROACTIVE_HELLO_DELAY_MS) {
+            if (expectEncryptedControlChannel
+                    && !controlChannelEncrypted
+                    && controlChannelCrypto != null
+                    && peerClassDPublicKey != null) {
+                controlChannelEncrypted = true;
+            }
             sendLocalHello(peerHello, nowMs, outbound, events);
         }
 
@@ -798,11 +868,16 @@ public final class IdsUtunSession implements AutoCloseable {
                     EventKind.CONTROL_MESSAGE_RX,
                     String.format(
                             Locale.US,
-                            "Control TCP 1024 established %dms with no Watch Hello: ctrlRxBytes=%d ctrlBuffered=%d ctrlMsgs=%d encryptCtrlFlags=%s staleCtrlRst=%d staleDataRst=%d utunTcpRx=%d",
+                            "Control TCP 1024 established %dms with no Watch Hello: ctrlRxBytes=%d ctrlBuffered=%d ctrlMsgs=%d ctrlEnc=%s encRx=%d encTx=%d encFail=%d hasPeerKey=%s encryptCtrlFlags=%s staleCtrlRst=%d staleDataRst=%d utunTcpRx=%d",
                             nowMs - controlEstablishedAtMs,
                             controlStreamRxBytes,
                             buffered,
                             controlMessagesRx,
+                            controlChannelEncrypted,
+                            encryptedControlMessagesRx,
+                            encryptedControlMessagesTx,
+                            encryptedControlDecryptFailures,
+                            peerClassDPublicKey != null,
                             encryptControlChannelRxFlags >= 0
                                     ? String.format(Locale.US, "0x%02X", encryptControlChannelRxFlags)
                                     : "none",
@@ -815,6 +890,7 @@ public final class IdsUtunSession implements AutoCloseable {
         if (controlTcpEstablished
                 && peerHello != null
                 && localHelloSent
+                && !controlChannelPeerEncryptingMissingPeerKey
                 && !proactiveChannelsRequested
                 && dataLanes.isEmpty()
                 && (nowMs - helloCompletedAtMs) >= PROACTIVE_SETUP_CHANNELS_DELAY_MS) {
@@ -1183,12 +1259,40 @@ public final class IdsUtunSession implements AutoCloseable {
         return peerDeviceInfoReceived && localDeviceInfoSent;
     }
 
+    public synchronized boolean controlChannelEncrypted() {
+        return controlChannelEncrypted;
+    }
+
+    public synchronized boolean controlChannelMissingPeerKey() {
+        return controlChannelPeerEncryptingMissingPeerKey;
+    }
+
+    public synchronized boolean hasPeerClassDPublicKey() {
+        return peerClassDPublicKey != null;
+    }
+
+    public synchronized String observedPeerIdsDeviceId() {
+        return observedPeerIdsDeviceId;
+    }
+
+    /** Encodes Watch's observed Class-D/C/A public keys for durable storage in {@code PairingSessionRecord.strategyExtension}. */
+    public synchronized byte[] copyPeerIdsKeysExtension() {
+        if (closed || peerClassDPublicKey == null) {
+            return null;
+        }
+        return LegacyIdsPeerKeysCodec.encode(
+                peerClassDPublicKey,
+                peerClassCPublicKey,
+                peerClassAPublicKey,
+                observedPeerIdsDeviceId);
+    }
+
     public synchronized String diagnosticSummary() {
         String ctrlState = controlStream == null ? "NONE" : controlStream.state().name();
         return String.format(
                 Locale.US,
                 "utunTcp=%d udp=%d lmCmd=%d comp=%d enc=%d bareHello=%d otrRx=%d unkSpRx=%d ctrlTcp=%s "
-                        + "ctrlRxB=%d encCtrl=%s staleRst=%d/%d "
+                        + "ctrlRxB=%d ctrlEnc=%s encRx=%d encTx=%d encFail=%d hasPeerKey=%s encCtrl=%s staleRst=%d/%d "
                         + "peerHello=%s localHello=%s dataLanes=%d readyLanes=%d nrProbe=%s watchProps=%s "
                         + "stage3=%s activated=%s syncPrep=%s psyCap=%s psyTopic=%s psySent=%s psyAppAck=%s/%s isSetup=%s",
                 utunTcpFramesRx,
@@ -1201,6 +1305,11 @@ public final class IdsUtunSession implements AutoCloseable {
                 unknownSocketPairFramesRx,
                 ctrlState,
                 controlStreamRxBytes,
+                controlChannelEncrypted,
+                encryptedControlMessagesRx,
+                encryptedControlMessagesTx,
+                encryptedControlDecryptFailures,
+                peerClassDPublicKey != null,
                 encryptControlChannelRxFlags >= 0
                         ? String.format(Locale.US, "0x%02X", encryptControlChannelRxFlags)
                         : "none",
@@ -1252,6 +1361,18 @@ public final class IdsUtunSession implements AutoCloseable {
         if (localIdsPublicBundle != null) {
             Arrays.fill(localIdsPublicBundle, (byte) 0);
             localIdsPublicBundle = null;
+        }
+        if (peerClassDPublicKey != null) {
+            Arrays.fill(peerClassDPublicKey, (byte) 0);
+            peerClassDPublicKey = null;
+        }
+        if (peerClassCPublicKey != null) {
+            Arrays.fill(peerClassCPublicKey, (byte) 0);
+            peerClassCPublicKey = null;
+        }
+        if (peerClassAPublicKey != null) {
+            Arrays.fill(peerClassAPublicKey, (byte) 0);
+            peerClassAPublicKey = null;
         }
         if (ephemeralMessageProtection != null) {
             ephemeralMessageProtection.close();
@@ -1534,9 +1655,9 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         controlStreamRxBytes += chunk.length;
-        List<IdsControlChannelCodec.Message> messages;
+        List<byte[]> rawFrames;
         try {
-            messages = controlDecoder.push(chunk);
+            rawFrames = controlDecoder.pushRawFrames(chunk);
         } catch (RuntimeException decodeFailure) {
             int declaredLen = chunk.length >= 2 ? readU16(chunk, 0) : -1;
             int firstPayloadByte = chunk.length >= 3 ? (chunk[2] & 0xFF) : -1;
@@ -1556,27 +1677,126 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         try {
-            for (IdsControlChannelCodec.Message msg : messages) {
-                controlMessagesRx++;
-                if (msg instanceof IdsControlChannelCodec.HelloMessage hello) {
-                    recordPeerHello(hello, false, nowMs, outbound, events);
-                } else if (msg instanceof IdsControlChannelCodec.SetupChannelMessage setup) {
-                    handleSetupChannelMessage(setup, nowMs, outbound, events);
-                } else if (msg instanceof IdsControlChannelCodec.GenericControlMessage generic) {
-                    handleGenericControlMessage(generic, events);
-                } else {
+            for (byte[] wirePayload : rawFrames) {
+                byte[] plaintextPayload = wirePayload;
+                boolean decryptedCopy = false;
+                boolean capsuleDetected = isSecMpV2ControlFrame(wirePayload);
+                boolean attemptDecrypt = capsuleDetected || controlChannelEncrypted;
+                // If we provisionally enabled encryption before receiving anything, fall back cleanly
+                // if the peer actually sends a valid plaintext Hello (e.g., unpaired / watchOS 1–4).
+                if (controlChannelEncrypted
+                        && !controlChannelEncryptedRxObserved
+                        && !capsuleDetected
+                        && wirePayload.length >= 2
+                        && (wirePayload[0] & 0xFF) == IdsControlChannelCodec.TYPE_HELLO) {
+                    try {
+                        IdsControlChannelCodec.HelloMessage probe =
+                                IdsControlChannelWireCodec.decodeLegacyHelloPayload(wirePayload);
+                        probe.destroy();
+                        controlChannelEncrypted = false;
+                        attemptDecrypt = false;
+                    } catch (RuntimeException ignored) {
+                        // Not a valid plaintext Hello; continue with encrypted path.
+                    }
+                }
+                if (attemptDecrypt) {
+                    if (controlChannelCrypto == null) {
+                        controlChannelPeerEncryptingMissingPeerKey = true;
+                        encryptedControlDecryptFailures++;
+                        if (!controlChannelMissingKeyDiagnosticLogged) {
+                            controlChannelMissingKeyDiagnosticLogged = true;
+                            events.add(new Event(
+                                    EventKind.CONTROL_MESSAGE_RX,
+                                    String.format(
+                                            Locale.US,
+                                            "CONTROL_CHANNEL_CRYPTO_UNAVAILABLE: Watch sent SecMP v2 encrypted control frame (bytes=%d), but local Class-D control-channel crypto is not configured",
+                                            wirePayload.length)));
+                        }
+                        continue;
+                    }
+                    try {
+                        if (peerClassDPublicKey != null) {
+                            plaintextPayload = controlChannelCrypto.decryptControlMessage(
+                                    wirePayload, peerClassDPublicKey);
+                            decryptedCopy = true;
+                            boolean newlyEncrypted = !controlChannelEncrypted || !controlChannelEncryptedRxObserved;
+                            controlChannelEncrypted = true;
+                            controlChannelEncryptedRxObserved = true;
+                            encryptedControlMessagesRx++;
+                            if (newlyEncrypted) {
+                                events.add(new Event(
+                                        EventKind.CONTROL_MESSAGE_RX,
+                                        "Control channel SecMP v2 encryption ACTIVE (verified with Watch Class-D key)"));
+                            }
+                        } else {
+                            plaintextPayload = controlChannelCrypto.decryptControlMessageUnverified(wirePayload);
+                            decryptedCopy = true;
+                            controlChannelEncryptedRxObserved = true;
+                            controlChannelPeerEncryptingMissingPeerKey = true;
+                            encryptedControlMessagesRx++;
+                            if (!controlChannelMissingKeyDiagnosticLogged) {
+                                controlChannelMissingKeyDiagnosticLogged = true;
+                                events.add(new Event(
+                                        EventKind.CONTROL_MESSAGE_RX,
+                                        "CONTROL_CHANNEL_PEER_KEY_MISSING: Decrypted Watch SecMP v2 control frame with local Class-D key (signer unverified), but Watch Class-D public key was not saved during pre-fix pairing; suppressing plaintext replies — re-pair once with this build to persist Watch Class-D key"));
+                            }
+                        }
+                    } catch (Exception decryptFailure) {
+                        encryptedControlDecryptFailures++;
+                        events.add(new Event(
+                                EventKind.UNKNOWN_FRAME_OBSERVED,
+                                String.format(
+                                        Locale.US,
+                                        "Control SecMP v2 decrypt failed (%s): bytes=%d hasPeerKey=%s",
+                                        safeExceptionReason(decryptFailure),
+                                        wirePayload.length,
+                                        peerClassDPublicKey != null)));
+                        continue;
+                    }
+                }
+                IdsControlChannelCodec.Message msg = null;
+                try {
+                    msg = IdsControlChannelWireCodec.decodePayloadLegacyLenient(plaintextPayload);
+                    controlMessagesRx++;
+                    if (msg instanceof IdsControlChannelCodec.HelloMessage hello) {
+                        recordPeerHello(hello, false, nowMs, outbound, events);
+                    } else if (msg instanceof IdsControlChannelCodec.SetupChannelMessage setup) {
+                        handleSetupChannelMessage(setup, nowMs, outbound, events);
+                    } else if (msg instanceof IdsControlChannelCodec.GenericControlMessage generic) {
+                        handleGenericControlMessage(generic, outbound, events);
+                    } else {
+                        events.add(new Event(
+                                EventKind.CONTROL_MESSAGE_RX,
+                                "Control msg type=" + IdsControlChannelCodec.typeName(msg.type)));
+                    }
+                } catch (RuntimeException decodePayloadFailure) {
                     events.add(new Event(
-                            EventKind.CONTROL_MESSAGE_RX,
-                            "Control msg type=" + IdsControlChannelCodec.typeName(msg.type)));
+                            EventKind.UNKNOWN_FRAME_OBSERVED,
+                            String.format(
+                                    Locale.US,
+                                    "Control payload decode failed (%s): bytes=%d decrypted=%s",
+                                    safeExceptionReason(decodePayloadFailure),
+                                    plaintextPayload.length,
+                                    decryptedCopy)));
+                } finally {
+                    if (msg != null && msg != peerHello) {
+                        msg.destroy();
+                    }
+                    if (decryptedCopy) {
+                        Arrays.fill(plaintextPayload, (byte) 0);
+                    }
                 }
             }
         } finally {
-            for (IdsControlChannelCodec.Message msg : messages) {
-                if (msg != peerHello) {
-                    msg.destroy();
-                }
+            for (byte[] wirePayload : rawFrames) {
+                Arrays.fill(wirePayload, (byte) 0);
             }
         }
+    }
+
+    private static boolean isSecMpV2ControlFrame(byte[] wirePayload) {
+        return IdsSecMpV2Codec.looksLikeCapsule(wirePayload)
+                && !IdsControlChannelWireCodec.isValidPlaintextSetupChannel(wirePayload);
     }
 
     private void recordPeerHello(
@@ -1634,7 +1854,10 @@ public final class IdsUtunSession implements AutoCloseable {
                         hello.capabilityFlags,
                         hello.serviceMinCompatibilityVersion,
                         bareFrame)));
-        if (!bareFrame && controlTcpEstablished && (!localHelloSent || !localHelloMatchedPeer)) {
+        if (!bareFrame
+                && controlTcpEstablished
+                && !controlChannelPeerEncryptingMissingPeerKey
+                && (!localHelloSent || !localHelloMatchedPeer)) {
             sendLocalHello(this.peerHello, nowMs, outbound, events);
         }
         helloCompletedAtMs = nowMs;
@@ -1645,14 +1868,18 @@ public final class IdsUtunSession implements AutoCloseable {
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
-        if (controlStream == null || controlStream.state() != Ipv6TcpStream.State.ESTABLISHED) {
+        if (controlStream == null
+                || controlStream.state() != Ipv6TcpStream.State.ESTABLISHED
+                || controlChannelPeerEncryptingMissingPeerKey) {
             return;
         }
         IdsControlChannelCodec.HelloMessage localHello = buildPeerCompatibleHello(peer);
-        byte[] framed = null;
+        byte[] payload = null;
         try {
-            framed = IdsControlChannelCodec.encodeFramed(localHello);
-            addEncodedTcpPackets(controlStream.send(framed), outbound);
+            payload = IdsControlChannelCodec.encodePayload(localHello);
+            if (!sendControlPayload(payload, outbound, events)) {
+                return;
+            }
             localHelloSent = true;
             if (peer != null) {
                 localHelloMatchedPeer = true;
@@ -1664,7 +1891,7 @@ public final class IdsUtunSession implements AutoCloseable {
                     EventKind.LOCAL_HELLO_SENT,
                     String.format(
                             Locale.US,
-                            "ctrlVer=%s ios=%s(%s) model=%s pairingProto=%d compat=%d..%d capFlags=0x%X svcMin=%d matchedPeer=%s",
+                            "ctrlVer=%s ios=%s(%s) model=%s pairingProto=%d compat=%d..%d capFlags=0x%X svcMin=%d matchedPeer=%s encrypted=%s",
                             localHello.controlChannelVersion,
                             localHello.productVersion,
                             localHello.productBuildVersion,
@@ -1674,10 +1901,11 @@ public final class IdsUtunSession implements AutoCloseable {
                             localHello.maxCompatibilityVersion,
                             localHello.capabilityFlags,
                             localHello.serviceMinCompatibilityVersion,
-                            peer != null)));
+                            peer != null,
+                            controlChannelEncrypted)));
         } finally {
-            if (framed != null) {
-                Arrays.fill(framed, (byte) 0);
+            if (payload != null) {
+                Arrays.fill(payload, (byte) 0);
             }
             localHello.destroy();
         }
@@ -1843,6 +2071,10 @@ public final class IdsUtunSession implements AutoCloseable {
                         setup.service,
                         setup.name)));
 
+        if (controlChannelPeerEncryptingMissingPeerKey) {
+            return;
+        }
+
         if (isReply) {
             DataLane lane = lanesByLocalGuid.get(setup.forLocalGuid);
             lane.remotePort = setup.localPort;
@@ -1902,16 +2134,17 @@ public final class IdsUtunSession implements AutoCloseable {
                 setup.service,
                 setup.name,
                 setup.directFlags);
-        sendControlMessage(reply, outbound);
+        sendControlMessage(reply, outbound, events);
         events.add(new Event(
                 EventKind.SETUP_CHANNEL_SENT,
                 String.format(
                         Locale.US,
-                        "reply localPort=%d remotePort=%d service=%s name=%s",
+                        "reply localPort=%d remotePort=%d service=%s name=%s encrypted=%s",
                         lane.localPort,
                         lane.remotePort,
                         lane.service,
-                        lane.name)));
+                        lane.name,
+                        controlChannelEncrypted)));
     }
 
     private void sendProactiveSetupChannel(
@@ -1923,6 +2156,7 @@ public final class IdsUtunSession implements AutoCloseable {
             List<Event> events) {
         if (controlStream == null
                 || controlStream.state() != Ipv6TcpStream.State.ESTABLISHED
+                || controlChannelPeerEncryptingMissingPeerKey
                 || dataLanes.size() >= MAX_DATA_LANES) {
             return;
         }
@@ -1950,34 +2184,78 @@ public final class IdsUtunSession implements AutoCloseable {
                 service,
                 name,
                 null);
-        sendControlMessage(req, outbound);
+        sendControlMessage(req, outbound, events);
         events.add(new Event(
                 EventKind.SETUP_CHANNEL_SENT,
                 String.format(
                         Locale.US,
-                        "request localPort=%d service=%s name=%s",
+                        "request localPort=%d service=%s name=%s encrypted=%s",
                         localPort,
                         service,
-                        name)));
+                        name,
+                        controlChannelEncrypted)));
     }
 
-    private void sendControlMessage(IdsControlChannelCodec.Message message, List<byte[]> outbound) {
-        byte[] framed = null;
+    private void sendControlMessage(
+            IdsControlChannelCodec.Message message,
+            List<byte[]> outbound,
+            List<Event> events) {
+        byte[] payload = null;
         try {
-            if (controlStream != null && controlStream.state() == Ipv6TcpStream.State.ESTABLISHED) {
-                framed = IdsControlChannelCodec.encodeFramed(message);
-                addEncodedTcpPackets(controlStream.send(framed), outbound);
-            }
+            payload = IdsControlChannelCodec.encodePayload(message);
+            sendControlPayload(payload, outbound, events);
         } finally {
-            if (framed != null) {
-                Arrays.fill(framed, (byte) 0);
+            if (payload != null) {
+                Arrays.fill(payload, (byte) 0);
             }
             message.destroy();
         }
     }
 
+    private boolean sendControlPayload(
+            byte[] plaintextPayload,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (controlStream == null
+                || controlStream.state() != Ipv6TcpStream.State.ESTABLISHED
+                || controlChannelPeerEncryptingMissingPeerKey
+                || plaintextPayload == null
+                || plaintextPayload.length == 0) {
+            return false;
+        }
+        byte[] wirePayload = plaintextPayload;
+        byte[] encrypted = null;
+        byte[] framed = null;
+        try {
+            if (controlChannelEncrypted) {
+                if (controlChannelCrypto == null || peerClassDPublicKey == null) {
+                    return false;
+                }
+                encrypted = controlChannelCrypto.encryptControlMessage(plaintextPayload, peerClassDPublicKey);
+                wirePayload = encrypted;
+                encryptedControlMessagesTx++;
+            }
+            framed = IdsControlChannelCodec.framePayload(wirePayload);
+            addEncodedTcpPackets(controlStream.send(framed), outbound);
+            return true;
+        } catch (Exception encryptFailure) {
+            events.add(new Event(
+                    EventKind.UNKNOWN_FRAME_OBSERVED,
+                    "Control SecMP v2 encrypt failed (" + safeExceptionReason(encryptFailure) + ")"));
+            return false;
+        } finally {
+            if (encrypted != null) {
+                Arrays.fill(encrypted, (byte) 0);
+            }
+            if (framed != null) {
+                Arrays.fill(framed, (byte) 0);
+            }
+        }
+    }
+
     private void handleGenericControlMessage(
             IdsControlChannelCodec.GenericControlMessage generic,
+            List<byte[]> outbound,
             List<Event> events) {
         String name = IdsControlChannelCodec.typeName(generic.type);
         if (generic.type == IdsControlChannelCodec.TYPE_CLOSE_CHANNEL && generic.rawPayload.length > 1) {
@@ -2036,18 +2314,61 @@ public final class IdsUtunSession implements AutoCloseable {
                             channelName)));
             return;
         }
-        if (generic.type == IdsControlChannelCodec.TYPE_ENCRYPT_CONTROL_CHANNEL && generic.rawPayload.length >= 2) {
-            int flags = generic.rawPayload[1] & 0xFF;
-            encryptControlChannelRxFlags = flags;
+        if (generic.type == IdsControlChannelCodec.TYPE_OTR_NEGOTIATION && generic.rawPayload.length >= 7) {
+            byte[] raw = generic.rawPayload;
+            long count = readU32(raw, 1);
+            int tokenLen = readU16(raw, 5);
+            String token = (tokenLen > 0 && 7 + tokenLen <= raw.length)
+                    ? sanitizeAsciiLabel(raw, 7, tokenLen)
+                    : "none";
+            int dataBytes = Math.max(0, raw.length - 7 - Math.min(tokenLen, Math.max(0, raw.length - 7)));
             events.add(new Event(
                     EventKind.CONTROL_MESSAGE_RX,
                     String.format(
                             Locale.US,
-                            "type=%s flags=0x%02X peerPairedLocally=%s peerPairedRemotely=%s bytes=%d",
+                            "type=%s(0x%02X) count=%d token=%s dataBytes=%d bytes=%d",
+                            name,
+                            generic.type,
+                            count,
+                            token,
+                            dataBytes,
+                            raw.length)));
+            return;
+        }
+        if (generic.type == IdsControlChannelCodec.TYPE_ENCRYPT_CONTROL_CHANNEL && generic.rawPayload.length >= 2) {
+            int flags = generic.rawPayload[1] & 0xFF;
+            encryptControlChannelRxFlags = flags;
+            boolean peerPairedLocally = (flags & 0x01) != 0;
+            boolean peerPairedRemotely = (flags & 0x02) != 0;
+            boolean canEncrypt = controlChannelCrypto != null && peerClassDPublicKey != null;
+            boolean switchedToEncrypted = false;
+            boolean sentAck = false;
+            if (!controlChannelEncrypted && canEncrypt) {
+                if ((flags & 0x03) == 0x03) {
+                    controlChannelEncrypted = true;
+                    switchedToEncrypted = true;
+                } else if (peerPairedLocally && reconnectMode) {
+                    // Match identityservicesd: reply {0x0B, 0x03} in plaintext when both sides are
+                    // already paired on reconnect; the peer then resets TCP 1024 and sends SecMP v2
+                    // frames, which processControlStreamBytes auto-detects and activates encryption on.
+                    byte[] ackFlags = new byte[]{
+                            (byte) IdsControlChannelCodec.TYPE_ENCRYPT_CONTROL_CHANNEL,
+                            0x03
+                    };
+                    sentAck = sendControlPayload(ackFlags, outbound, events);
+                }
+            }
+            events.add(new Event(
+                    EventKind.CONTROL_MESSAGE_RX,
+                    String.format(
+                            Locale.US,
+                            "type=%s flags=0x%02X peerPairedLocally=%s peerPairedRemotely=%s sentAck=%s switchedToEncrypted=%s bytes=%d",
                             name,
                             flags,
-                            (flags & 0x01) != 0,
-                            (flags & 0x02) != 0,
+                            peerPairedLocally,
+                            peerPairedRemotely,
+                            sentAck,
+                            switchedToEncrypted,
                             generic.rawPayload.length)));
             return;
         }
@@ -2181,6 +2502,13 @@ public final class IdsUtunSession implements AutoCloseable {
 
     private long preferredHandshakeVersion() {
         if (peerHello != null && "5".equals(peerHello.controlChannelVersion)) {
+            return 4L;
+        }
+        if (peerHello == null
+                && (strategyWireId == 2
+                        || (expectedPeerBuildVersion != null
+                                && (expectedPeerBuildVersion.startsWith("16")
+                                        || expectedPeerBuildVersion.startsWith("17"))))) {
             return 4L;
         }
         return 1L;
@@ -3158,14 +3486,54 @@ public final class IdsUtunSession implements AutoCloseable {
                 return;
             }
             if (cmd == IdsDeviceInfoExchange.RESPONSE_DEVICE_INFO) {
-                boolean success = Boolean.TRUE.equals(map.get("success"));
+                boolean success = Boolean.TRUE.equals(map.get("success"))
+                        || (!map.containsKey("success") && map.containsKey("encryption-key"));
+                boolean capturedClassD = false;
+                boolean capturedClassC = false;
+                boolean capturedClassA = false;
                 if (success) {
                     peerDeviceInfoReceived = true;
+                    if (map.get("identifier") instanceof String peerId && !peerId.isBlank()) {
+                        try {
+                            observedPeerIdsDeviceId = IdsDeviceIdentifier.canonical(peerId);
+                        } catch (IllegalArgumentException ignored) {
+                            // Keep previously observed peer identifier if legacy format differs.
+                        }
+                    }
+                    byte[] dKey = decodePeerMpPublicKeyOrNull(map.get("encryption-key"));
+                    if (dKey != null) {
+                        if (peerClassDPublicKey != null) {
+                            Arrays.fill(peerClassDPublicKey, (byte) 0);
+                        }
+                        peerClassDPublicKey = dKey;
+                        capturedClassD = true;
+                    }
+                    byte[] cKey = decodePeerMpPublicKeyOrNull(map.get("encryption-class-c-key"));
+                    if (cKey != null) {
+                        if (peerClassCPublicKey != null) {
+                            Arrays.fill(peerClassCPublicKey, (byte) 0);
+                        }
+                        peerClassCPublicKey = cKey;
+                        capturedClassC = true;
+                    }
+                    byte[] aKey = decodePeerMpPublicKeyOrNull(map.get("encryption-class-a-key"));
+                    if (aKey != null) {
+                        if (peerClassAPublicKey != null) {
+                            Arrays.fill(peerClassAPublicKey, (byte) 0);
+                        }
+                        peerClassAPublicKey = aKey;
+                        capturedClassA = true;
+                    }
                 }
                 events.add(new Event(
                         EventKind.IDS_DEVICE_INFO_RX,
-                        "Received idscredentials RESPONSE_DEVICE_INFO (cmd=12) success=" + success
-                                + "; keys logged=false"));
+                        String.format(
+                                Locale.US,
+                                "Received idscredentials RESPONSE_DEVICE_INFO (cmd=12) success=%s hasClassD=%s hasClassC=%s hasClassA=%s; keys logged=false",
+                                success,
+                                capturedClassD,
+                                capturedClassC,
+                                capturedClassA)));
                 return;
             }
             if (cmd == IdsRemoteAccountExchange.FETCH_REQUEST || cmd == IdsRemoteAccountExchange.SYNC_REQUEST) {
@@ -3185,6 +3553,29 @@ public final class IdsUtunSession implements AutoCloseable {
                     "idscredentials decode skipped: " + safeExceptionReason(malformed)));
         } finally {
             IdsMessageProtectionIdentity.wipeValues(decoded);
+        }
+    }
+
+    private static byte[] decodePeerMpPublicKeyOrNull(Object value) {
+        byte[] key = null;
+        try {
+            if (value instanceof byte[] bytes) {
+                key = bytes.clone();
+            } else if (value instanceof String text && text.length() <= 8192) {
+                key = java.util.Base64.getDecoder().decode(text);
+            } else {
+                return null;
+            }
+            IdsMessageProtectionIdentity.validatePublic(key);
+            byte[] validated = key;
+            key = null;
+            return validated;
+        } catch (RuntimeException invalid) {
+            return null;
+        } finally {
+            if (key != null) {
+                Arrays.fill(key, (byte) 0);
+            }
         }
     }
 

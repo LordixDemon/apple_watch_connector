@@ -45,6 +45,24 @@ public final class LinuxIdentityStoreTest {
                 reject(() -> new LinuxIdentityStore(mismatched, new SecureRandom()).idsPublicBundle());
                 if (mismatched.contains("ids-installation.sealed")) throw new AssertionError("Mismatched keys accepted");
             }
+            LinuxIdentityStore cryptoStore = new LinuxIdentityStore(fresh, new SecureRandom());
+            IdsControlChannelCrypto ctrlCrypto = cryptoStore.controlChannelCrypto();
+            try (var watch = IdsMessageProtectionIdentity.generate(new SecureRandom())) {
+                byte[] phoneBundle = cryptoStore.idsPublicBundle();
+                byte[] phoneClassDPub = IdsMessageProtectionIdentity.parsePublicBundle(phoneBundle).get("D");
+                byte[] sample = new byte[]{0x01, 0x00, 0x01, '5', 0x00, 0x08, 'W', 'a', 't', 'c', 'h', ' ', 'O', 'S'};
+                byte[] fromWatch = watch.encryptClassD(sample, phoneClassDPub, new SecureRandom());
+                if (!Arrays.equals(sample, ctrlCrypto.decryptControlMessage(fromWatch, watch.publicClassD()))) {
+                    throw new AssertionError("Control channel Class-D verified decrypt mismatch");
+                }
+                if (!Arrays.equals(sample, ctrlCrypto.decryptControlMessageUnverified(fromWatch))) {
+                    throw new AssertionError("Control channel Class-D unverified decrypt mismatch");
+                }
+                byte[] toWatch = ctrlCrypto.encryptControlMessage(sample, watch.publicClassD());
+                if (!Arrays.equals(sample, watch.decryptClassD(toWatch, phoneClassDPub))) {
+                    throw new AssertionError("Control channel Class-D encrypt mismatch");
+                }
+            }
             System.out.println("Linux installation identity: PASS");
         } finally {
             try (var paths = Files.walk(root)) {

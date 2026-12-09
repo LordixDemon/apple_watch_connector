@@ -560,6 +560,22 @@ public final class PairingSessionRecord {
             byte[] updatedStrategyExtension) {
         return withLegacyProgress(
                 targetState,
+                updatedLinkKind,
+                updatedProductType,
+                updatedBuildVersion,
+                null,
+                updatedStrategyExtension);
+    }
+
+    public PairingSessionRecord withLegacyProgress(
+            DurableState targetState,
+            IdsLinkKind updatedLinkKind,
+            String updatedProductType,
+            String updatedBuildVersion,
+            String updatedIdsDeviceId,
+            byte[] updatedStrategyExtension) {
+        return withLegacyProgress(
+                targetState,
                 addressesConfirmed,
                 idsAuthConsumed,
                 localRole,
@@ -571,7 +587,7 @@ public final class PairingSessionRecord {
                 responderClassDAddress,
                 initiatorClassCAddress,
                 responderClassCAddress,
-                idsDeviceId,
+                updatedIdsDeviceId != null && !updatedIdsDeviceId.isBlank() ? updatedIdsDeviceId : idsDeviceId,
                 deviceName,
                 updatedBuildVersion,
                 updatedProductType,
@@ -650,7 +666,7 @@ public final class PairingSessionRecord {
         if (targetState == null || targetState.wireValue() < DurableState.SMP_BONDED_RAW.wireValue()) {
             throw new IllegalArgumentException("Legacy progress state must be >= SMP_BONDED_RAW");
         }
-        return new PairingSessionRecord(
+        PairingSessionRecord next = new PairingSessionRecord(
                 generationUuid,
                 targetState,
                 Math.addExact(transitionCounter, 1),
@@ -689,7 +705,22 @@ public final class PairingSessionRecord {
                 smpEdiv,
                 smpRand,
                 updatedStrategyExtension != null ? updatedStrategyExtension : strategyExtension,
-                true);
+                false);
+        next.observedSetupEvidence =
+                observedSetupEvidence || targetState.wireValue() >= DurableState.ACTIVATION_CONFIRMED.wireValue();
+        boolean hasPeerKeys = false;
+        if (updatedStrategyExtension != null
+                && targetState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue()) {
+            try (LegacyIdsPeerKeysCodec.PeerKeys parsedKeys =
+                         LegacyIdsPeerKeysCodec.decodeOrNull(updatedStrategyExtension)) {
+                hasPeerKeys = parsedKeys != null;
+            }
+        }
+        next.idsDeviceInfoExchanged =
+                (idsDeviceInfoExchanged && targetState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue())
+                        || hasPeerKeys;
+        next.validate();
+        return next;
     }
 
     void validate() {

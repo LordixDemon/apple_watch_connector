@@ -108,6 +108,46 @@ final class LinuxIdentityStore {
         } finally { Arrays.fill(record, (byte) 0); }
     }
 
+    byte[] encryptControlChannel(byte[] plaintext, byte[] peerClassDPublicKey) throws Exception {
+        byte[] record = secrets.load(IDS_RECORD);
+        try (IdsMessageProtectionIdentity identity = openIdsIdentity(record)) {
+            return identity.encryptClassD(plaintext, peerClassDPublicKey, random);
+        } finally { Arrays.fill(record, (byte) 0); }
+    }
+
+    byte[] decryptControlChannel(byte[] encrypted, byte[] peerClassDPublicKey) throws Exception {
+        byte[] record = secrets.load(IDS_RECORD);
+        try (IdsMessageProtectionIdentity identity = openIdsIdentity(record)) {
+            return identity.decryptClassD(encrypted, peerClassDPublicKey);
+        } finally { Arrays.fill(record, (byte) 0); }
+    }
+
+    byte[] decryptControlChannelUnverified(byte[] encrypted) throws Exception {
+        byte[] record = secrets.load(IDS_RECORD);
+        try (IdsMessageProtectionIdentity identity = openIdsIdentity(record)) {
+            return identity.decryptClassDWithoutPeerKey(encrypted);
+        } finally { Arrays.fill(record, (byte) 0); }
+    }
+
+    IdsControlChannelCrypto controlChannelCrypto() {
+        return new IdsControlChannelCrypto() {
+            @Override
+            public byte[] encryptControlMessage(byte[] plaintext, byte[] peerClassDPublicKey) throws Exception {
+                return encryptControlChannel(plaintext, peerClassDPublicKey);
+            }
+
+            @Override
+            public byte[] decryptControlMessage(byte[] encrypted, byte[] peerClassDPublicKey) throws Exception {
+                return decryptControlChannel(encrypted, peerClassDPublicKey);
+            }
+
+            @Override
+            public byte[] decryptControlMessageUnverified(byte[] encrypted) throws Exception {
+                return decryptControlChannelUnverified(encrypted);
+            }
+        };
+    }
+
     private static IdsMessageProtectionIdentity openIdsIdentity(byte[] record) throws Exception {
         if (record.length < 16 || record.length > 96 * 1024) throw new IOException("Invalid IDS installation record");
         ByteBuffer input = ByteBuffer.wrap(record);

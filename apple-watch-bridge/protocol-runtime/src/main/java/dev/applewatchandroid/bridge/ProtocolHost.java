@@ -403,6 +403,7 @@ class ProtocolHost {
         PENDING_FORCE_SETUP_OBSERVED.set(false);
         PENDING_RETRY_ACTIVATION.set(false);
         healthPullHandler = null;
+        controlChannelCrypto = null;
     }
 
     /**
@@ -496,6 +497,7 @@ class ProtocolHost {
     }
 
     private static volatile Runnable healthPullHandler;
+    private static volatile IdsControlChannelCrypto controlChannelCrypto;
 
     static void setHealthPullHandler(Runnable handler) {
         healthPullHandler = handler;
@@ -506,6 +508,14 @@ class ProtocolHost {
         if (handler != null) {
             handler.run();
         }
+    }
+
+    static void setControlChannelCrypto(IdsControlChannelCrypto crypto) {
+        controlChannelCrypto = crypto;
+    }
+
+    static IdsControlChannelCrypto controlChannelCrypto() {
+        return controlChannelCrypto;
     }
 
 }

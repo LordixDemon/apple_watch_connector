@@ -192,6 +192,93 @@ public final class PairingSessionRecordLegacyTest {
                 "--acknowledge-target", HalHostArguments.TARGET, "--strategies=4,4"}));
     }
 
+    @Test
+    public void legacyWithProgressSetsObservedSetupEvidenceAndPersistsPeerKeys() throws Exception {
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        byte[] bond = BluetoothBondSecretRecord.encode(
+                1, new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, (byte) 0xC1},
+                1, new byte[]{0x11, 0x12, 0x13, 0x14, 0x15, (byte) 0xC2},
+                1, new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC3},
+                randomBytes16(1), randomBytes16(2), randomBytes16(3), 16);
+        try (IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng)) {
+            String peerIdsUuid = UUID.randomUUID().toString().toUpperCase();
+            byte[] peerKeysExt = LegacyIdsPeerKeysCodec.encode(
+                    watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(), peerIdsUuid);
+            PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                    randomBytes16(11),
+                    PairingStrategyId.SEQUENTIAL_S2,
+                    IdsLinkKind.IDS_BT_LINK,
+                    bond,
+                    true,
+                    0,
+                    new byte[8],
+                    "Apple Watch (Legacy S2)",
+                    "5.3",
+                    "Watch3,4",
+                    UUID.randomUUID().toString(),
+                    UUID.randomUUID().toString(),
+                    UUID.randomUUID().toString(),
+                    null);
+            PairingSessionRecord withKeys = null;
+            PairingSessionRecord activated = null;
+            PairingSessionRecord synced = null;
+            PairingSessionRecord reparsed = null;
+            byte[] serialized = null;
+            try {
+                assertFalse(base.hasObservedSetupEvidence());
+                withKeys = base.withLegacyProgress(
+                        PairingSessionRecord.DurableState.IDS_CONTROL_READY,
+                        IdsLinkKind.IDS_BT_LINK,
+                        "Watch3,4",
+                        "16U569",
+                        peerIdsUuid,
+                        peerKeysExt);
+                assertFalse(withKeys.hasObservedSetupEvidence());
+                assertEquals(peerIdsUuid, withKeys.peerIdsDeviceId());
+                assertArrayEquals(peerKeysExt, withKeys.strategyExtension());
+
+                activated = withKeys.withLegacyProgress(
+                        PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                        IdsLinkKind.IDS_BT_LINK,
+                        "Watch3,4",
+                        "16U569",
+                        null,
+                        null);
+                assertTrue("Legacy ACTIVATION_CONFIRMED must mark observedSetupEvidence to prevent reconnect downgrade",
+                        activated.hasObservedSetupEvidence());
+                assertArrayEquals("Peer keys must survive subsequent state transitions",
+                        peerKeysExt, activated.strategyExtension());
+
+                synced = activated.withLegacyProgress(
+                        PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE,
+                        IdsLinkKind.IDS_BT_LINK,
+                        "Watch3,4",
+                        "16U569",
+                        null,
+                        null);
+                serialized = synced.serialize();
+                reparsed = PairingSessionRecord.parse(serialized);
+                assertEquals(PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE, reparsed.state());
+                assertTrue(reparsed.hasObservedSetupEvidence());
+                assertEquals(peerIdsUuid, reparsed.peerIdsDeviceId());
+                try (LegacyIdsPeerKeysCodec.PeerKeys decoded =
+                             LegacyIdsPeerKeysCodec.decodeOrNull(reparsed.strategyExtension())) {
+                    assertNotNull(decoded);
+                    assertArrayEquals(watchId.publicClassD(), decoded.copyClassDPublicKey());
+                }
+            } finally {
+                base.destroy();
+                if (withKeys != null) withKeys.destroy();
+                if (activated != null) activated.destroy();
+                if (synced != null) synced.destroy();
+                if (reparsed != null) reparsed.destroy();
+                if (serialized != null) Arrays.fill(serialized, (byte) 0);
+                Arrays.fill(peerKeysExt, (byte) 0);
+                Arrays.fill(bond, (byte) 0);
+            }
+        }
+    }
+
     private static void putU16String(ByteBuffer buf, String value) {
         byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         buf.putShort((short) bytes.length);

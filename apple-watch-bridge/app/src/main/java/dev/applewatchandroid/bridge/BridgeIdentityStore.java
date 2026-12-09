@@ -156,6 +156,51 @@ final class BridgeIdentityStore {
             } finally { wipe(sealed); }
         }
     }
+    byte[] encryptControlChannel(byte[] plaintext, byte[] peerClassDPublicKey) throws Exception {
+        synchronized (FILE_LOCK) {
+            byte[] sealed = readBoundedFile(new File(getFilesDir(), "ids-message-protection.v1.aesgcm"), 32 * 1024);
+            try (var identity = IdsMessageProtectionIdentity.open(sealed,
+                    getOrCreateEncryptionKey("apple-watch-bridge.ids-message-protection.v1"))) {
+                return identity.encryptClassD(plaintext, peerClassDPublicKey, new java.security.SecureRandom());
+            } finally { wipe(sealed); }
+        }
+    }
+    byte[] decryptControlChannel(byte[] encrypted, byte[] peerClassDPublicKey) throws Exception {
+        synchronized (FILE_LOCK) {
+            byte[] sealed = readBoundedFile(new File(getFilesDir(), "ids-message-protection.v1.aesgcm"), 32 * 1024);
+            try (var identity = IdsMessageProtectionIdentity.open(sealed,
+                    getOrCreateEncryptionKey("apple-watch-bridge.ids-message-protection.v1"))) {
+                return identity.decryptClassD(encrypted, peerClassDPublicKey);
+            } finally { wipe(sealed); }
+        }
+    }
+    byte[] decryptControlChannelUnverified(byte[] encrypted) throws Exception {
+        synchronized (FILE_LOCK) {
+            byte[] sealed = readBoundedFile(new File(getFilesDir(), "ids-message-protection.v1.aesgcm"), 32 * 1024);
+            try (var identity = IdsMessageProtectionIdentity.open(sealed,
+                    getOrCreateEncryptionKey("apple-watch-bridge.ids-message-protection.v1"))) {
+                return identity.decryptClassDWithoutPeerKey(encrypted);
+            } finally { wipe(sealed); }
+        }
+    }
+    IdsControlChannelCrypto controlChannelCrypto() {
+        return new IdsControlChannelCrypto() {
+            @Override
+            public byte[] encryptControlMessage(byte[] plaintext, byte[] peerClassDPublicKey) throws Exception {
+                return encryptControlChannel(plaintext, peerClassDPublicKey);
+            }
+
+            @Override
+            public byte[] decryptControlMessage(byte[] encrypted, byte[] peerClassDPublicKey) throws Exception {
+                return decryptControlChannel(encrypted, peerClassDPublicKey);
+            }
+
+            @Override
+            public byte[] decryptControlMessageUnverified(byte[] encrypted) throws Exception {
+                return decryptControlChannelUnverified(encrypted);
+            }
+        };
+    }
     String idsIdentifier() throws Exception {
         synchronized (FILE_LOCK) { return loadOrCreateIdsDeviceIdentifier(); }
     }

@@ -1,6 +1,7 @@
 package dev.applewatchandroid.bridge.strategy;
 
 import dev.applewatchandroid.bridge.BridgeCoreCodecs;
+import dev.applewatchandroid.bridge.IdsControlChannelCrypto;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
 import dev.applewatchandroid.bridge.transport.HciTransport;
 import dev.applewatchandroid.bridge.transport.L2capChannelMux;
@@ -42,6 +43,7 @@ public final class StrategySessionContext implements AutoCloseable {
     private final long postSmpWindowMs;
     private byte[] opticalOobKey16;
     private byte[] localIdsPublicBundle;
+    private final IdsControlChannelCrypto controlChannelCrypto;
     private BridgeCoreCodecs.LegacyS3NormalLinkHandoff legacyS3Handoff;
     private boolean closed;
 
@@ -106,6 +108,50 @@ public final class StrategySessionContext implements AutoCloseable {
             long pinInputTimeoutMs,
             long btClTimeoutMs,
             long postSmpWindowMs) {
+        this(
+                requestedStrategy,
+                transport,
+                mux,
+                persistence,
+                ui,
+                config,
+                random,
+                opticalOobKey16,
+                localIdsPublicBundle,
+                null,
+                productType,
+                watchOsVersion,
+                localIdsDeviceUuid,
+                bluetoothCbUuid,
+                nrUuid,
+                gattTimeoutMs,
+                smpResponseTimeoutMs,
+                pinInputTimeoutMs,
+                btClTimeoutMs,
+                postSmpWindowMs);
+    }
+
+    public StrategySessionContext(
+            PairingStrategyId requestedStrategy,
+            HciTransport transport,
+            L2capChannelMux mux,
+            PersistencePort persistence,
+            UiPromptPort ui,
+            SessionConfig config,
+            SecureRandom random,
+            byte[] opticalOobKey16,
+            byte[] localIdsPublicBundle,
+            IdsControlChannelCrypto controlChannelCrypto,
+            String productType,
+            String watchOsVersion,
+            String localIdsDeviceUuid,
+            String bluetoothCbUuid,
+            String nrUuid,
+            long gattTimeoutMs,
+            long smpResponseTimeoutMs,
+            long pinInputTimeoutMs,
+            long btClTimeoutMs,
+            long postSmpWindowMs) {
         this.requestedStrategy = Objects.requireNonNull(requestedStrategy, "requestedStrategy");
         this.transport = Objects.requireNonNull(transport, "transport");
         this.mux = Objects.requireNonNull(mux, "mux");
@@ -122,6 +168,7 @@ public final class StrategySessionContext implements AutoCloseable {
         if (localIdsPublicBundle != null && localIdsPublicBundle.length > 0) {
             this.localIdsPublicBundle = localIdsPublicBundle.clone();
         }
+        this.controlChannelCrypto = controlChannelCrypto;
         this.productType = productType;
         this.watchOsVersion = watchOsVersion;
         this.localIdsDeviceUuid = localIdsDeviceUuid != null && !localIdsDeviceUuid.isBlank()
@@ -181,6 +228,10 @@ public final class StrategySessionContext implements AutoCloseable {
             return null;
         }
         return localIdsPublicBundle.clone();
+    }
+
+    public IdsControlChannelCrypto controlChannelCrypto() {
+        return closed ? null : controlChannelCrypto;
     }
 
     public String productType() {

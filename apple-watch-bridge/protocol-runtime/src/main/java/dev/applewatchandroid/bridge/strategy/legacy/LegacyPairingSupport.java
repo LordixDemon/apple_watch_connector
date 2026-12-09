@@ -7,6 +7,7 @@ import dev.applewatchandroid.bridge.HostException;
 import dev.applewatchandroid.bridge.IdsControlChannelCodec;
 import dev.applewatchandroid.bridge.IdsUtunSession;
 import dev.applewatchandroid.bridge.LegacyActivationProxy;
+import dev.applewatchandroid.bridge.LegacyIdsPeerKeysCodec;
 import dev.applewatchandroid.bridge.PairingSessionRecord;
 import dev.applewatchandroid.bridge.spi.IdsLinkKind;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
@@ -266,6 +267,24 @@ public final class LegacyPairingSupport {
                 && workingRecord.state().ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal()
                 && workingRecord.state().ordinal() < PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE.ordinal();
         String expectedPeerBuild = ctx.watchOsVersion();
+        byte[] savedPeerClassDKey = null;
+        if (workingRecord != null) {
+            byte[] savedExtension = workingRecord.strategyExtension();
+            try (LegacyIdsPeerKeysCodec.PeerKeys savedKeys = LegacyIdsPeerKeysCodec.decodeOrNull(savedExtension)) {
+                if (savedKeys != null) {
+                    savedPeerClassDKey = savedKeys.copyClassDPublicKey();
+                }
+            } finally {
+                if (savedExtension != null) {
+                    Arrays.fill(savedExtension, (byte) 0);
+                }
+            }
+        }
+        boolean peerKeysPersisted = savedPeerClassDKey != null;
+        boolean expectEncryptedControl = reconnectMode
+                && workingRecord != null
+                && workingRecord.state() != null
+                && workingRecord.state().ordinal() >= PairingSessionRecord.DurableState.IS_PAIRED_COMMITTED.ordinal();
         ArrayDeque<byte[]> pendingOutbound = new ArrayDeque<>();
         try (IdsBtLinkTransport link = new IdsBtLinkTransport(ctx.mux(), channel);
              IdsUtunSession utun = IdsUtunSession.create(
@@ -278,6 +297,9 @@ public final class LegacyPairingSupport {
                      resumePostActivationSync,
                      expectedPeerBuild,
                      ctx.requestedStrategy().wireId(),
+                     ctx.controlChannelCrypto(),
+                     savedPeerClassDKey,
+                     expectEncryptedControl,
                      startMs);
              LegacyActivationProxy activationProxy = new LegacyActivationProxy()) {
             ctx.ui().attachActivationChallenge();
@@ -285,12 +307,14 @@ public final class LegacyPairingSupport {
             if (reconnectMode) {
                 ctx.ui().log(String.format(
                         Locale.US,
-                        "[EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S%d localCID=0x%04X remoteCID=0x%04X fcs=%s resumeSync=%s.",
+                        "[EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S%d localCID=0x%04X remoteCID=0x%04X fcs=%s resumeSync=%s hasCtrlCrypto=%s hasPeerClassDKey=%s.",
                         ctx.requestedStrategy().wireId(),
                         channel.localCid(),
                         channel.remoteCid(),
                         channel.fcs(),
-                        resumePostActivationSync));
+                        resumePostActivationSync,
+                        ctx.controlChannelCrypto() != null,
+                        savedPeerClassDKey != null));
             }
             try {
                 while (link.isOpen()) {
@@ -588,6 +612,7 @@ public final class LegacyPairingSupport {
                             && operationalMode
                             && !operationalReadyPublished
                             && !utun.bareLegacyHelloOnly()
+                            && !utun.controlChannelMissingPeerKey()
                             && utun.peerHello() != null
                             && utun.readyDataLaneCount() > 0) {
                         IdsControlChannelCodec.HelloMessage peer = utun.peerHello();
@@ -675,28 +700,44 @@ public final class LegacyPairingSupport {
 
                     // Coalesce encrypted disk persistence so 1-2s Keystore/disk writes never freeze
                     // active ERTM/TCP bursts; always flushed on idle quiet window, major Stage 3
-                    // completion milestones, and unconditionally in finally before closing.
+                    // completion milestones, Watch Class-D key capture, and unconditionally in finally.
                     if (workingRecord != null) {
                         PairingSessionRecord.DurableState desired = computeLegacyDurableState(utun, lastPersistedState);
-                        boolean majorMilestone = desired != null
-                                && desired.ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal();
+                        boolean needPeerKeysPersist = !peerKeysPersisted && utun.hasPeerClassDPublicKey();
+                        boolean stateChanged = desired != null && desired != lastPersistedState;
+                        boolean majorMilestone = needPeerKeysPersist
+                                || (desired != null
+                                        && desired.ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal());
                         boolean linkQuiescent = pendingOutbound.isEmpty()
                                 && link.ertmOutstandingCount() == 0
                                 && (now - lastTrafficMs) >= PERSIST_IDLE_QUIET_MS;
-                        if (desired != null && desired != lastPersistedState && (majorMilestone || linkQuiescent)) {
-                            PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                    ctx,
-                                    workingRecord,
-                                    desired,
-                                    utun.observedWatchProductType(),
-                                    utun.observedWatchBuildVersion());
-                            if (next != null) {
-                                if (ownsWorkingRecord) {
-                                    workingRecord.destroy();
+                        if ((stateChanged || needPeerKeysPersist) && (majorMilestone || linkQuiescent)) {
+                            byte[] peerKeysExt = needPeerKeysPersist ? utun.copyPeerIdsKeysExtension() : null;
+                            try {
+                                PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                        ctx,
+                                        workingRecord,
+                                        desired != null ? desired : lastPersistedState,
+                                        utun.observedWatchProductType(),
+                                        utun.observedWatchBuildVersion(),
+                                        utun.observedPeerIdsDeviceId(),
+                                        peerKeysExt);
+                                if (next != null) {
+                                    if (ownsWorkingRecord) {
+                                        workingRecord.destroy();
+                                    }
+                                    workingRecord = next;
+                                    ownsWorkingRecord = true;
+                                    lastPersistedState = next.state();
+                                    if (peerKeysExt != null) {
+                                        peerKeysPersisted = true;
+                                        ctx.ui().log("[EXPERIMENTAL LEGACY] Watch Class-D/C/A IDS public keys persisted in AWP2 session record; keys logged=false.");
+                                    }
                                 }
-                                workingRecord = next;
-                                ownsWorkingRecord = true;
-                                lastPersistedState = next.state();
+                            } finally {
+                                if (peerKeysExt != null) {
+                                    Arrays.fill(peerKeysExt, (byte) 0);
+                                }
                             }
                         }
                     }
@@ -721,20 +762,33 @@ public final class LegacyPairingSupport {
                 }
                 if (workingRecord != null) {
                     PairingSessionRecord.DurableState finalDesired = computeLegacyDurableState(utun, lastPersistedState);
-                    if (finalDesired != null && finalDesired != lastPersistedState) {
-                        PairingSessionRecord next = persistLegacyProgressIfAllowed(
-                                ctx,
-                                workingRecord,
-                                finalDesired,
-                                utun.observedWatchProductType(),
-                                utun.observedWatchBuildVersion());
-                        if (next != null) {
-                            if (ownsWorkingRecord) {
-                                workingRecord.destroy();
+                    boolean needFinalPeerKeys = !peerKeysPersisted && utun.hasPeerClassDPublicKey();
+                    if ((finalDesired != null && finalDesired != lastPersistedState) || needFinalPeerKeys) {
+                        byte[] peerKeysExt = needFinalPeerKeys ? utun.copyPeerIdsKeysExtension() : null;
+                        try {
+                            PairingSessionRecord next = persistLegacyProgressIfAllowed(
+                                    ctx,
+                                    workingRecord,
+                                    finalDesired != null ? finalDesired : lastPersistedState,
+                                    utun.observedWatchProductType(),
+                                    utun.observedWatchBuildVersion(),
+                                    utun.observedPeerIdsDeviceId(),
+                                    peerKeysExt);
+                            if (next != null) {
+                                if (ownsWorkingRecord) {
+                                    workingRecord.destroy();
+                                }
+                                workingRecord = next;
+                                ownsWorkingRecord = true;
+                                lastPersistedState = next.state();
+                                if (peerKeysExt != null) {
+                                    peerKeysPersisted = true;
+                                }
                             }
-                            workingRecord = next;
-                            ownsWorkingRecord = true;
-                            lastPersistedState = next.state();
+                        } finally {
+                            if (peerKeysExt != null) {
+                                Arrays.fill(peerKeysExt, (byte) 0);
+                            }
                         }
                     }
                 }
@@ -757,6 +811,9 @@ public final class LegacyPairingSupport {
             }
             if (localIdsBundle != null) {
                 Arrays.fill(localIdsBundle, (byte) 0);
+            }
+            if (savedPeerClassDKey != null) {
+                Arrays.fill(savedPeerClassDKey, (byte) 0);
             }
             if (ownsWorkingRecord && workingRecord != null) {
                 workingRecord.destroy();
@@ -900,12 +957,16 @@ public final class LegacyPairingSupport {
             PairingSessionRecord current,
             PairingSessionRecord.DurableState targetState,
             String observedProductType,
-            String observedBuildVersion) {
+            String observedBuildVersion,
+            String observedPeerIdsDeviceId,
+            byte[] peerIdsKeysExtension) {
         if (current == null || !current.isLegacyStrategy()) {
             return null;
         }
         PairingSessionRecord.DurableState nextState =
-                current.state().ordinal() >= targetState.ordinal() ? current.state() : targetState;
+                targetState == null || current.state().ordinal() >= targetState.ordinal()
+                        ? current.state()
+                        : targetState;
         PairingSessionRecord updated = null;
         try {
             updated = current.withLegacyProgress(
@@ -913,7 +974,8 @@ public final class LegacyPairingSupport {
                     IdsLinkKind.IDS_BT_LINK,
                     observedProductType,
                     observedBuildVersion,
-                    null);
+                    observedPeerIdsDeviceId,
+                    peerIdsKeysExtension);
             ctx.persistence().persistPairingSessionOrFail(updated);
             PairingSessionRecord retained = updated;
             updated = null;

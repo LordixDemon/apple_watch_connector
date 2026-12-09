@@ -79,6 +79,21 @@ final class IdsMessageProtectionIdentity implements AutoCloseable {
         } finally { wipeValues(values); }
     }
 
+    byte[] publicClassA() {
+        requireOpen();
+        return encodePublic(signing[0].getPublic(), encryption[0].getPublic());
+    }
+
+    byte[] publicClassC() {
+        requireOpen();
+        return encodePublic(signing[1].getPublic(), encryption[1].getPublic());
+    }
+
+    byte[] publicClassD() {
+        requireOpen();
+        return encodePublic(signing[2].getPublic(), encryption[2].getPublic());
+    }
+
     static Map<String, byte[]> parsePublicBundle(byte[] bytes) {
         Map<?, ?> root = record(bytes);
         Map<String, byte[]> keys = new LinkedHashMap<>();
@@ -231,6 +246,68 @@ final class IdsMessageProtectionIdentity implements AutoCloseable {
             return IdsAOverC.encrypt(plaintext,signing[0].getPrivate(),recipient,localHash,peerHash,random);
         } finally { Arrays.fill(der,(byte)0); if(local!=null) Arrays.fill(local,(byte)0);
             if(localHash!=null) Arrays.fill(localHash,(byte)0); if(peerHash!=null) Arrays.fill(peerHash,(byte)0); }
+    }
+
+    /** Encrypts and signs a Class-D {@code IDSUTunControlChannel} payload with SecMP v2. */
+    byte[] encryptClassD(byte[] plaintext, byte[] peerPublicIdentity, SecureRandom random) throws Exception {
+        requireOpen();
+        validatePublic(peerPublicIdentity);
+        ASN1Sequence sequence = ASN1Sequence.getInstance(ASN1Primitive.fromByteArray(peerPublicIdentity));
+        byte[] rsaDer = unwrap(sequence, 1, 2);
+        byte[] local = null;
+        byte[] localHash = null;
+        byte[] peerHash = null;
+        try {
+            var rsa = org.bouncycastle.asn1.pkcs.RSAPublicKey.getInstance(rsaDer);
+            PublicKey recipient = KeyFactory.getInstance("RSA", PROVIDER).generatePublic(
+                    new RSAPublicKeySpec(rsa.getModulus(), rsa.getPublicExponent()));
+            local = encodePublic(signing[2].getPublic(), encryption[2].getPublic());
+            localHash = canonicalPublicHash(local);
+            peerHash = canonicalPublicHash(peerPublicIdentity);
+            return IdsSecMpV2Codec.encrypt(
+                    plaintext, signing[2].getPrivate(), recipient, localHash, peerHash, random);
+        } finally {
+            Arrays.fill(rsaDer, (byte) 0);
+            if (local != null) Arrays.fill(local, (byte) 0);
+            if (localHash != null) Arrays.fill(localHash, (byte) 0);
+            if (peerHash != null) Arrays.fill(peerHash, (byte) 0);
+        }
+    }
+
+    /** Decrypts and verifies a Class-D {@code IDSUTunControlChannel} SecMP v2 capsule. */
+    byte[] decryptClassD(byte[] encrypted, byte[] peerPublicIdentity) throws Exception {
+        requireOpen();
+        validatePublic(peerPublicIdentity);
+        ASN1Sequence sequence = ASN1Sequence.getInstance(ASN1Primitive.fromByteArray(peerPublicIdentity));
+        byte[] point = unwrap(sequence, 0, 1);
+        byte[] local = null;
+        byte[] localHash = null;
+        byte[] peerHash = null;
+        try {
+            var curve = ECNamedCurveTable.getByName("secp256r1");
+            var q = curve.getCurve().decodePoint(point).normalize();
+            PublicKey senderSigningKey = KeyFactory.getInstance("EC", PROVIDER).generatePublic(
+                    new org.bouncycastle.jce.spec.ECPublicKeySpec(
+                            q,
+                            new org.bouncycastle.jce.spec.ECParameterSpec(
+                                    curve.getCurve(), curve.getG(), curve.getN(), curve.getH(), curve.getSeed())));
+            local = encodePublic(signing[2].getPublic(), encryption[2].getPublic());
+            localHash = canonicalPublicHash(local);
+            peerHash = canonicalPublicHash(peerPublicIdentity);
+            return IdsSecMpV2Codec.decrypt(
+                    encrypted, senderSigningKey, encryption[2].getPrivate(), peerHash, localHash);
+        } finally {
+            Arrays.fill(point, (byte) 0);
+            if (local != null) Arrays.fill(local, (byte) 0);
+            if (localHash != null) Arrays.fill(localHash, (byte) 0);
+            if (peerHash != null) Arrays.fill(peerHash, (byte) 0);
+        }
+    }
+
+    /** Diagnostic-only Class-D decrypt when peer public key was absent in a pre-fix pair. */
+    byte[] decryptClassDWithoutPeerKey(byte[] encrypted) throws Exception {
+        requireOpen();
+        return IdsSecMpV2Codec.decryptWithoutSignerVerification(encrypted, encryption[2].getPrivate());
     }
 
     byte[] seal(SecretKey key) throws Exception {

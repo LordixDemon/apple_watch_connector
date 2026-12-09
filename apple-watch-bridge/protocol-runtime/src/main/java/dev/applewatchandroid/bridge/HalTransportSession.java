@@ -317,8 +317,10 @@ final class HalTransportSession {
                             redriveMarker.delete();
                         }
                     }
-                    if (activePairingSessionRecord.state().wireValue()
-                            >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.wireValue()
+                    if (operationalPairingId == null
+                            && !activePairingSessionRecord.isLegacyStrategy()
+                            && activePairingSessionRecord.state().wireValue()
+                                    >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.wireValue()
                             && !activePairingSessionRecord.hasObservedSetupEvidence()) {
                         persistAndReplaceActivePairingSession(
                                 activePairingSessionRecord.revalidateLegacySetupEvidence());

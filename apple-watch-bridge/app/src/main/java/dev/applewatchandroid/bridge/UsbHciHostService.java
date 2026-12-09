@@ -77,6 +77,8 @@ public final class UsbHciHostService extends Service {
             System.setProperty("watch.tmp", getCacheDir().getAbsolutePath());
             System.setProperty("watch.native.quic.path", getApplicationInfo().sourceDir
                     + "!/lib/arm64-v8a/libwatch_replicator_quic.so");
+            BridgeIdentityStore identityStore = new BridgeIdentityStore(this, ProtocolHost::log);
+            ProtocolHost.setControlChannelCrypto(identityStore.controlChannelCrypto());
             if (sharedHciFd != null) {
                 exit = UsbHciProtocolHost.runSharedHci(sharedHciFd, getCacheDir(), args);
             } else {

@@ -2854,6 +2854,347 @@ public final class IdsUtunSessionTest {
         }
     }
 
+    @Test
+    public void capturesWatchClassDKeysFromIdsCredentialsResponseDeviceInfo() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), false, true, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng), null, false, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 7100L);
+             Ipv6TcpStream watchSyncDefault = Ipv6TcpStream.active(zero, zero, 4120, 1025, 7200L);
+             IdsControlChannelCodec.StreamDecoder watchCtrlDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchDataDec = new IdsSocketPairCodec.StreamDecoder()) {
+
+            // Establish plaintext TCP 1024 + Hello + SetupChannel syncdefault lane (initial pairing).
+            byte[] syn = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(syn, 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+            byte[] watchHello = buildMinimalWatchOsHello("5.3", "16U569", "Watch3,4", 12);
+            for (byte[] seg : watchControl.send(frameControlPayload(watchHello))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                    feedWireAndDecodeControl(watchControl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                }
+            }
+            IdsControlChannelCodec.SetupChannelMessage setup = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                    IdsControlChannelCodec.PROTOCOL_TCP,
+                    4120,
+                    0,
+                    UUID.randomUUID().toString(),
+                    null,
+                    "localdelivery",
+                    "localdelivery",
+                    IdsUtunConnectionName.defaultPaired(
+                            IdsUtunConnectionName.PRIORITY_SYNC,
+                            IdsUtunConnectionName.PROTECTION_CLASS_D),
+                    null);
+            byte[] setupFramed = IdsControlChannelCodec.encodeFramed(setup);
+            setup.destroy();
+            for (byte[] seg : watchControl.send(setupFramed)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1120L)) {
+                    feedWireAndDecodeControl(watchControl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                }
+            }
+            List<byte[]> dataOut = establishDataTcpAndSendWatchHandshake(session, watchSyncDefault, 1150L);
+            decodeSocketPairFromWire(watchSyncDefault, watchDataDec, dataOut);
+            assertFalse(session.hasPeerClassDPublicKey());
+
+            // Watch sends idscredentials RESPONSE_DEVICE_INFO (cmd=12) containing Watch's Class-D/C/A public keys.
+            String watchIdsUuid = UUID.randomUUID().toString().toLowerCase(Locale.ROOT);
+            java.util.Map<String, Object> credsBody = new java.util.LinkedHashMap<>();
+            credsBody.put("command", IdsDeviceInfoExchange.RESPONSE_DEVICE_INFO);
+            credsBody.put("unique-id", UUID.randomUUID().toString().toUpperCase(Locale.ROOT));
+            credsBody.put("success", true);
+            credsBody.put("encryption-key", watchId.publicClassD());
+            credsBody.put("encryption-class-c-key", watchId.publicClassC());
+            credsBody.put("encryption-class-a-key", watchId.publicClassA());
+            credsBody.put("identifier", watchIdsUuid.toUpperCase(Locale.ROOT));
+            byte[] credsPlist = AppleBinaryPropertyList.encode(credsBody);
+            IdsSocketPairCodec.DataMessage credsMsg = new IdsSocketPairCodec.DataMessage(
+                    1L,
+                    500,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    "com.apple.private.alloy.idscredentials",
+                    credsPlist,
+                    null);
+            byte[] credsFrame = IdsSocketPairCodec.encodeData(credsMsg);
+            credsMsg.destroy();
+
+            for (byte[] seg : watchSyncDefault.send(credsFrame)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1200L)) {
+                    assertNotNull(s);
+                }
+            }
+
+            assertTrue("Session must capture Watch Class-D key from idscredentials cmd=12",
+                    session.hasPeerClassDPublicKey());
+            assertEquals(watchIdsUuid, session.observedPeerIdsDeviceId());
+            byte[] ext = session.copyPeerIdsKeysExtension();
+            assertNotNull(ext);
+            try (LegacyIdsPeerKeysCodec.PeerKeys keys = LegacyIdsPeerKeysCodec.decodeOrNull(ext)) {
+                assertNotNull(keys);
+                assertArrayEquals(watchId.publicClassD(), keys.copyClassDPublicKey());
+                assertArrayEquals(watchId.publicClassC(), keys.copyClassCPublicKey());
+                assertArrayEquals(watchId.publicClassA(), keys.copyClassAPublicKey());
+                assertEquals(watchIdsUuid, keys.peerIdsDeviceId());
+            }
+        }
+    }
+
+    @Test
+    public void encryptedControlChannelReconnectOnWatchOs53CompletesHelloAndSetupChannel() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng), watchId.publicClassD(), true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 8100L);
+             Ipv6TcpStream watchUrgent = Ipv6TcpStream.active(zero, zero, 4200, 1025, 8200L);
+             IdsControlChannelCodec.StreamDecoder watchRawDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchDataDec = new IdsSocketPairCodec.StreamDecoder()) {
+
+            // 1. Watch opens TCP 1024 after reconnect.
+            byte[] syn = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(syn, 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+
+            // 2. Watch immediately sends SecMP v2-encrypted Hello + SetupChannel (reproducing watchOS 5.3 reconnect).
+            byte[] watchHelloPlain = buildMinimalWatchOsHello("5.3", "16U569", "Watch3,4", 12);
+            byte[] watchHelloEnc = watchId.encryptClassD(watchHelloPlain, phoneId.publicClassD(), rng);
+            IdsControlChannelCodec.SetupChannelMessage setup = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                    IdsControlChannelCodec.PROTOCOL_TCP,
+                    4200,
+                    0,
+                    UUID.randomUUID().toString(),
+                    null,
+                    "localdelivery",
+                    "localdelivery",
+                    IdsUtunConnectionName.defaultPaired(
+                            IdsUtunConnectionName.PRIORITY_URGENT,
+                            IdsUtunConnectionName.PROTECTION_CLASS_C),
+                    null);
+            byte[] setupPlain = IdsControlChannelCodec.encodePayload(setup);
+            setup.destroy();
+            byte[] setupEnc = watchId.encryptClassD(setupPlain, phoneId.publicClassD(), rng);
+
+            ByteArrayOutputStream combined = new ByteArrayOutputStream();
+            combined.write(IdsControlChannelCodec.framePayload(watchHelloEnc));
+            combined.write(IdsControlChannelCodec.framePayload(setupEnc));
+
+            List<byte[]> phoneControlReplies = new ArrayList<>();
+            for (byte[] seg : watchControl.send(combined.toByteArray())) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1120L)) {
+                    phoneControlReplies.addAll(s.outboundPayloads());
+                }
+            }
+
+            assertTrue("Control channel encryption must be active", session.controlChannelEncrypted());
+            assertFalse(session.controlChannelMissingPeerKey());
+            assertNotNull("Phone must decrypt Watch's SecMP v2 Hello", session.peerHello());
+            assertEquals("16U569", session.peerHello().productBuildVersion);
+            assertTrue("Phone must send encrypted local Hello", session.localHelloSent());
+
+            // 3. Watch decrypts & verifies Phone's SecMP v2 control replies (Hello + SetupChannel reply).
+            List<byte[]> watchRawFrames = new ArrayList<>();
+            for (byte[] utunPkt : phoneControlReplies) {
+                try (IdsUtunPacketCodec.DecodedPacket pkt = IdsUtunPacketCodec.decode(utunPkt)) {
+                    if (pkt.kind == IdsUtunPacketCodec.Kind.TCP && pkt.sourcePort == 1024 && pkt.destinationPort == 1024) {
+                        try (Ipv6TcpStream.InboundResult in = watchControl.accept(pkt.syntheticIpv6Packet())) {
+                            for (byte[] bytes : in.deliveredBytes()) {
+                                watchRawFrames.addAll(watchRawDec.pushRawFrames(bytes));
+                            }
+                        }
+                    }
+                }
+            }
+            assertEquals("Watch must receive encrypted Hello + encrypted SetupChannel reply", 2, watchRawFrames.size());
+            boolean sawHelloReply = false;
+            boolean sawSetupReply = false;
+            for (byte[] encFrame : watchRawFrames) {
+                assertTrue("Phone reply must be SecMP v2 encrypted", IdsSecMpV2Codec.looksLikeCapsule(encFrame));
+                byte[] plain = watchId.decryptClassD(encFrame, phoneId.publicClassD());
+                IdsControlChannelCodec.Message decoded = IdsControlChannelWireCodec.decodePayloadLegacyLenient(plain);
+                if (decoded instanceof IdsControlChannelCodec.HelloMessage h) {
+                    sawHelloReply = true;
+                    assertEquals("12.4", h.productVersion);
+                    assertEquals(12L, h.pairingProtocolVersion);
+                } else if (decoded instanceof IdsControlChannelCodec.SetupChannelMessage s) {
+                    sawSetupReply = true;
+                    assertEquals(4200, s.remotePort);
+                    assertEquals(1025, s.localPort);
+                }
+                decoded.destroy();
+            }
+            assertTrue("Watch must verify Phone's encrypted Hello", sawHelloReply);
+            assertTrue("Watch must verify Phone's encrypted SetupChannel reply", sawSetupReply);
+
+            // 4. Watch connects the data lane and reaches ready state.
+            List<byte[]> dataOut = establishDataTcpAndSendWatchHandshake(session, watchUrgent, 1200L);
+            decodeSocketPairFromWire(watchUrgent, watchDataDec, dataOut);
+            assertEquals(1, session.readyDataLaneCount());
+        }
+    }
+
+    @Test
+    public void preFixPairMissingWatchClassDKeyDecryptsDiagnosticallyAndSuppressesPlaintextReplies() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng), null, true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 9100L);
+             IdsControlChannelCodec.StreamDecoder watchRawDec = IdsControlChannelCodec.StreamDecoder.legacyLenient()) {
+
+            byte[] syn = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(syn, 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+
+            // Watch sends encrypted Hello + SetupChannel, but Phone has no saved Watch Class-D public key.
+            byte[] watchHelloEnc = watchId.encryptClassD(
+                    buildMinimalWatchOsHello("5.3", "16U569", "Watch3,4", 12), phoneId.publicClassD(), rng);
+            List<IdsUtunSession.Event> events = new ArrayList<>();
+            List<byte[]> outboundWire = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.framePayload(watchHelloEnc))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1120L)) {
+                    events.addAll(s.events());
+                    outboundWire.addAll(s.outboundPayloads());
+                }
+            }
+            // Advance past proactive Hello timer too — Phone must NOT emit plaintext Hello!
+            try (IdsUtunSession.StepResult timerStep = session.pollTimers(3000L)) {
+                events.addAll(timerStep.events());
+                outboundWire.addAll(timerStep.outboundPayloads());
+            }
+
+            assertTrue("Session must flag missing Watch Class-D peer key", session.controlChannelMissingPeerKey());
+            assertNotNull("Diagnostic decryption must still recover Watch Hello metadata", session.peerHello());
+            assertEquals("16U569", session.peerHello().productBuildVersion);
+            assertFalse("Plaintext local Hello must be suppressed when Watch is encrypting", session.localHelloSent());
+            assertTrue("Must emit clear CONTROL_CHANNEL_PEER_KEY_MISSING diagnostic",
+                    events.stream().anyMatch(e -> e.summary().contains("CONTROL_CHANNEL_PEER_KEY_MISSING")));
+
+            // Verify zero control-channel payload bytes were sent to Watch (only pure TCP ACKs allowed).
+            List<byte[]> receivedByWatch = new ArrayList<>();
+            for (byte[] utunPkt : outboundWire) {
+                try (IdsUtunPacketCodec.DecodedPacket pkt = IdsUtunPacketCodec.decode(utunPkt)) {
+                    if (pkt.kind == IdsUtunPacketCodec.Kind.TCP && pkt.sourcePort == 1024 && pkt.destinationPort == 1024) {
+                        try (Ipv6TcpStream.InboundResult in = watchControl.accept(pkt.syntheticIpv6Packet())) {
+                            for (byte[] bytes : in.deliveredBytes()) {
+                                receivedByWatch.addAll(watchRawDec.pushRawFrames(bytes));
+                            }
+                        }
+                    }
+                }
+            }
+            assertTrue("Phone must not transmit plaintext control frames when Watch requires SecMP v2",
+                    receivedByWatch.isEmpty());
+        }
+    }
+
+    @Test
+    public void provisionalEncryptedReconnectFallsBackToPlaintextWhenWatchSendsPlaintextHello() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng), watchId.publicClassD(), true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 9400L);
+             IdsControlChannelCodec.StreamDecoder watchPlainDec = IdsControlChannelCodec.StreamDecoder.legacyLenient()) {
+
+            byte[] syn = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(syn, 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+
+            // Trigger proactive encrypted Hello first (>1000ms after TCP established).
+            try (IdsUtunSession.StepResult proactive = session.pollTimers(2200L)) {
+                assertTrue("Proactive Hello should provisionally enable SecMP v2 encryption",
+                        session.controlChannelEncrypted());
+                feedWireToPeerTcp(watchControl, proactive.outboundPayloads());
+            }
+
+            // Now an older/unpaired Watch replies with a valid plaintext Hello -> must fall back cleanly!
+            byte[] watchPlainHello = buildMinimalWatchOsHello("4.3.2", "15U70", "Watch2,4", 10);
+            List<byte[]> phoneFallbackReplies = new ArrayList<>();
+            for (byte[] seg : watchControl.send(frameControlPayload(watchPlainHello))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 2300L)) {
+                    phoneFallbackReplies.addAll(s.outboundPayloads());
+                }
+            }
+
+            assertFalse("Control channel must fall back to plaintext after plaintext Watch Hello",
+                    session.controlChannelEncrypted());
+            assertNotNull(session.peerHello());
+            assertEquals("15U70", session.peerHello().productBuildVersion);
+
+            List<IdsControlChannelCodec.Message> watchRx = new ArrayList<>();
+            feedWireAndDecodeControl(watchControl, watchPlainDec, phoneFallbackReplies, watchRx);
+            assertTrue("Phone must re-send peer-matched plaintext Hello after fallback",
+                    watchRx.stream().anyMatch(m -> m instanceof IdsControlChannelCodec.HelloMessage));
+        }
+    }
+
+    private static IdsControlChannelCrypto controlCryptoFor(
+            IdsMessageProtectionIdentity identity, SecureRandom rng) {
+        return new IdsControlChannelCrypto() {
+            @Override
+            public byte[] encryptControlMessage(byte[] plaintext, byte[] peerClassDPublicKey) throws Exception {
+                return identity.encryptClassD(plaintext, peerClassDPublicKey, rng);
+            }
+
+            @Override
+            public byte[] decryptControlMessage(byte[] encrypted, byte[] peerClassDPublicKey) throws Exception {
+                return identity.decryptClassD(encrypted, peerClassDPublicKey);
+            }
+
+            @Override
+            public byte[] decryptControlMessageUnverified(byte[] encrypted) throws Exception {
+                return identity.decryptClassDWithoutPeerKey(encrypted);
+            }
+        };
+    }
+
     private static void writeU16String(ByteArrayOutputStream out, String s) {
         byte[] b = s.getBytes(StandardCharsets.UTF_8);
         out.write((b.length >> 8) & 0xFF);
