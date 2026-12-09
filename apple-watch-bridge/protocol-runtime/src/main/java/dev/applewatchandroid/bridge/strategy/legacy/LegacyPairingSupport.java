@@ -257,11 +257,15 @@ public final class LegacyPairingSupport {
         int pendingChallengeAttempt = 0;
         IdsUtunSession.ActivationLeg pendingChallengeLeg = null;
         boolean challengeAttached = false;
+        boolean operationalMode = reconnectMode && ctx.config().isOperationalMode();
+        boolean operationalReadyPublished = false;
         boolean resumePostActivationSync = reconnectMode
+                && !operationalMode
                 && workingRecord != null
                 && workingRecord.state() != null
                 && workingRecord.state().ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal()
                 && workingRecord.state().ordinal() < PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE.ordinal();
+        String expectedPeerBuild = ctx.watchOsVersion();
         ArrayDeque<byte[]> pendingOutbound = new ArrayDeque<>();
         try (IdsBtLinkTransport link = new IdsBtLinkTransport(ctx.mux(), channel);
              IdsUtunSession utun = IdsUtunSession.create(
@@ -272,6 +276,8 @@ public final class LegacyPairingSupport {
                      reconnectMode,
                      ctx.config().commitAuthorized(),
                      resumePostActivationSync,
+                     expectedPeerBuild,
+                     ctx.requestedStrategy().wireId(),
                      startMs);
              LegacyActivationProxy activationProxy = new LegacyActivationProxy()) {
             ctx.ui().attachActivationChallenge();
@@ -336,7 +342,7 @@ public final class LegacyPairingSupport {
                                     Math.max(initialDeadline, now + ACTIVE_TRAFFIC_DEADLINE_EXTENSION_MS));
                         }
                         try (IdsUtunSession.StepResult step = utun.acceptIdsBtLinkPayload(frame, now)) {
-                            logUtunEvents(ctx, utun, step.events());
+                            logUtunEvents(ctx, utun, step.events(), operationalMode);
                             enqueueUtunOutbound(pendingOutbound, step.outboundPayloads());
                         } finally {
                             Arrays.fill(frame, (byte) 0);
@@ -380,7 +386,7 @@ public final class LegacyPairingSupport {
                                             + startFailure.getMessage());
                                     try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
                                             actReq.attempt(), actReq.leg(), startFailure.getMessage(), now)) {
-                                        logUtunEvents(ctx, utun, failStep.events());
+                                        logUtunEvents(ctx, utun, failStep.events(), operationalMode);
                                     }
                                 } finally {
                                     if (archived != null) {
@@ -406,7 +412,7 @@ public final class LegacyPairingSupport {
                                         } else {
                                             try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
                                                     actResult.attempt(), actResult.leg(), "challenge-ui-unavailable", now)) {
-                                                logUtunEvents(ctx, utun, failStep.events());
+                                                logUtunEvents(ctx, utun, failStep.events(), operationalMode);
                                             }
                                         }
                                     } finally {
@@ -428,7 +434,7 @@ public final class LegacyPairingSupport {
                                                 actResult.note() != null ? actResult.note() : "none"));
                                         try (IdsUtunSession.StepResult deliverStep = utun.deliverActivationProxyResponse(
                                                 actResult.attempt(), actResult.leg(), respBody, respHeaders, now)) {
-                                            logUtunEvents(ctx, utun, deliverStep.events());
+                                            logUtunEvents(ctx, utun, deliverStep.events(), operationalMode);
                                             enqueueUtunOutbound(pendingOutbound, deliverStep.outboundPayloads());
                                             if (drainUtunOutbound(link, pendingOutbound) > 0) {
                                                 lastErtmPollMs = now;
@@ -452,7 +458,7 @@ public final class LegacyPairingSupport {
                                             + actResult.leg() + " reason=" + actResult.failureMessage());
                                     try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
                                             actResult.attempt(), actResult.leg(), actResult.failureMessage(), now)) {
-                                        logUtunEvents(ctx, utun, failStep.events());
+                                        logUtunEvents(ctx, utun, failStep.events(), operationalMode);
                                     }
                                 }
                             }
@@ -481,7 +487,7 @@ public final class LegacyPairingSupport {
                                                     canonical == null ? 0 : canonical.length));
                                             try (IdsUtunSession.StepResult deliverStep = utun.deliverActivationProxyResponse(
                                                     attempt, leg, canonical, headers, now)) {
-                                                logUtunEvents(ctx, utun, deliverStep.events());
+                                                logUtunEvents(ctx, utun, deliverStep.events(), operationalMode);
                                                 enqueueUtunOutbound(pendingOutbound, deliverStep.outboundPayloads());
                                                 if (drainUtunOutbound(link, pendingOutbound) > 0) {
                                                     lastErtmPollMs = now;
@@ -511,7 +517,7 @@ public final class LegacyPairingSupport {
                                                         : "challenge-failed");
                                         try (IdsUtunSession.StepResult failStep = utun.onActivationProxyFailed(
                                                 attempt, leg, reason, now)) {
-                                            logUtunEvents(ctx, utun, failStep.events());
+                                            logUtunEvents(ctx, utun, failStep.events(), operationalMode);
                                         }
                                     }
                                 }
@@ -562,7 +568,7 @@ public final class LegacyPairingSupport {
                                 txBlockedSinceMs = -1L;
                             }
                             try (IdsUtunSession.StepResult timerStep = utun.pollTimers(now)) {
-                                logUtunEvents(ctx, utun, timerStep.events());
+                                logUtunEvents(ctx, utun, timerStep.events(), operationalMode);
                                 enqueueUtunOutbound(pendingOutbound, timerStep.outboundPayloads());
                                 try {
                                     if (drainUtunOutbound(link, pendingOutbound) > 0) {
@@ -573,6 +579,72 @@ public final class LegacyPairingSupport {
                                     ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink timer TX ended: "
                                             + sendDisconnect.getMessage());
                                     linkLost = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!linkLost
+                            && operationalMode
+                            && !operationalReadyPublished
+                            && !utun.bareLegacyHelloOnly()
+                            && utun.peerHello() != null
+                            && utun.readyDataLaneCount() > 0) {
+                        IdsControlChannelCodec.HelloMessage peer = utun.peerHello();
+                        operationalReadyPublished = ctx.ui().publishOperationalIdsReady(
+                                workingRecord,
+                                peer.productVersion,
+                                peer.productBuildVersion);
+                    }
+
+                    if (!linkLost && operationalReadyPublished && utun.readyDataLaneCount() > 0) {
+                        IdsUtunSession.InboundAppMessage inApp;
+                        while ((inApp = utun.pollInboundAppMessage()) != null) {
+                            try (IdsUtunSession.InboundAppMessage msg = inApp) {
+                                byte[] inPayload = msg.copyPayload();
+                                try {
+                                    ctx.ui().deliverOperationalInboundMessage(
+                                            msg.topic(),
+                                            msg.isDataMessage(),
+                                            msg.protobufType(),
+                                            msg.peerResponseIdentifier(),
+                                            inPayload);
+                                } finally {
+                                    Arrays.fill(inPayload, (byte) 0);
+                                }
+                            }
+                        }
+                        UiPromptPort.OperationalAppEnvelope outApp;
+                        while (!linkLost && (outApp = ctx.ui().pollOperationalOutboundMessage()) != null) {
+                            try (UiPromptPort.OperationalAppEnvelope env = outApp) {
+                                byte[] outPayload = env.copyPayload();
+                                try (IdsUtunSession.StepResult appStep = env.isDataMessage()
+                                        ? utun.sendApplicationData(
+                                                env.topic(),
+                                                outPayload,
+                                                env.messageUuid(),
+                                                env.expectsPeerResponse(),
+                                                now)
+                                        : utun.sendApplicationProtobuf(
+                                                env.topic(),
+                                                env.protobufType(),
+                                                false,
+                                                outPayload,
+                                                env.messageUuid(),
+                                                env.expectsPeerResponse(),
+                                                now)) {
+                                    logUtunEvents(ctx, utun, appStep.events(), operationalMode);
+                                    enqueueUtunOutbound(pendingOutbound, appStep.outboundPayloads());
+                                    if (drainUtunOutbound(link, pendingOutbound) > 0) {
+                                        lastErtmPollMs = now;
+                                        lastTrafficMs = now;
+                                    }
+                                } catch (HostException sendDisconnect) {
+                                    ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink operational TX ended: "
+                                            + sendDisconnect.getMessage());
+                                    linkLost = true;
+                                } finally {
+                                    Arrays.fill(outPayload, (byte) 0);
                                 }
                             }
                         }
@@ -644,6 +716,9 @@ public final class LegacyPairingSupport {
                         utun.watchPropertiesReceived(),
                         utun.diagnosticSummary());
             } finally {
+                if (operationalReadyPublished) {
+                    ctx.ui().publishOperationalIdsDown();
+                }
                 if (workingRecord != null) {
                     PairingSessionRecord.DurableState finalDesired = computeLegacyDurableState(utun, lastPersistedState);
                     if (finalDesired != null && finalDesired != lastPersistedState) {
@@ -760,7 +835,8 @@ public final class LegacyPairingSupport {
     private static void logUtunEvents(
             StrategySessionContext ctx,
             IdsUtunSession utun,
-            List<IdsUtunSession.Event> events) {
+            List<IdsUtunSession.Event> events,
+            boolean operationalMode) {
         for (IdsUtunSession.Event event : events) {
             switch (event.kind()) {
                 case PEER_HELLO_RECEIVED -> {
@@ -776,7 +852,9 @@ public final class LegacyPairingSupport {
                                 hello.capabilityFlags, hello.serviceMinCompatibilityVersion));
                     }
                     if (!utun.bareLegacyHelloOnly()) {
-                        ctx.ui().emitSetupPhase("CONFIGURING");
+                        if (!operationalMode) {
+                            ctx.ui().emitSetupPhase("CONFIGURING");
+                        }
                         ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink CONTROL READY: " + event.summary());
                     }
                 }

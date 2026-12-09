@@ -1156,4 +1156,76 @@ mod tests {
         assert_eq!(reconnect.phase, "CONFIGURING");
         assert!(!reconnect.ready);
     }
+
+    #[test]
+    fn verified_operational_legacy_s2_reconnect_reaches_operational_and_supports_software_update() {
+        let pair = "11111111-1111-4111-8111-111111111111";
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        let mut state = State {
+            phase: "RECONNECTING".into(),
+            pair_id: Some(pair.into()),
+            pairing_strategy: Some(2),
+            verified: true,
+            activated: true,
+            ..State::default()
+        };
+        state.observe("PAIRING_STRATEGY_V1:2");
+        state.observe(
+            "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S2 localCID=0x0042 remoteCID=0x0404 fcs=false resumeSync=false.",
+        );
+        assert_eq!(state.phase, "CONFIGURING");
+        assert!(!state.ready);
+
+        state.observe(
+            "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink HELLO RX: product=Watch OS version=5.3 build=16U569 model=Watch3,4 ctrlVer=5 pairingProto=12 compat=0..12 capFlags=0xFF svcMin=7; payload bytes logged=false.",
+        );
+        assert_eq!(state.product.as_deref(), Some("Watch3,4"));
+        state.observe(
+            "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink DATA CHANNEL READY: name=UTunDelivery-Default-Urgent localPort=1025 remotePort=4100 handshakeVer=1",
+        );
+        state.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+        state.observe(
+            "[WatchHal] OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.",
+        );
+        assert_eq!(state.phase, "OPERATIONAL");
+        assert!(state.ready);
+        assert!(state.ids_ready);
+        assert_eq!(state.transport_epoch.as_deref(), Some(epoch));
+
+        let ota_obs = json!({
+            "pairId": pair,
+            "epoch": epoch,
+            "known": true,
+            "phase": "AVAILABLE",
+            "observedAt": 100000,
+            "scanCompleted": true,
+            "installAttempted": false,
+            "installedVersion": "5.3",
+            "installedBuild": "16U569",
+            "targetVersion": "8.8.1",
+            "targetBuild": "19U512",
+            "downloadBytes": null,
+            "requiredSpaceBytes": null,
+            "progress": null,
+            "stalled": false,
+            "termsAccepted": false,
+            "errorCode": null
+        });
+        state.observe(&format!("WATCH_UPDATE_V1:{ota_obs}"));
+        assert_eq!(
+            state.update.as_ref().unwrap().installed_build.as_deref(),
+            Some("16U569")
+        );
+        assert_eq!(
+            state.update.as_ref().unwrap().target_version.as_deref(),
+            Some("8.8.1")
+        );
+
+        state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+        assert!(!state.ready);
+        assert!(!state.ids_ready);
+        assert!(state.transport_epoch.is_none());
+        assert!(state.update.is_none());
+        assert_eq!(state.phase, "RECONNECTING");
+    }
 }

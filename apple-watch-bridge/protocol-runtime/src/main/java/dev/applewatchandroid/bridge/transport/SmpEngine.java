@@ -131,6 +131,25 @@ public final class SmpEngine {
                     (request.authenticationRequirements & BluetoothSmpCodec.AUTH_SECURE_CONNECTIONS) != 0
                             && (response.authenticationRequirements
                                     & BluetoothSmpCodec.AUTH_SECURE_CONNECTIONS) != 0;
+            if (mode instanceof SmpAuthMode.LeScPasskey) {
+                boolean watchCanDisplayPasskey =
+                        response.ioCapability == BluetoothSmpCodec.IO_CAPABILITY_DISPLAY_ONLY
+                                || response.ioCapability == BluetoothSmpCodec.IO_CAPABILITY_DISPLAY_YES_NO
+                                || response.ioCapability == BluetoothSmpCodec.IO_CAPABILITY_KEYBOARD_DISPLAY;
+                if (!watchCanDisplayPasskey) {
+                    transport.log(String.format(
+                            Locale.US,
+                            "SMP PASSKEY DISPLAY GUARD: Watch replied io=0x%02X (cannot display 6-digit PIN; Watch may still be transitioning from optical pairing animation); aborting SMP cleanly.",
+                            response.ioCapability));
+                    sendPairingFailedBestEffort(
+                            FAILURE_AUTHENTICATION_REQUIREMENTS,
+                            "SMP WATCH NO PASSKEY DISPLAY");
+                    throw new HostException(String.format(
+                            Locale.US,
+                            "Watch replied SMP IO capability 0x%02X without display support for 6-digit passkey entry; retry pairing",
+                            response.ioCapability));
+                }
+            }
             int encryptionKeySize = Math.min(request.maximumEncryptionKeySize, response.maximumEncryptionKeySize);
 
             if (effectiveSc) {

@@ -658,6 +658,7 @@ final class PairedWatchReconnectFlow {
                      null,
                      restored.peerProductType(),
                      restored.peerBuildVersion(),
+                     restored.localIdsDeviceUuid(),
                      LEGACY_UTUN_BRINGUP_WINDOW_MS)) {
             ReconnectOutcome outcome;
             try {

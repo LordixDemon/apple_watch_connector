@@ -456,6 +456,111 @@ public final class PairingStrategyContractTest {
         }
     }
 
+    @Test
+    public void legacyOperationalUiPortPublishesReadySoftwareUpdateAndDown() throws Exception {
+        java.nio.file.Path tempFiles = java.nio.file.Files.createTempDirectory("legacy-s2-op-test");
+        String previousFilesProp = System.getProperty("watch.files");
+        System.setProperty("watch.files", tempFiles.toString());
+        byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC7};
+        byte[] bond = BluetoothBondSecretRecord.encode(
+                1, LOCAL_ADDR, 1, peerAddr, 1, peerAddr, randomBytes(16), randomBytes(16), randomBytes(16), 16);
+        byte[] genUuid = randomBytes(16);
+        PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                genUuid,
+                PairingStrategyId.SEQUENTIAL_S2,
+                IdsLinkKind.IDS_BT_LINK,
+                bond,
+                true,
+                0,
+                new byte[8],
+                "Apple Watch",
+                "16U569",
+                "Watch3,4",
+                java.util.UUID.randomUUID().toString(),
+                java.util.UUID.randomUUID().toString(),
+                java.util.UUID.randomUUID().toString(),
+                null);
+        PairingSessionRecord activated = base.withLegacyProgress(
+                PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                IdsLinkKind.IDS_BT_LINK,
+                "Watch3,4",
+                "16U569",
+                null);
+        String pairId = OperationalSessionPolicy.pairingId(activated);
+        FakeBluetoothController controller = new FakeBluetoothController();
+        BlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(32);
+        StringBuilder captured = new StringBuilder();
+        try {
+            HalTransportSession session = new HalTransportSession(
+                    controller,
+                    new AtomicBoolean(),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    outbound,
+                    false,
+                    pairId);
+            System.setOut(new PrintStream(new LineDispatchOutputStream(line -> {
+                synchronized (captured) {
+                    captured.append(line).append('\n');
+                }
+            }), true, StandardCharsets.UTF_8));
+            dev.applewatchandroid.bridge.strategy.UiPromptPort port = HalHciTransportAdapter.uiPromptPort(session);
+            assertTrue("Operational legacy S2 must publish ready",
+                    port.publishOperationalIdsReady(activated, "5.3", "16U569"));
+            String afterReady;
+            synchronized (captured) {
+                afterReady = captured.toString();
+            }
+            assertTrue(afterReady.contains("BRIDGE_TRANSPORT_V1:READY:"));
+            assertTrue(afterReady.contains("OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled."));
+            assertTrue(afterReady.contains("WATCH_UPDATE_V1:"));
+            assertTrue(afterReady.contains("\"installedBuild\":\"16U569\""));
+
+            // Initial UPDATE_QUERY must be queued and prepared as SoftwareUpdate DataMessage
+            String queryUuid;
+            try (dev.applewatchandroid.bridge.strategy.UiPromptPort.OperationalAppEnvelope env =
+                         port.pollOperationalOutboundMessage()) {
+                assertNotNull("Initial UPDATE_QUERY must be polled", env);
+                assertTrue(env.isDataMessage());
+                assertTrue(env.expectsPeerResponse());
+                assertEquals(SoftwareUpdateCodec.TOPIC, env.topic());
+                assertNotNull(env.messageUuid());
+                queryUuid = env.messageUuid();
+            }
+
+            // Deliver Watch ManagerState=1 (IDLE) reply correlated to queryUuid
+            byte[] reply = AppleBinaryPropertyList.encode(java.util.Map.of("ManagerState", 1L));
+            port.deliverOperationalInboundMessage(SoftwareUpdateCodec.TOPIC, true, 0, queryUuid, reply);
+            port.publishOperationalIdsDown();
+
+            String allLogs;
+            synchronized (captured) {
+                allLogs = captured.toString();
+            }
+            assertTrue("Software Update reply must publish IDLE observation",
+                    allLogs.contains("\"phase\":\"IDLE\"") && allLogs.contains("\"known\":true"));
+            assertTrue("Teardown must emit BRIDGE_TRANSPORT_V1:DOWN",
+                    allLogs.contains("BRIDGE_TRANSPORT_V1:DOWN"));
+        } finally {
+            System.setOut(previousOut);
+            base.destroy();
+            activated.destroy();
+            Arrays.fill(bond, (byte) 0);
+            if (previousFilesProp == null) {
+                System.clearProperty("watch.files");
+            } else {
+                System.setProperty("watch.files", previousFilesProp);
+            }
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tempFiles)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
     private static byte[] createLocalIdentityBytes() {
         byte[] irk = randomBytes(16);
         try (BluetoothLocalIdentity id = BluetoothLocalIdentity.create(LOCAL_ADDR, irk)) {

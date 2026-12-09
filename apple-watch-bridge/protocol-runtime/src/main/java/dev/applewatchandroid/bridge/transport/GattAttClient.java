@@ -119,13 +119,17 @@ public final class GattAttClient {
                 writeBestEffort(mux.extensiblePairPushHandle(), PUSH_TRIGGER, deadline, "push trigger");
             }
             writeCharacteristicScoped(controlHandle, nanoPayload, deadline);
-            drainNotificationsBestEffort(150L);
+            boolean legacyS2Passcode = strategyWireId == 2
+                    && style == BridgeCoreCodecs.LEGACY_STYLE_PASSCODE;
+            long settleMs = legacyS2Passcode ? 550L : 150L;
+            drainNotificationsBestEffort(settleMs, legacyS2Passcode);
             mux.transport().log(String.format(
                     Locale.US,
-                    "GATT NANO control write acknowledged: strategy=%d style=%d handle=0x%04X",
+                    "GATT NANO control write acknowledged: strategy=%d style=%d handle=0x%04X settleMs=%d",
                     strategyWireId,
                     style,
-                    controlHandle));
+                    controlHandle,
+                    settleMs));
             return controlHandle;
         } finally {
             Arrays.fill(nanoPayload, (byte) 0);
@@ -497,14 +501,24 @@ public final class GattAttClient {
                 && (leUuid[12] & 0xFF) == 0xE6;
     }
 
-    private void drainNotificationsBestEffort(long waitMs) {
+    private void drainNotificationsBestEffort(long waitMs, boolean stopOnSmpSignal) {
         long deadline = BridgeClock.elapsedRealtime() + waitMs;
         while (BridgeClock.elapsedRealtime() < deadline) {
+            if (stopOnSmpSignal && mux.hasDeferredSmpPdu()) {
+                mux.transport().log("GATT post-NANO settle ended early: Watch signaled SMP readiness.");
+                break;
+            }
             long rem = deadline - BridgeClock.elapsedRealtime();
             if (rem <= 0) break;
+            long slice = stopOnSmpSignal ? Math.min(rem, 50L) : rem;
             try {
-                byte[] pdu = mux.pollAttClientResponse(rem, "GATT notification drain");
-                if (pdu == null) break;
+                byte[] pdu = mux.pollAttClientResponse(slice, "GATT notification drain");
+                if (pdu == null) {
+                    if (!stopOnSmpSignal) {
+                        break;
+                    }
+                    continue;
+                }
                 try {
                     logClientAsyncAttPdu("post-NANO", pdu);
                 } finally {

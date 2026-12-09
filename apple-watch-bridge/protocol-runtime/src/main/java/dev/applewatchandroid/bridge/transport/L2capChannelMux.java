@@ -97,6 +97,12 @@ public final class L2capChannelMux implements AutoCloseable {
         return pollFixedQueue(deferredAttClientPdus, timeoutMs, label);
     }
 
+    public boolean hasDeferredSmpPdu() {
+        synchronized (queueLock) {
+            return !deferredSmpPdus.isEmpty();
+        }
+    }
+
     public byte[] awaitSmpPdu(
             int expectedOpcode,
             long timeoutMs,

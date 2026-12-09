@@ -3,6 +3,7 @@ package dev.applewatchandroid.bridge;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -42,7 +43,9 @@ public final class IdsUtunSession implements AutoCloseable {
     private static final long CONTROL_ACTIVE_SYN_DELAY_MS = 350L;
     private static final long CONTROL_RESET_RETRY_DELAY_MS = 1_200L;
     private static final int MAX_CONTROL_SYN_RETRIES = 8;
-    private static final long PROACTIVE_HELLO_DELAY_MS = 400L;
+    private static final long PROACTIVE_HELLO_DELAY_MS = 1_000L;
+    private static final long CONTROL_HELLO_STALL_DIAG_MS = 3_000L;
+    private static final int MAX_QUEUED_INBOUND_APP_MESSAGES = 64;
     private static final long PROACTIVE_SETUP_CHANNELS_DELAY_MS = 800L;
     private static final long DATA_ACTIVE_SYN_DELAY_MS = 300L;
     private static final int MAX_DATA_SYN_RETRANSMITS = 6;
@@ -131,6 +134,70 @@ public final class IdsUtunSession implements AutoCloseable {
             if (archivedRequest != null) {
                 Arrays.fill(archivedRequest, (byte) 0);
                 archivedRequest = null;
+            }
+        }
+    }
+
+    public static final class InboundAppMessage implements AutoCloseable {
+        private final String topic;
+        private final boolean dataMessage;
+        private final int protobufType;
+        private final String peerResponseIdentifier;
+        private final String messageUuid;
+        private byte[] payload;
+        private boolean closed;
+
+        InboundAppMessage(
+                String topic,
+                boolean dataMessage,
+                int protobufType,
+                String peerResponseIdentifier,
+                String messageUuid,
+                byte[] payload) {
+            this.topic = topic;
+            this.dataMessage = dataMessage;
+            this.protobufType = protobufType;
+            this.peerResponseIdentifier = peerResponseIdentifier;
+            this.messageUuid = messageUuid;
+            this.payload = payload == null ? new byte[0] : payload.clone();
+        }
+
+        public String topic() {
+            return topic;
+        }
+
+        public boolean isDataMessage() {
+            return dataMessage;
+        }
+
+        public int protobufType() {
+            return protobufType;
+        }
+
+        public String peerResponseIdentifier() {
+            return peerResponseIdentifier;
+        }
+
+        public String messageUuid() {
+            return messageUuid;
+        }
+
+        public byte[] copyPayload() {
+            if (closed || payload == null) {
+                return new byte[0];
+            }
+            return payload.clone();
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (payload != null) {
+                Arrays.fill(payload, (byte) 0);
+                payload = null;
             }
         }
     }
@@ -323,6 +390,8 @@ public final class IdsUtunSession implements AutoCloseable {
     private final boolean reconnectMode;
     private final boolean commitAuthorized;
     private final boolean resumePostActivationSync;
+    private final String expectedPeerBuildVersion;
+    private final int strategyWireId;
     private final long createdAtMs;
 
     private Ipv6TcpStream controlStream;
@@ -338,6 +407,7 @@ public final class IdsUtunSession implements AutoCloseable {
     private final Map<String, DataLane> lanesByLocalGuid = new HashMap<>();
     private final Map<String, DataLane> lanesByKey = new HashMap<>();
     private final Map<Integer, String> observedPeerStreamTopics = new HashMap<>();
+    private final ArrayDeque<InboundAppMessage> inboundAppMessages = new ArrayDeque<>();
 
     private int nextLocalDataPort = FIRST_LOCAL_DATA_PORT;
     private long nextSocketPairSequence = 1L;
@@ -350,9 +420,16 @@ public final class IdsUtunSession implements AutoCloseable {
     private long controlEstablishedAtMs;
     private long lastControlRetransmitMs;
     private long lastKeepAliveAtMs;
+    private int staleControlRstsSent;
+    private int staleDataRstsSent;
+    private long controlStreamRxBytes;
+    private int controlMessagesRx;
+    private int encryptControlChannelRxFlags = -1;
+    private boolean controlHelloStallDiagnosticLogged;
 
     private IdsControlChannelCodec.HelloMessage peerHello;
     private boolean localHelloSent;
+    private boolean localHelloMatchedPeer;
     private long helloCompletedAtMs;
     private boolean proactiveChannelsRequested;
 
@@ -460,6 +537,8 @@ public final class IdsUtunSession implements AutoCloseable {
             boolean reconnectMode,
             boolean commitAuthorized,
             boolean resumePostActivationSync,
+            String expectedPeerBuildVersion,
+            int strategyWireId,
             long nowMs) {
         this.random = random == null ? new SecureRandom() : random;
         this.localInstanceId = UUID.randomUUID();
@@ -471,6 +550,11 @@ public final class IdsUtunSession implements AutoCloseable {
         this.reconnectMode = reconnectMode;
         this.commitAuthorized = commitAuthorized;
         this.resumePostActivationSync = reconnectMode && resumePostActivationSync;
+        this.expectedPeerBuildVersion =
+                expectedPeerBuildVersion != null && !expectedPeerBuildVersion.isBlank()
+                        ? expectedPeerBuildVersion.trim()
+                        : null;
+        this.strategyWireId = strategyWireId;
         this.createdAtMs = nowMs;
         this.lastKeepAliveAtMs = nowMs;
     }
@@ -482,7 +566,7 @@ public final class IdsUtunSession implements AutoCloseable {
             boolean reconnectMode,
             long nowMs) {
         return new IdsUtunSession(
-                random, localIdsDeviceUuid, localBluetoothAddressLe6, null, reconnectMode, false, false, nowMs);
+                random, localIdsDeviceUuid, localBluetoothAddressLe6, null, reconnectMode, false, false, null, 0, nowMs);
     }
 
     public static IdsUtunSession create(
@@ -501,6 +585,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 reconnectMode,
                 commitAuthorized,
                 false,
+                null,
+                0,
                 nowMs);
     }
 
@@ -521,6 +607,32 @@ public final class IdsUtunSession implements AutoCloseable {
                 reconnectMode,
                 commitAuthorized,
                 resumePostActivationSync,
+                null,
+                0,
+                nowMs);
+    }
+
+    public static IdsUtunSession create(
+            SecureRandom random,
+            UUID localIdsDeviceUuid,
+            byte[] localBluetoothAddressLe6,
+            byte[] localIdsPublicBundle,
+            boolean reconnectMode,
+            boolean commitAuthorized,
+            boolean resumePostActivationSync,
+            String expectedPeerBuildVersion,
+            int strategyWireId,
+            long nowMs) {
+        return new IdsUtunSession(
+                random,
+                localIdsDeviceUuid,
+                localBluetoothAddressLe6,
+                localIdsPublicBundle,
+                reconnectMode,
+                commitAuthorized,
+                resumePostActivationSync,
+                expectedPeerBuildVersion,
+                strategyWireId,
                 nowMs);
     }
 
@@ -670,6 +782,35 @@ public final class IdsUtunSession implements AutoCloseable {
             sendLocalHello(peerHello, nowMs, outbound, events);
         }
 
+        // 3b. Emit one-time stall telemetry if control TCP 1024 is up for >3s with no Watch Hello.
+        if (controlTcpEstablished
+                && peerHello == null
+                && !controlHelloStallDiagnosticLogged
+                && (nowMs - controlEstablishedAtMs) >= CONTROL_HELLO_STALL_DIAG_MS) {
+            controlHelloStallDiagnosticLogged = true;
+            int buffered = 0;
+            try {
+                buffered = controlDecoder.bufferedLength();
+            } catch (RuntimeException ignored) {
+                buffered = -1;
+            }
+            events.add(new Event(
+                    EventKind.CONTROL_MESSAGE_RX,
+                    String.format(
+                            Locale.US,
+                            "Control TCP 1024 established %dms with no Watch Hello: ctrlRxBytes=%d ctrlBuffered=%d ctrlMsgs=%d encryptCtrlFlags=%s staleCtrlRst=%d staleDataRst=%d utunTcpRx=%d",
+                            nowMs - controlEstablishedAtMs,
+                            controlStreamRxBytes,
+                            buffered,
+                            controlMessagesRx,
+                            encryptControlChannelRxFlags >= 0
+                                    ? String.format(Locale.US, "0x%02X", encryptControlChannelRxFlags)
+                                    : "none",
+                            staleControlRstsSent,
+                            staleDataRstsSent,
+                            utunTcpFramesRx)));
+        }
+
         // 4. Proactively request default NanoRegistry Class-D & Class-C channels if Watch hasn't opened any.
         if (controlTcpEstablished
                 && peerHello != null
@@ -766,6 +907,77 @@ public final class IdsUtunSession implements AutoCloseable {
         PendingActivationRequest req = pendingActivationRequest;
         pendingActivationRequest = null;
         return req;
+    }
+
+    /** Returns and removes the next buffered inbound operational Alloy application message, or {@code null}. */
+    public synchronized InboundAppMessage pollInboundAppMessage() {
+        if (closed) {
+            return null;
+        }
+        return inboundAppMessages.pollFirst();
+    }
+
+    /**
+     * Sends an operational Alloy {@code DataMessage} (e.g. {@code com.apple.private.alloy.otaupdate})
+     * on the matching ready Class-C/Class-D lane. Returns an empty {@link StepResult} if no ready lane exists.
+     */
+    public synchronized StepResult sendApplicationData(
+            String topic,
+            byte[] payload,
+            String customMessageUuid,
+            boolean expectsPeerResponse,
+            long nowMs) {
+        requireOpen();
+        List<byte[]> outbound = new ArrayList<>();
+        List<Event> events = new ArrayList<>();
+        if (topic == null || topic.isBlank() || payload == null) {
+            return new StepResult(outbound, events);
+        }
+        DataLane lane = selectLaneForTopic(topic, findReadyClassCLane(), findReadyClassDLane());
+        if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            return new StepResult(outbound, events);
+        }
+        int extraFlags = expectsPeerResponse
+                ? (IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE | IdsSocketPairCodec.FLAG_WANTS_APP_ACK)
+                : 0;
+        String msgUuid = (customMessageUuid != null && !customMessageUuid.isBlank())
+                ? customMessageUuid
+                : UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        sendAlloyDataWithUuid(lane, topic, payload, extraFlags, msgUuid, outbound);
+        return new StepResult(outbound, events);
+    }
+
+    /**
+     * Sends an operational Alloy {@code ProtobufMessage} (e.g. {@code com.apple.private.alloy.findmylocaldevice})
+     * on the matching ready Class-C/Class-D lane. Returns an empty {@link StepResult} if no ready lane exists.
+     */
+    public synchronized StepResult sendApplicationProtobuf(
+            String topic,
+            int protobufType,
+            boolean response,
+            byte[] payload,
+            String customMessageUuid,
+            boolean expectsPeerResponse,
+            long nowMs) {
+        requireOpen();
+        List<byte[]> outbound = new ArrayList<>();
+        List<Event> events = new ArrayList<>();
+        if (topic == null || topic.isBlank() || payload == null) {
+            return new StepResult(outbound, events);
+        }
+        DataLane lane = selectLaneForTopic(topic, findReadyClassCLane(), findReadyClassDLane());
+        if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            return new StepResult(outbound, events);
+        }
+        int flags = expectsPeerResponse
+                ? (IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE | IdsSocketPairCodec.FLAG_WANTS_APP_ACK)
+                : 0;
+        long seq = nextSocketPairSequence++;
+        String msgUuid = (customMessageUuid != null && !customMessageUuid.isBlank())
+                ? customMessageUuid
+                : UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        sendAlloyProtobuf(lane, topic, seq, flags, null, msgUuid, protobufType, response, payload, outbound);
+        return new StepResult(outbound, events);
     }
 
     /** Delivers an Albert HTTPS response back to the Watch as PBBridge type 2 ActivationData. */
@@ -976,6 +1188,7 @@ public final class IdsUtunSession implements AutoCloseable {
         return String.format(
                 Locale.US,
                 "utunTcp=%d udp=%d lmCmd=%d comp=%d enc=%d bareHello=%d otrRx=%d unkSpRx=%d ctrlTcp=%s "
+                        + "ctrlRxB=%d encCtrl=%s staleRst=%d/%d "
                         + "peerHello=%s localHello=%s dataLanes=%d readyLanes=%d nrProbe=%s watchProps=%s "
                         + "stage3=%s activated=%s syncPrep=%s psyCap=%s psyTopic=%s psySent=%s psyAppAck=%s/%s isSetup=%s",
                 utunTcpFramesRx,
@@ -987,6 +1200,12 @@ public final class IdsUtunSession implements AutoCloseable {
                 otrFramesRx,
                 unknownSocketPairFramesRx,
                 ctrlState,
+                controlStreamRxBytes,
+                encryptControlChannelRxFlags >= 0
+                        ? String.format(Locale.US, "0x%02X", encryptControlChannelRxFlags)
+                        : "none",
+                staleControlRstsSent,
+                staleDataRstsSent,
                 peerHello != null,
                 localHelloSent,
                 dataLanes.size(),
@@ -1023,6 +1242,10 @@ public final class IdsUtunSession implements AutoCloseable {
         lanesByLocalGuid.clear();
         lanesByKey.clear();
         observedPeerStreamTopics.clear();
+        InboundAppMessage queuedApp;
+        while ((queuedApp = inboundAppMessages.pollFirst()) != null) {
+            queuedApp.close();
+        }
         if (localBluetoothAddressLe6 != null) {
             Arrays.fill(localBluetoothAddressLe6, (byte) 0);
         }
@@ -1064,6 +1287,24 @@ public final class IdsUtunSession implements AutoCloseable {
         }
         DataLane lane = matchInboundDataLane(srcPort, dstPort);
         if (lane == null) {
+            if (reconnectMode
+                    && (flags & Ipv6TcpPacketCodec.FLAG_ACK) != 0
+                    && (flags & Ipv6TcpPacketCodec.FLAG_RST) == 0
+                    && (flags & Ipv6TcpPacketCodec.FLAG_SYN) == 0) {
+                long rstSeq = sendStatelessUtunRst(ipv6, dstPort, srcPort, outbound);
+                staleDataRstsSent++;
+                events.add(new Event(
+                        EventKind.UNKNOWN_FRAME_OBSERVED,
+                        String.format(
+                                Locale.US,
+                                "Sent TCP RST for stale reconnect data ACK %d->%d (rstSeq=0x%08X flags=0x%02X checksumOk=%s)",
+                                srcPort,
+                                dstPort,
+                                rstSeq,
+                                flags,
+                                checksumValid)));
+                return;
+            }
             events.add(new Event(
                     EventKind.UNKNOWN_FRAME_OBSERVED,
                     String.format(
@@ -1168,6 +1409,22 @@ public final class IdsUtunSession implements AutoCloseable {
             if ((flags & Ipv6TcpPacketCodec.FLAG_ACK) != 0
                     && (flags & Ipv6TcpPacketCodec.FLAG_RST) == 0
                     && (flags & Ipv6TcpPacketCodec.FLAG_SYN) == 0) {
+                if (reconnectMode) {
+                    // On paired reconnect watchOS often retains its previous TCP 1024 TCB as ESTABLISHED
+                    // across Bluetooth link loss and will never re-send Hello until that stale socket sees
+                    // a valid RFC 5961 RST (seq = seg.ack) and tears down with ECONNRESET.
+                    long rstSeq = sendStatelessUtunRst(ipv6, dstPort, srcPort, outbound);
+                    staleControlRstsSent++;
+                    events.add(new Event(
+                            EventKind.CONTROL_TCP_RESET,
+                            String.format(
+                                    Locale.US,
+                                    "Sent TCP RST for stale reconnect control ACK %d->%d (rstSeq=0x%08X); awaiting fresh SYN",
+                                    srcPort,
+                                    dstPort,
+                                    rstSeq)));
+                    return;
+                }
                 try (Ipv6TcpStream.AdoptedOpen adopted = Ipv6TcpStream.adoptEstablished(ipv6, zero, zero)) {
                     controlStream = adopted.takeStream();
                     controlTcpEstablished = true;
@@ -1230,6 +1487,22 @@ public final class IdsUtunSession implements AutoCloseable {
                 }
             }
         } catch (IllegalArgumentException mismatchedTuple) {
+            if (reconnectMode
+                    && (flags & Ipv6TcpPacketCodec.FLAG_ACK) != 0
+                    && (flags & Ipv6TcpPacketCodec.FLAG_RST) == 0
+                    && (flags & Ipv6TcpPacketCodec.FLAG_SYN) == 0) {
+                long rstSeq = sendStatelessUtunRst(ipv6, dstPort, srcPort, outbound);
+                staleControlRstsSent++;
+                events.add(new Event(
+                        EventKind.CONTROL_TCP_RESET,
+                        String.format(
+                                Locale.US,
+                                "Sent TCP RST for mismatched stale reconnect control ACK %d->%d (rstSeq=0x%08X)",
+                                srcPort,
+                                dstPort,
+                                rstSeq)));
+                return;
+            }
             events.add(new Event(
                     EventKind.UNKNOWN_FRAME_OBSERVED,
                     "Control TCP segment ignored: " + mismatchedTuple.getMessage()));
@@ -1246,7 +1519,10 @@ public final class IdsUtunSession implements AutoCloseable {
         controlTcpEstablished = false;
         localControlSynSent = false;
         localHelloSent = false;
+        localHelloMatchedPeer = false;
         proactiveChannelsRequested = false;
+        controlStreamRxBytes = 0L;
+        controlHelloStallDiagnosticLogged = false;
     }
 
     private void processControlStreamBytes(
@@ -1257,9 +1533,31 @@ public final class IdsUtunSession implements AutoCloseable {
         if (chunk == null || chunk.length == 0) {
             return;
         }
-        List<IdsControlChannelCodec.Message> messages = controlDecoder.push(chunk);
+        controlStreamRxBytes += chunk.length;
+        List<IdsControlChannelCodec.Message> messages;
+        try {
+            messages = controlDecoder.push(chunk);
+        } catch (RuntimeException decodeFailure) {
+            int declaredLen = chunk.length >= 2 ? readU16(chunk, 0) : -1;
+            int firstPayloadByte = chunk.length >= 3 ? (chunk[2] & 0xFF) : -1;
+            boolean bplistEnvelope = startsWithBplistHeader(chunk, 0) || startsWithBplistHeader(chunk, 2);
+            controlDecoder.close();
+            controlDecoder = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+            events.add(new Event(
+                    EventKind.UNKNOWN_FRAME_OBSERVED,
+                    String.format(
+                            Locale.US,
+                            "Control stream decode failed (%s): chunkBytes=%d declaredLen=%d firstType=%s encryptedEnvelopeSuspected=%s",
+                            safeExceptionReason(decodeFailure),
+                            chunk.length,
+                            declaredLen,
+                            firstPayloadByte >= 0 ? String.format(Locale.US, "0x%02X", firstPayloadByte) : "none",
+                            bplistEnvelope)));
+            return;
+        }
         try {
             for (IdsControlChannelCodec.Message msg : messages) {
+                controlMessagesRx++;
                 if (msg instanceof IdsControlChannelCodec.HelloMessage hello) {
                     recordPeerHello(hello, false, nowMs, outbound, events);
                 } else if (msg instanceof IdsControlChannelCodec.SetupChannelMessage setup) {
@@ -1336,7 +1634,7 @@ public final class IdsUtunSession implements AutoCloseable {
                         hello.capabilityFlags,
                         hello.serviceMinCompatibilityVersion,
                         bareFrame)));
-        if (!bareFrame && controlTcpEstablished && !localHelloSent) {
+        if (!bareFrame && controlTcpEstablished && (!localHelloSent || !localHelloMatchedPeer)) {
             sendLocalHello(this.peerHello, nowMs, outbound, events);
         }
         helloCompletedAtMs = nowMs;
@@ -1356,6 +1654,9 @@ public final class IdsUtunSession implements AutoCloseable {
             framed = IdsControlChannelCodec.encodeFramed(localHello);
             addEncodedTcpPackets(controlStream.send(framed), outbound);
             localHelloSent = true;
+            if (peer != null) {
+                localHelloMatchedPeer = true;
+            }
             if (peerHello != null) {
                 helloCompletedAtMs = nowMs;
             }
@@ -1363,7 +1664,7 @@ public final class IdsUtunSession implements AutoCloseable {
                     EventKind.LOCAL_HELLO_SENT,
                     String.format(
                             Locale.US,
-                            "ctrlVer=%s ios=%s(%s) model=%s pairingProto=%d compat=%d..%d capFlags=0x%X svcMin=%d",
+                            "ctrlVer=%s ios=%s(%s) model=%s pairingProto=%d compat=%d..%d capFlags=0x%X svcMin=%d matchedPeer=%s",
                             localHello.controlChannelVersion,
                             localHello.productVersion,
                             localHello.productBuildVersion,
@@ -1372,7 +1673,8 @@ public final class IdsUtunSession implements AutoCloseable {
                             localHello.minCompatibilityVersion,
                             localHello.maxCompatibilityVersion,
                             localHello.capabilityFlags,
-                            localHello.serviceMinCompatibilityVersion)));
+                            localHello.serviceMinCompatibilityVersion,
+                            peer != null)));
         } finally {
             if (framed != null) {
                 Arrays.fill(framed, (byte) 0);
@@ -1383,56 +1685,129 @@ public final class IdsUtunSession implements AutoCloseable {
 
     private IdsControlChannelCodec.HelloMessage buildPeerCompatibleHello(
             IdsControlChannelCodec.HelloMessage peer) {
-        String ctrlVer = (peer != null && peer.controlChannelVersion != null && !peer.controlChannelVersion.isBlank())
-                ? peer.controlChannelVersion
-                : "1";
+        String ctrlVer;
         String iosVer = "12.4";
         String iosBuild = "16G77";
         String iosModel = "iPhone10,6";
-        if (peer != null && peer.productVersion != null) {
-            if (peer.productVersion.startsWith("1.")) {
-                iosVer = "8.4.1";
-                iosBuild = "12H321";
-                iosModel = "iPhone7,2";
-            } else if (peer.productVersion.startsWith("2.")) {
-                iosVer = "9.3.5";
-                iosBuild = "13G36";
-                iosModel = "iPhone8,1";
-            } else if (peer.productVersion.startsWith("3.")) {
-                iosVer = "10.3.3";
-                iosBuild = "14G60";
-                iosModel = "iPhone9,3";
-            } else if (peer.productVersion.startsWith("4.")) {
-                iosVer = "11.4.1";
-                iosBuild = "15G77";
-                iosModel = "iPhone10,6";
-            } else if (peer.productVersion.startsWith("5.")) {
-                iosVer = "12.4";
-                iosBuild = "16G77";
-                iosModel = "iPhone10,6";
-            } else if (peer.productVersion.startsWith("6.")) {
-                iosVer = "13.7";
-                iosBuild = "17H35";
-                iosModel = "iPhone11,8";
-            } else if (peer.productVersion.startsWith("7.")) {
-                iosVer = "14.8";
-                iosBuild = "18H17";
-                iosModel = "iPhone12,1";
-            } else if (peer.productVersion.startsWith("8.")) {
-                iosVer = "15.8";
-                iosBuild = "19H370";
-                iosModel = "iPhone13,2";
-            }
-        }
-        long pairingProto = peer != null ? Math.max(1L, peer.pairingProtocolVersion) : 11L;
+        long pairingProto;
         long minCompat = 1L;
-        long maxCompat = peer != null
-                ? Math.max(peer.maxCompatibilityVersion, Math.max(pairingProto, 11L))
-                : 11L;
-        int svcMin = peer != null ? peer.serviceMinCompatibilityVersion : 0;
-        long capFlags = (peer != null && peer.capabilityFlags != 0L)
-                ? ((peer.capabilityFlags & ~HELLO_CAP_DISALLOWED_LEGACY) | HELLO_CAP_BASELINE)
-                : ("5".equals(ctrlVer) ? HELLO_CAP_LEGACY_V5_DEFAULT : HELLO_CAP_BASELINE);
+        long maxCompat;
+        int svcMin;
+        long capFlags;
+
+        if (peer != null) {
+            ctrlVer = (peer.controlChannelVersion != null && !peer.controlChannelVersion.isBlank())
+                    ? peer.controlChannelVersion
+                    : "1";
+            if (peer.productVersion != null) {
+                if (peer.productVersion.startsWith("1.")) {
+                    iosVer = "8.4.1";
+                    iosBuild = "12H321";
+                    iosModel = "iPhone7,2";
+                } else if (peer.productVersion.startsWith("2.")) {
+                    iosVer = "9.3.5";
+                    iosBuild = "13G36";
+                    iosModel = "iPhone8,1";
+                } else if (peer.productVersion.startsWith("3.")) {
+                    iosVer = "10.3.3";
+                    iosBuild = "14G60";
+                    iosModel = "iPhone9,3";
+                } else if (peer.productVersion.startsWith("4.")) {
+                    iosVer = "11.4.1";
+                    iosBuild = "15G77";
+                    iosModel = "iPhone10,6";
+                } else if (peer.productVersion.startsWith("5.")) {
+                    iosVer = "12.4";
+                    iosBuild = "16G77";
+                    iosModel = "iPhone10,6";
+                } else if (peer.productVersion.startsWith("6.")) {
+                    iosVer = "13.7";
+                    iosBuild = "17H35";
+                    iosModel = "iPhone11,8";
+                } else if (peer.productVersion.startsWith("7.")) {
+                    iosVer = "14.8";
+                    iosBuild = "18H17";
+                    iosModel = "iPhone12,1";
+                } else if (peer.productVersion.startsWith("8.")) {
+                    iosVer = "15.8";
+                    iosBuild = "19H370";
+                    iosModel = "iPhone13,2";
+                }
+            }
+            pairingProto = Math.max(1L, peer.pairingProtocolVersion);
+            maxCompat = Math.max(peer.maxCompatibilityVersion, Math.max(pairingProto, 11L));
+            svcMin = peer.serviceMinCompatibilityVersion;
+            capFlags = peer.capabilityFlags != 0L
+                    ? ((peer.capabilityFlags & ~HELLO_CAP_DISALLOWED_LEGACY) | HELLO_CAP_BASELINE)
+                    : ("5".equals(ctrlVer) ? HELLO_CAP_LEGACY_V5_DEFAULT : HELLO_CAP_BASELINE);
+        } else if (expectedPeerBuildVersion != null && expectedPeerBuildVersion.startsWith("17")) {
+            // watchOS 6.x (e.g., 17S84 on Series 3)
+            ctrlVer = "5";
+            iosVer = "13.7";
+            iosBuild = "17H35";
+            iosModel = "iPhone11,8";
+            pairingProto = 13L;
+            maxCompat = 13L;
+            svcMin = 8;
+            capFlags = HELLO_CAP_LEGACY_V5_DEFAULT;
+        } else if (expectedPeerBuildVersion != null && expectedPeerBuildVersion.startsWith("16")) {
+            // watchOS 5.x (e.g., 16U569 on Series 3)
+            ctrlVer = "5";
+            iosVer = "12.4";
+            iosBuild = "16G77";
+            iosModel = "iPhone10,6";
+            pairingProto = 12L;
+            maxCompat = 12L;
+            svcMin = 7;
+            capFlags = HELLO_CAP_LEGACY_V5_DEFAULT;
+        } else if (expectedPeerBuildVersion != null && expectedPeerBuildVersion.startsWith("15")) {
+            // watchOS 4.x (e.g., 15T567)
+            ctrlVer = "4";
+            iosVer = "11.4.1";
+            iosBuild = "15G77";
+            iosModel = "iPhone10,6";
+            pairingProto = 10L;
+            maxCompat = 10L;
+            svcMin = 0;
+            capFlags = HELLO_CAP_BASELINE;
+        } else if (expectedPeerBuildVersion != null && expectedPeerBuildVersion.startsWith("14")) {
+            // watchOS 3.x
+            ctrlVer = "3";
+            iosVer = "10.3.3";
+            iosBuild = "14G60";
+            iosModel = "iPhone9,3";
+            pairingProto = 6L;
+            maxCompat = 6L;
+            svcMin = 0;
+            capFlags = HELLO_CAP_BASELINE;
+        } else if ((expectedPeerBuildVersion != null && expectedPeerBuildVersion.startsWith("13"))
+                || strategyWireId == 1) {
+            // watchOS 1–2 / Strategy 1
+            ctrlVer = "1";
+            iosVer = "9.3.5";
+            iosBuild = "13G36";
+            iosModel = "iPhone8,1";
+            pairingProto = 3L;
+            maxCompat = 6L;
+            svcMin = 0;
+            capFlags = HELLO_CAP_BASELINE;
+        } else if (strategyWireId == 2) {
+            // Generic Strategy 2 (watchOS 5–6.1 Series 1–3) when saved build is absent
+            ctrlVer = "5";
+            iosVer = "12.4";
+            iosBuild = "16G77";
+            iosModel = "iPhone10,6";
+            pairingProto = 12L;
+            maxCompat = 13L;
+            svcMin = 7;
+            capFlags = HELLO_CAP_LEGACY_V5_DEFAULT;
+        } else {
+            ctrlVer = "1";
+            pairingProto = 11L;
+            maxCompat = 11L;
+            svcMin = 0;
+            capFlags = HELLO_CAP_BASELINE;
+        }
         return new IdsControlChannelCodec.HelloMessage(
                 ctrlVer,
                 "iPhone OS",
@@ -1663,13 +2038,16 @@ public final class IdsUtunSession implements AutoCloseable {
         }
         if (generic.type == IdsControlChannelCodec.TYPE_ENCRYPT_CONTROL_CHANNEL && generic.rawPayload.length >= 2) {
             int flags = generic.rawPayload[1] & 0xFF;
+            encryptControlChannelRxFlags = flags;
             events.add(new Event(
                     EventKind.CONTROL_MESSAGE_RX,
                     String.format(
                             Locale.US,
-                            "type=%s flags=0x%02X bytes=%d",
+                            "type=%s flags=0x%02X peerPairedLocally=%s peerPairedRemotely=%s bytes=%d",
                             name,
                             flags,
+                            (flags & 0x01) != 0,
+                            (flags & 0x02) != 0,
                             generic.rawPayload.length)));
             return;
         }
@@ -2427,6 +2805,16 @@ public final class IdsUtunSession implements AutoCloseable {
             if (PairedSyncCodec.isInboundUserDefaults(pb.protobufType) && !pb.response) {
                 handleInboundPairedSync(pb.payload, nowMs, outbound, events);
             }
+            return;
+        }
+        if (IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)) {
+            enqueueInboundAppMessage(new InboundAppMessage(
+                    topic,
+                    false,
+                    pb.protobufType,
+                    pb.peerResponseIdentifier,
+                    pb.messageUuid,
+                    pb.payload));
         }
     }
 
@@ -2451,7 +2839,27 @@ public final class IdsUtunSession implements AutoCloseable {
         if (NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(topic)
                 || NanoRegistryPropertyCodec.CLASS_D_SERVICE.equals(topic)) {
             handleInboundWatchPropertiesDataMessage(data.payload, nowMs, outbound, events);
+            return;
         }
+        if (SoftwareUpdateCodec.TOPIC.equals(topic)) {
+            enqueueInboundAppMessage(new InboundAppMessage(
+                    topic,
+                    true,
+                    0,
+                    data.peerResponseIdentifier,
+                    data.messageUuid,
+                    data.payload));
+        }
+    }
+
+    private void enqueueInboundAppMessage(InboundAppMessage msg) {
+        if (inboundAppMessages.size() >= MAX_QUEUED_INBOUND_APP_MESSAGES) {
+            InboundAppMessage evicted = inboundAppMessages.pollFirst();
+            if (evicted != null) {
+                evicted.close();
+            }
+        }
+        inboundAppMessages.addLast(msg);
     }
 
     private void handleInboundWatchPropertiesDataMessage(
@@ -3756,18 +4164,34 @@ public final class IdsUtunSession implements AutoCloseable {
             String topic,
             byte[] payload,
             List<byte[]> outbound) {
+        sendAlloyDataWithUuid(
+                lane,
+                topic,
+                payload,
+                0,
+                UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                outbound);
+    }
+
+    private void sendAlloyDataWithUuid(
+            DataLane lane,
+            String topic,
+            byte[] payload,
+            int extraFlags,
+            String messageUuid,
+            List<byte[]> outbound) {
         if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
             return;
         }
         IdsServiceMapState.OutgoingRoute route = serviceMap.routeOutgoing(topic);
-        int wireFlags = route.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0;
+        int wireFlags = extraFlags | (route.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0);
         long dataSeq = nextSocketPairSequence++;
         IdsSocketPairCodec.DataMessage dataMsg = new IdsSocketPairCodec.DataMessage(
                 dataSeq,
                 route.streamId,
                 wireFlags,
                 null,
-                UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                messageUuid,
                 route.wireTopic(),
                 payload,
                 null);
@@ -4146,10 +4570,53 @@ public final class IdsUtunSession implements AutoCloseable {
     private static int protectionClassForTopic(String topic) {
         if (NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(topic)
                 || PbBridgeCodec.SERVICE.equals(topic)
-                || PairedSyncCodec.PREFERRED_SERVICE.equals(topic)) {
+                || PairedSyncCodec.PREFERRED_SERVICE.equals(topic)
+                || SoftwareUpdateCodec.TOPIC.equals(topic)
+                || IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)) {
             return 1; // Class C
         }
         return 2; // Class D (including com.apple.private.alloy.preferencessync)
+    }
+
+    private static long sendStatelessUtunRst(
+            byte[] incomingIpv6,
+            int localPort,
+            int remotePort,
+            List<byte[]> outbound) {
+        Ipv6TcpPacketCodec.Packet seg = Ipv6TcpPacketCodec.decode(incomingIpv6, false);
+        long rstSeq = seg.acknowledgement & 0xFFFF_FFFFL;
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        byte[] rstIpv6 = Ipv6TcpPacketCodec.encode(
+                zero,
+                zero,
+                localPort,
+                remotePort,
+                rstSeq,
+                0L,
+                Ipv6TcpPacketCodec.FLAG_RST,
+                0,
+                0,
+                new byte[0],
+                new byte[0]);
+        try {
+            outbound.add(IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(rstIpv6));
+        } finally {
+            Arrays.fill(rstIpv6, (byte) 0);
+        }
+        return rstSeq;
+    }
+
+    private static boolean startsWithBplistHeader(byte[] bytes, int offset) {
+        return bytes != null
+                && bytes.length >= offset + 8
+                && bytes[offset] == 'b'
+                && bytes[offset + 1] == 'p'
+                && bytes[offset + 2] == 'l'
+                && bytes[offset + 3] == 'i'
+                && bytes[offset + 4] == 's'
+                && bytes[offset + 5] == 't'
+                && bytes[offset + 6] == '0'
+                && bytes[offset + 7] == '0';
     }
 
     private static byte[] encodePlaintextOtrMessage(

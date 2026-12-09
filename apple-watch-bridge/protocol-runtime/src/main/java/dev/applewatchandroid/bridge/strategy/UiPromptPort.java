@@ -1,5 +1,7 @@
 package dev.applewatchandroid.bridge.strategy;
 
+import dev.applewatchandroid.bridge.PairingSessionRecord;
+
 import java.util.Arrays;
 
 /**
@@ -74,6 +76,71 @@ public interface UiPromptPort {
         }
     }
 
+    /** Outbound operational Alloy envelope prepared by the runtime host for legacy IDSBTLink TX. */
+    final class OperationalAppEnvelope implements AutoCloseable {
+        private final String topic;
+        private final boolean dataMessage;
+        private final int protobufType;
+        private final boolean expectsPeerResponse;
+        private final String messageUuid;
+        private byte[] payload;
+        private boolean closed;
+
+        public OperationalAppEnvelope(
+                String topic,
+                boolean dataMessage,
+                int protobufType,
+                boolean expectsPeerResponse,
+                String messageUuid,
+                byte[] payload) {
+            this.topic = topic;
+            this.dataMessage = dataMessage;
+            this.protobufType = protobufType;
+            this.expectsPeerResponse = expectsPeerResponse;
+            this.messageUuid = messageUuid;
+            this.payload = payload == null ? new byte[0] : payload.clone();
+        }
+
+        public String topic() {
+            return topic;
+        }
+
+        public boolean isDataMessage() {
+            return dataMessage;
+        }
+
+        public int protobufType() {
+            return protobufType;
+        }
+
+        public boolean expectsPeerResponse() {
+            return expectsPeerResponse;
+        }
+
+        public String messageUuid() {
+            return messageUuid;
+        }
+
+        public byte[] copyPayload() {
+            if (closed || payload == null) {
+                return new byte[0];
+            }
+            return payload.clone();
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (payload != null) {
+                Arrays.fill(payload, (byte) 0);
+                payload = null;
+            }
+        }
+    }
+
     /** Prompts the owner with {@code PIN_REQUIRED:} and returns a 6-digit {@code char[]} (caller wipes). */
     char[] awaitSixDigitPin(long timeoutMs) throws Exception;
 
@@ -112,5 +179,35 @@ public interface UiPromptPort {
     /** Polls for a completed owner Activation Lock challenge resolution. */
     default ActivationChallengeOutcome pollActivationChallenge() {
         return null;
+    }
+
+    /**
+     * Publishes operational transport readiness ({@code BRIDGE_TRANSPORT_V1:READY:<epoch>} +
+     * {@code OPERATIONAL IDS READY}) for a verified operational legacy reconnect once both peer
+     * {@code Hello} and at least one IDS data lane are ready. Returns {@code true} if published.
+     */
+    default boolean publishOperationalIdsReady(
+            PairingSessionRecord record,
+            String peerProductVersion,
+            String peerBuildVersion) {
+        return false;
+    }
+
+    /** Clears operational transport readiness ({@code BRIDGE_TRANSPORT_V1:DOWN}) when the link ends. */
+    default void publishOperationalIdsDown() {
+    }
+
+    /** Polls the next queued operational outbound command prepared for legacy IDSBTLink TX, or {@code null}. */
+    default OperationalAppEnvelope pollOperationalOutboundMessage() {
+        return null;
+    }
+
+    /** Delivers an inbound operational Alloy payload (e.g. Software Update or FindMy reply) to the host. */
+    default void deliverOperationalInboundMessage(
+            String topic,
+            boolean isDataMessage,
+            int protobufType,
+            String peerResponseIdentifier,
+            byte[] payload) {
     }
 }

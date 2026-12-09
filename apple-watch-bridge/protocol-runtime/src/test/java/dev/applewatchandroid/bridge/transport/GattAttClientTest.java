@@ -318,4 +318,45 @@ public final class GattAttClientTest {
             assertEquals(java.util.List.of(0x002A, 0x002A), pushWriteHandles);
         }
     }
+
+    @Test
+    public void strategy2PasscodeSettleExitsEarlyWhenWatchSignalsSmpSecurityRequest() throws Exception {
+        TestHciTransport transport = new TestHciTransport();
+        transport.setOutboundHandler((cid, req, label) -> {
+            if (cid != BridgeCoreCodecs.ATT_FIXED_CID) return;
+            int op = req[0] & 0xFF;
+            if (op == 0x02) {
+                transport.pushWatchAcl(cid, new byte[]{0x03, (byte) 185, 0x00});
+            } else if (op == 0x06) {
+                transport.pushWatchAcl(cid, new byte[]{0x07, 0x20, 0x00, 0x24, 0x00});
+            } else if (op == 0x08) {
+                int start = (req[1] & 0xFF) | ((req[2] & 0xFF) << 8);
+                if (start == 0x20) {
+                    byte[] rsp = new byte[2 + 21];
+                    rsp[0] = 0x09;
+                    rsp[1] = 21;
+                    rsp[2] = 0x21; rsp[3] = 0x00; rsp[4] = 0x08; rsp[5] = 0x22; rsp[6] = 0x00;
+                    System.arraycopy(EXTENSIBLE_PAIR_CTRL_UUID_LE, 0, rsp, 7, 16);
+                    transport.pushWatchAcl(cid, rsp);
+                } else {
+                    transport.pushWatchAcl(cid, new byte[]{0x01, 0x08, (byte) start, 0x00, 0x0A});
+                }
+            } else if (op == 0x12) {
+                transport.pushWatchAcl(cid, new byte[]{0x13});
+                // Simulate Watch signaling SMP readiness immediately after NANO write
+                transport.pushWatchAcl(BridgeCoreCodecs.SMP_FIXED_CID, new byte[]{0x0B, 0x0D});
+            }
+        });
+
+        try (L2capChannelMux mux = new L2capChannelMux(transport)) {
+            GattAttClient client = new GattAttClient(mux);
+            long start = System.nanoTime();
+            int handle = client.writeNanoControl(2, BridgeCoreCodecs.LEGACY_STYLE_PASSCODE, 1000);
+            long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+            assertEquals(0x0022, handle);
+            assertTrue("SMP Security Request must remain buffered for SmpEngine", mux.hasDeferredSmpPdu());
+            assertTrue("Expected early exit before full 550ms settle window, elapsedMs=" + elapsedMs, elapsedMs < 400L);
+            assertTrue(transport.joinedLogs().contains("GATT post-NANO settle ended early"));
+        }
+    }
 }

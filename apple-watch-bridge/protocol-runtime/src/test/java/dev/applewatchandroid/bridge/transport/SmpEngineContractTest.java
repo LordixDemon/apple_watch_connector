@@ -241,6 +241,31 @@ public final class SmpEngineContractTest {
     }
 
     @Test
+    public void leScPasskeyAbortsCleanlyWhenWatchRepliesNoInputNoOutputInsteadOfHangingOnPin() throws Exception {
+        SyntheticSmpWatch watch = SyntheticSmpWatch.forScPasskey(482913, false);
+        watch.overrideResponseIo = BluetoothSmpCodec.IO_CAPABILITY_NO_INPUT_NO_OUTPUT;
+        AtomicInteger pinPrompts = new AtomicInteger();
+        AtomicInteger commits = new AtomicInteger();
+        try (L2capChannelMux mux = new L2capChannelMux(watch)) {
+            SmpEngine engine = new SmpEngine(mux, new SecureRandom());
+            HostException err = assertThrows(HostException.class, () -> engine.pair(
+                    new SmpAuthMode.LeScPasskey(false),
+                    timeoutMs -> {
+                        pinPrompts.incrementAndGet();
+                        return 482913;
+                    },
+                    null,
+                    (bond, sc, ediv, rand) -> commits.incrementAndGet(),
+                    3_000L, 3_000L));
+            assertTrue(err.getMessage().contains("without display support"));
+            assertEquals("Must not prompt owner for PIN when Watch cannot display a code", 0, pinPrompts.get());
+            assertEquals(0, commits.get());
+            assertEquals(0x03, watch.pairingFailedReason);
+            assertTrue(String.join("\n", watch.logs).contains("SMP PASSKEY DISPLAY GUARD"));
+        }
+    }
+
+    @Test
     public void wrongPasskeySendsConfirmFailedAndFailingBondCommitAbortsBeforeLocalKeys() throws Exception {
         // 1) Wrong passkey -> FAILURE_CONFIRM_VALUE (0x04), bondCommitHook NOT called
         SyntheticSmpWatch wrongPinWatch = SyntheticSmpWatch.forScPasskey(999999, false);
@@ -364,6 +389,7 @@ public final class SmpEngineContractTest {
 
         boolean encryptionStarted;
         int pairingFailedReason = -1;
+        int overrideResponseIo = -1;
         int localIdentitySentCount;
         boolean localEncryptionInfoSent;
         boolean localCentralIdSent;
@@ -432,7 +458,9 @@ public final class SmpEngineContractTest {
                 if (sendSecurityRequestFirst) {
                     pushSmp(new byte[]{BluetoothSmpCodec.SECURITY_REQUEST, BluetoothSmpCodec.AUTH_SC_MITM_BOND});
                 }
-                int io = switch (kind) {
+                int io = overrideResponseIo >= 0
+                        ? overrideResponseIo
+                        : switch (kind) {
                     case SC_NUMERIC_COMPARISON -> BluetoothSmpCodec.IO_CAPABILITY_DISPLAY_YES_NO;
                     case SC_OOB -> BluetoothSmpCodec.IO_CAPABILITY_NO_INPUT_NO_OUTPUT;
                     default -> BluetoothSmpCodec.IO_CAPABILITY_DISPLAY_ONLY;
