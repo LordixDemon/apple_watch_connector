@@ -45,9 +45,9 @@ final class PairingReplacementBackup {
             } finally { Arrays.fill(ciphertext, (byte) 0); }
         }
         Path metadata = archive.resolve("identity.properties");
-        Files.writeString(metadata, "pairId=" + pairId + "\nconfirmation="
-                + (confirmation == null ? "" : confirmation) + "\nconfirmedAt=" + confirmedAt + "\n",
-                StandardCharsets.US_ASCII, StandardOpenOption.CREATE_NEW);
+        String identity = "pairId=" + pairId + "\nconfirmation="
+                + (confirmation == null ? "" : confirmation) + "\nconfirmedAt=" + confirmedAt + "\n";
+        Files.write(metadata, identity.getBytes(StandardCharsets.US_ASCII), StandardOpenOption.CREATE_NEW);
         sync(metadata);
         return new PairingReplacementBackup(directory, archive, hashes);
     }

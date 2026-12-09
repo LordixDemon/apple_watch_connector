@@ -12,7 +12,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_FILES = (
-    "module.prop", "customize.sh", "sepolicy.rule",
+    "module.prop", "customize.sh", "sepolicy.rule", "service.sh",
     "system/etc/sysconfig/apple-watch-bridge-hiddenapi-whitelist.xml",
 )
 APK_ENTRY = "system/priv-app/AppleWatchBridge/AppleWatchBridge.apk"
@@ -88,7 +88,7 @@ def package(apk, output, template=None):
             for name, data in sorted(entries.items()):
                 info = zipfile.ZipInfo(name, (2020, 1, 1, 0, 0, 0))
                 info.create_system = 3
-                mode = 0o755 if name == "customize.sh" else 0o644
+                mode = 0o755 if name in ("customize.sh", "service.sh") else 0o644
                 info.external_attr = (stat.S_IFREG | mode) << 16
                 info.compress_type = zipfile.ZIP_DEFLATED
                 zip_file.writestr(info, data)

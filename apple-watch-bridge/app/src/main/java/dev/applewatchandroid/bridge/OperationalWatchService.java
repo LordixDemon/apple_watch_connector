@@ -343,7 +343,7 @@ public final class OperationalWatchService extends Service implements Operationa
                             + getApplicationInfo().sourceDir + "!/lib/arm64-v8a/libwatch_replicator_quic.so")
                         + " /system/bin dev.applewatchandroid.bridge." + entry
                         + " --acknowledge-target CPH2653 --operational-pairing " + shellQuote(pairing);
-                process = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
+                process = new ProcessBuilder(RootShellCommand.arguments(command)).redirectErrorStream(true).start();
             }
             rootProcess = process;
             rootInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));

@@ -182,7 +182,7 @@ public class SoftwareUpdateSessionTest {
     @Test public void extractsSubDocumentationLicenseTermsAndClassifiesNativeErrors() throws Exception {
         byte[] htmlBytes = ("\uFEFF<!doctype html><html><head><title>Ignored</title><style>body{}</style></head>"
                 + "<body><script>bad()</script><h1>Apple Watch Terms</h1>"
-                + "<p>Read <a href=\"https://www.apple.com/legal\">Legal &amp; Terms</a> carefully.</p></body></html>")
+                + "<p>Read <a href=\"https://www.apple.com/legal\">Legal &amp; Terms</a> carefully. Validità.</p></body></html>")
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
         List<Object> objects = new ArrayList<>();
         objects.add("$null");
@@ -208,7 +208,8 @@ public class SoftwareUpdateSessionTest {
                 "$archiver", "NSKeyedArchiver", "$version", 100000L,
                 "$objects", objects, "$top", Map.of("root", new AppleBinaryPropertyList.Uid(1))));
 
-        try (var session = session(temporary.newFolder().toPath(), "23S303")) {
+        Path dir = temporary.newFolder().toPath();
+        try (var session = session(dir, "23S303")) {
             state(session, 3, descriptorWithTerms, NOW);
             Map<?, ?> snap = snapshot(session);
             assertEquals(Boolean.TRUE, snap.get("termsAvailable"));
@@ -218,6 +219,9 @@ public class SoftwareUpdateSessionTest {
             assertTrue(terms.contains("Legal & Terms (https://www.apple.com/legal)"));
             assertFalse(terms.contains("bad()"));
             assertFalse(terms.contains("Ignored"));
+            assertTrue(terms.contains("Validità."));
+            assertEquals(terms, Files.readString(dir.resolve("watch-update-terms-24R365.txt")));
+            assertFalse(Files.exists(dir.resolve("watch-update-terms-24R365.tmp")));
 
             assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of("MessageType", "DisplayTerms")), null, NOW + 1));
             assertEquals(1.0, ((Number) snapshot(session).get("termsRequests")).doubleValue(), 0.0);

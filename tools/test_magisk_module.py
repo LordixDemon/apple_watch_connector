@@ -1,3 +1,5 @@
+import os
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -32,6 +34,16 @@ class MagiskModuleTest(unittest.TestCase):
             self.assertEqual(set(archive.namelist()), {*builder.MODULE_FILES, builder.APK_ENTRY})
             self.assertEqual(archive.read("module.prop"), b"version=0.2.427\nversionCode=627\n")
             self.assertEqual(archive.read(builder.APK_ENTRY), self.apk.read_bytes())
+
+    def test_packages_executable_boot_hook(self):
+        script = self.template / "service.sh"
+        script.write_text("#!/system/bin/sh\n")
+        self.build()
+        with zipfile.ZipFile(self.output) as archive:
+            self.assertIn("service.sh", archive.namelist())
+            hook = archive.getinfo("service.sh")
+            self.assertEqual(stat.S_IMODE(hook.external_attr >> 16), 0o755)
+            self.assertEqual(archive.read(hook), script.read_bytes())
 
     def test_rebuild_removes_stale_entries_and_is_reproducible(self):
         with zipfile.ZipFile(self.output, "w") as archive:
@@ -75,6 +87,100 @@ class MagiskModuleTest(unittest.TestCase):
         self.assertEqual(builder.build_tool(tools_dir, "apksigner"), apksigner)
         with self.assertRaises(ValueError):
             builder.build_tool(tools_dir, "missing")
+
+
+class MagiskBootHookTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.xbin = self.root / "xbin"
+        self.xbin.mkdir(mode=0o750)
+        (self.xbin / "magisk").touch(mode=0o755)
+        (self.xbin / "su").symlink_to("./magisk")
+        self.mounts = self.root / "mountinfo"
+        self.mountinfo = (f"680 39 0:23 {self.xbin} {self.xbin} ro,relatime shared:13 - tmpfs magisk rw,seclabel\n"
+                          "450 39 0:23 /priv-app /priv-app ro,relatime shared:13 - tmpfs magisk rw,seclabel\n")
+        self.mounts.write_text(self.mountinfo)
+        self.calls = self.root / "calls"
+        mount = self.root / "mount"
+        mount.write_text('''#!/bin/sh
+printf '%s %s\\n' "$2" "$(stat -c %a "$3")" >> "$CALLS"
+[ "$2" != "${FAIL_MOUNT:-}" ] || exit 1
+case "$2" in
+    remount,bind,rw,relatime) access=rw ;;
+    remount,bind,ro,relatime) access=ro ;;
+    *) exit 1 ;;
+esac
+awk -v path="$3" -v access="$access" '$5 == path {sub(/^(rw|ro),/, access ",", $6)} {print}' \
+    "$MOUNTINFO" > "$MOUNTINFO.next" && mv "$MOUNTINFO.next" "$MOUNTINFO" || exit 1
+if [ "$access" = rw ] && [ -n "${INTERRUPT:-}" ]; then
+    kill -TERM "$HOOK_PID"
+fi
+''')
+        mount.chmod(0o755)
+
+    def run_hook(self, status=0, **env):
+        script = builder.ROOT / "apple-watch-bridge/tool/magisk_module/service.sh"
+        # Redirect only fixed Android paths into this fixture; chmod is real.
+        body = (script.read_text().replace("/system/xbin", str(self.xbin))
+                .replace("/proc/self/mountinfo", str(self.mounts))
+                .replace("/data/adb/magisk/busybox mount", str(self.root / "mount"))
+                .replace("/system/bin/mount", str(self.root / "mount")))
+        result = subprocess.run(["sh", "-s"], input="export HOOK_PID=$$\n" + body,
+                                env={**os.environ, "CALLS": str(self.calls),
+                                     "MOUNTINFO": str(self.mounts), **env},
+                                text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_only_adds_directory_search_permission_and_restores_read_only(self):
+        self.run_hook()
+        self.assertEqual(stat.S_IMODE(self.xbin.stat().st_mode), 0o751)
+        self.assertEqual(stat.S_IMODE((self.xbin / "magisk").stat().st_mode), 0o755)
+        self.run_hook()
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ["remount,bind,rw,relatime 750", "remount,bind,ro,relatime 751"])
+        self.assertEqual(self.mounts.read_text(), self.mountinfo)
+
+    def test_missing_su_leaves_directory_alone(self):
+        (self.xbin / "su").unlink()
+        self.run_hook()
+        self.assertEqual(stat.S_IMODE(self.xbin.stat().st_mode), 0o750)
+        self.assertFalse(self.calls.exists())
+
+    def test_unrelated_or_ambiguous_mount_is_never_remounted(self):
+        for data in (self.mountinfo.replace("tmpfs magisk", "ext4 /dev/block/system"),
+                     self.mountinfo.replace("rw,seclabel", "ro,seclabel"),
+                     self.mountinfo.replace("ro,relatime", "ro,nosuid,relatime"),
+                     self.mountinfo + self.mountinfo.splitlines(keepends=True)[0]):
+            with self.subTest(data=data):
+                self.mounts.write_text(data)
+                self.run_hook()
+                self.assertEqual(stat.S_IMODE(self.xbin.stat().st_mode), 0o750)
+                self.assertFalse(self.calls.exists())
+
+    def test_failed_remount_does_not_change_permissions(self):
+        self.run_hook(status=1, FAIL_MOUNT="remount,bind,rw,relatime")
+        self.assertEqual(stat.S_IMODE(self.xbin.stat().st_mode), 0o750)
+        self.assertEqual(self.calls.read_text().splitlines(), ["remount,bind,rw,relatime 750"])
+        self.assertEqual(self.mounts.read_text(), self.mountinfo)
+
+    def test_failed_chmod_still_restores_read_only(self):
+        chmod = self.root / "chmod"
+        chmod.write_text("#!/bin/sh\nexit 1\n")
+        chmod.chmod(0o755)
+        self.run_hook(status=1, PATH=os.pathsep.join((str(self.root), os.defpath)))
+        self.assertEqual(stat.S_IMODE(self.xbin.stat().st_mode), 0o750)
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ["remount,bind,rw,relatime 750", "remount,bind,ro,relatime 750"])
+        self.assertEqual(self.mounts.read_text(), self.mountinfo)
+
+    def test_term_immediately_after_writable_remount_still_restores_read_only(self):
+        self.run_hook(status=143, INTERRUPT="1")
+        self.assertEqual(stat.S_IMODE(self.xbin.stat().st_mode), 0o750)
+        self.assertEqual(self.calls.read_text().splitlines(),
+                         ["remount,bind,rw,relatime 750", "remount,bind,ro,relatime 750"])
+        self.assertEqual(self.mounts.read_text(), self.mountinfo)
 
 
 if __name__ == "__main__":
