@@ -262,7 +262,15 @@ class _SleepHypnogramPainter extends CustomPainter {
   final int sessionEndMs;
   final List<SleepTimelineSegment> segments;
 
-  const _SleepHypnogramPainter({
+  final Paint _guidePaint = Paint()
+    ..color = IosColors.separator.withValues(alpha: 0.3)
+    ..strokeWidth = 0.7;
+  final Paint _connectorPaint = Paint()
+    ..color = IosColors.separator.withValues(alpha: 0.55)
+    ..strokeWidth = 1.2;
+  final Paint _segmentPaint = Paint();
+
+  _SleepHypnogramPainter({
     required this.sessionStartMs,
     required this.sessionEndMs,
     required this.segments,
@@ -293,18 +301,10 @@ class _SleepHypnogramPainter extends CustomPainter {
     final laneH = size.height / lanes;
     final barH = laneH * 0.62;
 
-    final guidePaint = Paint()
-      ..color = IosColors.separator.withValues(alpha: 0.3)
-      ..strokeWidth = 0.7;
     for (var i = 1; i < lanes; i++) {
       final y = laneH * i;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), guidePaint);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), _guidePaint);
     }
-
-    final connectorPaint = Paint()
-      ..color = IosColors.separator.withValues(alpha: 0.55)
-      ..strokeWidth = 1.2;
-    final segmentPaint = Paint();
 
     double? prevRightX;
     double? prevCenterY;
@@ -328,7 +328,7 @@ class _SleepHypnogramPainter extends CustomPainter {
         canvas.drawLine(
           Offset(prevRightX, prevCenterY),
           Offset(x1, centerY),
-          connectorPaint,
+          _connectorPaint,
         );
       }
 
@@ -336,8 +336,8 @@ class _SleepHypnogramPainter extends CustomPainter {
         Rect.fromLTWH(x1, top, width, barH),
         const Radius.circular(3.5),
       );
-      segmentPaint.color = _colorFor(seg.stageCode);
-      canvas.drawRRect(rrect, segmentPaint);
+      _segmentPaint.color = _colorFor(seg.stageCode);
+      canvas.drawRRect(rrect, _segmentPaint);
 
       prevRightX = x1 + width;
       prevCenterY = centerY;

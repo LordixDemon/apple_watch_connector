@@ -377,8 +377,10 @@ mixin BridgeCommands {
             'uploadId': upload,
           });
         } on PlatformException {
-          /* Bridge also expires incomplete transfers. */
-        } on MissingPluginException {}
+          // Bridge also expires incomplete transfers.
+        } on MissingPluginException {
+          // Bridge channel unavailable on non-Android hosts or unit tests.
+        }
       }
     }
   }

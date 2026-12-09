@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import '../models/watch_face.dart';
 import 'watch_face_codec.dart';

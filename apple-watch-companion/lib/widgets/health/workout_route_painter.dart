@@ -8,22 +8,42 @@ import '../../theme/ios_colors.dart';
 class WorkoutRoutePainter extends CustomPainter {
   final List<WorkoutRoutePoint> points;
 
-  const WorkoutRoutePainter({required this.points});
+  final Paint _gridPaint = Paint()
+    ..color = HealthColors.routeMapGrid
+    ..strokeWidth = 0.6;
+  final Paint _glowPaint = Paint()
+    ..color = IosColors.activityGreen.withValues(alpha: 0.30)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 6.0
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  final Paint _linePaint = Paint()
+    ..color = IosColors.activityGreen
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.4
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  final Paint _strokePaint = Paint()
+    ..color = HealthColors.routeMarkerStroke
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.2;
+  final Paint _startDotPaint = Paint()..color = IosColors.systemGreen;
+  final Paint _endDotPaint = Paint()..color = IosColors.activityRed;
+  final Path _routePath = Path();
+
+  WorkoutRoutePainter({required this.points});
 
   @override
   void paint(Canvas canvas, Size size) {
     if (points.length < 2 || size.width <= 0 || size.height <= 0) return;
 
-    final gridPaint = Paint()
-      ..color = HealthColors.routeMapGrid
-      ..strokeWidth = 0.6;
     for (var i = 1; i < 4; i++) {
       final y = size.height * i / 4.0;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), _gridPaint);
     }
     for (var i = 1; i < 6; i++) {
       final x = size.width * i / 6.0;
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), _gridPaint);
     }
 
     var minLat = points.first.latitude;
@@ -55,48 +75,30 @@ class WorkoutRoutePainter extends CustomPainter {
       return Offset(x, y);
     }
 
-    final path = Path();
+    _routePath.reset();
     Offset? firstPt;
     Offset? lastPt;
     for (var i = 0; i < points.length; i++) {
       final o = project(points[i]);
       if (i == 0) {
-        path.moveTo(o.dx, o.dy);
+        _routePath.moveTo(o.dx, o.dy);
         firstPt = o;
       } else {
-        path.lineTo(o.dx, o.dy);
+        _routePath.lineTo(o.dx, o.dy);
       }
       lastPt = o;
     }
 
-    final glow = Paint()
-      ..color = IosColors.activityGreen.withValues(alpha: 0.30)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 6.0
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(path, glow);
-
-    final line = Paint()
-      ..color = IosColors.activityGreen
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(path, line);
-
-    final strokePaint = Paint()
-      ..color = HealthColors.routeMarkerStroke
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
+    canvas.drawPath(_routePath, _glowPaint);
+    canvas.drawPath(_routePath, _linePaint);
 
     if (firstPt != null) {
-      canvas.drawCircle(firstPt, 4.5, Paint()..color = IosColors.systemGreen);
-      canvas.drawCircle(firstPt, 4.5, strokePaint);
+      canvas.drawCircle(firstPt, 4.5, _startDotPaint);
+      canvas.drawCircle(firstPt, 4.5, _strokePaint);
     }
     if (lastPt != null) {
-      canvas.drawCircle(lastPt, 4.5, Paint()..color = IosColors.activityRed);
-      canvas.drawCircle(lastPt, 4.5, strokePaint);
+      canvas.drawCircle(lastPt, 4.5, _endDotPaint);
+      canvas.drawCircle(lastPt, 4.5, _strokePaint);
     }
   }
 

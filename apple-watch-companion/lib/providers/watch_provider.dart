@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'dart:async';
 import '../controllers/watch_observation_controller.dart';
 import '../controllers/native_pigment_sync_controller.dart';

@@ -187,27 +187,40 @@ class _EcgSectionCardState extends State<EcgSectionCard> {
 class _EcgWaveformPainter extends CustomPainter {
   final List<double> samplesUv;
 
-  const _EcgWaveformPainter({required this.samplesUv});
+  final Paint _fineGridPaint = Paint()
+    ..color = HealthColors.ecgGridFine
+    ..strokeWidth = 0.6;
+  final Paint _majorGridPaint = Paint()
+    ..color = HealthColors.ecgGridMajor
+    ..strokeWidth = 0.9;
+  final Paint _glowPaint = Paint()
+    ..color = HealthColors.ecgTraceGlow
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 3.2
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round;
+  final Paint _tracePaint = Paint()
+    ..color = HealthColors.ecgTrace
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.65
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round;
+  final Path _wavePath = Path();
+
+  _EcgWaveformPainter({required this.samplesUv});
 
   @override
   void paint(Canvas canvas, Size size) {
     if (samplesUv.length < 2 || size.width <= 0 || size.height <= 0) return;
 
     // Medical ECG grid: 1mm fine lines + 5mm major gridlines.
-    final fineGrid = Paint()
-      ..color = HealthColors.ecgGridFine
-      ..strokeWidth = 0.6;
-    final majorGrid = Paint()
-      ..color = HealthColors.ecgGridMajor
-      ..strokeWidth = 0.9;
-
     const minorStep = 8.0;
     var col = 0;
     for (double x = 0; x <= size.width; x += minorStep, col++) {
       canvas.drawLine(
         Offset(x, 0),
         Offset(x, size.height),
-        col % 5 == 0 ? majorGrid : fineGrid,
+        col % 5 == 0 ? _majorGridPaint : _fineGridPaint,
       );
     }
     var row = 0;
@@ -215,7 +228,7 @@ class _EcgWaveformPainter extends CustomPainter {
       canvas.drawLine(
         Offset(0, y),
         Offset(size.width, y),
-        row % 5 == 0 ? majorGrid : fineGrid,
+        row % 5 == 0 ? _majorGridPaint : _fineGridPaint,
       );
     }
 
@@ -233,33 +246,20 @@ class _EcgWaveformPainter extends CustomPainter {
     final usableW = math.max(1.0, size.width - padX * 2);
     final usableH = math.max(1.0, size.height - padY * 2);
 
-    final path = Path();
+    _wavePath.reset();
     for (var i = 0; i < samplesUv.length; i++) {
       final x = padX + (i / (samplesUv.length - 1)) * usableW;
       final norm = ((samplesUv[i] - mid) / span).clamp(-0.5, 0.5);
       final y = padY + (0.5 - norm) * usableH;
       if (i == 0) {
-        path.moveTo(x, y);
+        _wavePath.moveTo(x, y);
       } else {
-        path.lineTo(x, y);
+        _wavePath.lineTo(x, y);
       }
     }
 
-    final glowPaint = Paint()
-      ..color = HealthColors.ecgTraceGlow
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.2
-      ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round;
-    canvas.drawPath(path, glowPaint);
-
-    final tracePaint = Paint()
-      ..color = HealthColors.ecgTrace
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.65
-      ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round;
-    canvas.drawPath(path, tracePaint);
+    canvas.drawPath(_wavePath, _glowPaint);
+    canvas.drawPath(_wavePath, _tracePaint);
   }
 
   @override

@@ -7,11 +7,11 @@ import '../../models/health_metrics.dart';
 import '../../models/sleep_summary.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/health_export_service.dart';
-import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/health/activity_rings_card.dart';
 import '../../widgets/health/ecg_section_card.dart';
 import '../../widgets/health/fitness_bento_widgets.dart';
+import '../../widgets/health/health_dashboard_sections.dart';
 import '../../widgets/health/health_empty_state.dart';
 import '../../widgets/health/health_primitives.dart';
 import '../../widgets/health/heart_rate_detail_screen.dart';
@@ -22,7 +22,6 @@ import '../../widgets/health/vitals_section_card.dart';
 import '../../widgets/health/workouts_section_card.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/ios26_controls.dart';
-import '../../widgets/liquid_glass/liquid_glass_surface.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 
 typedef _HealthScreenSlice = ({
@@ -226,49 +225,22 @@ class _HealthActivityScreenState extends State<HealthActivityScreen> {
     final s = Strings.of(context);
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
-    final actionChildren = <Widget>[
-      if (slice.connected)
-        CupertinoButton(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          minimumSize: const Size(34, 34),
-          onPressed: () => _openHeartRateMonitor(autoStartLive: true),
-          child: Icon(
-            CupertinoIcons.heart_fill,
-            size: 18,
-            color: liveHr.monitorActive
-                ? IosColors.systemGreen
-                : IosColors.systemPink,
-          ),
-        ),
-      if (slice.connected)
-        CupertinoButton(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          minimumSize: const Size(34, 34),
-          onPressed: _syncing ? null : () => _syncNow(s),
-          child: _syncing
-              ? const CupertinoActivityIndicator(radius: 9)
-              : const Icon(
-                  CupertinoIcons.arrow_2_circlepath,
-                  size: 19,
-                  color: IosColors.fitnessLime,
-                ),
-        ),
-      if (dashboard != null)
-        CupertinoButton(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          minimumSize: const Size(34, 34),
-          onPressed: () => _showExportSheet(dashboard, s),
-          child: const Icon(
-            CupertinoIcons.share,
-            size: 19,
-            color: IosColors.label,
-          ),
-        ),
-    ];
-
-    final trailingActions = actionChildren.isEmpty
-        ? null
-        : LiquidGlassActionPill(height: 36, actions: actionChildren);
+    final trailingActions = (slice.connected || dashboard != null)
+        ? HealthNavTrailingActions(
+            connected: slice.connected,
+            monitorActive: liveHr.monitorActive,
+            syncing: _syncing,
+            hasDashboard: dashboard != null,
+            onOpenLiveHeartRate: () =>
+                _openHeartRateMonitor(autoStartLive: true),
+            onSync: () => _syncNow(s),
+            onExport: () {
+              if (dashboard != null) {
+                _showExportSheet(dashboard, s);
+              }
+            },
+          )
+        : null;
 
     final isEmpty =
         dashboard == null &&
@@ -329,65 +301,18 @@ class _HealthActivityScreenState extends State<HealthActivityScreen> {
                         ),
                       SliverList(
                         delegate: SliverChildListDelegate([
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                              CompanionSpacing.pageInset,
-                              6,
-                              CompanionSpacing.pageInset,
-                              14,
-                            ),
-                            child: CupertinoSlidingSegmentedControl<int>(
-                              groupValue: _mode,
-                              backgroundColor: IosColors.glassFill,
-                              thumbColor: IosColors.tertiarySystemBackground,
-                              children: {
-                                0: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 6,
-                                  ),
-                                  child: Text(
-                                    s.fitnessMode,
-                                    style: TextStyle(
-                                      color: _mode == 0
-                                          ? IosColors.fitnessLime
-                                          : IosColors.label,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                1: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 6,
-                                  ),
-                                  child: Text(
-                                    s.healthMode,
-                                    style: TextStyle(
-                                      color: _mode == 1
-                                          ? IosColors.systemBlue
-                                          : IosColors.label,
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              },
-                              onValueChanged: (value) {
-                                if (value != null) {
-                                  setState(() => _mode = value);
-                                }
-                              },
-                            ),
+                          HealthModeSwitcher(
+                            mode: _mode,
+                            onModeChanged: (value) =>
+                                setState(() => _mode = value),
                           ),
                           if (showStatusBanner)
-                            _StatusBanner(
+                            HealthStatusBanner(
                               message: _statusMessage!,
                               isError: _statusIsError,
                             ),
                           if (dashboard != null) ...[
-                            _DashboardStatusHeader(
+                            HealthDashboardStatusHeader(
                               dashboard: dashboard,
                               connected: slice.connected,
                               isCached: slice.isCached,
@@ -486,131 +411,6 @@ class _HealthActivityScreenState extends State<HealthActivityScreen> {
                   ),
                 ),
               ),
-      ),
-    );
-  }
-}
-
-class _StatusBanner extends StatelessWidget {
-  final String message;
-  final bool isError;
-
-  const _StatusBanner({required this.message, required this.isError});
-
-  @override
-  Widget build(BuildContext context) {
-    final color = isError ? IosColors.systemOrange : IosColors.systemGreen;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        CompanionSpacing.pageInset,
-        0,
-        CompanionSpacing.pageInset,
-        12,
-      ),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(18),
-        ),
-        child: Text(
-          message,
-          style: TextStyle(
-            color: color,
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DashboardStatusHeader extends StatelessWidget {
-  final HealthDashboard dashboard;
-  final bool connected;
-  final bool isCached;
-  final LiveHeartRateState liveHeartRate;
-
-  const _DashboardStatusHeader({
-    required this.dashboard,
-    required this.connected,
-    required this.isCached,
-    required this.liveHeartRate,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final s = Strings.of(context);
-    final u = HealthUnits.of(s.localeName);
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final hrFresh = liveHeartRate.isFreshAt(
-      nowMs,
-      maxAge: const Duration(minutes: 5),
-    );
-    final latestSampleTs = dashboard.vitals.heartRate?.timestampMs ?? 0;
-    final sampleFresh =
-        latestSampleTs > 0 &&
-        (nowMs - latestSampleTs).abs() <=
-            const Duration(minutes: 5).inMilliseconds;
-
-    final Color badgeColor;
-    final String badgeLabel;
-    if (!connected || isCached || !dashboard.live) {
-      badgeColor = IosColors.systemOrange;
-      badgeLabel = s.healthCached;
-    } else if (liveHeartRate.monitorActive || hrFresh || sampleFresh) {
-      badgeColor = IosColors.systemGreen;
-      badgeLabel = s.live;
-    } else {
-      badgeColor = IosColors.systemBlue;
-      badgeLabel = u.syncedBadge;
-    }
-
-    final totalSamples =
-        dashboard.quantityCount +
-        dashboard.categoryCount +
-        dashboard.workoutCount;
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: CompanionSpacing.pageInset + 4,
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: badgeColor,
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            badgeLabel,
-            style: TextStyle(
-              color: badgeColor,
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.4,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              s.healthLastUpdated(
-                HealthFormat.clock(dashboard.generatedAtMs),
-                totalSamples,
-              ),
-              style: const TextStyle(
-                color: IosColors.secondaryLabel,
-                fontSize: 12,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
       ),
     );
   }

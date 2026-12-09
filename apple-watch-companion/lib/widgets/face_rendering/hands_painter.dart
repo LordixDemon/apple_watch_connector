@@ -6,11 +6,27 @@ class HandsPainter extends CustomPainter {
   final Color accentColor;
   final bool isNightMode;
 
+  final Paint _hourPaint;
+  final Paint _minutePaint;
+  final Paint _secondPaint;
+  final Paint _centerOuterPaint;
+  final Paint _centerInnerPaint = Paint()..color = Colors.black;
+
   HandsPainter({
     required this.time,
     required this.accentColor,
     required this.isNightMode,
-  });
+  }) : _hourPaint = Paint()
+         ..color = isNightMode ? const Color(0xFFFF2D55) : Colors.white
+         ..strokeCap = StrokeCap.round,
+       _minutePaint = Paint()
+         ..color = isNightMode ? const Color(0xFFFF2D55) : Colors.white
+         ..strokeCap = StrokeCap.round,
+       _secondPaint = Paint()
+         ..color = accentColor
+         ..strokeWidth = 1.5
+         ..strokeCap = StrokeCap.round,
+       _centerOuterPaint = Paint()..color = accentColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -26,13 +42,8 @@ class HandsPainter extends CustomPainter {
     final minuteAngle = exactMinutes * 6 * math.pi / 180;
     final secondAngle = exactSeconds * 6 * math.pi / 180;
 
-    final handColor = isNightMode ? const Color(0xFFFF2D55) : Colors.white;
-
     // Hour hand
-    final hourPaint = Paint()
-      ..color = handColor
-      ..strokeWidth = size.width * 0.034
-      ..strokeCap = StrokeCap.round;
+    _hourPaint.strokeWidth = size.width * 0.034;
 
     final hourLen = size.width * 0.22;
     canvas.drawLine(
@@ -41,14 +52,11 @@ class HandsPainter extends CustomPainter {
         center.dx + hourLen * math.sin(hourAngle),
         center.dy - hourLen * math.cos(hourAngle),
       ),
-      hourPaint,
+      _hourPaint,
     );
 
     // Minute hand
-    final minutePaint = Paint()
-      ..color = handColor
-      ..strokeWidth = size.width * 0.026
-      ..strokeCap = StrokeCap.round;
+    _minutePaint.strokeWidth = size.width * 0.026;
 
     final minuteLen = size.width * 0.32;
     canvas.drawLine(
@@ -57,15 +65,10 @@ class HandsPainter extends CustomPainter {
         center.dx + minuteLen * math.sin(minuteAngle),
         center.dy - minuteLen * math.cos(minuteAngle),
       ),
-      minutePaint,
+      _minutePaint,
     );
 
     // Second hand (Orange / Accent sweep)
-    final secondPaint = Paint()
-      ..color = accentColor
-      ..strokeWidth = 1.5
-      ..strokeCap = StrokeCap.round;
-
     final secondLen = size.width * 0.37;
     final tailLen = size.width * 0.08;
 
@@ -76,7 +79,7 @@ class HandsPainter extends CustomPainter {
         center.dx + secondLen * math.sin(secondAngle),
         center.dy - secondLen * math.cos(secondAngle),
       ),
-      secondPaint,
+      _secondPaint,
     );
     // Counterbalance tail
     canvas.drawLine(
@@ -85,16 +88,12 @@ class HandsPainter extends CustomPainter {
         center.dx - tailLen * math.sin(secondAngle),
         center.dy + tailLen * math.cos(secondAngle),
       ),
-      secondPaint,
+      _secondPaint,
     );
 
     // Center pin
-    canvas.drawCircle(center, size.width * 0.03, Paint()..color = accentColor);
-    canvas.drawCircle(
-      center,
-      size.width * 0.012,
-      Paint()..color = Colors.black,
-    );
+    canvas.drawCircle(center, size.width * 0.03, _centerOuterPaint);
+    canvas.drawCircle(center, size.width * 0.012, _centerInnerPaint);
   }
 
   @override

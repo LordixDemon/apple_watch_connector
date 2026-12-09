@@ -88,7 +88,8 @@ class _NativeFacePigmentSectionViewState
         widget.onSelected != null &&
         widget.canCommit?.call() != false;
     // Native presents above its parent controller, covering the tab bar.
-    final changed = await Navigator.of(context, rootNavigator: true).push<bool>(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final changed = await navigator.push<bool>(
       CupertinoPageRoute(
         fullscreenDialog: true,
         builder: (_) => NativeFacePigmentPicker(
@@ -99,6 +100,7 @@ class _NativeFacePigmentSectionViewState
         ),
       ),
     );
+    if (!mounted) return;
     if (changed != true || !active()) return;
     final visible = favorites.visibleOptions(section);
     // Native selectLastColor falls back to defaultOption when the palette is empty.
@@ -399,8 +401,7 @@ class _NativeFacePigmentSectionViewState
         ),
       );
     }
-    final token =
-        options[index - (separated && index > editableCount ? 1 : 0)];
+    final token = options[index - (separated && index > editableCount ? 1 : 0)];
     return SizedBox(
       width: cellWidth,
       child: Semantics(

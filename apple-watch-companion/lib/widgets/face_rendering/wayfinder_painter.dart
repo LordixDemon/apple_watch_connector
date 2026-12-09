@@ -3,42 +3,54 @@ import 'package:flutter/material.dart';
 import '../../models/watch_face.dart';
 
 class WayfinderPainter extends CustomPainter {
+  static const _cardinals = ['N', 'E', 'S', 'W'];
+
   final Color color;
   final bool nightMode;
   final BezelStyle bezelStyle;
   final DateTime time;
+
+  final Color _activeColor;
+  final Paint _tickPaint = Paint()..style = PaintingStyle.stroke;
+  final Paint _innerTrackPaint;
+  final Paint _crossHairPaint;
+  final TextPainter _textPainter = TextPainter(
+    textDirection: TextDirection.ltr,
+  );
 
   WayfinderPainter({
     required this.color,
     required this.nightMode,
     required this.bezelStyle,
     required this.time,
-  });
+  }) : _activeColor = nightMode ? const Color(0xFFFF2D55) : color,
+       _innerTrackPaint = Paint()
+         ..color = (nightMode ? const Color(0xFFFF2D55) : color).withValues(
+           alpha: 0.25,
+         )
+         ..style = PaintingStyle.stroke
+         ..strokeWidth = 0.8,
+       _crossHairPaint = Paint()
+         ..color = (nightMode ? const Color(0xFFFF2D55) : color).withValues(
+           alpha: 0.2,
+         )
+         ..strokeWidth = 0.8;
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = size.width * 0.45;
-    final activeColor = nightMode ? const Color(0xFFFF2D55) : color;
-
-    final paint = Paint()
-      ..color = activeColor
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
+    final activeColor = _activeColor;
 
     // Outer bezel boundary
-    canvas.drawCircle(center, radius, paint);
+    _tickPaint
+      ..color = activeColor
+      ..strokeWidth = 1.0;
+    canvas.drawCircle(center, radius, _tickPaint);
 
     // Inner dial track
     final innerRadius = radius * 0.78;
-    canvas.drawCircle(
-      center,
-      innerRadius,
-      Paint()
-        ..color = activeColor.withValues(alpha: 0.25)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8,
-    );
+    canvas.drawCircle(center, innerRadius, _innerTrackPaint);
 
     // 60-second / degree ticks
     for (int i = 0; i < 60; i++) {
@@ -55,14 +67,13 @@ class WayfinderPainter extends CustomPainter {
         center.dy - (radius - len) * math.cos(angle),
       );
 
-      paint.strokeWidth = isMajor ? 1.8 : 0.8;
-      paint.color = isMajor ? activeColor : activeColor.withValues(alpha: 0.6);
-      canvas.drawLine(p1, p2, paint);
+      _tickPaint
+        ..strokeWidth = isMajor ? 1.8 : 0.8
+        ..color = isMajor ? activeColor : activeColor.withValues(alpha: 0.6);
+      canvas.drawLine(p1, p2, _tickPaint);
     }
 
     // Compass Cardinal Marks (N, E, S, W)
-    final textPainter = TextPainter(textDirection: TextDirection.ltr);
-    final cardinals = ['N', 'E', 'S', 'W'];
     for (int j = 0; j < 4; j++) {
       final angle = (j * 90) * math.pi / 180;
       final dist = radius * 0.88;
@@ -71,36 +82,36 @@ class WayfinderPainter extends CustomPainter {
         center.dy - dist * math.cos(angle),
       );
 
-      textPainter.text = TextSpan(
-        text: cardinals[j],
+      _textPainter.text = TextSpan(
+        text: _cardinals[j],
         style: TextStyle(
-          color: cardinals[j] == 'N' && !nightMode
+          color: _cardinals[j] == 'N' && !nightMode
               ? const Color(0xFFFF3B30)
               : activeColor,
           fontSize: size.width * 0.045,
           fontWeight: FontWeight.w900,
         ),
       );
-      textPainter.layout();
-      textPainter.paint(
+      _textPainter.layout();
+      _textPainter.paint(
         canvas,
-        Offset(pos.dx - textPainter.width / 2, pos.dy - textPainter.height / 2),
+        Offset(
+          pos.dx - _textPainter.width / 2,
+          pos.dy - _textPainter.height / 2,
+        ),
       );
     }
 
     // Center crosshair
-    final crossHairPaint = Paint()
-      ..color = activeColor.withValues(alpha: 0.2)
-      ..strokeWidth = 0.8;
     canvas.drawLine(
       Offset(center.dx - 12, center.dy),
       Offset(center.dx + 12, center.dy),
-      crossHairPaint,
+      _crossHairPaint,
     );
     canvas.drawLine(
       Offset(center.dx, center.dy - 12),
       Offset(center.dx, center.dy + 12),
-      crossHairPaint,
+      _crossHairPaint,
     );
   }
 

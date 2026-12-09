@@ -58,7 +58,21 @@ class ActivityRingsTabIcon extends StatelessWidget {
 
 class _AppleWatchSidePainter extends CustomPainter {
   final Color color;
-  const _AppleWatchSidePainter(this.color);
+  final Paint _bandStroke;
+  final Paint _caseFill;
+  final Paint _innerCut;
+
+  _AppleWatchSidePainter(this.color)
+    : _bandStroke = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round,
+      _caseFill = Paint()
+        ..color = color
+        ..style = PaintingStyle.fill,
+      _innerCut = Paint()
+        ..color = CupertinoColors.black.withValues(alpha: 0.35)
+        ..style = PaintingStyle.fill;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -66,35 +80,31 @@ class _AppleWatchSidePainter extends CustomPainter {
     final h = size.height;
 
     // Curved strap loop (right 270 deg oval)
-    final bandStroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.085
-      ..strokeCap = StrokeCap.round;
+    _bandStroke.strokeWidth = w * 0.085;
 
     final loopRect = Rect.fromLTWH(w * 0.24, h * 0.14, w * 0.62, h * 0.72);
-    canvas.drawArc(loopRect, -math.pi * 0.62, math.pi * 1.24, false, bandStroke);
+    canvas.drawArc(
+      loopRect,
+      -math.pi * 0.62,
+      math.pi * 1.24,
+      false,
+      _bandStroke,
+    );
 
     // Watch case profile on left
-    final caseFill = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
     final caseRect = Rect.fromLTWH(w * 0.15, h * 0.23, w * 0.22, h * 0.54);
     canvas.drawRRect(
       RRect.fromRectAndRadius(caseRect, Radius.circular(w * 0.09)),
-      caseFill,
+      _caseFill,
     );
 
     // Inner display bevel highlight cut
-    final innerCut = Paint()
-      ..color = CupertinoColors.black.withValues(alpha: 0.35)
-      ..style = PaintingStyle.fill;
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(w * 0.19, h * 0.30, w * 0.10, h * 0.40),
         Radius.circular(w * 0.045),
       ),
-      innerCut,
+      _innerCut,
     );
 
     // Subtle Digital Crown on outer left edge
@@ -103,7 +113,7 @@ class _AppleWatchSidePainter extends CustomPainter {
         Rect.fromLTWH(w * 0.09, h * 0.37, w * 0.07, h * 0.15),
         Radius.circular(w * 0.03),
       ),
-      caseFill,
+      _caseFill,
     );
   }
 
@@ -114,7 +124,11 @@ class _AppleWatchSidePainter extends CustomPainter {
 
 class _ActivityRingsGlyphPainter extends CustomPainter {
   final Color color;
-  const _ActivityRingsGlyphPainter(this.color);
+  final Paint _ringPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+
+  _ActivityRingsGlyphPainter(this.color);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -123,15 +137,12 @@ class _ActivityRingsGlyphPainter extends CustomPainter {
     final strokeW = math.min(size.width, size.height) * 0.095;
     final gap = strokeW * 1.38;
 
+    _ringPaint.strokeWidth = strokeW;
     for (var i = 0; i < 3; i++) {
       final r = maxR - i * gap;
       if (r <= 1.2) continue;
-      final paint = Paint()
-        ..color = color.withValues(alpha: 1.0 - i * 0.12)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeW
-        ..strokeCap = StrokeCap.round;
-      canvas.drawCircle(center, r, paint);
+      _ringPaint.color = color.withValues(alpha: 1.0 - i * 0.12);
+      canvas.drawCircle(center, r, _ringPaint);
     }
   }
 
@@ -142,15 +153,22 @@ class _ActivityRingsGlyphPainter extends CustomPainter {
 
 class _AppleWatchGlyphPainter extends CustomPainter {
   final Color color;
-  const _AppleWatchGlyphPainter(this.color);
+  final Paint _fillPaint;
+  final Paint _innerPaint;
+
+  _AppleWatchGlyphPainter(this.color)
+    : _fillPaint = Paint()
+        ..color = color
+        ..style = PaintingStyle.fill,
+      _innerPaint = Paint()
+        ..color = CupertinoColors.black.withValues(alpha: 0.45)
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    final fill = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
 
     // Top & bottom watch strap stubs
     final strapW = w * 0.36;
@@ -161,7 +179,7 @@ class _AppleWatchGlyphPainter extends CustomPainter {
         topLeft: Radius.circular(w * 0.08),
         topRight: Radius.circular(w * 0.08),
       ),
-      fill,
+      _fillPaint,
     );
     canvas.drawRRect(
       RRect.fromRectAndCorners(
@@ -169,7 +187,7 @@ class _AppleWatchGlyphPainter extends CustomPainter {
         bottomLeft: Radius.circular(w * 0.08),
         bottomRight: Radius.circular(w * 0.08),
       ),
-      fill,
+      _fillPaint,
     );
 
     // Watch body rounded rectangle
@@ -178,7 +196,7 @@ class _AppleWatchGlyphPainter extends CustomPainter {
       bodyRect,
       Radius.circular(w * 0.15),
     );
-    canvas.drawRRect(bodyRRect, fill);
+    canvas.drawRRect(bodyRRect, _fillPaint);
 
     // Subtle Digital Crown nub on right
     canvas.drawRRect(
@@ -186,20 +204,16 @@ class _AppleWatchGlyphPainter extends CustomPainter {
         Rect.fromLTWH(w * 0.78, h * 0.34, w * 0.075, h * 0.15),
         Radius.circular(w * 0.03),
       ),
-      fill,
+      _fillPaint,
     );
 
     // Inner watch dial cutout using dark stroke for legibility
-    final innerPaint = Paint()
-      ..color = CupertinoColors.black.withValues(alpha: 0.45)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.06
-      ..strokeCap = StrokeCap.round;
+    _innerPaint.strokeWidth = w * 0.06;
     final center = bodyRect.center;
     canvas.drawLine(
       center,
       Offset(center.dx, center.dy - bodyRect.height * 0.2),
-      innerPaint,
+      _innerPaint,
     );
     canvas.drawLine(
       center,
@@ -207,7 +221,7 @@ class _AppleWatchGlyphPainter extends CustomPainter {
         center.dx + bodyRect.width * 0.18,
         center.dy + bodyRect.height * 0.08,
       ),
-      innerPaint,
+      _innerPaint,
     );
   }
 

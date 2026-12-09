@@ -5,21 +5,33 @@ class ChronographPainter extends CustomPainter {
   final Color primaryColor;
   final DateTime time;
 
-  ChronographPainter({required this.primaryColor, required this.time});
+  final Paint _scalePaint;
+  final Paint _subdialFillPaint = Paint()
+    ..color = const Color(0xFF1E1E22)
+    ..style = PaintingStyle.fill;
+  final Paint _subdialStrokePaint;
+  final Paint _handPaint;
+
+  ChronographPainter({required this.primaryColor, required this.time})
+    : _scalePaint = Paint()
+        ..color = primaryColor.withValues(alpha: 0.25)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5,
+      _subdialStrokePaint = Paint()
+        ..color = primaryColor.withValues(alpha: 0.4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8,
+      _handPaint = Paint()
+        ..color = primaryColor
+        ..strokeWidth = 1.2
+        ..strokeCap = StrokeCap.round;
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
 
     // Main tachymeter scale
-    canvas.drawCircle(
-      center,
-      size.width * 0.44,
-      Paint()
-        ..color = primaryColor.withValues(alpha: 0.25)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5,
-    );
+    canvas.drawCircle(center, size.width * 0.44, _scalePaint);
 
     // Subdial 1: 60-second subdial
     final sub1Center = Offset(center.dx, center.dy - size.width * 0.16);
@@ -46,34 +58,17 @@ class ChronographPainter extends CustomPainter {
     double radius,
     double handAngle,
   ) {
-    canvas.drawCircle(
-      center,
-      radius,
-      Paint()
-        ..color = const Color(0xFF1E1E22)
-        ..style = PaintingStyle.fill,
-    );
-    canvas.drawCircle(
-      center,
-      radius,
-      Paint()
-        ..color = primaryColor.withValues(alpha: 0.4)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8,
-    );
+    canvas.drawCircle(center, radius, _subdialFillPaint);
+    canvas.drawCircle(center, radius, _subdialStrokePaint);
 
     // Small subdial hand
-    final handPaint = Paint()
-      ..color = primaryColor
-      ..strokeWidth = 1.2
-      ..strokeCap = StrokeCap.round;
     canvas.drawLine(
       center,
       Offset(
         center.dx + radius * 0.8 * math.sin(handAngle),
         center.dy - radius * 0.8 * math.cos(handAngle),
       ),
-      handPaint,
+      _handPaint,
     );
   }
 

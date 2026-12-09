@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:apple_watch_companion/services/native_preview_catalog.dart';
 

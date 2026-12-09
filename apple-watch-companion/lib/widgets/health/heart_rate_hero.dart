@@ -258,7 +258,38 @@ class HeartRateHeroCard extends StatelessWidget {
 class _HeartRateChartPainter extends CustomPainter {
   final List<TimedMetricPoint> points;
 
-  const _HeartRateChartPainter({required this.points});
+  static const _axisLabelStyle = TextStyle(
+    color: IosColors.secondaryLabel,
+    fontSize: 10,
+  );
+
+  final Paint _gridPaint = Paint()
+    ..color = IosColors.separator.withValues(alpha: 0.4)
+    ..strokeWidth = 0.8;
+  final Paint _fillPaint = Paint();
+  final Paint _linePaint = Paint()
+    ..color = IosColors.systemRed
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.0
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  final Paint _dotPaint = Paint()..color = IosColors.systemRed;
+  final Path _fillPath = Path();
+  final Path _linePath = Path();
+  final TextPainter _labelPainter = TextPainter(
+    textDirection: TextDirection.ltr,
+  );
+  final LinearGradient _fillGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [
+      IosColors.systemRed.withValues(alpha: 0.28),
+      IosColors.systemRed.withValues(alpha: 0.0),
+    ],
+  );
+  Rect? _lastShaderRect;
+
+  _HeartRateChartPainter({required this.points});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -284,26 +315,17 @@ class _HeartRateChartPainter extends CustomPainter {
     final plotW = size.width - 34.0;
     if (plotW <= 4 || plotH <= 4) return;
 
-    final gridPaint = Paint()
-      ..color = IosColors.separator.withValues(alpha: 0.4)
-      ..strokeWidth = 0.8;
-
     for (final frac in const [0.0, 0.5, 1.0]) {
       final y = topPad + plotH * frac;
-      canvas.drawLine(Offset(0, y), Offset(plotW, y), gridPaint);
+      canvas.drawLine(Offset(0, y), Offset(plotW, y), _gridPaint);
       final labelVal = (yMax - (yMax - yMin) * frac).round().toString();
-      final tp = TextPainter(
-        text: TextSpan(
-          text: labelVal,
-          style: const TextStyle(
-            color: IosColors.secondaryLabel,
-            fontSize: 10,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      tp.paint(canvas, Offset(plotW + 6, y - tp.height / 2));
-      tp.dispose();
+      _labelPainter
+        ..text = TextSpan(text: labelVal, style: _axisLabelStyle)
+        ..layout();
+      _labelPainter.paint(
+        canvas,
+        Offset(plotW + 6, y - _labelPainter.height / 2),
+      );
     }
 
     Offset ptToOffset(TimedMetricPoint p) {
@@ -318,41 +340,35 @@ class _HeartRateChartPainter extends CustomPainter {
     final offsets = points.map(ptToOffset).toList(growable: false);
 
     if (offsets.length >= 2) {
-      final fillPath = Path()..moveTo(offsets.first.dx, topPad + plotH);
+      _fillPath
+        ..reset()
+        ..moveTo(offsets.first.dx, topPad + plotH);
       for (final o in offsets) {
-        fillPath.lineTo(o.dx, o.dy);
+        _fillPath.lineTo(o.dx, o.dy);
       }
-      fillPath.lineTo(offsets.last.dx, topPad + plotH);
-      fillPath.close();
+      _fillPath
+        ..lineTo(offsets.last.dx, topPad + plotH)
+        ..close();
 
-      final fillPaint = Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            IosColors.systemRed.withValues(alpha: 0.28),
-            IosColors.systemRed.withValues(alpha: 0.0),
-          ],
-        ).createShader(Rect.fromLTWH(0, topPad, plotW, plotH));
-      canvas.drawPath(fillPath, fillPaint);
+      final shaderRect = Rect.fromLTWH(0, topPad, plotW, plotH);
+      if (_lastShaderRect != shaderRect) {
+        _fillPaint.shader = _fillGradient.createShader(shaderRect);
+        _lastShaderRect = shaderRect;
+      }
+      canvas.drawPath(_fillPath, _fillPaint);
 
-      final linePath = Path()..moveTo(offsets.first.dx, offsets.first.dy);
+      _linePath
+        ..reset()
+        ..moveTo(offsets.first.dx, offsets.first.dy);
       for (var i = 1; i < offsets.length; i++) {
-        linePath.lineTo(offsets[i].dx, offsets[i].dy);
+        _linePath.lineTo(offsets[i].dx, offsets[i].dy);
       }
-      final linePaint = Paint()
-        ..color = IosColors.systemRed
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round;
-      canvas.drawPath(linePath, linePaint);
+      canvas.drawPath(_linePath, _linePaint);
     }
 
-    final dotPaint = Paint()..color = IosColors.systemRed;
     final dotRadius = offsets.length > 40 ? 2.2 : 3.2;
     for (final o in offsets) {
-      canvas.drawCircle(o, dotRadius, dotPaint);
+      canvas.drawCircle(o, dotRadius, _dotPaint);
     }
   }
 

@@ -12,9 +12,6 @@ include: package:flutter_lints/flutter.yaml
 analyzer:
   errors:
     deprecated_member_use: ignore
-    unnecessary_import: ignore
-    unnecessary_underscores: ignore
-    empty_catches: ignore
   exclude:
     - build/**
     - android/**

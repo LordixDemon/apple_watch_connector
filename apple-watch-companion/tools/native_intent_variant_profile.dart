@@ -1,7 +1,6 @@
 // Explicit profile entry point: synthetic data, no Bridge/Watch transport.
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show FrameTiming;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';

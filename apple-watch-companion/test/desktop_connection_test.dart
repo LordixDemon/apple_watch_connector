@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:apple_watch_companion/app/companion_app.dart';
 import 'package:apple_watch_companion/app/companion_scope.dart';
 import 'package:apple_watch_companion/models/watch_face.dart';
@@ -11,7 +10,6 @@ import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:apple_watch_companion/screens/connection/watch_connection_screen.dart';
 import 'package:apple_watch_companion/widgets/bluetooth_adapter_section.dart';

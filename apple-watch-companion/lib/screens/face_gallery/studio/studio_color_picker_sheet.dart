@@ -338,50 +338,44 @@ class _SvPadPainter extends CustomPainter {
   final double saturation;
   final double value;
 
-  const _SvPadPainter({
+  final Paint _hueFillPaint = Paint();
+  final Paint _valueFillPaint = Paint();
+  final Paint _innerRingPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.5
+    ..color = const Color(0xFFFFFFFF);
+  final Paint _outerRingPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0
+    ..color = const Color(0xAA000000);
+
+  _SvPadPainter({
     required this.hue,
     required this.saturation,
     required this.value,
   });
 
+  static const _valueGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [Color(0x00000000), Color(0xFF000000)],
+  );
+
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     final pureHue = HSVColor.fromAHSV(1.0, hue, 1.0, 1.0).toColor();
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = LinearGradient(
-          colors: [const Color(0xFFFFFFFF), pureHue],
-        ).createShader(rect),
-    );
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x00000000), Color(0xFF000000)],
-        ).createShader(rect),
-    );
-    final cx = saturation * size.width;
-    final cy = (1.0 - value) * size.height;
-    canvas.drawCircle(
-      Offset(cx, cy),
-      9,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5
-        ..color = const Color(0xFFFFFFFF),
-    );
-    canvas.drawCircle(
-      Offset(cx, cy),
-      10.5,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0
-        ..color = const Color(0xAA000000),
-    );
+    _hueFillPaint.shader = LinearGradient(
+      colors: [const Color(0xFFFFFFFF), pureHue],
+    ).createShader(rect);
+    canvas.drawRect(rect, _hueFillPaint);
+
+    _valueFillPaint.shader = _valueGradient.createShader(rect);
+    canvas.drawRect(rect, _valueFillPaint);
+
+    final center = Offset(saturation * size.width, (1.0 - value) * size.height);
+    canvas.drawCircle(center, 9, _innerRingPaint);
+    canvas.drawCircle(center, 10.5, _outerRingPaint);
   }
 
   @override
@@ -392,44 +386,42 @@ class _SvPadPainter extends CustomPainter {
 class _HueBarPainter extends CustomPainter {
   final double hue;
 
-  const _HueBarPainter({required this.hue});
+  final Paint _barPaint = Paint();
+  final Paint _thumbFillPaint = Paint();
+  final Paint _thumbStrokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.5
+    ..color = const Color(0xFFFFFFFF);
+
+  _HueBarPainter({required this.hue});
+
+  static const _hueGradient = LinearGradient(
+    colors: [
+      Color(0xFFFF0000),
+      Color(0xFFFFFF00),
+      Color(0xFF00FF00),
+      Color(0xFF00FFFF),
+      Color(0xFF0000FF),
+      Color(0xFFFF00FF),
+      Color(0xFFFF0000),
+    ],
+    stops: [0.0, 0.167, 0.333, 0.5, 0.667, 0.833, 1.0],
+  );
 
   @override
   void paint(Canvas canvas, Size size) {
     final barRect = Rect.fromLTWH(0, 6, size.width, size.height - 12);
     final rrect = RRect.fromRectAndRadius(barRect, const Radius.circular(8));
-    canvas.drawRRect(
-      rrect,
-      Paint()
-        ..shader = const LinearGradient(
-          colors: [
-            Color(0xFFFF0000),
-            Color(0xFFFFFF00),
-            Color(0xFF00FF00),
-            Color(0xFF00FFFF),
-            Color(0xFF0000FF),
-            Color(0xFFFF00FF),
-            Color(0xFFFF0000),
-          ],
-          stops: [0.0, 0.167, 0.333, 0.5, 0.667, 0.833, 1.0],
-        ).createShader(barRect),
-    );
+    _barPaint.shader = _hueGradient.createShader(barRect);
+    canvas.drawRRect(rrect, _barPaint);
+
     const pad = 11.0;
     final usable = math.max(0.0, size.width - pad * 2);
     final x = pad + (hue / 360.0).clamp(0.0, 1.0) * usable;
-    canvas.drawCircle(
-      Offset(x, size.height * 0.5),
-      11,
-      Paint()..color = HSVColor.fromAHSV(1.0, hue, 1.0, 1.0).toColor(),
-    );
-    canvas.drawCircle(
-      Offset(x, size.height * 0.5),
-      11,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5
-        ..color = const Color(0xFFFFFFFF),
-    );
+    final center = Offset(x, size.height * 0.5);
+    _thumbFillPaint.color = HSVColor.fromAHSV(1.0, hue, 1.0, 1.0).toColor();
+    canvas.drawCircle(center, 11, _thumbFillPaint);
+    canvas.drawCircle(center, 11, _thumbStrokePaint);
   }
 
   @override

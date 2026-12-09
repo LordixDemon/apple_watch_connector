@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:apple_watch_companion/controllers/native_face_controller.dart';
-import 'package:apple_watch_companion/l10n/generated/app_localizations.dart';
 import 'package:apple_watch_companion/l10n/strings.dart';
 import 'package:apple_watch_companion/models/custom_face_design.dart';
 import 'package:apple_watch_companion/models/native_face_collection.dart';

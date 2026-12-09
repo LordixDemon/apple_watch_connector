@@ -218,8 +218,8 @@ void main() {
       expect(decodedFace.family, equals(WatchFaceFamily.wayfinder));
       expect(decodedFace.bezelStyle, equals(BezelStyle.incline));
       expect(
-        decodedFace.primaryColor.value,
-        equals(originalFace.primaryColor.value),
+        decodedFace.primaryColor.toARGB32(),
+        equals(originalFace.primaryColor.toARGB32()),
       );
       expect(
         decodedFace.effectiveNtkFaceStyle,

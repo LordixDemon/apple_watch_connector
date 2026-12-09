@@ -1,5 +1,4 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:apple_watch_companion/screens/face_gallery/native_monogram_editor_screen.dart';
 import 'package:apple_watch_companion/screens/face_gallery/native_face_monogram_section.dart';

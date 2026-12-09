@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:ui' show SemanticsAction;
 
 import 'package:apple_watch_companion/main.dart';
 import 'package:apple_watch_companion/providers/watch_connection_provider.dart';
@@ -17,7 +16,6 @@ import 'package:apple_watch_companion/screens/face_gallery/native_face_library_s
 import 'package:apple_watch_companion/screens/face_gallery/native_face_grid_screen.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';

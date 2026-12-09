@@ -496,8 +496,7 @@ class _OpticalPairingLabScreenState extends State<OpticalPairingCameraScreen>
                               : _busy
                               ? null
                               : _error
-                              ? (_noMatch &&
-                                        camera?.value.isInitialized == true
+                              ? (_noMatch && camera?.value.isInitialized == true
                                     ? () => _queue(_record)
                                     : () => _queue(_restart))
                               : () => _queue(_record),
@@ -545,6 +544,8 @@ class OpticalViewfinderOverlayPainter extends CustomPainter {
     ..strokeWidth = 1.25;
   final Paint _crownPaint = Paint()
     ..color = CupertinoColors.white.withValues(alpha: 0.30);
+  final Path _scrimPath = Path();
+  final Paint _borderPaint = Paint()..style = PaintingStyle.stroke;
 
   OpticalViewfinderOverlayPainter({
     required this.scanning,
@@ -570,10 +571,11 @@ class OpticalViewfinderOverlayPainter extends CustomPainter {
 
     final minY = safeTop + cutoutHeight / 2 + 12.0;
     final maxY = size.height - safeBottom - cutoutHeight / 2 - 12.0;
-    final centerY = (minY <= maxY
-            ? (safeTop + availableHeight / 2).clamp(minY, maxY)
-            : (safeTop + (size.height - safeBottom)) / 2)
-        .toDouble();
+    final centerY =
+        (minY <= maxY
+                ? (safeTop + availableHeight / 2).clamp(minY, maxY)
+                : (safeTop + (size.height - safeBottom)) / 2)
+            .toDouble();
 
     final cutoutRect = Rect.fromCenter(
       center: Offset(size.width / 2, centerY),
@@ -585,11 +587,12 @@ class OpticalViewfinderOverlayPainter extends CustomPainter {
       Radius.circular(cutoutWidth * 0.24),
     );
 
-    final scrimPath = Path()
+    _scrimPath
+      ..reset()
       ..fillType = PathFillType.evenOdd
       ..addRect(Offset.zero & size)
       ..addRRect(cutoutRRect);
-    canvas.drawPath(scrimPath, _scrimPaint);
+    canvas.drawPath(_scrimPath, _scrimPaint);
 
     final bodyMargin = (cutoutWidth * 0.048).clamp(4.0, 10.0);
     final outerBodyRect = cutoutRect.inflate(bodyMargin);
@@ -617,11 +620,10 @@ class OpticalViewfinderOverlayPainter extends CustomPainter {
         : hasError
         ? IosColors.systemRed.withValues(alpha: 0.85)
         : CupertinoColors.white.withValues(alpha: 0.92);
-    final borderPaint = Paint()
+    _borderPaint
       ..color = borderColor
-      ..style = PaintingStyle.stroke
       ..strokeWidth = scanning ? 2.5 : 1.75;
-    canvas.drawRRect(cutoutRRect, borderPaint);
+    canvas.drawRRect(cutoutRRect, _borderPaint);
   }
 
   @override

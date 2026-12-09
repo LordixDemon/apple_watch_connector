@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import '../services/native_watch_face_archive.dart';
 import '../services/native_face_edit_metadata.dart';

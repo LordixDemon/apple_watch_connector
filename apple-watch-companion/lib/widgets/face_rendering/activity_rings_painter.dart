@@ -10,6 +10,14 @@ class ActivityRingsPainter extends CustomPainter {
   final DateTime time;
   final Color primaryColor;
 
+  final Paint _bgPaint = Paint()..style = PaintingStyle.stroke;
+  final Paint _arcPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+  final TextPainter _textPainter = TextPainter(
+    textDirection: TextDirection.ltr,
+  );
+
   ActivityRingsPainter({
     required this.moveProgress,
     required this.exerciseProgress,
@@ -56,24 +64,21 @@ class ActivityRingsPainter extends CustomPainter {
     if (showCenterTime) {
       final hour = time.hour.toString().padLeft(2, '0');
       final min = time.minute.toString().padLeft(2, '0');
-      final textPainter = TextPainter(
-        text: TextSpan(
-          text: '$hour:$min',
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: size.width * 0.22,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -1,
-          ),
+      _textPainter.text = TextSpan(
+        text: '$hour:$min',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: size.width * 0.22,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -1,
         ),
-        textDirection: TextDirection.ltr,
       );
-      textPainter.layout();
-      textPainter.paint(
+      _textPainter.layout();
+      _textPainter.paint(
         canvas,
         Offset(
-          center.dx - textPainter.width / 2,
-          center.dy - textPainter.height / 2,
+          center.dx - _textPainter.width / 2,
+          center.dy - _textPainter.height / 2,
         ),
       );
     }
@@ -88,18 +93,15 @@ class ActivityRingsPainter extends CustomPainter {
     Color color,
   ) {
     // Track background
-    final bgPaint = Paint()
+    _bgPaint
       ..color = color.withValues(alpha: 0.2)
-      ..style = PaintingStyle.stroke
       ..strokeWidth = stroke;
-    canvas.drawCircle(center, radius, bgPaint);
+    canvas.drawCircle(center, radius, _bgPaint);
 
     // Active sweep arc
-    final arcPaint = Paint()
+    _arcPaint
       ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round;
+      ..strokeWidth = stroke;
 
     final sweepAngle = (progress.clamp(0.0, 1.5)) * 2 * math.pi;
     canvas.drawArc(
@@ -107,7 +109,7 @@ class ActivityRingsPainter extends CustomPainter {
       -math.pi / 2,
       sweepAngle,
       false,
-      arcPaint,
+      _arcPaint,
     );
   }
 

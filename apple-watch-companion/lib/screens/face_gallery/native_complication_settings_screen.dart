@@ -78,7 +78,8 @@ class _NativeComplicationSettingsScreenState
     final variants = widget.variants!;
     final options = variants.options(field, _selected);
     final before = Map<String, String>.from(_selected);
-    final selected = await Navigator.of(context).push<String>(
+    final navigator = Navigator.of(context);
+    final selected = await navigator.push<String>(
       CupertinoPageRoute(
         builder: (_) => NativeFaceValuePicker(
           title: NativeIntentVariants.fieldTitle(field),
@@ -88,9 +89,8 @@ class _NativeComplicationSettingsScreenState
         ),
       ),
     );
-    if (!mounted ||
-        selected == null ||
-        !options.any((o) => o.value == selected)) {
+    if (!mounted) return;
+    if (selected == null || !options.any((o) => o.value == selected)) {
       return;
     }
     final next = {...before, field: selected};

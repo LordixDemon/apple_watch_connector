@@ -4,22 +4,30 @@ class InfographPainter extends CustomPainter {
   final Color primaryColor;
   final bool nightMode;
 
-  InfographPainter({required this.primaryColor, required this.nightMode});
+  final Paint _outerTrackPaint;
+  final Paint _subdialFillPaint = Paint()
+    ..color = const Color(0xFF161618)
+    ..style = PaintingStyle.fill;
+  final Paint _subdialStrokePaint;
+
+  InfographPainter({required this.primaryColor, required this.nightMode})
+    : _outerTrackPaint = Paint()
+        ..color = (nightMode ? const Color(0xFFFF2D55) : primaryColor)
+            .withValues(alpha: 0.3)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1,
+      _subdialStrokePaint = Paint()
+        ..color = (nightMode ? const Color(0xFFFF2D55) : primaryColor)
+            .withValues(alpha: 0.3)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8;
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final activeColor = nightMode ? const Color(0xFFFF2D55) : primaryColor;
 
     // Outer 60-second dial track
-    canvas.drawCircle(
-      center,
-      size.width * 0.40,
-      Paint()
-        ..color = activeColor.withValues(alpha: 0.3)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
+    canvas.drawCircle(center, size.width * 0.40, _outerTrackPaint);
 
     // 4 Corner subdial arcs
     final rSub = size.width * 0.12;
@@ -31,21 +39,8 @@ class InfographPainter extends CustomPainter {
     ];
 
     for (final off in offsets) {
-      canvas.drawCircle(
-        off,
-        rSub,
-        Paint()
-          ..color = const Color(0xFF161618)
-          ..style = PaintingStyle.fill,
-      );
-      canvas.drawCircle(
-        off,
-        rSub,
-        Paint()
-          ..color = activeColor.withValues(alpha: 0.3)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.8,
-      );
+      canvas.drawCircle(off, rSub, _subdialFillPaint);
+      canvas.drawCircle(off, rSub, _subdialStrokePaint);
     }
   }
 
