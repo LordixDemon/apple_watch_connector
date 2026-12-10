@@ -1,6 +1,5 @@
 package dev.applewatchandroid.bridge;
 
-import android.os.Build;
 import android.os.Process;
 import android.system.Os;
 import android.system.StructStat;
@@ -20,8 +19,6 @@ import java.util.Locale;
  * is accepted on argv or written to stdout/stderr.</p>
  */
 public final class RootBluetoothBondImporter {
-    static final String REQUIRED_ACK =
-            "CPH2653";
     static final File CONFIG =
             new File(
                     "/data/misc/bluedroid/"
@@ -123,7 +120,7 @@ public final class RootBluetoothBondImporter {
         if (args.length != 3
                 || !"--acknowledge-target"
                         .equals(args[0])
-                || !REQUIRED_ACK.equals(args[1])
+                || !HalHostArguments.isAcknowledgement(args[1])
                 || (!"--import-stock-bond"
                         .equals(args[2])
                 && !"--audit-stock-bond"
@@ -140,12 +137,11 @@ public final class RootBluetoothBondImporter {
             throw new ImportException(
                     "Stock bond importer requires uid=0");
         }
-        if (!"OnePlus".equalsIgnoreCase(
-                Build.MANUFACTURER)
-                || !"CPH2653".equalsIgnoreCase(
-                Build.MODEL)) {
-            throw new ImportException(
-                    "Importer is fail-closed to OnePlus CPH2653");
+        // Admission is by Bluetooth HCI HAL capability, not by device model; the
+        // AOSP bt_config.conf layout is validated separately before any edit.
+        String refusal = HciBackendProbe.admissionRefusal();
+        if (refusal != null) {
+            throw new ImportException(refusal);
         }
     }
 

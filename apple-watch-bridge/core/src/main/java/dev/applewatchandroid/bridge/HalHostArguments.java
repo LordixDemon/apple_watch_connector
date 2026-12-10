@@ -6,7 +6,14 @@ import java.util.UUID;
 
 /** Shared invocation contract for the direct host and the CarPlay lease. */
 final class HalHostArguments {
-    static final String TARGET = "CPH2653";
+    /**
+     * App-to-helper contract token passed as {@code --acknowledge-target}. It
+     * is not a device identity check; root helpers admit devices by HAL
+     * capability ({@link HciBackendPolicy}).
+     */
+    static final String TARGET = "awc-helper-v1";
+    /** Token used by earlier releases; accepted so a stale app/helper pair still parses. */
+    static final String LEGACY_TARGET = "CPH2653";
     private static final String STRATEGIES_PREFIX = "--strategies=";
 
     final boolean commit;
@@ -32,7 +39,7 @@ final class HalHostArguments {
 
     static HalHostArguments parse(String[] args) {
         if (args == null || args.length < 2 || args.length > 8
-                || !"--acknowledge-target".equals(args[0]) || !TARGET.equals(args[1])) {
+                || !"--acknowledge-target".equals(args[0]) || !isAcknowledgement(args[1])) {
             throw new IllegalArgumentException("Exact target acknowledgement is missing");
         }
         boolean commit = false;
@@ -89,6 +96,10 @@ final class HalHostArguments {
             throw new IllegalArgumentException("SMP recovery cannot combine with optical or legacy pairing");
         }
         return new HalHostArguments(commit, recovery, operational, optical, resolvedPolicy);
+    }
+
+    static boolean isAcknowledgement(String token) {
+        return TARGET.equals(token) || LEGACY_TARGET.equals(token);
     }
 
     static String canonicalUuid(String value) {

@@ -159,6 +159,8 @@ notification/diagnostic/reboot probes exist only in the debug source set.
 
 > **Built-in HAL vs. USB-OTG coexistence:** The root Magisk/HAL path claims exclusive ownership of the built-in `IBluetoothHci` controller, so stock Android Bluetooth must remain OFF during a Watch session ([HCI exclusivity notes](ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md)). For unrooted phones or simultaneous use of stock Bluetooth (earbuds, car kits), use the external USB-OTG adapter mode documented in [NO_ROOT_USB.md](NO_ROOT_USB.md), which builds standard matching-key Bridge + Companion APKs without the Magisk module.
 
+> **Rooted shared HCI (HIDL 1.1 vendor HALs):** On rooted phones whose vendor image registers `android.hardware.bluetooth@1.1::IBluetoothHci/default` and declares no AIDL Bluetooth HAL (for example SM8650 / OnePlus 12), operational reconnect with phone Bluetooth ON uses a root shared-HCI proxy instead of the exclusive lease, so stock Bluetooth stays usable. Other HALs keep the exclusive path. Owners can pin exclusive mode with `echo exclusive > /data/adb/apple_watch_bridge/hci-backend` and override the vendor HAL init service used for crash recovery with `/data/adb/apple_watch_bridge/vendor-hal-service`.
+
 The [Magisk module release](https://github.com/LordixDemon/apple_watch_connector/releases/tag/magisk-0.2.427)
 provides a prebuilt Bridge 0.2.427 / code 627 ZIP for the tested rooted OnePlus
 CPH2653. It includes the APK, hidden-API whitelist and scoped Bluetooth HAL
