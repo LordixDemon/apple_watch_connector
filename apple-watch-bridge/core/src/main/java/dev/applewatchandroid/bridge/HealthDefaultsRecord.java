@@ -37,8 +37,8 @@ final class HealthDefaultsRecord implements AutoCloseable {
         finally { Arrays.fill(a,(byte)0);Arrays.fill(b,(byte)0); }
     }
     static byte[] aad(String scope,String entity,String object,String variant) {
-        for(String token:new String[]{scope,object,variant})
-            if(token==null || !token.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid Health defaults index");
+        if(!HealthObservationCipher.isIndexToken(scope) || !HealthObservationCipher.isIndexToken(object)
+                || !HealthObservationCipher.isIndexToken(variant))throw new IllegalArgumentException("Invalid Health defaults index");
         if(!"DEFAULTS".equals(entity) && !"PROTECTED_DEFAULTS".equals(entity))
             throw new IllegalArgumentException("Invalid Health defaults entity");
         return ("AWHealthDefaultsMirror1\n"+scope+"\n"+entity+"\n"+object+"\n"+variant).getBytes(StandardCharsets.US_ASCII);

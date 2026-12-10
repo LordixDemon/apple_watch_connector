@@ -72,6 +72,42 @@ public final class HealthObservationCipherTest {
             assertThrows(IllegalArgumentException.class,()->HealthObservationCipher.aad(scope,"QUANTITY","2".repeat(64),"3".repeat(64)));
         assertThrows(IllegalArgumentException.class,()->HealthObservationCipher.aad("1".repeat(64),"QUANTITY\n","2".repeat(64),"3".repeat(64)));
     }
+    @Test public void indexTokenCheckMatchesTheOriginalRegexWithoutCompilingOne() {
+        var random=new java.util.Random(7);String alphabet="0123456789abcdefABCDEFgz\n -";
+        var samples=new java.util.ArrayList<String>(java.util.List.of("","0".repeat(64),"f".repeat(64),"a".repeat(65),
+                "1".repeat(63)+"\n","1".repeat(63)+"G","\u0660".repeat(64),"\uff10".repeat(64)));
+        for(int i=0;i<20_000;i++) {
+            var token=new StringBuilder();int length=random.nextInt(4)==0 ? random.nextInt(70) : 64;
+            for(int c=0;c<length;c++)token.append(random.nextInt(8)==0 ? alphabet.charAt(random.nextInt(alphabet.length())) : "0123456789abcdef".charAt(random.nextInt(16)));
+            samples.add(token.toString());
+        }
+        for(String token:samples) {
+            boolean legacy=token.matches("[0-9a-f]{64}");
+            assertEquals(token,legacy,HealthObservationCipher.isIndexToken(token));
+            boolean accepted;
+            try { HealthObservationCipher.aad(token,"QUANTITY","2".repeat(64),"3".repeat(64));accepted=true; }
+            catch(IllegalArgumentException refused) { accepted=false; }
+            assertEquals(token,legacy,accepted);
+            try { HealthDefaultsRecord.aad("1".repeat(64),"DEFAULTS",token,"3".repeat(64));accepted=true; }
+            catch(IllegalArgumentException refused) { accepted=false; }
+            assertEquals(token,legacy,accepted);
+        }
+        assertFalse(HealthObservationCipher.isIndexToken(null));
+    }
+    @Test public void kindCheckMatchesTheOriginalRegex() {
+        String legacy="SOURCE|DEVICE|DEFAULTS|PROTECTED_DEFAULTS|CATEGORY|QUANTITY|WORKOUT|ACTIVITY_CACHE|ROUTE|ECG|DELETED";
+        var kinds=new java.util.ArrayList<String>(java.util.List.of(legacy.split("\\|")));
+        kinds.addAll(java.util.List.of("","quantity","QUANTITY ","SOURCE|DEVICE","PROTECTED_","DEFAULTSX","ECG\n","ROUTES",legacy));
+        for(String kind:kinds) {
+            boolean accepted;
+            try { HealthObservationCipher.aad("1".repeat(64),kind,"2".repeat(64),"3".repeat(64));accepted=true; }
+            catch(IllegalArgumentException refused) { accepted=false; }
+            assertEquals(kind,kind.matches(legacy),accepted);
+            if(accepted)assertTrue(new String(HealthObservationCipher.aad("1".repeat(64),kind,"2".repeat(64),"3".repeat(64)),
+                    StandardCharsets.US_ASCII).contains("\n"+kind+"\n"));
+        }
+        assertThrows(IllegalArgumentException.class,()->HealthObservationCipher.aad("1".repeat(64),null,"2".repeat(64),"3".repeat(64)));
+    }
     @Test public void maximalNativePayloadIsSupportedAndOwnedByCaller() throws Exception {
         var cipher=cipher(1);byte[] body=new byte[NativeHealthSyncCodec.MAX_BYTES+8];Arrays.fill(body,(byte)0x92);
         byte[] sealed=cipher.seal(body,aad());assertArrayEquals(body,cipher.open(sealed,aad()));
