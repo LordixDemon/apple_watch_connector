@@ -99,6 +99,36 @@ final class ModernIdsOutputProcessor {
                     }
                     continue;
                 }
+                runner.callRelay.receive(event, remoteCid);
+                if (runner.operationalSnapshotPublished
+                        && event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
+                        && NativeAddressBookSyncCodec.TOPIC.equals(event.topic)
+                        && event.command == IdsSocketPairCodec.COMMAND_DATA
+                        && event.peerResponseIdentifier != null) {
+                    byte[] payload = event.payload();
+                    try {
+                        if (payload.length <= ClockFaceDeltaProtocol.MAX_RESPONSE_BYTES) {
+                            runner.appServices.publishApplicationEvent(event.topic, 0, true, payload);
+                            OPERATIONAL_REQUESTS.appResponse(event.topic, event.peerResponseIdentifier,
+                                    0, true, BridgeClock.elapsedRealtime());
+                        }
+                    } finally { HalTransportSession.wipe(payload); }
+                }
+                if (runner.operationalSnapshotPublished
+                        && event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
+                        && IdsApplicationRoute.isSmsTopic(event.topic)
+                        && (event.command == IdsSocketPairCodec.COMMAND_DICTIONARY
+                            || event.command == IdsSocketPairCodec.COMMAND_SMS_OUTGOING)) {
+                    byte[] payload = event.payload();
+                    try {
+                        if (NativeSmsOutgoingCodec.request(payload) != null) {
+                            runner.appServices.publishApplicationEvent(event.topic,
+                                    NativeSmsOutgoingCodec.REQUEST_EVENT, false, payload);
+                        }
+                    } catch (IllegalArgumentException unsupported) {
+                        log("SMS SEND RX: unsupported request; contents logged=false.");
+                    } finally { HalTransportSession.wipe(payload); }
+                }
                 if (event.type == IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED) {
                     OPERATIONAL_REQUESTS.appAck(event.topic, event.peerResponseIdentifier, BridgeClock.elapsedRealtime());
                     if (!runner.initialWifiReceiptLogged && runner.initialWifiMessageUuid != null

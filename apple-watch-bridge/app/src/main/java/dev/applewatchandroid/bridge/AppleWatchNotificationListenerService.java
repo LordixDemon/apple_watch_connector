@@ -5,6 +5,7 @@ import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -312,6 +313,7 @@ public final class AppleWatchNotificationListenerService
 
     @Override
     public void onDestroy() {
+        BridgeNotificationCalls.clear(this);
         destroyed = true;
         BridgeIpcDispatcher.getInstance().removeNotificationListener(this);
         if (active == this) active = null;
@@ -354,11 +356,19 @@ public final class AppleWatchNotificationListenerService
             listenerReady = false;
             return;
         }
-        enqueueIo(() -> reconcileSnapshot(snapshot, rankingMap, true));
+        Set<String> callKeys = new HashSet<>();
+        for (StatusBarNotification notification : snapshot) {
+            if (notification != null && BridgeNotificationCalls.posted(this, notification)) {
+                callKeys.add(notification.getKey());
+            }
+        }
+        BridgeNotificationCalls.reconcile(this, callKeys);
+        enqueueIo(() -> reconcileSnapshot(snapshot, rankingMap, true, callKeys));
     }
 
     @Override
     public void onListenerDisconnected() {
+        BridgeNotificationCalls.clear(this);
         androidListenerConnected = false;
         listenerReady = false;
         activeBulletins.clear();
@@ -384,11 +394,15 @@ public final class AppleWatchNotificationListenerService
             } catch (RuntimeException unavailable) {
                 return;
             }
-            if (snapshot != null) enqueueIo(() -> reconcileSnapshot(snapshot, rankingMap, false));
+            if (snapshot != null) {
+                Set<String> callKeys = BridgeNotificationCalls.keys();
+                enqueueIo(() -> reconcileSnapshot(snapshot, rankingMap, false, callKeys));
+            }
         });
     }
 
-    private void reconcileSnapshot(StatusBarNotification[] snapshot, RankingMap rankingMap, boolean resetEpochIfUnset) {
+    private void reconcileSnapshot(StatusBarNotification[] snapshot, RankingMap rankingMap,
+            boolean resetEpochIfUnset, Set<String> callKeys) {
         if (!initializeQueue()) return;
         NotificationRelayPolicy policy = relaySettings.policy();
         Set<String> currentAllowedKeys = new HashSet<>();
@@ -396,7 +410,7 @@ public final class AppleWatchNotificationListenerService
         activeBulletins.clear();
 
         for (StatusBarNotification sbn : snapshot) {
-            if (sbn == null) continue;
+            if (sbn == null || callKeys.contains(sbn.getKey())) continue;
             String pkg = sbn.getPackageName();
             if (eligibleSource(sbn)) {
                 String appName = resolveAppDisplayName(pkg);
@@ -469,6 +483,10 @@ public final class AppleWatchNotificationListenerService
     @Override
     public void onNotificationPosted(StatusBarNotification sbn, RankingMap rankingMap) {
         if (sbn == null) return;
+        if (BridgeNotificationCalls.posted(this, sbn)) {
+            enqueueIo(() -> handleRemovedOnIo(sbn.getKey()));
+            return;
+        }
         enqueueIo(() -> handlePostedOnIo(sbn, rankingMap));
     }
 
@@ -526,6 +544,7 @@ public final class AppleWatchNotificationListenerService
     public void onNotificationRemoved(StatusBarNotification sbn) {
         if (sbn != null) {
             String key = sbn.getKey();
+            BridgeNotificationCalls.removed(this, key);
             activeBulletins.remove(key);
             enqueueIo(() -> handleRemovedOnIo(key));
         }
@@ -925,9 +944,14 @@ public final class AppleWatchNotificationListenerService
     }
 
     private String resolveAppDisplayName(String pkg) {
+        return resolveAppDisplayName(this, pkg);
+    }
+
+    static String resolveAppDisplayName(Context context, String pkg) {
         try {
-            return NotificationTextContent.limitUtf8(getPackageManager().getApplicationLabel(
-                    getPackageManager().getApplicationInfo(pkg, 0)).toString(), 256);
+            var packages = context.getPackageManager();
+            return NotificationTextContent.limitUtf8(packages.getApplicationLabel(
+                    packages.getApplicationInfo(pkg, 0)).toString(), 256);
         } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) {
             return pkg;
         }

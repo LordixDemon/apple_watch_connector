@@ -61,6 +61,7 @@ final class ModernIdsAppServiceBridge {
 
     void drainOutboundAppMessages(int remoteCid) {
         OPERATIONAL_REQUESTS.expire(BridgeClock.elapsedRealtime());
+        runner.callRelay.poll(remoteCid);
         drainPhonePingReplies(remoteCid);
         advanceClockFaceDelta(remoteCid);
         drainPendingFaceSelect(remoteCid);
@@ -96,6 +97,10 @@ final class ModernIdsAppServiceBridge {
                     }
                 }
                 if (msg.request != null && !OPERATIONAL_REQUESTS.canSend(msg.request, BridgeClock.elapsedRealtime())) continue;
+                if (msg.request != null && CallRelayCodec.TOPIC.equals(msg.topic)) {
+                    runner.callRelay.snapshot(msg.request, msg.payload, remoteCid);
+                    continue;
+                }
                 if (msg.request != null && ClockFaceDeltaCommand.matches(msg.request.command())) {
                     if (maybeParkFaceSelect(msg.request)) continue;
                     beginClockFaceDelta(msg.request, remoteCid);
@@ -204,6 +209,8 @@ final class ModernIdsAppServiceBridge {
                                 : preparedUpdate != null ? runner.activeIdsBridge.sendSoftwareUpdateRequest(outgoingPayload)
                                 : rebootRequest ? runner.activeIdsBridge.sendWatchReboot()
                                 : faceRequest ? runner.activeIdsBridge.sendClockFaceCollectionRequest(outgoingPayload)
+                                : NativeCallHistorySyncCodec.TOPIC.equals(msg.topic) || IdsApplicationRoute.isSmsTopic(msg.topic)
+                                    ? runner.activeIdsBridge.sendApplicationDictionary(msg.topic, outgoingPayload)
                                 : msg.dataFrame ? runner.activeIdsBridge.sendApplicationData(msg.topic, outgoingPayload)
                                 : runner.activeIdsBridge.sendApplicationProtobuf(
                                 msg.topic,
@@ -248,9 +255,12 @@ final class ModernIdsAppServiceBridge {
                                     ? SysdiagnoseArchiveInventory.LIST_RESULT
                                     : msg.request.command().equals("PING_WATCH")
                                     ? FindMyLocalDeviceCodec.TYPE_PLAY_SOUND
+                                    : NativeAddressBookSyncCodec.TOPIC.equals(msg.topic) ? 0
                                     : faceRequest ? ClockFaceSyncHeaderCodec.FULL_REQUEST
                                     : (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)
-                                            || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic))
+                                            || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic)
+                                            || NativeCallHistorySyncCodec.TOPIC.equals(msg.topic)
+                                            || IdsApplicationRoute.isSmsTopic(msg.topic))
                                     ? OperationalRequestTracker.TERMINAL_AT_APP_ACK : -1);
                 }
                 runner.outputProcessor.processModernIdsOutput(
@@ -587,6 +597,16 @@ final class ModernIdsAppServiceBridge {
         byte[] frame = PigmentMirrorIpcCodec.encode(snapshot);
         try {
             System.out.println(PigmentMirrorIpcCodec.PREFIX + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
+            System.out.flush();
+        } finally { HalTransportSession.wipe(frame); }
+    }
+
+    void publishApplicationEvent(String topic, int type, boolean response, byte[] payload) {
+        byte[] frame = null;
+        try (var application = new BridgeApplicationEventCodec.Event(topic, type, response, payload)) {
+            frame = BridgeApplicationEventCodec.encode(application);
+            System.out.println(BridgeApplicationEventCodec.PREFIX
+                    + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
             System.out.flush();
         } finally { HalTransportSession.wipe(frame); }
     }

@@ -1220,6 +1220,8 @@ final class HalTransportSession {
                     boolean routineNormalTx = !ModernIdsSessionRunner.WIRE_VERBOSE
                             && label != null
                             && (label.startsWith("NORMAL IDS RX")
+                                    || label.startsWith("NORMAL CALL MEDIA UDP")
+                                    || label.startsWith("NORMAL CALL RELAY STATE")
                                     || label.startsWith("NORMAL ERTM KEEPALIVE")
                                     || label.startsWith("NORMAL LINK DIRECTOR CONTROL")
                                     || label.startsWith("STALE FLOW RESET"));

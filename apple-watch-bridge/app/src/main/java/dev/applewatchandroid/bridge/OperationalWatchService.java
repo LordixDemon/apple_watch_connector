@@ -56,6 +56,10 @@ public final class OperationalWatchService extends Service implements Operationa
     private BridgeIdentityStore identityStore;
     private OperationalHealthController health;
     private OperationalPhoneFinder phone;
+    private AndroidSmsSync sms;
+    private AndroidSmsSender smsSender;
+    private AndroidCallHistorySync callHistory;
+    private AndroidContactsSync contacts;
 
     private volatile String sessionPairing;
     static String currentPairing() {
@@ -65,6 +69,40 @@ public final class OperationalWatchService extends Service implements Operationa
     private int failures;
     private boolean initialWifiRequested;
     private final Runnable reconnect = this::startSession;
+    private final ReconnectSyncGate reconnectGate = new ReconnectSyncGate();
+    private final Runnable readySync = this::synchronizeAfterReady;
+
+    private void synchronizeAfterReady() {
+        java.util.UUID epoch = transportEpoch;
+        if (stopping || !connected || epoch == null) return;
+        contacts.refresh();
+        callHistory.refresh();
+        sms.refresh();
+        if (reconnectGate.due("device-about", sessionPairing, android.os.SystemClock.elapsedRealtime(),
+                ReconnectSyncGate.DEVICE_ABOUT_INTERVAL_MS)) {
+            sendCommand("REQUEST_DEVICE_ABOUT", java.util.UUID.randomUUID(), epoch);
+        }
+    }
+
+    static void refreshContacts() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping) service.main.post(service.contacts::refresh);
+    }
+
+    static void refreshCallHistory() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping) service.main.post(service.callHistory::refresh);
+    }
+
+    static void refreshSms() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping) service.main.post(service.sms::refresh);
+    }
+
+    static void flushSmsResults() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping) service.main.post(service.smsSender::flush);
+    }
 
     static boolean isRunning() { return active != null && !active.stopping; }
     static boolean hasOwner() { return active != null; }
@@ -173,6 +211,10 @@ public final class OperationalWatchService extends Service implements Operationa
         active = this;
         identityStore = new BridgeIdentityStore(this, this::log);
         health = new OperationalHealthController(this);
+        sms = new AndroidSmsSync(this);
+        smsSender = new AndroidSmsSender(this);
+        callHistory = new AndroidCallHistorySync(this);
+        contacts = new AndroidContactsSync(this);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,
                 getString(R.string.apple_watch_connection), NotificationManager.IMPORTANCE_LOW));
@@ -251,9 +293,16 @@ public final class OperationalWatchService extends Service implements Operationa
         if (!ready) { health.disconnect();transportEpoch = null; CompanionSessionState.softwareUpdate(null); }
         connected = ready;
         AppleWatchNotificationListenerService.transportState(ready ? transportEpoch : null);
+        BridgeInCallService.transport(this, ready ? transportEpoch : null);
         CompanionSessionState.connection(ready ? "CONNECTED" : stopping ? "STOPPING" : "CONNECTING");
         BridgeIpcDispatcher.getInstance().updateConnectionState(ready, "Apple Watch");
+        java.util.UUID stateEpoch = transportEpoch;
         main.post(() -> {
+            main.removeCallbacks(readySync);
+            if (ready && stateEpoch != null && stateEpoch.equals(transportEpoch)) {
+                smsSender.connected();
+                main.postDelayed(readySync, ReconnectSyncGate.SETTLE_MS);
+            }
             if (!ready && phone != null) phone.stop("transport disconnected");
             if (!stopping) getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(state));
             sendBroadcast(new Intent(UI_EVENT).setPackage(getPackageName())
@@ -459,7 +508,6 @@ public final class OperationalWatchService extends Service implements Operationa
                             publishState(getString(R.string.watch_connected), true);
                             // Inbox replay runs once in health.handleHealthPeerIdentity() once the
                             // peer Class-A key is bound, avoiding duplicate replay storms on connect.
-                            sendCommand("REQUEST_DEVICE_ABOUT", java.util.UUID.randomUUID(), transportEpoch);
                             if (!initialWifiRequested) {
                                 initialWifiRequested = sendCommand(WifiNetworkSyncCodec.COMMAND, java.util.UUID.randomUUID(), transportEpoch);
                                 log("WIFI initial synchronization queued=" + initialWifiRequested + "; Watch network application unconfirmed.");
@@ -547,6 +595,24 @@ public final class OperationalWatchService extends Service implements Operationa
                     BridgeIpcDispatcher.getInstance().observeNativePreferences(event,
                             java.util.UUID.fromString(sessionPairing), transportEpoch, System.currentTimeMillis());
                 }
+                if (CallRelayCodec.TOPIC.equals(event.topic) && !event.response
+                        && (event.protobufType == 0 || event.protobufType == CallRelayCodec.MEDIA_PREPARED_DIAL)
+                        && active == this && connected && transportEpoch != null) {
+                    var epoch = transportEpoch;
+                    byte[] control = event.payload();
+                    try {
+                        if (CallRelayCodec.control(control).type() == 2) {
+                            BridgeOutgoingCalls.place(this, control, epoch,
+                                    event.protobufType == CallRelayCodec.MEDIA_PREPARED_DIAL);
+                        } else if (event.protobufType == 0) BridgeInCallService.control(control, epoch);
+                    } finally { wipe(control); }
+                }
+                if (IdsApplicationRoute.isSmsTopic(event.topic)
+                        && event.protobufType == NativeSmsOutgoingCodec.REQUEST_EVENT && !event.response
+                        && active == this && connected && transportEpoch != null) {
+                    byte[] request = event.payload();
+                    try { smsSender.receive(request); } finally { wipe(request); }
+                }
                 BridgeIpcDispatcher.getInstance().dispatchApplicationMessage(event);
                 log("APPLICATION IPC RX: topic=" + event.topic + " type=" + event.protobufType
                         + " response=" + event.response + " bytes=" + event.payloadLength() + "; payload logged=false.");
@@ -623,8 +689,13 @@ public final class OperationalWatchService extends Service implements Operationa
         requestStop("service destroyed");
         try { unregisterReceiver(commandReceiver); } catch (IllegalArgumentException ignored) { }
         main.removeCallbacks(reconnect);
+        main.removeCallbacks(readySync);
         commandExecutor.shutdownNow();
         health.close();
+        sms.close();
+        smsSender.close();
+        callHistory.close();
+        contacts.close();
         if (phone != null) phone.close();
         sessionExecutor.shutdown();
         if (active == this) active = null;
