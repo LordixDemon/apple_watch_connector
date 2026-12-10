@@ -110,6 +110,7 @@ if (new File(prebuiltQuicJni, "arm64-v8a/libwatch_replicator_quic.so").isFile())
 dependencies {
     implementation project(":core")
     implementation project(":hal")
+    testImplementation "junit:junit:4.13.2"
 }
 
 tasks.configureEach { task ->
