@@ -741,5 +741,30 @@
   "workoutsCategory": "Тренировки",
   "ultraCategory": "Ultra и показатели",
   "activityDetailTitle": "Кольца активности",
-  "viewAllFaces": "Все"
+  "viewAllFaces": "Все",
+  "phoneServices": "Службы телефона",
+  "phoneCalls": "Звонки",
+  "phoneContacts": "Контакты",
+  "phoneCallHistory": "Журнал звонков",
+  "phoneSmsSync": "Синхронизация SMS",
+  "phoneSmsSend": "Отправка SMS с часов",
+  "phoneCallReady": "Доступ к звонкам Android включён",
+  "phoneCallAccess": "Для мобильных звонков включите службу Bridge для часов в Android.",
+  "phoneCallPermission": "Разрешить исходящие звонки",
+  "phoneCallNotificationAccess": "Разрешить доступ к уведомлениям о звонках",
+  "phoneGrantPermission": "Разрешить доступ в Android",
+  "phoneSyncNow": "Синхронизировать",
+  "phoneSmsNumber": "Номер SIM для приёма SMS",
+  "phoneSaveNumber": "Сохранить номер SIM",
+  "phoneSmsNumberNeeded": "Введите номер SIM, на которую приходят SMS.",
+  "phoneSmsSimNeeded": "Выберите SIM для SMS в настройках Android.",
+  "phoneSyncRunning": "Синхронизация…",
+  "phoneSyncNeedsWatch": "Подключите Apple Watch для синхронизации.",
+  "phoneSyncConfirmed": "Данные актуальны",
+  "phoneSyncTransferred": "Часы подтвердили доставку",
+  "phoneSyncRetry": "Синхронизация не завершена. Повторите попытку.",
+  "phoneSettingsUnavailable": "Настройки телефона недоступны. Повторите попытку.",
+  "@phoneServices": {
+    "description": "TODO: Review phone service translations with a native speaker."
+  }
 }

@@ -235,6 +235,14 @@ class WatchProvider extends ChangeNotifier {
   SoftwareUpdateState get softwareUpdate => _observations.softwareUpdate;
   Future<String> updateSoftware(String method, SoftwareUpdateState baseline) =>
       _bridge.updateSoftware(method, baseline);
+  Future<Map<String, dynamic>> phoneServicesCommand(
+    String method, [
+    Map<String, dynamic>? arguments,
+  ]) async {
+    final value = await _bridge.invokeBridgeMethod(method, arguments);
+    return value is Map ? Map<String, dynamic>.from(value) : const {};
+  }
+
   Future<bool> requestNotificationAccess() =>
       _bridge.requestNotificationAccess();
   Future<String> setNotificationRelay(

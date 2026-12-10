@@ -43,11 +43,19 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             "discardOpticalCandidate" -> { optical.discard(call.argument<String>("opticalToken")); result.success(null); return }
         }
         if (call.method == "getState") { result.success(client.observedState); return }
-        if (call.method in setOf("requestPhoneFlashPermission", "requestConnectionPermissions", "requestNotificationAccess")) {
+        val phonePermissionScope = when (call.method) {
+            "requestContactsPermission" -> "contacts"
+            "requestCallHistoryPermission" -> "callHistory"
+            "requestSmsPermission" -> "sms"
+            "requestSmsSendPermission" -> "smsSend"
+            "requestCallPhonePermission" -> "calls"
+            else -> null
+        }
+        if (phonePermissionScope != null || call.method in setOf("requestPhoneFlashPermission", "requestConnectionPermissions", "requestNotificationAccess")) {
             try {
                 activity.startActivity(Intent().setComponent(ComponentName(client.bridgePackage,
                     "${client.bridgePackage}.BridgePermissionActivity"))
-                    .putExtra("scope", when (call.method) {
+                    .putExtra("scope", phonePermissionScope ?: when (call.method) {
                         "requestPhoneFlashPermission" -> "flash"
                         "requestNotificationAccess" -> "notifications"
                         else -> "connection"
@@ -61,6 +69,9 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 "reorderNativeFaces", "updateNativeFace", "addNativeFace", "exportNativeFace",
                 "beginNativeFaceImport", "appendNativeFaceImport", "finishNativeFaceImport", "cancelNativeFaceImport", "sendNotification",
                 "refreshWatchState", "refreshFaceCollection", "pullHealth", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing", "setNotificationRelay", "retryPendingNotifications", "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
+                "getCallsStatus", "getContactsStatus", "setContactsEnabled", "syncContacts",
+                "getCallHistoryStatus", "setCallHistoryEnabled", "syncCallHistory",
+                "getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled", "setSmsReceivingNumber", "syncSms",
                 "querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate",
                 "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
                 "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect")) {
@@ -96,7 +107,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         val args = Bundle().apply {
             putString("method", call.method)
             for (key in listOf("faceId", "sourceFaceId", "title", "message", "sectionId", "sectionDisplayName",
-                    "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256", "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid", "password")) {
+                    "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256", "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid", "password", "number")) {
                 call.argument<String>(key)?.let { putString(key, it) }
             }
             call.argument<Boolean>("value")?.let { putBoolean("value", it) }

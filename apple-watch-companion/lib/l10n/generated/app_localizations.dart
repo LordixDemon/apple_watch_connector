@@ -80,8 +80,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -89,9 +88,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -4558,6 +4555,138 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'See All'**
   String get viewAllFaces;
+
+  /// No description provided for @phoneServices.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone Services'**
+  String get phoneServices;
+
+  /// No description provided for @phoneCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Calls'**
+  String get phoneCalls;
+
+  /// No description provided for @phoneContacts.
+  ///
+  /// In en, this message translates to:
+  /// **'Contacts'**
+  String get phoneContacts;
+
+  /// No description provided for @phoneCallHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Call History'**
+  String get phoneCallHistory;
+
+  /// No description provided for @phoneSmsSync.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync SMS'**
+  String get phoneSmsSync;
+
+  /// No description provided for @phoneSmsSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send SMS from Watch'**
+  String get phoneSmsSend;
+
+  /// No description provided for @phoneCallReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Android call access is enabled'**
+  String get phoneCallReady;
+
+  /// No description provided for @phoneCallAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Mobile calls need the Bridge wearable call service enabled on Android.'**
+  String get phoneCallAccess;
+
+  /// No description provided for @phoneCallPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow outgoing calls'**
+  String get phoneCallPermission;
+
+  /// No description provided for @phoneCallNotificationAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow call notification access'**
+  String get phoneCallNotificationAccess;
+
+  /// No description provided for @phoneGrantPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Grant Android access'**
+  String get phoneGrantPermission;
+
+  /// No description provided for @phoneSyncNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync now'**
+  String get phoneSyncNow;
+
+  /// No description provided for @phoneSmsNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Receiving SIM number'**
+  String get phoneSmsNumber;
+
+  /// No description provided for @phoneSaveNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Save receiving number'**
+  String get phoneSaveNumber;
+
+  /// No description provided for @phoneSmsNumberNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the phone number for the receiving SIM.'**
+  String get phoneSmsNumberNeeded;
+
+  /// No description provided for @phoneSmsSimNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an SMS SIM in Android settings.'**
+  String get phoneSmsSimNeeded;
+
+  /// No description provided for @phoneSyncRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing…'**
+  String get phoneSyncRunning;
+
+  /// No description provided for @phoneSyncNeedsWatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to sync.'**
+  String get phoneSyncNeedsWatch;
+
+  /// No description provided for @phoneSyncConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get phoneSyncConfirmed;
+
+  /// No description provided for @phoneSyncTransferred.
+  ///
+  /// In en, this message translates to:
+  /// **'Delivery acknowledged by Watch'**
+  String get phoneSyncTransferred;
+
+  /// No description provided for @phoneSyncRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync incomplete. Try again.'**
+  String get phoneSyncRetry;
+
+  /// No description provided for @phoneSettingsUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone settings unavailable. Try again.'**
+  String get phoneSettingsUnavailable;
 }
 
 class _AppLocalizationsDelegate

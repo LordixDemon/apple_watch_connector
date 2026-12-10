@@ -2483,4 +2483,74 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get viewAllFaces => 'Все';
+
+  @override
+  String get phoneServices => 'Службы телефона';
+
+  @override
+  String get phoneCalls => 'Звонки';
+
+  @override
+  String get phoneContacts => 'Контакты';
+
+  @override
+  String get phoneCallHistory => 'Журнал звонков';
+
+  @override
+  String get phoneSmsSync => 'Синхронизация SMS';
+
+  @override
+  String get phoneSmsSend => 'Отправка SMS с часов';
+
+  @override
+  String get phoneCallReady => 'Доступ к звонкам Android включён';
+
+  @override
+  String get phoneCallAccess =>
+      'Для мобильных звонков включите службу Bridge для часов в Android.';
+
+  @override
+  String get phoneCallPermission => 'Разрешить исходящие звонки';
+
+  @override
+  String get phoneCallNotificationAccess =>
+      'Разрешить доступ к уведомлениям о звонках';
+
+  @override
+  String get phoneGrantPermission => 'Разрешить доступ в Android';
+
+  @override
+  String get phoneSyncNow => 'Синхронизировать';
+
+  @override
+  String get phoneSmsNumber => 'Номер SIM для приёма SMS';
+
+  @override
+  String get phoneSaveNumber => 'Сохранить номер SIM';
+
+  @override
+  String get phoneSmsNumberNeeded =>
+      'Введите номер SIM, на которую приходят SMS.';
+
+  @override
+  String get phoneSmsSimNeeded => 'Выберите SIM для SMS в настройках Android.';
+
+  @override
+  String get phoneSyncRunning => 'Синхронизация…';
+
+  @override
+  String get phoneSyncNeedsWatch => 'Подключите Apple Watch для синхронизации.';
+
+  @override
+  String get phoneSyncConfirmed => 'Данные актуальны';
+
+  @override
+  String get phoneSyncTransferred => 'Часы подтвердили доставку';
+
+  @override
+  String get phoneSyncRetry => 'Синхронизация не завершена. Повторите попытку.';
+
+  @override
+  String get phoneSettingsUnavailable =>
+      'Настройки телефона недоступны. Повторите попытку.';
 }

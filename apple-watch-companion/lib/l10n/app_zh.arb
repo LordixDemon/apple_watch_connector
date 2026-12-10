@@ -741,5 +741,30 @@
   "workoutsCategory": "体能训练",
   "ultraCategory": "Ultra 与体能",
   "activityDetailTitle": "健身记录圆环",
-  "viewAllFaces": "查看全部"
+  "viewAllFaces": "查看全部",
+  "phoneServices": "电话服务",
+  "phoneCalls": "通话",
+  "phoneContacts": "联系人",
+  "phoneCallHistory": "通话记录",
+  "phoneSmsSync": "同步短信",
+  "phoneSmsSend": "从手表发送短信",
+  "phoneCallReady": "已启用 Android 通话访问",
+  "phoneCallAccess": "接听手机来电需在 Android 上启用 Bridge 手表通话服务。",
+  "phoneCallPermission": "允许拨打电话",
+  "phoneCallNotificationAccess": "允许访问来电通知",
+  "phoneGrantPermission": "授予 Android 访问权限",
+  "phoneSyncNow": "立即同步",
+  "phoneSmsNumber": "接收短信的 SIM 卡号码",
+  "phoneSaveNumber": "保存接收号码",
+  "phoneSmsNumberNeeded": "请输入接收短信的 SIM 卡号码。",
+  "phoneSmsSimNeeded": "请在 Android 设置中选择短信 SIM 卡。",
+  "phoneSyncRunning": "正在同步…",
+  "phoneSyncNeedsWatch": "请连接 Apple Watch 以同步。",
+  "phoneSyncConfirmed": "已同步",
+  "phoneSyncTransferred": "手表已确认接收",
+  "phoneSyncRetry": "同步未完成，请重试。",
+  "phoneSettingsUnavailable": "电话设置不可用，请重试。",
+  "@phoneServices": {
+    "description": "TODO: Review phone service translations with a native speaker."
+  }
 }

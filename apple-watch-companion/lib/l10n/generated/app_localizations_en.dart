@@ -2482,4 +2482,73 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get viewAllFaces => 'See All';
+
+  @override
+  String get phoneServices => 'Phone Services';
+
+  @override
+  String get phoneCalls => 'Calls';
+
+  @override
+  String get phoneContacts => 'Contacts';
+
+  @override
+  String get phoneCallHistory => 'Call History';
+
+  @override
+  String get phoneSmsSync => 'Sync SMS';
+
+  @override
+  String get phoneSmsSend => 'Send SMS from Watch';
+
+  @override
+  String get phoneCallReady => 'Android call access is enabled';
+
+  @override
+  String get phoneCallAccess =>
+      'Mobile calls need the Bridge wearable call service enabled on Android.';
+
+  @override
+  String get phoneCallPermission => 'Allow outgoing calls';
+
+  @override
+  String get phoneCallNotificationAccess => 'Allow call notification access';
+
+  @override
+  String get phoneGrantPermission => 'Grant Android access';
+
+  @override
+  String get phoneSyncNow => 'Sync now';
+
+  @override
+  String get phoneSmsNumber => 'Receiving SIM number';
+
+  @override
+  String get phoneSaveNumber => 'Save receiving number';
+
+  @override
+  String get phoneSmsNumberNeeded =>
+      'Enter the phone number for the receiving SIM.';
+
+  @override
+  String get phoneSmsSimNeeded => 'Choose an SMS SIM in Android settings.';
+
+  @override
+  String get phoneSyncRunning => 'Syncing…';
+
+  @override
+  String get phoneSyncNeedsWatch => 'Connect your Apple Watch to sync.';
+
+  @override
+  String get phoneSyncConfirmed => 'Up to date';
+
+  @override
+  String get phoneSyncTransferred => 'Delivery acknowledged by Watch';
+
+  @override
+  String get phoneSyncRetry => 'Sync incomplete. Try again.';
+
+  @override
+  String get phoneSettingsUnavailable =>
+      'Phone settings unavailable. Try again.';
 }
