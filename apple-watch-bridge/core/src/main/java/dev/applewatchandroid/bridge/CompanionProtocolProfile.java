@@ -12,9 +12,17 @@ enum CompanionProtocolProfile {
 
     final String version, build;
     final int minimum, maximum, serviceMinimum;
+    // NanoRegistry hardware identity shared with IDS and other companion services.
+    final String model, hwModel, marketingName;
+    final long chipId;
+
     CompanionProtocolProfile(String version, String build, int minimum, int maximum, int serviceMinimum) {
         this.version = version; this.build = build; this.minimum = minimum;
         this.maximum = maximum; this.serviceMinimum = serviceMinimum;
+        this.model = IosCompanionProfile26_6.MODEL;
+        this.hwModel = IosCompanionProfile26_6.HW_MODEL_STRING;
+        this.marketingName = IosCompanionProfile26_6.MARKETING_PRODUCT_NAME;
+        this.chipId = IosCompanionProfile26_6.CHIP_ID;
     }
     static CompanionProtocolProfile forPeerMaximum(int maximum) {
         if (maximum >= 17 && maximum <= 21) return IOS_LEGACY_S3;
@@ -27,7 +35,7 @@ enum CompanionProtocolProfile {
         var legacy = IosCompanionProfile26_6.hello(instance, device, false, direct, true);
         try {
             return new IdsControlChannelCodec.HelloMessage(legacy.controlChannelVersion, legacy.productName,
-                    version, build, legacy.model, maximum, minimum, maximum, instance, device,
+                    version, build, model, maximum, minimum, maximum, instance, device,
                     legacy.capabilityFlags, serviceMinimum);
         } finally { legacy.destroy(); }
     }

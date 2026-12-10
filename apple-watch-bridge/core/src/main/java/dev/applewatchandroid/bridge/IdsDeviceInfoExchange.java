@@ -75,7 +75,7 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
                 reply.put("success", true);
                 reply.put("private-device-data", profile.idsPrivateDeviceData(localIdentifier));
                 reply.put("device-name", IosCompanionProfile26_6.DEVICE_NAME);
-                reply.put("hardware-version", IosCompanionProfile26_6.MODEL);
+                reply.put("hardware-version", profile.model);
                 return AppleBinaryPropertyList.encode(reply);
             }
             if (!started || !requestId.equals(normalized)) return null;

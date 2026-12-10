@@ -1111,7 +1111,7 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
         props.put(
                 PRODUCT_TYPE,
                 NanoRegistryPropertyCodec.PropertyValue.string(
-                        IosCompanionProfile26_6.MODEL));
+                        profile.model));
         props.put(
                 "localizedModel",
                 NanoRegistryPropertyCodec.PropertyValue.string(
@@ -1119,11 +1119,11 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
         props.put(
                 "hwModelStr",
                 NanoRegistryPropertyCodec.PropertyValue.string(
-                        IosCompanionProfile26_6.HW_MODEL_STRING));
+                        profile.hwModel));
         props.put(
                 "marketingProductName",
                 NanoRegistryPropertyCodec.PropertyValue.string(
-                        IosCompanionProfile26_6.MARKETING_PRODUCT_NAME));
+                        profile.marketingName));
         props.put(
                 "class",
                 NanoRegistryPropertyCodec.PropertyValue.string(
@@ -1161,7 +1161,7 @@ final class AppleWatchInitialSetupIdsAdapter implements AutoCloseable {
                 "chipID",
                 NanoRegistryPropertyCodec.PropertyValue.number(
                         NanoRegistryPropertyCodec.NumberValue.ofInt64(
-                                IosCompanionProfile26_6.CHIP_ID,
+                                profile.chipId,
                                 true)));
         props.put(
                 "screenScale",
