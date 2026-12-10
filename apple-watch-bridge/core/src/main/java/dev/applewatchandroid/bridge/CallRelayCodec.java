@@ -7,6 +7,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.Function;
 
 /** 21S71 CSDMessagingRelayMessage payloads for Phone Continuity data and native call sessions. */
 final class CallRelayCodec {
@@ -53,13 +54,14 @@ final class CallRelayCodec {
         }
     }
     record Control(int type, UUID call, Boolean muted, Character digit) { }
-    record Dial(UUID call,String number,long sent,boolean phoneAudio) { }
+    record Dial(UUID call,String number,long sent,boolean phoneAudio,String nativeId) { }
     static Dial dial(byte[] payload,long now) {
         if(payload==null || payload.length>MAX_BYTES)throw invalid();
         var p=CallProtoWire.Proto.parse(payload);
         if(p.integer(1,-1)!=2 || p.integer(6,1)!=1 || p.integer(39,0)!=0)throw invalid();
-        UUID call=UUID.fromString(p.text(2,""));
-        if(!call.toString().equalsIgnoreCase(p.text(2,"")))throw invalid();
+        String nativeId=p.text(2,"");
+        UUID call=UUID.fromString(nativeId);
+        if(!call.toString().equalsIgnoreCase(nativeId))throw invalid();
         byte[] handleBytes=p.bytes(33),providerBytes=p.bytes(38);
         if(handleBytes==null || providerBytes==null)throw invalid();
         var handle=CallProtoWire.Proto.parse(handleBytes);
@@ -71,7 +73,7 @@ final class CallRelayCodec {
         double sent=p.decimal(22,-1)*1000.0;
         if(sent<now-30_000.0 || sent>now+5_000.0)throw invalid();
         long phoneAudio=p.integer(24,0);if(phoneAudio<0 || phoneAudio>1)throw invalid();
-        return new Dial(call,number,(long)sent,phoneAudio==1);
+        return new Dial(call,number,(long)sent,phoneAudio==1,nativeId);
     }
     static Control control(byte[] payload) {
         var fields=fields(payload);
@@ -101,27 +103,27 @@ final class CallRelayCodec {
                 .text(13,c.name).integer(24,1).integer(25,0).bytes(32,model(c)).bytes(33,handle(c))
                 .bytes(38,phoneProvider(c.appName)).integer(39,0).decimal(21,c.created/1000.0).data();
     }
-    static byte[] change(int type,Call c,long now) {
-        var p=message(type,now).text(2,c.id.toString());
+    static byte[] change(int type,Call c,String nativeId,long now) {
+        var p=message(type,now).text(2,nativeId);
         if(type==6)p.integer(10,1); // Native generic disconnected reason, not a claimed carrier cause.
         if(type==8 || type==17)p.bytes(32,model(c));
         if(type==39)p.integer(41,c.muted?1:0);
         return p.data();
     }
-    static byte[] dialed(Call c,long now) {
-        return message(3,now).text(2,c.id.toString()).text(4,c.provider).integer(6,1)
+    static byte[] dialed(Call c,String nativeId,long now) {
+        return message(3,now).text(2,nativeId).text(4,c.provider).integer(6,1)
                 .text(13,c.name).bytes(32,model(c)).bytes(33,handle(c)).bytes(38,phoneProvider(c.appName))
                 .integer(39,0).integer(24,1).integer(25,1).data();
     }
     static byte[] cancelDial(UUID call,long now) { return message(9,now).text(2,call.toString()).data(); }
-    static byte[] dialFailed(UUID call,long now) {
-        return message(18,now).text(2,call.toString()).integer(10,10).data();
+    static byte[] dialFailed(String nativeId,long now) {
+        return message(18,now).text(2,nativeId).integer(10,10).data();
     }
-    static byte[] state(Snapshot snapshot,boolean reset,long now) {
+    static byte[] state(Snapshot snapshot,boolean reset,long now,Function<UUID,String> nativeId) {
         var p=message(reset?23:26,now);
         // ResetState creates missing Watch calls. An ended Android call may still be
         // present until onCallRemoved, or be the last snapshot after a failed dial.
-        for(var c:snapshot.calls)if(!reset || c.state()!=ENDED)p.bytes(14,call(c));
+        for(var c:snapshot.calls)if(!reset || c.state()!=ENDED)p.bytes(14,call(c,nativeId.apply(c.id())));
         return p.data();
     }
     static byte[] context(Snapshot snapshot,long now) {
@@ -130,8 +132,8 @@ final class CallRelayCodec {
         return p.data();
     }
     private static Pb message(int type,long now) { return new Pb().integer(1,type).integer(18,3).decimal(22,now/1000.0); }
-    private static byte[] call(Call c) {
-        var p=new Pb().text(1,c.id.toString()).integer(2,c.state).text(5,c.provider).integer(6,1).text(10,c.name)
+    private static byte[] call(Call c,String nativeId) {
+        var p=new Pb().text(1,nativeId).integer(2,c.state).text(5,c.provider).integer(6,1).text(10,c.name)
                 .integer(12,c.outgoing?1:0).integer(17,0).bytes(18,handle(c)).bytes(20,phoneProvider(c.appName))
                 .integer(21,0).integer(22,c.muted?1:0).bytes(23,model(c));
         // CSDMessagingCall.dateConnected uses NSDate's reference date; envelope send times use Unix.

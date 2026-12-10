@@ -45,7 +45,7 @@ public class CallRelaySessionTest {
     }
     @Test public void connectedDateUsesAppleReferenceDateButEnvelopeTimeRemainsUnix() {
         var active=call(CallRelayCodec.ACTIVE);
-        var state=CallProtoWire.Proto.parse(CallRelayCodec.state(new CallRelayCodec.Snapshot(true,List.of(active)),false,1_700_000_005_000L));
+        var state=CallProtoWire.Proto.parse(CallRelayCodec.state(new CallRelayCodec.Snapshot(true,List.of(active)),false,1_700_000_005_000L,UUID::toString));
         var model=CallProtoWire.Proto.parse(state.bytes(14));
         assertEquals(721_692_801.0,model.decimal(11,-1),0);
         assertEquals(1_700_000_005.0,state.decimal(22,-1),0);
@@ -63,7 +63,7 @@ public class CallRelaySessionTest {
         var provider=CallProtoWire.Proto.parse(incoming.bytes(38));
         assertEquals("com.apple.coretelephony",provider.text(1,""));
         assertEquals("Calling app",provider.text(2,""));
-        var state=CallProtoWire.Proto.parse(CallRelayCodec.state(new CallRelayCodec.Snapshot(true,List.of(appCall)),true,1));
+        var state=CallProtoWire.Proto.parse(CallRelayCodec.state(new CallRelayCodec.Snapshot(true,List.of(appCall)),true,1,UUID::toString));
         var call=CallProtoWire.Proto.parse(state.bytes(14));
         assertEquals("com.apple.coretelephony",CallProtoWire.Proto.parse(call.bytes(20)).text(1,""));
         assertEquals(id.toString(),call.text(1,""));

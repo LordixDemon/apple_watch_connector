@@ -86,7 +86,7 @@ public class CallRelayNativeSessionTest {
     @Test public void androidPlacementFailureDeclinesWatchDialSession() {
         var sessions=new CallRelayNativeSession();var invite=Map.of("s",UUID.randomUUID().toString());
         sessions.receive(8,response(invite,peer,control(2,call)));
-        var frames=sessions.outgoing(CallRelayCodec.dialFailed(call,1));
+        var frames=sessions.outgoing(CallRelayCodec.dialFailed(call.toString(),1));
         assertEquals(10,frames.get(1).command());
         assertEquals(invite.get("s").toUpperCase(Locale.ROOT),dictionary(frames.get(1)).get("s"));
     }
@@ -184,7 +184,7 @@ public class CallRelayNativeSessionTest {
         assertTrue(sessions.watchRequestedAudio(call));
         assertThrows(IllegalArgumentException.class,()->sessions.acceptDial(dial,2,now));
         var observed=new CallRelayCodec.Call(call,3,"","5550100",CallRelayCodec.TELEPHONY_PROVIDER,"Android",true,now,0,false,true,false);
-        var frames=sessions.outgoing(CallRelayCodec.dialed(observed,now));assertEquals(1,frames.size());assertEquals(0,frames.get(0).command());
+        var frames=sessions.outgoing(CallRelayCodec.dialed(observed,call.toString(),now));assertEquals(1,frames.size());assertEquals(0,frames.get(0).command());
         var state=CallProtoWire.Proto.parse(frames.get(0).payload());assertEquals(3,state.integer(1,-1));
         assertEquals(0,state.integer(24,-1));assertEquals(0,state.integer(25,-1));assertEquals(call.toString(),state.text(2,""));
         var end=sessions.outgoing(control(6,call));assertEquals(12,end.get(1).command());assertTrue(sessions.mediaSessionIds().isEmpty());

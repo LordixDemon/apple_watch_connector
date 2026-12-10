@@ -151,7 +151,7 @@ final class ModernCallRelay {
         try {
             if(callAudioDialDeadline>0 && BridgeClock.elapsedRealtime()>=callAudioDialDeadline) {
                 UUID expired=callAudioCall;closeCallAudio();
-                processCalls(new CallRelaySession.Output(List.of(CallRelayCodec.dialFailed(expired,System.currentTimeMillis())),
+                processCalls(new CallRelaySession.Output(List.of(calls.dialFailed(expired,System.currentTimeMillis())),
                         CallRelayCodec.cancelDial(expired,System.currentTimeMillis())),remoteCid);
                 log("CALL MEDIA: outgoing Android observation timed out; pending placement cancelled.");
             }
@@ -241,7 +241,7 @@ final class ModernCallRelay {
                 if (control.type() == 2 && !CallRelayCodec.dial(output.control(), System.currentTimeMillis()).phoneAudio()) {
                     if (!prepareOutgoingCallAudio(output.control(), remoteCid)) {
                         processCalls(new CallRelaySession.Output(
-                                List.of(CallRelayCodec.dialFailed(control.call(), System.currentTimeMillis())), null), remoteCid);
+                                List.of(calls.dialFailed(control.call(), System.currentTimeMillis())), null), remoteCid);
                         return;
                     }
                     eventType = CallRelayCodec.MEDIA_PREPARED_DIAL;
