@@ -4558,6 +4558,168 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'See All'**
   String get viewAllFaces;
+
+  /// Clock settings page title.
+  ///
+  /// In en, this message translates to:
+  /// **'Clock Sync'**
+  String get clockSyncTitle;
+
+  /// No description provided for @clockAlarms.
+  ///
+  /// In en, this message translates to:
+  /// **'Alarms'**
+  String get clockAlarms;
+
+  /// No description provided for @clockTimers.
+  ///
+  /// In en, this message translates to:
+  /// **'Timers'**
+  String get clockTimers;
+
+  /// No description provided for @clockCities.
+  ///
+  /// In en, this message translates to:
+  /// **'World Clock'**
+  String get clockCities;
+
+  /// No description provided for @clockShareWithAndroid.
+  ///
+  /// In en, this message translates to:
+  /// **'Share with Android Clock'**
+  String get clockShareWithAndroid;
+
+  /// No description provided for @clockSendCities.
+  ///
+  /// In en, this message translates to:
+  /// **'Send Android cities to Watch'**
+  String get clockSendCities;
+
+  /// No description provided for @clockSendNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Send Cities Now'**
+  String get clockSendNow;
+
+  /// No description provided for @clockBridgeUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Bridge is unavailable.'**
+  String get clockBridgeUnavailable;
+
+  /// No description provided for @clockAppUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone sharing requires AOSP Clock.'**
+  String get clockAppUnavailable;
+
+  /// No description provided for @clockRootRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone sharing requires a rooted Bridge connection.'**
+  String get clockRootRequired;
+
+  /// No description provided for @clockAlarmAppUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'This AOSP Clock build does not support alarm sharing.'**
+  String get clockAlarmAppUnsupported;
+
+  /// No description provided for @clockWatchUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for Apple Watch.'**
+  String get clockWatchUnavailable;
+
+  /// No description provided for @clockSyncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing…'**
+  String get clockSyncing;
+
+  /// No description provided for @clockConfirming.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for Clock to confirm the change.'**
+  String get clockConfirming;
+
+  /// No description provided for @clockRequestFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Clock sync needs a retry.'**
+  String get clockRequestFailed;
+
+  /// No description provided for @clockShortPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume the short paused timer to share it.'**
+  String get clockShortPaused;
+
+  /// No description provided for @clockNoCities.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a city in Android Clock to send it to Watch.'**
+  String get clockNoCities;
+
+  /// No description provided for @clockSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced'**
+  String get clockSynced;
+
+  /// No description provided for @clockCitiesSent.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 city sent} other{{count} cities sent}}'**
+  String clockCitiesSent(int count);
+
+  /// No description provided for @clockNewTimer.
+  ///
+  /// In en, this message translates to:
+  /// **'New Watch Timer'**
+  String get clockNewTimer;
+
+  /// No description provided for @clockTimerLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Label (optional)'**
+  String get clockTimerLabel;
+
+  /// No description provided for @clockPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get clockPause;
+
+  /// No description provided for @clockResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume'**
+  String get clockResume;
+
+  /// No description provided for @clockStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get clockStop;
+
+  /// No description provided for @clockStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start'**
+  String get clockStart;
+
+  /// No description provided for @clockOn.
+  ///
+  /// In en, this message translates to:
+  /// **'On'**
+  String get clockOn;
+
+  /// No description provided for @clockOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get clockOff;
 }
 
 class _AppLocalizationsDelegate

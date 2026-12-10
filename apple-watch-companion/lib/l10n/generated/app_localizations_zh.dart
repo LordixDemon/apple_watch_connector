@@ -2368,4 +2368,87 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get viewAllFaces => '查看全部';
+
+  @override
+  String get clockSyncTitle => '时钟同步';
+
+  @override
+  String get clockAlarms => '闹钟';
+
+  @override
+  String get clockTimers => '计时器';
+
+  @override
+  String get clockCities => '世界时钟';
+
+  @override
+  String get clockShareWithAndroid => '与 Android 时钟共享';
+
+  @override
+  String get clockSendCities => '将 Android 城市列表发送到手表';
+
+  @override
+  String get clockSendNow => '立即发送城市列表';
+
+  @override
+  String get clockBridgeUnavailable => 'Bridge 不可用。';
+
+  @override
+  String get clockAppUnavailable => '手机共享需要 AOSP 时钟。';
+
+  @override
+  String get clockRootRequired => '手机共享需要使用具有 root 权限的 Bridge 连接。';
+
+  @override
+  String get clockAlarmAppUnsupported => '此 AOSP 时钟版本不支持闹钟共享。';
+
+  @override
+  String get clockWatchUnavailable => '正在等待 Apple Watch。';
+
+  @override
+  String get clockSyncing => '正在同步…';
+
+  @override
+  String get clockConfirming => '正在等待时钟确认更改。';
+
+  @override
+  String get clockRequestFailed => '请重试时钟同步。';
+
+  @override
+  String get clockShortPaused => '继续运行已暂停的短计时器以共享它。';
+
+  @override
+  String get clockNoCities => '在 Android 时钟中添加城市以发送到手表。';
+
+  @override
+  String get clockSynced => '已同步';
+
+  @override
+  String clockCitiesSent(int count) {
+    return '已发送 $count 个城市';
+  }
+
+  @override
+  String get clockNewTimer => '新建手表计时器';
+
+  @override
+  String get clockTimerLabel => '标签（可选）';
+
+  @override
+  String get clockPause => '暂停';
+
+  @override
+  String get clockResume => '继续';
+
+  @override
+  String get clockStop => '停止';
+
+  @override
+  String get clockStart => '开始';
+
+  @override
+  String get clockOn => '已开启';
+
+  @override
+  String get clockOff => '已关闭';
 }

@@ -61,6 +61,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 "reorderNativeFaces", "updateNativeFace", "addNativeFace", "exportNativeFace",
                 "beginNativeFaceImport", "appendNativeFaceImport", "finishNativeFaceImport", "cancelNativeFaceImport", "sendNotification",
                 "refreshWatchState", "refreshFaceCollection", "pullHealth", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing", "setNotificationRelay", "retryPendingNotifications", "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
+                "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction",
                 "querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate",
                 "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
                 "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect")) {
@@ -96,11 +97,12 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         val args = Bundle().apply {
             putString("method", call.method)
             for (key in listOf("faceId", "sourceFaceId", "title", "message", "sectionId", "sectionDisplayName",
-                    "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256", "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid", "password")) {
+                    "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256", "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid", "password", "timerId", "label")) {
                 call.argument<String>(key)?.let { putString(key, it) }
             }
             call.argument<Boolean>("value")?.let { putBoolean("value", it) }
             call.argument<Boolean>("clear")?.let { putBoolean("clear", it) }
+            call.argument<Number>("seconds")?.let { putDouble("seconds", it.toDouble()) }
             call.argument<List<*>>("strategies")?.let { raw ->
                 val ints = raw.mapNotNull { (it as? Number)?.toInt() }
                 if (ints.size == raw.size && ints.isNotEmpty() && ints.size <= 4) {

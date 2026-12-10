@@ -190,6 +190,14 @@ class WatchProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<Map<Object?, Object?>> clockCommand(
+    String method,
+    Map<String, Object?> arguments,
+  ) async {
+    final result = await _bridge.invokeBridgeMethod(method, arguments);
+    return result is Map<Object?, Object?> ? result : const {};
+  }
+
   void _observePigments() {
     _pigmentSync.observe(
       _observations.device.id,

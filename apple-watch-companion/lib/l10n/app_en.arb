@@ -2329,5 +2329,42 @@
   "viewAllFaces": "See All",
   "@viewAllFaces": {
     "description": "Button label to view all watch faces in a full grid."
-  }
+  },
+  "clockSyncTitle": "Clock Sync",
+  "@clockSyncTitle": {
+    "description": "Clock settings page title."
+  },
+  "clockAlarms": "Alarms",
+  "clockTimers": "Timers",
+  "clockCities": "World Clock",
+  "clockShareWithAndroid": "Share with Android Clock",
+  "clockSendCities": "Send Android cities to Watch",
+  "clockSendNow": "Send Cities Now",
+  "clockBridgeUnavailable": "Bridge is unavailable.",
+  "clockAppUnavailable": "Phone sharing requires AOSP Clock.",
+  "clockRootRequired": "Phone sharing requires a rooted Bridge connection.",
+  "clockAlarmAppUnsupported": "This AOSP Clock build does not support alarm sharing.",
+  "clockWatchUnavailable": "Waiting for Apple Watch.",
+  "clockSyncing": "Syncing…",
+  "clockConfirming": "Waiting for Clock to confirm the change.",
+  "clockRequestFailed": "Clock sync needs a retry.",
+  "clockShortPaused": "Resume the short paused timer to share it.",
+  "clockNoCities": "Add a city in Android Clock to send it to Watch.",
+  "clockSynced": "Synced",
+  "clockCitiesSent": "{count, plural, one{1 city sent} other{{count} cities sent}}",
+  "@clockCitiesSent": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "clockNewTimer": "New Watch Timer",
+  "clockTimerLabel": "Label (optional)",
+  "clockPause": "Pause",
+  "clockResume": "Resume",
+  "clockStop": "Stop",
+  "clockStart": "Start",
+  "clockOn": "On",
+  "clockOff": "Off"
 }
