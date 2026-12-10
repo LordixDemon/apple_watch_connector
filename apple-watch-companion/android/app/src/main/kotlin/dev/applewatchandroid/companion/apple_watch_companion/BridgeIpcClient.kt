@@ -84,6 +84,10 @@ internal class BridgeIpcClient(private val context: Context,
             } else if (message.what == 101) {
                 val id = data.getString("requestId") ?: return
                 val status = data.getString("status") ?: return
+                if (status == "CLOCK_STATUS") {
+                    finishPending(id)?.success(clockStatus(data))
+                    return
+                }
                 if (status == "OBSERVED") { observedState = BridgeStateProjection.from(data); emitState(); return }
                 finishPending(id)?.success(buildMap<String, Any?> {
                     put("requestId", id); put("status", status); put("faceId", data.getString("faceId"))
@@ -103,6 +107,17 @@ internal class BridgeIpcClient(private val context: Context,
             }
         }
     })
+
+    @Suppress("DEPRECATION")
+    private fun clockStatus(data: Bundle): Map<String, Any?> =
+        data.keySet().associateWith { key ->
+            when (val value = data.get(key)) {
+                is Bundle -> clockStatus(value)
+                is ArrayList<*> -> value.filterIsInstance<Bundle>().map(::clockStatus)
+                is String, is Boolean, is Int, is Long -> value
+                else -> null
+            }
+        }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {

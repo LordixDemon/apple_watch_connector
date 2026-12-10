@@ -783,5 +783,35 @@
   "phoneSettingsUnavailable": "전화 설정을 사용할 수 없습니다. 다시 시도하세요.",
   "@phoneServices": {
     "description": "TODO: Review phone service translations with a native speaker."
-  }
+  },
+  "clockSyncTitle": "시계 동기화",
+  "@clockSyncTitle": {
+    "description": "TODO: Native-speaker review of Clock Sync translations."
+  },
+  "clockAlarms": "알람",
+  "clockTimers": "타이머",
+  "clockCities": "세계 시계",
+  "clockShareWithAndroid": "Android 시계와 공유",
+  "clockSendCities": "Android 도시 목록을 시계로 보내기",
+  "clockSendNow": "지금 도시 보내기",
+  "clockBridgeUnavailable": "Bridge를 사용할 수 없습니다.",
+  "clockAppUnavailable": "휴대전화와 공유하려면 AOSP 시계가 필요합니다.",
+  "clockRootRequired": "휴대전화와 공유하려면 루트 권한이 있는 Bridge 연결이 필요합니다.",
+  "clockAlarmAppUnsupported": "이 AOSP 시계 빌드는 알람 공유를 지원하지 않습니다.",
+  "clockWatchUnavailable": "Apple Watch를 기다리는 중입니다.",
+  "clockSyncing": "동기화 중…",
+  "clockConfirming": "시계에서 변경 사항을 확인하는 중입니다.",
+  "clockRequestFailed": "시계 동기화를 다시 시도하세요.",
+  "clockShortPaused": "짧은 타이머를 공유하려면 다시 시작하세요.",
+  "clockNoCities": "시계로 보내려면 Android 시계에서 도시를 추가하세요.",
+  "clockSynced": "동기화됨",
+  "clockCitiesSent": "도시 {count}개 전송됨",
+  "clockNewTimer": "새 시계 타이머",
+  "clockTimerLabel": "이름(선택 사항)",
+  "clockPause": "일시 정지",
+  "clockResume": "재개",
+  "clockStop": "중지",
+  "clockStart": "시작",
+  "clockOn": "켜짐",
+  "clockOff": "꺼짐"
 }

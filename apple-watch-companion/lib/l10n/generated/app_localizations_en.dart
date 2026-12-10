@@ -2604,4 +2604,96 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get phoneSettingsUnavailable =>
       'Phone settings unavailable. Try again.';
+
+  @override
+  String get clockSyncTitle => 'Clock Sync';
+
+  @override
+  String get clockAlarms => 'Alarms';
+
+  @override
+  String get clockTimers => 'Timers';
+
+  @override
+  String get clockCities => 'World Clock';
+
+  @override
+  String get clockShareWithAndroid => 'Share with Android Clock';
+
+  @override
+  String get clockSendCities => 'Send Android cities to Watch';
+
+  @override
+  String get clockSendNow => 'Send Cities Now';
+
+  @override
+  String get clockBridgeUnavailable => 'Bridge is unavailable.';
+
+  @override
+  String get clockAppUnavailable => 'Phone sharing requires AOSP Clock.';
+
+  @override
+  String get clockRootRequired =>
+      'Phone sharing requires a rooted Bridge connection.';
+
+  @override
+  String get clockAlarmAppUnsupported =>
+      'This AOSP Clock build does not support alarm sharing.';
+
+  @override
+  String get clockWatchUnavailable => 'Waiting for Apple Watch.';
+
+  @override
+  String get clockSyncing => 'Syncing…';
+
+  @override
+  String get clockConfirming => 'Waiting for Clock to confirm the change.';
+
+  @override
+  String get clockRequestFailed => 'Clock sync needs a retry.';
+
+  @override
+  String get clockShortPaused => 'Resume the short paused timer to share it.';
+
+  @override
+  String get clockNoCities =>
+      'Add a city in Android Clock to send it to Watch.';
+
+  @override
+  String get clockSynced => 'Synced';
+
+  @override
+  String clockCitiesSent(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count cities sent',
+      one: '1 city sent',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get clockNewTimer => 'New Watch Timer';
+
+  @override
+  String get clockTimerLabel => 'Label (optional)';
+
+  @override
+  String get clockPause => 'Pause';
+
+  @override
+  String get clockResume => 'Resume';
+
+  @override
+  String get clockStop => 'Stop';
+
+  @override
+  String get clockStart => 'Start';
+
+  @override
+  String get clockOn => 'On';
+
+  @override
+  String get clockOff => 'Off';
 }
