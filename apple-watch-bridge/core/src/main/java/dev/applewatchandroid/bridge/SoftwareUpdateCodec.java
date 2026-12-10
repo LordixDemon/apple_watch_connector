@@ -15,10 +15,10 @@ final class SoftwareUpdateCodec {
     static final String TOPIC = "com.apple.private.alloy.otaupdate";
     static final int MAX_BYTES = 512 * 1024;
     static final int MAX_TERMS_BYTES = 256 * 1024;
-    static final String QUERY = "QueryManagerState", SCAN = "ScanForUpdates";
+    static final String QUERY = "QueryManagerState", SCAN = "ScanForUpdates", ADD_CLIENT = "AddClient";
     static final String DOWNLOAD = "StartDownload", INSTALL = "InstallUpdate";
     static final String TERMS = "UserDidAcceptTermsAndConditionsWithReply";
-    private static final Set<String> COMMANDS = Set.of(QUERY, SCAN, DOWNLOAD, INSTALL, TERMS, "AddClient");
+    private static final Set<String> COMMANDS = Set.of(QUERY, SCAN, DOWNLOAD, INSTALL, TERMS, ADD_CLIENT);
     private static final Pattern HTML_MARKER = Pattern.compile("<(?:!doctype|html|body|p|div)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern STRIP_HIDDEN_BLOCKS = Pattern.compile(
             "<(script|style|head)\\b[^>]*>.*?</\\1>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);

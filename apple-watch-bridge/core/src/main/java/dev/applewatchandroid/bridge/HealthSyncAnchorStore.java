@@ -58,10 +58,13 @@ final class HealthSyncAnchorStore {
             case 1 -> 2L;   // Category
             case 2 -> 4L;   // Quantity
             case 3 -> 5L;   // Workout
+            case 4 -> 1L;   // ActivityCache
             case 10 -> 11L; // Source
             case 12 -> 13L; // Device
             case 16 -> 16L; // Unprotected Defaults
             case 17 -> 17L; // Protected Defaults
+            case 18 -> 18L; // LocationSeries
+            case 19 -> 19L; // DeletedSamples
             default -> null;
         };
     }

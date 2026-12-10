@@ -15,11 +15,13 @@ import java.util.UUID;
 final class SoftwareUpdateSession implements AutoCloseable {
     static final String PREFIX = "WATCH_UPDATE_V1:";
     static final String QUERY_COMMAND = "UPDATE_QUERY", SCAN_COMMAND = "UPDATE_SCAN";
+    static final String ADD_CLIENT_COMMAND = "UPDATE_ADD_CLIENT";
     static final String DOWNLOAD_COMMAND = "UPDATE_DOWNLOAD:", INSTALL_COMMAND = "UPDATE_INSTALL:", TERMS_COMMAND = "UPDATE_TERMS:";
     private final UUID pair, epoch;
     private final String installedVersion, installedBuild;
     private final Path checkpoint;
     private final Set<String> pendingQueries = new LinkedHashSet<>();
+    private final Set<String> pendingScans = new LinkedHashSet<>();
     private SoftwareUpdateCodec.Descriptor descriptor;
     private String targetVersion, targetBuild, phase = "UNKNOWN";
     private Double progress;
@@ -43,6 +45,11 @@ final class SoftwareUpdateSession implements AutoCloseable {
             if (command != null && command.startsWith(prefix)) return validBuild(command.substring(prefix.length()));
         return false;
     }
+    /** Internal companion client registration with Watch {@code subridged} for unsolicited ScanResult pushes. */
+    byte[] prepareAddClient() {
+        return SoftwareUpdateCodec.request(SoftwareUpdateCodec.ADD_CLIENT, null);
+    }
+
     byte[] prepare(String command, long now) throws IOException {
         if (!allows(command)) throw new IllegalArgumentException("Unsupported update operation");
         if (QUERY_COMMAND.equals(command)) return SoftwareUpdateCodec.request(SoftwareUpdateCodec.QUERY, null);
@@ -85,10 +92,15 @@ final class SoftwareUpdateSession implements AutoCloseable {
     void queued(String messageId, byte[] payload) {
         Map<?, ?> message = SoftwareUpdateCodec.message(payload);
         try {
-            if (SoftwareUpdateCodec.QUERY.equals(message.get("MessageType"))) {
+            Object msgType = message.get("MessageType");
+            if (SoftwareUpdateCodec.QUERY.equals(msgType)) {
                 UUID.fromString(messageId);
                 pendingQueries.clear(); // Only the newest query can publish manager state.
                 pendingQueries.add(messageId.toUpperCase(java.util.Locale.ROOT));
+            } else if (SoftwareUpdateCodec.SCAN.equals(msgType)) {
+                UUID.fromString(messageId);
+                pendingScans.clear();
+                pendingScans.add(messageId.toUpperCase(java.util.Locale.ROOT));
             }
         } finally { IdsMessageProtectionIdentity.wipeValues(message); }
     }
@@ -99,11 +111,16 @@ final class SoftwareUpdateSession implements AutoCloseable {
         try {
             String nextPhase = phase;
             boolean stateReply = message.containsKey("ManagerState");
+            String normalizedRespId = responseId == null ? null : responseId.toUpperCase(java.util.Locale.ROOT);
+            boolean scanReply = normalizedRespId != null && pendingScans.contains(normalizedRespId);
             String type = message.get("MessageType") instanceof String text ? text : null;
             if (stateReply) {
-                if (responseId == null || !pendingQueries.contains(responseId.toUpperCase(java.util.Locale.ROOT))) return false;
+                if (normalizedRespId == null || (!pendingQueries.contains(normalizedRespId) && !scanReply)) return false;
                 if (!(message.get("ManagerState") instanceof Long state)) throw new IllegalArgumentException("Invalid native update state");
                 nextPhase = managerPhase(state);
+            } else if (scanReply && type == null && (message.containsKey("Descriptor") || message.containsKey("Error"))) {
+                // watchOS 5.x subridged may answer ScanForUpdates directly via IDS peerResponseIdentifier without MessageType.
+                type = "ScanResult";
             } else if (!Set.of("ScanResult", "DownloadProgress", "InstallResult", "InstallationCanProceed",
                     "InstallationWillProceed", "UserDidAcceptTermsAndConditionsChanged", "DisplayTerms",
                     "ShowInstallError", "ShowDownloadandPrepareError", "ShowDuetConditions")
@@ -121,8 +138,14 @@ final class SoftwareUpdateSession implements AutoCloseable {
             else if ("InstallResult".equals(type)) nextPhase = "VERIFYING_RESTART";
             else if ("DownloadProgress".equals(type) && nextProgress != null) nextPhase = "DOWNLOADING_PREPARING";
             if ("DisplayTerms".equals(type)) termsRequests++;
-            if (stateReply) pendingQueries.remove(responseId.toUpperCase(java.util.Locale.ROOT));
-            else pendingQueries.clear(); // An older query cannot roll back a newer native notification.
+            if (stateReply) {
+                pendingQueries.remove(normalizedRespId);
+            } else {
+                pendingQueries.clear(); // An older query cannot roll back a newer native notification.
+            }
+            if ("ScanResult".equals(type) || scanReply) {
+                pendingScans.clear();
+            }
             if (next != null && installAttempted && !next.build().equals(targetBuild)) {
                 next.close(); next = null;
             }
@@ -237,6 +260,6 @@ final class SoftwareUpdateSession implements AutoCloseable {
         } finally { Files.deleteIfExists(temporary); }
     }
     @Override public void close() {
-        if (descriptor != null) descriptor.close(); descriptor = null; pendingQueries.clear();
+        if (descriptor != null) descriptor.close(); descriptor = null; pendingQueries.clear(); pendingScans.clear();
     }
 }

@@ -260,6 +260,7 @@ public final class LegacyPairingSupport {
         boolean challengeAttached = false;
         boolean operationalMode = reconnectMode && ctx.config().isOperationalMode();
         boolean operationalReadyPublished = false;
+        long firstDataLaneReadyAtMs = -1L;
         boolean resumePostActivationSync = reconnectMode
                 && !operationalMode
                 && workingRecord != null
@@ -608,21 +609,42 @@ public final class LegacyPairingSupport {
                         }
                     }
 
+                    if (firstDataLaneReadyAtMs < 0L && utun.readyDataLaneCount() > 0) {
+                        firstDataLaneReadyAtMs = now;
+                    }
+                    // On watchOS 5+, wait briefly for Watch's Class-C lane (opened milliseconds after Class-D)
+                    // so Health Restore and OTA traffic immediately land on their native Class-C lane.
+                    boolean operationalLanesReady = utun.classCReady()
+                            || (firstDataLaneReadyAtMs >= 0L && (now - firstDataLaneReadyAtMs) >= 1_500L);
                     if (!linkLost
                             && operationalMode
                             && !operationalReadyPublished
                             && !utun.bareLegacyHelloOnly()
                             && !utun.controlChannelMissingPeerKey()
                             && utun.peerHello() != null
-                            && utun.readyDataLaneCount() > 0) {
+                            && utun.readyDataLaneCount() > 0
+                            && operationalLanesReady) {
                         IdsControlChannelCodec.HelloMessage peer = utun.peerHello();
-                        operationalReadyPublished = ctx.ui().publishOperationalIdsReady(
-                                workingRecord,
-                                peer.productVersion,
-                                peer.productBuildVersion);
+                        byte[] liveClassAKey = utun.copyPeerClassAPublicKey();
+                        try {
+                            operationalReadyPublished = ctx.ui().publishOperationalIdsReady(
+                                    workingRecord,
+                                    peer.model,
+                                    peer.productVersion,
+                                    peer.productBuildVersion,
+                                    liveClassAKey);
+                        } finally {
+                            if (liveClassAKey != null) {
+                                Arrays.fill(liveClassAKey, (byte) 0);
+                            }
+                        }
                     }
 
                     if (!linkLost && operationalReadyPublished && utun.readyDataLaneCount() > 0) {
+                        IdsUtunSession.InboundAppAck inAck;
+                        while ((inAck = utun.pollInboundAppAck()) != null) {
+                            ctx.ui().deliverOperationalAppAck(inAck.topic(), inAck.peerResponseIdentifier());
+                        }
                         IdsUtunSession.InboundAppMessage inApp;
                         while ((inApp = utun.pollInboundAppMessage()) != null) {
                             try (IdsUtunSession.InboundAppMessage msg = inApp) {
@@ -632,7 +654,11 @@ public final class LegacyPairingSupport {
                                             msg.topic(),
                                             msg.isDataMessage(),
                                             msg.protobufType(),
+                                            msg.isResponse(),
                                             msg.peerResponseIdentifier(),
+                                            msg.messageUuid(),
+                                            msg.streamId(),
+                                            msg.flags(),
                                             inPayload);
                                 } finally {
                                     Arrays.fill(inPayload, (byte) 0);

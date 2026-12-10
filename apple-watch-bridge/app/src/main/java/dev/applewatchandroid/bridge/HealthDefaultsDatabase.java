@@ -173,7 +173,8 @@ final class HealthDefaultsDatabase {
         if(stillEligible==null || !Boolean.TRUE.equals(stillEligible.call()))throw new IllegalStateException("Health defaults live context ended");
     }
     private static void validateScope(UUID pair,UUID local,UUID peer,NativeHealthSyncCodec.Identity identity) {
-        if(pair==null || local==null || peer==null || local.equals(peer) || identity==null || identity.version()!=17
+        if(pair==null || local==null || peer==null || local.equals(peer) || identity==null
+                || !HealthSyncStateStore.isSupportedProtocolVersion(identity.version())
                 || identity.persistent()==null || identity.health()==null)throw new IllegalArgumentException("Invalid Health defaults scope");
     }
     private static String scope(HealthObservationCipher cipher,UUID pair,UUID local,UUID peer,NativeHealthSyncCodec.Identity identity) throws Exception {

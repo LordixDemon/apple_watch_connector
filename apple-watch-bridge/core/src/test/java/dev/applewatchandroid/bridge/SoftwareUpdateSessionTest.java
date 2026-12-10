@@ -340,4 +340,36 @@ public class SoftwareUpdateSessionTest {
         assertTrue(described.contains("error AMAuthInstallErrorDomain 77"));
         assertFalse(described.contains("SECRET-ECID-12345"));
     }
+
+    @Test public void addClientPayloadAndCorrelatedScanRepliesUpdateState() throws Exception {
+        try (var session = session(temporary.newFolder().toPath(), "16U569")) {
+            byte[] addClient = session.prepareAddClient();
+            assertEquals("AddClient", SoftwareUpdateCodec.message(addClient).get("MessageType"));
+
+            // Correlated synchronous ManagerState=2 reply to ScanForUpdates -> CHECKING
+            String scanId1 = UUID.randomUUID().toString();
+            byte[] scanReq1 = session.prepare("UPDATE_SCAN", NOW);
+            assertEquals("ScanForUpdates", SoftwareUpdateCodec.message(scanReq1).get("MessageType"));
+            session.queued(scanId1, scanReq1);
+            assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of("ManagerState", 2L)), scanId1, NOW + 10));
+            assertEquals("CHECKING", snapshot(session).get("phase"));
+
+            // Correlated synchronous Descriptor=nil, Error=nil reply (without MessageType) completes scan
+            String scanId2 = UUID.randomUUID().toString();
+            session.queued(scanId2, session.prepare("UPDATE_SCAN", NOW + 20));
+            assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of(
+                    "Descriptor", nil(), "Error", nil())), scanId2, NOW + 30));
+            assertEquals(Boolean.TRUE, snapshot(session).get("scanCompleted"));
+            assertEquals("IDLE", snapshot(session).get("phase"));
+
+            // Correlated synchronous Descriptor reply without MessageType surfaces AVAILABLE
+            String scanId3 = UUID.randomUUID().toString();
+            session.queued(scanId3, session.prepare("UPDATE_SCAN", NOW + 40));
+            assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of(
+                    "Descriptor", descriptor("16U599", true), "Error", nil())), scanId3, NOW + 50));
+            assertEquals(Boolean.TRUE, snapshot(session).get("scanCompleted"));
+            assertEquals("AVAILABLE", snapshot(session).get("phase"));
+            assertEquals("16U599", snapshot(session).get("targetBuild"));
+        }
+    }
 }

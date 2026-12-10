@@ -1,5 +1,8 @@
 package dev.applewatchandroid.bridge;
 
+import dev.applewatchandroid.bridge.spi.IdsLinkKind;
+import dev.applewatchandroid.bridge.spi.PairingStrategyId;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -127,12 +130,210 @@ public final class LinuxHealthControllerTest {
             if (HealthDesktopSampleCache.load(cacheFile, pairId) != null) {
                 throw new AssertionError("Tampered cache must be rejected");
             }
+
+            // 5. Verify Legacy S2 watchOS 5.3 (Watch3,4 / 16U569) end-to-end Health Restore (protoVer=10)
+            //    -> Changes pull -> timestamped Heart Rate sample ingestion into health-latest.json
+            verifyLegacyWatchOs53EndToEndHeartRateSync();
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
             }
         }
         System.out.println("Linux health controller: PASS");
+    }
+
+    private static void verifyLegacyWatchOs53EndToEndHeartRateSync() throws Exception {
+        Path root = Files.createTempDirectory("watch-health-s3-16u569-");
+        SecureRandom rng = new SecureRandom();
+        try (IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng)) {
+            LinuxSecretStore secrets = new LinuxSecretStore(root.resolve("identity"));
+            LinuxIdentityStore idStore = new LinuxIdentityStore(secrets, rng);
+            byte[] localBundle = idStore.idsPublicBundle();
+            String localIdsUuid = IdsMessageProtectionIdentity.publicBundleIdentifier(localBundle);
+            byte[] localClassAKey = IdsMessageProtectionIdentity.parsePublicBundle(localBundle).get("A");
+            UUID peerIdsUuid = UUID.randomUUID();
+            UUID nrUuid = UUID.randomUUID();
+            UUID epoch = UUID.randomUUID();
+            byte[] localAddr = new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC1};
+            byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC9};
+            byte[] ltk = new byte[16], irk = new byte[16], csrk = new byte[16], genUuid = new byte[16];
+            rng.nextBytes(ltk);
+            rng.nextBytes(irk);
+            rng.nextBytes(csrk);
+            rng.nextBytes(genUuid);
+            byte[] bond = BluetoothBondSecretRecord.encode(
+                    1, localAddr, 1, peerAddr, 1, peerAddr, ltk, irk, csrk, 16);
+            byte[] ext = LegacyIdsPeerKeysCodec.encode(
+                    watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(), peerIdsUuid.toString());
+            PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                    genUuid,
+                    PairingStrategyId.SEQUENTIAL_S2,
+                    IdsLinkKind.IDS_BT_LINK,
+                    bond,
+                    true,
+                    0,
+                    new byte[8],
+                    "Apple Watch",
+                    "16U569",
+                    "Watch3,4",
+                    UUID.randomUUID().toString(), // bluetoothCbUuid (peerIdsDeviceId is null on legacy records -> AWK1 fallback)
+                    nrUuid.toString(),
+                    localIdsUuid,
+                    ext);
+            PairingSessionRecord rec = base.withLegacyProgress(
+                    PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                    IdsLinkKind.IDS_BT_LINK,
+                    "Watch3,4",
+                    "16U569",
+                    ext);
+            UUID pairUuid = UUID.fromString(OperationalSessionPolicy.pairingId(rec));
+            try {
+                secrets.store("pairing.sealed", rec.serialize());
+            } finally {
+                base.destroy();
+                rec.destroy();
+                Arrays.fill(ltk, (byte) 0);
+                Arrays.fill(irk, (byte) 0);
+                Arrays.fill(csrk, (byte) 0);
+                Arrays.fill(bond, (byte) 0);
+                Arrays.fill(ext, (byte) 0);
+            }
+
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(16);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(root, secrets, idStore, outbound, stop)) {
+                // Feed BRIDGE_HEALTH_PEER_V1 and BRIDGE_HEALTH_REGISTRY_V1 exactly as HalHciTransportAdapter emits them
+                byte[] peerFrame;
+                try (var peerIdent = new HealthPeerIdentityCodec.Identity(
+                        pairUuid, epoch, UUID.fromString(localIdsUuid), peerIdsUuid, watchId.publicClassA())) {
+                    peerFrame = HealthPeerIdentityCodec.encode(peerIdent);
+                }
+                byte[] regFrame = HealthRegistryObservationCodec.encode(new HealthRegistryObservationCodec.Observation(
+                        pairUuid, epoch, UUID.fromString(localIdsUuid), peerIdsUuid, "Watch3,4", "16U569", null));
+
+                if (!controller.handleLine(HealthPeerIdentityCodec.PREFIX
+                        + BridgeBase64.encodeToString(peerFrame, BridgeBase64.NO_WRAP))) {
+                    throw new AssertionError("BRIDGE_HEALTH_PEER_V1 must be consumed by LinuxHealthController");
+                }
+                if (!controller.handleLine(HealthRegistryObservationCodec.PREFIX
+                        + BridgeBase64.encodeToString(regFrame, BridgeBase64.NO_WRAP))) {
+                    throw new AssertionError("BRIDGE_HEALTH_REGISTRY_V1 must be consumed by LinuxHealthController");
+                }
+                controller.awaitIdleForTest();
+
+                // Poll outbound Health Restore request (skipping the NSS battery query)
+                ProtocolHost.OutboundAppMessage restoreOut = null;
+                ProtocolHost.OutboundAppMessage polled;
+                while ((polled = outbound.poll()) != null) {
+                    if (polled.health != null) {
+                        restoreOut = polled;
+                    }
+                }
+                if (restoreOut == null) {
+                    throw new AssertionError("Legacy S2 Watch3,4/16U569 must queue Health Restore request");
+                }
+                byte[] restorePlain = watchId.decryptClassA(restoreOut.payload, localClassAKey);
+                NativeHealthSyncCodec.Identity restoreIdentity;
+                UUID restoreSessionId;
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(restorePlain, false);
+                     var env = frame.envelope();
+                     var restore = env.restore()) {
+                    if (frame.messageId != 1) {
+                        throw new AssertionError("Expected Restore messageId=1, got " + frame.messageId);
+                    }
+                    restoreIdentity = env.requireIdentity();
+                    if (restoreIdentity.version() != 10) {
+                        throw new AssertionError("Expected watchOS 5.3 protoVer=10, got " + restoreIdentity.version());
+                    }
+                    restoreSessionId = NativeHealthRestoreCodec.requireHeader(restore).identifier();
+                }
+
+                // Watch replies with Restore FINISHED (protoVer=10)
+                byte[] restoreRespNode = concat(
+                        encodeBytesField(1, uuidBytes(restoreSessionId)),
+                        encodeVarintField(2, 1L),
+                        encodeVarintField(3, 2L));
+                byte[] restoreRespPlain = concat(
+                        new byte[]{1, 0},
+                        encodeVarintField(2, 10L),
+                        encodeBytesField(3, uuidBytes(restoreIdentity.persistent())),
+                        encodeBytesField(4, uuidBytes(restoreIdentity.health())),
+                        encodeBytesField(9, restoreRespNode));
+                byte[] restoreRespEnc = watchId.encryptClassA(restoreRespPlain, localClassAKey, rng);
+                byte[] restoreEventFrame;
+                try (var ev = new HealthDataEventCodec.Event(
+                        pairUuid, epoch, UUID.randomUUID(), restoreOut.health.message(), 4, 0,
+                        watchId.publicClassA(), restoreRespEnc)) {
+                    restoreEventFrame = HealthDataEventCodec.encode(ev);
+                }
+                controller.handleLine(HealthDataEventCodec.PREFIX
+                        + BridgeBase64.encodeToString(restoreEventFrame, BridgeBase64.NO_WRAP));
+                controller.awaitIdleForTest();
+
+                // Controller must now automatically queue Changes pull (protoVer=10)
+                ProtocolHost.OutboundAppMessage changesOut = null;
+                while ((polled = outbound.poll()) != null) {
+                    if (polled.health != null) {
+                        changesOut = polled;
+                    }
+                }
+                if (changesOut == null) {
+                    throw new AssertionError("Completed Restore must immediately queue Changes pull");
+                }
+                byte[] changesReqPlain = watchId.decryptClassA(changesOut.payload, localClassAKey);
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(changesReqPlain, false);
+                     var env = frame.envelope()) {
+                    if (frame.messageId != 2 || env.requireIdentity().version() != 10) {
+                        throw new AssertionError("Expected Changes pull messageId=2 protoVer=10");
+                    }
+                }
+
+                // Watch responds with a legacy objectType=2 (QuantitySamples) batch containing a 78 bpm Heart Rate sample
+                double nowRef = Instant.now().getEpochSecond() - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+                UUID hrUuid = UUID.randomUUID();
+                byte[] hrCollection = encodeQuantityInCollection(hrUuid, 5L, nowRef - 300, nowRef - 295, 1.30); // 78 bpm
+                byte[] legacyQtyChange = concat(
+                        encodeVarintField(1, 2L), // legacy objectType=2 (QuantitySamples)
+                        encodeVarintField(2, 0L),
+                        encodeVarintField(3, 10L),
+                        encodeBytesField(4, hrCollection),
+                        encodeVarintField(8, 1L));
+                byte[] changeSet = concat(
+                        encodeBytesField(1, legacyQtyChange),
+                        encodeBytesField(2, uuidBytes(UUID.randomUUID())),
+                        encodeVarintField(5, 2L));
+                byte[] changesRespPlain = concat(
+                        new byte[]{2, 0},
+                        encodeVarintField(2, 10L),
+                        encodeBytesField(3, uuidBytes(restoreIdentity.persistent())),
+                        encodeBytesField(4, uuidBytes(restoreIdentity.health())),
+                        encodeBytesField(7, changeSet));
+                byte[] changesRespEnc = watchId.encryptClassA(changesRespPlain, localClassAKey, rng);
+                byte[] changesEventFrame;
+                try (var ev = new HealthDataEventCodec.Event(
+                        pairUuid, epoch, UUID.randomUUID(), changesOut.health.message(), 4, 0,
+                        watchId.publicClassA(), changesRespEnc)) {
+                    changesEventFrame = HealthDataEventCodec.encode(ev);
+                }
+                controller.handleLine(HealthDataEventCodec.PREFIX
+                        + BridgeBase64.encodeToString(changesEventFrame, BridgeBase64.NO_WRAP));
+                controller.awaitIdleForTest();
+
+                String snapJson = Files.readString(root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(snapJson, "\"build\":\"16U569\"");
+                assertContains(snapJson, "\"product\":\"Watch3,4\"");
+                assertContains(snapJson, "\"restorePhase\":\"REMOTE_FINISHED\"");
+                assertContains(snapJson, "\"quantitySamples\":1");
+                assertContains(snapJson, "\"heartRate\":{\"tsMs\":");
+                assertContains(snapJson, ",\"v\":78}");
+                assertContains(snapJson, "\"HKQuantityTypeIdentifierHeartRate\":{\"value\":78.00,\"unit\":\"bpm\",\"timestampMs\":");
+                assertNotContains(snapJson, hrUuid.toString());
+            }
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
     }
 
     private static void assertContains(String haystack, String needle) {

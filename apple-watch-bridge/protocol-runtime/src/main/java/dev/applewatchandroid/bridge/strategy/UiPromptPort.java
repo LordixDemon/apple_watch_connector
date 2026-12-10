@@ -193,6 +193,16 @@ public interface UiPromptPort {
         return false;
     }
 
+    /** Overload carrying live peer model and optional Class-A key for Health NanoSync bootstrap. */
+    default boolean publishOperationalIdsReady(
+            PairingSessionRecord record,
+            String peerProductType,
+            String peerProductVersion,
+            String peerBuildVersion,
+            byte[] livePeerClassAPublicKey) {
+        return publishOperationalIdsReady(record, peerProductVersion, peerBuildVersion);
+    }
+
     /** Clears operational transport readiness ({@code BRIDGE_TRANSPORT_V1:DOWN}) when the link ends. */
     default void publishOperationalIdsDown() {
     }
@@ -209,5 +219,23 @@ public interface UiPromptPort {
             int protobufType,
             String peerResponseIdentifier,
             byte[] payload) {
+    }
+
+    /** Full-metadata overload forwarding Health/NSS/OTA message UUID, response flag, streamId, and flags. */
+    default void deliverOperationalInboundMessage(
+            String topic,
+            boolean isDataMessage,
+            int protobufType,
+            boolean response,
+            String peerResponseIdentifier,
+            String messageUuid,
+            int streamId,
+            int flags,
+            byte[] payload) {
+        deliverOperationalInboundMessage(topic, isDataMessage, protobufType, peerResponseIdentifier, payload);
+    }
+
+    /** Reports an inbound IDS {@code AppAck} for an operational legacy topic (e.g. OTA or Health). */
+    default void deliverOperationalAppAck(String topic, String peerResponseIdentifier) {
     }
 }

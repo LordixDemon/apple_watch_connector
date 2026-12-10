@@ -17,8 +17,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -190,6 +192,10 @@ final class HalHciTransportAdapter implements HciTransport {
             private boolean legacyOperationalReady;
             private UUID legacyOperationalEpoch;
             private SoftwareUpdateSession legacySoftwareUpdate;
+            private byte[] legacyPeerClassAKey;
+            private UUID legacyHealthLocalIdsUuid;
+            private UUID legacyHealthPeerIdsUuid;
+            private final Map<String, HealthOutboundIpcCodec.Header> pendingLegacyHealthHeaders = new LinkedHashMap<>();
 
             @Override
             public char[] awaitSixDigitPin(long timeoutMs) throws Exception {
@@ -287,6 +293,16 @@ final class HalHciTransportAdapter implements HciTransport {
                     PairingSessionRecord record,
                     String peerProductVersion,
                     String peerBuildVersion) {
+                return publishOperationalIdsReady(record, null, peerProductVersion, peerBuildVersion, null);
+            }
+
+            @Override
+            public boolean publishOperationalIdsReady(
+                    PairingSessionRecord record,
+                    String peerProductType,
+                    String peerProductVersion,
+                    String peerBuildVersion,
+                    byte[] livePeerClassAPublicKey) {
                 if (legacyOperationalReady || session.operationalPairingId == null) {
                     return legacyOperationalReady;
                 }
@@ -300,6 +316,7 @@ final class HalHciTransportAdapter implements HciTransport {
                 System.out.println("BRIDGE_TRANSPORT_V1:READY:" + epoch);
                 System.out.flush();
                 ProtocolHost.log("OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.");
+                publishLegacyHealthBootstrap(effectiveRecord, epoch, peerProductType, peerBuildVersion, livePeerClassAPublicKey);
                 try {
                     if (legacySoftwareUpdate != null) {
                         legacySoftwareUpdate.close();
@@ -318,10 +335,106 @@ final class HalHciTransportAdapter implements HciTransport {
                                     0,
                                     SoftwareUpdateSession.QUERY_COMMAND.getBytes(StandardCharsets.US_ASCII),
                                     true));
+                    ProtocolHost.offerOutbound(
+                            session.outboundAppMessages,
+                            new ProtocolHost.OutboundAppMessage(
+                                    SoftwareUpdateCodec.TOPIC,
+                                    0,
+                                    SoftwareUpdateSession.ADD_CLIENT_COMMAND.getBytes(StandardCharsets.US_ASCII),
+                                    true));
                 } catch (IOException | IllegalArgumentException unavailable) {
                     ProtocolHost.log("SOFTWARE UPDATE unavailable: authenticated system version/checkpoint required.");
                 }
                 return true;
+            }
+
+            private void publishLegacyHealthBootstrap(
+                    PairingSessionRecord effectiveRecord,
+                    UUID epoch,
+                    String peerProductType,
+                    String peerBuildVersion,
+                    byte[] livePeerClassAPublicKey) {
+                if (effectiveRecord == null || session.operationalPairingId == null || epoch == null) {
+                    return;
+                }
+                byte[] ext = effectiveRecord.strategyExtension();
+                byte[] classAKey = null;
+                String peerIdsId = effectiveRecord.peerIdsDeviceId();
+                byte[] peerFrame = null;
+                byte[] regFrame = null;
+                try (LegacyIdsPeerKeysCodec.PeerKeys savedKeys = LegacyIdsPeerKeysCodec.decodeOrNull(ext)) {
+                    if (savedKeys != null) {
+                        classAKey = savedKeys.copyClassAPublicKey();
+                        if ((peerIdsId == null || peerIdsId.isBlank()) && savedKeys.peerIdsDeviceId() != null) {
+                            peerIdsId = savedKeys.peerIdsDeviceId();
+                        }
+                    }
+                    if (classAKey == null && livePeerClassAPublicKey != null && livePeerClassAPublicKey.length > 0) {
+                        IdsMessageProtectionIdentity.validatePublic(livePeerClassAPublicKey);
+                        classAKey = livePeerClassAPublicKey.clone();
+                    }
+                    String localIdsId = effectiveRecord.localIdsDeviceUuid();
+                    if (classAKey == null || localIdsId == null || peerIdsId == null) {
+                        ProtocolHost.log(String.format(
+                                Locale.US,
+                                "[EXPERIMENTAL LEGACY] HEALTH bootstrap skipped: hasClassAKey=%s hasLocalIds=%s hasPeerIds=%s; keys logged=false.",
+                                classAKey != null,
+                                localIdsId != null,
+                                peerIdsId != null));
+                        return;
+                    }
+                    UUID pairUuid = UUID.fromString(session.operationalPairingId);
+                    UUID localUuid = UUID.fromString(localIdsId);
+                    UUID peerUuid = UUID.fromString(peerIdsId);
+                    if (localUuid.equals(peerUuid)) {
+                        ProtocolHost.log("[EXPERIMENTAL LEGACY] HEALTH bootstrap skipped: local and peer IDS identifiers match.");
+                        return;
+                    }
+                    HalTransportSession.wipe(legacyPeerClassAKey);
+                    legacyPeerClassAKey = classAKey.clone();
+                    legacyHealthLocalIdsUuid = localUuid;
+                    legacyHealthPeerIdsUuid = peerUuid;
+                    try (var identity = new HealthPeerIdentityCodec.Identity(
+                            pairUuid, epoch, localUuid, peerUuid, classAKey)) {
+                        peerFrame = HealthPeerIdentityCodec.encode(identity);
+                        System.out.println(HealthPeerIdentityCodec.PREFIX
+                                + BridgeBase64.encodeToString(peerFrame, BridgeBase64.NO_WRAP));
+                        System.out.flush();
+                    }
+                    String effectiveProduct = (peerProductType != null && peerProductType.matches("Watch[0-9]{1,3},[0-9]{1,3}"))
+                            ? peerProductType
+                            : effectiveRecord.peerProductType();
+                    String effectiveBuild = (peerBuildVersion != null && peerBuildVersion.matches("[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?"))
+                            ? peerBuildVersion
+                            : (effectiveRecord.peerBuildVersion() != null
+                                    && effectiveRecord.peerBuildVersion().matches("[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?")
+                                    ? effectiveRecord.peerBuildVersion()
+                                    : null);
+                    if (effectiveProduct != null && effectiveProduct.matches("Watch[0-9]{1,3},[0-9]{1,3}")) {
+                        var obs = new HealthRegistryObservationCodec.Observation(
+                                pairUuid, epoch, localUuid, peerUuid, effectiveProduct, effectiveBuild, null);
+                        regFrame = HealthRegistryObservationCodec.encode(obs);
+                        System.out.println(HealthRegistryObservationCodec.PREFIX
+                                + BridgeBase64.encodeToString(regFrame, BridgeBase64.NO_WRAP));
+                        System.out.flush();
+                        ProtocolHost.log(String.format(
+                                Locale.US,
+                                "[EXPERIMENTAL LEGACY] HEALTH bootstrap published: product=%s build=%s protoVer=%d; keys logged=false.",
+                                effectiveProduct,
+                                effectiveBuild != null ? effectiveBuild : "unknown",
+                                HealthSyncStateStore.protocolVersionForBuild(effectiveBuild)));
+                    } else {
+                        ProtocolHost.log("[EXPERIMENTAL LEGACY] HEALTH registry bootstrap skipped: Watch productType unavailable.");
+                    }
+                } catch (Exception failure) {
+                    ProtocolHost.log("[EXPERIMENTAL LEGACY] HEALTH bootstrap unavailable: "
+                            + failure.getClass().getSimpleName() + ": " + failure.getMessage());
+                } finally {
+                    HalTransportSession.wipe(ext);
+                    HalTransportSession.wipe(classAKey);
+                    HalTransportSession.wipe(peerFrame);
+                    HalTransportSession.wipe(regFrame);
+                }
             }
 
             @Override
@@ -331,6 +444,11 @@ final class HalHciTransportAdapter implements HciTransport {
                 }
                 legacyOperationalReady = false;
                 legacyOperationalEpoch = null;
+                HalTransportSession.wipe(legacyPeerClassAKey);
+                legacyPeerClassAKey = null;
+                legacyHealthLocalIdsUuid = null;
+                legacyHealthPeerIdsUuid = null;
+                pendingLegacyHealthHeaders.clear();
                 if (legacySoftwareUpdate != null) {
                     legacySoftwareUpdate.close();
                     legacySoftwareUpdate = null;
@@ -351,6 +469,38 @@ final class HalHciTransportAdapter implements HciTransport {
                     byte[] preparedUpdate = null;
                     byte[] preparedPing = null;
                     try {
+                        if (msg.health != null) {
+                            if (session.operationalPairingId == null
+                                    || legacyOperationalEpoch == null
+                                    || legacyHealthLocalIdsUuid == null
+                                    || legacyHealthPeerIdsUuid == null) {
+                                ProtocolHost.publishHealthSendStatus(msg.health, BridgeCommandCodec.Stage.REJECTED);
+                                continue;
+                            }
+                            msg.health.requireContext(
+                                    UUID.fromString(session.operationalPairingId),
+                                    legacyHealthLocalIdsUuid,
+                                    legacyHealthPeerIdsUuid,
+                                    legacyOperationalEpoch,
+                                    BridgeClock.elapsedRealtime());
+                            HealthDataEventCodec.requireEncryptedDictionary(msg.payload);
+                            String healthUuid = msg.health.message().toString().toUpperCase(Locale.ROOT);
+                            if (pendingLegacyHealthHeaders.size() >= 64) {
+                                String oldest = pendingLegacyHealthHeaders.keySet().iterator().next();
+                                pendingLegacyHealthHeaders.remove(oldest);
+                            }
+                            pendingLegacyHealthHeaders.put(healthUuid, msg.health);
+                            ProtocolHost.publishHealthSendStatus(msg.health, BridgeCommandCodec.Stage.IDS_QUEUED);
+                            ProtocolHost.log("HEALTH SEND IDS queued (legacy S2): encrypted native request bytes="
+                                    + msg.payload.length + "; ciphertext only; samples/anchors not committed.");
+                            return new OperationalAppEnvelope(
+                                    IdsApplicationRoute.HEALTH_SYNC_SERVICE,
+                                    true,
+                                    0,
+                                    true,
+                                    healthUuid,
+                                    msg.payload);
+                        }
                         if (msg.request != null
                                 && !ProtocolHost.OPERATIONAL_REQUESTS.canSend(
                                         msg.request, BridgeClock.elapsedRealtime())) {
@@ -366,22 +516,49 @@ final class HalHciTransportAdapter implements HciTransport {
                                 throw new IllegalArgumentException("Update session changed");
                             }
                             String updateCommand = new String(msg.payload, StandardCharsets.US_ASCII);
-                            preparedUpdate = legacySoftwareUpdate.prepare(
-                                    updateCommand, System.currentTimeMillis());
+                            boolean isAddClient = SoftwareUpdateSession.ADD_CLIENT_COMMAND.equals(updateCommand);
+                            preparedUpdate = isAddClient
+                                    ? legacySoftwareUpdate.prepareAddClient()
+                                    : legacySoftwareUpdate.prepare(updateCommand, System.currentTimeMillis());
                             String messageUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
-                            legacySoftwareUpdate.queued(messageUuid, preparedUpdate);
-                            publishLegacySoftwareUpdate();
+                            if (!isAddClient) {
+                                legacySoftwareUpdate.queued(messageUuid, preparedUpdate);
+                                publishLegacySoftwareUpdate();
+                            }
                             if (msg.request != null) {
                                 ProtocolHost.OPERATIONAL_REQUESTS.idsQueued(
                                         msg.request, SoftwareUpdateCodec.TOPIC, messageUuid, -1);
                             }
+                            ProtocolHost.log(String.format(
+                                    Locale.US,
+                                    "SOFTWARE UPDATE TX (legacy S2): command=%s bytes=%d corr=%s; payload values logged=false.",
+                                    updateCommand,
+                                    preparedUpdate.length,
+                                    messageUuid.substring(0, 8)));
                             return new OperationalAppEnvelope(
                                     SoftwareUpdateCodec.TOPIC,
                                     true,
                                     0,
-                                    true,
+                                    !isAddClient,
                                     messageUuid,
                                     preparedUpdate);
+                        }
+                        if (!msg.dataFrame && NanoSystemSettingsDiagnostics.TOPIC.equals(msg.topic)) {
+                            String messageUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+                            if (msg.request != null) {
+                                ProtocolHost.OPERATIONAL_REQUESTS.idsQueued(
+                                        msg.request,
+                                        NanoSystemSettingsDiagnostics.TOPIC,
+                                        messageUuid,
+                                        NanoSystemSettingsDiagnostics.ABOUT_RESPONSE);
+                            }
+                            return new OperationalAppEnvelope(
+                                    NanoSystemSettingsDiagnostics.TOPIC,
+                                    false,
+                                    msg.protobufType,
+                                    true,
+                                    messageUuid,
+                                    msg.payload);
                         }
                         if (!msg.dataFrame && IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(msg.topic)) {
                             FindMyLocalDeviceCodec.requireSoundType(msg.protobufType);
@@ -409,6 +586,9 @@ final class HalHciTransportAdapter implements HciTransport {
                         ProtocolHost.log("[EXPERIMENTAL LEGACY] Operational command topic="
                                 + msg.topic + " is not supported on legacy IDSBTLink; ignored.");
                     } catch (Exception err) {
+                        if (msg.health != null) {
+                            ProtocolHost.publishHealthSendStatus(msg.health, BridgeCommandCodec.Stage.FAILED);
+                        }
                         if (msg.request != null) {
                             ProtocolHost.OPERATIONAL_REQUESTS.failed(msg.request);
                         }
@@ -429,6 +609,22 @@ final class HalHciTransportAdapter implements HciTransport {
                     boolean isDataMessage,
                     int protobufType,
                     String peerResponseIdentifier,
+                    byte[] payload) {
+                deliverOperationalInboundMessage(
+                        topic, isDataMessage, protobufType, peerResponseIdentifier != null,
+                        peerResponseIdentifier, null, 1, 0, payload);
+            }
+
+            @Override
+            public void deliverOperationalInboundMessage(
+                    String topic,
+                    boolean isDataMessage,
+                    int protobufType,
+                    boolean response,
+                    String peerResponseIdentifier,
+                    String messageUuid,
+                    int streamId,
+                    int flags,
                     byte[] payload) {
                 if (!legacyOperationalReady || topic == null || payload == null) {
                     return;
@@ -458,6 +654,69 @@ final class HalHciTransportAdapter implements HciTransport {
                     }
                     return;
                 }
+                if (isDataMessage && topic.startsWith("com.apple.private.alloy.health.sync")) {
+                    byte[] healthFrame = null;
+                    try {
+                        UUID pairUuid = UUID.fromString(session.operationalPairingId);
+                        UUID msgId = parseUuidOrRandom(messageUuid);
+                        UUID respId = parseUuidOrNull(peerResponseIdentifier);
+                        int safeStream = streamId >= 1 && streamId <= 65535 ? streamId : 1;
+                        try (var healthEvent = new HealthDataEventCodec.Event(
+                                pairUuid,
+                                legacyOperationalEpoch,
+                                msgId,
+                                respId,
+                                safeStream,
+                                flags & 0xFF,
+                                legacyPeerClassAKey,
+                                payload)) {
+                            healthFrame = HealthDataEventCodec.encode(healthEvent);
+                            System.out.println(HealthDataEventCodec.PREFIX
+                                    + BridgeBase64.encodeToString(healthFrame, BridgeBase64.NO_WRAP));
+                            System.out.flush();
+                            ProtocolHost.log(String.format(
+                                    Locale.US,
+                                    "HEALTH DATA RX (legacy S2): topic=%s isReply=%s bytes=%d hasPeerA=%s; ciphertext/values logged=false.",
+                                    topic,
+                                    respId != null,
+                                    payload.length,
+                                    legacyPeerClassAKey != null));
+                        }
+                    } catch (IllegalArgumentException nonEncryptedOrMalformed) {
+                        ProtocolHost.log(String.format(
+                                Locale.US,
+                                "HEALTH DATA RX (legacy S2) skipped (%s): topic=%s isReply=%s bytes=%d bplist=%s; payload logged=false.",
+                                nonEncryptedOrMalformed.getMessage(),
+                                topic,
+                                peerResponseIdentifier != null,
+                                payload.length,
+                                payload.length >= 8 && payload[0] == 'b' && payload[1] == 'p' && payload[2] == 'l'));
+                    } finally {
+                        HalTransportSession.wipe(healthFrame);
+                    }
+                    return;
+                }
+                if (!isDataMessage && NanoSystemSettingsDiagnostics.TOPIC.equals(topic)) {
+                    ProtocolHost.OPERATIONAL_REQUESTS.appResponse(
+                            topic,
+                            peerResponseIdentifier,
+                            protobufType,
+                            response,
+                            BridgeClock.elapsedRealtime());
+                    byte[] appFrame = null;
+                    try (var appEvent = new BridgeApplicationEventCodec.Event(
+                            topic, protobufType, response, payload)) {
+                        appFrame = BridgeApplicationEventCodec.encode(appEvent);
+                        System.out.println(BridgeApplicationEventCodec.PREFIX
+                                + BridgeBase64.encodeToString(appFrame, BridgeBase64.NO_WRAP));
+                        System.out.flush();
+                    } catch (IllegalArgumentException ignored) {
+                        ProtocolHost.log("[EXPERIMENTAL LEGACY] NSS application event rejected; payload logged=false.");
+                    } finally {
+                        HalTransportSession.wipe(appFrame);
+                    }
+                    return;
+                }
                 if (!isDataMessage && IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)) {
                     ProtocolHost.OPERATIONAL_REQUESTS.appResponse(
                             topic,
@@ -465,6 +724,44 @@ final class HalHciTransportAdapter implements HciTransport {
                             protobufType,
                             true,
                             BridgeClock.elapsedRealtime());
+                }
+            }
+
+            @Override
+            public void deliverOperationalAppAck(String topic, String peerResponseIdentifier) {
+                if (!legacyOperationalReady || topic == null || peerResponseIdentifier == null) {
+                    return;
+                }
+                String normalized = peerResponseIdentifier.toUpperCase(Locale.ROOT);
+                ProtocolHost.OPERATIONAL_REQUESTS.appAck(
+                        topic, normalized, BridgeClock.elapsedRealtime());
+                if (SoftwareUpdateCodec.TOPIC.equals(topic)) {
+                    String corr = normalized.length() >= 8 ? normalized.substring(0, 8) : normalized;
+                    ProtocolHost.log("SOFTWARE UPDATE APP ACK RX (legacy S2): corr=" + corr + ".");
+                    return;
+                }
+                if (topic.startsWith("com.apple.private.alloy.health.sync")) {
+                    HealthOutboundIpcCodec.Header header = pendingLegacyHealthHeaders.remove(normalized);
+                    if (header != null) {
+                        ProtocolHost.publishHealthSendStatus(header, BridgeCommandCodec.Stage.APP_ACK_RECEIVED);
+                        ProtocolHost.log("HEALTH SEND APP ACK RX (legacy S2): acknowledged by Watch.");
+                    }
+                }
+            }
+
+            private UUID parseUuidOrRandom(String text) {
+                UUID parsed = parseUuidOrNull(text);
+                return parsed != null ? parsed : UUID.randomUUID();
+            }
+
+            private UUID parseUuidOrNull(String text) {
+                if (text == null || text.isBlank()) {
+                    return null;
+                }
+                try {
+                    return UUID.fromString(text.trim());
+                } catch (IllegalArgumentException ignored) {
+                    return null;
                 }
             }
 

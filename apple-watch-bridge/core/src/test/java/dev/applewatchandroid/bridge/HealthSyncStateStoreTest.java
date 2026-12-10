@@ -152,4 +152,57 @@ public final class HealthSyncStateStoreTest {
         assertEquals(HealthSyncStateStore.Phase.REMOTE_FINISHED,finished.phase());
         assertThrows(IllegalStateException.class,()->store.prepareRetry(PAIR,LOCAL,PEER,first.epoch(),240000,UUID.randomUUID(),UUID.randomUUID()));
     }
+    @Test public void watchOs53Series3UsesProtocolVersion10AndLegacyObjectTypeAnchors() throws Exception {
+        Path root=Files.createTempDirectory("health-state-s3-16u569");
+        var store=new HealthSyncStateStore(root);
+        var state=store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch3,4","16U569",()->HEALTH);
+        assertEquals(10,state.version());
+        assertEquals(state,new HealthSyncStateStore(root).read(PAIR,LOCAL,PEER));
+        assertNotNull(NativeHealthTypeCatalog.lookup("16U569",5L));
+
+        var prepared=store.prepare(PAIR,LOCAL,PEER,UUID.randomUUID(),60000,UUID.randomUUID(),UUID.randomUUID());
+        byte[] restoreWire=NativeHealthInitialRestoreCodec.encode(prepared);
+        try(var frame=NativeHealthSyncCodec.decodePlaintext(restoreWire,false);
+            var env=frame.envelope()) {
+            assertEquals(10,env.requireIdentity().version());
+            assertEquals(prepared.identity(),env.requireIdentity());
+        }
+
+        var finished=response(store,prepared,2,1);
+        assertEquals(HealthSyncStateStore.Phase.REMOTE_FINISHED,finished.phase());
+        var changesState=new HealthChangesSessionStore.State(
+                PAIR,LOCAL,PEER,finished.identity(),UUID.randomUUID(),UUID.randomUUID(),
+                finished.epoch(),1000.0,120000L,HealthChangesSessionStore.Phase.PREPARED,null,0);
+        var anchors=new java.util.LinkedHashMap<Long,Long>();
+        anchors.put(1L,7L);
+        anchors.put(4L,42L);
+        anchors.put(19L,3L);
+        byte[] changesWire=NativeHealthInitialChangesCodec.encodeWithAnchors(
+                changesState,anchors,NativeHealthInitialChangesCodec.STATUS_CHANGES_REQUESTED);
+        try(var frame=NativeHealthSyncCodec.decodePlaintext(changesWire,false);
+            var env=frame.envelope();
+            var status=env.status()) {
+            assertEquals(10,env.requireIdentity().version());
+            assertEquals(Integer.valueOf(NativeHealthInitialChangesCodec.STATUS_CHANGES_REQUESTED),status.int32(1));
+            var encodedAnchors=status.children(2);
+            assertEquals(3,encodedAnchors.size());
+            assertEquals(Integer.valueOf(4),encodedAnchors.get(0).int32(1));
+            assertEquals(Long.valueOf(7L),encodedAnchors.get(0).int64(2));
+            assertEquals(Long.valueOf(1L),encodedAnchors.get(0).children(3).get(0).int64(2));
+            assertEquals(Integer.valueOf(2),encodedAnchors.get(1).int32(1));
+            assertEquals(Long.valueOf(42L),encodedAnchors.get(1).int64(2));
+            assertEquals(Long.valueOf(4L),encodedAnchors.get(1).children(3).get(0).int64(2));
+            assertEquals(Integer.valueOf(19),encodedAnchors.get(2).int32(1));
+            assertEquals(Long.valueOf(3L),encodedAnchors.get(2).int64(2));
+            assertEquals(Long.valueOf(19L),encodedAnchors.get(2).children(3).get(0).int64(2));
+        }
+
+        for(int[] pair:new int[][]{{4,1},{18,18},{19,19}}) {
+            byte[] legacyChange=new byte[]{0x08,(byte)pair[0]};
+            try(var node=NativeHealthChangesCodec.decode(NativeHealthChangesCodec.Schema.CHANGE,legacyChange)) {
+                assertEquals(NativeHealthChangesCodec.Schema.OBJECT_COLLECTION,NativeHealthObjectCodec.schemaFor(node));
+                assertEquals(Long.valueOf(pair[1]),HealthSyncAnchorStore.entityCode(node));
+            }
+        }
+    }
 }

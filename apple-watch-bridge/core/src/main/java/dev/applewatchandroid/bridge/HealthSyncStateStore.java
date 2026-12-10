@@ -18,7 +18,8 @@ final class HealthSyncStateStore {
     record State(UUID pair, UUID local, UUID peer, UUID registry, int version, UUID persistent, UUID health, String source,
                  long revision, Phase phase, UUID session, UUID message, UUID epoch, long sequence, long deadline) {
         State {
-            if(pair==null || local==null || peer==null || registry==null || version!=17 || persistent==null || health==null
+            if(pair==null || local==null || peer==null || registry==null || !isSupportedProtocolVersion(version)
+                    || persistent==null || health==null
                     || !sourceFor(persistent).equals(source) || revision<0 || phase==null) throw new IllegalArgumentException();
             boolean none=phase==Phase.NONE;
             if(none ? session!=null || message!=null || epoch!=null || sequence!=0 || deadline!=0
@@ -45,6 +46,27 @@ final class HealthSyncStateStore {
             "Watch7,8", "Watch7,9", "Watch7,10", "Watch7,11", "Watch7,12", "Watch7,13"
     );
 
+    private static final java.util.Set<String> PRODUCTS_WATCHOS_5_3 = java.util.Set.of(
+            "Watch2,3", "Watch2,4", "Watch2,6", "Watch2,7",
+            "Watch3,1", "Watch3,2", "Watch3,3", "Watch3,4",
+            "Watch4,1", "Watch4,2", "Watch4,3", "Watch4,4"
+    );
+
+    static boolean isSupportedProtocolVersion(int version) {
+        return version == 10 || version == 17;
+    }
+
+    /** Exact Apple HKSyncProtocolVersion verified from HealthKit.HKSyncProtocolVersionToString. */
+    static int protocolVersionForBuild(String build) {
+        if ("23S303".equals(build) || NativeHealthTypeCatalog.BUILD_23S620.equals(build)) {
+            return 17;
+        }
+        if (NativeHealthTypeCatalog.isLegacyWatchOs53Build(build)) {
+            return 10; // iOS 12.2-12.4 / watchOS 5.2-5.3 (e.g. 16U569)
+        }
+        return -1;
+    }
+
     static boolean isSupportedProfile(String product, String build) {
         if ("23S303".equals(build)) {
             return "Watch7,5".equals(product);
@@ -52,20 +74,25 @@ final class HealthSyncStateStore {
         if (NativeHealthTypeCatalog.BUILD_23S620.equals(build)) {
             return product != null && PRODUCTS_23S620.contains(product);
         }
+        if (NativeHealthTypeCatalog.isLegacyWatchOs53Build(build)) {
+            return product != null && PRODUCTS_WATCHOS_5_3.contains(product);
+        }
         return false;
     }
     /** Exact verified target profiles only. Unknown firmware never inherits this contract. */
     State initialize(UUID pair, UUID local, UUID peer, UUID nativePairing, String product, String build, Supplier<UUID> healthUuid) throws IOException {
         synchronized(LOCK) {
+            int version = protocolVersionForBuild(build);
             if(pair==null || local==null || peer==null || local.equals(peer) || nativePairing==null || healthUuid==null
-                    || !isSupportedProfile(product, build)) throw new IllegalArgumentException("Unsupported Health profile");
+                    || !isSupportedProtocolVersion(version) || !isSupportedProfile(product, build))
+                throw new IllegalArgumentException("Unsupported Health profile");
             State existing=read(pair,local,peer);
             if(existing!=null) {
                 if(!existing.registry.equals(nativePairing))throw new IOException("Native Health registry binding changed");
                 return existing;
             }
             // Native first-store persistent fallback is hd_pairingID; database UUID has its own lifetime.
-            State created=new State(pair,local,peer,nativePairing,17,nativePairing,healthUuid.get(),sourceFor(nativePairing),0,Phase.NONE,
+            State created=new State(pair,local,peer,nativePairing,version,nativePairing,healthUuid.get(),sourceFor(nativePairing),0,Phase.NONE,
                     null,null,null,0,0);
             save(created); return created;
         }

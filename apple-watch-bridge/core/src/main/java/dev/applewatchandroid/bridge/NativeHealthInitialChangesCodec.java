@@ -45,6 +45,8 @@ final class NativeHealthInitialChangesCodec {
                 var entityMsg=new ByteArrayOutputStream();
                 number(entityMsg,2,entityId);
                 var anchorMsg=new ByteArrayOutputStream();
+                Integer legacyObjectType=legacyObjectTypeForEntity(entityId);
+                if(legacyObjectType!=null)number(anchorMsg,1,legacyObjectType);
                 number(anchorMsg,2,anchorVal);
                 bytes(anchorMsg,3,entityMsg.toByteArray());
                 bytes(status,2,anchorMsg.toByteArray());
@@ -53,6 +55,22 @@ final class NativeHealthInitialChangesCodec {
         var frame=new ByteArrayOutputStream();frame.write(2);frame.write(0);frame.write(priority & 0xff);
         number(frame,2,state.identity().version());bytes(frame,3,uuid(state.identity().persistent()));bytes(frame,4,uuid(state.identity().health()));
         bytes(frame,7,changes.toByteArray());bytes(frame,8,status.toByteArray());return frame.toByteArray();
+    }
+    /** Matches Apple's -[HDCodableNanoSyncStatus setAnchor:forSyncEntity:] legacy objectType field. */
+    private static Integer legacyObjectTypeForEntity(long entityId) {
+        return switch((int)entityId) {
+            case 1 -> 4;   // ActivityCache
+            case 2 -> 1;   // Category
+            case 4 -> 2;   // Quantity
+            case 5 -> 3;   // Workout
+            case 11 -> 10; // Source
+            case 13 -> 12; // Device
+            case 16 -> 16; // Unprotected Defaults
+            case 17 -> 17; // Protected Defaults
+            case 18 -> 18; // LocationSeries
+            case 19 -> 19; // Deleted Samples
+            default -> null;
+        };
     }
     private static byte[] uuid(UUID value) { return ByteBuffer.allocate(16).putLong(value.getMostSignificantBits()).putLong(value.getLeastSignificantBits()).array(); }
     private static void bytes(ByteArrayOutputStream out,int field,byte[] value) {

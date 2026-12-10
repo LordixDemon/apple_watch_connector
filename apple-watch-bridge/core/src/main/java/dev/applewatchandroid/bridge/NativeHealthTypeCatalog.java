@@ -4,6 +4,7 @@ package dev.applewatchandroid.bridge;
 final class NativeHealthTypeCatalog {
     static final String BUILD="23S303";
     static final String BUILD_23S620="23S620";
+    static final String BUILD_16U569="16U569";
     static final long CODE_BMI=0L;
     static final long CODE_BODY_FAT=1L;
     static final long CODE_HEIGHT=2L;
@@ -79,8 +80,11 @@ final class NativeHealthTypeCatalog {
         boolean workout() { return "HKWorkoutType".equals(typeClass); }
     }
     private NativeHealthTypeCatalog() { }
+    static boolean isLegacyWatchOs53Build(String build) {
+        return build != null && build.matches("16U[0-9]{3,4}");
+    }
     static boolean isSupportedBuild(String build) {
-        return BUILD.equals(build) || BUILD_23S620.equals(build);
+        return BUILD.equals(build) || BUILD_23S620.equals(build) || isLegacyWatchOs53Build(build);
     }
     /** Preserve full-width code; holes/foreign builds are unknown, never narrowed or defaulted. */
     static Definition lookup(String build,Long code) {

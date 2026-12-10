@@ -142,8 +142,11 @@ public final class IdsUtunSession implements AutoCloseable {
         private final String topic;
         private final boolean dataMessage;
         private final int protobufType;
+        private final boolean response;
         private final String peerResponseIdentifier;
         private final String messageUuid;
+        private final int streamId;
+        private final int flags;
         private byte[] payload;
         private boolean closed;
 
@@ -154,11 +157,27 @@ public final class IdsUtunSession implements AutoCloseable {
                 String peerResponseIdentifier,
                 String messageUuid,
                 byte[] payload) {
+            this(topic, dataMessage, protobufType, false, peerResponseIdentifier, messageUuid, 1, 0, payload);
+        }
+
+        InboundAppMessage(
+                String topic,
+                boolean dataMessage,
+                int protobufType,
+                boolean response,
+                String peerResponseIdentifier,
+                String messageUuid,
+                int streamId,
+                int flags,
+                byte[] payload) {
             this.topic = topic;
             this.dataMessage = dataMessage;
             this.protobufType = protobufType;
+            this.response = response;
             this.peerResponseIdentifier = peerResponseIdentifier;
             this.messageUuid = messageUuid;
+            this.streamId = streamId > 0 ? streamId : 1;
+            this.flags = flags & 0xFF;
             this.payload = payload == null ? new byte[0] : payload.clone();
         }
 
@@ -174,12 +193,24 @@ public final class IdsUtunSession implements AutoCloseable {
             return protobufType;
         }
 
+        public boolean isResponse() {
+            return response;
+        }
+
         public String peerResponseIdentifier() {
             return peerResponseIdentifier;
         }
 
         public String messageUuid() {
             return messageUuid;
+        }
+
+        public int streamId() {
+            return streamId;
+        }
+
+        public int flags() {
+            return flags;
         }
 
         public byte[] copyPayload() {
@@ -200,6 +231,9 @@ public final class IdsUtunSession implements AutoCloseable {
                 payload = null;
             }
         }
+    }
+
+    public record InboundAppAck(String topic, String peerResponseIdentifier) {
     }
 
     public enum EventKind {
@@ -242,7 +276,9 @@ public final class IdsUtunSession implements AutoCloseable {
         STAGE3_IS_SETUP_OBSERVED,
         SOCKETPAIR_OTR_RX,
         SOCKETPAIR_UNKNOWN_RX,
-        ALLOY_MESSAGE_RX
+        ALLOY_MESSAGE_RX,
+        ALLOY_MESSAGE_TX,
+        ALLOY_APP_ACK_RX
     }
 
     public record Event(EventKind kind, String summary) {
@@ -415,6 +451,8 @@ public final class IdsUtunSession implements AutoCloseable {
     private final Map<String, DataLane> lanesByKey = new HashMap<>();
     private final Map<Integer, String> observedPeerStreamTopics = new HashMap<>();
     private final ArrayDeque<InboundAppMessage> inboundAppMessages = new ArrayDeque<>();
+    private final ArrayDeque<InboundAppAck> inboundAppAcks = new ArrayDeque<>();
+    private final Map<String, String> outboundOperationalTopicByUuid = new LinkedHashMap<>();
 
     private int nextLocalDataPort = FIRST_LOCAL_DATA_PORT;
     private long nextSocketPairSequence = 1L;
@@ -993,9 +1031,17 @@ public final class IdsUtunSession implements AutoCloseable {
         return inboundAppMessages.pollFirst();
     }
 
+    /** Returns and removes the next buffered inbound operational Alloy {@code AppAck}, or {@code null}. */
+    public synchronized InboundAppAck pollInboundAppAck() {
+        if (closed) {
+            return null;
+        }
+        return inboundAppAcks.pollFirst();
+    }
+
     /**
-     * Sends an operational Alloy {@code DataMessage} (e.g. {@code com.apple.private.alloy.otaupdate})
-     * on the matching ready Class-C/Class-D lane. Returns an empty {@link StepResult} if no ready lane exists.
+     * Sends an operational Alloy {@code DataMessage} (e.g. {@code com.apple.private.alloy.otaupdate}
+     * or {@code com.apple.private.alloy.health.sync.classc}) on the matching ready Class-C/Class-D lane.
      */
     public synchronized StepResult sendApplicationData(
             String topic,
@@ -1011,21 +1057,43 @@ public final class IdsUtunSession implements AutoCloseable {
         }
         DataLane lane = selectLaneForTopic(topic, findReadyClassCLane(), findReadyClassDLane());
         if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            events.add(new Event(
+                    EventKind.ALLOY_MESSAGE_TX,
+                    String.format(
+                            Locale.US,
+                            "topic=%s kind=data dropped=noReadyLane bytes=%d",
+                            topic,
+                            payload.length)));
             return new StepResult(outbound, events);
         }
         int extraFlags = expectsPeerResponse
                 ? (IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE | IdsSocketPairCodec.FLAG_WANTS_APP_ACK)
-                : 0;
+                : IdsSocketPairCodec.FLAG_WANTS_APP_ACK;
         String msgUuid = (customMessageUuid != null && !customMessageUuid.isBlank())
                 ? customMessageUuid
                 : UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        long seqBefore = nextSocketPairSequence;
+        recordOutboundOperationalTopic(msgUuid, topic);
         sendAlloyDataWithUuid(lane, topic, payload, extraFlags, msgUuid, outbound);
+        events.add(new Event(
+                EventKind.ALLOY_MESSAGE_TX,
+                String.format(
+                        Locale.US,
+                        "topic=%s kind=data lane=%s protClass=%s seq=%d flags=0x%02X bytes=%d utunPkts=%d otr=%s",
+                        topic,
+                        lane.name,
+                        protectionClassName(protectionClassForTopic(topic)),
+                        seqBefore,
+                        extraFlags,
+                        payload.length,
+                        outbound.size(),
+                        lane.peerUsesPlaintextOtrEnvelope)));
         return new StepResult(outbound, events);
     }
 
     /**
      * Sends an operational Alloy {@code ProtobufMessage} (e.g. {@code com.apple.private.alloy.findmylocaldevice})
-     * on the matching ready Class-C/Class-D lane. Returns an empty {@link StepResult} if no ready lane exists.
+     * on the matching ready Class-C/Class-D lane.
      */
     public synchronized StepResult sendApplicationProtobuf(
             String topic,
@@ -1043,6 +1111,14 @@ public final class IdsUtunSession implements AutoCloseable {
         }
         DataLane lane = selectLaneForTopic(topic, findReadyClassCLane(), findReadyClassDLane());
         if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            events.add(new Event(
+                    EventKind.ALLOY_MESSAGE_TX,
+                    String.format(
+                            Locale.US,
+                            "topic=%s kind=protobuf pbType=%d dropped=noReadyLane bytes=%d",
+                            topic,
+                            protobufType,
+                            payload.length)));
             return new StepResult(outbound, events);
         }
         int flags = expectsPeerResponse
@@ -1052,7 +1128,22 @@ public final class IdsUtunSession implements AutoCloseable {
         String msgUuid = (customMessageUuid != null && !customMessageUuid.isBlank())
                 ? customMessageUuid
                 : UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        recordOutboundOperationalTopic(msgUuid, topic);
         sendAlloyProtobuf(lane, topic, seq, flags, null, msgUuid, protobufType, response, payload, outbound);
+        events.add(new Event(
+                EventKind.ALLOY_MESSAGE_TX,
+                String.format(
+                        Locale.US,
+                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s seq=%d flags=0x%02X bytes=%d utunPkts=%d otr=%s",
+                        topic,
+                        protobufType,
+                        lane.name,
+                        protectionClassName(protectionClassForTopic(topic)),
+                        seq,
+                        flags,
+                        payload.length,
+                        outbound.size(),
+                        lane.peerUsesPlaintextOtrEnvelope)));
         return new StepResult(outbound, events);
     }
 
@@ -1275,6 +1366,13 @@ public final class IdsUtunSession implements AutoCloseable {
         return observedPeerIdsDeviceId;
     }
 
+    public synchronized byte[] copyPeerClassAPublicKey() {
+        if (closed || peerClassAPublicKey == null) {
+            return null;
+        }
+        return peerClassAPublicKey.clone();
+    }
+
     /** Encodes Watch's observed Class-D/C/A public keys for durable storage in {@code PairingSessionRecord.strategyExtension}. */
     public synchronized byte[] copyPeerIdsKeysExtension() {
         if (closed || peerClassDPublicKey == null) {
@@ -1355,6 +1453,8 @@ public final class IdsUtunSession implements AutoCloseable {
         while ((queuedApp = inboundAppMessages.pollFirst()) != null) {
             queuedApp.close();
         }
+        inboundAppAcks.clear();
+        outboundOperationalTopicByUuid.clear();
         if (localBluetoothAddressLe6 != null) {
             Arrays.fill(localBluetoothAddressLe6, (byte) 0);
         }
@@ -2729,6 +2829,12 @@ public final class IdsUtunSession implements AutoCloseable {
                         "status=" + reachabilityProbe.status() + " topic=" + topic));
             }
             String respId = appAck.peerResponseIdentifier;
+            if (!isOperationalAppTopic(topic) && respId != null && !respId.isBlank()) {
+                String correlatedTopic = outboundOperationalTopicByUuid.get(respId.toUpperCase(Locale.ROOT));
+                if (correlatedTopic != null) {
+                    topic = correlatedTopic;
+                }
+            }
             boolean matchedPairedSync = false;
             if (respId != null && pairedSyncStartedUuid != null && pairedSyncStartedUuid.equalsIgnoreCase(respId)) {
                 pairedSyncStartedAcknowledged = true;
@@ -2777,10 +2883,36 @@ public final class IdsUtunSession implements AutoCloseable {
                                 topic,
                                 appAck.streamId)));
             }
+            if (isOperationalAppTopic(topic)) {
+                events.add(new Event(
+                        EventKind.ALLOY_APP_ACK_RX,
+                        String.format(
+                                Locale.US,
+                                "lane=%s topic=%s streamId=%d hasResponseId=%s",
+                                lane.name,
+                                topic,
+                                appAck.streamId,
+                                respId != null && !respId.isBlank())));
+                if (respId != null && !respId.isBlank()) {
+                    if (inboundAppAcks.size() >= MAX_QUEUED_INBOUND_APP_MESSAGES) {
+                        inboundAppAcks.pollFirst();
+                    }
+                    inboundAppAcks.addLast(new InboundAppAck(topic, respId));
+                }
+            }
             return;
         }
         if (message instanceof IdsSocketPairCodec.ProtobufMessage pb) {
             String topic = resolveIncomingTopic(lane, pb, otrProtectionClass, outbound);
+            if (!isOperationalAppTopic(topic)
+                    && pb.peerResponseIdentifier != null
+                    && !pb.peerResponseIdentifier.isBlank()) {
+                String correlatedTopic = outboundOperationalTopicByUuid.get(
+                        pb.peerResponseIdentifier.toUpperCase(Locale.ROOT));
+                if (correlatedTopic != null) {
+                    topic = correlatedTopic;
+                }
+            }
             sendAckAndOptionalAppAck(lane, pb.sequence, pb.flags, pb.messageUuid, topic, alreadyAckedSequence, outbound);
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_RX,
@@ -2797,6 +2929,15 @@ public final class IdsUtunSession implements AutoCloseable {
         }
         if (message instanceof IdsSocketPairCodec.DataMessage data) {
             String topic = resolveIncomingTopic(lane, data, otrProtectionClass, outbound);
+            if (!isOperationalAppTopic(topic)
+                    && data.peerResponseIdentifier != null
+                    && !data.peerResponseIdentifier.isBlank()) {
+                String correlatedTopic = outboundOperationalTopicByUuid.get(
+                        data.peerResponseIdentifier.toUpperCase(Locale.ROOT));
+                if (correlatedTopic != null) {
+                    topic = correlatedTopic;
+                }
+            }
             sendAckAndOptionalAppAck(lane, data.sequence, data.flags, data.messageUuid, topic, alreadyAckedSequence, outbound);
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_RX,
@@ -3135,13 +3276,18 @@ public final class IdsUtunSession implements AutoCloseable {
             }
             return;
         }
-        if (IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)) {
+        if (IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
+                || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+                || isHealthSyncTopic(topic)) {
             enqueueInboundAppMessage(new InboundAppMessage(
                     topic,
                     false,
                     pb.protobufType,
+                    pb.response,
                     pb.peerResponseIdentifier,
                     pb.messageUuid,
+                    pb.streamId,
+                    pb.flags,
                     pb.payload));
         }
     }
@@ -3169,15 +3315,41 @@ public final class IdsUtunSession implements AutoCloseable {
             handleInboundWatchPropertiesDataMessage(data.payload, nowMs, outbound, events);
             return;
         }
-        if (SoftwareUpdateCodec.TOPIC.equals(topic)) {
+        if (SoftwareUpdateCodec.TOPIC.equals(topic) || isHealthSyncTopic(topic)) {
             enqueueInboundAppMessage(new InboundAppMessage(
                     topic,
                     true,
                     0,
+                    data.peerResponseIdentifier != null,
                     data.peerResponseIdentifier,
                     data.messageUuid,
+                    data.streamId,
+                    data.flags,
                     data.payload));
         }
+    }
+
+    private static boolean isHealthSyncTopic(String topic) {
+        return IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(topic)
+                || (topic != null && topic.startsWith("com.apple.private.alloy.health.sync"));
+    }
+
+    private static boolean isOperationalAppTopic(String topic) {
+        return SoftwareUpdateCodec.TOPIC.equals(topic)
+                || isHealthSyncTopic(topic)
+                || IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
+                || NanoSystemSettingsDiagnostics.TOPIC.equals(topic);
+    }
+
+    private void recordOutboundOperationalTopic(String msgUuid, String topic) {
+        if (msgUuid == null || msgUuid.isBlank() || !isOperationalAppTopic(topic)) {
+            return;
+        }
+        if (outboundOperationalTopicByUuid.size() >= MAX_QUEUED_INBOUND_APP_MESSAGES) {
+            String oldest = outboundOperationalTopicByUuid.keySet().iterator().next();
+            outboundOperationalTopicByUuid.remove(oldest);
+        }
+        outboundOperationalTopicByUuid.put(msgUuid.toUpperCase(Locale.ROOT), topic);
     }
 
     private void enqueueInboundAppMessage(InboundAppMessage msg) {
@@ -4963,7 +5135,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 || PbBridgeCodec.SERVICE.equals(topic)
                 || PairedSyncCodec.PREFERRED_SERVICE.equals(topic)
                 || SoftwareUpdateCodec.TOPIC.equals(topic)
-                || IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)) {
+                || IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
+                || isHealthSyncTopic(topic)) {
             return 1; // Class C
         }
         return 2; // Class D (including com.apple.private.alloy.preferencessync)

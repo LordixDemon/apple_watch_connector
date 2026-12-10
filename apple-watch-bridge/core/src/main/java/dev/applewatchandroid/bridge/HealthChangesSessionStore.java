@@ -18,7 +18,8 @@ final class HealthChangesSessionStore {
                  Phase phase, Integer remoteCode, int reportedAnchors) {
         State {
             if(pair==null || local==null || peer==null || local.equals(peer) || identity==null
-                    || identity.version()!=17 || identity.persistent()==null || identity.health()==null
+                    || !HealthSyncStateStore.isSupportedProtocolVersion(identity.version())
+                    || identity.persistent()==null || identity.health()==null
                     || session==null || message==null || message.version()!=4 || message.variant()!=2 || epoch==null
                     || !Double.isFinite(startDate) || startDate<=0 || deadline<=0 || phase==null
                     || reportedAnchors<0 || reportedAnchors>4096

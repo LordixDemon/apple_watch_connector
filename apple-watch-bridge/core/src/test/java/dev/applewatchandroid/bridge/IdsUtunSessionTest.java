@@ -3175,6 +3175,158 @@ public final class IdsUtunSessionTest {
         }
     }
 
+    @Test
+    public void routesLegacyHealthSyncAndOtaWithTxLogsAppAcksAndInboundFrames() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsUtunSession session = IdsUtunSession.create(
+                rng, UUID.randomUUID(), null, null, true, false, false, "16U569", 2, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 9600L);
+             Ipv6TcpStream watchUrgent = Ipv6TcpStream.active(zero, zero, 4150, 1025, 9700L);
+             IdsControlChannelCodec.StreamDecoder watchCtrlDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchDataDec = new IdsSocketPairCodec.StreamDecoder()) {
+
+            byte[] syn = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(syn, 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) {
+                }
+            }
+            byte[] watchHello = buildMinimalWatchOsHello("5.3", "16U569", "Watch3,4", 12);
+            for (byte[] seg : watchControl.send(frameControlPayload(watchHello))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                    feedWireAndDecodeControl(watchControl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                }
+            }
+            IdsControlChannelCodec.SetupChannelMessage setup = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                    IdsControlChannelCodec.PROTOCOL_TCP,
+                    4150,
+                    0,
+                    UUID.randomUUID().toString(),
+                    null,
+                    "localdelivery",
+                    "localdelivery",
+                    IdsUtunConnectionName.defaultPaired(
+                            IdsUtunConnectionName.PRIORITY_URGENT,
+                            IdsUtunConnectionName.PROTECTION_CLASS_C),
+                    null);
+            byte[] setupFramed = IdsControlChannelCodec.encodeFramed(setup);
+            setup.destroy();
+            for (byte[] seg : watchControl.send(setupFramed)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1120L)) {
+                    feedWireAndDecodeControl(watchControl, watchCtrlDec, s.outboundPayloads(), new ArrayList<>());
+                }
+            }
+            List<byte[]> dataOut = establishDataTcpAndSendWatchHandshake(session, watchUrgent, 1150L);
+            decodeSocketPairFromWire(watchUrgent, watchDataDec, dataOut);
+            assertTrue(session.classCReady());
+
+            // 1. Send Health Restore DataMessage on com.apple.private.alloy.health.sync.classc
+            byte[] healthReqPayload = AppleBinaryPropertyList.encode(java.util.Map.of(
+                    "ekd", new byte[]{1, 2, 3}, "sed", new byte[]{4, 5, 6}));
+            String healthUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            List<byte[]> healthTxWire;
+            try (IdsUtunSession.StepResult tx = session.sendApplicationData(
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE, healthReqPayload, healthUuid, true, 1200L)) {
+                healthTxWire = tx.outboundPayloads();
+                assertFalse(healthTxWire.isEmpty());
+                assertTrue("Health TX must emit ALLOY_MESSAGE_TX on Class-C",
+                        tx.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                                && e.summary().contains("topic=" + IdsApplicationRoute.HEALTH_SYNC_SERVICE)
+                                && e.summary().contains("protClass=C")));
+            }
+            List<IdsSocketPairCodec.Message> watchRxHealth = decodeSocketPairFromWire(watchUrgent, watchDataDec, healthTxWire);
+            IdsSocketPairCodec.DataMessage receivedHealth = watchRxHealth.stream()
+                    .filter(m -> m instanceof IdsSocketPairCodec.DataMessage)
+                    .map(m -> (IdsSocketPairCodec.DataMessage) m)
+                    .filter(d -> healthUuid.equals(d.messageUuid))
+                    .findFirst()
+                    .orElse(null);
+            assertNotNull(receivedHealth);
+            assertEquals(IdsApplicationRoute.HEALTH_SYNC_SERVICE, receivedHealth.topic);
+            assertTrue((receivedHealth.flags & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) != 0);
+
+            // 2. Watch sends AppAck even without inline topic and on an arbitrary streamId -> correlated by UUID!
+            IdsSocketPairCodec.AppAckMessage healthAck = new IdsSocketPairCodec.AppAckMessage(
+                    77L, 99, healthUuid, null);
+            byte[] healthAckWire = IdsSocketPairCodec.encodeAppAck(healthAck);
+            healthAck.destroy();
+            List<IdsUtunSession.Event> ackEvents = new ArrayList<>();
+            for (byte[] seg : watchUrgent.send(healthAckWire)) {
+                try (IdsUtunSession.StepResult rxStep = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1220L)) {
+                    ackEvents.addAll(rxStep.events());
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, rxStep.outboundPayloads());
+                }
+            }
+            assertTrue("Health AppAck must emit ALLOY_APP_ACK_RX",
+                    ackEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_APP_ACK_RX
+                            && e.summary().contains(IdsApplicationRoute.HEALTH_SYNC_SERVICE)));
+            IdsUtunSession.InboundAppAck polledAck = session.pollInboundAppAck();
+            assertNotNull(polledAck);
+            assertEquals(IdsApplicationRoute.HEALTH_SYNC_SERVICE, polledAck.topic());
+            assertEquals(healthUuid, polledAck.peerResponseIdentifier());
+
+            // 3. Watch sends encrypted Health reply -> buffered via pollInboundAppMessage
+            byte[] healthReplyPayload = AppleBinaryPropertyList.encode(java.util.Map.of(
+                    "ekd", new byte[]{7, 8, 9}, "sed", new byte[]{10, 11, 12}));
+            String watchMsgUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            IdsSocketPairCodec.DataMessage healthReply = new IdsSocketPairCodec.DataMessage(
+                    78L,
+                    receivedHealth.streamId,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC | IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                    healthUuid,
+                    watchMsgUuid,
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE,
+                    healthReplyPayload,
+                    null);
+            byte[] healthReplyWire = IdsSocketPairCodec.encodeData(healthReply);
+            healthReply.destroy();
+            for (byte[] seg : watchUrgent.send(healthReplyWire)) {
+                try (IdsUtunSession.StepResult rxStep = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1250L)) {
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, rxStep.outboundPayloads());
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage inHealth = session.pollInboundAppMessage()) {
+                assertNotNull(inHealth);
+                assertTrue(inHealth.isDataMessage());
+                assertTrue(inHealth.isResponse());
+                assertEquals(IdsApplicationRoute.HEALTH_SYNC_SERVICE, inHealth.topic());
+                assertEquals(healthUuid, inHealth.peerResponseIdentifier());
+                assertEquals(watchMsgUuid, inHealth.messageUuid());
+                assertArrayEquals(healthReplyPayload, inHealth.copyPayload());
+            }
+
+            // 4. Send one-way SoftwareUpdate AddClient -> still sets FLAG_WANTS_APP_ACK and logs ALLOY_MESSAGE_TX
+            byte[] addClientPayload = SoftwareUpdateCodec.request(SoftwareUpdateCodec.ADD_CLIENT, null);
+            String addClientUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            List<byte[]> addClientTxWire;
+            try (IdsUtunSession.StepResult tx = session.sendApplicationData(
+                    SoftwareUpdateCodec.TOPIC, addClientPayload, addClientUuid, false, 1300L)) {
+                addClientTxWire = tx.outboundPayloads();
+                assertTrue(tx.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                        && e.summary().contains("topic=" + SoftwareUpdateCodec.TOPIC)));
+            }
+            List<IdsSocketPairCodec.Message> watchRxOta = decodeSocketPairFromWire(watchUrgent, watchDataDec, addClientTxWire);
+            IdsSocketPairCodec.DataMessage rxAddClient = watchRxOta.stream()
+                    .filter(m -> m instanceof IdsSocketPairCodec.DataMessage)
+                    .map(m -> (IdsSocketPairCodec.DataMessage) m)
+                    .filter(d -> addClientUuid.equals(d.messageUuid))
+                    .findFirst()
+                    .orElse(null);
+            assertNotNull(rxAddClient);
+            assertTrue((rxAddClient.flags & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) != 0);
+            assertEquals(0, rxAddClient.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE);
+        }
+    }
+
     private static IdsControlChannelCrypto controlCryptoFor(
             IdsMessageProtectionIdentity identity, SecureRandom rng) {
         return new IdsControlChannelCrypto() {

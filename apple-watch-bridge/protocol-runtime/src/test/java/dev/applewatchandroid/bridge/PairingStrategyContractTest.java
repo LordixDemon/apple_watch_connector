@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -550,6 +551,207 @@ public final class PairingStrategyContractTest {
             base.destroy();
             activated.destroy();
             Arrays.fill(bond, (byte) 0);
+            if (previousFilesProp == null) {
+                System.clearProperty("watch.files");
+            } else {
+                System.setProperty("watch.files", previousFilesProp);
+            }
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tempFiles)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    @Test
+    public void legacyOperationalUiPortBootstrapsHealthSendsAddClientAndLogsScanTxAndAppAcks() throws Exception {
+        String previousFilesProp = System.getProperty("watch.files");
+        java.nio.file.Path tempFiles = java.nio.file.Files.createTempDirectory("legacy-op-health-ota-");
+        System.setProperty("watch.files", tempFiles.toString());
+        SecureRandom rng = new SecureRandom();
+        byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC8};
+        byte[] bond = BluetoothBondSecretRecord.encode(
+                1, LOCAL_ADDR, 1, peerAddr, 1, peerAddr, randomBytes(16), randomBytes(16), randomBytes(16), 16);
+        byte[] genUuid = randomBytes(16);
+        String localIdsUuid = UUID.randomUUID().toString();
+        String peerIdsUuid = UUID.randomUUID().toString();
+        String nrUuid = UUID.randomUUID().toString();
+        IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+        IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+        byte[] peerKeysExt = LegacyIdsPeerKeysCodec.encode(
+                watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(), peerIdsUuid);
+        PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                genUuid,
+                PairingStrategyId.SEQUENTIAL_S2,
+                IdsLinkKind.IDS_BT_LINK,
+                bond,
+                true,
+                0,
+                new byte[8],
+                "Apple Watch",
+                "16U569",
+                "Watch3,4",
+                UUID.randomUUID().toString(), // bluetoothCbUuid
+                nrUuid,
+                localIdsUuid,
+                peerKeysExt);
+        PairingSessionRecord activated = base.withLegacyProgress(
+                PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                IdsLinkKind.IDS_BT_LINK,
+                "Watch3,4",
+                "16U569",
+                peerKeysExt);
+        String pairId = OperationalSessionPolicy.pairingId(activated);
+        try {
+            FakeBluetoothController controller = new FakeBluetoothController();
+            BlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(16);
+            StringBuilder captured = new StringBuilder();
+            HalTransportSession session = new HalTransportSession(
+                    controller,
+                    new AtomicBoolean(false),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    outbound,
+                    false,
+                    pairId);
+            System.setOut(new PrintStream(new LineDispatchOutputStream(line -> {
+                synchronized (captured) {
+                    captured.append(line).append('\n');
+                }
+            }), true, StandardCharsets.UTF_8));
+
+            dev.applewatchandroid.bridge.strategy.UiPromptPort port = HalHciTransportAdapter.uiPromptPort(session);
+            assertTrue(port.publishOperationalIdsReady(activated, "Watch3,4", "5.3", "16U569", null));
+
+            String afterReady;
+            synchronized (captured) {
+                afterReady = captured.toString();
+            }
+            assertTrue("Must emit BRIDGE_HEALTH_PEER_V1 for legacy S2 Health bootstrap",
+                    afterReady.contains(HealthPeerIdentityCodec.PREFIX));
+            assertTrue("Must emit BRIDGE_HEALTH_REGISTRY_V1 for Watch3,4/16U569",
+                    afterReady.contains(HealthRegistryObservationCodec.PREFIX));
+            assertTrue("Must log legacy Health bootstrap with protoVer=10",
+                    afterReady.contains("HEALTH bootstrap published: product=Watch3,4 build=16U569 protoVer=10"));
+
+            // Extract operational epoch from emitted BRIDGE_HEALTH_PEER_V1
+            UUID epoch = null;
+            for (String line : afterReady.split("\n")) {
+                if (line.startsWith(HealthPeerIdentityCodec.PREFIX)) {
+                    byte[] peerBytes = BridgeBase64.decode(
+                            line.substring(HealthPeerIdentityCodec.PREFIX.length()), BridgeBase64.NO_WRAP);
+                    try (var decodedPeer = HealthPeerIdentityCodec.decode(peerBytes)) {
+                        epoch = decodedPeer.epoch;
+                    }
+                    break;
+                }
+            }
+            assertNotNull("Epoch must be decoded from BRIDGE_HEALTH_PEER_V1", epoch);
+
+            // 1. Poll initial UPDATE_QUERY, then UPDATE_ADD_CLIENT
+            try (var queryEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull(queryEnv);
+                assertEquals(SoftwareUpdateCodec.TOPIC, queryEnv.topic());
+                assertTrue(queryEnv.expectsPeerResponse());
+                assertEquals("QueryManagerState", SoftwareUpdateCodec.message(queryEnv.copyPayload()).get("MessageType"));
+            }
+            try (var addClientEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("AddClient registration must be queued after UPDATE_QUERY", addClientEnv);
+                assertEquals(SoftwareUpdateCodec.TOPIC, addClientEnv.topic());
+                assertFalse("AddClient is one-way", addClientEnv.expectsPeerResponse());
+                assertEquals("AddClient", SoftwareUpdateCodec.message(addClientEnv.copyPayload()).get("MessageType"));
+            }
+
+            // 2. Queue UPDATE_SCAN, verify TX log, deliver AppAck, deliver correlated empty scan reply
+            outbound.offer(new ProtocolHost.OutboundAppMessage(
+                    SoftwareUpdateCodec.TOPIC,
+                    0,
+                    "UPDATE_SCAN".getBytes(StandardCharsets.US_ASCII),
+                    true));
+            String scanUuid;
+            try (var scanEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull(scanEnv);
+                assertEquals(SoftwareUpdateCodec.TOPIC, scanEnv.topic());
+                assertEquals("ScanForUpdates", SoftwareUpdateCodec.message(scanEnv.copyPayload()).get("MessageType"));
+                scanUuid = scanEnv.messageUuid();
+            }
+            port.deliverOperationalAppAck(SoftwareUpdateCodec.TOPIC, scanUuid);
+            byte[] nilArchive = AppleBinaryPropertyList.encode(java.util.Map.of(
+                    "$archiver", "NSKeyedArchiver", "$version", 100000L,
+                    "$objects", java.util.List.of("$null",
+                            java.util.Map.of("$class", new AppleBinaryPropertyList.Uid(2)),
+                            java.util.Map.of("$classname", "NSNull", "$classes", java.util.List.of("NSNull", "NSObject"))),
+                    "$top", java.util.Map.of("root", new AppleBinaryPropertyList.Uid(1))));
+            byte[] scanReply = AppleBinaryPropertyList.encode(java.util.Map.of(
+                    "Descriptor", nilArchive, "Error", nilArchive));
+            port.deliverOperationalInboundMessage(SoftwareUpdateCodec.TOPIC, true, 0, scanUuid, scanReply);
+
+            // 3. Queue encrypted Health outbound message, verify IDS_QUEUED + APP_ACK_RECEIVED + inbound BRIDGE_HEALTH_DATA_V1
+            UUID healthMsgId = UUID.randomUUID();
+            byte[] encryptedReq = phoneId.encryptClassA(new byte[]{1, 0, 0}, watchId.publicClassA(), rng);
+            var healthHeader = new HealthOutboundIpcCodec.Header(
+                    UUID.fromString(pairId),
+                    UUID.fromString(localIdsUuid),
+                    UUID.fromString(peerIdsUuid),
+                    epoch,
+                    healthMsgId,
+                    BridgeClock.elapsedRealtime() + 60_000L);
+            outbound.offer(new ProtocolHost.OutboundAppMessage(
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE, 1, encryptedReq, true, null, healthHeader));
+            String healthWireUuid;
+            try (var healthEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("Health outbound frame must be polled for legacy S2", healthEnv);
+                assertEquals(IdsApplicationRoute.HEALTH_SYNC_SERVICE, healthEnv.topic());
+                assertTrue(healthEnv.isDataMessage());
+                assertArrayEquals(encryptedReq, healthEnv.copyPayload());
+                healthWireUuid = healthEnv.messageUuid();
+            }
+            port.deliverOperationalAppAck(IdsApplicationRoute.HEALTH_SYNC_SERVICE, healthWireUuid);
+
+            byte[] encryptedReply = watchId.encryptClassA(new byte[]{1, 0}, phoneId.publicClassA(), rng);
+            port.deliverOperationalInboundMessage(
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE,
+                    true,
+                    0,
+                    true,
+                    healthWireUuid,
+                    UUID.randomUUID().toString(),
+                    4,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    encryptedReply);
+            port.publishOperationalIdsDown();
+
+            String allLogs;
+            synchronized (captured) {
+                allLogs = captured.toString();
+            }
+            assertTrue("Must log SOFTWARE UPDATE TX for UPDATE_SCAN",
+                    allLogs.contains("SOFTWARE UPDATE TX (legacy S2): command=UPDATE_SCAN"));
+            assertTrue("Must log SOFTWARE UPDATE APP ACK RX",
+                    allLogs.contains("SOFTWARE UPDATE APP ACK RX (legacy S2):"));
+            assertTrue("Correlated scan reply must mark scanCompleted=true",
+                    allLogs.contains("\"scanCompleted\":true"));
+            assertTrue("Health outbound must emit HEALTH SEND IDS queued (legacy S2)",
+                    allLogs.contains("HEALTH SEND IDS queued (legacy S2):"));
+            assertTrue("Health outbound must emit status IPC receipt",
+                    allLogs.contains(HealthOutboundIpcCodec.STATUS_PREFIX));
+            assertTrue("Health AppAck must emit HEALTH SEND APP ACK RX (legacy S2)",
+                    allLogs.contains("HEALTH SEND APP ACK RX (legacy S2):"));
+            assertTrue("Inbound Health frame must emit BRIDGE_HEALTH_DATA_V1",
+                    allLogs.contains(HealthDataEventCodec.PREFIX));
+            assertTrue("Inbound Health frame must log HEALTH DATA RX (legacy S2)",
+                    allLogs.contains("HEALTH DATA RX (legacy S2):"));
+        } finally {
+            System.setOut(previousOut);
+            watchId.close();
+            phoneId.close();
+            base.destroy();
+            activated.destroy();
+            Arrays.fill(bond, (byte) 0);
+            Arrays.fill(peerKeysExt, (byte) 0);
             if (previousFilesProp == null) {
                 System.clearProperty("watch.files");
             } else {

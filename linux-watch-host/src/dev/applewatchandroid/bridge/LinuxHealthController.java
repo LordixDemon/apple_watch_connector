@@ -322,9 +322,17 @@ final class LinuxHealthController implements AutoCloseable {
     }
 
     private void pullNow(boolean manual) {
-        if (stop.get() || currentEpoch == null || peerEpoch == null || registryObservation == null) return;
+        if (stop.get() || currentEpoch == null || peerEpoch == null || registryObservation == null) {
+            if (manual) {
+                ProtocolHost.log("LINUX HEALTH manual pull skipped: transport/peer not ready (epoch="
+                        + (currentEpoch != null) + " peerKey=" + (peerEpoch != null)
+                        + " registry=" + (registryObservation != null) + ").");
+            }
+            return;
+        }
         long now = System.currentTimeMillis();
         if (manual && (now - lastPullAtMs) < MIN_PULL_GAP_MS) {
+            ProtocolHost.log("LINUX HEALTH manual pull throttled; requesting device about only.");
             requestDeviceAbout();
             return;
         }
@@ -337,10 +345,11 @@ final class LinuxHealthController implements AutoCloseable {
                 continuationHopsRemaining = MAX_CONTINUATION_HOPS;
                 sendChangesPull(ctx, profile, false);
             } else {
-                beginInitialHealthRestore();
+                beginInitialHealthRestore(manual);
             }
         } catch (Exception e) {
-            ProtocolHost.log("LINUX HEALTH pull skipped: " + e.getClass().getSimpleName());
+            ProtocolHost.log("LINUX HEALTH pull skipped: " + e.getClass().getSimpleName()
+                    + " (" + safeReason(e.getMessage()) + ")");
         }
     }
 
@@ -351,12 +360,29 @@ final class LinuxHealthController implements AutoCloseable {
             record = PairingSessionRecord.parse(bytes);
             String id = OperationalSessionPolicy.pairingId(record);
             OperationalSessionPolicy.requireMatchingActivatedPair(record, id);
+            String peerIdsId = record.peerIdsDeviceId();
+            if (peerIdsId == null || peerIdsId.isBlank()) {
+                byte[] ext = record.strategyExtension();
+                try (LegacyIdsPeerKeysCodec.PeerKeys savedKeys = LegacyIdsPeerKeysCodec.decodeOrNull(ext)) {
+                    if (savedKeys != null) {
+                        peerIdsId = savedKeys.peerIdsDeviceId();
+                    }
+                } finally {
+                    wipe(ext);
+                }
+            }
+            String peerBuild = record.peerBuildVersion();
+            if ((peerBuild == null || !peerBuild.matches("[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?"))
+                    && registryObservation != null
+                    && registryObservation.build() != null) {
+                peerBuild = registryObservation.build();
+            }
             return new HealthContext(
                     UUID.fromString(id),
                     UUID.fromString(record.localIdsDeviceUuid()),
-                    UUID.fromString(record.peerIdsDeviceId()),
+                    UUID.fromString(peerIdsId),
                     UUID.fromString(record.nrUuid()),
-                    record.peerBuildVersion());
+                    peerBuild);
         } finally {
             if (record != null) record.destroy();
             Arrays.fill(bytes, (byte) 0);
@@ -382,7 +408,8 @@ final class LinuxHealthController implements AutoCloseable {
             beginInitialHealthRestore();
         } catch (Exception e) {
             lastEvent = "PEER_REJECTED:" + e.getClass().getSimpleName();
-            ProtocolHost.log("LINUX HEALTH peer identity rejected: " + e.getClass().getSimpleName());
+            ProtocolHost.log("LINUX HEALTH peer identity rejected: "
+                    + e.getClass().getSimpleName() + " (" + safeReason(e.getMessage()) + ")");
             writeSnapshotQuietly();
         } finally { wipe(bytes); }
     }
@@ -408,12 +435,17 @@ final class LinuxHealthController implements AutoCloseable {
             beginInitialHealthRestore();
         } catch (Exception e) {
             lastEvent = "REGISTRY_REJECTED:" + e.getClass().getSimpleName();
-            ProtocolHost.log("LINUX HEALTH registry observation rejected: " + e.getClass().getSimpleName());
+            ProtocolHost.log("LINUX HEALTH registry observation rejected: "
+                    + e.getClass().getSimpleName() + " (" + safeReason(e.getMessage()) + ")");
             writeSnapshotQuietly();
         } finally { wipe(frame); }
     }
 
     private void beginInitialHealthRestore() {
+        beginInitialHealthRestore(false);
+    }
+
+    private void beginInitialHealthRestore(boolean allowRetryInSameEpoch) {
         byte[] peerKey = null, plaintext = null, encrypted = null;
         try {
             if (stop.get() || currentEpoch == null || peerEpoch == null || registryObservation == null) return;
@@ -434,13 +466,21 @@ final class LinuxHealthController implements AutoCloseable {
                 sendChangesPull(ctx, existing, false);
                 return;
             }
-            if (existing.epoch() != null && existing.epoch().equals(currentEpoch)) {
+            boolean sameEpoch = existing.epoch() != null && existing.epoch().equals(currentEpoch);
+            if (sameEpoch && (!allowRetryInSameEpoch || existing.pending())) {
+                if (allowRetryInSameEpoch) {
+                    ProtocolHost.log("LINUX HEALTH initial Restore already " + existing.phase()
+                            + " in current epoch; awaiting Watch response.");
+                }
                 writeSnapshotQuietly();
                 return;
             }
             long deadline = BridgeClock.elapsedRealtime() + 60_000L;
-            var prepared = syncStore.prepare(
-                    ctx.pair, ctx.local, ctx.peer, currentEpoch, deadline, UUID.randomUUID(), UUID.randomUUID());
+            var prepared = sameEpoch
+                    ? syncStore.prepareRetry(
+                            ctx.pair, ctx.local, ctx.peer, currentEpoch, deadline, UUID.randomUUID(), UUID.randomUUID())
+                    : syncStore.prepare(
+                            ctx.pair, ctx.local, ctx.peer, currentEpoch, deadline, UUID.randomUUID(), UUID.randomUUID());
             restorePhase = prepared.phase().name();
             plaintext = NativeHealthInitialRestoreCodec.encode(prepared);
             encrypted = identityStore.encryptHealthData(plaintext, peerKey);
@@ -450,11 +490,15 @@ final class LinuxHealthController implements AutoCloseable {
                     IdsApplicationRoute.HEALTH_SYNC_SERVICE, 1, encrypted, true, null, header);
             boolean queued = ProtocolHost.offerOutbound(outbound, outgoing);
             lastEvent = queued ? "RESTORE_QUEUED" : "RESTORE_QUEUE_FULL";
-            ProtocolHost.log("LINUX HEALTH initial Restore queued=" + queued + " product=" + binding.product() + " build=" + binding.build());
+            ProtocolHost.log("LINUX HEALTH initial Restore queued=" + queued
+                    + " product=" + binding.product()
+                    + " build=" + binding.build()
+                    + " protoVer=" + prepared.version());
             writeSnapshotQuietly();
         } catch (Exception e) {
             lastEvent = "RESTORE_ERR:" + e.getClass().getSimpleName() + ":" + safeReason(e.getMessage());
-            ProtocolHost.log("LINUX HEALTH initial Restore unavailable: " + e.getClass().getSimpleName());
+            ProtocolHost.log("LINUX HEALTH initial Restore unavailable: "
+                    + e.getClass().getSimpleName() + " (" + safeReason(e.getMessage()) + ")");
             writeSnapshotQuietly();
         } finally { wipe(peerKey); wipe(plaintext); wipe(encrypted); }
     }
@@ -560,8 +604,10 @@ final class LinuxHealthController implements AutoCloseable {
                 plaintext = identityStore.decryptHealthData(encrypted, peerKey);
                 try (var nativeFrame = NativeHealthSyncCodec.decodePlaintext(plaintext, event.responseTo != null)) {
                     lastEvent = "FRAME:" + NativeHealthSyncCodec.messageName(nativeFrame.messageId) + ":resp=" + nativeFrame.response;
+                    Integer observedProtoVer = null;
                     if (nativeFrame.messageId == 1 || nativeFrame.messageId == 2 || nativeFrame.messageId == 7) {
                         try (var envelope = nativeFrame.envelope()) {
+                            observedProtoVer = envelope.version;
                             var identity = envelope.requireIdentity();
                             try (var restore = envelope.restore()) {
                                 if (restore != null && nativeFrame.messageId == 1 && nativeFrame.response) {
@@ -571,7 +617,8 @@ final class LinuxHealthController implements AutoCloseable {
                                             BridgeClock.elapsedRealtime(), identity, header);
                                     restorePhase = state.phase().name();
                                     cacheDirty = true;
-                                    ProtocolHost.log("LINUX HEALTH Restore response phase=" + restorePhase + " status=" + header.status());
+                                    ProtocolHost.log("LINUX HEALTH Restore response phase=" + restorePhase
+                                            + " status=" + header.status() + " protoVer=" + identity.version());
                                     if (state.phase() == HealthSyncStateStore.Phase.REMOTE_FINISHED) {
                                         ensurePeriodicPullScheduled();
                                         continuationHopsRemaining = MAX_CONTINUATION_HOPS;
@@ -602,6 +649,8 @@ final class LinuxHealthController implements AutoCloseable {
                         }
                     }
                     ProtocolHost.log("LINUX HEALTH decoded frame=" + nativeFrame.messageId
+                            + " resp=" + nativeFrame.response
+                            + (observedProtoVer != null ? " protoVer=" + observedProtoVer : "")
                             + " qty=" + quantitySamples + " cat=" + categorySamples
                             + " workouts=" + workoutSamples + " cache=" + activityCacheSamples
                             + " ecg=" + ecgSamplesCount + " routes=" + routeSamplesCount
@@ -612,7 +661,8 @@ final class LinuxHealthController implements AutoCloseable {
             writeSnapshotQuietly();
         } catch (Exception e) {
             lastEvent = "DATA_ERR:" + e.getClass().getSimpleName();
-            ProtocolHost.log("LINUX HEALTH data decode failed: " + e.getClass().getSimpleName());
+            ProtocolHost.log("LINUX HEALTH data decode failed: "
+                    + e.getClass().getSimpleName() + " (" + safeReason(e.getMessage()) + ")");
             writeSnapshotQuietly();
         } finally {
             wipe(frameBytes);

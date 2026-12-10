@@ -42,7 +42,7 @@ final class NativeHealthObjectCodec {
         return switch(type) {
             case 10 -> NativeHealthChangesCodec.Schema.SOURCE;
             case 12 -> NativeHealthChangesCodec.Schema.DEVICE;
-            case 1,2,3 -> NativeHealthChangesCodec.Schema.OBJECT_COLLECTION;
+            case 1,2,3,4,18,19 -> NativeHealthChangesCodec.Schema.OBJECT_COLLECTION;
             case 16,17 -> NativeHealthChangesCodec.Schema.DOMAIN_DICTIONARY;
             default -> null;
         };
