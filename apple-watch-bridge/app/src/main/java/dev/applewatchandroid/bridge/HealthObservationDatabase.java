@@ -543,7 +543,7 @@ final class HealthObservationDatabase {
     }
 
     private static void validateScope(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity) {
-        if (pair == null || local == null || peer == null || identity == null || identity.version() != 17
+        if (pair == null || local == null || peer == null || identity == null || !HealthSyncStateStore.isSupportedProtocolVersion(identity.version())
                 || identity.persistent() == null || identity.health() == null || local.equals(peer))
             throw new IllegalArgumentException("Unsupported Health observation scope");
     }

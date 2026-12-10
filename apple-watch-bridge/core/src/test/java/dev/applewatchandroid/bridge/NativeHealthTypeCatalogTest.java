@@ -35,4 +35,10 @@ public final class NativeHealthTypeCatalogTest {
         for(String build:new String[]{null,"","23S304","23S303 "})
             assertNull(NativeHealthTypeCatalog.lookup(build,5L));
     }
+    @Test public void watchOs10CatalogHidesSlotsThatWereStillReserved() {
+        assertNotNull(NativeHealthTypeCatalog.lookup("21S71",5L));
+        for(long reserved:new long[]{254,275,276,285,292,293,294}) {
+            assertNull(NativeHealthTypeCatalog.lookup("21S71",reserved));
+        }
+    }
 }

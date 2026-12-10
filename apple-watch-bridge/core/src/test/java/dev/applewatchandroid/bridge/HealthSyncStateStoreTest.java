@@ -52,6 +52,16 @@ public final class HealthSyncStateStoreTest {
         assertEquals(NATIVE,w713.persistent());
         assertNotNull(NativeHealthTypeCatalog.lookup("23S620",5L));
     }
+    @Test public void watchOs1011UsesProtocolVersion15AndKeepsItsExistingIdentity() throws Exception {
+        var store=new HealthSyncStateStore(Files.createTempDirectory("health-watchos10"));
+        java.util.function.Supplier<UUID> unused=()->{fail("Generated before validating profile");return null;};
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,9","21S71",unused));
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","21S72",unused));
+        var state=store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","21S71",()->HEALTH);
+        assertEquals(15,state.identity().version());
+        assertEquals(state,store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","21S71",unused));
+        assertThrows(java.io.IOException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,5","23S303",unused));
+    }
     @Test public void corruptOversizedSymlinkAndTruncatedFilesNeverRegenerate() throws Exception {
         for(int kind=0;kind<4;kind++) {
             Path root=Files.createTempDirectory("health-corrupt"),file=root.resolve(PAIR+".state");var store=new HealthSyncStateStore(root);

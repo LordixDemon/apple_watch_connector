@@ -53,13 +53,16 @@ final class HealthSyncStateStore {
     );
 
     static boolean isSupportedProtocolVersion(int version) {
-        return version == 10 || version == 17;
+        return version == 10 || version == 15 || version == 17;
     }
 
     /** Exact Apple HKSyncProtocolVersion verified from HealthKit.HKSyncProtocolVersionToString. */
     static int protocolVersionForBuild(String build) {
         if ("23S303".equals(build) || NativeHealthTypeCatalog.BUILD_23S620.equals(build)) {
             return 17;
+        }
+        if (NativeHealthTypeCatalog.BUILD_21S71.equals(build)) {
+            return 15;
         }
         if (NativeHealthTypeCatalog.isLegacyWatchOs53Build(build)) {
             return 10; // iOS 12.2-12.4 / watchOS 5.2-5.3 (e.g. 16U569)
@@ -68,6 +71,9 @@ final class HealthSyncStateStore {
     }
 
     static boolean isSupportedProfile(String product, String build) {
+        if (NativeHealthTypeCatalog.BUILD_21S71.equals(build)) {
+            return "Watch5,10".equals(product);
+        }
         if ("23S303".equals(build)) {
             return "Watch7,5".equals(product);
         }
@@ -88,7 +94,8 @@ final class HealthSyncStateStore {
                 throw new IllegalArgumentException("Unsupported Health profile");
             State existing=read(pair,local,peer);
             if(existing!=null) {
-                if(!existing.registry.equals(nativePairing))throw new IOException("Native Health registry binding changed");
+                if(!existing.registry.equals(nativePairing) || existing.version()!=version)
+                    throw new IOException("Native Health profile binding changed");
                 return existing;
             }
             // Native first-store persistent fallback is hd_pairingID; database UUID has its own lifetime.

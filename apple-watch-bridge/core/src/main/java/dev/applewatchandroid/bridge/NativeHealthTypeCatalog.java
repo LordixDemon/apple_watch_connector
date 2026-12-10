@@ -3,6 +3,7 @@ package dev.applewatchandroid.bridge;
 /** Generated from Watch7,5 23S303 HealthKit; type/unit schema, not grants or support. */
 final class NativeHealthTypeCatalog {
     static final String BUILD="23S303";
+    static final String BUILD_21S71="21S71";
     static final String BUILD_23S620="23S620";
     static final String BUILD_16U569="16U569";
     static final long CODE_BMI=0L;
@@ -84,11 +85,17 @@ final class NativeHealthTypeCatalog {
         return build != null && build.matches("16U[0-9]{3,4}");
     }
     static boolean isSupportedBuild(String build) {
-        return BUILD.equals(build) || BUILD_23S620.equals(build) || isLegacyWatchOs53Build(build);
+        return BUILD.equals(build) || BUILD_23S620.equals(build) || BUILD_21S71.equals(build) || isLegacyWatchOs53Build(build);
     }
     /** Preserve full-width code; holes/foreign builds are unknown, never narrowed or defaulted. */
     static Definition lookup(String build,Long code) {
         if(!isSupportedBuild(build) || code==null || code<0 || code>=TYPES.length)return null;
+        if(BUILD_21S71.equals(build)) {
+            // watchOS 10.1.1 21S71: exact 294-entry arm64_32 table; all 245 defined records
+            // equal the shared definitions. These slots were still reserved there.
+            // Native table SHA256: fa3ece6c24d0edea218f0de826277511d3dd07683c464c125c2414bac30658d2.
+            if(code>=294 || code==254 || code==275 || code==276 || code==285 || code==292 || code==293)return null;
+        }
         return TYPES[code.intValue()];
     }
     private static final Definition[] TYPES=new Definition[342];
