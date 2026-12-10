@@ -171,7 +171,9 @@ final class HalTransportSession {
             int status = initializationStatus.get();
             if (status == BluetoothController.SUCCESS) {
                 initializedByUs = true;
-                log("HAL INITIALIZED: exclusive controller ownership confirmed.");
+                log(hci.sharesController()
+                        ? "HAL INITIALIZED: logical Watch controller attached; Android Bluetooth retained."
+                        : "HAL INITIALIZED: exclusive controller ownership confirmed.");
                 return;
             }
             if (status == BluetoothController.ALREADY_INITIALIZED && attempt < maxAttempts) {
@@ -238,7 +240,7 @@ final class HalTransportSession {
                 new byte[0]);
         int leAclDataLength =
                 HciCodec.parseLeAclDataPacketLength(leBufferSize);
-        int classicAclPackets = HciCodec.parseAclDataPacketCount(classicBufferSize);
+        int classicAclPackets = HciCodec.parseAclDataPacketCount(classicBufferSize, hci.sharesController());
         int leAclPackets = HciCodec.parseLeAclDataPacketCount(leBufferSize);
         maximumAclDataLength = leAclPackets == 0
                 ? classicAclDataLength

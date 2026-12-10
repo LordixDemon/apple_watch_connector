@@ -20,6 +20,13 @@ final class PairedWatchReconnectFlow {
     private static final long DIRECT_CONNECT_TIMEOUT_MS = 2_500L;
     private static final long FULL_SCAN_TIMEOUT_MS = 30_000L;
     private static final long PRE_ENCRYPT_SETTLE_MS = 25L;
+    /**
+     * The root shared-HCI broker grants the Watch the controller's initiator
+     * for about 3 s per attempt, then cancels so Android's background
+     * connections continue; each attempt waits slightly longer than that.
+     */
+    private static final long SHARED_DIRECT_ATTEMPT_MS = 5_000L;
+    private static final long SHARED_RETRY_PAUSE_MS = 250L;
 
     private final HalTransportSession session;
     private final NormalLinkLifecycleManager normalLink;
@@ -97,7 +104,11 @@ final class PairedWatchReconnectFlow {
         session.connectionHandle = -1;
 
         int ownAddressType = session.localIdentity.addressType();
-        boolean preferScanFirst = targetAddressType == 1 && hasPeerIrk();
+        if (session.hci.sharesController()) {
+            connectThroughSharedController(targetAddress, targetAddressType, ownAddressType);
+        }
+        boolean preferScanFirst = !session.hci.sharesController()
+                && targetAddressType == 1 && hasPeerIrk();
         if (preferScanFirst) {
             tryScanAndConnect(ownAddressType, FAST_IRK_SCAN_TIMEOUT_MS, true);
         }
@@ -832,6 +843,50 @@ final class PairedWatchReconnectFlow {
         } finally {
             HalTransportSession.wipe(offerPdu);
         }
+    }
+
+    /**
+     * Shared-HCI reconnect: Android owns scanning and advertising on the
+     * physical controller, so the Watch session never scans. It issues a legacy
+     * directed LE Create Connection to the bonded peer; the broker turns that
+     * into an extended create through the controller resolving list (the Watch
+     * entry is installed at server bootstrap) and reports a legacy connection
+     * complete carrying this target address.
+     */
+    private void connectThroughSharedController(
+            byte[] targetAddress,
+            int targetAddressType,
+            int ownAddressType) throws Exception {
+        if (targetAddress == null || (targetAddressType != 0 && targetAddressType != 1)) {
+            throw new HostException("Shared controller reconnect requires the saved Watch address");
+        }
+        long deadline = BridgeClock.elapsedRealtime() + FULL_SCAN_TIMEOUT_MS;
+        String lastFailure = "no attempt";
+        int attempts = 0;
+        while (session.connectionHandle == -1 && BridgeClock.elapsedRealtime() < deadline) {
+            session.checkStop();
+            attempts++;
+            session.resetObservedLeLinkState();
+            try {
+                session.createPending = true;
+                session.sendCommandStatus(
+                        HciCodec.OPCODE_LE_CREATE_CONNECTION,
+                        HciCodec.buildLeCreateConnectionParameters(
+                                targetAddress, targetAddressType, ownAddressType));
+                HciCodec.LeConnectionComplete connection = normalLink.awaitConnectionComplete(
+                        targetAddress, targetAddressType, SHARED_DIRECT_ATTEMPT_MS);
+                recordLeConnection(connection, "SHARED CONTROLLER PAIRED LE ACL CONNECTED");
+                return;
+            } catch (HalTransportSession.StopRequested stopped) {
+                throw stopped;
+            } catch (HostException attemptFailed) {
+                session.createPending = false;
+                lastFailure = safeMessage(attemptFailed);
+                BridgeClock.sleep(SHARED_RETRY_PAUSE_MS);
+            }
+        }
+        throw new HostException("Shared controller reconnect did not connect after "
+                + attempts + " directed attempt(s): " + lastFailure);
     }
 
     private boolean hasPeerIrk() {

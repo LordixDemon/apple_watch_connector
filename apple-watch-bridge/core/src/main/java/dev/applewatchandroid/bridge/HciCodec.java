@@ -228,12 +228,20 @@ final class HciCodec {
     }
 
     static int parseAclDataPacketCount(CommandComplete complete) {
+        return parseAclDataPacketCount(complete, false);
+    }
+
+    /**
+     * A logical shared-HCI client may be granted zero BR/EDR buffers when the
+     * controller has a dedicated LE pool, so {@code allowZero} skips that check.
+     */
+    static int parseAclDataPacketCount(CommandComplete complete, boolean allowZero) {
         parseAclDataPacketLength(complete);
         if (complete.returnParameters.length != 8) {
             throw new IllegalArgumentException("Truncated HCI Read Buffer Size response");
         }
         int count = le16(complete.returnParameters, 4);
-        if (count == 0) throw new IllegalArgumentException("Controller has no ACL buffers");
+        if (count == 0 && !allowZero) throw new IllegalArgumentException("Controller has no ACL buffers");
         return count;
     }
 
