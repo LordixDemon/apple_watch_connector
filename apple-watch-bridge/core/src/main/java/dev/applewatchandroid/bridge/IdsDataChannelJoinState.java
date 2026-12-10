@@ -120,6 +120,12 @@ final class IdsDataChannelJoinState<T>
         return pendingSetups.size();
     }
 
+    synchronized void forgetSetup(IdsServiceConnectorName key) {
+        requireUsable();
+        // A cached connector may belong to the next Setup; retain it.
+        pendingSetups.remove(key);
+    }
+
     synchronized int cachedConnectionCount() {
         requireUsable();
         return cachedConnections.size();

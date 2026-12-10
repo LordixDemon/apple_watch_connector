@@ -25,7 +25,7 @@ final class IdsControlChannelSession
     private final UUID localInstanceId;
     private final UUID localDeviceId;
     private final boolean directMessagingSupported;
-    private final IdsControlChannelCodec.StreamDecoder decoder =
+    private IdsControlChannelCodec.StreamDecoder decoder =
             new IdsControlChannelCodec.StreamDecoder();
     private final IdsServiceMapState serviceMap;
 
@@ -219,6 +219,22 @@ final class IdsControlChannelSession
             throw new IllegalStateException(
                     "IDS control session is poisoned");
         }
+    }
+
+    /**
+     * Replaces the TCP connector while keeping the IDS peer session.
+     *
+     * <p>Native IDSUTunDeliveryController owns the local instance and the
+     * dynamic service map above individual connectors. Data lanes that
+     * survive a control reconnect keep using their advertised stream IDs, so
+     * only the byte decoder and the per-connector Hello exchange reset.</p>
+     */
+    synchronized void resetConnection() {
+        requireUsable();
+        decoder.close();
+        decoder = new IdsControlChannelCodec.StreamDecoder();
+        remoteHello = null;
+        localHelloSent = false;
     }
 
     synchronized boolean localHelloSent() {

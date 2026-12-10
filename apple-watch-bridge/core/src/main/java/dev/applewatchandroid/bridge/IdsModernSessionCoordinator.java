@@ -126,6 +126,16 @@ final class IdsModernSessionCoordinator
     long controlConnectionId;
     boolean controlOpenRequested;
     int controlTransientRetries;
+    /** Locally issued bulletin message UUIDs that asked for an AppAck. */
+    final java.util.LinkedHashSet<String> bulletinAppAckIds = new java.util.LinkedHashSet<>();
+
+    void rememberBulletinReceipt(String topic, MessageMetadata metadata) {
+        if (!IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(topic)
+                || (metadata.flagsWithoutTopic & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) == 0
+                || metadata.messageUuid == null) return;
+        if (bulletinAppAckIds.size() >= 256) bulletinAppAckIds.remove(bulletinAppAckIds.iterator().next());
+        bulletinAppAckIds.add(metadata.messageUuid);
+    }
     boolean closing;
     private boolean poisoned;
     boolean closed;
@@ -160,6 +170,20 @@ final class IdsModernSessionCoordinator
     CompanionProtocolProfile profile = CompanionProtocolProfile.IOS_26_6;
 
     synchronized CompanionProtocolProfile profile() { requireUsable(); return profile; }
+
+    /**
+     * Every control session, including one created lazily by an early data
+     * Setup or peer bytes, must Hello with the selected
+     * companion profile, not the class default.
+     */
+    IdsControlChannelSession newControlSession() {
+        return IdsControlChannelSession.createDefaultPaired(
+                random,
+                localIdsDeviceUuid,
+                directMessagingSupported,
+                IdsServiceMapState.APPLE_FIRST_STREAM_ID)
+                .useProfile(profile);
+    }
 
     synchronized void useProfile(CompanionProtocolProfile selected) {
         requireUsable();
@@ -774,11 +798,7 @@ final class IdsModernSessionCoordinator
                     } else if (control == null || !control.remoteHelloReceived()) {
                         try {
                             if (control == null) {
-                                control = IdsControlChannelSession.createDefaultPaired(
-                                        random,
-                                        localIdsDeviceUuid,
-                                        directMessagingSupported,
-                                        IdsServiceMapState.APPLE_FIRST_STREAM_ID);
+                                control = newControlSession();
                                 controlConnectionId = event.connectionId;
                             }
                             controlExchange.acceptControlBytes(
@@ -809,9 +829,10 @@ final class IdsModernSessionCoordinator
                                 event));
             }
             case SERVICE_REJECTED_BY_POLICY, SERVICE_REJECTED_TRANSIENT, OUTGOING_CANCELLED -> {
-                boolean wasControl = event.serviceName != null
-                        && IdsIpsecServiceRoute.CONTROL_SERVICE.equals(event.serviceName)
-                        && controlConnectionId != 0
+                // 21S71: a FIN before NWSC acceptance carries no service
+                // label. The owned connection id still identifies the pending
+                // control attempt and must release its connecting latch.
+                boolean wasControl = controlConnectionId != 0
                         && event.connectionId == controlConnectionId;
                 // POLICY used to keep the dead outgoing id. Live 0.2.209: the
                 // Watch still opens control itself (same 49153→61315 SYN as
@@ -843,8 +864,9 @@ final class IdsModernSessionCoordinator
                 // connector opened afterwards is reset by the peer, so the setup
                 // and activation messages can never be delivered.
                 if (wasControl
-                        && event.type == IdsServiceConnectorCoordinator
-                                .EventType.SERVICE_REJECTED_TRANSIENT
+                        && (event.type == IdsServiceConnectorCoordinator.EventType.SERVICE_REJECTED_TRANSIENT
+                        || event.type == IdsServiceConnectorCoordinator.EventType.OUTGOING_CANCELLED
+                        && event.relatedConnectionId == 0)
                         && controlTransientRetries < MAX_CONTROL_TRANSIENT_RETRIES) {
                     controlTransientRetries++;
                     controlExchange.reopenControlService(
@@ -936,8 +958,12 @@ final class IdsModernSessionCoordinator
 
     void resetControlState() {
         if (control != null) {
-            control.close();
-            control = null;
+            // Native IDSUTunDeliveryController owns the instance and service
+            // maps above individual connectors (21S71). Data lanes that survive
+            // a control reconnect keep their advertised stream IDs.
+            control.resetConnection();
+            if (diagnosticLogger != null) diagnosticLogger.accept(
+                    "IDS CONTROL RESET: peer instance and dynamic service mappings retained.");
         }
         controlConnectionId = 0;
         controlOpenRequested = false;
@@ -1075,11 +1101,7 @@ final class IdsModernSessionCoordinator
 
     void requireControlReady() {
         if (control == null && directMessagingSupported) {
-            control = IdsControlChannelSession.createDefaultPaired(
-                    random,
-                    localIdsDeviceUuid,
-                    directMessagingSupported,
-                    IdsServiceMapState.APPLE_FIRST_STREAM_ID);
+            control = newControlSession();
         }
         if (!directMessagingSupported && (control == null
                 || controlConnectionId == 0
@@ -1135,6 +1157,7 @@ final class IdsModernSessionCoordinator
 
     @Override
     public synchronized void close() {
+        bulletinAppAckIds.clear();
         if (closed) {
             return;
         }

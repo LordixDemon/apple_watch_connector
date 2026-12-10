@@ -348,6 +348,9 @@ final class IdsEncryptedDataChannelSession
                 true;
         session.plaintextEstablished =
                 true;
+        if (request.remoteConnectionGuid != null) {
+            session.remoteGuid = UUID.fromString(request.remoteConnectionGuid);
+        }
         session.establishAction =
                 EstablishAction.INCOMING_REQUEST_REPLIED;
         return session;
@@ -387,7 +390,13 @@ final class IdsEncryptedDataChannelSession
 
 
     synchronized void markPlaintextEstablished() {
+        markPlaintextEstablished(null);
+    }
+
+    /** Records the peer's Setup GUID so a later CloseChannel can be matched. */
+    synchronized void markPlaintextEstablished(String peerGuid) {
         requireUsable();
+        if (peerGuid != null) remoteGuid = UUID.fromString(peerGuid);
         plaintextEstablished =
                 true;
         if (establishAction == null) {
@@ -403,6 +412,13 @@ final class IdsEncryptedDataChannelSession
     synchronized String localGuid() {
         requireUsable();
         return localGuid.toString();
+    }
+
+    synchronized boolean matchesClose(IdsControlChannelCodec.CloseChannelMessage message) {
+        requireUsable();
+        return remoteGuid != null && message.remoteConnectionGuid != null && message.forLocalGuid != null
+                && remoteGuid.toString().equalsIgnoreCase(message.remoteConnectionGuid)
+                && localGuid.toString().equalsIgnoreCase(message.forLocalGuid);
     }
 
     synchronized boolean established() {
