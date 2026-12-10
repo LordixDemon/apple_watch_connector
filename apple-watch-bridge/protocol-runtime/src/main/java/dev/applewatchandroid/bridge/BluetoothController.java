@@ -17,5 +17,13 @@ public interface BluetoothController extends AutoCloseable {
     void initialize(Callbacks callbacks) throws IOException;
     void sendHciCommand(byte[] bytes) throws IOException;
     void sendAclData(byte[] bytes) throws IOException;
+    default void sendScoData(byte[] bytes) throws IOException { throw new IOException("SCO transport unavailable"); }
+    default void sendIsoData(byte[] bytes) throws IOException { throw new IOException("ISO transport unavailable"); }
     void close() throws IOException;
+    /**
+     * True when this lease is one logical client of a controller that Android's
+     * own Bluetooth stack keeps using (root shared-HCI broker). Such a client
+     * must not reset, scan or advertise on the physical controller.
+     */
+    default boolean sharesController() { return false; }
 }

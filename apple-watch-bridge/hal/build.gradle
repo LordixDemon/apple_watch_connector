@@ -13,11 +13,16 @@ android {
     }
     buildFeatures { aidl false; buildConfig false }
     lint { abortOnError true; warningsAsErrors false }
+    testOptions { unitTests.returnDefaultValues = true }
 }
 
 dependencies {
     api project(":protocol-runtime")
     compileOnly project(":hidl-stubs")
+    // JVM unit tests mock the platform HIDL classes through the same stubs.
+    testImplementation project(":hidl-stubs")
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "org.mockito:mockito-core:5.14.2"
 }
 
 def halAidlRoot = file("src/main/hal_aidl")
