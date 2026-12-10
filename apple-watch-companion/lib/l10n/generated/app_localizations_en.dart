@@ -2604,4 +2604,14 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get phoneSettingsUnavailable =>
       'Phone settings unavailable. Try again.';
+
+  @override
+  String get androidWatchUnlock => 'Unlock phone with Apple Watch';
+
+  @override
+  String get androidWatchUnlockDetails =>
+      'Wear your unlocked, passcode-protected Watch nearby. After a failed fingerprint, Android can ask the Watch for a fresh proof. Bluetooth signal strength cannot measure distance or prevent relays.';
+
+  @override
+  String get openUnlockSettings => 'Open unlock settings';
 }

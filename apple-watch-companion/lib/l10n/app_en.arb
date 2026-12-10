@@ -2368,5 +2368,8 @@
   "phoneSyncConfirmed": "Up to date",
   "phoneSyncTransferred": "Delivery acknowledged by Watch",
   "phoneSyncRetry": "Sync incomplete. Try again.",
-  "phoneSettingsUnavailable": "Phone settings unavailable. Try again."
+  "phoneSettingsUnavailable": "Phone settings unavailable. Try again.",
+  "androidWatchUnlock": "Unlock phone with Apple Watch",
+  "androidWatchUnlockDetails": "Wear your unlocked, passcode-protected Watch nearby. After a failed fingerprint, Android can ask the Watch for a fresh proof. Bluetooth signal strength cannot measure distance or prevent relays.",
+  "openUnlockSettings": "Open unlock settings"
 }

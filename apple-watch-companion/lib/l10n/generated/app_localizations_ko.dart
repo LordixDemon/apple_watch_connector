@@ -2535,4 +2535,14 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get phoneSettingsUnavailable => '전화 설정을 사용할 수 없습니다. 다시 시도하세요.';
+
+  @override
+  String get androidWatchUnlock => 'Apple Watch로 휴대전화 잠금 해제';
+
+  @override
+  String get androidWatchUnlockDetails =>
+      '암호가 설정된 시계의 잠금을 풀고 손목에 착용한 채 휴대전화 가까이에 두세요. 지문 인식에 실패하면 Android가 시계에 새 인증을 요청할 수 있습니다. 블루투스 신호 세기로는 거리를 측정하거나 릴레이 공격을 막을 수 없습니다.';
+
+  @override
+  String get openUnlockSettings => '잠금 해제 설정 열기';
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_connection_state.dart';
 import '../../theme/companion_spacing.dart';
@@ -15,6 +16,7 @@ import 'orientation_screen.dart';
 import 'phone_services_screen.dart';
 import 'software_update_screen.dart';
 import 'storage_screen.dart';
+import 'watch_unlock_screen.dart';
 
 class MyWatchSettingsGroups extends StatelessWidget {
   final WatchConnectionState connection;
@@ -37,7 +39,8 @@ class MyWatchSettingsGroups extends StatelessWidget {
         // Group 1: Watch interactive surfaces (Notifications, Health)
         if (connection.features.notifications ||
             connection.features.health ||
-            connection.features.phoneServices)
+            connection.features.phoneServices ||
+            defaultTargetPlatform == TargetPlatform.android)
           IosListSection(
             margin: const EdgeInsets.fromLTRB(
               CompanionSpacing.pageInset,
@@ -59,6 +62,13 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.systemGreen,
                   title: s.phoneServices,
                   onTap: () => onPushScreen(const PhoneServicesScreen()),
+                ),
+              if (defaultTargetPlatform == TargetPlatform.android)
+                IosListTile(
+                  icon: CupertinoIcons.lock_fill,
+                  iconBackgroundColor: IosColors.systemIndigo,
+                  title: s.androidWatchUnlock,
+                  onTap: () => onPushScreen(const WatchUnlockScreen()),
                 ),
               if (connection.features.health)
                 IosListTile(
@@ -163,6 +173,14 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               icon: CupertinoIcons.square_grid_2x2_fill,
               color: IosColors.systemOrange,
               onTap: onOpenFaceLibrary,
+            ),
+          if (defaultTargetPlatform == TargetPlatform.android)
+            (
+              title: s.androidWatchUnlock,
+              keywords: 'unlock passcode fingerprint разблокировка 解锁 잠금',
+              icon: CupertinoIcons.lock_fill,
+              color: IosColors.systemIndigo,
+              onTap: () => onPushScreen(const WatchUnlockScreen()),
             ),
           if (connection.features.notifications)
             (
