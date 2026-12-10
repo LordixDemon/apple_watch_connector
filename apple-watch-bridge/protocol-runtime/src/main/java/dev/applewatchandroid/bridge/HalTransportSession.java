@@ -103,7 +103,7 @@ final class HalTransportSession {
     /**
      * Configured idle link behaviour (battery). {@code files/link-power-mode} = {@code legacy} restores the
      * RR-every-slice / 3 s Poll keepalive and rejection of peer parameter updates; {@code ios-fixed-params}
-     * keeps silent ERTM idle but never initiates LE parameter updates. The effective mode is per strategy
+     * keeps silent ERTM idle but never initiates LE parameter updates. Null uses the per-link default
      * ({@link #linkPowerMode()}).
      */
     final WatchLinkPowerPolicy.Mode configuredLinkPowerMode =

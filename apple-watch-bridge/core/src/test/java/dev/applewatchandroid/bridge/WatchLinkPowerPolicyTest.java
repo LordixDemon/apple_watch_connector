@@ -91,34 +91,53 @@ public final class WatchLinkPowerPolicyTest {
 
     // ------------------------------------------------------- mode resolution
 
-    @Test public void modeFileSelectsLegacyAndUnknownValuesKeepIos() throws Exception {
+    @Test public void configuredModeRequiresAnExplicitValue() throws Exception {
         Path dir = Files.createTempDirectory("link-power");
+        Path modeFile = dir.resolve(WatchLinkPowerPolicy.MODE_FILE);
+        String property = WatchLinkPowerPolicy.MODE_PROPERTY;
+        String previous = System.clearProperty(property);
         try {
-            assertEquals(Mode.IOS, WatchLinkPowerPolicy.resolveMode(dir));
-            Files.write(dir.resolve(WatchLinkPowerPolicy.MODE_FILE), "legacy\n".getBytes(StandardCharsets.US_ASCII));
+            assertNull(WatchLinkPowerPolicy.resolveMode(dir));
+            assertNull(WatchLinkPowerPolicy.resolveMode(null));
+            Files.writeString(modeFile, "legacy\n", StandardCharsets.US_ASCII);
             assertEquals(Mode.LEGACY, WatchLinkPowerPolicy.resolveMode(dir));
-            Files.write(dir.resolve(WatchLinkPowerPolicy.MODE_FILE), "ios-fixed-params".getBytes(StandardCharsets.US_ASCII));
+            Files.writeString(modeFile, "ios-fixed-params", StandardCharsets.US_ASCII);
             assertEquals(Mode.IOS_FIXED_PARAMS, WatchLinkPowerPolicy.resolveMode(dir));
-            Files.write(dir.resolve(WatchLinkPowerPolicy.MODE_FILE), "bogus".getBytes(StandardCharsets.US_ASCII));
+            System.setProperty(property, "ios");
             assertEquals(Mode.IOS, WatchLinkPowerPolicy.resolveMode(dir));
-            assertEquals(Mode.IOS, WatchLinkPowerPolicy.resolveMode(null));
+            System.setProperty(property, "default");
+            assertNull(WatchLinkPowerPolicy.resolveMode(dir));
+            System.clearProperty(property);
+            for (String value : List.of("default", "", "bogus")) {
+                Files.writeString(modeFile, value, StandardCharsets.US_ASCII);
+                assertNull(WatchLinkPowerPolicy.resolveMode(dir));
+            }
         } finally {
-            Files.deleteIfExists(dir.resolve(WatchLinkPowerPolicy.MODE_FILE));
+            if (previous == null) System.clearProperty(property);
+            else System.setProperty(property, previous);
+            Files.deleteIfExists(modeFile);
             Files.deleteIfExists(dir);
         }
     }
 
-    @Test public void onlyOptedInStrategiesUseTheConfiguredMode() {
-        assertEquals(Mode.IOS, WatchLinkPowerPolicy.forStrategy(PairingStrategyId.NETWORK_RELAY_S4, Mode.IOS));
-        assertEquals(Mode.IOS_FIXED_PARAMS,
-                WatchLinkPowerPolicy.forStrategy(PairingStrategyId.NETWORK_RELAY_S4, Mode.IOS_FIXED_PARAMS));
-        assertEquals(Mode.LEGACY, WatchLinkPowerPolicy.forStrategy(PairingStrategyId.NETWORK_RELAY_S4, Mode.LEGACY));
-        for (PairingStrategyId legacy : new PairingStrategyId[]{PairingStrategyId.SIMULTANEOUS_S1,
-                PairingStrategyId.SEQUENTIAL_S2, PairingStrategyId.DIRECT_IPSEC_S3}) {
+    @Test public void strategy3UsesIosByDefaultAndHonorsOverrides() {
+        var strategy = PairingStrategyId.DIRECT_IPSEC_S3;
+        assertEquals(Mode.IOS, WatchLinkPowerPolicy.forStrategy(strategy, null));
+        for (Mode mode : Mode.values()) {
+            assertEquals(mode, WatchLinkPowerPolicy.forStrategy(strategy, mode));
+        }
+    }
+
+    @Test public void strategy4RequiresOptInAndOtherStrategiesStayLegacy() {
+        var strategy = PairingStrategyId.NETWORK_RELAY_S4;
+        assertEquals(Mode.LEGACY, WatchLinkPowerPolicy.forStrategy(strategy, null));
+        for (Mode mode : Mode.values()) {
+            assertEquals(mode, WatchLinkPowerPolicy.forStrategy(strategy, mode));
+        }
+        for (PairingStrategyId legacy : new PairingStrategyId[]{
+                PairingStrategyId.SIMULTANEOUS_S1, PairingStrategyId.SEQUENTIAL_S2, null}) {
             assertEquals(Mode.LEGACY, WatchLinkPowerPolicy.forStrategy(legacy, Mode.IOS));
         }
-        assertEquals(Mode.LEGACY, WatchLinkPowerPolicy.forStrategy(null, Mode.IOS));
-        assertEquals(Mode.LEGACY, WatchLinkPowerPolicy.forStrategy(PairingStrategyId.NETWORK_RELAY_S4, null));
     }
 
     // ------------------------------------------------ iOS acceptance rules

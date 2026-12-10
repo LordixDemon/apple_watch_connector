@@ -6,9 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
-import java.util.EnumSet;
 import java.util.Locale;
-import java.util.Set;
 
 /**
  * Idle behaviour of the LE Watch link (we are the LE central, like an iPhone).
@@ -27,20 +25,14 @@ import java.util.Set;
  *   ({@link LeScheduler}).</li>
  * </ul>
  *
- * <p>The iOS behaviour is a per-strategy choice ({@link #forStrategy}). Only the modern
- * NetworkRelay operational link opts in today; legacy strategies keep {@link Mode#LEGACY}, which is
- * the pre-existing behaviour exactly: a plain RR on every quiet receive slice, an RR Poll every 3 s,
- * all peer parameter updates rejected, and the creation parameters kept for the whole connection.</p>
+ * <p>WatchOS 10 Strategy 3 pairs default to {@link Mode#IOS}. Strategy 4 pairs use
+ * {@link Mode#LEGACY} unless configured to use an iOS mode. Other links always use legacy mode.</p>
  */
 final class WatchLinkPowerPolicy {
     /** Flag file under the protocol files directory: {@code legacy}, {@code ios-fixed-params} or {@code ios}. */
     static final String MODE_FILE = "link-power-mode";
     /** JVM property with the same values; wins over the file. */
     static final String MODE_PROPERTY = "watch.link.power";
-
-    /** Strategies whose operational link follows the iOS idle behaviour when the configured mode allows it. */
-    static final Set<PairingStrategyId> IOS_LINK_POWER_STRATEGIES =
-            EnumSet.of(PairingStrategyId.NETWORK_RELAY_S4);
 
     enum Mode {
         /** Silent idle ERTM, iOS acceptance of peer updates, relaxed idle LE parameters. */
@@ -60,15 +52,17 @@ final class WatchLinkPowerPolicy {
             return switch (v) {
                 case "legacy", "keepalive", "off" -> LEGACY;
                 case "ios-fixed-params", "fixed", "no-le-update" -> IOS_FIXED_PARAMS;
-                case "ios", "on", "default", "" -> IOS;
+                case "ios", "on" -> IOS;
                 default -> null;
             };
         }
     }
 
-    /** Resolves the configured mode; any unreadable or unknown value keeps the iOS default. */
+    /** Returns an explicit override, or null to use the link's default. */
     static Mode resolveMode(Path filesDirectory) {
-        Mode property = Mode.parse(System.getProperty(MODE_PROPERTY));
+        String propertyValue = System.getProperty(MODE_PROPERTY, "").trim();
+        if ("default".equalsIgnoreCase(propertyValue)) return null;
+        Mode property = Mode.parse(propertyValue);
         if (property != null) return property;
         if (filesDirectory != null) {
             try {
@@ -81,18 +75,17 @@ final class WatchLinkPowerPolicy {
                 // Fall through to the default.
             }
         }
-        return Mode.IOS;
+        return null;
     }
 
-    /**
-     * Effective mode for a link owned by {@code strategy}: the configured mode for strategies in
-     * {@link #IOS_LINK_POWER_STRATEGIES}, otherwise (including an unknown strategy) {@link Mode#LEGACY}.
-     */
     static Mode forStrategy(PairingStrategyId strategy, Mode configured) {
-        if (strategy == null || configured == null || !IOS_LINK_POWER_STRATEGIES.contains(strategy)) {
-            return Mode.LEGACY;
+        if (strategy == PairingStrategyId.DIRECT_IPSEC_S3) {
+            return configured == null ? Mode.IOS : configured;
         }
-        return configured;
+        if (strategy == PairingStrategyId.NETWORK_RELAY_S4 && configured != null) {
+            return configured;
+        }
+        return Mode.LEGACY;
     }
 
     private WatchLinkPowerPolicy() {}

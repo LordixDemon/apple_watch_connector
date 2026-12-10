@@ -217,7 +217,7 @@ final class ModernIdsSessionRunner {
         operationalTcpTimer.reset();
         lastKeepalivePollMs = 0L;
         log("LINK POWER: mode=" + linkPowerMode
-                + " (configured=" + session.configuredLinkPowerMode
+                + " (configured=" + (session.configuredLinkPowerMode == null ? "default" : session.configuredLinkPowerMode)
                 + "; operational idle ERTM keepalive "
                 + (linkPowerMode.silentIdle() ? "off" : "RR every quiet slice / 3 s Poll")
                 + ", peer LE updates " + (linkPowerMode.acceptsPeerUpdates() ? "accepted within iOS rules" : "rejected")
