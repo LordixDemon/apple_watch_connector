@@ -14,12 +14,19 @@ final class OperationalRequestTracker {
     private final LinkedHashMap<UUID, Entry> entries = new LinkedHashMap<>();
     private UUID epoch;
     private static final class Entry {
-        final BridgeCommandCodec.Request request;
-        final long acceptedAt;
+        final UUID id, epoch;
+        final long deadlineMs;
+        final boolean diagnosticInventory, mediaRequest;
         BridgeCommandCodec.Stage stage = HAL_ACCEPTED;
         String messageUuid, topic;
         int responseType = -1;
-        Entry(BridgeCommandCodec.Request request, long now) { this.request = request; acceptedAt = now; }
+        Entry(BridgeCommandCodec.Request request) {
+            id = request.id();
+            epoch = request.epoch();
+            deadlineMs = request.deadlineMs();
+            diagnosticInventory = SysdiagnoseArchiveInventory.COMMAND.equals(request.command());
+            mediaRequest = media(request);
+        }
         boolean pending() {
             return stage == HAL_ACCEPTED
                     || stage == IDS_QUEUED
@@ -56,13 +63,20 @@ final class OperationalRequestTracker {
             Iterator<Entry> iterator = entries.values().iterator();
             while (iterator.hasNext()) {
                 Entry entry = iterator.next();
-                if (!entry.pending() && entry.request.deadlineMs() <= now) iterator.remove();
+                if (!entry.pending() && entry.deadlineMs <= now) iterator.remove();
+            }
+        }
+        if (entries.size() >= capacity) {
+            Iterator<Entry> iterator = entries.values().iterator();
+            while (iterator.hasNext() && entries.size() >= capacity) {
+                Entry entry = iterator.next();
+                if (!entry.pending() && entry.mediaRequest) iterator.remove();
             }
         }
         if (entries.size() >= capacity || !enqueue.getAsBoolean()) {
             output.accept(new BridgeCommandCodec.Status(request.id(), request.epoch(), REJECTED)); return false;
         }
-        Entry entry = new Entry(request, now); entries.put(request.id(), entry);
+        Entry entry = new Entry(request); entries.put(request.id(), entry);
         emit(entry, HAL_ACCEPTED); return true;
     }
     synchronized boolean canSend(BridgeCommandCodec.Request request, long now) {
@@ -100,8 +114,8 @@ final class OperationalRequestTracker {
     synchronized void diagnosticInventoryResponse(UUID requestId, long now) {
         expire(now);
         Entry entry = entries.get(requestId);
-        if (entry != null && entry.request.epoch().equals(epoch)
-                && SysdiagnoseArchiveInventory.COMMAND.equals(entry.request.command())
+        if (entry != null && entry.epoch.equals(epoch)
+                && entry.diagnosticInventory
                 && SysdiagnoseArchiveInventory.TOPIC.equals(entry.topic)
                 && entry.responseType == SysdiagnoseArchiveInventory.LIST_RESULT
                 && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
@@ -115,19 +129,32 @@ final class OperationalRequestTracker {
         }
         return null;
     }
+    synchronized void mediaConsumed(BridgeCommandCodec.Request request) {
+        if (!media(request)) throw new IllegalArgumentException("Not a local media command");
+        Entry entry = entries.get(request.id());
+        if (entry != null && request.epoch().equals(epoch) && entry.stage == HAL_ACCEPTED) emit(entry, HAL_CONSUMED);
+    }
+    synchronized void mediaSuperseded(BridgeCommandCodec.Request request) {
+        if (!request.command().startsWith(NowPlayingCodec.SNAPSHOT)) throw new IllegalArgumentException("Not a media snapshot");
+        Entry entry=entries.get(request.id());
+        if (entry!=null && request.epoch().equals(epoch) && entry.stage==HAL_ACCEPTED) emit(entry,EXPIRED);
+    }
+    private static boolean media(BridgeCommandCodec.Request request) {
+        return request.command().startsWith(NowPlayingCodec.SNAPSHOT) || request.command().startsWith(NowPlayingCodec.RESULT);
+    }
     synchronized void failed(BridgeCommandCodec.Request request) {
         Entry entry = entries.get(request.id());
         if (entry != null && entry.pending()) emit(entry, entry.stage == HAL_ACCEPTED ? FAILED : UNKNOWN);
     }
     synchronized void expire(long now) {
         for (Entry entry : entries.values()) {
-            if (entry.pending() && now >= entry.request.deadlineMs()) {
+            if (entry.pending() && now >= entry.deadlineMs) {
                 emit(entry, entry.stage == HAL_ACCEPTED ? EXPIRED : UNKNOWN);
             }
         }
     }
     private void emit(Entry entry, BridgeCommandCodec.Stage stage) {
         entry.stage = stage;
-        output.accept(new BridgeCommandCodec.Status(entry.request.id(), entry.request.epoch(), stage));
+        output.accept(new BridgeCommandCodec.Status(entry.id, entry.epoch, stage));
     }
 }

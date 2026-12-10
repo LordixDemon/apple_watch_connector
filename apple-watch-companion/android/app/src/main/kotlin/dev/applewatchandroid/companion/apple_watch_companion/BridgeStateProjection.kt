@@ -24,7 +24,7 @@ internal object BridgeStateProjection {
         put("discoveryAvailable", false)
         put("wifiAvailable", true)
         for (key in listOf("notificationAccessGranted", "notificationListenerConnected",
-                "notificationRelayEnabled", "notificationRelayReady", "notificationOnlyWhenScreenOff")) {
+                "notificationRelayEnabled", "notificationRelayReady", "nowPlayingEnabled", "notificationOnlyWhenScreenOff")) {
             if (data.containsKey(key)) put(key, data.getBoolean(key))
         }
         if (data.containsKey("notificationPendingCount")) put("notificationPendingCount", data.getInt("notificationPendingCount"))

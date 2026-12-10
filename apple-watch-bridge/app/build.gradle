@@ -41,7 +41,10 @@ android {
     }
 
     // Direct, aligned APK loading from the root HAL process; no mutable .so copy.
-    packaging { jniLibs { useLegacyPackaging = false } }
+    packaging {
+        jniLibs { useLegacyPackaging = false }
+        resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+    }
 
     lint {
         abortOnError true
@@ -109,6 +112,7 @@ if (new File(prebuiltQuicJni, "arm64-v8a/libwatch_replicator_quic.so").isFile())
 
 dependencies {
     implementation project(":core")
+    implementation "androidx.media:media:1.8.0"
     implementation project(":hal")
 }
 

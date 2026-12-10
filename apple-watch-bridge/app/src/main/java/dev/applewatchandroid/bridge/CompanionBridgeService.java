@@ -101,6 +101,13 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     if (!(data.get("value") instanceof Boolean)) throw new IllegalArgumentException("Missing forwarding value");
                     String mode = data.getString("mode");
                     boolean stored;
+                    if ("nowPlayingEnabled".equals(mode)) {
+                        stored = new NotificationRelaySettings(this).setNowPlayingEnabled(data.getBoolean("value"));
+                        if (stored) OperationalWatchService.refreshMedia();
+                        reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+                        publishState();
+                        return;
+                    }
                     if ("onlyWhenScreenOff".equals(mode)) {
                         stored = new NotificationRelaySettings(this).updateOnlyWhenScreenOff(data.getBoolean("value"));
                     } else {

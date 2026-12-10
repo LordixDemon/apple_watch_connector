@@ -229,6 +229,11 @@ class ProtocolHost {
                 payload = WatchSettingsCodec.encode(WatchSettingsCodec.parseCommand(command), System.currentTimeMillis());
             } else if (command.startsWith("SET_ACTIVE_FACE:")) {
                 throw new IllegalArgumentException("Native face collection command is not implemented");
+            } else if (command.startsWith(NowPlayingCodec.SNAPSHOT) || command.startsWith(NowPlayingCodec.RESULT)) {
+                topic = NowPlayingCodec.TOPIC;
+                type = 0;
+                payload = NowPlayingCodec.commandPayload(command, command.startsWith(NowPlayingCodec.SNAPSHOT)
+                        ? NowPlayingCodec.SNAPSHOT : NowPlayingCodec.RESULT);
             } else if (command.startsWith("REMOVE_BULLETIN:")) {
                 topic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
                 type = BulletinDistributorCodec.TYPE_REMOVE_BULLETIN;
@@ -258,6 +263,15 @@ class ProtocolHost {
     }
 
     static boolean offerOutbound(BlockingQueue<OutboundAppMessage> queue, OutboundAppMessage message) {
+        if (message.request!=null && message.request.command().startsWith(NowPlayingCodec.SNAPSHOT)) {
+            for (OutboundAppMessage old:queue) {
+                if (old.request!=null && old.request.epoch().equals(message.request.epoch())
+                        && old.request.command().startsWith(NowPlayingCodec.SNAPSHOT) && queue.remove(old)) {
+                    OPERATIONAL_REQUESTS.mediaSuperseded(old.request);
+                    Arrays.fill(old.payload,(byte)0);
+                }
+            }
+        }
         if (queue.offer(message)) return true;
         if (message.payload != null) Arrays.fill(message.payload, (byte) 0);
         log("COMMAND INPUT REJECTED: bounded outbound queue is full; values logged=false.");

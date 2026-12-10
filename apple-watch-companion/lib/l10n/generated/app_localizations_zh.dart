@@ -9,6 +9,9 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get nowPlayingEnabled => '正在播放控制';
+
+  @override
   String get bluetoothAdapter => '蓝牙适配器';
 
   @override

@@ -27,8 +27,14 @@ public final class HealthDefaultsInstrumentation extends Instrumentation {
     private HealthDefaultsDatabase database;
     private int passed;
     @FunctionalInterface private interface Probe { void run() throws Exception; }
-    @Override public void onCreate(Bundle arguments) { super.onCreate(arguments);start(); }
+    private boolean nowPlaying;
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        nowPlaying = arguments != null && "true".equals(arguments.getString("nowPlaying"));
+        start();
+    }
     @Override public void onStart() {
+        if (nowPlaying) { NowPlayingProbe.run(this); return; }
         Bundle result=new Bundle();int resultCode=Activity.RESULT_CANCELED;
         try {
             // Exclusive random test path. No production-file deletion, cleanup, migration or key access.

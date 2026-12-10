@@ -9,6 +9,9 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get nowPlayingEnabled => 'Now Playing controls';
+
+  @override
   String get bluetoothAdapter => 'Bluetooth Adapter';
 
   @override

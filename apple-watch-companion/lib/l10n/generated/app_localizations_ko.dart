@@ -9,6 +9,9 @@ class AppLocalizationsKo extends AppLocalizations {
   AppLocalizationsKo([String locale = 'ko']) : super(locale);
 
   @override
+  String get nowPlayingEnabled => '지금 재생 중 제어';
+
+  @override
   String get bluetoothAdapter => 'Bluetooth 어댑터';
 
   @override

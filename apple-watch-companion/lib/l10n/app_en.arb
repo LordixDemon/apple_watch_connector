@@ -1,4 +1,5 @@
 {
+  "nowPlayingEnabled": "Now Playing controls",
   "bluetoothAdapter": "Bluetooth Adapter",
   "bluetoothController": "Bluetooth controller",
   "refreshBluetoothAdapters": "Refresh Adapters",

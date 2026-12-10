@@ -102,6 +102,12 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @nowPlayingEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Now Playing controls'**
+  String get nowPlayingEnabled;
+
   /// No description provided for @bluetoothAdapter.
   ///
   /// In en, this message translates to:

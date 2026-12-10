@@ -12,6 +12,7 @@ class NotificationRelayPanel extends StatefulWidget {
   final Future<String> Function(bool enabled, {String? packageName}) setPolicy;
   final Future<({String status, String? requestId})> Function() sendTest;
   final Future<String> Function(bool enabled)? setOnlyWhenScreenOff;
+  final Future<String> Function(String mode, bool enabled)? setFeature;
   final Future<String> Function()? retryPending;
   final Stream<Map<String, dynamic>>? operationStream;
 
@@ -26,6 +27,7 @@ class NotificationRelayPanel extends StatefulWidget {
     required this.setPolicy,
     required this.sendTest,
     this.setOnlyWhenScreenOff,
+    this.setFeature,
     this.retryPending,
     this.operationStream,
     this.lazyScrollView = false,
@@ -91,6 +93,30 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
       }
     });
   }
+
+  Widget _featureSwitch(String mode, String label, bool value) => IosListTile(
+    title: label,
+    trailing: CupertinoSwitch(
+      value: value,
+      activeTrackColor: IosColors.systemGreen,
+      onChanged: _busyKeys.contains(mode)
+          ? null
+          : (enabled) async {
+              setState(() {
+                _busyKeys.add(mode);
+                _error = null;
+              });
+              final status = await widget.setFeature!(mode, enabled);
+              if (!mounted) return;
+              setState(() {
+                _busyKeys.remove(mode);
+                if (status != 'STORED')
+                  _error = Strings.of(context).notificationSettingsFailed;
+              });
+            },
+    ),
+    showChevron: false,
+  );
 
   Future<void> _retry() async {
     final callback = widget.retryPending;
@@ -240,6 +266,12 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
               ),
               showChevron: false,
             ),
+            if (state.nowPlayingEnabled != null && widget.setFeature != null)
+              _featureSwitch(
+                'nowPlayingEnabled',
+                s.nowPlayingEnabled,
+                state.nowPlayingEnabled!,
+              ),
             if (state.available && widget.setOnlyWhenScreenOff != null)
               IosListTile(
                 title: s.notificationOnlyWhenLocked,

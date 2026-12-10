@@ -313,10 +313,11 @@ public final class AppleWatchNotificationListenerService
     @Override
     public void onDestroy() {
         destroyed = true;
+        androidListenerConnected = false;
+        OperationalWatchService.refreshMedia();
         BridgeIpcDispatcher.getInstance().removeNotificationListener(this);
         if (active == this) active = null;
         listenerReady = false;
-        androidListenerConnected = false;
         activeEpoch = null;
         cachedPendingCount = 0;
         main.removeCallbacksAndMessages(null);
@@ -340,6 +341,7 @@ public final class AppleWatchNotificationListenerService
     public void onListenerConnected() {
         super.onListenerConnected();
         androidListenerConnected = true;
+        OperationalWatchService.refreshMedia();
         CompanionSessionState.notificationRelayChanged();
         StatusBarNotification[] snapshot;
         RankingMap rankingMap;
@@ -360,6 +362,7 @@ public final class AppleWatchNotificationListenerService
     @Override
     public void onListenerDisconnected() {
         androidListenerConnected = false;
+        OperationalWatchService.refreshMedia();
         listenerReady = false;
         activeBulletins.clear();
         activeAppNames.clear();

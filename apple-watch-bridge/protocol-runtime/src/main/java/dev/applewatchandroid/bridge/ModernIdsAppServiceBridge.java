@@ -18,6 +18,25 @@ final class ModernIdsAppServiceBridge {
         this.runner = runner;
     }
 
+    void processNowPlaying(NowPlayingSession.Output output, int remoteCid) throws Exception {
+        for (byte[] dictionary : output.dictionaries()) {
+            try (var sent = runner.activeIdsBridge.sendApplicationDictionary(NowPlayingCodec.TOPIC, dictionary)) {
+                runner.outputProcessor.processModernIdsOutput(sent, remoteCid, "NOW PLAYING TX");
+            } finally { HalTransportSession.wipe(dictionary); }
+        }
+        for (byte[] control : output.controls()) {
+            byte[] frame = null;
+            try (var event = new BridgeApplicationEventCodec.Event(NowPlayingCodec.TOPIC, 1, false, control)) {
+                frame = BridgeApplicationEventCodec.encode(event);
+                System.out.println(BridgeApplicationEventCodec.PREFIX + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
+                System.out.flush();
+            } finally { HalTransportSession.wipe(frame); HalTransportSession.wipe(control); }
+        }
+        runner.flushPendingIdsFrames(remoteCid);
+        log("NOW PLAYING native: sent=" + output.dictionaries().size() + " controls=" + output.controls().size()
+                + " receivedTypes=" + output.receivedTypes() + " last=" + runner.nowPlaying.describeLastMessage() + "; metadata logged=false.");
+    }
+
     void pollInitialWifiSync(int remoteCid) {
         if (session.stopRequested.get() || session.operationalPairingId != null || runner.activeIdsBridge == null
                 || session.postCommit.activePostCommitCoordinator == null || session.activePairingSessionRecord == null) return;
@@ -96,6 +115,21 @@ final class ModernIdsAppServiceBridge {
                     }
                 }
                 if (msg.request != null && !OPERATIONAL_REQUESTS.canSend(msg.request, BridgeClock.elapsedRealtime())) continue;
+                if (msg.request != null && NowPlayingCodec.TOPIC.equals(msg.topic)) {
+                    if (!runner.operationalSnapshotPublished || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
+                        throw new IllegalArgumentException("Media outside active transport");
+                    if (runner.nowPlaying == null) {
+                        runner.nowPlaying = new NowPlayingSession(UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
+                                msg.request.epoch(), session.companionProfile());
+                        processNowPlaying(runner.nowPlaying.start(), remoteCid);
+                    }
+                    var result = msg.request.command().startsWith(NowPlayingCodec.SNAPSHOT)
+                            ? runner.nowPlaying.update(NowPlayingCodec.State.decode(msg.payload))
+                            : runner.nowPlaying.result(msg.payload, BridgeClock.elapsedRealtime());
+                    processNowPlaying(result, remoteCid);
+                    OPERATIONAL_REQUESTS.mediaConsumed(msg.request);
+                    continue;
+                }
                 if (msg.request != null && ClockFaceDeltaCommand.matches(msg.request.command())) {
                     if (maybeParkFaceSelect(msg.request)) continue;
                     beginClockFaceDelta(msg.request, remoteCid);
