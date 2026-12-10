@@ -515,6 +515,24 @@ public final class BridgeIpcDispatcher {
             String replyToken,
             String replyActionId,
             List<BulletinDistributorCodec.SupplementaryAction> actions) {
+        return createBulletinPayload(title, subtitle, message, sectionId, sectionDisplayName, sound,
+                turnsOnDisplay, updateType, publisherId, recordId, replyToken, replyActionId, actions, null);
+    }
+
+    public synchronized byte[] createBulletinPayload(
+            String title,
+            String subtitle,
+            String message,
+            String sectionId,
+            String sectionDisplayName,
+            boolean sound,
+            boolean turnsOnDisplay,
+            int updateType,
+            String publisherId,
+            String recordId,
+            String replyToken,
+            String replyActionId,
+            List<BulletinDistributorCodec.SupplementaryAction> actions, byte[] image) {
         BulletinDistributorCodec.Bulletin bulletin = new BulletinDistributorCodec.Bulletin(
                 UUID.randomUUID().toString(),
                 sectionId,
@@ -529,6 +547,7 @@ public final class BridgeIpcDispatcher {
                 2,
                 System.currentTimeMillis())
                 .withTurnsOnDisplay(turnsOnDisplay);
+        if (image != null) bulletin.withImage(image);
         if (replyActionId != null) bulletin.withTextInputAction(new BulletinDistributorCodec.TextInputAction(
                 replyActionId, notificationReplyLabel, notificationSendLabel));
         if (actions != null) {

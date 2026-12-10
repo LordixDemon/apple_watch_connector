@@ -34,6 +34,7 @@ final class NotificationRelayState {
       connected,
       ready;
   final bool? nowPlayingEnabled;
+  final bool? notificationImages;
   final int pending;
   final List<NotificationApp> apps;
   const NotificationRelayState({
@@ -43,6 +44,7 @@ final class NotificationRelayState {
     this.enabled = false,
     this.onlyWhenScreenOff = false,
     this.nowPlayingEnabled,
+    this.notificationImages,
     this.connected = false,
     this.ready = false,
     this.pending = 0,
@@ -56,6 +58,7 @@ final class NotificationRelayState {
     enabled: enabled,
     onlyWhenScreenOff: onlyWhenScreenOff,
     nowPlayingEnabled: nowPlayingEnabled,
+    notificationImages: notificationImages,
     connected: false,
     ready: false,
     pending: pending,
@@ -113,6 +116,9 @@ final class NotificationRelayState {
       nowPlayingEnabled: data['nowPlayingEnabled'] is bool
           ? data['nowPlayingEnabled'] as bool
           : null,
+      notificationImages: data['notificationImages'] is bool
+          ? data['notificationImages'] as bool
+          : null,
       connected: connected,
       ready:
           enabled &&
@@ -139,6 +145,7 @@ final class NotificationRelayState {
           listenerConnected == other.listenerConnected &&
           enabled == other.enabled &&
           nowPlayingEnabled == other.nowPlayingEnabled &&
+          notificationImages == other.notificationImages &&
           onlyWhenScreenOff == other.onlyWhenScreenOff &&
           connected == other.connected &&
           ready == other.ready &&
@@ -156,6 +163,7 @@ final class NotificationRelayState {
     ready,
     pending,
     nowPlayingEnabled,
+    notificationImages,
     Object.hashAll(apps),
   );
 }

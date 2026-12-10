@@ -9,6 +9,9 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get notificationImages => '通知图片';
+
+  @override
   String get nowPlayingEnabled => '正在播放控制';
 
   @override

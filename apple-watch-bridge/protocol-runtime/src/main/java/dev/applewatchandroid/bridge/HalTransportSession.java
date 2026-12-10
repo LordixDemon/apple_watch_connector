@@ -1216,7 +1216,7 @@ final class HalTransportSession {
             for (int index = 0; index < fragments.size(); index++) {
                 reserveAclCredit(handle);
                 byte[] acl = fragments.get(index);
-                if (suppressPacketBytes(label)) {
+                if (!allowAclBytes(cid, ModernIdsSessionRunner.WIRE_VERBOSE) || suppressPacketBytes(label)) {
                     boolean routineNormalTx = !ModernIdsSessionRunner.WIRE_VERBOSE
                             && label != null
                             && (label.startsWith("NORMAL IDS RX")
@@ -1302,6 +1302,11 @@ final class HalTransportSession {
             }
         }
         if (loggedWait) log("HCI ACL CREDIT RESUMED: " + aclCredits.summary());
+    }
+
+    /** Only fixed L2CAP signaling channels may expose packet bytes in verbose diagnostics. */
+    static boolean allowAclBytes(int cid, boolean verbose) {
+        return verbose && (cid == 0x0001 || cid == 0x0005);
     }
 
     static boolean suppressPacketBytes(

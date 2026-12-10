@@ -237,8 +237,13 @@ public final class AppleWatchNotificationListenerService
                 ensureSectionInfoSynced(pkg, appName, policy.allows(pkg));
             }
             UUID request = UUID.randomUUID();
-            String command = (entry.removal() ? "REMOVE_BULLETIN:" : "SEND_BULLETIN:")
-                    + Base64.encodeToString(entry.payload(), Base64.NO_WRAP);
+            byte[] stored = entry.payload();
+            byte[] outgoing = !entry.removal() && !policy.includeImages() ? BulletinDistributorCodec.withoutImage(stored) : stored;
+            String command;
+            try {
+                command = (entry.removal() ? "REMOVE_BULLETIN:" : "SEND_BULLETIN:")
+                        + Base64.encodeToString(outgoing, Base64.NO_WRAP);
+            } finally { if (outgoing != stored) wipe(outgoing); }
             if (!OperationalWatchService.sendCommand(command, request, epoch)) {
                 scheduleRetry(entry.revision(), now);
                 break;
@@ -436,7 +441,7 @@ public final class AppleWatchNotificationListenerService
                                         post.sound, post.turnsOnDisplay, updateType,
                                         identity.publisherId(), identity.recordId(), identity.replyToken(),
                                         post.reply ? NotificationMirrorQueue.replyIdentifier(identity) : null,
-                                        buildSupplementaryActions(identity, post.actions)));
+                                        buildSupplementaryActions(identity, post.actions), post.image));
                         changed |= postChanged;
                         activeBulletins.put(post.bulletinKey, post.sbn);
                     } catch (RuntimeException rejected) {
@@ -447,7 +452,7 @@ public final class AppleWatchNotificationListenerService
                 return changed;
             });
         } finally {
-            for (PreparedPost post : preparedPosts) wipe(post.fingerprint);
+            for (PreparedPost post : preparedPosts) post.clear();
         }
 
         if (resetEpochIfUnset && epoch == null) {
@@ -495,7 +500,7 @@ public final class AppleWatchNotificationListenerService
             return;
         }
         if (!initializeQueue()) {
-            wipe(post.fingerprint);
+            post.clear();
             return;
         }
         try {
@@ -514,14 +519,14 @@ public final class AppleWatchNotificationListenerService
                             post.sound, post.turnsOnDisplay, updateType,
                             identity.publisherId(), identity.recordId(), identity.replyToken(),
                             post.reply ? NotificationMirrorQueue.replyIdentifier(identity) : null,
-                            buildSupplementaryActions(identity, post.actions))));
+                            buildSupplementaryActions(identity, post.actions), post.image)));
             if (saved || unchanged) activeBulletins.put(post.bulletinKey, sbn);
             else activeBulletins.remove(post.bulletinKey);
             flush();
         } catch (Exception invalid) {
             android.util.Log.w("WatchNotification", "MIRROR_POST_REJECTED; contentLogged=false.");
         } finally {
-            wipe(post.fingerprint);
+            post.clear();
         }
     }
 
@@ -758,7 +763,9 @@ public final class AppleWatchNotificationListenerService
             List<Notification.Action> actions,
             boolean sound,
             boolean turnsOnDisplay,
-            byte[] fingerprint) { }
+            byte[] image, byte[] fingerprint) {
+        void clear() { wipe(image); wipe(fingerprint); }
+    }
 
     private PreparedPost preparePost(
             StatusBarNotification sbn,
@@ -769,7 +776,8 @@ public final class AppleWatchNotificationListenerService
         NotificationTextContent content;
         try { content = content(n); }
         catch (RuntimeException malformed) { return null; }
-        if (content.empty()) return null;
+        byte[] image = policy.includeImages() ? NotificationImageExtractor.extract(this, n) : null;
+        if (content.empty() && image == null) return null;
 
         String pkg = sbn.getPackageName();
         String appName = activeAppNames.computeIfAbsent(pkg, this::resolveAppDisplayName);
@@ -785,11 +793,12 @@ public final class AppleWatchNotificationListenerService
         byte[] fingerprint;
         try {
             fingerprint = fingerprint(content.title(), content.subtitle(), content.body(),
-                    appName, reply, actions, n.flags & Notification.FLAG_ONLY_ALERT_ONCE);
+                    appName, reply, actions, n.flags & Notification.FLAG_ONLY_ALERT_ONCE, image);
         } catch (Exception failed) {
+            wipe(image);
             return null;
         }
-        return new PreparedPost(sbn, bulletinKey, pkg, appName, content, reply, actions, sound, turnsOnDisplay, fingerprint);
+        return new PreparedPost(sbn, bulletinKey, pkg, appName, content, reply, actions, sound, turnsOnDisplay, image, fingerprint);
     }
 
     private boolean shouldForwardNotification(
@@ -907,7 +916,7 @@ public final class AppleWatchNotificationListenerService
 
     private static byte[] fingerprint(
             String title, String subtitle, String text, String appName,
-            boolean reply, List<Notification.Action> actions, int alertFlags) throws Exception {
+            boolean reply, List<Notification.Action> actions, int alertFlags, byte[] image) throws Exception {
         var bytes = new java.io.ByteArrayOutputStream();
         var out = new java.io.DataOutputStream(bytes);
         out.writeInt(3);
@@ -923,7 +932,12 @@ public final class AppleWatchNotificationListenerService
         }
         out.writeInt(alertFlags);
         byte[] input = bytes.toByteArray();
-        try { return MessageDigest.getInstance("SHA-256").digest(input); }
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            digest.update(input);
+            if (image != null) digest.update(image);
+            return digest.digest();
+        }
         finally { wipe(input); }
     }
 

@@ -29,6 +29,21 @@ void main() {
   const channel = MethodChannel('dev.applewatchandroid.companion/bridge');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  test(
+    'feature switches require bridge support and preserve stored choices offline',
+    () {
+      final legacy = NotificationRelayState.fromBridge(snapshot());
+      expect(legacy.nowPlayingEnabled, isNull);
+      expect(legacy.notificationImages, isNull);
+      final state = NotificationRelayState.fromBridge({
+        ...snapshot(),
+        'nowPlayingEnabled': false,
+        'notificationImages': true,
+      }).disconnected();
+      expect(state.nowPlayingEnabled, isFalse);
+      expect(state.notificationImages, isTrue);
+    },
+  );
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
   test(

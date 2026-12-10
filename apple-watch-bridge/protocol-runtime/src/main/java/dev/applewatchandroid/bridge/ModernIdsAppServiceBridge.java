@@ -13,6 +13,11 @@ final class ModernIdsAppServiceBridge {
     private final HalTransportSession session;
     private final ModernIdsSessionRunner runner;
 
+    /** The companion protocol profile capped at 21 uses resumable transfers and may alias session replies. */
+    private boolean usesCompatibility21Bulletins() {
+        return session.companionProfile().maximum == 21;
+    }
+
     ModernIdsAppServiceBridge(HalTransportSession session, ModernIdsSessionRunner runner) {
         this.session = session;
         this.runner = runner;
@@ -220,7 +225,16 @@ final class ModernIdsAppServiceBridge {
                     outgoingPayload = preparedPing;
                 }
                 if (!msg.dataFrame && IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)) {
-                    preparedBulletin = runner.bulletinTransport.wrap(msg.payload);
+                    try (var image = msg.protobufType == BulletinDistributorCodec.TYPE_ADD_BULLETIN
+                            ? BulletinDistributorCodec.prepareImageTransfer(msg.payload, runner.bulletinTransport,
+                                    usesCompatibility21Bulletins()) : null) {
+                        if (image != null) {
+                            runner.outputProcessor.processModernIdsOutput(runner.activeIdsBridge.sendBulletinImageResource(image.resource()),
+                                    remoteCid, "BULLETIN IMAGE RESOURCE TX");
+                            runner.flushPendingIdsFrames(remoteCid);
+                        }
+                        preparedBulletin = runner.bulletinTransport.wrap(image == null ? msg.payload : image.request());
+                    }
                     outgoingPayload = preparedBulletin;
                 }
                 if (!msg.dataFrame && IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic)) {
@@ -653,9 +667,22 @@ final class ModernIdsAppServiceBridge {
             }
             finally { HalTransportSession.wipe(payload); }
         }
-        if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
-                || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic)) {
-            boolean settingsTopic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic);
+        String bulletinTopic = event.topic;
+        if (event.protobufType == BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE && !event.response
+                && runner.operationalSnapshotPublished && session.activePairingSessionRecord != null
+                && usesCompatibility21Bulletins()) {
+            // A Watch can echo a stale stream alias. Only an exact live native session ID overrides it.
+            byte[] candidate = event.payload();
+            try {
+                if (runner.bulletinTransport.isAcknowledgementForLocalSession(event.protobufType, false, candidate))
+                    bulletinTopic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
+                else if (runner.bulletinSettingsTransport.isAcknowledgementForLocalSession(event.protobufType, false, candidate))
+                    bulletinTopic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE;
+            } finally { HalTransportSession.wipe(candidate); }
+        }
+        if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(bulletinTopic)
+                || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(bulletinTopic)) {
+            boolean settingsTopic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(bulletinTopic);
             BulletinTransportSession transport = settingsTopic
                     ? runner.bulletinSettingsTransport : runner.bulletinTransport;
             byte[] payload = event.payload();
@@ -669,7 +696,7 @@ final class ModernIdsAppServiceBridge {
                 acknowledgement = received.acknowledgement();
                 if (acknowledgement != null) {
                     if (!offerOutbound(session.outboundAppMessages, new OutboundAppMessage(
-                            event.topic, BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE, acknowledgement))) {
+                            bulletinTopic, BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE, acknowledgement))) {
                         log("BULLETIN SESSION ACK rejected: outbound queue full.");
                     }
                 }
@@ -680,6 +707,7 @@ final class ModernIdsAppServiceBridge {
                 return;
             } finally { HalTransportSession.wipe(payload); HalTransportSession.wipe(acknowledgement); }
         }
+        if (!bulletinTopic.equals(event.topic)) return; // A recovered handshake carries no application action.
         if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
                 || IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(event.topic)
                 || IdsApplicationRoute.TELEPHONY_SERVICE.equals(event.topic)

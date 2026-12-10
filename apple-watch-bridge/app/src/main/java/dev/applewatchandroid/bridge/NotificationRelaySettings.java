@@ -43,7 +43,7 @@ final class NotificationRelaySettings {
         return new NotificationRelayPolicy(
                 preferences.getBoolean("enabled", true),
                 preferences.getStringSet("blocked", Set.of()),
-                preferences.getBoolean("only_when_screen_off", false));
+                preferences.getBoolean("only_when_screen_off", false), notificationImages());
     }
 
     boolean update(String packageName, boolean enabled) {
@@ -62,6 +62,11 @@ final class NotificationRelaySettings {
     boolean nowPlayingEnabled() { return preferences.getBoolean("nowPlayingEnabled", true); }
     boolean setNowPlayingEnabled(boolean enabled) {
         return preferences.edit().putBoolean("nowPlayingEnabled", enabled).commit();
+    }
+
+    boolean notificationImages() { return preferences.getBoolean("notificationImages", true); }
+    boolean setNotificationImages(boolean enabled) {
+        return preferences.edit().putBoolean("notificationImages", enabled).commit();
     }
 
     boolean updateOnlyWhenScreenOff(boolean value) {
@@ -87,6 +92,7 @@ final class NotificationRelaySettings {
         boolean onlyWhenScreenOff = preferences.getBoolean("only_when_screen_off", false);
         state.putBoolean("notificationAccessGranted", access);
         state.putBoolean("nowPlayingEnabled", nowPlayingEnabled());
+        state.putBoolean("notificationImages", notificationImages());
         state.putBoolean("notificationRelayEnabled", enabled);
         state.putBoolean("notificationOnlyWhenScreenOff", onlyWhenScreenOff);
         state.putBoolean("notificationListenerConnected", AppleWatchNotificationListenerService.listenerConnected());

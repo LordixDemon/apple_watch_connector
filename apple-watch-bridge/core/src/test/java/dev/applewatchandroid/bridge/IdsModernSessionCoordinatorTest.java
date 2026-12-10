@@ -33,6 +33,40 @@ public final class IdsModernSessionCoordinatorTest {
             address(
                     0x40);
 
+    @Test public void bulletinImageResourceArrivesBeforeItsCardAndCompletesAcrossFragments() throws Exception {
+        var directory = java.nio.file.Files.createTempDirectory("ids-bulletin-image");
+        PairedSyncResourceStore.setDirectoryForTesting(directory.toFile());
+        try (Side phone = phone(); Side watch = watch()) {
+            try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }
+            try (var start = phone.coordinator.startInitialLane(NanoRegistryPropertyCodec.CLASS_C_SERVICE);
+                 var ignored = pump(phone, watch, start)) { }
+            byte[] image = new byte[60_000]; new java.util.Random(471).nextBytes(image);
+            image[0]=(byte)0xff; image[1]=(byte)0xd8;
+            byte[] request = BridgeIpcDispatcher.getInstance().createBulletinPayload("Picture", null, "Body",
+                    "com.example.photos", "Photos", true, true, 0, "publisher", "record", "reply", "action", List.of(), image);
+            try (var media = BulletinDistributorCodec.prepareImageTransfer(request, new BulletinTransportSession(), true);
+                 var sent = phone.coordinator.sendBulletinImageResource(media.resource());
+                 var received = pump(phone, watch, sent)) {
+                var resource = sent.events().stream().filter(e -> e.type == IdsModernSessionCoordinator.EventType.DATA_SENT).findFirst().orElseThrow();
+                assertEquals(IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER, resource.command);
+                assertEquals(1, received.count("watch", IdsModernSessionCoordinator.EventType.APP_ACK_SENT));
+                assertEquals(1, received.count("phone", IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED));
+                assertTrue(received.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_C));
+                assertFalse(received.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_D));
+                try (var files = java.nio.file.Files.list(directory.resolve("native"))) {
+                    var file = files.filter(p -> p.getFileName().toString().endsWith(".jpg")).findFirst().orElseThrow();
+                    assertArrayEquals(image, java.nio.file.Files.readAllBytes(file));
+                }
+                try (var card = phone.coordinator.sendApplicationProtobuf(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_ADD_BULLETIN, media.request()); var delivered = pump(phone, watch, card)) {
+                    var event = delivered.first("watch", IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED,
+                            IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE);
+                    assertEquals("Body", BulletinDistributorCodec.BulletinRequest.decode(event.payload).bulletin.messageTitle);
+                }
+            }
+        } finally { PairedSyncResourceStore.setDirectoryForTesting(null); }
+    }
+
     @Test
     public void nativeResourceChunksAreAckedOnlyAfterCompleteFile() throws Exception {
         java.io.File directory = java.nio.file.Files.createTempDirectory("ids-resource-ack").toFile();

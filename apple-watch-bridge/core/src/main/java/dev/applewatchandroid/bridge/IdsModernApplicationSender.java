@@ -561,12 +561,14 @@ final class IdsModernApplicationSender {
         IdsModernSessionCoordinator.DataState state = coord.requireJoinedDataState(route.serviceConnectorName.encode());
         IdsModernSessionCoordinator.MessageMetadata metadata = healthMessage!=null ? coord.applicationMessages.nextRollingHealthRequest(healthMessage)
                 : requestReply ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
-                : WifiNetworkSyncCodec.TOPIC.equals(topic) ? coord.applicationMessages.nextOneWayRequestingAppAck()
+                : (WifiNetworkSyncCodec.TOPIC.equals(topic) || command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER) ? coord.applicationMessages.nextOneWayRequestingAppAck()
                 : coord.applicationMessages.nextOneWay();
         IdsServiceMapState.OutgoingRoute mapped = coord.control.serviceMap().routeOutgoing(topic);
         IdsSocketPairCodec.DataMessage envelope = new IdsSocketPairCodec.DataMessage(
                 command, metadata.sequence, mapped.streamId,
-                metadata.flagsWithoutTopic | (mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0),
+                metadata.flagsWithoutTopic | (mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0)
+                        | (command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER && payload[0] == 1
+                                ? IdsSocketPairCodec.FLAG_COMPRESSED : 0),
                 metadata.peerResponseIdentifier, metadata.messageUuid, mapped.wireTopic(), payload, null);
         byte[] frame = null;
         IdsModernSessionCoordinator.OutputBuilder output = new IdsModernSessionCoordinator.OutputBuilder();

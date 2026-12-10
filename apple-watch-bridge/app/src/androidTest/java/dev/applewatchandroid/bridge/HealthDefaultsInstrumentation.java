@@ -27,13 +27,16 @@ public final class HealthDefaultsInstrumentation extends Instrumentation {
     private HealthDefaultsDatabase database;
     private int passed;
     @FunctionalInterface private interface Probe { void run() throws Exception; }
+    private boolean notificationImageFormats;
     private boolean nowPlaying;
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
+        notificationImageFormats = arguments != null && "true".equals(arguments.getString("notificationImageFormats"));
         nowPlaying = arguments != null && "true".equals(arguments.getString("nowPlaying"));
         start();
     }
     @Override public void onStart() {
+        if (notificationImageFormats) { NotificationImageFormatProbe.run(this); return; }
         if (nowPlaying) { NowPlayingProbe.run(this); return; }
         Bundle result=new Bundle();int resultCode=Activity.RESULT_CANCELED;
         try {

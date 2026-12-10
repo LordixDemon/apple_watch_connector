@@ -272,6 +272,12 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
                 s.nowPlayingEnabled,
                 state.nowPlayingEnabled!,
               ),
+            if (state.notificationImages != null && widget.setFeature != null)
+              _featureSwitch(
+                'notificationImages',
+                s.notificationImages,
+                state.notificationImages!,
+              ),
             if (state.available && widget.setOnlyWhenScreenOff != null)
               IosListTile(
                 title: s.notificationOnlyWhenLocked,
