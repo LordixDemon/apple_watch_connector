@@ -1,6 +1,7 @@
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +104,21 @@ class MagiskBootHookTest(unittest.TestCase):
                           "450 39 0:23 /priv-app /priv-app ro,relatime shared:13 - tmpfs magisk rw,seclabel\n")
         self.mounts.write_text(self.mountinfo)
         self.calls = self.root / "calls"
+        self.shim_bin = None
+        if subprocess.run(["stat", "-c", "%a", str(self.xbin)],
+                          capture_output=True).returncode != 0:
+            self.shim_bin = self.root / "shim-bin"
+            self.shim_bin.mkdir()
+            stat_shim = self.shim_bin / "stat"
+            stat_shim.write_text(
+                f"#!{sys.executable}\n"
+                "import os, sys\n"
+                "if len(sys.argv) == 4 and sys.argv[1] == '-c' and sys.argv[2] == '%a':\n"
+                "    print(format(os.stat(sys.argv[3]).st_mode & 0o7777, 'o'))\n"
+                "    sys.exit(0)\n"
+                "sys.exit(2)\n"
+            )
+            stat_shim.chmod(0o755)
         mount = self.root / "mount"
         mount.write_text('''#!/bin/sh
 printf '%s %s\\n' "$2" "$(stat -c %a "$3")" >> "$CALLS"
@@ -127,9 +143,18 @@ fi
                 .replace("/proc/self/mountinfo", str(self.mounts))
                 .replace("/data/adb/magisk/busybox mount", str(self.root / "mount"))
                 .replace("/system/bin/mount", str(self.root / "mount")))
+        run_env = {**os.environ, "CALLS": str(self.calls),
+                   "MOUNTINFO": str(self.mounts), **env}
+        if self.shim_bin is not None:
+            path_entries = run_env.get("PATH", os.defpath).split(os.pathsep)
+            if str(self.root) in path_entries:
+                idx = path_entries.index(str(self.root)) + 1
+                path_entries.insert(idx, str(self.shim_bin))
+            else:
+                path_entries.insert(0, str(self.shim_bin))
+            run_env["PATH"] = os.pathsep.join(path_entries)
         result = subprocess.run(["sh", "-s"], input="export HOOK_PID=$$\n" + body,
-                                env={**os.environ, "CALLS": str(self.calls),
-                                     "MOUNTINFO": str(self.mounts), **env},
+                                env=run_env,
                                 text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, status, result.stderr)
 
