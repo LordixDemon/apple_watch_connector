@@ -21,6 +21,13 @@ import java.util.Map;
  * must validate every class descriptor and graph edge they consume.</p>
  */
 final class AppleBinaryPropertyList {
+    /** Binary plist date measured in seconds since 2001-01-01 UTC. */
+    record CocoaDate(double secondsSince2001) {
+        CocoaDate {
+            if (!Double.isFinite(secondsSince2001)) throw new IllegalArgumentException("Invalid plist date");
+        }
+    }
+
     private static final byte[] HEADER =
             "bplist00".getBytes(
                     StandardCharsets.US_ASCII);
@@ -305,6 +312,10 @@ final class AppleBinaryPropertyList {
                         new ScalarNode(
                                 encodeReal(
                                         doubleValue));
+            } else if (value instanceof CocoaDate date) {
+                byte[] encoded = encodeReal(date.secondsSince2001());
+                encoded[0] = 0x33;
+                node = new ScalarNode(encoded);
             } else if (value instanceof byte[] dataValue) {
                 node =
                         new ScalarNode(
@@ -571,6 +582,8 @@ final class AppleBinaryPropertyList {
                             parseReal(
                                     offset,
                                     marker);
+                } else if (marker == 0x33) {
+                    value = new CocoaDate(parseReal(offset, marker));
                 } else if (family == 0x40) {
                     Length length =
                             readLength(

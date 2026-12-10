@@ -248,9 +248,11 @@ final class ModernIdsAppServiceBridge {
                                     ? SysdiagnoseArchiveInventory.LIST_RESULT
                                     : msg.request.command().equals("PING_WATCH")
                                     ? FindMyLocalDeviceCodec.TYPE_PLAY_SOUND
+                                    : NativeTimerIntentCodec.TOPIC.equals(msg.topic) ? NativeTimerIntentCodec.RESPONSE_TYPE
                                     : faceRequest ? ClockFaceSyncHeaderCodec.FULL_REQUEST
                                     : (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)
-                                            || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic))
+                                            || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic)
+                                            || msg.request.command().startsWith(NativeWorldClockCodec.COMMAND))
                                     ? OperationalRequestTracker.TERMINAL_AT_APP_ACK : -1);
                 }
                 runner.outputProcessor.processModernIdsOutput(
@@ -646,7 +648,12 @@ final class ModernIdsAppServiceBridge {
                 return;
             } finally { HalTransportSession.wipe(payload); HalTransportSession.wipe(acknowledgement); }
         }
+        boolean clockResponse = NativeTimerIntentCodec.TOPIC.equals(event.topic)
+                && event.payloadLength() <= NativeTimerIntentCodec.MAX_BYTES
+                && OPERATIONAL_REQUESTS.isClockResponse(event.topic, event.peerResponseIdentifier,
+                        event.protobufType, event.response, BridgeClock.elapsedRealtime());
         if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
+                || clockResponse
                 || IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(event.topic)
                 || IdsApplicationRoute.TELEPHONY_SERVICE.equals(event.topic)
                 || PigmentPreferenceCodec.isObservationEnvelope(event.topic, event.protobufType, event.response)) {
