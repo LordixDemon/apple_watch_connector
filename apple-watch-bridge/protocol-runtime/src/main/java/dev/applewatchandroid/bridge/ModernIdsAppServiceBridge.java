@@ -830,7 +830,8 @@ final class ModernIdsAppServiceBridge {
                     + " properties=" + properties.size() + " setupKeys=" + matchingKeys
                     + " numberValues=" + numberValues + " stringValues=" + stringValues
                     + " dataValues=" + dataValues + state
-                    + " names=" + properties.stream().map(property -> property.name).toList()
+                    + " names=" + properties.stream().map(property -> property.name)
+                            .collect(java.util.stream.Collectors.toList())
                     + "; other values logged=false.");
         } catch (IllegalArgumentException rejected) {
             log("WATCH REGISTRY RX: decode failed: " + rejected.getMessage());

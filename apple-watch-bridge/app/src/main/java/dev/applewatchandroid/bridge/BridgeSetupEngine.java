@@ -569,7 +569,7 @@ final class BridgeSetupEngine implements AutoCloseable {
                                     + (operationalPairing == null && effectiveStrategies.includesExperimental()
                                         ? " --strategies=" + effectiveStrategies.toCsv()
                                         : "");
-                    process = new ProcessBuilder("su", "-c", command)
+                    process = new ProcessBuilder(RootShellCommand.arguments(command))
                             .redirectErrorStream(true)
                             .start();
                 }
@@ -934,10 +934,7 @@ final class BridgeSetupEngine implements AutoCloseable {
                                 + " "
                                 + mode;
                 process =
-                        new ProcessBuilder(
-                                "su",
-                                "-c",
-                                command)
+                        new ProcessBuilder(RootShellCommand.arguments(command))
                                 .redirectErrorStream(true)
                                 .start();
                 rootProcess = process;
@@ -1089,10 +1086,7 @@ final class BridgeSetupEngine implements AutoCloseable {
                                 + TARGET_ACK
                                 + " --align-stock-identity";
                 process =
-                        new ProcessBuilder(
-                                "su",
-                                "-c",
-                                command)
+                        new ProcessBuilder(RootShellCommand.arguments(command))
                                 .redirectErrorStream(true)
                                 .start();
                 rootProcess = process;

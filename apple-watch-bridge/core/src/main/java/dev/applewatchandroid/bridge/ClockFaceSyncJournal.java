@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.UUID;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Recoverable, pair-scoped inbound records. A journal receipt is not face application. */
 final class ClockFaceSyncJournal {
@@ -103,7 +104,7 @@ final class ClockFaceSyncJournal {
         if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) return 0;
         int removed = 0;
         try (var files = Files.list(directory)) {
-            for (Path file : files.toList()) {
+            for (Path file : files.collect(Collectors.toList())) {
                 String name = file.getFileName().toString();
                 if (!name.matches("[0-9a-f]{64}\\.sydata")
                         || retained.contains(name.substring(0, 64))

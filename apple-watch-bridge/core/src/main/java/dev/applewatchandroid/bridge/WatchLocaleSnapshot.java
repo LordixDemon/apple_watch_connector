@@ -2,6 +2,7 @@ package dev.applewatchandroid.bridge;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Collectors;
 
 /** Values observed on the authenticated Watch, never phone/app locale defaults. */
 record WatchLocaleSnapshot(List<String> languages, String locale) {
@@ -26,7 +27,7 @@ record WatchLocaleSnapshot(List<String> languages, String locale) {
                 throw new IllegalArgumentException("Watch preferred language is not a string");
             }
             return value.stringValue;
-        }).toList();
+        }).collect(Collectors.toList());
         return new WatchLocaleSnapshot(tags, locale.stringValue);
     }
 }

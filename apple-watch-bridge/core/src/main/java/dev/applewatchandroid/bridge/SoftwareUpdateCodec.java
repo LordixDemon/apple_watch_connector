@@ -91,7 +91,8 @@ final class SoftwareUpdateCodec {
     static String htmlToPlainText(String html) {
         if (html == null || html.isEmpty()) return "";
         String cleaned = STRIP_HIDDEN_BLOCKS.matcher(html).replaceAll("");
-        StringBuilder withLinks = new StringBuilder();
+        // Matcher overloads accepting StringBuilder require Android API 34.
+        StringBuffer withLinks = new StringBuffer();
         Matcher links = ANCHOR_TAG.matcher(cleaned);
         while (links.find()) {
             String href = links.group(1);
@@ -116,7 +117,7 @@ final class SoftwareUpdateCodec {
 
     private static String decodeEntities(String input) {
         Matcher m = ENTITY.matcher(input);
-        StringBuilder sb = new StringBuilder(input.length());
+        StringBuffer sb = new StringBuffer(input.length());
         while (m.find()) {
             String token = m.group(1);
             String replacement;

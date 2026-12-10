@@ -196,7 +196,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
             Path parent = target.getParent();
             if (parent != null) Files.createDirectories(parent);
             if (Files.isSymbolicLink(target) || Files.isSymbolicLink(temp)) return;
-            Files.writeString(temp, descriptor.licenseTerms());
+            Files.write(temp, descriptor.licenseTerms().getBytes(StandardCharsets.UTF_8));
             try {
                 Files.move(temp, target,
                         java.nio.file.StandardCopyOption.ATOMIC_MOVE,
