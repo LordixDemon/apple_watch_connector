@@ -2,6 +2,10 @@
 # root manager's domain (Magisk or KernelSU). It talks to the standard VINTF
 # Bluetooth HCI service (AIDL or HIDL 1.0/1.1); the callback rules permit
 # controller events and ACL data to return.
+#
+# /dev/hwbinder transactions are checked with the same `binder` class as
+# /dev/binder; there is no separate `hwbinder` class. HIDL service lookups and
+# registrations use the `hwservice_manager` class on `*_hwservice` types.
 allow magisk hal_bluetooth_service service_manager find
 allow magisk hal_bluetooth_hwservice hwservice_manager find
 allow magisk hal_bluetooth_server binder { call transfer }
@@ -19,3 +23,55 @@ allow hal_bluetooth_server ksu binder { call transfer }
 allow hal_bluetooth_default ksu binder { call transfer }
 allow hal_bluetooth_server ksu fd use
 allow hal_bluetooth_default ksu fd use
+
+# Rooted shared-HCI backend (HIDL 1.1 only; Android Bluetooth stays ON).
+# RootSharedHciServer keeps the vendor HAL open, registers itself as
+# android.hardware.bluetooth@1.1::IBluetoothHci/default and later restores the
+# vendor binder through android.hidl.manager@1.0::IServiceManager. Android's
+# Bluetooth stack (`bluetooth` domain) then calls the root process and receives
+# callbacks from it. The root domains are permissive on most managers, so the
+# rules that matter are the ones whose source is a confined domain
+# (hwservicemanager, bluetooth, the vendor HAL); the rest document intent.
+allow magisk hal_bluetooth_hwservice hwservice_manager { find add }
+allow magisk hidl_base_hwservice hwservice_manager add
+allow magisk hidl_manager_hwservice hwservice_manager find
+allow magisk hwservicemanager binder { call transfer }
+allow hwservicemanager magisk binder { call transfer }
+allow hwservicemanager magisk dir search
+allow hwservicemanager magisk file { read open }
+allow hwservicemanager magisk process getattr
+allow bluetooth magisk binder { call transfer }
+allow magisk bluetooth binder { call transfer }
+allow bluetooth magisk fd use
+
+allow ksu hal_bluetooth_hwservice hwservice_manager { find add }
+allow ksu hidl_base_hwservice hwservice_manager add
+allow ksu hidl_manager_hwservice hwservice_manager find
+allow ksu hwservicemanager binder { call transfer }
+allow hwservicemanager ksu binder { call transfer }
+allow hwservicemanager ksu dir search
+allow hwservicemanager ksu file { read open }
+allow hwservicemanager ksu process getattr
+allow bluetooth ksu binder { call transfer }
+allow ksu bluetooth binder { call transfer }
+allow bluetooth ksu fd use
+
+# APatch (UNTESTED): its root shell is reported to run as u:r:su:s0, but the
+# `su` type only exists on some builds and also covers `adb root` shells on
+# userdebug images. These rules stay disabled until an APatch device confirms
+# the domain with `su -c id`; uncomment them to try.
+# allow su hal_bluetooth_service service_manager find
+# allow su hal_bluetooth_hwservice hwservice_manager { find add }
+# allow su hidl_base_hwservice hwservice_manager add
+# allow su hidl_manager_hwservice hwservice_manager find
+# allow su hal_bluetooth_server binder { call transfer }
+# allow hal_bluetooth_server su binder { call transfer }
+# allow hal_bluetooth_server su fd use
+# allow su hwservicemanager binder { call transfer }
+# allow hwservicemanager su binder { call transfer }
+# allow hwservicemanager su dir search
+# allow hwservicemanager su file { read open }
+# allow hwservicemanager su process getattr
+# allow bluetooth su binder { call transfer }
+# allow su bluetooth binder { call transfer }
+# allow bluetooth su fd use
