@@ -118,6 +118,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     return;
                 }
                 if (handleConnectionCommand(method, data, requestId, message.replyTo)) return;
+                Bundle clockResult = handleClockCommand(method, data, requestId);
+                if (clockResult != null) { reply(message.replyTo, RESPONSE, clockResult); return; }
                 Bundle transfer = faceTransfers.handle(method, data, requestId);
                 if (transfer != null) { reply(message.replyTo, RESPONSE, transfer); return; }
                 if ("stopPhonePing".equals(method)) {
@@ -550,6 +552,44 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
 
     private static void optionalLong(Bundle state, String key, Long value) {
         if (value != null) state.putLong(key, value);
+    }
+
+    private Bundle handleClockCommand(String method, Bundle data, String id) {
+        var clocks = OperationalWatchService.clockSync();
+        if ("getClockSync".equals(method)) {
+            if (clocks != null) clocks.viewing(data.getString("mode"));
+            Bundle result = OperationalClockSync.status(this);
+            result.putString("requestId", id);
+            result.putInt("version", 1);
+            result.putString("status", "CLOCK_STATUS");
+            result.putString("pairId", OperationalWatchService.currentPairing());
+            result.putBoolean("clockRootAvailable", OperationalWatchService.clockRootAvailable());
+            UUID epoch = OperationalWatchService.readyEpoch();
+            result.putString("epoch", epoch == null ? null : epoch.toString());
+            return result;
+        }
+        if ("setClockSync".equals(method)) {
+            if (!(data.get("value") instanceof Boolean enabled)) throw new IllegalArgumentException("Missing Clock setting");
+            if (enabled && !AospClockAppProvider.isInstalled(this)) return response(id, "CLOCK_APP_UNAVAILABLE");
+            if (enabled && OperationalWatchService.isConnected() && !OperationalWatchService.clockRootAvailable())
+                return response(id, "CLOCK_ROOT_REQUIRED");
+            String mode = text(data, "mode", 12);
+            OperationalClockSync.setEnabled(this, mode, enabled);
+            if (clocks != null) clocks.refresh(mode);
+            return response(id, "SAVED");
+        }
+        if ("refreshClockSync".equals(method)) {
+            if (clocks == null || !OperationalWatchService.isConnected()) return response(id, "UNAVAILABLE");
+            clocks.refresh(text(data, "mode", 12));
+            return response(id, "QUEUED");
+        }
+        if ("clockTimerAction".equals(method)) {
+            UUID epoch = UUID.fromString(text(data, "epoch", 36));
+            boolean queued = clocks != null && clocks.timerAction(text(data, "pairId", 36), epoch,
+                    text(data, "action", 12), data.getString("timerId"), data.getDouble("seconds"), data.getString("label", ""));
+            return response(id, queued ? "QUEUED" : "UNAVAILABLE");
+        }
+        return null;
     }
 
     private boolean handleConnectionCommand(String method, Bundle data, String id, Messenger client) {
