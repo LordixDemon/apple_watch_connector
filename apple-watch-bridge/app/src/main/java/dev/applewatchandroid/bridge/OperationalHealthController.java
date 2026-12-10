@@ -16,7 +16,6 @@ final class OperationalHealthController implements AutoCloseable {
     private static final long PERIODIC_PULL_INTERVAL_MS = 5L * 60L * 1000L;
     private static final long LIVE_HR_POLL_INTERVAL_MS = 3_000L;
     private static final long LIVE_HR_MAX_DURATION_MS = 3L * 60L * 1000L;
-    private static final long PROJECTION_COALESCE_MS = 250L;
     private static final int MAX_PULL_CONTINUATION_HOPS = 6;
     private static final int INBOX_RECOVERY_KEEP_MAX = 96;
 
@@ -38,6 +37,8 @@ final class OperationalHealthController implements AutoCloseable {
     private volatile long liveHeartRateExpiresAtElapsedMs = 0L;
     private volatile boolean periodicPullScheduled = false;
     private volatile boolean projectionScheduled = false;
+    private volatile long lastProjectionEndElapsedMs = HealthProjectionThrottle.NEVER;
+    private final Runnable coalescedProjectionTask = this::runCoalescedProjection;
     private volatile HealthReadScope pendingProjectionScope = null;
     private volatile UUID pendingProjectionEpoch = null;
 
@@ -840,13 +841,18 @@ final class OperationalHealthController implements AutoCloseable {
         }
     }
 
-    /** Coalesces rapid multi-batch Health arrivals into a single cached dashboard projection pass. */
+    /**
+     * Coalesces rapid multi-batch Health arrivals into a single cached dashboard projection pass.
+     * Each pass re-reads every stored observation, so during a bulk sync passes are spaced at least
+     * {@link HealthProjectionThrottle#MIN_INTERVAL_MS} apart instead of one per inserted batch.
+     */
     private void scheduleProjection(HealthReadScope scope, UUID epoch) {
         pendingProjectionScope = scope;
         pendingProjectionEpoch = epoch;
         if (projectionScheduled) return;
         projectionScheduled = true;
-        host.handler().postDelayed(this::runCoalescedProjection, PROJECTION_COALESCE_MS);
+        host.handler().postDelayed(coalescedProjectionTask,
+                HealthProjectionThrottle.delay(lastProjectionEndElapsedMs, BridgeClock.elapsedRealtime()));
     }
 
     private void runCoalescedProjection() {
@@ -875,6 +881,8 @@ final class OperationalHealthController implements AutoCloseable {
                 lastHealthReadScope = scope;
             } catch (Exception invalidRead) {
                 log("HEALTH authenticated query held; errorType=" + invalidRead.getClass().getSimpleName() + ".");
+            } finally {
+                lastProjectionEndElapsedMs = BridgeClock.elapsedRealtime();
             }
         });
     }
@@ -966,7 +974,9 @@ final class OperationalHealthController implements AutoCloseable {
         pendingProjectionScope = null;
         pendingProjectionEpoch = null;
         host.handler().removeCallbacks(periodicPullTask);
-        host.handler().removeCallbacks(this::runCoalescedProjection);
+        // A fresh method reference would never match the posted Runnable, so remove the held instance.
+        host.handler().removeCallbacks(coalescedProjectionTask);
+        lastProjectionEndElapsedMs = HealthProjectionThrottle.NEVER;
         pullContinuationHopsRemaining = 0;
         BridgeIpcDispatcher.getInstance().clearHealthSummary();
         HealthObservationDatabase.clearMemoryCache();
