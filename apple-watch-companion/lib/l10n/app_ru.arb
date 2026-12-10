@@ -1,6 +1,7 @@
 {
   "notificationImages": "Изображения в уведомлениях",
   "nowPlayingEnabled": "Управление воспроизведением",
+  "weatherMapsCompass": "Погода, Карты и Компас",
   "@@locale": "ru",
   "bluetoothAdapter": "Адаптер Bluetooth",
   "bluetoothController": "Контроллер Bluetooth",

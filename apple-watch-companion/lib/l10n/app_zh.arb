@@ -1,6 +1,7 @@
 {
   "notificationImages": "通知图片",
   "nowPlayingEnabled": "正在播放控制",
+  "weatherMapsCompass": "天气、地图与指南针",
   "@@locale": "zh",
   "bluetoothAdapter": "蓝牙适配器",
   "bluetoothController": "蓝牙控制器",

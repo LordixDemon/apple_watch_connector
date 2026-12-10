@@ -142,6 +142,12 @@ final class OperationalRequestTracker {
     private static boolean media(BridgeCommandCodec.Request request) {
         return request.command().startsWith(NowPlayingCodec.SNAPSHOT) || request.command().startsWith(NowPlayingCodec.RESULT);
     }
+    synchronized void counterpartConsumed(BridgeCommandCodec.Request request) {
+        if (!WeatherCompanionCatalog.COMMAND.equals(request.command()) && !WeatherCompanionCatalog.DISABLE.equals(request.command()))
+            throw new IllegalArgumentException("Not a local service command");
+        Entry entry = entries.get(request.id());
+        if (entry != null && request.epoch().equals(epoch) && entry.stage == HAL_ACCEPTED) emit(entry, HAL_CONSUMED);
+    }
     synchronized void failed(BridgeCommandCodec.Request request) {
         Entry entry = entries.get(request.id());
         if (entry != null && entry.pending()) emit(entry, entry.stage == HAL_ACCEPTED ? FAILED : UNKNOWN);

@@ -234,6 +234,10 @@ class ProtocolHost {
                 type = 0;
                 payload = NowPlayingCodec.commandPayload(command, command.startsWith(NowPlayingCodec.SNAPSHOT)
                         ? NowPlayingCodec.SNAPSHOT : NowPlayingCodec.RESULT);
+            } else if (WeatherCompanionCatalog.COMMAND.equals(command) || WeatherCompanionCatalog.DISABLE.equals(command)) {
+                topic = AppSyncConduitCodec.TOPIC;
+                type = 0;
+                payload = new byte[0];
             } else if (command.startsWith("REMOVE_BULLETIN:")) {
                 topic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
                 type = BulletinDistributorCodec.TYPE_REMOVE_BULLETIN;

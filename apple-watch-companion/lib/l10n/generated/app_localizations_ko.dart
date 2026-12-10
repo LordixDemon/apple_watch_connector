@@ -15,6 +15,9 @@ class AppLocalizationsKo extends AppLocalizations {
   String get nowPlayingEnabled => '지금 재생 중 제어';
 
   @override
+  String get weatherMapsCompass => '날씨, 지도 및 나침반';
+
+  @override
   String get bluetoothAdapter => 'Bluetooth 어댑터';
 
   @override

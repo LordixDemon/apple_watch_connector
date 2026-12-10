@@ -1,6 +1,7 @@
 {
   "notificationImages": "Notification images",
   "nowPlayingEnabled": "Now Playing controls",
+  "weatherMapsCompass": "Weather, Maps and Compass",
   "bluetoothAdapter": "Bluetooth Adapter",
   "bluetoothController": "Bluetooth controller",
   "refreshBluetoothAdapters": "Refresh Adapters",

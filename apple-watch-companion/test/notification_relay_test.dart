@@ -35,13 +35,16 @@ void main() {
       final legacy = NotificationRelayState.fromBridge(snapshot());
       expect(legacy.nowPlayingEnabled, isNull);
       expect(legacy.notificationImages, isNull);
+      expect(legacy.weatherMapsCompass, isNull);
       final state = NotificationRelayState.fromBridge({
         ...snapshot(),
         'nowPlayingEnabled': false,
         'notificationImages': true,
+        'weatherMapsCompass': false,
       }).disconnected();
       expect(state.nowPlayingEnabled, isFalse);
       expect(state.notificationImages, isTrue);
+      expect(state.weatherMapsCompass, isFalse);
     },
   );
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));

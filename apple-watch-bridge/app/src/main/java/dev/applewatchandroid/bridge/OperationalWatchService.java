@@ -76,6 +76,15 @@ public final class OperationalWatchService extends Service implements Operationa
         }
     }
 
+    static void refreshCounterparts() {
+        OperationalWatchService service = active;
+        var epoch = readyEpoch();
+        if (service == null || epoch == null || !service.supportsModernServices) return;
+        boolean enabled = new NotificationRelaySettings(service).weatherMapsCompass();
+        sendCommand(enabled ? WeatherCompanionCatalog.COMMAND : WeatherCompanionCatalog.DISABLE,
+                java.util.UUID.randomUUID(), epoch);
+    }
+
     static boolean isRunning() { return active != null && !active.stopping; }
     static boolean hasOwner() { return active != null; }
     static boolean isConnected() { return active != null && active.connected; }
@@ -473,6 +482,7 @@ public final class OperationalWatchService extends Service implements Operationa
                             publishState(getString(R.string.watch_connected), true);
                             // Inbox replay runs once in health.handleHealthPeerIdentity() once the
                             // peer Class-A key is bound, avoiding duplicate replay storms on connect.
+                            refreshCounterparts();
                             sendCommand("REQUEST_DEVICE_ABOUT", java.util.UUID.randomUUID(), transportEpoch);
                             if (!initialWifiRequested) {
                                 initialWifiRequested = sendCommand(WifiNetworkSyncCodec.COMMAND, java.util.UUID.randomUUID(), transportEpoch);

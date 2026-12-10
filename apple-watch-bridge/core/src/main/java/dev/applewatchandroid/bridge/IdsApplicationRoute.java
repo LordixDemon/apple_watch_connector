@@ -43,10 +43,12 @@ final class IdsApplicationRoute {
     private IdsApplicationRoute(
             String topic,
             int idsProtectionClass) {
+        this(topic, idsProtectionClass, IdsUtunConnectionName.PRIORITY_URGENT);
+    }
+
+    private IdsApplicationRoute(String topic, int idsProtectionClass, int priority) {
         this.topic = topic;
-        idsPriority =
-                IdsUtunConnectionName
-                        .PRIORITY_URGENT;
+        idsPriority = priority;
         this.idsProtectionClass =
                 idsProtectionClass;
         utunConnectionName =
@@ -64,8 +66,16 @@ final class IdsApplicationRoute {
                                 serviceConnectorName);
     }
 
+    static IdsApplicationRoute counterpartCatalog() {
+        return new IdsApplicationRoute(APP_SYNC_CONDUIT_SERVICE, IdsUtunConnectionName.PROTECTION_CLASS_C,
+                IdsUtunConnectionName.PRIORITY_DEFAULT);
+    }
+
     static IdsApplicationRoute forTopic(
             String topic) {
+        if (NativeMapsCompanionCodec.TOPIC.equals(topic)) {
+            return new IdsApplicationRoute(topic, IdsUtunConnectionName.PROTECTION_CLASS_C, IdsUtunConnectionName.PRIORITY_DEFAULT);
+        }
         if (NanoRegistryPropertyCodec
                 .CLASS_D_SERVICE
                 .equals(

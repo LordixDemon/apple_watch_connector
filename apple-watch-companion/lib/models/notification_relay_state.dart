@@ -35,6 +35,7 @@ final class NotificationRelayState {
       ready;
   final bool? nowPlayingEnabled;
   final bool? notificationImages;
+  final bool? weatherMapsCompass;
   final int pending;
   final List<NotificationApp> apps;
   const NotificationRelayState({
@@ -45,6 +46,7 @@ final class NotificationRelayState {
     this.onlyWhenScreenOff = false,
     this.nowPlayingEnabled,
     this.notificationImages,
+    this.weatherMapsCompass,
     this.connected = false,
     this.ready = false,
     this.pending = 0,
@@ -59,6 +61,7 @@ final class NotificationRelayState {
     onlyWhenScreenOff: onlyWhenScreenOff,
     nowPlayingEnabled: nowPlayingEnabled,
     notificationImages: notificationImages,
+    weatherMapsCompass: weatherMapsCompass,
     connected: false,
     ready: false,
     pending: pending,
@@ -119,6 +122,9 @@ final class NotificationRelayState {
       notificationImages: data['notificationImages'] is bool
           ? data['notificationImages'] as bool
           : null,
+      weatherMapsCompass: data['weatherMapsCompass'] is bool
+          ? data['weatherMapsCompass'] as bool
+          : null,
       connected: connected,
       ready:
           enabled &&
@@ -146,6 +152,7 @@ final class NotificationRelayState {
           enabled == other.enabled &&
           nowPlayingEnabled == other.nowPlayingEnabled &&
           notificationImages == other.notificationImages &&
+          weatherMapsCompass == other.weatherMapsCompass &&
           onlyWhenScreenOff == other.onlyWhenScreenOff &&
           connected == other.connected &&
           ready == other.ready &&
@@ -164,6 +171,7 @@ final class NotificationRelayState {
     pending,
     nowPlayingEnabled,
     notificationImages,
+    weatherMapsCompass,
     Object.hashAll(apps),
   );
 }

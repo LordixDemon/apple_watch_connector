@@ -69,6 +69,11 @@ final class NotificationRelaySettings {
         return preferences.edit().putBoolean("notificationImages", enabled).commit();
     }
 
+    boolean weatherMapsCompass() { return preferences.getBoolean("weatherMapsCompass", true); }
+    boolean setWeatherMapsCompass(boolean enabled) {
+        return preferences.edit().putBoolean("weatherMapsCompass", enabled).commit();
+    }
+
     boolean updateOnlyWhenScreenOff(boolean value) {
         return preferences.edit().putBoolean("only_when_screen_off", value).commit();
     }
@@ -93,6 +98,7 @@ final class NotificationRelaySettings {
         state.putBoolean("notificationAccessGranted", access);
         state.putBoolean("nowPlayingEnabled", nowPlayingEnabled());
         state.putBoolean("notificationImages", notificationImages());
+        state.putBoolean("weatherMapsCompass", weatherMapsCompass());
         state.putBoolean("notificationRelayEnabled", enabled);
         state.putBoolean("notificationOnlyWhenScreenOff", onlyWhenScreenOff);
         state.putBoolean("notificationListenerConnected", AppleWatchNotificationListenerService.listenerConnected());

@@ -110,8 +110,9 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
               if (!mounted) return;
               setState(() {
                 _busyKeys.remove(mode);
-                if (status != 'STORED')
+                if (status != 'STORED') {
                   _error = Strings.of(context).notificationSettingsFailed;
+                }
               });
             },
     ),
@@ -277,6 +278,12 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
                 'notificationImages',
                 s.notificationImages,
                 state.notificationImages!,
+              ),
+            if (state.weatherMapsCompass != null && widget.setFeature != null)
+              _featureSwitch(
+                'weatherMapsCompass',
+                s.weatherMapsCompass,
+                state.weatherMapsCompass!,
               ),
             if (state.available && widget.setOnlyWhenScreenOff != null)
               IosListTile(
