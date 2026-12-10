@@ -1,6 +1,5 @@
 package dev.applewatchandroid.bridge;
 
-import android.os.Build;
 import android.os.Process;
 
 import java.io.ByteArrayOutputStream;
@@ -17,8 +16,6 @@ import java.util.concurrent.TimeUnit;
  * Wi-Fi/media handoff; this class never edits Bluetooth bonds or CatPlay data.
  */
 public final class RootBluetoothCarPlayLease {
-    private static final String REQUIRED_ACK =
-            "CPH2653";
     private static final long COMMAND_TIMEOUT_SECONDS = 30L;
 
     private RootBluetoothCarPlayLease() {
@@ -102,12 +99,10 @@ public final class RootBluetoothCarPlayLease {
             throw new LeaseException(
                     "CarPlay lease requires uid=0");
         }
-        if (!"OnePlus".equalsIgnoreCase(
-                Build.MANUFACTURER)
-                || !"CPH2653".equalsIgnoreCase(
-                Build.MODEL)) {
-            throw new LeaseException(
-                    "CarPlay lease is restricted to OnePlus CPH2653");
+        // Admission is by Bluetooth HCI HAL capability, not by device model.
+        String refusal = HciBackendProbe.admissionRefusal();
+        if (refusal != null) {
+            throw new LeaseException(refusal);
         }
     }
 

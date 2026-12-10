@@ -41,7 +41,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class RootBluetoothHalHost extends ProtocolHost {
     private static final String HAL_INSTANCE =
             "android.hardware.bluetooth.IBluetoothHci/default";
-    private static final String REQUIRED_ACK = "CPH2653";
     private static final long HAL_LOOKUP_TIMEOUT_MS = 10_000;
     RootBluetoothHalHost() {
     }
@@ -54,6 +53,15 @@ public final class RootBluetoothHalHost extends ProtocolHost {
     }
 
     static int runForCoordinator(String[] args) {
+        return runForCoordinator(args, null);
+    }
+
+    /**
+     * Runs the Watch protocol on {@code sharedController} (a logical port of
+     * the root shared-HCI broker, Android Bluetooth left ON) or, when null, on
+     * an exclusively owned AIDL/HIDL HAL with Android Bluetooth OFF.
+     */
+    static int runForCoordinator(String[] args, BluetoothController sharedController) {
         AtomicBoolean stopRequested = new AtomicBoolean();
         BlockingQueue<char[]> pinInputs =
                 new LinkedBlockingQueue<>(1);
@@ -86,9 +94,12 @@ public final class RootBluetoothHalHost extends ProtocolHost {
                         + "; modern Strategy 4 remains highest priority.");
             }
             operationalMode = invocation.operationalPairing != null;
-            ownershipFile = new java.io.RandomAccessFile("/data/local/tmp/apple-watch-bridge-hal.lock", "rw");
-            ownershipLock = ownershipFile.getChannel().tryLock();
-            if (ownershipLock == null) throw new HostException("Another bridge root process owns the HAL lease");
+            if (sharedController == null) {
+                ownershipFile = new java.io.RandomAccessFile(HAL_LOCK_PATH, "rw");
+                ownershipLock = acquireExclusiveLease(ownershipFile);
+            } else if (!operationalMode || !sharedController.sharesController()) {
+                throw new HostException("Shared controller requires the saved operational pair");
+            }
             boolean recoveryOnly =
                     isSmpRecoveryInvocation(args);
             HalCommandReader.start(
@@ -105,10 +116,15 @@ public final class RootBluetoothHalHost extends ProtocolHost {
                     + " model=" + Build.MODEL
                     + " fingerprint=" + Build.FINGERPRINT);
             log("ROOT UID OK: uid=" + Process.myUid() + ".");
-            requireStockBluetoothOff();
-            log("STOCK BLUETOOTH OFF: raw HAL ownership may begin.");
-
-            BluetoothController controller = openBluetoothController();
+            BluetoothController controller;
+            if (sharedController == null) {
+                requireStockBluetoothOff();
+                log("STOCK BLUETOOTH OFF: raw HAL ownership may begin.");
+                controller = openBluetoothController();
+            } else {
+                log("SHARED CONTROLLER: Android Bluetooth remains enabled; physical HAL belongs to the root broker.");
+                controller = sharedController;
+            }
             boolean commitAuthorized =
                     isCommitAuthorized(args);
             log("ROOT HAL START: commitAuthorized=" + commitAuthorized);
@@ -221,6 +237,32 @@ public final class RootBluetoothHalHost extends ProtocolHost {
             }
         }
         return exitStatus;
+    }
+
+    static final String HAL_LOCK_PATH = "/data/local/tmp/apple-watch-bridge-hal.lock";
+
+    /**
+     * The persistent shared-HCI server holds the same lease. When Android
+     * Bluetooth was turned OFF under it, exclusive mode asks it to stop (it
+     * restores the vendor HAL registration) and waits for the lease.
+     */
+    private static java.nio.channels.FileLock acquireExclusiveLease(java.io.RandomAccessFile file)
+            throws IOException, HostException, InterruptedException {
+        java.nio.channels.FileLock lock = file.getChannel().tryLock();
+        if (lock != null) return lock;
+        // Never tear down a shared server that is still carrying Android's own Bluetooth.
+        requireStockBluetoothOff();
+        if (!RootSharedHciControl.requestStop()) {
+            throw new HostException("Another bridge root process owns the HAL lease");
+        }
+        log("SHARED HCI SERVER STOP REQUESTED: exclusive HAL ownership is waiting for its lease.");
+        long deadline = SystemClock.elapsedRealtime() + 45_000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            Thread.sleep(250);
+            lock = file.getChannel().tryLock();
+            if (lock != null) return lock;
+        }
+        throw new HostException("Shared HCI server did not release the HAL lease");
     }
 
     private static void validateInvocation(String[] args) throws HostException {
@@ -351,7 +393,7 @@ public final class RootBluetoothHalHost extends ProtocolHost {
             "BlockedPrivateApi",
             "PrivateApi"
     })
-    private static boolean isAidlHalDeclared() {
+    static boolean isAidlHalDeclared() {
         try {
             Class<?> serviceManager = Class.forName("android.os.ServiceManager");
             Method declared = serviceManager.getDeclaredMethod("isDeclared", String.class);

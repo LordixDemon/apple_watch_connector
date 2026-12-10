@@ -84,6 +84,7 @@ are compile boundaries, not separate Android sandboxes.
 | OperationalPhoneFinder | Main-thread phone effects, durable duplicate claims, correlated result delivery and alarm lifetime |
 | BridgeConnectionNotification | Native notification presentation; receives state values without process ownership |
 | RootBluetoothHalHost | Invocation validation, exclusive built-in `IBluetoothHci` HAL lease (stock Android Bluetooth must stay OFF; see `docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md`), startup/exit and process-local command state |
+| RootBluetoothSharedHost / RootSharedHciServer / SharedHciBroker | Rooted coexistence backend (HIDL 1.1 vendor HAL only): a persistent root server keeps the vendor `@1.1::IBluetoothHci` open, re-registers itself under that name (`HidlBluetoothService`) so Android's stack keeps running on one logical port, and serves the Watch session another port over a root-only socket. `HciBackendProbe`/`HciBackendPolicy` admit devices by HAL capability; AIDL or HIDL 1.0 devices keep the exclusive lease |
 | UsbHciProtocolHost / UsbBluetoothController | No-root USB-OTG coexistence transport running `HalTransportSession` over an external USB Bluetooth adapter in `:hci`, leaving stock phone Bluetooth untouched (see `docs/NO_ROOT_USB.md`) |
 | HalCommandReader | stdin framing/dispatch into existing queues; no HCI lease ownership |
 | HalTransportSession | HCI callbacks/packet queue, ordered handshake, live transport and idempotent cleanup |

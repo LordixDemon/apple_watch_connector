@@ -31,7 +31,7 @@ final class BridgeSetupEngine implements AutoCloseable {
     private final Context context;
     private final Runnable onIdle;
     private final BridgeActivityJournal journal;
-    private static final String TARGET_ACK = "CPH2653";
+    private static final String TARGET_ACK = HalHostArguments.TARGET;
     private static final String ROOT_MAIN =
             "dev.applewatchandroid.bridge.RootBluetoothHalHost";
     private static final String ROOT_CARPLAY_MAIN =
