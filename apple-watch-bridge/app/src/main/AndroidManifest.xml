@@ -11,6 +11,14 @@
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.WRITE_STEPS" />
+    <uses-permission android:name="android.permission.health.WRITE_DISTANCE" />
+    <uses-permission android:name="android.permission.health.WRITE_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.WRITE_RESTING_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.WRITE_SLEEP" />
+    <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
+    <uses-permission android:name="android.permission.health.WRITE_EXERCISE_ROUTE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- No-root transport: an external USB Bluetooth adapter on USB-OTG. -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
@@ -73,6 +81,16 @@
             android:stopWithTask="false" android:foregroundServiceType="connectedDevice" />
         <activity android:name=".BridgePermissionActivity" android:exported="true"
             android:permission="dev.applewatchandroid.bridge.permission.COMPANION_IPC" />
+
+        <activity android:name=".HealthPrivacyActivity" android:exported="false" />
+        <activity-alias android:name=".ViewHealthPermissionUsage" android:exported="true"
+            android:targetActivity=".HealthPrivacyActivity"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
 
         <service
             android:name=".AppleWatchNotificationListenerService"

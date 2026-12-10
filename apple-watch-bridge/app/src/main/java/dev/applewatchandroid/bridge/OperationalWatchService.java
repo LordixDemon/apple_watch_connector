@@ -99,6 +99,16 @@ public final class OperationalWatchService extends Service implements Operationa
                 ? service.health.requestHealthPullStatus()
                 : OperationalHealthController.PullOutcome.UNAVAILABLE;
     }
+    static String healthHistoryStatus() {
+        OperationalWatchService service = active;
+        return service != null && service.health != null ? service.health.historyStatus() : "IDLE";
+    }
+    static OperationalHealthController.PullOutcome backfillHealthHistory() {
+        OperationalWatchService service = active;
+        return service != null && service.health != null
+                ? service.health.requestHistoryBackfill()
+                : OperationalHealthController.PullOutcome.UNAVAILABLE;
+    }
     static boolean startLiveHeartRate() {
         OperationalWatchService service = active;
         return service != null && service.health != null && service.health.startLiveHeartRate();

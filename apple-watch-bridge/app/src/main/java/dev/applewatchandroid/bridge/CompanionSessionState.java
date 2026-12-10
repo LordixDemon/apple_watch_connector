@@ -22,6 +22,7 @@ final class CompanionSessionState {
     static void add(Runnable listener) { LISTENERS.add(listener); }
     static void remove(Runnable listener) { LISTENERS.remove(listener); }
     static void notificationRelayChanged() { changed(); }
+    static void healthExportChanged() { changed(); }
     static synchronized Bundle snapshot() {
         Bundle result = new Bundle(identity);
         result.putAll(setup);

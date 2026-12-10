@@ -9,6 +9,18 @@ import android.os.Bundle;
 public final class BridgePermissionActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if ("healthConnect".equals(getIntent().getStringExtra("scope"))) {
+            if (HealthConnectExport.available(this)) {
+                String[] missing = java.util.Arrays.stream(HealthConnectExport.PERMISSIONS)
+                        .filter(permission -> !HealthConnectExport.granted(this, permission)).toArray(String[]::new);
+                if (missing.length > 0) {
+                    if (state == null) requestPermissions(missing, 353);
+                    return;
+                }
+            }
+            finish();
+            return;
+        }
         if ("notifications".equals(getIntent().getStringExtra("scope"))) {
             var component = new android.content.ComponentName(this, AppleWatchNotificationListenerService.class);
             var intent = new android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
@@ -45,5 +57,9 @@ public final class BridgePermissionActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == 351) { BridgeIpcDispatcher.getInstance().refreshPhoneFindState(); finish(); }
+        if (code == 353) {
+            HealthConnectExport.permissionsChanged(this);
+            finish();
+        }
     }
 }
