@@ -491,6 +491,7 @@ public final class AppleWatchNotificationListenerService
     @Override
     public void onNotificationPosted(StatusBarNotification sbn, RankingMap rankingMap) {
         if (sbn == null) return;
+        OperationalWatchService.clockNotificationChanged(sbn.getPackageName());
         if (BridgeNotificationCalls.posted(this, sbn)) {
             enqueueIo(() -> handleRemovedOnIo(sbn.getKey()));
             return;
@@ -551,6 +552,7 @@ public final class AppleWatchNotificationListenerService
     @Override
     public void onNotificationRemoved(StatusBarNotification sbn) {
         if (sbn != null) {
+            OperationalWatchService.clockNotificationChanged(sbn.getPackageName());
             String key = sbn.getKey();
             BridgeNotificationCalls.removed(this, key);
             activeBulletins.remove(key);
@@ -825,7 +827,7 @@ public final class AppleWatchNotificationListenerService
             NotificationRelayPolicy policy,
             NotificationListenerService.Ranking ranking,
             boolean reconcilingSnapshot) {
-        if (!eligibleSource(sbn)) return false;
+        if (!eligibleSource(sbn) || AndroidTimerSync.hasNativeAlert(this, sbn)) return false;
         if (ranking != null) {
             if (ranking.isSuspended() || ranking.isAmbient()) return false;
             if (ranking.getImportance() <= NotificationManager.IMPORTANCE_MIN) return false;

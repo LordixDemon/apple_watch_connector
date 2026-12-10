@@ -40,6 +40,23 @@ public final class OperationalWatchService extends Service implements Operationa
     private static final int NOTIFICATION = 1;
     private static final String COMPANION = "dev.applewatchandroid.companion.apple_watch_companion";
     private static volatile OperationalWatchService active;
+    private OperationalClockSync clocks;
+    private volatile boolean rootClockTransport;
+
+    static OperationalClockSync clockSync() {
+        var service = active;
+        return service == null || service.stopping ? null : service.clocks;
+    }
+
+    static boolean clockRootAvailable() {
+        var service = active;
+        return service != null && service.connected && service.rootClockTransport;
+    }
+
+    static void clockNotificationChanged(String packageName) {
+        var clockSync = clockSync();
+        if (clockSync != null) clockSync.notificationChanged(packageName);
+    }
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService sessionExecutor = Executors.newSingleThreadExecutor();
 
@@ -245,6 +262,7 @@ public final class OperationalWatchService extends Service implements Operationa
         smsSender = new AndroidSmsSender(this);
         callHistory = new AndroidCallHistorySync(this);
         contacts = new AndroidContactsSync(this);
+        clocks = new OperationalClockSync(this);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,
                 getString(R.string.apple_watch_connection), NotificationManager.IMPORTANCE_LOW));
@@ -341,6 +359,7 @@ public final class OperationalWatchService extends Service implements Operationa
                 smsSender.connected();
                 main.postDelayed(readySync, ReconnectSyncGate.SETTLE_MS);
             }
+            if (clocks != null) clocks.transportState(ready && connected, rootClockTransport);
             if (!ready && phone != null) phone.stop("transport disconnected");
             if (!stopping) getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(state));
             sendBroadcast(new Intent(UI_EVENT).setPackage(getPackageName())
@@ -437,6 +456,7 @@ public final class OperationalWatchService extends Service implements Operationa
                         + " --acknowledge-target CPH2653 --operational-pairing " + shellQuote(pairing);
                 process = new ProcessBuilder(RootShellCommand.arguments(command)).redirectErrorStream(true).start();
             }
+            rootClockTransport = transportKind.startsWith("root");
             rootProcess = process;
             rootInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
             // All credentials are validated before starting the host; no missing-record fresh fallback.
@@ -482,6 +502,11 @@ public final class OperationalWatchService extends Service implements Operationa
                                 throw new IllegalArgumentException("Foreign update observation");
                             CompanionSessionState.softwareUpdate(json);
                         } catch (IllegalArgumentException invalid) { log("SOFTWARE UPDATE IPC rejected; values logged=false."); }
+                    } else if (line.equals(WorldClockSourceIpc.PREFERENCES_CHANGED)) {
+                        var epoch = transportEpoch;
+                        if (ready && rootClockTransport && epoch != null) main.post(() -> {
+                            if (active == this && connected && epoch.equals(transportEpoch)) clocks.timerSourceChanged();
+                        });
                     } else if (line.startsWith(BridgeApplicationEventCodec.PREFIX)) {
                         handleApplicationEvent(line.substring(BridgeApplicationEventCodec.PREFIX.length()));
                     } else if (line.startsWith(MonogramMirrorIpcCodec.PREFIX)) {
@@ -760,6 +785,7 @@ public final class OperationalWatchService extends Service implements Operationa
         smsSender.close();
         callHistory.close();
         contacts.close();
+        clocks.close();
         if (phone != null) phone.close();
         sessionExecutor.shutdown();
         if (active == this) active = null;
