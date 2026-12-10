@@ -100,6 +100,18 @@ final class HalTransportSession {
     volatile String legacyNanoRegistryProbeStatus;
     volatile boolean legacyWatchPropertiesObserved;
 
+    /**
+     * Configured idle link behaviour (battery). {@code files/link-power-mode} = {@code legacy} restores the
+     * RR-every-slice / 3 s Poll keepalive and rejection of peer parameter updates; {@code ios-fixed-params}
+     * keeps silent ERTM idle but never initiates LE parameter updates. The effective mode is per strategy
+     * ({@link #linkPowerMode()}).
+     */
+    final WatchLinkPowerPolicy.Mode configuredLinkPowerMode =
+            WatchLinkPowerPolicy.resolveMode(ProtocolPaths.files());
+    /** Replaced when an IDS session attaches with that link's effective mode; legacy until then. */
+    volatile WatchLinkPowerPolicy.LeScheduler leLinkScheduler =
+            new WatchLinkPowerPolicy.LeScheduler(WatchLinkPowerPolicy.Mode.LEGACY);
+
     final ModernPairingIkeRunner pairingIke = new ModernPairingIkeRunner(this);
     final ModernSmpBondingRunner smpBonding = new ModernSmpBondingRunner(this);
     final NormalLinkLifecycleManager normalLink = new NormalLinkLifecycleManager(this);
@@ -107,6 +119,14 @@ final class HalTransportSession {
     final PostCommitActivationRunner postCommit = new PostCommitActivationRunner(this);
     final HalLeLinkConfigurator leConfig = new HalLeLinkConfigurator(this);
     final HalBtClTransportHelper btClTransport = new HalBtClTransportHelper(this);
+
+    /** Effective link-power mode for the strategy that owns the current link. */
+    WatchLinkPowerPolicy.Mode linkPowerMode() {
+        dev.applewatchandroid.bridge.spi.PairingStrategyId strategy = activeSelectedStrategy;
+        PairingSessionRecord record = activePairingSessionRecord;
+        if (strategy == null && record != null) strategy = record.pairingStrategy();
+        return WatchLinkPowerPolicy.forStrategy(strategy, configuredLinkPowerMode);
+    }
 
     CompanionProtocolProfile companionProfile() {
         if (idsSession.activeIdsBridge != null) return idsSession.activeIdsBridge.ids().profile();
@@ -1207,6 +1227,9 @@ final class HalTransportSession {
             throws IOException, StopRequested {
         checkStop();
         int handle = connectionHandle;
+        if (cid >= 0x40 && WatchLinkPowerPolicy.isInformationFrame(payload)) {
+            leLinkScheduler.frame(BridgeClock.elapsedRealtime());
+        }
         List<byte[]> fragments = HciCodec.buildLeAclL2capFragments(
                 handle,
                 cid,
@@ -1217,7 +1240,7 @@ final class HalTransportSession {
                 reserveAclCredit(handle);
                 byte[] acl = fragments.get(index);
                 if (suppressPacketBytes(label)) {
-                    boolean routineNormalTx = !ModernIdsSessionRunner.WIRE_VERBOSE
+                    boolean routineNormalTx = !DiagnosticLogPolicy.verbose()
                             && label != null
                             && (label.startsWith("NORMAL IDS RX")
                                     || label.startsWith("NORMAL ERTM KEEPALIVE")
@@ -1583,15 +1606,28 @@ final class HalTransportSession {
                     continue;
                 }
                 if (packet.kind == PacketKind.EVENT) {
-                    byte[] parameterReply = BluetoothLinkMaintenance.remoteParameterRequestRejection(
-                            packet.bytes, connectionHandle);
+                    WatchLinkPowerPolicy.LeParameters remoteRequest =
+                            WatchLinkPowerPolicy.remoteParameterRequest(packet.bytes, connectionHandle);
+                    byte[] parameterReply = linkPowerMode().acceptsPeerUpdates()
+                            ? WatchLinkPowerPolicy.remoteParameterRequestAnswer(packet.bytes, connectionHandle)
+                            : BluetoothLinkMaintenance.remoteParameterRequestRejection(packet.bytes, connectionHandle);
                     if (parameterReply != null) {
+                        boolean accepted = WatchLinkPowerPolicy.isRemoteParameterReply(parameterReply);
                         try {
                             hci.sendHciCommand(parameterReply);
-                            log("LE PARAMETERS: peer update declined explicitly; current link parameters retained.");
+                            if (accepted) {
+                                leLinkScheduler.peerAccepted(remoteRequest, BridgeClock.elapsedRealtime());
+                                log("LE PARAMETERS: Watch link-layer request accepted (iOS rules): "
+                                        + remoteRequest + ".");
+                            } else {
+                                log("LE PARAMETERS: peer update declined explicitly (" + remoteRequest
+                                        + "); current link parameters retained.");
+                            }
                         } finally { wipe(parameterReply); }
                         continue;
                     }
+                    String parameterChange = leLinkScheduler.onEvent(packet.bytes, BridgeClock.elapsedRealtime());
+                    if (parameterChange != null) log(parameterChange);
                     HciCodec.DisconnectionComplete disconnected = HciCodec.parseDisconnectionComplete(packet.bytes);
                     if (disconnected != null && disconnected.connectionHandle == connectionHandle) {
                         normalLink.fixedChannelRouter.reset();

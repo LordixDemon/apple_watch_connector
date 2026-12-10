@@ -8,6 +8,7 @@ import dev.applewatchandroid.bridge.spi.StrategyPolicy;
 import dev.applewatchandroid.bridge.spi.WatchAdvertisedProfile;
 
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -510,7 +511,7 @@ final class NormalLinkLifecycleManager {
                 finally { HalTransportSession.wipe(l2cap.payload); }
                 continue;
             }
-            if (ModernIdsSessionRunner.WIRE_VERBOSE) {
+            if (DiagnosticLogPolicy.verbose()) {
                 log(String.format(
                         Locale.US,
                         "NORMAL RX: cid=0x%04X payloadBytes=%d; "
@@ -565,10 +566,19 @@ final class NormalLinkLifecycleManager {
                 }
             } finally { HalTransportSession.wipe(response); }
         } else if (cid == BluetoothLinkMaintenance.LE_SIGNALING_CID) {
-            List<byte[]> responses = BluetoothLinkMaintenance.leSignalingReplies(l2cap.payload);
+            List<WatchLinkPowerPolicy.LeParameters> acceptedUpdates = new ArrayList<>();
+            List<byte[]> responses = BluetoothLinkMaintenance.leSignalingReplies(l2cap.payload,
+                    session.linkPowerMode().acceptsPeerUpdates() ? acceptedUpdates::add : null);
             try {
                 for (byte[] response : responses) session.sendL2cap(cid, response, "NORMAL LE SIGNALING RESPONSE");
             } finally { responses.forEach(response -> HalTransportSession.wipe(response)); }
+            for (WatchLinkPowerPolicy.LeParameters requested : acceptedUpdates) {
+                // As central, an accepted L2CAP request is applied with LE Connection Update.
+                session.leLinkScheduler.peerAccepted(requested, BridgeClock.elapsedRealtime());
+                byte[] update = WatchLinkPowerPolicy.connectionUpdateCommand(session.connectionHandle, requested);
+                try { session.hci.sendHciCommand(update); } finally { HalTransportSession.wipe(update); }
+                log("LE PARAMETERS: Watch L2CAP update request accepted (iOS rules): " + requested + ".");
+            }
         } else if (cid == HciCodec.BT_CL_SIGNALING_CID && opcode == HciCodec.BT_CL_SERVICE_REMOVED) {
             HciCodec.BtClPdu removed = HciCodec.parseBtCl(HciCodec.BT_CL_CURRENT_VERSION, l2cap.payload);
             int service = HciCodec.parseServiceRemoved(removed);
