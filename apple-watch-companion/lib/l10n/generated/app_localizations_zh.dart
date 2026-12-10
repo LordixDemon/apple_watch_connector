@@ -2368,4 +2368,47 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get viewAllFaces => '查看全部';
+
+  @override
+  String get healthSharingSettings => '健康数据共享';
+
+  @override
+  String get healthSharingUnavailable => '无法完成请求。';
+
+  @override
+  String get healthConnectTitle => '共享到健康平台';
+
+  @override
+  String get healthConnectDescription =>
+      '将获准的手表数据共享至健康平台。可在 Android 设置中管理访问权限或删除共享记录。';
+
+  @override
+  String get healthConnectPermissions => '管理权限';
+
+  @override
+  String get healthConnectPermissionRequired => '需要权限';
+
+  @override
+  String get healthConnectSharing => '正在共享记录…';
+
+  @override
+  String get healthConnectRetry => '需要重试共享';
+
+  @override
+  String get healthConnectRetryAction => '重试共享';
+
+  @override
+  String get healthConnectUpToDate => '已是最新';
+
+  @override
+  String get healthHistoryBackfill => '获取手表历史记录';
+
+  @override
+  String get healthHistoryDescription => '请求手表中仍保留的旧记录。手表重新连接后会继续同步。';
+
+  @override
+  String get healthHistoryPending => '历史同步已排队';
+
+  @override
+  String get healthHistoryComplete => '历史同步完成';
 }

@@ -741,5 +741,19 @@
   "workoutsCategory": "운동",
   "ultraCategory": "Ultra 및 퍼포먼스",
   "activityDetailTitle": "활동 링",
-  "viewAllFaces": "모두 보기"
+  "viewAllFaces": "모두 보기",
+  "healthSharingSettings": "건강 데이터 공유",
+  "healthSharingUnavailable": "요청을 완료할 수 없습니다.",
+  "healthConnectTitle": "헬스 커넥트에 공유",
+  "healthConnectDescription": "허용한 Watch 데이터를 헬스 커넥트에 공유합니다. Android 설정에서 접근 권한을 관리하거나 공유 기록을 삭제할 수 있습니다.",
+  "healthConnectPermissions": "권한 관리",
+  "healthConnectPermissionRequired": "권한 필요",
+  "healthConnectSharing": "기록 공유 중…",
+  "healthConnectRetry": "공유를 다시 시도해야 합니다",
+  "healthConnectRetryAction": "공유 다시 시도",
+  "healthConnectUpToDate": "최신 상태",
+  "healthHistoryBackfill": "Watch 기록 가져오기",
+  "healthHistoryDescription": "Watch에 남아 있는 이전 기록을 요청합니다. Watch가 다시 연결되면 동기화가 재개됩니다.",
+  "healthHistoryPending": "이전 기록 동기화 대기 중",
+  "healthHistoryComplete": "이전 기록 동기화 완료"
 }

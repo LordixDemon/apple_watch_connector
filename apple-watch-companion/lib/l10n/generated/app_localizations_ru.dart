@@ -2483,4 +2483,48 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get viewAllFaces => 'Все';
+
+  @override
+  String get healthSharingSettings => 'Обмен данными о здоровье';
+
+  @override
+  String get healthSharingUnavailable => 'Не удалось выполнить запрос.';
+
+  @override
+  String get healthConnectTitle => 'Передавать в Health Connect';
+
+  @override
+  String get healthConnectDescription =>
+      'Разрешённые данные часов передаются в Health Connect. Управлять доступом и удалять записи можно в настройках Android.';
+
+  @override
+  String get healthConnectPermissions => 'Управление разрешениями';
+
+  @override
+  String get healthConnectPermissionRequired => 'Требуется разрешение';
+
+  @override
+  String get healthConnectSharing => 'Передача записей…';
+
+  @override
+  String get healthConnectRetry => 'Нужно повторить передачу';
+
+  @override
+  String get healthConnectRetryAction => 'Повторить передачу';
+
+  @override
+  String get healthConnectUpToDate => 'Данные актуальны';
+
+  @override
+  String get healthHistoryBackfill => 'Загрузить историю часов';
+
+  @override
+  String get healthHistoryDescription =>
+      'Запросите более ранние записи, которые сохранились на часах. При повторном подключении синхронизация продолжится.';
+
+  @override
+  String get healthHistoryPending => 'Синхронизация истории в очереди';
+
+  @override
+  String get healthHistoryComplete => 'Синхронизация истории завершена';
 }

@@ -15,6 +15,8 @@ class HealthNavTrailingActions extends StatelessWidget {
   final VoidCallback onOpenLiveHeartRate;
   final VoidCallback onSync;
   final VoidCallback onExport;
+  final String? settingsLabel;
+  final VoidCallback? onSettings;
 
   const HealthNavTrailingActions({
     super.key,
@@ -25,6 +27,8 @@ class HealthNavTrailingActions extends StatelessWidget {
     required this.onOpenLiveHeartRate,
     required this.onSync,
     required this.onExport,
+    this.settingsLabel,
+    this.onSettings,
   });
 
   @override
@@ -63,6 +67,21 @@ class HealthNavTrailingActions extends StatelessWidget {
             CupertinoIcons.share,
             size: 19,
             color: IosColors.label,
+          ),
+        ),
+      if (onSettings != null)
+        Semantics(
+          label: settingsLabel,
+          button: true,
+          child: CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            minimumSize: const Size(34, 34),
+            onPressed: onSettings,
+            child: const Icon(
+              CupertinoIcons.gear,
+              size: 19,
+              color: IosColors.label,
+            ),
           ),
         ),
     ];

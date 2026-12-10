@@ -14,6 +14,22 @@ import '../models/software_update_state.dart';
 import '../models/sleep_summary.dart';
 import '../models/health_dashboard.dart';
 
+typedef HealthSharingState = ({
+  bool connectAvailable,
+  bool connectEnabled,
+  bool needsPermissions,
+  String connectStatus,
+  String? historyStatus,
+});
+
+const unavailableHealthSharing = (
+  connectAvailable: false,
+  connectEnabled: false,
+  needsPermissions: false,
+  connectStatus: '',
+  historyStatus: null,
+);
+
 /// One connection publication decoded before any of its projections are emitted.
 final class BridgeObservation {
   final WatchDevice device;
@@ -30,6 +46,7 @@ final class BridgeObservation {
   final HealthDashboard? healthDashboard;
   final LiveHeartRateState liveHeartRate;
   final String? rawHealthDashboardJson;
+  final HealthSharingState healthSharing;
 
   const BridgeObservation(
     this.device,
@@ -46,6 +63,7 @@ final class BridgeObservation {
     this.healthDashboard,
     this.liveHeartRate = const LiveHeartRateState(),
     this.rawHealthDashboardJson,
+    this.healthSharing = unavailableHealthSharing,
   ]);
 
   factory BridgeObservation.decode(
@@ -114,6 +132,13 @@ final class BridgeObservation {
               data['healthDashboardJson'] is String
           ? data['healthDashboardJson'] as String
           : null,
+      (
+        connectAvailable: data['healthConnectAvailable'] == true,
+        connectEnabled: data['healthConnectEnabled'] == true,
+        needsPermissions: data['healthConnectNeedsPermissions'] == true,
+        connectStatus: data['healthConnectStatus'] as String? ?? '',
+        historyStatus: data['healthHistoryStatus'] as String?,
+      ),
     );
   }
 }

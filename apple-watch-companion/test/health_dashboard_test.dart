@@ -17,6 +17,7 @@ import 'package:apple_watch_companion/services/rust/rust_core_api.dart';
 import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/ios26_controls.dart';
 
 Map<String, dynamic> _sampleDashboardPayload() => {
   'schemaVersion': 2,
@@ -208,7 +209,13 @@ final class _FakeTransport implements BridgeTransport {
   @override
   Future<dynamic> invoke(String method, [Map<String, dynamic>? args]) async {
     invoked.add(method);
-    return {'status': 'QUEUED'};
+    return {
+      'status': switch (method) {
+        'setHealthConnectExport' when args?['value'] == true => 'STORED',
+        'requestHealthConnectPermissions' => 'OPENED',
+        _ => 'QUEUED',
+      },
+    };
   }
 }
 
@@ -403,6 +410,61 @@ void main() {
     expect(gpx.contains('<name>Running</name>'), true);
     expect(gpx.contains('<trkpt lat="37.331800" lon="-122.031200">'), true);
     expect(gpx.contains('<ele>93.0</ele>'), true);
+  });
+
+  testWidgets('Health sharing opts in before requesting permissions', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final transport = _FakeTransport();
+    final bridge = WatchBridgeService(transport: transport);
+    final provider = WatchProvider(
+      storage: SettingsStorage(prefs),
+      bridge: bridge,
+      apiService: _NoNetworkFaces(),
+    );
+    addTearDown(() async {
+      provider.dispose();
+      bridge.dispose();
+      await transport.controller.close();
+    });
+    await tester.pumpWidget(
+      ChangeNotifierProvider<WatchProvider>.value(
+        value: provider,
+        child: const CupertinoApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: Locale('en'),
+          home: HealthActivityScreen(),
+        ),
+      ),
+    );
+    transport.controller.add({
+      'type': 'connection',
+      'data': {
+        'connected': true,
+        'hasPair': true,
+        'features': {'health': true},
+        'healthConnectAvailable': true,
+        'healthConnectNeedsPermissions': true,
+        'healthHistoryStatus': 'IDLE',
+      },
+    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.gear));
+    await tester.pumpAndSettle();
+    expect(find.text('Health sharing'), findsOneWidget);
+    expect(transport.invoked, isNot(contains('requestHealthConnectPermissions')));
+    await tester.tap(find.byType(Ios26Switch));
+    await tester.pumpAndSettle();
+    expect(transport.invoked, containsAllInOrder([
+      'setHealthConnectExport',
+      'requestHealthConnectPermissions',
+    ]));
+    await tester.tap(find.text('Fetch Watch history'));
+    await tester.pumpAndSettle();
+    expect(transport.invoked, contains('backfillHealthHistory'));
   });
 
   testWidgets('HealthActivityScreen renders full dashboard, 7-day toggle, Sync Now, and Export without overflow', (

@@ -54,6 +54,8 @@ class WatchBridgeService with BridgeCommands {
   HealthDashboard? get healthDashboard => _healthDashboard;
   LiveHeartRateState _liveHeartRate = const LiveHeartRateState();
   LiveHeartRateState get liveHeartRate => _liveHeartRate;
+  HealthSharingState _healthSharing = unavailableHealthSharing;
+  HealthSharingState get healthSharing => _healthSharing;
   String? _rawHealthDashboardJson;
   String? get rawHealthDashboardJson => _rawHealthDashboardJson;
   final StreamController<NativeWatchSettings> _nativeSettingsController =
@@ -187,6 +189,7 @@ class WatchBridgeService with BridgeCommands {
     _healthDashboard = observation.healthDashboard;
     _liveHeartRate = observation.liveHeartRate;
     _rawHealthDashboardJson = observation.rawHealthDashboardJson;
+    _healthSharing = observation.healthSharing;
     if (pigmentsChanged) _pigmentPreferences = observation.pigments;
     _pigmentMirror = observation.pigmentMirror;
     _connectionController.add(_connectionState);

@@ -2482,4 +2482,48 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get viewAllFaces => 'See All';
+
+  @override
+  String get healthSharingSettings => 'Health sharing';
+
+  @override
+  String get healthSharingUnavailable => 'The request could not be completed.';
+
+  @override
+  String get healthConnectTitle => 'Share to Health Connect';
+
+  @override
+  String get healthConnectDescription =>
+      'Share permitted Watch data with Health Connect. Use Android Settings to manage access or delete shared records.';
+
+  @override
+  String get healthConnectPermissions => 'Manage permissions';
+
+  @override
+  String get healthConnectPermissionRequired => 'Permission required';
+
+  @override
+  String get healthConnectSharing => 'Sharing records…';
+
+  @override
+  String get healthConnectRetry => 'Sharing needs a retry';
+
+  @override
+  String get healthConnectRetryAction => 'Retry sharing';
+
+  @override
+  String get healthConnectUpToDate => 'Up to date';
+
+  @override
+  String get healthHistoryBackfill => 'Fetch Watch history';
+
+  @override
+  String get healthHistoryDescription =>
+      'Request older records your Watch still has. Sync resumes when the Watch reconnects.';
+
+  @override
+  String get healthHistoryPending => 'History sync queued';
+
+  @override
+  String get healthHistoryComplete => 'History sync complete';
 }

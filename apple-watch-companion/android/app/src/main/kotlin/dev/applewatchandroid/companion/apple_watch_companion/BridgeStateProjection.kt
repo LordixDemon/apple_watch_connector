@@ -128,6 +128,11 @@ internal object BridgeStateProjection {
         data.getStringArrayList("pigmentPreferenceNames")?.let {
             if (it.size <= 1023) put("pigmentPreferenceNames", it.toList())
         }
+        for (key in listOf("healthConnectAvailable", "healthConnectEnabled", "healthConnectNeedsPermissions")) {
+            if (data.containsKey(key)) put(key, data.getBoolean(key))
+        }
+        data.getString("healthConnectStatus")?.let { put("healthConnectStatus", it) }
+        data.getString("healthHistoryStatus")?.let { put("healthHistoryStatus", it) }
         if (data.containsKey("healthPresent")) put("healthPresent", data.getBoolean("healthPresent"))
         if (data.containsKey("healthObservedAt")) put("healthObservedAt", data.getLong("healthObservedAt"))
         if (data.containsKey("healthSyncCompletedAtMs")) put("healthSyncCompletedAtMs", data.getLong("healthSyncCompletedAtMs"))

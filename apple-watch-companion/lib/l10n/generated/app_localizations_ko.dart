@@ -2415,4 +2415,48 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get viewAllFaces => '모두 보기';
+
+  @override
+  String get healthSharingSettings => '건강 데이터 공유';
+
+  @override
+  String get healthSharingUnavailable => '요청을 완료할 수 없습니다.';
+
+  @override
+  String get healthConnectTitle => '헬스 커넥트에 공유';
+
+  @override
+  String get healthConnectDescription =>
+      '허용한 Watch 데이터를 헬스 커넥트에 공유합니다. Android 설정에서 접근 권한을 관리하거나 공유 기록을 삭제할 수 있습니다.';
+
+  @override
+  String get healthConnectPermissions => '권한 관리';
+
+  @override
+  String get healthConnectPermissionRequired => '권한 필요';
+
+  @override
+  String get healthConnectSharing => '기록 공유 중…';
+
+  @override
+  String get healthConnectRetry => '공유를 다시 시도해야 합니다';
+
+  @override
+  String get healthConnectRetryAction => '공유 다시 시도';
+
+  @override
+  String get healthConnectUpToDate => '최신 상태';
+
+  @override
+  String get healthHistoryBackfill => 'Watch 기록 가져오기';
+
+  @override
+  String get healthHistoryDescription =>
+      'Watch에 남아 있는 이전 기록을 요청합니다. Watch가 다시 연결되면 동기화가 재개됩니다.';
+
+  @override
+  String get healthHistoryPending => '이전 기록 동기화 대기 중';
+
+  @override
+  String get healthHistoryComplete => '이전 기록 동기화 완료';
 }

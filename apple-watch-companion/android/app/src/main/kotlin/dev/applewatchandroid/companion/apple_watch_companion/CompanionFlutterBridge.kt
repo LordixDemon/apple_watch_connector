@@ -43,13 +43,14 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             "discardOpticalCandidate" -> { optical.discard(call.argument<String>("opticalToken")); result.success(null); return }
         }
         if (call.method == "getState") { result.success(client.observedState); return }
-        if (call.method in setOf("requestPhoneFlashPermission", "requestConnectionPermissions", "requestNotificationAccess")) {
+        if (call.method in setOf("requestPhoneFlashPermission", "requestConnectionPermissions", "requestNotificationAccess", "requestHealthConnectPermissions")) {
             try {
                 activity.startActivity(Intent().setComponent(ComponentName(client.bridgePackage,
                     "${client.bridgePackage}.BridgePermissionActivity"))
                     .putExtra("scope", when (call.method) {
                         "requestPhoneFlashPermission" -> "flash"
                         "requestNotificationAccess" -> "notifications"
+                        "requestHealthConnectPermissions" -> "healthConnect"
                         else -> "connection"
                     }))
                 result.success(mapOf("status" to "OPENED"))
@@ -60,7 +61,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         if (call.method !in setOf("pingWatch", "setActiveFace", "duplicateNativeFace", "removeNativeFace",
                 "reorderNativeFaces", "updateNativeFace", "addNativeFace", "exportNativeFace",
                 "beginNativeFaceImport", "appendNativeFaceImport", "finishNativeFaceImport", "cancelNativeFaceImport", "sendNotification",
-                "refreshWatchState", "refreshFaceCollection", "pullHealth", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing", "setNotificationRelay", "retryPendingNotifications", "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
+                "refreshWatchState", "refreshFaceCollection", "pullHealth", "backfillHealthHistory", "setHealthConnectExport", "retryHealthConnectExport", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing", "setNotificationRelay", "retryPendingNotifications", "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
                 "querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate",
                 "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
                 "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect")) {
