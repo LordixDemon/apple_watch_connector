@@ -478,6 +478,11 @@ final class IdsModernSessionCoordinator
         return transport.unacknowledgedSendBytes();
     }
 
+    synchronized long tcpAcknowledgementProgress() {
+        requireUsable();
+        return transport.acknowledgementProgress();
+    }
+
     synchronized String tcpUnacknowledgedSendSummary() {
         requireUsable();
         return transport.unacknowledgedSendSummary();

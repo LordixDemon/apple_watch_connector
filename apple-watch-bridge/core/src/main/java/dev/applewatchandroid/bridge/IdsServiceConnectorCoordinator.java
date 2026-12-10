@@ -826,6 +826,13 @@ final class IdsServiceConnectorCoordinator
         return tcp.unacknowledgedSendBytes();
     }
 
+    synchronized long acknowledgementProgress() {
+        if (closed) {
+            return 0L;
+        }
+        return tcp.acknowledgementProgress();
+    }
+
     synchronized String unacknowledgedSendSummary() {
         if (closed) {
             return "closed";

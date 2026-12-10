@@ -746,9 +746,19 @@ final class NormalLinkIdsSessionBridge
         return normalLink.ertmOutstandingCount();
     }
 
+    boolean ertmTransmitBlocked() {
+        requireUsable();
+        return normalLink.ertmTransmitBlocked();
+    }
+
     long tcpUnacknowledgedSendBytes() {
         requireUsable();
         return ids.tcpUnacknowledgedSendBytes();
+    }
+
+    long tcpAcknowledgementProgress() {
+        requireUsable();
+        return ids.tcpAcknowledgementProgress();
     }
 
     String tcpUnacknowledgedSendSummary() {
