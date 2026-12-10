@@ -5,12 +5,13 @@ import java.util.ArrayList;
 /**
  * Compile-only stub for Android framework {@code android.os.HwParcel}.
  * Resolved against the device's boot classpath at runtime inside {@code app_process}.
+ * The constructor is a no-op so JVM unit tests can mock or construct parcels;
+ * every method still throws.
  */
 public class HwParcel {
     public static final int STATUS_SUCCESS = 0;
 
     public HwParcel() {
-        throw new RuntimeException("Stub!");
     }
 
     public final void writeInterfaceToken(String interfaceName) {
@@ -62,6 +63,30 @@ public class HwParcel {
     }
 
     public final void send() {
+        throw new RuntimeException("Stub!");
+    }
+
+    public final void writeBool(boolean val) {
+        throw new RuntimeException("Stub!");
+    }
+
+    public final void writeInt32(int val) {
+        throw new RuntimeException("Stub!");
+    }
+
+    public final void writeInt64(long val) {
+        throw new RuntimeException("Stub!");
+    }
+
+    public final void writeBuffer(HwBlob val) {
+        throw new RuntimeException("Stub!");
+    }
+
+    public final boolean readBool() {
+        throw new RuntimeException("Stub!");
+    }
+
+    public final IHwBinder readStrongBinder() {
         throw new RuntimeException("Stub!");
     }
 }
