@@ -16,7 +16,7 @@ final class OperationalRequestTracker {
     private static final class Entry {
         final UUID id, epoch;
         final long deadlineMs;
-        final boolean callState, diagnosticInventory, mediaRequest;
+        final boolean callState, diagnosticInventory, mediaRequest, clockRequest;
         BridgeCommandCodec.Stage stage = HAL_ACCEPTED;
         String messageUuid, topic;
         int responseType = -1;
@@ -27,6 +27,8 @@ final class OperationalRequestTracker {
             callState = request.command().startsWith(CallRelayCodec.SNAPSHOT);
             diagnosticInventory = SysdiagnoseArchiveInventory.COMMAND.equals(request.command());
             mediaRequest = media(request);
+            clockRequest = request.command().startsWith(NativeAlarmIntentCodec.COMMAND)
+                    || request.command().startsWith(NativeTimerIntentCodec.COMMAND);
         }
         boolean pending() {
             return stage == HAL_ACCEPTED
@@ -124,6 +126,23 @@ final class OperationalRequestTracker {
                 && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
             emit(entry, APP_RESPONSE_RECEIVED);
         }
+    }
+    synchronized boolean isClockResponse(String topic, String responseId, int type, boolean response, long now) {
+        if (!response || !NativeTimerIntentCodec.TOPIC.equals(topic) || type != NativeTimerIntentCodec.RESPONSE_TYPE) return false;
+        expire(now);
+        Entry entry = matching(topic, responseId);
+        return entry != null && entry.epoch.equals(epoch) && now < entry.deadlineMs && entry.responseType == type
+                && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED || entry.stage == APP_RESPONSE_RECEIVED)
+                && entry.clockRequest;
+    }
+    synchronized void clockLocalConsumed(BridgeCommandCodec.Request request) {
+        String command = request.command();
+        if (!WorldClockSourceIpc.COMMAND.equals(command) && !command.startsWith(AndroidAlarmCodec.COMMAND)
+                && !command.startsWith(AndroidTimerControlCodec.COMMAND)) {
+            throw new IllegalArgumentException("Expected a local Clock request");
+        }
+        Entry entry = entries.get(request.id());
+        if (entry != null && request.epoch().equals(epoch) && entry.stage == HAL_ACCEPTED) emit(entry, HAL_CONSUMED);
     }
     private Entry matching(String topic, String responseId) {
         if (topic == null || responseId == null) return null;

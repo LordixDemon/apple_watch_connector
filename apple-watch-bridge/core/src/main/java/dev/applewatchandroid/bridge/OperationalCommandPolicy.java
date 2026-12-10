@@ -7,6 +7,21 @@ final class OperationalCommandPolicy {
         if (command == null || command.length() > MAX_COMMAND) return false;
         String line = command.stripTrailing();
         if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\0') >= 0) return false;
+        if (WorldClockSourceIpc.COMMAND.equals(line)) return true;
+        if (line.startsWith(AndroidAlarmCodec.COMMAND)
+                || line.startsWith(AndroidTimerControlCodec.COMMAND)
+                || line.startsWith(NativeAlarmIntentCodec.COMMAND)
+                || line.startsWith(NativeTimerIntentCodec.COMMAND)
+                || line.startsWith(NativeWorldClockCodec.COMMAND)) {
+            try {
+                if (line.startsWith(AndroidAlarmCodec.COMMAND)) AndroidAlarmCodec.parseCommand(line);
+                else if (line.startsWith(AndroidTimerControlCodec.COMMAND)) AndroidTimerControlCodec.parse(line);
+                else if (line.startsWith(NativeAlarmIntentCodec.COMMAND)) NativeAlarmIntentCodec.parseCommand(line);
+                else if (line.startsWith(NativeTimerIntentCodec.COMMAND)) NativeTimerIntentCodec.parseCommand(line);
+                else java.util.Arrays.fill(NativeWorldClockCodec.commandPayload(line, System.currentTimeMillis()), (byte) 0);
+                return true;
+            } catch (IllegalArgumentException invalid) { return false; }
+        }
         if (SoftwareUpdateSession.allows(line)) return true;
         if (WeatherCompanionCatalog.COMMAND.equals(line) || WeatherCompanionCatalog.DISABLE.equals(line)) return true;
         if (line.equals("PING_WATCH")) return true;
