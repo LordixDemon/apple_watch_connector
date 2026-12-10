@@ -741,5 +741,8 @@
   "workoutsCategory": "Тренировки",
   "ultraCategory": "Ultra и показатели",
   "activityDetailTitle": "Кольца активности",
-  "viewAllFaces": "Все"
+  "viewAllFaces": "Все",
+  "androidWatchUnlock": "Разблокировка телефона с Apple Watch",
+  "androidWatchUnlockDetails": "Держите разблокированные часы с код-паролем на запястье рядом с телефоном. После неудачного распознавания отпечатка Android может запросить подтверждение у часов. Уровень сигнала Bluetooth не измеряет расстояние и не защищает от ретрансляции.",
+  "openUnlockSettings": "Открыть настройки разблокировки"
 }

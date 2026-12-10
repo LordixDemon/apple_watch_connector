@@ -2329,5 +2329,8 @@
   "viewAllFaces": "See All",
   "@viewAllFaces": {
     "description": "Button label to view all watch faces in a full grid."
-  }
+  },
+  "androidWatchUnlock": "Unlock phone with Apple Watch",
+  "androidWatchUnlockDetails": "Wear your unlocked, passcode-protected Watch nearby. After a failed fingerprint, Android can ask the Watch for a fresh proof. Bluetooth signal strength cannot measure distance or prevent relays.",
+  "openUnlockSettings": "Open unlock settings"
 }

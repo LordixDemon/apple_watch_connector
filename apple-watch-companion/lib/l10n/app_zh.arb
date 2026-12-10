@@ -741,5 +741,8 @@
   "workoutsCategory": "体能训练",
   "ultraCategory": "Ultra 与体能",
   "activityDetailTitle": "健身记录圆环",
-  "viewAllFaces": "查看全部"
+  "viewAllFaces": "查看全部",
+  "androidWatchUnlock": "用 Apple Watch 解锁手机",
+  "androidWatchUnlockDetails": "请在手机附近佩戴已设置密码且已解锁的手表。指纹识别失败后，Android 可以向手表请求新的身份验证。蓝牙信号强度无法测量距离或防止中继攻击。",
+  "openUnlockSettings": "打开解锁设置"
 }

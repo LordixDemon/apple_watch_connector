@@ -2368,4 +2368,14 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get viewAllFaces => '查看全部';
+
+  @override
+  String get androidWatchUnlock => '用 Apple Watch 解锁手机';
+
+  @override
+  String get androidWatchUnlockDetails =>
+      '请在手机附近佩戴已设置密码且已解锁的手表。指纹识别失败后，Android 可以向手表请求新的身份验证。蓝牙信号强度无法测量距离或防止中继攻击。';
+
+  @override
+  String get openUnlockSettings => '打开解锁设置';
 }

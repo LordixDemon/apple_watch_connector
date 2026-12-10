@@ -43,6 +43,15 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             "discardOpticalCandidate" -> { optical.discard(call.argument<String>("opticalToken")); result.success(null); return }
         }
         if (call.method == "getState") { result.success(client.observedState); return }
+        if (call.method == "openWatchUnlockSettings") {
+            try {
+                activity.startActivity(Intent().setComponent(ComponentName(client.bridgePackage,
+                    "${client.bridgePackage}.WatchUnlockSettingsActivity")))
+                result.success(mapOf("status" to "OPENED"))
+            } catch (_: SecurityException) { result.error("UNAVAILABLE", "Bridge settings denied", null) }
+            catch (_: android.content.ActivityNotFoundException) { result.error("UNAVAILABLE", "Update Bridge first", null) }
+            return
+        }
         if (call.method in setOf("requestPhoneFlashPermission", "requestConnectionPermissions", "requestNotificationAccess")) {
             try {
                 activity.startActivity(Intent().setComponent(ComponentName(client.bridgePackage,

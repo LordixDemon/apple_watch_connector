@@ -235,6 +235,8 @@ class WatchProvider extends ChangeNotifier {
   SoftwareUpdateState get softwareUpdate => _observations.softwareUpdate;
   Future<String> updateSoftware(String method, SoftwareUpdateState baseline) =>
       _bridge.updateSoftware(method, baseline);
+  Future<bool> openWatchUnlockSettings() => _bridge.openWatchUnlockSettings();
+
   Future<bool> requestNotificationAccess() =>
       _bridge.requestNotificationAccess();
   Future<String> setNotificationRelay(
