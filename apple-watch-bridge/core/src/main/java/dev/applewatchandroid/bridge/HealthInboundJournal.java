@@ -9,8 +9,8 @@ import java.util.UUID;
 
 /** Bounded encrypted inbox. Staging never advances native Health anchors or publishes samples. */
 final class HealthInboundJournal {
-    static final int MAX_RECORDS = 128;
-    static final long MAX_TOTAL_BYTES = 16L * 1024 * 1024;
+    static final int MAX_RECORDS = 512;
+    static final long MAX_TOTAL_BYTES = 64L * 1024 * 1024;
     enum Outcome { STAGED_ENCRYPTED, DUPLICATE, CONFLICT, FULL }
     private final Path directory;
     private final UUID pair;

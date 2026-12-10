@@ -49,7 +49,7 @@ public final class NativeHealthSyncCodecTest {
         assertThrows(IllegalArgumentException.class, () -> NativeHealthSyncCodec.decodeEnvelope(new byte[NativeHealthSyncCodec.MAX_BYTES+1]));
     }
     @Test public void fieldBudgetAndClosedOwnershipAreEnforced() {
-        byte[] fields = new byte[16386]; Arrays.fill(fields,(byte)1);
+        byte[] fields = new byte[(NativeHealthSyncCodec.MAX_FIELDS+1)*2]; Arrays.fill(fields,(byte)1);
         for(int i=0;i<fields.length;i+=2) fields[i]=8;
         assertThrows(IllegalArgumentException.class, () -> NativeHealthSyncCodec.decodeEnvelope(fields));
         var frame=NativeHealthSyncCodec.decodePlaintext(new byte[]{2,0},true); frame.close();

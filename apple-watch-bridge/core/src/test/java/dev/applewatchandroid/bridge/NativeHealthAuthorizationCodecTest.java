@@ -70,7 +70,7 @@ public final class NativeHealthAuthorizationCodecTest {
         try(var node=NativeHealthChangesCodec.decode(NativeHealthChangesCodec.Schema.AUTHORIZATION_REQUEST,wire.toByteArray())) {
             assertEquals(4095,node.int64s(10).size()); assertEquals(4095,node.int64s(11).size());
         }
-        wire.writeBytes(hex("a00101"));
+        for(int i=8192;i<=NativeHealthSyncCodec.MAX_FIELDS;i++)wire.writeBytes(hex("a00101"));
         assertThrows(IllegalArgumentException.class,() -> NativeHealthChangesCodec.decode(
                 NativeHealthChangesCodec.Schema.AUTHORIZATION_REQUEST,wire.toByteArray()));
         wire.reset(); wire.writeBytes(hex("528120")); for(int i=0;i<4097;i++) wire.write(1);

@@ -154,7 +154,10 @@ public final class NativeHealthObjectCodecTest {
     }
     @Test public void objectCollectionChildrenShareBudgetAndLifetime() {
         ByteArrayOutputStream wire=new ByteArrayOutputStream();
-        for(int i=0;i<4096;i++)wire.writeBytes(hex("1a040a021000"));
+        for(int i=0;i<4096;i++) {
+            wire.writeBytes(hex("1a2f0a2d"));
+            for(int j=0;j<15;j++)wire.writeBytes(hex("a00101"));
+        }
         assertThrows(IllegalArgumentException.class,()->NativeHealthChangesCodec.decode(
                 NativeHealthChangesCodec.Schema.OBJECT_COLLECTION,wire.toByteArray()));
         var collection=read(NativeHealthChangesCodec.Schema.OBJECT_COLLECTION,"1a020a00");

@@ -97,7 +97,7 @@ public final class IdsAOverCOutgoingTest {
     }
     @Test public void invalidProfileAndOversizedEncryptedOutputRefuseEmission() throws Exception {
         var sender=ec();var recipient=rsa();byte[] hash=new byte[32];
-        for(byte[] plain:new byte[][]{new byte[0],new byte[NativeHealthSyncCodec.MAX_BYTES],null}) {
+        for(byte[] plain:new byte[][]{new byte[0],new byte[NativeHealthSyncCodec.MAX_BYTES+1],null}) {
             assertThrows(GeneralSecurityException.class,() -> IdsAOverC.encrypt(plain,sender.getPrivate(),recipient.getPublic(),hash,hash,new SecureRandom()));
         }
         assertThrows(GeneralSecurityException.class,() -> IdsAOverC.encrypt(new byte[1],sender.getPrivate(),recipient.getPublic(),new byte[31],hash,new SecureRandom()));
