@@ -200,6 +200,25 @@ public final class OperationalRequestTrackerTest {
         assertEquals(BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED, last());
     }
 
+    @Test public void watchKeyCatalogAndStateAckStayTerminalAfterTimeoutAndDisconnect() {
+        for (String topic : java.util.List.of(NativeAutoUnlockWire.KEY_TOPIC, NativePairedUnlockStatus.TOPIC)) {
+            int type = topic.equals(NativeAutoUnlockWire.KEY_TOPIC)
+                    ? NativeAutoUnlockWire.KEY_RESPONSE : NativePairedUnlockStatus.REQUEST;
+            assertTrue(NativeAutoUnlockWire.terminalAtAppAck(topic, type));
+            assertFalse(NativeAutoUnlockWire.terminalAtAppAck(topic, type + 1));
+            var command = request(tracker.newEpoch(), 1000);
+            assertTrue(tracker.accept(command, 0, () -> true));
+            tracker.idsQueued(command, topic, "catalog-or-state", OperationalRequestTracker.TERMINAL_AT_APP_ACK);
+            tracker.appAck(topic, "catalog-or-state", 10);
+            int count = receipts.size();
+            tracker.expire(1001);
+            tracker.failed(command);
+            tracker.disconnect();
+            assertEquals(count, receipts.size());
+            assertEquals(BridgeCommandCodec.Stage.APP_ACK_RECEIVED, last());
+        }
+    }
+
     @Test public void oneWayRequestCompletesAtAppAckWithoutSpuriousUnknownExpiry() {
         var epoch = tracker.newEpoch();
         var oneWay = new BridgeCommandCodec.Request(UUID.randomUUID(), epoch, 1000, "SEND_BULLETIN:YWJj");

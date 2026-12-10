@@ -13,6 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_FILES = (
     "module.prop", "customize.sh", "sepolicy.rule", "service.sh",
+    "system/etc/permissions/privapp-permissions-apple-watch-unlock.xml",
     "system/etc/sysconfig/apple-watch-bridge-hiddenapi-whitelist.xml",
 )
 APK_ENTRY = "system/priv-app/AppleWatchBridge/AppleWatchBridge.apk"

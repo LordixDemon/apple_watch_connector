@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TODO: Review translation with a native speaker. -->
+    <string name="unlock_title">用 Apple Watch 解锁手机</string>
+    <string name="unlock_details">请在手机附近佩戴已设置密码且已解锁的手表。指纹识别失败后，Android 可以向手表请求新的身份验证。蓝牙信号强度无法测量距离或防止中继攻击。</string>
+    <string name="unlock_check">仅验证手表，不解锁手机</string>
+    <string name="unlock_privilege">需要具有特权的 Bridge 模块。</string>
+    <string name="unlock_connect">请在 Companion 中连接已配对的手表。</string>
+    <string name="unlock_enroll_hint">打开手表解锁并验证手机凭据以注册。</string>
+    <string name="unlock_credential">请验证手机 PIN 码、图案或密码。</string>
+    <string name="unlock_enrolled">手表已注册。</string>
+    <string name="unlock_checking">正在验证手表和蓝牙信号…</string>
+    <string name="unlock_failed">验证失败。请佩戴已解锁的手表，靠近手机后重试。</string>
+    <string name="unlock_enabled">已启用手表解锁。</string>
+    <string name="unlock_verified">手表验证成功。手机锁定状态未改变。</string>
+</resources>

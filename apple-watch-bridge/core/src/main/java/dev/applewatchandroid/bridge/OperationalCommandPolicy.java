@@ -7,6 +7,24 @@ final class OperationalCommandPolicy {
         if (command == null || command.length() > MAX_COMMAND) return false;
         String line = command.stripTrailing();
         if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\0') >= 0) return false;
+        if (line.startsWith(NativeAutoUnlockWire.SEALED_PREFLIGHT)) {
+            try { java.util.Arrays.fill(NativeAutoUnlockWire.sealedPayload(line), (byte) 0); return true; }
+            catch (IllegalArgumentException invalid) { return false; }
+        }
+        if (line.equals(WatchUnlockSession.WAKE_COMMAND)) return true;
+        if (line.equals(NativePairedUnlockStatus.COMMAND)) return true;
+        if (line.startsWith(NativeAutoUnlockWire.KEY_REPLY)) {
+            byte[] payload=null;
+            try { payload=NativeAutoUnlockWire.keyReply(line);return true; }
+            catch(IllegalArgumentException invalid) { return false; }
+            finally { if(payload!=null)java.util.Arrays.fill(payload,(byte)0); }
+        }
+        if (line.startsWith(NativeAutoUnlockWire.PAIRING_STEP)) {
+            byte[] payload=null;
+            try { payload=NativeAutoUnlockWire.pairingStep(line);return true; }
+            catch(IllegalArgumentException invalid) { return false; }
+            finally { if(payload!=null)java.util.Arrays.fill(payload,(byte)0); }
+        }
         if (SoftwareUpdateSession.allows(line)) return true;
         if (WeatherCompanionCatalog.COMMAND.equals(line) || WeatherCompanionCatalog.DISABLE.equals(line)) return true;
         if (line.equals("PING_WATCH")) return true;

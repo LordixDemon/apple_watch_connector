@@ -87,6 +87,26 @@ final class HalCommandReader {
                         } catch (IllegalArgumentException invalid) { log("Discovery selection rejected; invalid token."); }
                         continue;
                     }
+                    if (NativeNearbyGattProbeWire.isRequest(line)) {
+                        NativeNearbyGattProbeWire.Request request=null;
+                        try {
+                            request=NativeNearbyGattProbeWire.request(line);
+                            if(request.proximity && PENDING_NATIVE_NEARBY_PROBE.compareAndSet(null,request))request=null;
+                        }catch(RuntimeException rejected) {
+                            log("WATCH UNLOCK protected nearby command rejected; valuesLogged=false.");
+                        }finally { if(request!=null)request.close(); }
+                        continue;
+                    }
+                    if(line.startsWith(NativeNearbyGattProbeWire.NEXT)) {
+                        NativeNearbyGattProbeWire.Continuation next=null;
+                        try {
+                            next=NativeNearbyGattProbeWire.continuation(line);
+                            if(PENDING_NATIVE_NEARBY_CONTINUATION.compareAndSet(null,next))next=null;
+                        }catch(RuntimeException rejected) {
+                            log("WATCH UNLOCK nearby continuation rejected; valuesLogged=false.");
+                        }finally { if(next!=null)next.close(); }
+                        continue;
+                    }
                     if(line.startsWith(HealthOutboundIpcCodec.PREFIX)) {
                         byte[] frame=null,payload=null;
                         try {

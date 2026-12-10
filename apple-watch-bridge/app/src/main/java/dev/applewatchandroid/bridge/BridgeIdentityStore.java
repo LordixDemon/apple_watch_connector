@@ -83,13 +83,15 @@ final class BridgeIdentityStore {
     }
     boolean forgetPairing(String expectedPairId) {
         synchronized (FILE_LOCK) {
-            if (encryptedPairingSessionFile.isFile()
-                    && expectedPairId != null && !expectedPairId.isEmpty()) {
+            String unlockPair = expectedPairId;
+            if (encryptedPairingSessionFile.isFile()) {
                 PairingSessionRecord existing = null;
                 try {
                     existing = readRecord();
                     String actual = OperationalSessionPolicy.pairingId(existing);
-                    if (actual != null && !actual.equals(expectedPairId)) {
+                    if (actual != null) unlockPair = actual;
+                    if (actual != null && expectedPairId != null && !expectedPairId.isEmpty()
+                            && !actual.equals(expectedPairId)) {
                         return false;
                     }
                 } catch (Exception unreadable) {
@@ -110,6 +112,11 @@ final class BridgeIdentityStore {
                     .commit();
             NotificationMirrorStore.purgeAll(context);
             if (!removed) return false;
+            AndroidWatchUnlockAgent.enabled(context, false);
+            if (unlockPair != null && !unlockPair.isEmpty()) {
+                try { WatchUnlockKeyStore.forget(context, java.util.UUID.fromString(unlockPair)); }
+                catch (Exception unavailable) { appendLog("WATCH UNLOCK key cleanup unavailable"); }
+            }
             appendLog("PAIRING REMOVED: saved watch pairing cleared by owner.");
             return true;
         }
