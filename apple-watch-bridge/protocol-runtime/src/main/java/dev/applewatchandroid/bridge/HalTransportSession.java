@@ -102,6 +102,7 @@ final class HalTransportSession {
 
     final ModernPairingIkeRunner pairingIke = new ModernPairingIkeRunner(this);
     final ModernSmpBondingRunner smpBonding = new ModernSmpBondingRunner(this);
+    final WatchUnlockGattTransport watchUnlock = new WatchUnlockGattTransport(this);
     final NormalLinkLifecycleManager normalLink = new NormalLinkLifecycleManager(this);
     final ModernIdsSessionRunner idsSession = new ModernIdsSessionRunner(this);
     final PostCommitActivationRunner postCommit = new PostCommitActivationRunner(this);
@@ -1012,6 +1013,7 @@ final class HalTransportSession {
                                     change
                                             .encryptionEnabled));
                 }
+                watchUnlock.encryptionStarted(connectionHandle);
                 if (!commandAccepted) {
                     log("HCI LE START ENCRYPTION: "
                             + "Encryption Change arrived "
@@ -1216,7 +1218,9 @@ final class HalTransportSession {
             for (int index = 0; index < fragments.size(); index++) {
                 reserveAclCredit(handle);
                 byte[] acl = fragments.get(index);
-                if (suppressPacketBytes(label)) {
+                if (WatchUnlockGattTransport.TX_LABEL.equals(label)) {
+                    // Native authentication shares the ATT bearer. Keep every fragment out of diagnostics.
+                } else if (suppressPacketBytes(label)) {
                     boolean routineNormalTx = !ModernIdsSessionRunner.WIRE_VERBOSE
                             && label != null
                             && (label.startsWith("NORMAL IDS RX")
@@ -1567,6 +1571,8 @@ final class HalTransportSession {
                         "Bluetooth HAL callback queue failed",
                         callbackError);
             }
+            if (watchUnlock.active()) watchUnlock.pump();
+            normalLink.flushNormalFrameBatch();
             long remaining = deadline - BridgeClock.elapsedRealtime();
             if (remaining <= 0) {
                 throw new TimeoutException("packet deadline elapsed");
@@ -1576,6 +1582,7 @@ final class HalTransportSession {
                 packet = packets.poll(Math.min(remaining, 250), TimeUnit.MILLISECONDS);
             }
             if (packet != null) {
+                if (packet.kind == PacketKind.EVENT) watchUnlock.onEvent(packet.bytes);
                 logControllerDiagnostics(packet);
                 if (packet.kind == PacketKind.ACL && normalLink.fixedChannelRouter.accept(
                         packet.bytes, connectionHandle, normalLink::serviceNormalFixedChannel)) {
@@ -1677,8 +1684,14 @@ final class HalTransportSession {
             // waiting mid-fragment train, where draining nextPacket would both
             // deadlock and allow fixed-channel replies to interleave fragments.
             try {
+                if (watchUnlock.encryptionLost(bytes) && watchUnlock.encrypted()) {
+                    OPERATIONAL_REQUESTS.disconnect();
+                    System.out.println("BRIDGE_TRANSPORT_V1:DOWN");
+                    System.out.flush();
+                }
                 HciCodec.LeConnectionComplete connected = HciCodec.parseLeConnectionComplete(bytes);
                 if (connected != null && connected.status == 0) {
+                    normalLink.controllerConnectionGeneration.incrementAndGet();
                     try { aclCredits.connected(connected.connectionHandle); }
                     finally { wipe(connected.peerAddress); }
                 }
@@ -1687,6 +1700,7 @@ final class HalTransportSession {
                 }
                 HciCodec.DisconnectionComplete disconnected = HciCodec.parseDisconnectionComplete(bytes);
                 if (disconnected != null && disconnected.status == 0) {
+                    normalLink.controllerConnectionGeneration.incrementAndGet();
                     aclCredits.disconnected(disconnected.connectionHandle);
                     if (disconnected.connectionHandle == connectionHandle) {
                         OPERATIONAL_REQUESTS.disconnect();
@@ -1741,6 +1755,8 @@ final class HalTransportSession {
         activeSelectedStrategy = null;
         legacyNanoRegistryProbeStatus = null;
         legacyWatchPropertiesObserved = false;
+        normalLink.clearNormalFrames();
+        watchUnlock.reset();
         normalLink.fixedChannelRouter.setAttClientActive(false);
         normalLink.modernRegistrationDeadlineMs = -1;
         log("CLEANUP START: scan="

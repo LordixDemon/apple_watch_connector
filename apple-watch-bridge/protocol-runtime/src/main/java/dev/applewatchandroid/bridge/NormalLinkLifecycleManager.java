@@ -19,6 +19,9 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
  * and paired reconnect lifecycle.
  */
 final class NormalLinkLifecycleManager {
+    private final java.util.ArrayDeque<PendingNormalFrame> pendingNormalFrames = new java.util.ArrayDeque<>();
+    final java.util.concurrent.atomic.AtomicLong controllerConnectionGeneration = new java.util.concurrent.atomic.AtomicLong();
+    private record PendingNormalFrame(int handle,long generation,NormalLinkIdsSessionBridge owner,int cid,byte[] bytes,String label,boolean paced) { }
     private final HalTransportSession session;
     /** Peer addresses that answered BT_CL but published no terminusPairing. */
     final java.util.Set<String> rejectedSetupCandidates = new java.util.HashSet<>();
@@ -542,6 +545,7 @@ final class NormalLinkLifecycleManager {
     }
 
     void serviceNormalFixedChannel(HciCodec.L2capPdu l2cap) throws Exception {
+        if (session.watchUnlock.receive(l2cap)) return;
         int cid = l2cap.destinationCid;
         int opcode = l2cap.payload.length == 0 ? -1 : l2cap.payload[0] & 255;
         log(String.format(Locale.US, "NORMAL OTHER CID RX: cid=0x%04X opcode=0x%02X bytes=%d; values logged=false.",
@@ -593,6 +597,15 @@ final class NormalLinkLifecycleManager {
             return;
         }
         try {
+            if(session.operationalPairingId!=null && session.idsSession.operationalSnapshotPublished) {
+                discardStaleNormalFrames();
+                if(pendingNormalFrames.size()+frames.size()>256)throw new HostException("Normal output queue exceeded capacity");
+                long generation=controllerConnectionGeneration.get();
+                for(int index=0;index<frames.size();index++)
+                    pendingNormalFrames.addLast(new PendingNormalFrame(session.connectionHandle,generation,session.idsSession.activeIdsBridge,remoteCid,
+                            frames.get(index).clone(),label+" "+(index+1)+"/"+frames.size(),index>0));
+                return;
+            }
             for (int index = 0;
                     index < frames.size();
                     index++) {
@@ -618,6 +631,32 @@ final class NormalLinkLifecycleManager {
                         frame);
             }
         }
+    }
+
+    /** Yield bulk output to the receive loop; complete HCI fragment trains remain atomic. */
+    void flushNormalFrameBatch() throws Exception {
+        for(int sent=0;sent<4 && !pendingNormalFrames.isEmpty();sent++) {
+            discardStaleNormalFrames();
+            if(pendingNormalFrames.isEmpty())return;
+            var frame=pendingNormalFrames.peekFirst();
+            if(frame.paced())Thread.sleep(15);
+            discardStaleNormalFrames();
+            if(pendingNormalFrames.isEmpty())return;
+            session.sendL2cap(frame.cid(),frame.bytes(),frame.label());
+            HalTransportSession.wipe(pendingNormalFrames.removeFirst().bytes());
+        }
+    }
+
+    private void discardStaleNormalFrames() {
+        if(!pendingNormalFrames.isEmpty() && (pendingNormalFrames.peekFirst().handle()!=session.connectionHandle
+                || pendingNormalFrames.peekFirst().generation()!=controllerConnectionGeneration.get()
+                || pendingNormalFrames.peekFirst().owner()!=session.idsSession.activeIdsBridge)) {
+            clearNormalFrames();
+        }
+    }
+
+    void clearNormalFrames() {
+        while(!pendingNormalFrames.isEmpty())HalTransportSession.wipe(pendingNormalFrames.removeFirst().bytes());
     }
 
     void requireModernRegistrationTime(

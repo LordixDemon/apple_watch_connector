@@ -575,7 +575,7 @@ final class OperationalHealthController implements AutoCloseable {
         }
     }
 
-    private byte[] savedHealthPeerKey() throws Exception {
+    byte[] savedHealthPeerKey() throws Exception {
         PairingSessionRecord record = host.identities().readRecord();
         try {
             OperationalSessionPolicy.requireMatchingActivatedPair(record, host.pairing());

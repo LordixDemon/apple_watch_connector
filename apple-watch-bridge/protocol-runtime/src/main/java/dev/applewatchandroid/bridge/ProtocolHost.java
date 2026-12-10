@@ -15,6 +15,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Shared protocol coordinator; no platform controller or OS services. */
 class ProtocolHost {
+    static final AtomicReference<NativeNearbyGattProbeWire.Request>
+            PENDING_NATIVE_NEARBY_PROBE = new AtomicReference<>();
+    static final AtomicReference<NativeNearbyGattProbeWire.Continuation>
+            PENDING_NATIVE_NEARBY_CONTINUATION = new AtomicReference<>();
     static final AtomicBoolean COMPANION_DISCOVERY = new AtomicBoolean();
     /** Opt-in toggle for experimental legacy watchOS 1-9 pairing (Strategies 1-3). Off by default. */
     static final AtomicBoolean EXPERIMENTAL_LEGACY_PAIRING = new AtomicBoolean(false);
@@ -175,7 +179,30 @@ class ProtocolHost {
             String topic;
             int type;
             String command = request.command();
-            if (command.equals("REQUEST_REGISTRY")) {
+            if (WatchUnlockSession.WAKE_COMMAND.equals(command)) {
+                long now=BridgeClock.elapsedRealtime();
+                if(request.deadlineMs()-now>WatchUnlockSession.WAKE_TIMEOUT_MS)
+                    publishCommandStatus(new BridgeCommandCodec.Status(request.id(),request.epoch(),BridgeCommandCodec.Stage.REJECTED));
+                else if(OPERATIONAL_REQUESTS.accept(request,now,()->true))RootPhoneDisplayWake.submit(request);
+                return;
+            }
+            if (command.startsWith(NativeAutoUnlockWire.SEALED_PREFLIGHT)) {
+                topic = NativeAutoUnlockEnvelope.TOPIC;
+                type = NativeAutoUnlockEnvelope.PROTOBUF_TYPE;
+                payload = NativeAutoUnlockWire.sealedPayload(command);
+            } else if (command.startsWith(NativeAutoUnlockWire.KEY_REPLY)) {
+                topic = NativeAutoUnlockWire.KEY_TOPIC;
+                type = NativeAutoUnlockWire.KEY_RESPONSE;
+                payload = NativeAutoUnlockWire.keyReply(command);
+            } else if (command.startsWith(NativeAutoUnlockWire.PAIRING_STEP)) {
+                topic = NativeAutoUnlockWire.KEY_TOPIC;
+                type = 103;
+                payload = NativeAutoUnlockWire.pairingStep(command);
+            } else if (command.equals(NativePairedUnlockStatus.COMMAND)) {
+                topic = NativePairedUnlockStatus.TOPIC;
+                type = NativePairedUnlockStatus.REQUEST;
+                payload = NativePairedUnlockStatus.request();
+            } else if (command.equals("REQUEST_REGISTRY")) {
                 topic = NanoRegistryPropertyCodec.CLASS_C_SERVICE;
                 type = NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST;
                 payload = NanoRegistryPropertyCodec.encode(new NanoRegistryPropertyCodec.PropertyRequest());
@@ -315,7 +342,7 @@ class ProtocolHost {
     static final AtomicBoolean PENDING_IDS_KEY_PROBE = new AtomicBoolean();
     static final AtomicBoolean PENDING_IDS_CONTROL_OPEN = new AtomicBoolean();
     static final java.util.concurrent.atomic.AtomicReference<NativeApplicationServiceDiscovery>
-            PENDING_NATIVE_SNAPSHOT_DISCOVERY = new java.util.concurrent.atomic.AtomicReference<>();
+            PENDING_NATIVE_SNAPSHOT_DISCOVERY = new AtomicReference<>();
 
     static void requestPublishPairedSync() {
         PENDING_PUBLISH_PAIRED_SYNC.set(true);

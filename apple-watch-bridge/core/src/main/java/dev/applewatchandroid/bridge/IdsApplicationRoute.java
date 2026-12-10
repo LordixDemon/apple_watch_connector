@@ -79,6 +79,8 @@ final class IdsApplicationRoute {
                 || TIMESYNC_SERVICE.equals(topic)
                 || TIMEZONESYNC_SERVICE.equals(topic)
                 || CLOCKFACE_SYNC_SERVICE.equals(topic)
+                || NativePairedUnlockStatus.TOPIC.equals(topic)
+                || NativeAutoUnlockWire.KEY_TOPIC.equals(topic)
                 || SoftwareUpdateCodec.TOPIC.equals(topic)
                 || FIND_MY_LOCAL_SERVICE.equals(topic)) {
             return new IdsApplicationRoute(
@@ -100,6 +102,7 @@ final class IdsApplicationRoute {
                         topic)
                 || HEALTH_SYNC_SERVICE.equals(
                         topic)
+                || NativeAutoUnlockEnvelope.TOPIC.equals(topic)
                 || WifiNetworkSyncCodec.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)
                 || APP_SYNC_CONDUIT_SERVICE.equals(topic)

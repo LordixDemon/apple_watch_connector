@@ -510,6 +510,37 @@ public final class IdsModernSessionCoordinatorTest {
         }
     }
 
+    @Test public void watchUnlockCatalogAndStateUseClassDWithOneWayApplicationReceipts() {
+        try (Side phone = phone(); Side watch = watch();
+             var key = NativeAutoUnlockLocalKey.generate(new java.security.SecureRandom())) {
+            try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }
+            try (var start = phone.coordinator.startInitialLane(NanoRegistryPropertyCodec.CLASS_D_SERVICE);
+                 var ignored = pump(phone, watch, start)) { }
+            for (String topic : java.util.List.of(NativeAutoUnlockWire.KEY_TOPIC, NativePairedUnlockStatus.TOPIC)) {
+                boolean catalog = NativeAutoUnlockWire.KEY_TOPIC.equals(topic);
+                int type = catalog ? NativeAutoUnlockWire.KEY_RESPONSE : NativePairedUnlockStatus.REQUEST;
+                byte[] body = catalog ? NativeAutoUnlockKeyTransfer.response(java.util.UUID.randomUUID(), key.record())
+                        : NativePairedUnlockStatus.request();
+                try (var sent = phone.coordinator.sendApplicationProtobuf(topic, type, body);
+                     var delivered = pump(phone, watch, sent)) {
+                    var message = delivered.first("watch", IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED, topic);
+                    assertArrayEquals(body, message.payload);
+                    assertEquals(type, (int) message.protobufType);
+                    assertFalse(message.response);
+                    assertTrue(delivered.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_D));
+                    assertEquals(0, message.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE);
+                    assertEquals(message.messageUuid, delivered.first("phone",
+                            IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED, topic).peerResponseIdentifier);
+                } finally { wipe(body); }
+            }
+            byte[] cleartext = NativeAutoUnlockWire.preflight(java.util.UUID.randomUUID());
+            try {
+                assertThrows(IllegalArgumentException.class, () -> phone.coordinator.sendApplicationProtobuf(
+                        NativeAutoUnlockEnvelope.TOPIC, NativeAutoUnlockEnvelope.PROTOBUF_TYPE, cleartext));
+            } finally { wipe(cleartext); }
+        }
+    }
+
     @Test public void nativeFindMyPingUsesClassDAndSameTypeCorrelatedResponse() {
         try (Side phone = phone(); Side watch = watch()) {
             try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }

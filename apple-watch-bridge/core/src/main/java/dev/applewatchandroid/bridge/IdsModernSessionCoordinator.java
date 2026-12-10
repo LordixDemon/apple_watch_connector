@@ -141,7 +141,7 @@ final class IdsModernSessionCoordinator
     }
 
     void observeOutgoingFrame(String kind, String topic, int type, boolean response, byte[] frame) {
-        if (outgoingFrameObserver == null) return;
+        if (outgoingFrameObserver == null || NativeAutoUnlockWire.topic(topic)) return;
         byte[] copy = frame.clone();
         try {
             outgoingFrameObserver.record(kind, topic, type, response, copy);

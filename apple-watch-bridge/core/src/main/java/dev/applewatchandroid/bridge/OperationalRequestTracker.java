@@ -108,6 +108,11 @@ final class OperationalRequestTracker {
             emit(entry, APP_RESPONSE_RECEIVED);
         }
     }
+    synchronized void phoneWakeConsumed(BridgeCommandCodec.Request request) {
+        if (!WatchUnlockSession.WAKE_COMMAND.equals(request.command())) throw new IllegalArgumentException("Not a display wake");
+        Entry entry=entries.get(request.id());
+        if(entry!=null && request.epoch().equals(epoch) && entry.stage==HAL_ACCEPTED)emit(entry,HAL_CONSUMED);
+    }
     private Entry matching(String topic, String responseId) {
         if (topic == null || responseId == null) return null;
         for (Entry entry : entries.values()) {

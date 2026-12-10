@@ -44,12 +44,22 @@ public final class BluetoothLinkMaintenance {
         private final AttributeReader attributes;
         private int connection = -1;
         private int mtu = 23;
+        private boolean mtuExchanged;
         private int serviceChangedCccd;
         private int continuityCccd;
 
         public AttServer(AttributeReader attributes) { this.attributes = attributes; }
 
-        public void reset() { connection = -1; mtu = 23; serviceChangedCccd = 0; continuityCccd = 0; }
+        void reset() { connection = -1; mtu = 23; mtuExchanged = false; serviceChangedCccd = 0; continuityCccd = 0; }
+
+        int mtu(int handle) { return connection == handle ? mtu : 23; }
+        boolean mtuExchanged(int handle) { return connection == handle && mtuExchanged; }
+        /** ATT MTU applies to both directions on the fixed bearer, including our client exchange. */
+        void clientMtu(int handle,int value) {
+            if(handle<0 || value<23 || value>251)throw new IllegalArgumentException();
+            if(connection!=handle) { reset();connection=handle; }
+            mtu=mtuExchanged?Math.min(mtu,value):value;mtuExchanged=true;
+        }
 
         public byte[] accept(int handle, byte[] pdu) throws Exception {
             if (connection != handle) { reset(); connection = handle; }
@@ -58,7 +68,8 @@ public final class BluetoothLinkMaintenance {
             if (op == 0x1d) return pdu.length >= 3 ? new byte[]{0x1e} : null;
             if (op == 0x02) {
                 if (pdu.length != 3 || u16(pdu, 1) < 23) return error(op, 0, 0x04);
-                mtu = Math.min(251, u16(pdu, 1));
+                mtu = Math.min(mtuExchanged ? mtu : 251, u16(pdu, 1));
+                mtuExchanged = true;
                 return new byte[]{0x03, (byte)251, 0}; // Advertise server RX MTU, not the negotiated minimum.
             }
             if (op == 0x12 || op == 0x52) {

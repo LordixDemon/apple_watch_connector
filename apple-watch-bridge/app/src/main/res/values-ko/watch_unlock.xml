@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TODO: Review translation with a native speaker. -->
+    <string name="unlock_title">Apple Watch로 휴대전화 잠금 해제</string>
+    <string name="unlock_details">암호가 설정된 시계의 잠금을 풀고 손목에 착용한 채 휴대전화 가까이에 두세요. 지문 인식에 실패하면 Android가 시계에 새 인증을 요청할 수 있습니다. 블루투스 신호 세기로는 거리를 측정하거나 릴레이 공격을 막을 수 없습니다.</string>
+    <string name="unlock_check">휴대전화를 잠금 해제하지 않고 시계 확인</string>
+    <string name="unlock_privilege">권한이 부여된 Bridge 모듈이 필요합니다.</string>
+    <string name="unlock_connect">Companion에서 페어링된 시계를 연결하세요.</string>
+    <string name="unlock_enroll_hint">등록하려면 시계 잠금 해제를 켜고 휴대전화 인증을 완료하세요.</string>
+    <string name="unlock_credential">휴대전화 PIN, 패턴 또는 비밀번호를 확인하세요.</string>
+    <string name="unlock_enrolled">시계가 등록되었습니다.</string>
+    <string name="unlock_checking">시계와 블루투스 신호 확인 중…</string>
+    <string name="unlock_failed">인증에 실패했습니다. 잠금 해제된 시계를 착용하고 휴대전화 가까이에서 다시 시도하세요.</string>
+    <string name="unlock_enabled">시계 잠금 해제가 켜졌습니다.</string>
+    <string name="unlock_verified">시계 인증을 완료했습니다. 휴대전화 잠금 상태는 그대로입니다.</string>
+</resources>

@@ -1006,11 +1006,15 @@ final class ModernIdsSessionRunner {
     }
 
     /** Incoming traffic must not suppress TCP recovery after ERTM has drained. */
+    static boolean canRetryTcp(boolean operational, boolean deferredIpv6, int ertmOutstanding, long tcpUnacknowledged) {
+        return !deferredIpv6 && (operational || IdsNanoSetupPacer.isErtmQuiet(ertmOutstanding)) && tcpUnacknowledged > 0;
+    }
+
     void retryPendingTcpOnTimer(int remoteCid) throws Exception {
-        if (activeIdsBridge == null
-                || activeIdsBridge.hasDeferredIpv6()
-                || !IdsNanoSetupPacer.isErtmQuiet(activeIdsBridge.ertmOutstandingCount())
-                || activeIdsBridge.tcpUnacknowledgedSendBytes() == 0L) {
+        if (activeIdsBridge == null) return;
+        boolean operational = session.operationalPairingId != null && operationalSnapshotPublished && !pendingNanoSetup;
+        if (!canRetryTcp(operational, activeIdsBridge.hasDeferredIpv6(),
+                activeIdsBridge.ertmOutstandingCount(), activeIdsBridge.tcpUnacknowledgedSendBytes())) {
             return;
         }
         long nowMs = BridgeClock.elapsedRealtime();

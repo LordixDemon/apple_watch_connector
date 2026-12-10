@@ -35,6 +35,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    testOptions { unitTests.returnDefaultValues = true }
+
     buildFeatures {
         aidl false
         buildConfig false
@@ -108,8 +110,33 @@ if (new File(prebuiltQuicJni, "arm64-v8a/libwatch_replicator_quic.so").isFile())
 }
 
 dependencies {
+    testImplementation "org.mockito:mockito-core:5.14.2"
+    compileOnly files(layout.buildDirectory.file("trust-stubs/android-trust-stubs.jar").map { it.asFile }).builtBy("buildTrustStubs")
+    testImplementation files(layout.buildDirectory.file("trust-stubs/android-trust-stubs.jar").map { it.asFile }).builtBy("buildTrustStubs")
     implementation project(":core")
     implementation project(":hal")
+    testImplementation "junit:junit:4.13.2"
+}
+
+tasks.register("buildTrustStubs") {
+    def sources = fileTree("trust-stubs/src") { include "**/*.java" }
+    def output = layout.buildDirectory.dir("trust-stubs")
+    inputs.files(sources)
+    inputs.file(new File(android.sdkDirectory, "platforms/android-${android.compileSdk}/android.jar"))
+    outputs.file(output.map { new File(it.asFile, "android-trust-stubs.jar") })
+    doLast {
+        def directory = output.get().asFile
+        delete directory
+        def classes = new File(directory, "classes")
+        classes.mkdirs()
+        exec {
+            commandLine "javac", "--release", "17", "-classpath",
+                    new File(android.sdkDirectory, "platforms/android-${android.compileSdk}/android.jar"),
+                    "-d", classes
+            args sources.files.sort()
+        }
+        exec { commandLine "jar", "cf", new File(directory, "android-trust-stubs.jar"), "-C", classes, "." }
+    }
 }
 
 tasks.configureEach { task ->
