@@ -83,9 +83,104 @@ public final class OperationalWatchService extends Service implements Operationa
     private AndroidContactsSync contacts;
 
     private volatile String sessionPairing;
+    private volatile String sessionProductType;
+    private NotificationRelaySettings notificationSettings;
+
+    private final BridgeIpcDispatcher.OnNotificationSettingsListener notificationSettingsListener =
+            new BridgeIpcDispatcher.OnNotificationSettingsListener() {
+                @Override
+                public void onSetSectionInfoResponse() {
+                    AppleWatchNotificationListenerService.sectionInfoResponseObserved();
+                    log("WATCH SETTINGS: SetSectionInfoResponse observed; identifiers/content logged=false.");
+                }
+
+                @Override
+                public void onSectionRemoved(String sectionId) {
+                    NotificationRelaySettings settings = notificationSettings;
+                    if (settings == null || !settings.isKnownPackageForWatchSettings(sectionId)) {
+                        log("WATCH SETTINGS: RemoveSection ignored (unknown/disallowed section); identifiers/content logged=false.");
+                        return;
+                    }
+                    AppleWatchNotificationListenerService.onWatchSectionRemoved(sectionId);
+                    log("WATCH SETTINGS: RemoveSection cleared local sync cache; identifiers/content logged=false.");
+                }
+
+                @Override
+                public void onAlertLevelChanged(String sectionId, int level, boolean mirror) {
+                    NotificationRelaySettings settings = notificationSettings;
+                    if (settings == null || !settings.isKnownPackageForWatchSettings(sectionId)) {
+                        log("WATCH SETTINGS: alert level ignored (unknown/disallowed section); identifiers/content logged=false.");
+                        return;
+                    }
+                    NotificationRelaySettings.WatchSettingSnapshot snapshot = settings.setAppAlertLevel(sectionId, level);
+                    if (snapshot != null) {
+                        AppleWatchNotificationListenerService.onWatchSettingApplied(sectionId, snapshot);
+                        CompanionBridgeService.notifyStateChanged();
+                        log("WATCH SETTINGS: alert level applied level=" + level + " mirror=" + mirror
+                                + "; identifiers/content logged=false.");
+                    }
+                }
+
+                @Override
+                public void onGroupingChanged(String sectionId, int grouping) {
+                    NotificationRelaySettings settings = notificationSettings;
+                    if (settings == null || !settings.isKnownPackageForWatchSettings(sectionId)) {
+                        log("WATCH SETTINGS: grouping ignored (unknown/disallowed section); identifiers/content logged=false.");
+                        return;
+                    }
+                    NotificationRelaySettings.WatchSettingSnapshot snapshot = settings.setAppGrouping(sectionId, grouping);
+                    if (snapshot != null) {
+                        AppleWatchNotificationListenerService.onWatchSettingApplied(sectionId, snapshot);
+                        CompanionBridgeService.notifyStateChanged();
+                        log("WATCH SETTINGS: grouping applied grouping=" + grouping
+                                + "; identifiers/content logged=false.");
+                    }
+                }
+
+                @Override
+                public void onSoundChanged(String sectionId, int sound) {
+                    NotificationRelaySettings settings = notificationSettings;
+                    if (settings == null || !settings.isKnownPackageForWatchSettings(sectionId)) {
+                        log("WATCH SETTINGS: sound ignored (unknown/disallowed section); identifiers/content logged=false.");
+                        return;
+                    }
+                    boolean enabled = sound != BulletinDistributorCodec.SOUND_OFF;
+                    NotificationRelaySettings.WatchSettingSnapshot snapshot = settings.setAppSoundEnabled(sectionId, enabled);
+                    if (snapshot != null) {
+                        AppleWatchNotificationListenerService.onWatchSettingApplied(sectionId, snapshot);
+                        CompanionBridgeService.notifyStateChanged();
+                        log("WATCH SETTINGS: sound applied enabled=" + enabled
+                                + "; identifiers/content logged=false.");
+                    }
+                }
+
+                @Override
+                public void onCriticalAlertChanged(String sectionId, int criticalAlertSetting) {
+                    log("WATCH SETTINGS: critical alert observed setting=" + criticalAlertSetting
+                            + "; identifiers/content logged=false.");
+                }
+            };
+
     static String currentPairing() {
         OperationalWatchService service = active;
         return service != null && service.connected ? service.sessionPairing : null;
+    }
+
+    /** Returns the paired Watch {@code productType} (e.g. {@code Watch7,5}), or {@code null} for default fallback. */
+    static String pairedWatchProductType() {
+        OperationalWatchService service = active;
+        if (service != null) {
+            String live = service.health != null ? service.health.observedProductType() : null;
+            if (live != null && !live.isBlank()) {
+                return live;
+            }
+            String fromRecord = service.sessionProductType;
+            if (fromRecord != null && !fromRecord.isBlank()) {
+                return fromRecord;
+            }
+        }
+        String cached = CompanionSessionState.snapshot().getString("productType");
+        return (cached != null && !cached.isBlank()) ? cached : null;
     }
     private int failures;
     /**
@@ -343,6 +438,8 @@ public final class OperationalWatchService extends Service implements Operationa
                 getString(R.string.reply), getString(R.string.send));
         active = this;
         identityStore = new BridgeIdentityStore(this, this::log);
+        notificationSettings = new NotificationRelaySettings(this);
+        BridgeIpcDispatcher.getInstance().addNotificationSettingsListener(notificationSettingsListener);
         nowPlaying = new AndroidNowPlaying(this);
         health = new OperationalHealthController(this);
         sms = new AndroidSmsSync(this);
@@ -486,6 +583,7 @@ public final class OperationalWatchService extends Service implements Operationa
             try {
                 OperationalSessionPolicy.requireMatchingActivatedPair(record, pairing);
                 supportsModernServices = record.idsLinkKind() != dev.applewatchandroid.bridge.spi.IdsLinkKind.IDS_BT_LINK;
+                sessionProductType = record.peerProductType();
             } finally { record.destroy(); }
             publicKeys = identityStore.publicBundle();
             byte[] bound = IdsMessageProtectionIdentity.bindPublicBundle(publicKeys, identityStore.idsIdentifier());
@@ -603,6 +701,10 @@ public final class OperationalWatchService extends Service implements Operationa
                         health.handleHealthSendStatus(line.substring(HealthOutboundIpcCodec.STATUS_PREFIX.length()));
                     } else if(line.startsWith(HealthRegistryObservationCodec.PREFIX)) {
                         health.handleHealthRegistryObservation(line.substring(HealthRegistryObservationCodec.PREFIX.length()));
+                        String observedProduct = health.observedProductType();
+                        if (observedProduct != null && !observedProduct.isBlank()) {
+                            sessionProductType = observedProduct;
+                        }
                     } else if (line.startsWith(SoftwareUpdateSession.PREFIX)) {
                         try {
                             String json = line.substring(SoftwareUpdateSession.PREFIX.length());
@@ -954,6 +1056,8 @@ public final class OperationalWatchService extends Service implements Operationa
         // System kills, app updates, and shutdowns must preserve owner auto-resume preference;
         // explicit owner/notification stops already cleared it before onDestroy().
         requestStop("service destroyed", false);
+        BridgeIpcDispatcher.getInstance().removeNotificationSettingsListener(notificationSettingsListener);
+        sessionProductType = null;
         try { unregisterReceiver(commandReceiver); } catch (IllegalArgumentException ignored) { }
         main.removeCallbacks(reconnect);
         main.removeCallbacks(readySync);

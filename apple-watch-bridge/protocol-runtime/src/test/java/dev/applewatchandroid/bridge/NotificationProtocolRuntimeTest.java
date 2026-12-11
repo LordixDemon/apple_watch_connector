@@ -288,6 +288,132 @@ public final class NotificationProtocolRuntimeTest {
         ), observed);
     }
 
+    @Test
+    public void sendBulletinSettingsCommandsWrapTrackAndCompleteAtAppAck() throws Exception {
+        var regularQueue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(32);
+        HalTransportSession session = newSession(regularQueue);
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+            session.idsSession.activeIdsBridge = pair.phoneBridge;
+            List<Integer> sentTypes = new ArrayList<>();
+            List<String> sentTopics = new ArrayList<>();
+            List<String> sentMessageUuids = new ArrayList<>();
+            List<byte[]> sentRawFrames = new ArrayList<>();
+
+            pair.phoneBridge.ids().setOutgoingFrameObserver((kind, topic, type, response, frame) -> {
+                if ("protobuf".equals(kind)) {
+                    sentTopics.add(topic);
+                    sentTypes.add(type);
+                    sentRawFrames.add(frame.clone());
+                    var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
+                    try {
+                        sentMessageUuids.add(decoded.messageUuid);
+                    } finally {
+                        decoded.destroy();
+                    }
+                }
+            });
+
+            List<String> validCommands = List.of(
+                    BulletinDistributorCodec.formatSettingsCommand(
+                            BulletinDistributorCodec.TYPE_REMOVE_SECTION,
+                            new BulletinDistributorCodec.RemoveSectionRequest("com.legacy").encode()),
+                    BulletinDistributorCodec.formatSettingsCommand(
+                            BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_ALERT_LEVEL,
+                            new BulletinDistributorCodec.SetNotificationsAlertLevelRequest(
+                                    BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER, "com.whatsapp", false).encode()),
+                    BulletinDistributorCodec.formatSettingsCommand(
+                            BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_GROUPING,
+                            new BulletinDistributorCodec.SetNotificationsGroupingRequest(
+                                    BulletinDistributorCodec.GROUPING_BY_APP, "com.whatsapp").encode()),
+                    BulletinDistributorCodec.formatSettingsCommand(
+                            BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_SOUND,
+                            new BulletinDistributorCodec.SetNotificationsSoundRequest(
+                                    BulletinDistributorCodec.SOUND_OFF, "com.whatsapp").encode()),
+                    BulletinDistributorCodec.formatSettingsCommand(
+                            BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_CRITICAL_ALERT,
+                            new BulletinDistributorCodec.SetNotificationsCriticalAlertRequest(
+                                    BulletinDistributorCodec.CRITICAL_ALERT_ON, "com.med").encode())
+            );
+
+            List<UUID> requestIds = new ArrayList<>();
+            long deadline = BridgeClock.elapsedRealtime() + 30_000L;
+            for (String command : validCommands) {
+                UUID reqId = UUID.randomUUID();
+                requestIds.add(reqId);
+                ProtocolHost.queueStructuredRequest(
+                        new BridgeCommandCodec.Request(reqId, epoch, deadline, command), regularQueue);
+            }
+            assertEquals(5, regularQueue.size());
+
+            // Drain through ModernIdsAppServiceBridge: wraps with bulletinSettingsTransport and queues on IDS.
+            session.idsSession.appServices.drainOutboundAppMessages(0x41);
+            assertEquals(0, regularQueue.size());
+            assertEquals(5, sentTypes.size());
+            assertEquals(List.of(19, 20, 21, 22, 23), sentTypes);
+            for (String topic : sentTopics) {
+                assertEquals(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE, topic);
+            }
+
+            // Every outbound settings frame must carry a valid BulletinDistributorCodec trailer and exact payload.
+            for (int i = 0; i < sentRawFrames.size(); i++) {
+                var proto = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(sentRawFrames.get(i));
+                try {
+                    var split = BulletinDistributorCodec.splitTrailer(proto.payload);
+                    assertNotNull("Expected settings session trailer on type=" + proto.protobufType, split.trailer);
+                    BulletinDistributorCodec.validateOutboundSettingsPayload(proto.protobufType, split.messagePayload);
+                    Arrays.fill(split.messagePayload, (byte) 0);
+                } finally {
+                    proto.destroy();
+                    Arrays.fill(sentRawFrames.get(i), (byte) 0);
+                }
+            }
+
+            // Verify APP_ACK_RECEIVED transitions each request to terminal state on OperationalRequestTracker.
+            List<BridgeCommandCodec.Status> observedStatuses = new ArrayList<>();
+            PrintStream originalOut = System.out;
+            ByteArrayOutputStream captured = new ByteArrayOutputStream();
+            try {
+                System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+                for (String messageUuid : sentMessageUuids) {
+                    ProtocolHost.OPERATIONAL_REQUESTS.appAck(
+                            IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE, messageUuid, BridgeClock.elapsedRealtime());
+                }
+            } finally {
+                System.setOut(originalOut);
+            }
+            for (String line : captured.toString(StandardCharsets.UTF_8).split("\\R")) {
+                if (line.startsWith(BridgeCommandCodec.STATUS_PREFIX)) {
+                    byte[] raw = BridgeBase64.decode(
+                            line.substring(BridgeCommandCodec.STATUS_PREFIX.length()), BridgeBase64.NO_WRAP);
+                    observedStatuses.add(BridgeCommandCodec.decodeStatus(raw));
+                }
+            }
+            assertEquals(5, observedStatuses.size());
+            for (int i = 0; i < 5; i++) {
+                assertEquals(requestIds.get(i), observedStatuses.get(i).id());
+                assertEquals(BridgeCommandCodec.Stage.APP_ACK_RECEIVED, observedStatuses.get(i).stage());
+            }
+
+            // Verify invalid types & mismatched payloads are rejected fail-closed before queueing.
+            byte[] removePayload = new BulletinDistributorCodec.RemoveSectionRequest("com.bad").encode();
+            String removeB64 = BridgeBase64.encodeToString(removePayload, BridgeBase64.NO_WRAP);
+            assertThrows(IllegalArgumentException.class, () -> new BridgeCommandCodec.Request(
+                    UUID.randomUUID(), epoch, deadline, "SEND_BULLETIN_SETTINGS:13:" + removeB64));
+            assertThrows(IllegalArgumentException.class, () -> new BridgeCommandCodec.Request(
+                    UUID.randomUUID(), epoch, deadline, "SEND_BULLETIN_SETTINGS:24:" + removeB64));
+            assertThrows(IllegalArgumentException.class, () -> new BridgeCommandCodec.Request(
+                    UUID.randomUUID(), epoch, deadline, "SEND_BULLETIN_SETTINGS:20:" + removeB64));
+        } finally {
+            ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+            session.cleanup();
+        }
+    }
+
     private static BulletinDistributorCodec.InitialSequenceAck decodeSequenceAckFromIdsFrame(byte[] frame) {
         var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
         try {

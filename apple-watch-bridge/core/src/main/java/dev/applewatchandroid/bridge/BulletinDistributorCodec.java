@@ -68,6 +68,9 @@ public final class BulletinDistributorCodec {
     public static final int CRITICAL_ALERT_OFF = 1;
     public static final int CRITICAL_ALERT_ON = 2;
 
+    public static final String SETTINGS_COMMAND_PREFIX = "SEND_BULLETIN_SETTINGS:";
+    private static final int MAX_SETTINGS_COMMAND_BASE64_CHARS = 8_192;
+
     private static final int WIRE_VARINT = 0;
     private static final int WIRE_FIXED64 = 1;
     private static final int WIRE_LENGTH_DELIMITED = 2;
@@ -2088,6 +2091,79 @@ public final class BulletinDistributorCodec {
             if (criticalAlert == null) throw new IllegalArgumentException("Missing criticalAlertSetting");
             requireSectionId(sectionId);
             return new SetNotificationsCriticalAlertRequest(criticalAlert, sectionId);
+        }
+    }
+
+    /**
+     * Validated outbound {@code SEND_BULLETIN_SETTINGS:<type>:<base64>} command payload.
+     */
+    public record ParsedSettingsCommand(int protobufType, byte[] payload) implements AutoCloseable {
+        public ParsedSettingsCommand {
+            if (payload == null) throw new IllegalArgumentException("Missing settings payload");
+            payload = payload.clone();
+        }
+
+        @Override
+        public byte[] payload() {
+            return payload.clone();
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(payload, (byte) 0);
+        }
+    }
+
+    /**
+     * Validates an outbound {@code bulletindistributor.settings} protobuf payload for types 19..23.
+     */
+    public static void validateOutboundSettingsPayload(int protobufType, byte[] payload) {
+        switch (protobufType) {
+            case TYPE_REMOVE_SECTION -> RemoveSectionRequest.decodeExact(payload);
+            case TYPE_SET_NOTIFICATIONS_ALERT_LEVEL -> SetNotificationsAlertLevelRequest.decodeExact(payload);
+            case TYPE_SET_NOTIFICATIONS_GROUPING -> SetNotificationsGroupingRequest.decodeExact(payload);
+            case TYPE_SET_NOTIFICATIONS_SOUND -> SetNotificationsSoundRequest.decodeExact(payload);
+            case TYPE_SET_NOTIFICATIONS_CRITICAL_ALERT -> SetNotificationsCriticalAlertRequest.decodeExact(payload);
+            default -> throw new IllegalArgumentException("Unsupported bulletin settings protobuf type");
+        }
+    }
+
+    /**
+     * Formats and validates a {@code SEND_BULLETIN_SETTINGS:<type>:<base64>} command string.
+     */
+    public static String formatSettingsCommand(int protobufType, byte[] payload) {
+        validateOutboundSettingsPayload(protobufType, payload);
+        return SETTINGS_COMMAND_PREFIX + protobufType + ":"
+                + java.util.Base64.getEncoder().encodeToString(payload);
+    }
+
+    /**
+     * Parses and fail-closed validates a {@code SEND_BULLETIN_SETTINGS:<type>:<base64>} command string.
+     */
+    public static ParsedSettingsCommand parseSettingsCommand(String command) {
+        if (command == null || !command.startsWith(SETTINGS_COMMAND_PREFIX)) {
+            throw new IllegalArgumentException("Invalid bulletin settings command");
+        }
+        String rest = command.substring(SETTINGS_COMMAND_PREFIX.length());
+        int colon = rest.indexOf(':');
+        if (colon <= 0 || colon >= rest.length() - 1 || rest.indexOf(':', colon + 1) >= 0) {
+            throw new IllegalArgumentException("Malformed bulletin settings command");
+        }
+        String typeText = rest.substring(0, colon);
+        String encoded = rest.substring(colon + 1);
+        if (!typeText.matches("[0-9]{1,3}")
+                || encoded.length() > MAX_SETTINGS_COMMAND_BASE64_CHARS
+                || !encoded.matches("[A-Za-z0-9+/]+={0,2}")) {
+            throw new IllegalArgumentException("Malformed bulletin settings command");
+        }
+        int type = Integer.parseInt(typeText);
+        byte[] decoded = null;
+        try {
+            decoded = java.util.Base64.getDecoder().decode(encoded);
+            validateOutboundSettingsPayload(type, decoded);
+            return new ParsedSettingsCommand(type, decoded);
+        } finally {
+            if (decoded != null) Arrays.fill(decoded, (byte) 0);
         }
     }
 

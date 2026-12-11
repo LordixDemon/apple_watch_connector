@@ -448,6 +448,22 @@ final class HalCommandReader {
                         } finally { if (payload != null) Arrays.fill(payload, (byte) 0); }
                         continue;
                     }
+                    if (line.startsWith(BulletinDistributorCodec.SETTINGS_COMMAND_PREFIX)) {
+                        byte[] payload = null;
+                        try (var parsed = BulletinDistributorCodec.parseSettingsCommand(line.trim())) {
+                            payload = parsed.payload();
+                            boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
+                                    IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                                    parsed.protobufType(),
+                                    payload));
+                            log("COMMAND INPUT: SEND_BULLETIN_SETTINGS queued=" + queued
+                                    + " type=" + parsed.protobufType() + " payloadLen=" + payload.length
+                                    + "; identifiers/content logged=false.");
+                        } catch (Exception e) {
+                            log("COMMAND INPUT: invalid SEND_BULLETIN_SETTINGS; identifiers/content logged=false.");
+                        } finally { if (payload != null) Arrays.fill(payload, (byte) 0); }
+                        continue;
+                    }
                     if (line.startsWith("SEND_APP_DATA:")) {
                         byte[] payload = null;
                         try {

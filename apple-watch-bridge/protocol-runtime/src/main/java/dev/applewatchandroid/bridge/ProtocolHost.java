@@ -320,6 +320,12 @@ class ProtocolHost {
                 type = BulletinDistributorCodec.TYPE_SET_SECTION_INFO;
                 payload = BridgeBase64.decode(command.substring("SEND_SECTION_INFO:".length()), BridgeBase64.NO_WRAP);
                 BulletinDistributorCodec.SetSectionInfoRequest.decodeExact(payload);
+            } else if (command.startsWith(BulletinDistributorCodec.SETTINGS_COMMAND_PREFIX)) {
+                try (var parsed = BulletinDistributorCodec.parseSettingsCommand(command)) {
+                    topic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE;
+                    type = parsed.protobufType();
+                    payload = parsed.payload();
+                }
             } else {
                 topic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
                 type = BulletinDistributorCodec.TYPE_ADD_BULLETIN;

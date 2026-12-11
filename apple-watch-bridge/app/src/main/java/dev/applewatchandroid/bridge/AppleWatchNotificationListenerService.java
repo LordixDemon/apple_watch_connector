@@ -21,8 +21,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -44,7 +44,8 @@ public final class AppleWatchNotificationListenerService
     static final String LOCAL_PROBE_CHANNEL = "watch-local-reply-probe";
     private static final long[] BACKOFF_MS = {2_000L, 5_000L, 15_000L, 30_000L};
     private static final int MAX_ATTEMPTS_PER_EPOCH = BACKOFF_MS.length;
-    private static final int MAX_SYNCED_SECTIONS = 64;
+    private static final int MAX_RECONNECT_SECTION_SYNCS = 16;
+    private static final int MAX_BACKGROUND_SECTION_IN_FLIGHT = 2;
 
     private final Map<String, StatusBarNotification> activeBulletins = new ConcurrentHashMap<>();
     private final Map<String, String> activeAppNames = new ConcurrentHashMap<>();
@@ -64,9 +65,12 @@ public final class AppleWatchNotificationListenerService
     private UUID epoch;
     private record Flight(UUID revision, UUID epoch) { }
     private record RetryState(int attempts, long nextAttemptMs) { }
+    private record SectionFlight(UUID epoch, boolean retryOnFailure) { }
     private final Map<UUID, Flight> flights = new HashMap<>();
     private final Map<UUID, RetryState> retries = new HashMap<>();
-    private final Map<String, String> syncedSectionHashes = new LinkedHashMap<>();
+    private final Object sectionSyncLock = new Object();
+    private final SectionInfoSyncTracker sectionSyncTracker = new SectionInfoSyncTracker();
+    private final Map<UUID, SectionFlight> sectionFlights = new HashMap<>();
     private final Runnable retryFlush = () -> enqueueIo(this::flush);
 
     // Written on `io` / binder lifecycle, read lock-free from IPC state snapshots.
@@ -100,12 +104,70 @@ public final class AppleWatchNotificationListenerService
         CompanionSessionState.notificationRelayChanged();
     }
 
+    static void packageSettingChanged(String packageName) {
+        var listener = active;
+        if (listener != null) {
+            listener.enqueueIo(() -> {
+                if (NotificationRelaySettings.isValidExternalPackageSectionId(packageName, listener.getPackageName())) {
+                    synchronized (listener.sectionSyncLock) {
+                        listener.sectionSyncTracker.markPendingSync(packageName);
+                    }
+                }
+                listener.reconcilePolicyChange();
+                listener.flush();
+            });
+        }
+        CompanionSessionState.notificationRelayChanged();
+    }
+
+    static void onWatchSettingApplied(
+            String sectionId,
+            NotificationRelaySettings.WatchSettingSnapshot snapshot) {
+        var listener = active;
+        if (listener == null || snapshot == null || !NotificationRelayPolicy.validPackage(sectionId)) return;
+        listener.enqueueIo(() -> {
+            if (listener.relaySettings == null) return;
+            String appName = listener.activeAppNames.getOrDefault(sectionId, listener.resolveAppDisplayName(sectionId));
+            String displayName = NotificationTextContent.limitUtf8(
+                    (appName == null || appName.isBlank()) ? sectionId : appName, 256);
+            String watchStateHash = sectionStateHash(displayName, snapshot);
+            boolean supersededByPhone = listener.relaySettings.hasPhoneMutationAfter(sectionId, snapshot.mutationSeq());
+            synchronized (listener.sectionSyncLock) {
+                listener.sectionSyncTracker.markWatchObserved(sectionId, watchStateHash);
+                if (supersededByPhone) {
+                    listener.sectionSyncTracker.markPendingSync(sectionId);
+                }
+            }
+            listener.reconcilePolicyChange();
+            if (supersededByPhone) {
+                listener.flush();
+            }
+        });
+    }
+
+    static void onWatchSectionRemoved(String sectionId) {
+        var listener = active;
+        if (listener == null || sectionId == null || sectionId.isBlank()) return;
+        listener.enqueueIo(() -> {
+            synchronized (listener.sectionSyncLock) {
+                listener.sectionSyncTracker.invalidate(sectionId);
+            }
+        });
+    }
+
+    static void sectionInfoResponseObserved() {
+        var listener = active;
+        if (listener == null) return;
+        listener.sectionSyncTracker.onSectionInfoResponseObserved(SystemClock.elapsedRealtime());
+    }
+
     static void retryPendingNow() {
         var listener = active;
         if (listener != null) {
             listener.main.removeCallbacks(listener.retryFlush);
             listener.enqueueIo(() -> {
                 listener.retries.clear();
+                listener.sectionSyncTracker.clearRetries();
                 listener.flush();
             });
         }
@@ -182,13 +244,17 @@ public final class AppleWatchNotificationListenerService
     }
 
     private void setEpoch(UUID readyEpoch) {
-        if (!Objects.equals(epoch, readyEpoch)) {
+        boolean epochChanged = !Objects.equals(epoch, readyEpoch);
+        if (epochChanged) {
             flights.clear();
             retries.clear();
-            syncedSectionHashes.clear();
+            synchronized (sectionSyncLock) {
+                sectionSyncTracker.reset();
+                sectionFlights.clear();
+                activeEpoch = readyEpoch;
+            }
             main.removeCallbacks(retryFlush);
             epoch = readyEpoch;
-            activeEpoch = readyEpoch;
         }
         if (readyEpoch != null && queue != null) {
             try {
@@ -196,12 +262,28 @@ public final class AppleWatchNotificationListenerService
                 if (!Objects.equals(queuePairing, pairing)) {
                     queue.destroy(); queue = null; store = null; queuePairing = null;
                     cachedPendingCount = 0;
-                    listenerReady = false; flights.clear(); retries.clear(); syncedSectionHashes.clear();
+                    listenerReady = false; flights.clear(); retries.clear();
+                    synchronized (sectionSyncLock) {
+                        sectionSyncTracker.reset();
+                        sectionFlights.clear();
+                    }
                 }
             } catch (Exception unavailable) {
                 epoch = null;
-                activeEpoch = null;
+                synchronized (sectionSyncLock) {
+                    activeEpoch = null;
+                    sectionSyncTracker.reset();
+                    sectionFlights.clear();
+                }
                 return;
+            }
+        }
+        if (epochChanged && readyEpoch != null && relaySettings != null) {
+            List<String> reconnectPackages = relaySettings.customizedOrBlockedPackages(MAX_RECONNECT_SECTION_SYNCS);
+            synchronized (sectionSyncLock) {
+                for (String pkg : reconnectPackages) {
+                    sectionSyncTracker.markPendingSync(pkg);
+                }
             }
         }
         if (readyEpoch != null && androidListenerConnected && !listenerReady) {
@@ -219,7 +301,7 @@ public final class AppleWatchNotificationListenerService
         for (var e : pending) revisions.add(e.revision());
         retries.keySet().retainAll(revisions);
         NotificationRelayPolicy policy = relaySettings.policy();
-        long earliestRetryDelay = Long.MAX_VALUE;
+        long earliestWakeupMs = Long.MAX_VALUE;
         for (var entry : pending) {
             if (flights.size() >= 8) break;
             if (isRevisionInFlight(entry.revision())) continue;
@@ -228,14 +310,22 @@ public final class AppleWatchNotificationListenerService
                 if (retryState.attempts >= MAX_ATTEMPTS_PER_EPOCH) continue;
                 long remaining = retryState.nextAttemptMs - now;
                 if (remaining > 0) {
-                    earliestRetryDelay = Math.min(earliestRetryDelay, remaining);
+                    earliestWakeupMs = Math.min(earliestWakeupMs, remaining);
                     continue;
                 }
             }
             if (!entry.removal()) {
                 String pkg = entry.identity().sectionId();
                 String appName = activeAppNames.getOrDefault(pkg, resolveAppDisplayName(pkg));
-                ensureSectionInfoSynced(pkg, appName, policy.allows(pkg));
+                long sectionRetryDelay = maybeSyncSectionInfo(pkg, appName, now);
+                if (sectionRetryDelay > 0 && sectionRetryDelay < Long.MAX_VALUE) {
+                    earliestWakeupMs = Math.min(earliestWakeupMs, sectionRetryDelay);
+                }
+                long holdRemaining = sectionSyncTracker.holdRemainingMs(pkg, now);
+                if (holdRemaining > 0) {
+                    earliestWakeupMs = Math.min(earliestWakeupMs, holdRemaining);
+                    continue;
+                }
             }
             UUID request = UUID.randomUUID();
             byte[] stored = entry.payload();
@@ -247,15 +337,39 @@ public final class AppleWatchNotificationListenerService
             } finally { if (outgoing != stored) wipe(outgoing); }
             if (!OperationalWatchService.sendCommand(command, request, epoch)) {
                 scheduleRetry(entry.revision(), now);
+                RetryState state = retries.get(entry.revision());
+                if (state != null && state.nextAttemptMs != Long.MAX_VALUE) {
+                    earliestWakeupMs = Math.min(earliestWakeupMs, Math.max(1L, state.nextAttemptMs - now));
+                }
                 break;
             }
             flights.put(request, new Flight(entry.revision(), epoch));
             android.util.Log.i("WatchNotification", "MIRROR_REQUEST_ENQUEUED id=" + request
                     + " removal=" + entry.removal() + "; receipt/effect unconfirmed.");
         }
-        if (earliestRetryDelay != Long.MAX_VALUE) {
+
+        // Opportunistically drain bounded background SectionInfo syncs (disabled/customized apps & retries)
+        // without crowding out live bulletins.
+        for (String pendingPkg : sectionSyncTracker.duePendingSyncs(now)) {
+            if (sectionSyncTracker.inFlightCount() >= MAX_BACKGROUND_SECTION_IN_FLIGHT || flights.size() >= 8) {
+                break;
+            }
+            String appName = activeAppNames.getOrDefault(pendingPkg, resolveAppDisplayName(pendingPkg));
+            long sectionRetryDelay = maybeSyncSectionInfo(pendingPkg, appName, now);
+            if (sectionRetryDelay > 0 && sectionRetryDelay < Long.MAX_VALUE) {
+                earliestWakeupMs = Math.min(earliestWakeupMs, sectionRetryDelay);
+            }
+        }
+
+        boolean sectionCapacityAvailable = sectionSyncTracker.inFlightCount() < MAX_BACKGROUND_SECTION_IN_FLIGHT
+                && flights.size() < 8;
+        long trackerRetryDelay = sectionSyncTracker.nextRetryDelayMs(now);
+        if (trackerRetryDelay < Long.MAX_VALUE && (trackerRetryDelay > 0L || sectionCapacityAvailable)) {
+            earliestWakeupMs = Math.min(earliestWakeupMs, Math.max(1L, trackerRetryDelay));
+        }
+        if (earliestWakeupMs != Long.MAX_VALUE) {
             main.removeCallbacks(retryFlush);
-            main.postDelayed(retryFlush, earliestRetryDelay);
+            main.postDelayed(retryFlush, Math.max(1L, earliestWakeupMs));
         }
     }
 
@@ -275,11 +389,57 @@ public final class AppleWatchNotificationListenerService
         }
         long delay = BACKOFF_MS[Math.min(nextAttempts - 1, BACKOFF_MS.length - 1)];
         retries.put(revision, new RetryState(nextAttempts, now + delay));
-        main.removeCallbacks(retryFlush);
-        main.postDelayed(retryFlush, delay);
     }
 
     private void receipt(BridgeCommandCodec.Status status) {
+        SectionFlight sectionFlight;
+        synchronized (sectionSyncLock) {
+            sectionFlight = sectionFlights.get(status.id());
+        }
+        if (sectionFlight != null) {
+            if (!sectionFlight.epoch.equals(status.epoch()) || !sectionFlight.epoch.equals(epoch)) return;
+            switch (status.stage()) {
+                case APP_ACK_RECEIVED -> {
+                    String ackedSection = null;
+                    synchronized (sectionSyncLock) {
+                        if (sectionFlights.remove(status.id()) != null && sectionFlight.epoch.equals(activeEpoch)) {
+                            ackedSection = sectionSyncTracker.onAcked(status.id());
+                        }
+                    }
+                    if (ackedSection != null) {
+                        android.util.Log.i("WatchNotification",
+                                "SECTION_INFO_SYNC_ACKED; identifiers/content logged=false.");
+                        flush();
+                    }
+                }
+                case REJECTED, EXPIRED, FAILED, UNKNOWN -> {
+                    String failedSection = null;
+                    String clearedNoRetry = null;
+                    int attempts = 0;
+                    synchronized (sectionSyncLock) {
+                        if (sectionFlights.remove(status.id()) != null && sectionFlight.epoch.equals(activeEpoch)) {
+                            if (sectionFlight.retryOnFailure) {
+                                failedSection = sectionSyncTracker.onFailed(status.id(), SystemClock.elapsedRealtime());
+                                if (failedSection != null) {
+                                    attempts = sectionSyncTracker.attempts(failedSection);
+                                }
+                            } else {
+                                clearedNoRetry = sectionSyncTracker.onFailedWithoutRetry(status.id());
+                            }
+                        }
+                    }
+                    if (failedSection != null) {
+                        android.util.Log.i("WatchNotification", "SECTION_INFO_SYNC_RETRY_PENDING attempts="
+                                + attempts + "; identifiers/content logged=false.");
+                        flush();
+                    } else if (clearedNoRetry != null) {
+                        flush();
+                    }
+                }
+                default -> { }
+            }
+            return;
+        }
         Flight flight = flights.get(status.id());
         if (flight == null || !flight.epoch.equals(status.epoch()) || !flight.epoch.equals(epoch)) return;
         switch (status.stage()) {
@@ -325,7 +485,11 @@ public final class AppleWatchNotificationListenerService
         BridgeIpcDispatcher.getInstance().removeNotificationListener(this);
         if (active == this) active = null;
         listenerReady = false;
-        activeEpoch = null;
+        synchronized (sectionSyncLock) {
+            activeEpoch = null;
+            sectionSyncTracker.reset();
+            sectionFlights.clear();
+        }
         cachedPendingCount = 0;
         main.removeCallbacksAndMessages(null);
         activeBulletins.clear();
@@ -333,7 +497,10 @@ public final class AppleWatchNotificationListenerService
         io.execute(() -> {
             flights.clear();
             retries.clear();
-            syncedSectionHashes.clear();
+            synchronized (sectionSyncLock) {
+                sectionSyncTracker.reset();
+                sectionFlights.clear();
+            }
             if (queue != null) {
                 queue.destroy();
                 queue = null;
@@ -384,7 +551,10 @@ public final class AppleWatchNotificationListenerService
         enqueueIo(() -> {
             flights.clear();
             retries.clear();
-            syncedSectionHashes.clear();
+            synchronized (sectionSyncLock) {
+                sectionSyncTracker.reset();
+                sectionFlights.clear();
+            }
         });
         CompanionSessionState.notificationRelayChanged();
         super.onListenerDisconnected();
@@ -473,7 +643,13 @@ public final class AppleWatchNotificationListenerService
             UUID currentReady = OperationalWatchService.modernReadyEpoch();
             if (currentReady != null) {
                 epoch = currentReady;
-                activeEpoch = currentReady;
+                List<String> reconnectPackages = relaySettings.customizedOrBlockedPackages(MAX_RECONNECT_SECTION_SYNCS);
+                synchronized (sectionSyncLock) {
+                    activeEpoch = currentReady;
+                    for (String pkg : reconnectPackages) {
+                        sectionSyncTracker.markPendingSync(pkg);
+                    }
+                }
             }
         }
         listenerReady = true;
@@ -637,32 +813,199 @@ public final class AppleWatchNotificationListenerService
         });
     }
 
-    private void ensureSectionInfoSynced(String pkg, String appName, boolean allowsNotifications) {
-        if (epoch == null || !epoch.equals(OperationalWatchService.modernReadyEpoch())) return;
-        String displayName = (appName == null || appName.isBlank()) ? pkg : appName;
-        String stateHash = NotificationTextContent.limitUtf8(displayName, 256) + "\0" + allowsNotifications;
-        if (stateHash.equals(syncedSectionHashes.get(pkg))) return;
-        if (!syncedSectionHashes.containsKey(pkg) && syncedSectionHashes.size() >= MAX_SYNCED_SECTIONS) {
-            var it = syncedSectionHashes.keySet().iterator();
-            if (it.hasNext()) { it.next(); it.remove(); }
+    private long maybeSyncSectionInfo(String pkg, String appName, long nowMs) {
+        if (epoch == null || !epoch.equals(OperationalWatchService.modernReadyEpoch())) return Long.MAX_VALUE;
+        if (pkg == null || pkg.isBlank() || pkg.toLowerCase(Locale.ROOT).startsWith("com.apple.")) {
+            synchronized (sectionSyncLock) {
+                sectionSyncTracker.invalidate(pkg);
+            }
+            return Long.MAX_VALUE;
         }
-        byte[] iconPng = relaySettings.loadSectionIconPng(pkg);
-        BulletinDistributorCodec.SectionIcon icon = iconPng == null ? null
-                : new BulletinDistributorCodec.SectionIcon(List.of(
-                        new BulletinDistributorCodec.SectionIconVariant(3, iconPng, true)));
+        NotificationRelaySettings.WatchSettingSnapshot snapshot = relaySettings.watchSettingSnapshot(pkg);
+        NotificationRelaySettings.AppWatchPreferences prefs = snapshot.prefs();
+        String displayName = NotificationTextContent.limitUtf8(
+                (appName == null || appName.isBlank()) ? pkg : appName, 256);
+        boolean phoneAllows = snapshot.phoneAllows();
+        boolean allowsNotifications = snapshot.allowsNotifications();
+        String stateHash = sectionStateHash(displayName, snapshot);
+        WatchAppIconRenderer.RenderedIcon rendered = relaySettings.renderSectionIcon(
+                pkg, OperationalWatchService.pairedWatchProductType());
+        String iconHash = rendered == null ? null : rendered.iconHash();
+
+        SectionInfoSyncTracker.Plan plan;
+        synchronized (sectionSyncLock) {
+            plan = sectionSyncTracker.planSync(pkg, stateHash, iconHash, nowMs);
+        }
+        if (plan.decision() == SectionInfoSyncTracker.SyncDecision.RETRY_BACKOFF) {
+            return plan.retryDelayMs();
+        }
+        if (!plan.shouldSend()) {
+            return Long.MAX_VALUE;
+        }
+
+        BulletinDistributorCodec.SectionIcon iconToSend =
+                plan.iconsStripped() ? null : (rendered == null ? null : rendered.icon());
         byte[] encoded = null;
         try {
-            encoded = new BulletinDistributorCodec.SetSectionInfoRequest(
-                    new BulletinDistributorCodec.SectionInfo(pkg, NotificationTextContent.limitUtf8(displayName, 256),
-                            allowsNotifications, icon)).encode();
+            BulletinDistributorCodec.SectionInfo info = buildSectionInfo(
+                    pkg, displayName, allowsNotifications, phoneAllows, prefs, iconToSend, plan.iconsStripped());
+            encoded = new BulletinDistributorCodec.SetSectionInfoRequest(info).encode();
             String command = "SEND_SECTION_INFO:" + Base64.encodeToString(encoded, Base64.NO_WRAP);
-            if (OperationalWatchService.sendCommand(command, UUID.randomUUID(), epoch)) {
-                syncedSectionHashes.put(pkg, stateHash);
+            UUID requestId = UUID.randomUUID();
+            UUID currentEpoch = epoch;
+            synchronized (sectionSyncLock) {
+                if (!currentEpoch.equals(activeEpoch)) {
+                    return Long.MAX_VALUE;
+                }
+                sectionFlights.put(requestId, new SectionFlight(currentEpoch, true));
+                sectionSyncTracker.onSent(pkg, requestId, stateHash, iconHash, plan.iconsStripped(), nowMs);
             }
+            if (!OperationalWatchService.sendCommand(command, requestId, currentEpoch)) {
+                synchronized (sectionSyncLock) {
+                    if (sectionFlights.remove(requestId) != null && currentEpoch.equals(activeEpoch)) {
+                        sectionSyncTracker.onFailed(requestId, nowMs);
+                        return sectionSyncTracker.nextRetryDelayMs(nowMs);
+                    }
+                }
+                return Long.MAX_VALUE;
+            }
+            int variantCount = iconToSend == null ? 0 : iconToSend.variants().size();
+            android.util.Log.i("WatchNotification", "SECTION_INFO_SYNC_QUEUED stripped=" + plan.iconsStripped()
+                    + " variants=" + variantCount + " bytes=" + encoded.length
+                    + "; identifiers/content logged=false.");
+        } catch (IllegalArgumentException rejected) {
+            synchronized (sectionSyncLock) {
+                if (epoch != null && epoch.equals(activeEpoch)) {
+                    sectionSyncTracker.onEnqueueFailed(pkg, stateHash, iconHash, nowMs);
+                    android.util.Log.w("WatchNotification", "SECTION_INFO_SYNC_REJECTED; identifiers/content logged=false.");
+                    return sectionSyncTracker.nextRetryDelayMs(nowMs);
+                }
+            }
+            return Long.MAX_VALUE;
+        } finally {
+            wipe(encoded);
+        }
+        return Long.MAX_VALUE;
+    }
+
+    /**
+     * Ensures a test notification's section metadata and crisp icon variants are queued on
+     * {@code bulletindistributor.settings} before the test bulletin itself is enqueued.
+     */
+    static void syncTestSectionIfNeeded(Context context, String sectionId, String displayName) {
+        UUID readyEpoch = OperationalWatchService.modernReadyEpoch();
+        if (context == null || readyEpoch == null || sectionId == null || sectionId.isBlank()) return;
+        if (sectionId.toLowerCase(Locale.ROOT).startsWith("com.apple.")) return;
+        String safeName = NotificationTextContent.limitUtf8(
+                (displayName == null || displayName.isBlank()) ? sectionId : displayName, 256);
+        NotificationRelaySettings settings = new NotificationRelaySettings(context);
+        WatchAppIconRenderer.RenderedIcon rendered = settings.renderTestSectionIcon(
+                sectionId, OperationalWatchService.pairedWatchProductType());
+        String iconHash = rendered == null ? null : rendered.iconHash();
+        NotificationRelaySettings.AppWatchPreferences prefs = NotificationRelaySettings.AppWatchPreferences.DEFAULT;
+        String stateHash = sectionStateHash(safeName, true, true, prefs);
+        long nowMs = SystemClock.elapsedRealtime();
+
+        AppleWatchNotificationListenerService listener = active;
+        boolean iconsStripped = false;
+        if (listener != null) {
+            synchronized (listener.sectionSyncLock) {
+                if (readyEpoch.equals(listener.activeEpoch)) {
+                    SectionInfoSyncTracker.Plan plan = listener.sectionSyncTracker.planSync(
+                            sectionId, stateHash, iconHash, nowMs);
+                    if (!plan.shouldSend()) return;
+                    iconsStripped = plan.iconsStripped();
+                }
+            }
+        }
+        BulletinDistributorCodec.SectionIcon iconToSend =
+                iconsStripped ? null : (rendered == null ? null : rendered.icon());
+        byte[] encoded = null;
+        try {
+            BulletinDistributorCodec.SectionInfo info = buildSectionInfo(
+                    sectionId, safeName, true, true, prefs, iconToSend, iconsStripped);
+            encoded = new BulletinDistributorCodec.SetSectionInfoRequest(info).encode();
+            String command = "SEND_SECTION_INFO:" + Base64.encodeToString(encoded, Base64.NO_WRAP);
+            UUID requestId = UUID.randomUUID();
+            boolean tracked = false;
+            if (listener != null) {
+                synchronized (listener.sectionSyncLock) {
+                    if (readyEpoch.equals(listener.activeEpoch)) {
+                        if (listener.sectionSyncTracker.isInFlight(sectionId)) {
+                            return;
+                        }
+                        listener.sectionFlights.put(requestId, new SectionFlight(readyEpoch, false));
+                        listener.sectionSyncTracker.onSent(
+                                sectionId, requestId, stateHash, iconHash, iconsStripped, nowMs);
+                        tracked = true;
+                    }
+                }
+            }
+            if (!OperationalWatchService.sendCommand(command, requestId, readyEpoch)) {
+                if (tracked) {
+                    synchronized (listener.sectionSyncLock) {
+                        if (listener.sectionFlights.remove(requestId) != null
+                                && readyEpoch.equals(listener.activeEpoch)) {
+                            listener.sectionSyncTracker.onFailedWithoutRetry(requestId);
+                        }
+                    }
+                }
+                return;
+            }
+            int variantCount = iconToSend == null ? 0 : iconToSend.variants().size();
+            android.util.Log.i("WatchNotification", "TEST_SECTION_INFO_SYNC_QUEUED stripped=" + iconsStripped
+                    + " variants=" + variantCount + " bytes=" + encoded.length
+                    + "; identifiers/content logged=false.");
         } catch (IllegalArgumentException ignored) {
         } finally {
             wipe(encoded);
         }
+    }
+
+    static BulletinDistributorCodec.SectionInfo buildSectionInfo(
+            String sectionId,
+            String displayName,
+            boolean allowsNotifications,
+            boolean phoneAllowsNotifications,
+            NotificationRelaySettings.AppWatchPreferences prefs,
+            BulletinDistributorCodec.SectionIcon icon,
+            boolean iconsStripped) {
+        int authStatus = allowsNotifications ? 2 : 1;
+        int phoneAuthStatus = phoneAllowsNotifications ? 2 : 1;
+        int lockScreenSetting = allowsNotifications ? prefs.lockScreenSetting() : 1;
+        int notificationCenterSetting = allowsNotifications ? prefs.notificationCenterSetting() : 1;
+        return new BulletinDistributorCodec.SectionInfo(
+                sectionId,
+                displayName,
+                allowsNotifications,
+                iconsStripped ? null : icon,
+                iconsStripped,
+                phoneAllowsNotifications,
+                prefs.grouping(),
+                authStatus,
+                phoneAuthStatus,
+                lockScreenSetting,
+                notificationCenterSetting);
+    }
+
+    static String sectionStateHash(
+            String displayName,
+            NotificationRelaySettings.WatchSettingSnapshot snapshot) {
+        return sectionStateHash(
+                displayName, snapshot.allowsNotifications(), snapshot.phoneAllows(), snapshot.prefs());
+    }
+
+    static String sectionStateHash(
+            String displayName,
+            boolean allowsNotifications,
+            boolean phoneAllowsNotifications,
+            NotificationRelaySettings.AppWatchPreferences prefs) {
+        return NotificationTextContent.limitUtf8(displayName == null ? "" : displayName, 256)
+                + "\u0000" + allowsNotifications
+                + "\u0000" + phoneAllowsNotifications
+                + "\u0000" + prefs.alertLevel()
+                + "\u0000" + prefs.grouping()
+                + "\u0000" + prefs.soundEnabled();
     }
 
     private record ReplyTarget(Notification.Action action, RemoteInput input) { }
@@ -807,8 +1150,10 @@ public final class AppleWatchNotificationListenerService
         boolean reply = replyTarget != null;
         List<Notification.Action> actions = extractSupplementaryActions(n, replyTarget);
         boolean known = queue != null && queue.hasActive(bulletinKey);
+        NotificationRelaySettings.AppWatchPreferences appPrefs = relaySettings.appPreferences(pkg);
         boolean silentRanking = isSilentRanking(ranking);
         boolean sound = !reconcilingSnapshot && !silentRanking
+                && appPrefs.soundEnabled() && !appPrefs.deliverQuietly()
                 && ((n.flags & Notification.FLAG_ONLY_ALERT_ONCE) == 0 || !known);
         boolean turnsOnDisplay = sound && !isScreenOnSuppressible(ranking, policy);
         byte[] fingerprint;

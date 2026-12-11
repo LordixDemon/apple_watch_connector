@@ -28,8 +28,13 @@ final class OperationalHealthController implements AutoCloseable {
     private record HeartRateReading(double bpm, long sampleTimestampMs) { }
 
     private HealthReadScope lastHealthReadScope;
-    private HealthRegistryObservationCodec.Observation healthRegistryObservation;
+    private volatile HealthRegistryObservationCodec.Observation healthRegistryObservation;
     private UUID healthPeerEpoch;
+
+    String observedProductType() {
+        HealthRegistryObservationCodec.Observation obs = healthRegistryObservation;
+        return obs == null ? null : obs.product();
+    }
     private volatile long lastManualPullElapsedMs = -MIN_MANUAL_PULL_GAP_MS;
     private volatile long lastLivePullElapsedMs = 0L;
     private volatile int pullContinuationHopsRemaining = 0;

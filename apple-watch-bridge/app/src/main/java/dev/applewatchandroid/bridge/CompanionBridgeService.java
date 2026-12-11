@@ -124,11 +124,27 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     }
                     if ("onlyWhenScreenOff".equals(mode)) {
                         stored = new NotificationRelaySettings(this).updateOnlyWhenScreenOff(data.getBoolean("value"));
+                        if (stored) AppleWatchNotificationListenerService.settingsChanged();
                     } else {
                         String pkg = data.getString("packageName");
-                        stored = new NotificationRelaySettings(this).update(pkg, data.getBoolean("value"));
+                        boolean enabledValue = data.getBoolean("value");
+                        if (pkg != null) {
+                            NotificationRelaySettings.AppWatchPreferences updated =
+                                    new NotificationRelaySettings(this).updatePackage(pkg, enabledValue);
+                            stored = updated != null;
+                            if (stored) {
+                                AppleWatchNotificationListenerService.packageSettingChanged(pkg);
+                                if (!AppleWatchNotificationListenerService.relayReady()) {
+                                    sendDirectAlertLevelUpdate(pkg, updated.alertLevel());
+                                }
+                            }
+                        } else {
+                            stored = new NotificationRelaySettings(this).update(null, enabledValue);
+                            if (stored) {
+                                AppleWatchNotificationListenerService.settingsChanged();
+                            }
+                        }
                     }
-                    if (stored) AppleWatchNotificationListenerService.settingsChanged();
                     reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
                     publishState();
                     return;
@@ -358,11 +374,16 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     command = WatchSettingsCodec.command(text(data, "setting", 64), data.getBoolean("value"));
                 }
                 else if ("sendNotification".equals(method)) {
+                    String sectionId = text(data, "sectionId", 256);
+                    String sectionDisplayName = text(data, "sectionDisplayName", 256);
+                    String title = text(data, "title", 4096);
+                    String messageBody = text(data, "message", 16384);
                     byte[] payload = BridgeIpcDispatcher.getInstance().createBulletinPayload(
-                            text(data, "title", 4096), text(data, "message", 16384),
-                            text(data, "sectionId", 256), text(data, "sectionDisplayName", 256), true);
+                            title, messageBody, sectionId, sectionDisplayName, true);
                     try { command = "SEND_BULLETIN:" + Base64.encodeToString(payload, Base64.NO_WRAP); }
                     finally { Arrays.fill(payload, (byte) 0); }
+                    if (!OperationalCommandPolicy.isAllowed(command)) throw new IllegalArgumentException("Invalid command");
+                    AppleWatchNotificationListenerService.syncTestSectionIfNeeded(this, sectionId, sectionDisplayName);
                 } else {
                     reply(message.replyTo, RESPONSE, response(requestId, "UNIMPLEMENTED"));
                     return;
@@ -800,6 +821,27 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     private void remove(IBinder binder) {
         Client client = clients.remove(binder);
         if (client != null) binder.unlinkToDeath(client.death, 0);
+    }
+
+    static void notifyStateChanged() {
+        CompanionSessionState.notificationRelayChanged();
+    }
+
+    private void sendDirectAlertLevelUpdate(String packageName, int alertLevel) {
+        UUID readyEpoch = OperationalWatchService.modernReadyEpoch();
+        if (readyEpoch == null || !NotificationRelaySettings.isValidExternalPackageSectionId(packageName, getPackageName())) {
+            return;
+        }
+        byte[] encoded = null;
+        try {
+            encoded = new BulletinDistributorCodec.SetNotificationsAlertLevelRequest(alertLevel, packageName, true).encode();
+            String command = BulletinDistributorCodec.formatSettingsCommand(
+                    BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_ALERT_LEVEL, encoded);
+            OperationalWatchService.sendCommand(command, UUID.randomUUID(), readyEpoch);
+        } catch (IllegalArgumentException ignored) {
+        } finally {
+            if (encoded != null) Arrays.fill(encoded, (byte) 0);
+        }
     }
 
     private void publishState() {

@@ -39,4 +39,40 @@ public class OperationalCommandPolicyTest {
         assertFalse(OperationalCommandPolicy.isAllowed("SEND_APP_PROTOBUF:com.apple.private.alloy.sysdiagnose:1:YWJj"));
         assertFalse(OperationalCommandPolicy.isAllowed("FETCH_DIAGNOSTIC_ARCHIVE"));
     }
+
+    @Test public void validatesBulletinSettingsCommandsFailClosed() {
+        byte[] remove = new BulletinDistributorCodec.RemoveSectionRequest("com.whatsapp").encode();
+        byte[] alert = new BulletinDistributorCodec.SetNotificationsAlertLevelRequest(
+                BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER, "com.whatsapp", false).encode();
+        byte[] grouping = new BulletinDistributorCodec.SetNotificationsGroupingRequest(
+                BulletinDistributorCodec.GROUPING_BY_APP, "com.whatsapp").encode();
+        byte[] sound = new BulletinDistributorCodec.SetNotificationsSoundRequest(
+                BulletinDistributorCodec.SOUND_OFF, "com.whatsapp").encode();
+        byte[] critical = new BulletinDistributorCodec.SetNotificationsCriticalAlertRequest(
+                BulletinDistributorCodec.CRITICAL_ALERT_ON, "com.med").encode();
+        byte[] sectionInfo = new BulletinDistributorCodec.SetSectionInfoRequest(
+                new BulletinDistributorCodec.SectionInfo("com.whatsapp", "WhatsApp", true, null)).encode();
+
+        assertTrue(OperationalCommandPolicy.isAllowed(
+                BulletinDistributorCodec.formatSettingsCommand(BulletinDistributorCodec.TYPE_REMOVE_SECTION, remove)));
+        assertTrue(OperationalCommandPolicy.isAllowed(
+                BulletinDistributorCodec.formatSettingsCommand(BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_ALERT_LEVEL, alert)));
+        assertTrue(OperationalCommandPolicy.isAllowed(
+                BulletinDistributorCodec.formatSettingsCommand(BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_GROUPING, grouping)));
+        assertTrue(OperationalCommandPolicy.isAllowed(
+                BulletinDistributorCodec.formatSettingsCommand(BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_SOUND, sound)));
+        assertTrue(OperationalCommandPolicy.isAllowed(
+                BulletinDistributorCodec.formatSettingsCommand(BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_CRITICAL_ALERT, critical)));
+
+        // Unsupported type (13 belongs on SEND_SECTION_INFO:, 18/24 invalid), mismatched payload, or line injection must fail closed.
+        String sectionB64 = java.util.Base64.getEncoder().encodeToString(sectionInfo);
+        String removeB64 = java.util.Base64.getEncoder().encodeToString(remove);
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:13:" + sectionB64));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:18:" + removeB64));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:24:" + removeB64));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:20:" + removeB64));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:abc:" + removeB64));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:19:"));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:19:" + removeB64 + "\nSTOP"));
+    }
 }
