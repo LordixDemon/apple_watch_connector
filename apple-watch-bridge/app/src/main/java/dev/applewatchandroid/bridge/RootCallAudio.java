@@ -21,7 +21,9 @@ public final class RootCallAudio implements CallMediaAudioBackend {
 
     public static CallMediaAudioBackend open() throws Exception {
         if(Process.myUid()!=0)throw new IllegalStateException("Call audio requires the root transport host");
-        if(Looper.getMainLooper()==null)Looper.prepareMainLooper();
+        if(Looper.getMainLooper()==null) {
+            try { Looper.prepareMainLooper(); } catch(IllegalStateException ignored) { }
+        }
         Class<?> type=Class.forName("android.app.ActivityThread");
         Object thread=type.getMethod("currentActivityThread").invoke(null);
         if(thread==null)thread=type.getMethod("systemMain").invoke(null);
@@ -174,20 +176,40 @@ public final class RootCallAudio implements CallMediaAudioBackend {
         } catch(Exception error) {
             if(!stopped)failure=stage+"/"+error.getClass().getSimpleName()
                     +(error instanceof MediaCodec.CodecException codec?"/"+codec.getErrorCode():"");
+        } finally {
+            Arrays.fill(capture,(byte)0);
+            if(playback!=null)Arrays.fill(playback,(byte)0);
+            if(queued!=null)queued.close();
+            stopped=true;
+            release();
         }
     }
-    private void release() {
-        if(downlink!=null) { try { downlink.release(); } catch(RuntimeException ignored) { } downlink=null; }
-        if(uplink!=null) { try { uplink.release(); } catch(RuntimeException ignored) { } uplink=null; }
-        for(var codec:new MediaCodec[]{encoder,decoder})if(codec!=null)try { codec.release(); } catch(RuntimeException ignored) { }
+    private synchronized void release() {
+        if(downlink!=null) {
+            try { downlink.stop(); } catch(RuntimeException ignored) { }
+            try { downlink.release(); } catch(RuntimeException ignored) { }
+            downlink=null;
+        }
+        if(uplink!=null) {
+            try { uplink.stop(); } catch(RuntimeException ignored) { }
+            try { uplink.release(); } catch(RuntimeException ignored) { }
+            uplink=null;
+        }
+        for(var codec:new MediaCodec[]{encoder,decoder})if(codec!=null) {
+            try { codec.stop(); } catch(RuntimeException ignored) { }
+            try { codec.release(); } catch(RuntimeException ignored) { }
+        }
         encoder=null;decoder=null;
         synchronized(incoming) { incoming.forEach(CallMediaRtpCodec.Audio::close);incoming.clear(); }
         synchronized(outgoing) { outgoing.forEach(CallMediaRtpCodec.Audio::close);outgoing.clear(); }
     }
     @Override public synchronized void close() {
         stopped=true;
-        if(worker!=null && worker!=Thread.currentThread())try { worker.join(500); }
-        catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        if(worker!=null && worker!=Thread.currentThread()) {
+            worker.interrupt();
+            try { worker.join(500); }
+            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        }
         if(worker==null || !worker.isAlive())release();
     }
 }

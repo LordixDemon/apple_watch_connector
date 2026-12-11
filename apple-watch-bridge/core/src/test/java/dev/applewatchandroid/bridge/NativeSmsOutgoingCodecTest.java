@@ -38,6 +38,15 @@ public final class NativeSmsOutgoingCodecTest {
         body = body(fixture()); body.put("ic", 0L); rejected(body);
         body = body(fixture()); body.put("fR", false); assertNull(NativeSmsOutgoingCodec.request(AppleBinaryPropertyList.encode(body)));
         body = body(fixture()); model = new LinkedHashMap<Object, Object>((Map<?, ?>) body.get("mD")); model.put("plain-body", "x".repeat(17000)); body.put("mD", model); rejected(body);
+        // watchOS 11/26 benign metadata keys are accepted while rich/attachment keys are rejected with extractable GUID.
+        body = body(fixture()); model = new LinkedHashMap<Object, Object>((Map<?, ?>) body.get("mD"));
+        model.put("threadOriginatorGuid", "p:0/" + ID); body.put("mD", model);
+        assertEquals(ID, NativeSmsOutgoingCodec.request(AppleBinaryPropertyList.encode(body)).identifier());
+        body = body(fixture()); model = new LinkedHashMap<Object, Object>((Map<?, ?>) body.get("mD"));
+        model.put("attachments", List.of("a")); body.put("mD", model);
+        byte[] withAttachment = AppleBinaryPropertyList.encode(body);
+        assertThrows(IllegalArgumentException.class, () -> NativeSmsOutgoingCodec.request(withAttachment));
+        assertEquals(ID, NativeSmsOutgoingCodec.extractMessageGuid(withAttachment));
     }
     @Test public void resultsUseNativeSeparateSentAndErrorCommandsWithOnlyMessageIdentity() throws Exception {
         for (boolean success : new boolean[]{true, false}) {

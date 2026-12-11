@@ -46,7 +46,20 @@ final class AndroidSmsSender implements AutoCloseable {
     static void enabled(Context context, boolean value) { context.getSharedPreferences("watch-sms-sync", 0).edit().putBoolean("sendEnabled", value).apply(); }
 
     void receive(byte[] payload) {
-        var request = NativeSmsOutgoingCodec.request(payload); if (request == null) return;
+        NativeSmsOutgoingCodec.Outgoing request;
+        try {
+            request = NativeSmsOutgoingCodec.request(payload);
+        } catch (IllegalArgumentException unsupported) {
+            UUID failedId = NativeSmsOutgoingCodec.extractMessageGuid(payload);
+            UUID currentEpoch = session.epoch();
+            if (failedId != null && currentEpoch != null && session.connected()) {
+                OperationalWatchService.sendCommand(
+                        NativeSmsOutgoingCodec.resultCommand(failedId, false), UUID.randomUUID(), currentEpoch);
+            }
+            session.log("SMS SEND: unsupported Watch SMS request rejected; local-message-error=" + (failedId != null) + "; contents logged=false.");
+            return;
+        }
+        if (request == null) return;
         String pair = session.pairing(); UUID epoch = session.epoch();
         if (pair == null || epoch == null || !session.connected()) return;
         execute(() -> send(pair, epoch, request));
@@ -94,13 +107,17 @@ final class AndroidSmsSender implements AutoCloseable {
         execute(() -> {
             String pair = session.pairing(); UUID epoch = session.epoch();
             if (pair == null || epoch == null || !session.connected()) return;
-            for (var result : ledger.pending(pair)) {
+            var pending = ledger.pending(pair);
+            for (var result : pending) {
                 if (inFlight.values().stream().anyMatch(x -> x.pair().equals(pair) && x.id().equals(result.identifier()) && x.epoch().equals(epoch))) continue;
                 UUID operation = UUID.randomUUID(); inFlight.put(operation, new Receipt(pair, result.identifier(), epoch, result.success()));
                 if (!OperationalWatchService.sendCommand(NativeSmsOutgoingCodec.resultCommand(result.identifier(), result.success()), operation, epoch))
                     inFlight.remove(operation);
             }
-            session.handler().removeCallbacks(retry); session.handler().postDelayed(retry, 30000);
+            session.handler().removeCallbacks(retry);
+            if (!pending.isEmpty() && !closed && session.connected()) {
+                session.handler().postDelayed(retry, 30000);
+            }
         });
     }
 

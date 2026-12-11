@@ -656,7 +656,9 @@ public final class OperationalWatchService extends Service implements Operationa
                         if (CallRelayCodec.control(control).type() == 2) {
                             BridgeOutgoingCalls.place(this, control, epoch,
                                     event.protobufType == CallRelayCodec.MEDIA_PREPARED_DIAL);
-                        } else if (event.protobufType == 0) BridgeInCallService.control(control, epoch);
+                        } else if (event.protobufType == 0 && BridgeInCallService.enabled(this)) {
+                            BridgeInCallService.control(control, epoch);
+                        }
                     } finally { wipe(control); }
                 }
                 if (IdsApplicationRoute.isSmsTopic(event.topic)

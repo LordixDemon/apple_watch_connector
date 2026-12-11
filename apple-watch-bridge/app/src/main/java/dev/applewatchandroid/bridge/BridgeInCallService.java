@@ -30,17 +30,29 @@ public final class BridgeInCallService extends InCallService {
         }
     };
 
+    static boolean enabled(Context context) {
+        return context.getSharedPreferences("watch-calls-sync", Context.MODE_PRIVATE).getBoolean("enabled", false);
+    }
+    static void enabled(Context context, boolean value) {
+        context.getSharedPreferences("watch-calls-sync", Context.MODE_PRIVATE).edit().putBoolean("enabled", value).commit();
+    }
     static void transport(Context context,UUID readyEpoch) {
         Context app=context.getApplicationContext();
         MAIN.post(()-> {
             epoch=readyEpoch;
+            if(!enabled(app)) {
+                send(app,new CallRelayCodec.Snapshot(false,List.of()));
+                return;
+            }
             if(active!=null) { MAIN.removeCallbacks(active.publish);active.publish(); }
-            else send(new CallRelayCodec.Snapshot(available(app),List.of()));
+            else send(app,new CallRelayCodec.Snapshot(available(app),List.of()));
         });
     }
     static void notificationsChanged(Context context) {
+        Context app=context.getApplicationContext();
+        if(!enabled(app)) { send(app,new CallRelayCodec.Snapshot(false,List.of())); return; }
         if(active!=null)active.publish();
-        else send(new CallRelayCodec.Snapshot(available(context),List.of()));
+        else send(app,new CallRelayCodec.Snapshot(available(app),List.of()));
     }
     static UUID notificationCallId(String pkg) {
         if(active==null)return null;UUID found=null;
@@ -78,7 +90,7 @@ public final class BridgeInCallService extends InCallService {
         MAIN.removeCallbacks(publish);
         for(var call:calls.keySet())call.unregisterCallback(callback);
         calls.clear();if(active==this)active=null;
-        send(new CallRelayCodec.Snapshot(available(this),List.of()));
+        send(this,new CallRelayCodec.Snapshot(enabled(this) && available(this),List.of()));
         super.onDestroy();
     }
     private void publish() {
@@ -87,12 +99,14 @@ public final class BridgeInCallService extends InCallService {
     static void outgoingFailed(Context context,CallRelayCodec.Dial dial) {
         var failure=new CallRelayCodec.Call(dial.call(),CallRelayCodec.ENDED,"",dial.number(),CallRelayCodec.TELEPHONY_PROVIDER,
                 "Android",true,Math.max(0,dial.sent()),0,false,false,false);
+        if(!enabled(context))return;
         if(active!=null)active.publish(failure);
-        else if(available(context))send(new CallRelayCodec.Snapshot(true,List.of(failure)));
+        else if(available(context))send(context,new CallRelayCodec.Snapshot(true,List.of(failure)));
     }
     private void publish(CallRelayCodec.Call failure) {
         MAIN.removeCallbacks(publish);
         if(active!=this || epoch==null || !epoch.equals(OperationalWatchService.readyEpoch()))return;
+        if(!enabled(this)) { send(this,new CallRelayCodec.Snapshot(false,List.of())); return; }
         var values=new ArrayList<CallRelayCodec.Call>();
         if(failure!=null)values.add(failure);
         for(var entry:calls.entrySet()) {
@@ -119,7 +133,7 @@ public final class BridgeInCallService extends InCallService {
                     Math.max(0,details.getConnectTimeMillis()),details.can(Call.Details.CAPABILITY_HOLD),
                     !details.hasProperty(Call.Details.PROPERTY_SELF_MANAGED),muted));
         }
-        if(!send(new CallRelayCodec.Snapshot(true,values)) && epoch!=null)MAIN.postDelayed(publish,300);
+        if(!send(this,new CallRelayCodec.Snapshot(true,values)) && epoch!=null)MAIN.postDelayed(publish,300);
     }
     static void control(byte[] payload,UUID requestEpoch) {
         final CallRelayCodec.Control control;
@@ -127,8 +141,10 @@ public final class BridgeInCallService extends InCallService {
         catch(IllegalArgumentException invalid) { return; }
         MAIN.post(()-> {
             if(requestEpoch==null || !requestEpoch.equals(OperationalWatchService.readyEpoch()))return;
+            var service=active;
+            if(service!=null && !enabled(service))return;
             if(control.type()==9)BridgeOutgoingCalls.cancel(control.call());
-            var service=active;Call call=null;
+            Call call=null;
             if(service!=null && requestEpoch.equals(epoch))
                 for(var entry:service.calls.entrySet())if(entry.getValue().equals(control.call()))call=entry.getKey();
             if(call==null) { BridgeNotificationCalls.control(control);return; }
@@ -157,10 +173,10 @@ public final class BridgeInCallService extends InCallService {
             service.publish();
         });
     }
-    private static boolean send(CallRelayCodec.Snapshot snapshot) {
+    private static boolean send(Context context,CallRelayCodec.Snapshot snapshot) {
         UUID current=epoch;
         if(current==null || !current.equals(OperationalWatchService.readyEpoch()))return false;
-        snapshot=BridgeNotificationCalls.merge(snapshot);
+        snapshot=enabled(context)?BridgeNotificationCalls.merge(snapshot):new CallRelayCodec.Snapshot(false,List.of());
         byte[] payload=snapshot.encode();
         try {
             boolean queued=OperationalWatchService.sendCommand(CallRelayCodec.SNAPSHOT+Base64.encodeToString(payload,Base64.NO_WRAP),UUID.randomUUID(),current);

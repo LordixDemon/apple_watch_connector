@@ -38,7 +38,11 @@ final class CallRelayCodec {
             if(calls.size()>16 || !available && !calls.isEmpty()
                     || calls.stream().map(Call::id).distinct().count()!=calls.size()) throw invalid();
         }
-        byte[] encode() { return AppleBinaryPropertyList.encode(Map.of("available",available,"calls",calls.stream().map(Call::dictionary).toList())); }
+        byte[] encode() {
+            var encoded = new ArrayList<Map<String, Object>>(calls.size());
+            for (Call call : calls) encoded.add(call.dictionary());
+            return AppleBinaryPropertyList.encode(Map.of("available", available, "calls", encoded));
+        }
         static Snapshot decode(byte[] bytes) {
             if(bytes==null || bytes.length>MAX_BYTES || !(AppleBinaryPropertyList.decode(bytes) instanceof Map<?,?> root)
                     || !(root.get("calls") instanceof List<?> list) || list.size()>16) throw invalid();
@@ -66,7 +70,7 @@ final class CallRelayCodec {
         if(handleBytes==null || providerBytes==null)throw invalid();
         var handle=CallProtoWire.Proto.parse(handleBytes);
         String number=handle.text(2,"");
-        if(handle.integer(1,-1)!=2 || !number.matches("[+0-9*#(),;. -]{1,64}")
+        if(handle.integer(1,-1)!=2 || !number.matches("[+0-9(),;. -]{1,64}")
                 || number.chars().noneMatch(Character::isDigit)
                 || !number.equals(p.text(3,number))
                 || !TELEPHONY_PROVIDER.equals(CallProtoWire.Proto.parse(providerBytes).text(1,"")))throw invalid();
@@ -77,7 +81,7 @@ final class CallRelayCodec {
     }
     static Control control(byte[] payload) {
         var fields=fields(payload);
-        long valueType=number(fields,1,-1);if(valueType<0 || valueType>54)throw invalid();
+        long valueType=number(fields,1,-1);if(valueType<0 || valueType>64)throw invalid();
         int type=(int)valueType;
         UUID call=null;
         if(fields.containsKey(2))call=UUID.fromString(string(fields,2));

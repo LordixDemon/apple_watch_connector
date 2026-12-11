@@ -221,8 +221,13 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     reply(message.replyTo, RESPONSE, result);
                     return;
                 }
-                if ("getCallsStatus".equals(method)) {
+                if ("getCallsStatus".equals(method) || "setCallsEnabled".equals(method)) {
+                    if ("setCallsEnabled".equals(method)) {
+                        BridgeInCallService.enabled(this, data.getBoolean("value", false));
+                        BridgeInCallService.transport(this, OperationalWatchService.readyEpoch());
+                    }
                     Bundle result = response(requestId, "OK");
+                    result.putBoolean("callsEnabled", BridgeInCallService.enabled(this));
                     result.putBoolean("callsAvailable", BridgeInCallService.available(this));
                     result.putBoolean("callPhoneGranted", checkSelfPermission(android.Manifest.permission.CALL_PHONE)
                             == PackageManager.PERMISSION_GRANTED);

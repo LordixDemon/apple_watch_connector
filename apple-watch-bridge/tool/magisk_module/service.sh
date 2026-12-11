@@ -42,6 +42,11 @@ repair_magisk_su_mount() {
 
 repair_magisk_su_mount
 
-# Register Bridge as a non-UI wearable call companion. The phone keeps its dialer.
-while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done
-cmd appops set --user 0 dev.applewatchandroid.bridge MANAGE_ONGOING_CALLS allow
+# Register Bridge as a non-UI wearable call companion. The phone keeps its dialer,
+# and BridgeInCallService stays opt-in off until enabled in Companion.
+i=0
+while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 120 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+cmd appops set --user 0 dev.applewatchandroid.bridge MANAGE_ONGOING_CALLS allow || true

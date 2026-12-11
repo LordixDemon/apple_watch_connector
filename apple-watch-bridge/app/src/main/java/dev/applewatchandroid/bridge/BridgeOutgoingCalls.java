@@ -38,7 +38,7 @@ final class BridgeOutgoingCalls {
                 if(entry.getValue() instanceof Long sent && sent<now-120_000)edit.remove(entry.getKey());
                 else retained++;
             }
-            if(retained>=256 || !edit.putLong(key,dial.sent()).commit() || pending!=null
+            if(!BridgeInCallService.enabled(app) || retained>=256 || !edit.putLong(key,dial.sent()).commit() || pending!=null
                     || (!dial.phoneAudio() && !mediaPrepared)
                     || app.checkSelfPermission(android.Manifest.permission.CALL_PHONE)!=PackageManager.PERMISSION_GRANTED) {
                 BridgeInCallService.outgoingFailed(app,dial);return;

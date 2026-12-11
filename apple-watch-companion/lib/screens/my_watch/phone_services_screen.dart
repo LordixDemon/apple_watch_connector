@@ -188,19 +188,26 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
                     ],
                   ),
                 IosListSection(
-                  footer: _calls.isEmpty
+                  footer: _calls.isEmpty || _calls['callsEnabled'] != true
                       ? null
                       : _calls['callsAvailable'] == true
                       ? s.phoneCallReady
                       : s.phoneCallAccess,
                   children: [
-                    IosListTile(title: s.phoneCalls, showChevron: false),
-                    if (_calls.isNotEmpty && !hasNotificationAccess)
+                    _toggle(
+                      s.phoneCalls,
+                      'callsEnabled',
+                      'setCallsEnabled',
+                      _calls,
+                    ),
+                    if (_calls['callsEnabled'] == true &&
+                        !hasNotificationAccess)
                       _action(
                         s.phoneCallNotificationAccess,
                         'requestNotificationAccess',
                       ),
-                    if (_calls['callPhoneGranted'] == false)
+                    if (_calls['callsEnabled'] == true &&
+                        _calls['callPhoneGranted'] == false)
                       _action(
                         s.phoneCallPermission,
                         'requestCallPhonePermission',

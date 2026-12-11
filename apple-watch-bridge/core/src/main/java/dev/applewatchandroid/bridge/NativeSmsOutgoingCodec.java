@@ -20,8 +20,44 @@ final class NativeSmsOutgoingCodec {
     static final int MAX_FRAME = 96 * 1024;
     static final int MAX_BODY_BYTES = 16 * 1024;
 
+    private static final Set<String> UNSUPPORTED_MODEL_KEYS = Set.of(
+            "file-transfer-guids", "attachments", "balloonBundleID", "payloadData",
+            "associatedMessageGUID", "associatedMessageType", "expressiveSendStyleID"
+    );
+
     record Outgoing(UUID identifier, String recipient, String country, String body, UUID replyTo) {
         @Override public String toString() { return "OutgoingSms[details withheld]"; }
+    }
+
+    /** Best-effort extraction of message-guid from an unsupported outgoing SMS so Watch gets local-message-error. */
+    static UUID extractMessageGuid(byte[] payload) {
+        Object outer = null, inner = null;
+        try {
+            outer = dictionary(payload);
+            var value = (Map<?, ?>) outer;
+            if (value.containsKey("local-type")) {
+                if (!"local-outgoing-message".equals(value.get("local-type"))) return null;
+                if (!(value.get("dict") instanceof byte[] encoded)) return null;
+                inner = dictionary(encoded);
+                var decoded = (Map<?, ?>) inner;
+                if (decoded.get("message-guid") instanceof String text && text.length() == 36) {
+                    return identifier(text);
+                }
+                if (decoded.get("outgoing-message") instanceof Map<?, ?> body) {
+                    value = body;
+                }
+            }
+            if (value.containsKey("fR")) return null;
+            if (value.get("mD") instanceof Map<?, ?> model && model.get("guid") instanceof String text && text.length() == 36) {
+                return identifier(text);
+            }
+            return null;
+        } catch (RuntimeException ignored) {
+            return null;
+        } finally {
+            IdsMessageProtectionIdentity.wipeValues(outer);
+            IdsMessageProtectionIdentity.wipeValues(inner);
+        }
     }
 
     /** Returns null for other local commands and reflect-only records; those must never send an SMS. */
@@ -46,7 +82,8 @@ final class NativeSmsOutgoingCodec {
                     || !(recipients.get(0) instanceof Map<?, ?> recipient)
                     || !(recipient.get("n") instanceof String country)
                     || !country.matches("[a-zA-Z]{2}") || !(value.get("mD") instanceof Map<?, ?> model)
-                    || !Set.of("handle", "service", "guid", "plain-body", "replyToGUID", "sV").containsAll(model.keySet())
+                    || model.size() > 32
+                    || model.keySet().stream().anyMatch(UNSUPPORTED_MODEL_KEYS::contains)
                     || !"SMS".equals(model.get("service")) || !"1".equals(model.get("sV"))
                     || !(model.get("plain-body") instanceof String text) || text.isEmpty()
                     || text.length() > MAX_BODY_BYTES || text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_BODY_BYTES

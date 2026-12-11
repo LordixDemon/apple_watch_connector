@@ -24,7 +24,12 @@ public class CallDialTest {
         for(long sent:new long[]{now-30_001,now+5_001})assertThrows(IllegalArgumentException.class,()->CallRelayCodec.dial(dial(sent),now));
         assertThrows(IllegalArgumentException.class,()->CallRelayCodec.dial(dial("5550100","5550101",CallRelayCodec.TELEPHONY_PROVIDER,now),now));
         assertThrows(IllegalArgumentException.class,()->CallRelayCodec.dial(dial("https://example.invalid","https://example.invalid",CallRelayCodec.TELEPHONY_PROVIDER,now),now));
+        assertThrows(IllegalArgumentException.class,()->CallRelayCodec.dial(dial("*#06#","*#06#",CallRelayCodec.TELEPHONY_PROVIDER,now),now));
+        assertThrows(IllegalArgumentException.class,()->CallRelayCodec.dial(dial("*21*5550100#","*21*5550100#",CallRelayCodec.TELEPHONY_PROVIDER,now),now));
         assertThrows(IllegalArgumentException.class,()->CallRelayCodec.dial(dial("5550100","5550100","example.voip",now),now));
+        // watchOS 11+ control types up to 64 parse cleanly without throwing.
+        byte[] watchOs11Control=new CallProtoWire.Pb().integer(1,56).text(2,id.toString()).data();
+        assertEquals(56,CallRelayCodec.control(watchOs11Control).type());
     }
     @Test public void unavailablePhoneRejectsWithoutProducingAndroidAction() {
         var s=new CallRelaySession();var result=s.receive(dial(now),"dial",now);
