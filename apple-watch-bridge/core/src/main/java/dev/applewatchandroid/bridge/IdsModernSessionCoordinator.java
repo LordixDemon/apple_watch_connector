@@ -796,15 +796,17 @@ final class IdsModernSessionCoordinator
                                 bytes,
                                 output);
                     } else if (control == null || !control.remoteHelloReceived()) {
+                        long previousControlId = controlConnectionId;
                         try {
                             if (control == null) {
                                 control = newControlSession();
-                                controlConnectionId = event.connectionId;
                             }
+                            controlConnectionId = event.connectionId;
                             controlExchange.acceptControlBytes(
                                     bytes,
                                     output);
                         } catch (RuntimeException notControl) {
+                            controlConnectionId = previousControlId;
                             dataChannelEngine.acceptDataBytes(
                                     event.connectionId,
                                     bytes,

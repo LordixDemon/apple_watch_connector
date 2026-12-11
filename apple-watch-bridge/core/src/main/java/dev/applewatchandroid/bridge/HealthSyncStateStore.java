@@ -38,12 +38,33 @@ final class HealthSyncStateStore {
     static String sourceFor(UUID persistent) {
         return "com.apple.health."+persistent.toString().toUpperCase(Locale.ROOT);
     }
-    private static final java.util.Set<String> PRODUCTS_23S620 = java.util.Set.of(
+    private static final java.util.Set<String> PRODUCTS_WATCHOS_26 = java.util.Set.of(
+            "Watch6,1", "Watch6,2", "Watch6,3", "Watch6,4",
             "Watch6,6", "Watch6,7", "Watch6,8", "Watch6,9",
             "Watch6,10", "Watch6,11", "Watch6,12", "Watch6,13",
             "Watch6,14", "Watch6,15", "Watch6,16", "Watch6,17", "Watch6,18",
             "Watch7,1", "Watch7,2", "Watch7,3", "Watch7,4", "Watch7,5",
             "Watch7,8", "Watch7,9", "Watch7,10", "Watch7,11", "Watch7,12", "Watch7,13"
+    );
+
+    private static final java.util.Set<String> PRODUCTS_WATCHOS_10 = java.util.Set.of(
+            "Watch4,1", "Watch4,2", "Watch4,3", "Watch4,4",
+            "Watch5,1", "Watch5,2", "Watch5,3", "Watch5,4",
+            "Watch5,9", "Watch5,10", "Watch5,11", "Watch5,12",
+            "Watch6,1", "Watch6,2", "Watch6,3", "Watch6,4",
+            "Watch6,6", "Watch6,7", "Watch6,8", "Watch6,9",
+            "Watch6,10", "Watch6,11", "Watch6,12", "Watch6,13",
+            "Watch6,14", "Watch6,15", "Watch6,16", "Watch6,17", "Watch6,18",
+            "Watch7,1", "Watch7,2", "Watch7,3", "Watch7,4", "Watch7,5"
+    );
+
+    private static final java.util.Set<String> PRODUCTS_WATCHOS_11 = java.util.Set.of(
+            "Watch6,1", "Watch6,2", "Watch6,3", "Watch6,4",
+            "Watch6,6", "Watch6,7", "Watch6,8", "Watch6,9",
+            "Watch6,10", "Watch6,11", "Watch6,12", "Watch6,13",
+            "Watch6,14", "Watch6,15", "Watch6,16", "Watch6,17", "Watch6,18",
+            "Watch7,1", "Watch7,2", "Watch7,3", "Watch7,4", "Watch7,5",
+            "Watch7,8", "Watch7,9", "Watch7,10", "Watch7,11"
     );
 
     private static final java.util.Set<String> PRODUCTS_WATCHOS_5_3 = java.util.Set.of(
@@ -53,16 +74,19 @@ final class HealthSyncStateStore {
     );
 
     static boolean isSupportedProtocolVersion(int version) {
-        return version == 10 || version == 15 || version == 17;
+        return version == 10 || version == 15 || version == 16 || version == 17;
     }
 
     /** Exact Apple HKSyncProtocolVersion verified from HealthKit.HKSyncProtocolVersionToString. */
     static int protocolVersionForBuild(String build) {
-        if ("23S303".equals(build) || NativeHealthTypeCatalog.BUILD_23S620.equals(build)) {
+        if ("23S303".equals(build) || NativeHealthTypeCatalog.isWatchOs26UniversalBuild(build)) {
             return 17;
         }
-        if (NativeHealthTypeCatalog.BUILD_21S71.equals(build)) {
-            return 15;
+        if (NativeHealthTypeCatalog.isWatchOs11Build(build)) {
+            return 16; // iOS 18.x / watchOS 11.x
+        }
+        if (NativeHealthTypeCatalog.isWatchOs10Build(build)) {
+            return 15; // iOS 17.x / watchOS 10.x (e.g. 21S71, 21S651)
         }
         if (NativeHealthTypeCatalog.isLegacyWatchOs53Build(build)) {
             return 10; // iOS 12.2-12.4 / watchOS 5.2-5.3 (e.g. 16U569)
@@ -71,14 +95,17 @@ final class HealthSyncStateStore {
     }
 
     static boolean isSupportedProfile(String product, String build) {
-        if (NativeHealthTypeCatalog.BUILD_21S71.equals(build)) {
-            return "Watch5,10".equals(product);
+        if (NativeHealthTypeCatalog.isWatchOs10Build(build)) {
+            return product != null && PRODUCTS_WATCHOS_10.contains(product);
+        }
+        if (NativeHealthTypeCatalog.isWatchOs11Build(build)) {
+            return product != null && PRODUCTS_WATCHOS_11.contains(product);
         }
         if ("23S303".equals(build)) {
             return "Watch7,5".equals(product);
         }
-        if (NativeHealthTypeCatalog.BUILD_23S620.equals(build)) {
-            return product != null && PRODUCTS_23S620.contains(product);
+        if (NativeHealthTypeCatalog.isWatchOs26UniversalBuild(build)) {
+            return product != null && PRODUCTS_WATCHOS_26.contains(product);
         }
         if (NativeHealthTypeCatalog.isLegacyWatchOs53Build(build)) {
             return product != null && PRODUCTS_WATCHOS_5_3.contains(product);

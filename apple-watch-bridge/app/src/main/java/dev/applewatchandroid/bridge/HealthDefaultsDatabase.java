@@ -104,7 +104,7 @@ final class HealthDefaultsDatabase {
     }
     Summary visit(UUID pair,UUID local,UUID peer,NativeHealthSyncCodec.Identity identity,String build,Visitor visitor) throws Exception {
         validateScope(pair,local,peer,identity);
-        if((!NativeHealthTypeCatalog.BUILD.equals(build) && !NativeHealthTypeCatalog.BUILD_21S71.equals(build))
+        if(!NativeHealthTypeCatalog.isSupportedBuild(build)
                 || visitor==null)throw new IllegalArgumentException("Invalid Health defaults read context");
         synchronized(LOCK) {
             if(!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS))throw new GeneralSecurityException("Existing Health defaults database unavailable");

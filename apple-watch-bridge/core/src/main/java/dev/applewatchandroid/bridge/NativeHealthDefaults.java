@@ -38,7 +38,7 @@ final class NativeHealthDefaults implements AutoCloseable {
         entries=List.copyOf(values);
     }
     static NativeHealthDefaults decode(NativeHealthReceivePolicy.Entity entity,String build,byte[] original) {
-        if((!NativeHealthTypeCatalog.BUILD.equals(build) && !NativeHealthTypeCatalog.BUILD_21S71.equals(build))
+        if(!NativeHealthTypeCatalog.isSupportedBuild(build)
                 || entity!=NativeHealthReceivePolicy.Entity.DEFAULTS
                 && entity!=NativeHealthReceivePolicy.Entity.PROTECTED_DEFAULTS)
             throw new IllegalArgumentException("Unsupported native Health defaults context");

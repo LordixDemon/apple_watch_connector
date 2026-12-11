@@ -483,6 +483,9 @@ final class IdsModernControlExchange {
                     output);
             return;
         }
+        if (isReply && !state.setup.established()) {
+            state.setup.markPlaintextEstablished(incoming.remoteConnectionGuid);
+        }
         completeSetupEstablishment(
                 state,
                 output);

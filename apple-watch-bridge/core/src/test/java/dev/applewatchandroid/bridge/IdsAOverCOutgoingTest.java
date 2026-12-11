@@ -103,4 +103,19 @@ public final class IdsAOverCOutgoingTest {
         assertThrows(GeneralSecurityException.class,() -> IdsAOverC.encrypt(new byte[1],sender.getPrivate(),recipient.getPublic(),new byte[31],hash,new SecureRandom()));
         assertThrows(GeneralSecurityException.class,() -> IdsAOverC.encrypt(new byte[1],sender.getPrivate(),recipient.getPublic(),hash,hash,null));
     }
+    @Test public void healthPayloadsBetweenOneAndTwoMiBRoundTripAcrossCryptoAndIpc() throws Exception {
+        var sender=ec();var recipient=rsa();byte[] sh=new byte[32],rh=new byte[32];Arrays.fill(sh,(byte)3);Arrays.fill(rh,(byte)4);
+        byte[] plain=new byte[1_200_000];
+        for(int i=0;i<plain.length;i++) plain[i]=(byte)(i*31+7);
+        byte[] encrypted=IdsAOverC.encrypt(plain,sender.getPrivate(),recipient.getPublic(),sh,rh,new SecureRandom());
+        assertTrue(encrypted.length>1024*1024);
+        assertArrayEquals(plain,IdsAOverC.decrypt(encrypted,sender.getPublic(),recipient.getPrivate()));
+        var header=new HealthOutboundIpcCodec.Header(
+                java.util.UUID.randomUUID(),java.util.UUID.randomUUID(),java.util.UUID.randomUUID(),
+                java.util.UUID.randomUUID(),java.util.UUID.randomUUID(),60001);
+        try(var request=new HealthOutboundIpcCodec.Request(header,encrypted);
+            var decoded=HealthOutboundIpcCodec.decode(HealthOutboundIpcCodec.encode(request))) {
+            assertArrayEquals(encrypted,decoded.encrypted());
+        }
+    }
 }

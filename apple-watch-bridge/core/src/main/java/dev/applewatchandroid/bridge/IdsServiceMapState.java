@@ -54,6 +54,11 @@ final class IdsServiceMapState implements AutoCloseable {
         nextIncomingStreamId = firstIncomingStreamId;
     }
 
+    synchronized UUID remoteInstanceId() {
+        requireUsable();
+        return remoteInstanceId;
+    }
+
     synchronized void observeRemoteInstance(
             UUID instanceId) {
         requireUsable();

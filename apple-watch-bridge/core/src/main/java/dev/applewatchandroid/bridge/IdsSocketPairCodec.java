@@ -40,7 +40,7 @@ final class IdsSocketPairCodec {
                     - HEADER_LENGTH
                     - FRAGMENT_METADATA_LENGTH;
 
-    static final int MAX_FRAME_LENGTH = 1024 * 1024;
+    static final int MAX_FRAME_LENGTH = HealthDataEventCodec.MAX_FRAME + 48 * 1024;
     static final int MAX_STRING_LENGTH = 0xffff;
     private static final int MAX_IN_FLIGHT_FRAGMENTED_MESSAGES = 16;
 

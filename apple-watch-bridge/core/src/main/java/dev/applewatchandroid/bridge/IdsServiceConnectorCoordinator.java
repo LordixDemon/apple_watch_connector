@@ -2058,6 +2058,6 @@ final class IdsServiceConnectorCoordinator
                 | ((bytes[2] & 0xffL) << 16)
                 | ((bytes[3] & 0xffL) << 8)
                 | (bytes[4] & 0xffL);
-        return idsBodyLen >= 0 && idsBodyLen <= 1024 * 1024;
+        return idsBodyLen >= 0 && idsBodyLen <= IdsSocketPairCodec.MAX_FRAME_LENGTH;
     }
 }

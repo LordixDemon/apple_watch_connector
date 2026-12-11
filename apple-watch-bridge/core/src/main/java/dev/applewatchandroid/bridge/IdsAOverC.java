@@ -60,7 +60,7 @@ final class IdsAOverC {
             System.arraycopy(signature,0,capsule,4+body.length,signature.length);
             Cipher cbc=Cipher.getInstance("AES/CBC/PKCS5Padding",PROVIDER);
             cbc.init(Cipher.ENCRYPT_MODE,new SecretKeySpec(contentKey,"AES"),new IvParameterSpec(new byte[16]));
-            sed=cbc.doFinal(plaintext); dictionary=AppleBinaryPropertyList.encode(Map.of("ekd",capsule,"sed",sed));
+            sed=cbc.doFinal(plaintext); dictionary=AppleBinaryPropertyList.encodeBounded(Map.of("ekd",capsule,"sed",sed), HealthDataEventCodec.MAX_PAYLOAD);
             try { HealthDataEventCodec.requireEncryptedDictionary(dictionary); }
             catch(IllegalArgumentException tooLarge) { throw new GeneralSecurityException("A-over-C encrypted frame exceeds limit",tooLarge); }
             byte[] result=dictionary; dictionary=null; return result;
@@ -72,7 +72,7 @@ final class IdsAOverC {
 
     static byte[] decrypt(byte[] dictionary, PublicKey sender, PrivateKey recipient) throws GeneralSecurityException {
         HealthDataEventCodec.requireEncryptedDictionary(dictionary);
-        Object decoded = AppleBinaryPropertyList.decode(dictionary);
+        Object decoded = AppleBinaryPropertyList.decodeBounded(dictionary, HealthDataEventCodec.MAX_PAYLOAD);
         byte[] payload = null, signature = null, rsaPlain = null, key = null;
         try {
             Map<?,?> map = (Map<?,?>)decoded;

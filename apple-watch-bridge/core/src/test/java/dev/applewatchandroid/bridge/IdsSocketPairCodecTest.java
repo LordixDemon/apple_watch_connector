@@ -709,6 +709,53 @@ public final class IdsSocketPairCodecTest {
         finally { raw.destroy(); decoded.destroy(); wipe(frame); }
     }
 
+    @Test
+    public void fragmentsAndReassemblesHealthFrameAboveOneMiB() {
+        byte[] payload = new byte[1_200_000];
+        for (int index = 0; index < payload.length; index++) {
+            payload[index] = (byte) (index * 13 + 5);
+        }
+        IdsSocketPairCodec.DataMessage source =
+                new IdsSocketPairCodec.DataMessage(
+                        77,
+                        5,
+                        0,
+                        null,
+                        MESSAGE_UUID,
+                        null,
+                        payload,
+                        null);
+        byte[] original = IdsSocketPairCodec.encodeData(source);
+        List<byte[]> fragments = IdsSocketPairCodec.fragment(0x12345678L, original);
+        assertTrue(original.length > 1024 * 1024);
+        assertTrue(fragments.size() > 100);
+        try (IdsSocketPairCodec.FragmentReassembler reassembler =
+                new IdsSocketPairCodec.FragmentReassembler()) {
+            IdsSocketPairCodec.Message complete = null;
+            for (byte[] rawFragment : fragments) {
+                IdsSocketPairCodec.FragmentMessage fragment =
+                        (IdsSocketPairCodec.FragmentMessage) IdsSocketPairCodec.decode(rawFragment);
+                try {
+                    complete = reassembler.accept(fragment);
+                } finally {
+                    fragment.destroy();
+                }
+            }
+            assertNotNull(complete);
+            IdsSocketPairCodec.DataMessage decoded = (IdsSocketPairCodec.DataMessage) complete;
+            try {
+                assertArrayEquals(payload, decoded.payload);
+            } finally {
+                decoded.destroy();
+            }
+        } finally {
+            source.destroy();
+            wipe(payload);
+            wipe(original);
+            wipeAll(fragments);
+        }
+    }
+
     private static byte[] hex(
             String value) {
         String normalized =

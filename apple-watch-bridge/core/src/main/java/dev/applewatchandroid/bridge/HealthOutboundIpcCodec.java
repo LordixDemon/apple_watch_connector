@@ -37,12 +37,12 @@ final class HealthOutboundIpcCodec {
         request.requireOpen();Header h=request.header;Map<String,Object> map=new LinkedHashMap<>();
         map.put("v",1L);map.put("pair",h.pair.toString());map.put("local",h.local.toString());map.put("peer",h.peer.toString());
         map.put("epoch",h.epoch.toString());map.put("id",h.message.toString());map.put("deadline",h.deadline);map.put("encrypted",request.encrypted);
-        byte[] bytes=AppleBinaryPropertyList.encode(map);
+        byte[] bytes=AppleBinaryPropertyList.encodeBounded(map, MAX_FRAME);
         if(bytes.length>MAX_FRAME) { wipe(bytes);throw new IllegalArgumentException("Health send frame limit"); }return bytes;
     }
     static Request decode(byte[] bytes) {
         if(bytes==null || bytes.length>MAX_FRAME)throw new IllegalArgumentException("Health send frame limit");
-        Object decoded=AppleBinaryPropertyList.decode(bytes);
+        Object decoded=AppleBinaryPropertyList.decodeBounded(bytes, MAX_FRAME);
         try {
             if(!(decoded instanceof Map<?,?> map) || map.size()!=8 || !Long.valueOf(1).equals(map.get("v"))
                     || !(map.get("deadline") instanceof Long deadline) || !(map.get("encrypted") instanceof byte[] encrypted)) {

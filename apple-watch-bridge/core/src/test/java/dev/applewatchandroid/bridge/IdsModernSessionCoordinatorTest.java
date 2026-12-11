@@ -156,6 +156,51 @@ public final class IdsModernSessionCoordinatorTest {
     }
 
     @Test
+    public void controlResetAdoptsNewControlConnectionIdOnIncomingHello() throws Exception {
+        try (Side phone = phone(false); Side watch = watch()) {
+            try (var start = phone.coordinator.startControl(); var delivered = pump(phone, watch, start)) {
+                assertEquals(1, delivered.count("phone", IdsModernSessionCoordinator.EventType.CONTROL_READY));
+            }
+            phone.coordinator.resetControlState();
+            assertEquals(0L, phone.coordinator.controlConnectionId);
+            assertFalse(phone.coordinator.control.remoteHelloReceived());
+
+            byte[] helloFrame = IdsControlChannelCodec.encodeFramed(new IdsControlChannelCodec.HelloMessage(
+                    "5", "watchOS", "26.2", "23S303", "Watch7,5", 26, 25, 26,
+                    UUID.fromString("44444444-4444-4444-8444-444444444444"),
+                    UUID.fromString("00000000-0000-4000-8000-000000000002"),
+                    0x7ff, 32));
+            var ctor = IdsServiceConnectorCoordinator.ConnectionEvent.class.getDeclaredConstructor(
+                    IdsServiceConnectorCoordinator.EventType.class,
+                    long.class, long.class, String.class, IdsIpsecServiceRoute.class, byte[].class);
+            ctor.setAccessible(true);
+            var event = (IdsServiceConnectorCoordinator.ConnectionEvent) ctor.newInstance(
+                    IdsServiceConnectorCoordinator.EventType.APPLICATION_BYTES,
+                    9999L, 0L, null, null, helloFrame);
+            var builderClass = Class.forName(IdsModernSessionCoordinator.class.getName() + "$OutputBuilder");
+            var builderCtor = builderClass.getDeclaredConstructor();
+            builderCtor.setAccessible(true);
+            Object builder = builderCtor.newInstance();
+            var process = IdsModernSessionCoordinator.class.getDeclaredMethod(
+                    "processTransportEvent",
+                    IdsServiceConnectorCoordinator.ConnectionEvent.class,
+                    builderClass);
+            process.setAccessible(true);
+            process.invoke(phone.coordinator, event, builder);
+            var build = builderClass.getDeclaredMethod("build");
+            build.setAccessible(true);
+            try (var output = (IdsModernSessionCoordinator.Output) build.invoke(builder)) {
+                assertEquals(9999L, phone.coordinator.controlConnectionId);
+                assertTrue(phone.coordinator.control.remoteHelloReceived());
+                assertEquals(1, countEvents(output, IdsModernSessionCoordinator.EventType.CONTROL_READY));
+            } finally {
+                event.close();
+                wipe(helloFrame);
+            }
+        }
+    }
+
+    @Test
     public void observesActualEncodedNrFrameBeforeProducerWipesIt() {
         List<byte[]> captured = new ArrayList<>();
         try (Side phone = phone(); Side watch = watch()) {

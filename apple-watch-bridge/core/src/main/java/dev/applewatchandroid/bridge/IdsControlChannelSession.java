@@ -25,12 +25,14 @@ final class IdsControlChannelSession
     private final UUID localInstanceId;
     private final UUID localDeviceId;
     private final boolean directMessagingSupported;
+    private final int firstLocalStreamId;
     private IdsControlChannelCodec.StreamDecoder decoder =
             new IdsControlChannelCodec.StreamDecoder();
-    private final IdsServiceMapState serviceMap;
+    private IdsServiceMapState serviceMap;
 
     private RemoteHello remoteHello;
     private boolean localHelloSent;
+    private boolean reconnected;
     private boolean poisoned;
     private boolean closed;
     private CompanionProtocolProfile profile = CompanionProtocolProfile.IOS_26_6;
@@ -51,6 +53,8 @@ final class IdsControlChannelSession
                 localDeviceId;
         this.directMessagingSupported =
                 directMessagingSupported;
+        this.firstLocalStreamId =
+                firstLocalStreamId;
         serviceMap =
                 new IdsServiceMapState(
                         firstLocalStreamId);
@@ -139,6 +143,13 @@ final class IdsControlChannelSession
                     remoteHello =
                             new RemoteHello(
                                     hello);
+                    if (reconnected
+                            && serviceMap.remoteInstanceId() != null
+                            && !serviceMap.remoteInstanceId().equals(hello.instanceId)) {
+                        serviceMap.close();
+                        serviceMap = new IdsServiceMapState(firstLocalStreamId);
+                    }
+                    reconnected = false;
                     serviceMap.observeRemoteInstance(
                             hello.instanceId);
                 }
@@ -235,6 +246,7 @@ final class IdsControlChannelSession
         decoder = new IdsControlChannelCodec.StreamDecoder();
         remoteHello = null;
         localHelloSent = false;
+        reconnected = true;
     }
 
     synchronized boolean localHelloSent() {
