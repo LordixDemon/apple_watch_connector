@@ -57,9 +57,8 @@ public final class RootBluetoothHalHost extends ProtocolHost {
     // Watch the parent so a preferences-file replacement does not detach the observer.
     private static FileObserver observeClockPreferences() {
         var files = ProtocolPaths.files();
-        var source = RootWorldClockSource.source(files);
-        if (!source.getParent().toFile().isDirectory()) source = RootWorldClockSource.mirroredSource(files);
-        if (!source.getParent().toFile().isDirectory()) return null;
+        var source = RootWorldClockSource.resolvePreferencesSource(files);
+        if (source == null || source.getParent() == null || !source.getParent().toFile().isDirectory()) return null;
         String filename = source.getFileName().toString();
         var observer = new FileObserver(source.getParent().toFile(),
                 FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {

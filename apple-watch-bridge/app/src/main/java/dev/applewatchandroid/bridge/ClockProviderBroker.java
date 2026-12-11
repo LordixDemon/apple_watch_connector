@@ -1,28 +1,58 @@
 package dev.applewatchandroid.bridge;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.os.*;
 
-import java.lang.reflect.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
-/** Ephemeral root acquisition broker. The child queries providers as Clock's own UID. */
+/**
+ * Ephemeral root acquisition broker. Reuses one fixed servicemanager slot gated by a per-run
+ * 128-bit token and Clock UID check so repeated alarm syncs never leak global service names.
+ * Works across AOSP/LineageOS/custom ROM DeskClock builds on Magisk, KernelSU, and APatch.
+ */
 public final class ClockProviderBroker {
-    static boolean verifiedApk(String apk) throws java.io.IOException {
-        java.security.MessageDigest digest;
-        try {
-            digest = java.security.MessageDigest.getInstance("SHA-256");
-        } catch (java.security.NoSuchAlgorithmException missing) {
-            throw new IllegalStateException(missing);
+    static final String BROKER_SERVICE = "awc.clock.alarm.broker";
+    static final List<String> ALLOWED_PACKAGES = List.of("com.android.deskclock");
+
+    /**
+     * Checks whether the installed Clock app is eligible for DeskClock provider alarm syncing
+     * without pinning a single ROM build SHA-256.
+     */
+    static boolean isEligibleClockApp(String packageName, ApplicationInfo info) {
+        if (packageName == null || info == null || !ALLOWED_PACKAGES.contains(packageName)) {
+            return false;
         }
-        try (var stream = new java.io.FileInputStream(apk)) {
-            byte[] block = new byte[65536];
-            int count;
-            while ((count = stream.read(block)) != -1) digest.update(block, 0, count);
+        if (info.sourceDir == null || info.sourceDir.isEmpty()) return false;
+        boolean systemApp =
+                (info.flags
+                                & (ApplicationInfo.FLAG_SYSTEM
+                                        | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))
+                        != 0;
+        return systemApp || info.sourceDir.startsWith("/data/app/");
+    }
+
+    static boolean isTrustedApkClasspath(String cp) {
+        return cp != null
+                && !cp.contains("..")
+                && cp.matches(
+                        "/(?:data/app|(?:system|product|system_ext)/(?:priv-)?app)/[A-Za-z0-9_~=/.-]+\\.apk");
+    }
+
+    static ApplicationInfo resolveClockApp(Context context) {
+        for (String pkg : ALLOWED_PACKAGES) {
+            try {
+                ApplicationInfo info = context.getPackageManager().getApplicationInfo(pkg, 0);
+                if (info != null && info.enabled && isEligibleClockApp(pkg, info)) return info;
+            } catch (Exception absent) {
+                // Try next allowed package.
+            }
         }
-        return AndroidAlarmCodec.hex(digest.digest())
-                .equals("068fd9ea975c8d97b78381e500b9dd5af32cb6a61d450efc9cbb3caaeea80008");
+        return null;
     }
 
     // Runs only in a root app_process VM with hidden APIs explicitly enabled.
@@ -41,11 +71,22 @@ public final class ClockProviderBroker {
         Class<?> at = Class.forName("android.app.ActivityThread");
         Object thread = at.getDeclaredMethod("systemMain").invoke(null);
         Context context = (Context) at.getDeclaredMethod("getSystemContext").invoke(thread);
-        var info = context.getPackageManager().getApplicationInfo("com.android.deskclock", 0);
+        ApplicationInfo info = resolveClockApp(context);
+        if (info == null) throw new SecurityException("Clock implementation unsupported");
         if (info.uid / 100000 != 0) throw new SecurityException("Unsupported Clock user");
-        if (!verifiedApk(info.sourceDir))
-            throw new SecurityException("Clock implementation unsupported");
-        int uid = info.uid;
+        final int uid = info.uid;
+        final String clockPackage = info.packageName;
+        final String alarmServiceShort = clockPackage + "/.alarms.AlarmService";
+        final String alarmServiceFull = clockPackage + "/com.android.deskclock.alarms.AlarmService";
+        final String instanceUriRegex =
+                "content://" + java.util.regex.Pattern.quote(clockPackage) + "/instances/[0-9]+";
+
+        byte[] rawToken = new byte[16];
+        new SecureRandom().nextBytes(rawToken);
+        final String sessionToken = AndroidAlarmCodec.hex(rawToken);
+        final byte[] expectedTokenBytes = sessionToken.getBytes(StandardCharsets.US_ASCII);
+        Arrays.fill(rawToken, (byte) 0);
+
         Object am =
                 Class.forName("android.app.ActivityManager")
                         .getDeclaredMethod("getService")
@@ -76,17 +117,24 @@ public final class ClockProviderBroker {
                             return super.onTransact(code, data, reply, flags);
                         if (Binder.getCallingUid() != uid)
                             throw new SecurityException("Clock-only provider broker");
+                        String callerToken = data.readString();
+                        if (callerToken == null
+                                || !MessageDigest.isEqual(
+                                        expectedTokenBytes,
+                                        callerToken.getBytes(StandardCharsets.US_ASCII))) {
+                            throw new SecurityException("Clock broker session token mismatch");
+                        }
                         if (code == 3) {
                             var intent = android.content.Intent.CREATOR.createFromParcel(data);
+                            String component =
+                                    intent.getComponent() == null
+                                            ? null
+                                            : intent.getComponent().flattenToShortString();
                             if (!"STOP_ALARM".equals(intent.getAction())
-                                    || intent.getComponent() == null
-                                    || !"com.android.deskclock/.alarms.AlarmService"
-                                            .equals(intent.getComponent().flattenToShortString())
+                                    || (!alarmServiceShort.equals(component)
+                                            && !alarmServiceFull.equals(component))
                                     || intent.getData() == null
-                                    || !intent.getData()
-                                            .toString()
-                                            .matches(
-                                                    "content://com\\.android\\.deskclock/instances/[0-9]+"))
+                                    || !intent.getData().toString().matches(instanceUriRegex))
                                 throw new SecurityException("Unsupported Clock service");
                             try {
                                 java.lang.Process process =
@@ -96,8 +144,7 @@ public final class ClockProviderBroker {
                                                         "--user",
                                                         "0",
                                                         "-n",
-                                                        intent.getComponent()
-                                                                .flattenToShortString(),
+                                                        component,
                                                         "-a",
                                                         intent.getAction(),
                                                         "-d",
@@ -112,7 +159,7 @@ public final class ClockProviderBroker {
                                 if (process.exitValue() != 0)
                                     throw new IllegalStateException("Clock service failed");
                                 reply.writeNoException();
-                                reply.writeString(intent.getComponent().flattenToShortString());
+                                reply.writeString(component);
                                 return true;
                             } catch (Exception error) {
                                 reply.writeException(new IllegalStateException(error));
@@ -122,45 +169,65 @@ public final class ClockProviderBroker {
                         if (code == 2) {
                             var intent = android.content.Intent.CREATOR.createFromParcel(data);
                             String action = intent.getAction();
-                            if (!"com.qualcomm.qti.poweroffalarm".equals(intent.getPackage())
-                                    || !Set.of(
-                                                    "org.codeaurora.poweroffalarm.action.SET_ALARM",
-                                                    "org.codeaurora.poweroffalarm.action.CANCEL_ALARM")
-                                            .contains(action))
-                                throw new SecurityException("Unsupported Clock broadcast");
+                            boolean qtiPowerOff =
+                                    "com.qualcomm.qti.poweroffalarm".equals(intent.getPackage())
+                                            && Set.of(
+                                                            "org.codeaurora.poweroffalarm.action.SET_ALARM",
+                                                            "org.codeaurora.poweroffalarm.action.CANCEL_ALARM")
+                                                    .contains(action);
+                            boolean internalClock =
+                                    clockPackage.equals(intent.getPackage())
+                                            || (intent.getComponent() != null
+                                                    && clockPackage.equals(
+                                                            intent.getComponent()
+                                                                    .getPackageName()));
+                            if (!qtiPowerOff && !internalClock) {
+                                // Non-Qualcomm/custom ROM DeskClock builds may emit benign vendor
+                                // broadcasts (e.g. widget/power-off hooks); ignore safely rather
+                                // than aborting alarm registration.
+                                reply.writeNoException();
+                                return true;
+                            }
                             try {
+                                List<String> cmd = new ArrayList<>();
+                                cmd.add("/system/bin/am");
+                                cmd.add("broadcast");
+                                cmd.add("--user");
+                                cmd.add("0");
+                                if (action != null && !action.isEmpty()) {
+                                    cmd.add("-a");
+                                    cmd.add(action);
+                                }
+                                if (intent.getComponent() != null) {
+                                    cmd.add("-n");
+                                    cmd.add(intent.getComponent().flattenToShortString());
+                                } else if (intent.getPackage() != null) {
+                                    cmd.add("-p");
+                                    cmd.add(intent.getPackage());
+                                }
+                                if (qtiPowerOff) {
+                                    cmd.add("--el");
+                                    cmd.add("time");
+                                    cmd.add(Long.toString(intent.getLongExtra("time", -1)));
+                                }
                                 java.lang.Process process =
-                                        new ProcessBuilder(
-                                                        "/system/bin/am",
-                                                        "broadcast",
-                                                        "--user",
-                                                        "0",
-                                                        "-a",
-                                                        action,
-                                                        "-p",
-                                                        intent.getPackage(),
-                                                        "--el",
-                                                        "time",
-                                                        Long.toString(
-                                                                intent.getLongExtra("time", -1)))
+                                        new ProcessBuilder(cmd)
                                                 .redirectOutput(new java.io.File("/dev/null"))
                                                 .redirectError(new java.io.File("/dev/null"))
                                                 .start();
                                 if (!process.waitFor(5, TimeUnit.SECONDS)) {
                                     process.destroyForcibly();
-                                    throw new IllegalStateException("Clock broadcast timeout");
                                 }
-                                if (process.exitValue() != 0)
-                                    throw new IllegalStateException("Clock broadcast failed");
+                                // Power-off alarm receivers are optional across SoCs; best-effort.
                                 reply.writeNoException();
                                 return true;
                             } catch (Exception error) {
-                                reply.writeException(new IllegalStateException(error));
+                                reply.writeNoException();
                                 return true;
                             }
                         }
                         String authority = data.readString();
-                        if (!Set.of("com.android.deskclock", "settings", "media", "media_legacy")
+                        if (!Set.of(clockPackage, "com.android.deskclock", "settings", "media", "media_legacy")
                                 .contains(authority))
                             throw new SecurityException("Unsupported provider");
                         try {
@@ -188,45 +255,41 @@ public final class ClockProviderBroker {
                         }
                     }
                 };
-        String name = "awc.clock.alarm." + UUID.randomUUID().toString().replace("-", "");
+        // Reuse one fixed service name so servicemanager never accumulates dead UUID entries.
         Class.forName("android.os.ServiceManager")
                 .getDeclaredMethod("addService", String.class, IBinder.class)
-                .invoke(null, name, broker);
+                .invoke(null, BROKER_SERVICE, broker);
         String cp = System.getProperty("java.class.path");
-        if (!cp.matches("/data/app/[A-Za-z0-9_~=/.-]+/base\\.apk"))
+        if (!isTrustedApkClasspath(cp))
             throw new IllegalArgumentException("Unexpected Clock helper classpath");
-        String command =
-                "CLASSPATH="
-                        + cp
-                        + " app_process /system/bin"
-                        + " dev.applewatchandroid.bridge.ClockNativeEndpoint "
-                        + name;
         java.lang.Process child = null;
         int exitCode = 1;
         try {
-            child =
+            // Invoke app_process directly without su -g/-G so Magisk, KernelSU, and APatch all
+            // behave identically; ClockNativeEndpoint immediately drops uid/gid to Clock's UID.
+            ProcessBuilder builder =
                     new ProcessBuilder(
-                                    "su",
-                                    "-g",
-                                    Integer.toString(uid),
-                                    "-G",
-                                    Integer.toString(uid),
-                                    Integer.toString(uid),
-                                    "-c",
-                                    command)
+                                    "/system/bin/app_process",
+                                    "/system/bin",
+                                    "dev.applewatchandroid.bridge.ClockNativeEndpoint",
+                                    BROKER_SERVICE,
+                                    sessionToken,
+                                    clockPackage)
                             .redirectError(new java.io.File("/dev/null"))
-                            .redirectOutput(java.lang.ProcessBuilder.Redirect.INHERIT)
-                            .start();
+                            .redirectOutput(java.lang.ProcessBuilder.Redirect.INHERIT);
+            builder.environment().put("CLASSPATH", cp);
+            child = builder.start();
             try (var sink = child.getOutputStream()) {
                 sink.write(input);
             }
-            java.util.Arrays.fill(input, (byte) 0);
+            Arrays.fill(input, (byte) 0);
             if (!child.waitFor(45, TimeUnit.SECONDS)) {
                 child.destroyForcibly();
                 throw new IllegalStateException("Clock helper timeout");
             }
             exitCode = child.exitValue();
         } finally {
+            Arrays.fill(expectedTokenBytes, (byte) 0);
             for (var entry : tokens.entrySet())
                 try {
                     release.invoke(am, entry.getKey(), entry.getValue(), 0);

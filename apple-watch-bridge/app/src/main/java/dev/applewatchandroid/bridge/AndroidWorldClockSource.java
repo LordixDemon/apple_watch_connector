@@ -37,15 +37,15 @@ final class AndroidWorldClockSource {
         }
         if (count < 0 || count > NativeWorldClockCodec.MAX_CITIES)
             throw new IOException("Clock city count unavailable");
-        var resources =
-                context.getPackageManager()
-                        .getResourcesForApplication(AospClockAppProvider.PACKAGE);
+        String clockPackage = AospClockAppProvider.installedPackage(context);
+        if (clockPackage == null) throw new IOException("Clock app unavailable");
+        var resources = context.getPackageManager().getResourcesForApplication(clockPackage);
         var result = new ArrayList<NativeWorldClockCodec.City>();
         for (int index = 0; index < count; index++) {
             String id = selected.get("city_id_" + index);
             if (id == null || !id.matches("[a-zA-Z0-9_]{1,128}"))
                 throw new IOException("Clock city unavailable");
-            int resource = resources.getIdentifier(id, "string", AospClockAppProvider.PACKAGE);
+            int resource = resources.getIdentifier(id, "string", clockPackage);
             if (resource == 0) throw new IOException("Clock city resource unavailable");
             String[] parts = resources.getString(resource).split("\\|", -1);
             if (parts.length != 2) throw new IOException("Clock city format unavailable");

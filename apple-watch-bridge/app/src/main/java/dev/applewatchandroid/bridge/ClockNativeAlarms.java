@@ -4,16 +4,20 @@ import android.content.*;
 import android.database.*;
 import android.net.Uri;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
 
 /**
- * Uses the installed, pinned Clock scheduling implementation, including PendingIntent cancellation.
+ * Dynamically adapts to the installed AOSP/LineageOS/custom ROM DeskClock alarm schema and
+ * scheduling implementation (including PendingIntent cancellation), without hardcoding
+ * ROM-specific columns such as {@code incvol}.
  */
 final class ClockNativeAlarms {
-    private static final Uri ALARMS = Uri.parse("content://com.android.deskclock/alarms");
-    private static final String[] COLUMNS = {
+    private static final String[] BASE_COLUMNS = {
         "_id",
         "hour",
         "minutes",
@@ -22,21 +26,23 @@ final class ClockNativeAlarms {
         "vibrate",
         "label",
         "ringtone",
-        "delete_after_use",
-        "incvol"
+        "delete_after_use"
     };
 
     static AndroidAlarmCodec.Reply execute(
             Context context,
             ClassLoader loader,
             SharedPreferences prefs,
+            String authority,
             AndroidAlarmCodec.Request request)
             throws Exception {
+        Uri alarmsUri = Uri.parse("content://" + authority + "/alarms");
+        Uri instancesUri = Uri.parse("content://" + authority + "/instances");
         ContentResolver resolver = context.getContentResolver();
         Class<?> alarm = loader.loadClass("com.android.deskclock.provider.Alarm"),
                 instance = loader.loadClass("com.android.deskclock.provider.AlarmInstance"),
                 manager = loader.loadClass("com.android.deskclock.alarms.AlarmStateManager");
-        var before = read(context, loader);
+        var before = read(context, alarmsUri, instancesUri);
         AndroidAlarmCodec.Alarm previous =
                 before.stream().filter(a -> a.id() == request.id()).findFirst().orElse(null);
         if (request.action() == AndroidAlarmCodec.Action.READ)
@@ -52,37 +58,30 @@ final class ClockNativeAlarms {
             // Insert disabled first. A failed registration cannot leave an untracked active
             // template.
             var v = request.value();
-            String[] columns = (String[]) alarm.getField("QUERY_COLUMNS").get(null);
+            String[] columns = resolveQueryColumns(alarm);
+            String defaultRingtone =
+                    prefs.getString(
+                            "default_alarm_ringtone_uri",
+                            "content://settings/system/alarm_alert");
             try (MatrixCursor row = new MatrixCursor(columns)) {
-                row.addRow(
-                        new Object[] {
-                            -1L,
-                            v.hour(),
-                            v.minute(),
-                            v.days(),
-                            0,
-                            1,
-                            v.label(),
-                            prefs.getString(
-                                    "default_alarm_ringtone_uri",
-                                    "content://settings/system/alarm_alert"),
-                            0,
-                            0
-                        });
+                row.addRow(buildCreateRow(columns, v, defaultRingtone));
                 row.moveToFirst();
-                model = alarm.getConstructor(Cursor.class).newInstance(row);
+                Constructor<?> ctor = alarm.getDeclaredConstructor(Cursor.class);
+                ctor.setAccessible(true);
+                model = ctor.newInstance(row);
             }
             ContentValues values =
                     (ContentValues)
                             alarm.getMethod("createContentValues", alarm).invoke(null, model);
-            Uri created = resolver.insert(ALARMS, values);
+            Uri created = resolver.insert(alarmsUri, values);
             if (created == null) throw new IllegalStateException("Alarm insert failed");
             id = ContentUris.parseId(created);
-            alarm.getField("id").setLong(model, id);
-        } else
+            ClockNativeEndpoint.findField(alarm, "id").setLong(model, id);
+        } else {
             model =
                     alarm.getMethod("getAlarm", ContentResolver.class, long.class)
                             .invoke(null, resolver, id);
+        }
         if (model == null) throw new IllegalStateException("Alarm gone");
         Object original =
                 alarm.getMethod("getAlarm", ContentResolver.class, long.class)
@@ -91,17 +90,15 @@ final class ClockNativeAlarms {
             manager.getMethod("deleteAllInstances", Context.class, long.class)
                     .invoke(null, context, id);
             if (request.action() == AndroidAlarmCodec.Action.DELETE) {
-                if (resolver.delete(ContentUris.withAppendedId(ALARMS, id), null, null) != 1)
+                if (resolver.delete(ContentUris.withAppendedId(alarmsUri, id), null, null) != 1)
                     throw new IllegalStateException("Alarm deletion unconfirmed");
             } else {
                 AlarmValue v = request.value();
-                alarm.getField("hour").setInt(model, v.hour());
-                alarm.getField("minutes").setInt(model, v.minute());
-                alarm.getField("enabled").setBoolean(model, v.enabled());
-                alarm.getField("label").set(model, v.label());
-                Class<?> weekdays = loader.loadClass("com.android.deskclock.data.Weekdays");
-                alarm.getField("daysOfWeek")
-                        .set(model, weekdays.getConstructor(int.class).newInstance(v.days()));
+                ClockNativeEndpoint.findField(alarm, "hour").setInt(model, v.hour());
+                ClockNativeEndpoint.findField(alarm, "minutes").setInt(model, v.minute());
+                ClockNativeEndpoint.findField(alarm, "enabled").setBoolean(model, v.enabled());
+                ClockNativeEndpoint.findField(alarm, "label").set(model, v.label());
+                setDaysOfWeek(loader, alarm, model, v.days());
                 alarm.getMethod("updateAlarm", ContentResolver.class, alarm)
                         .invoke(null, resolver, model);
                 register(context, alarm, instance, manager, model);
@@ -122,13 +119,60 @@ final class ClockNativeAlarms {
             }
             throw failed;
         }
-        return new AndroidAlarmCodec.Reply(true, read(context, loader));
+        return new AndroidAlarmCodec.Reply(true, read(context, alarmsUri, instancesUri));
+    }
+
+    static Object[] buildCreateRow(String[] columns, AlarmValue v, String defaultRingtone) {
+        Object[] row = new Object[columns.length];
+        for (int i = 0; i < columns.length; i++) {
+            String col = columns[i];
+            if ("_id".equals(col)) row[i] = -1L;
+            else if ("hour".equals(col)) row[i] = v.hour();
+            else if ("minutes".equals(col)) row[i] = v.minute();
+            else if ("daysofweek".equals(col)) row[i] = v.days();
+            else if ("enabled".equals(col)) row[i] = 0;
+            else if ("vibrate".equals(col)) row[i] = 1;
+            else if ("label".equals(col)) row[i] = v.label();
+            else if ("ringtone".equals(col)) row[i] = defaultRingtone;
+            else if ("delete_after_use".equals(col)) row[i] = 0;
+            else row[i] = 0;
+        }
+        return row;
+    }
+
+    private static String[] resolveQueryColumns(Class<?> alarm) {
+        try {
+            Field f = ClockNativeEndpoint.findOptionalField(alarm, "QUERY_COLUMNS");
+            if (f != null) {
+                Object value = f.get(null);
+                if (value instanceof String[] cols && cols.length >= BASE_COLUMNS.length) return cols;
+            }
+        } catch (IllegalAccessException ignored) {
+        }
+        return BASE_COLUMNS;
+    }
+
+    private static void setDaysOfWeek(
+            ClassLoader loader, Class<?> alarm, Object model, int dayBits) throws Exception {
+        Field daysField = ClockNativeEndpoint.findField(alarm, "daysOfWeek");
+        Class<?> fieldType = daysField.getType();
+        Object value;
+        try {
+            Method fromBits = fieldType.getDeclaredMethod("fromBits", int.class);
+            fromBits.setAccessible(true);
+            value = fromBits.invoke(null, dayBits);
+        } catch (NoSuchMethodException noFactory) {
+            Constructor<?> ctor = fieldType.getDeclaredConstructor(int.class);
+            ctor.setAccessible(true);
+            value = ctor.newInstance(dayBits);
+        }
+        daysField.set(model, value);
     }
 
     private static void register(
             Context context, Class<?> alarm, Class<?> instance, Class<?> manager, Object model)
             throws Exception {
-        if (!alarm.getField("enabled").getBoolean(model)) return;
+        if (!ClockNativeEndpoint.findField(alarm, "enabled").getBoolean(model)) return;
         Object next =
                 alarm.getMethod("createInstanceAfter", Calendar.class)
                         .invoke(model, Calendar.getInstance());
@@ -138,15 +182,15 @@ final class ClockNativeAlarms {
                 .invoke(null, context, next, true);
     }
 
-    private static List<AndroidAlarmCodec.Alarm> read(Context context, ClassLoader loader)
-            throws Exception {
+    private static List<AndroidAlarmCodec.Alarm> read(
+            Context context, Uri alarmsUri, Uri instancesUri) throws Exception {
         var result = new ArrayList<AndroidAlarmCodec.Alarm>();
         Set<Long> firing = new HashSet<>();
         // States 4 (snoozed), 5 (fired) and 6 (missed) still belong to an in-progress occurrence.
         try (Cursor c =
                 context.getContentResolver()
                         .query(
-                                Uri.parse("content://com.android.deskclock/instances"),
+                                instancesUri,
                                 new String[] {"alarm_id", "alarm_state"},
                                 null,
                                 null,
@@ -155,28 +199,36 @@ final class ClockNativeAlarms {
             while (c.moveToNext())
                 if (c.getInt(1) >= 4 && c.getInt(1) <= 6) firing.add(c.getLong(0));
         }
-        try (Cursor c =
-                context.getContentResolver().query(ALARMS, COLUMNS, null, null, "_id ASC")) {
+        try (Cursor c = context.getContentResolver().query(alarmsUri, null, null, null, "_id ASC")) {
             if (c == null || c.getCount() > 100)
                 throw new IllegalStateException("Alarm source unavailable");
+            int idIdx = c.getColumnIndexOrThrow("_id");
+            int hourIdx = c.getColumnIndexOrThrow("hour");
+            int minIdx = c.getColumnIndexOrThrow("minutes");
+            int daysIdx = c.getColumnIndexOrThrow("daysofweek");
+            int enabledIdx = c.getColumnIndexOrThrow("enabled");
+            int labelIdx = c.getColumnIndexOrThrow("label");
+            int colCount = c.getColumnCount();
             while (c.moveToNext()) {
                 var digest = MessageDigest.getInstance("SHA-256");
-                for (int i = 0; i < COLUMNS.length; i++) {
+                for (int i = 0; i < colCount; i++) {
                     byte[] value = String.valueOf(c.getString(i)).getBytes(StandardCharsets.UTF_8);
                     digest.update(java.nio.ByteBuffer.allocate(4).putInt(value.length).array());
                     digest.update(value);
                 }
+                long id = c.getLong(idIdx);
+                String label = c.getString(labelIdx);
                 result.add(
                         new AndroidAlarmCodec.Alarm(
-                                c.getLong(0),
+                                id,
                                 new AlarmValue(
-                                        c.getInt(1),
-                                        c.getInt(2),
-                                        c.getInt(3),
-                                        c.getInt(4) != 0,
-                                        c.getString(6) == null ? "" : c.getString(6)),
+                                        c.getInt(hourIdx),
+                                        c.getInt(minIdx),
+                                        c.getInt(daysIdx),
+                                        c.getInt(enabledIdx) != 0,
+                                        label == null ? "" : label),
                                 AndroidAlarmCodec.hex(digest.digest()),
-                                firing.contains(c.getLong(0))));
+                                firing.contains(id)));
             }
         }
         return List.copyOf(result);

@@ -33,11 +33,13 @@ final class RootAndroidTimerControl {
             if (!ProtocolHost.OPERATIONAL_REQUESTS.canSend(request, BridgeClock.elapsedRealtime()))
                 return;
             var action = AndroidTimerControlCodec.parse(request.command());
+            String clockPackage = RootWorldClockSource.detectPackage(ProtocolPaths.files());
             process =
                     new ProcessBuilder(
                                     AndroidTimerControlCodec.arguments(
                                             action,
-                                            RootWorldClockSource.user(ProtocolPaths.files())))
+                                            RootWorldClockSource.user(ProtocolPaths.files()),
+                                            clockPackage))
                             .redirectOutput(new java.io.File("/dev/null"))
                             .redirectError(new java.io.File("/dev/null"))
                             .start();

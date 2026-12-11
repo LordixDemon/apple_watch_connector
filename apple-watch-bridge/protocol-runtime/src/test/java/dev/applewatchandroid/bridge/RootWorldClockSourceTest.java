@@ -32,6 +32,28 @@ public final class RootWorldClockSourceTest {
                 () ->
                         RootWorldClockSource.mirroredSource(
                                 Path.of("/data/user/10/another.app/files")));
+        assertEquals(
+                Path.of(
+                        "/data/user_de/0/com.google.android.deskclock/shared_prefs/com.google.android.deskclock_preferences.xml"),
+                RootWorldClockSource.source(
+                        Path.of("/data/data/dev.applewatchandroid.bridge/files"),
+                        RootWorldClockSource.GOOGLE_PACKAGE));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        RootWorldClockSource.source(
+                                Path.of("/data/data/dev.applewatchandroid.bridge/files"),
+                                "com.example.untrusted"));
+        assertTrue(
+                RootAndroidAlarmControl.isTrustedApkClasspath(
+                        "/system/priv-app/AppleWatchBridge/AppleWatchBridge.apk"));
+        assertTrue(
+                RootAndroidAlarmControl.isTrustedApkClasspath(
+                        "/data/app/~~abc==/dev.applewatchandroid.bridge-xyz==/base.apk"));
+        assertFalse(
+                RootAndroidAlarmControl.isTrustedApkClasspath(
+                        "/system/priv-app/../local/tmp/evil.apk"));
+        assertFalse(RootAndroidAlarmControl.isTrustedApkClasspath("/data/local/tmp/evil.apk"));
     }
 
     @Test

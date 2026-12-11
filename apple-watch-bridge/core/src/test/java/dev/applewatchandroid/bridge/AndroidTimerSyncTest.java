@@ -81,6 +81,13 @@ public final class AndroidTimerSyncTest {
                                                         "component",
                                                         "other/app")));
         assertFalse(OperationalCommandPolicy.isAllowed(smuggled));
+        var googleArgs =
+                AndroidTimerControlCodec.arguments(create, "0", "com.google.android.deskclock");
+        assertTrue(googleArgs.contains("com.google.android.deskclock"));
+        assertTrue(googleArgs.contains("android.intent.action.SET_TIMER"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> AndroidTimerControlCodec.arguments(create, "0", "com.evil.clock"));
     }
 
     @Test

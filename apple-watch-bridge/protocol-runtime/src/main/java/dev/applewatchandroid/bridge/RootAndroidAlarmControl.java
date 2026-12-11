@@ -36,7 +36,7 @@ final class RootAndroidAlarmControl {
                 throw new IllegalStateException("Alarm adapter requires the owner user");
             input = AndroidAlarmCodec.encode(AndroidAlarmCodec.parseCommand(request.command()));
             String cp = System.getProperty("java.class.path");
-            if (cp == null || !cp.matches("/data/app/[A-Za-z0-9_~=/.-]+/base\\.apk"))
+            if (!isTrustedApkClasspath(cp))
                 throw new IllegalStateException("Alarm helper unavailable");
             ProcessBuilder builder =
                     new ProcessBuilder(
@@ -81,6 +81,13 @@ final class RootAndroidAlarmControl {
             if (output != null) Arrays.fill(output, (byte) 0);
             if (result != null) Arrays.fill(result, (byte) 0);
         }
+    }
+
+    static boolean isTrustedApkClasspath(String cp) {
+        return cp != null
+                && !cp.contains("..")
+                && cp.matches(
+                        "/(?:data/app|(?:system|product|system_ext)/(?:priv-)?app)/[A-Za-z0-9_~=/.-]+\\.apk");
     }
 
     private static void publish(BridgeCommandCodec.Request request, byte[] result) {

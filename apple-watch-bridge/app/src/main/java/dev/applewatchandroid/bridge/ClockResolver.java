@@ -7,11 +7,13 @@ import java.util.*;
 
 final class ClockResolver extends ContentResolver {
     private final IBinder broker;
+    private final String sessionToken;
     private final Map<String, IContentProvider> providers = new HashMap<>();
 
-    ClockResolver(Context owner, IBinder broker) {
+    ClockResolver(Context owner, IBinder broker, String sessionToken) {
         super(owner);
         this.broker = broker;
+        this.sessionToken = sessionToken;
     }
 
     protected synchronized IContentProvider acquireProvider(Context context, String name) {
@@ -20,6 +22,7 @@ final class ClockResolver extends ContentResolver {
             if (provider != null) return provider;
             Parcel request = Parcel.obtain(), reply = Parcel.obtain();
             try {
+                request.writeString(sessionToken);
                 request.writeString(name);
                 if (!broker.transact(1, request, reply, 0))
                     throw new IllegalStateException("Provider acquisition rejected");

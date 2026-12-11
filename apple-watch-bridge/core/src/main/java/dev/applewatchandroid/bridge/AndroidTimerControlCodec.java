@@ -81,16 +81,45 @@ final class AndroidTimerControlCodec {
     }
 
     static List<String> arguments(Request request, String user) {
+        return arguments(request, user, "com.android.deskclock");
+    }
+
+    static List<String> arguments(Request request, String user, String clockPackage) {
         if (user == null || !user.matches("0|[1-9][0-9]{0,8}")) throw invalid();
-        if (request.action() == Action.CREATE)
+        if (!"com.android.deskclock".equals(clockPackage)
+                && !"com.google.android.deskclock".equals(clockPackage)) {
+            throw invalid();
+        }
+        if (request.action() == Action.CREATE) {
+            if ("com.android.deskclock".equals(clockPackage)) {
+                return List.of(
+                        "/system/bin/am",
+                        "start",
+                        "--user",
+                        user,
+                        "--activity-no-animation",
+                        "-n",
+                        "com.android.deskclock/.HandleSetAlarmApiCalls",
+                        "-a",
+                        "android.intent.action.SET_TIMER",
+                        "--ei",
+                        "android.intent.extra.alarm.LENGTH",
+                        Integer.toString(request.seconds()),
+                        "--es",
+                        "android.intent.extra.alarm.MESSAGE",
+                        request.label(),
+                        "--ez",
+                        "android.intent.extra.alarm.SKIP_UI",
+                        "true");
+            }
             return List.of(
                     "/system/bin/am",
                     "start",
                     "--user",
                     user,
                     "--activity-no-animation",
-                    "-n",
-                    "com.android.deskclock/.HandleSetAlarmApiCalls",
+                    "-p",
+                    clockPackage,
                     "-a",
                     "android.intent.action.SET_TIMER",
                     "--ei",
@@ -102,13 +131,14 @@ final class AndroidTimerControlCodec {
                     "--ez",
                     "android.intent.extra.alarm.SKIP_UI",
                     "true");
+        }
         return List.of(
                 "/system/bin/am",
                 "startservice",
                 "--user",
                 user,
                 "-n",
-                "com.android.deskclock/.timer.TimerService",
+                clockPackage + "/com.android.deskclock.timer.TimerService",
                 "-a",
                 "com.android.deskclock.action."
                         + switch (request.action()) {

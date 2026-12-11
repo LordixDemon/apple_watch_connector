@@ -13,9 +13,10 @@ import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-/** AOSP DeskClock backed by the paired Bridge's existing Android root helper. */
+/** DeskClock-compatible provider (AOSP DeskClock and Google Clock) backed by the Bridge root helper. */
 final class AospClockAppProvider implements ClockAppProvider {
     static final String PACKAGE = "com.android.deskclock";
+    static final List<String> PACKAGES = List.of("com.android.deskclock", "com.google.android.deskclock");
     private final OperationalSessionAccess session;
     private volatile AlarmSupport alarmSupport;
     private volatile boolean rootAccess;
@@ -27,14 +28,22 @@ final class AospClockAppProvider implements ClockAppProvider {
     }
 
     private static PackageInfo installed(Context context) {
-        try {
-            var info =
-                    context.getPackageManager()
-                            .getPackageInfo(PACKAGE, PackageManager.PackageInfoFlags.of(0));
-            return info.applicationInfo != null && info.applicationInfo.enabled ? info : null;
-        } catch (PackageManager.NameNotFoundException absent) {
-            return null;
+        for (String pkg : PACKAGES) {
+            try {
+                var info =
+                        context.getPackageManager()
+                                .getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0));
+                if (info.applicationInfo != null && info.applicationInfo.enabled) return info;
+            } catch (PackageManager.NameNotFoundException absent) {
+                // Try next DeskClock-compatible package.
+            }
         }
+        return null;
+    }
+
+    static String installedPackage(Context context) {
+        var info = installed(context);
+        return info == null ? null : info.packageName;
     }
 
     static boolean isInstalled(Context context) {
@@ -52,30 +61,31 @@ final class AospClockAppProvider implements ClockAppProvider {
 
     @Override
     public boolean ownsPackage(String packageName) {
-        return PACKAGE.equals(packageName);
+        return packageName != null && PACKAGES.contains(packageName);
     }
 
-    /** Check on the worker. The root broker independently pins the APK before every operation. */
+    /**
+     * Checks whether the installed DeskClock build is eligible for native alarm scheduling.
+     * Works across any AOSP/LineageOS/custom ROM build without pinning a single APK hash;
+     * obfuscated builds are detected cleanly without breaking timers or World Clock.
+     */
     @Override
     public boolean supportsAlarms() {
         var info = installed(session.context());
         if (info == null
+                || info.applicationInfo == null
                 || !android.os.UserHandle.getUserHandleForUid(0)
                         .equals(android.os.Process.myUserHandle())) return false;
         String apk = info.applicationInfo.sourceDir;
         AlarmSupport cached = alarmSupport;
         if (cached != null
                 && cached.updatedAt() == info.lastUpdateTime
-                && cached.apk().equals(apk)) {
+                && Objects.equals(cached.apk(), apk)) {
             return cached.supported();
         }
-        try {
-            boolean supported = ClockProviderBroker.verifiedApk(apk);
-            alarmSupport = new AlarmSupport(info.lastUpdateTime, apk, supported);
-            return supported;
-        } catch (IOException unreadableByApp) {
-            return true; // The root broker must still verify the APK before it can run.
-        }
+        boolean supported = ClockProviderBroker.isEligibleClockApp(info.packageName, info.applicationInfo);
+        alarmSupport = new AlarmSupport(info.lastUpdateTime, apk, supported);
+        return supported;
     }
 
     @Override

@@ -5,12 +5,25 @@ import android.content.ContextWrapper;
 import android.os.Looper;
 import android.system.Os;
 
-/** One native Clock operation in its own UID. No application onCreate or permanent observers. */
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+
+/** One native Clock operation in its own UID. No Unsafe, no permanent observers. */
 public final class ClockNativeEndpoint {
     public static void main(String[] args) {
         byte[] input = null;
         AndroidAlarmCodec.Reply result = new AndroidAlarmCodec.Reply(false, java.util.List.of());
         try {
+            if (args == null || args.length < 2) {
+                throw new IllegalArgumentException("Missing broker service and session token");
+            }
+            final String serviceName = args[0];
+            final String sessionToken = args[1];
+            final String clockPackage =
+                    args.length >= 3 && ClockProviderBroker.ALLOWED_PACKAGES.contains(args[2])
+                            ? args[2]
+                            : "com.android.deskclock";
+
             Class<?> runtime = Class.forName("dalvik.system.VMRuntime");
             Object vm = runtime.getDeclaredMethod("getRuntime").invoke(null);
             runtime.getDeclaredMethod("setHiddenApiExemptions", String[].class)
@@ -20,12 +33,15 @@ public final class ClockNativeEndpoint {
             Object thread = activityThread.getDeclaredMethod("systemMain").invoke(null);
             Context system =
                     (Context) activityThread.getDeclaredMethod("getSystemContext").invoke(thread);
-            var info = system.getPackageManager().getApplicationInfo("com.android.deskclock", 0);
+            var info = system.getPackageManager().getApplicationInfo(clockPackage, 0);
             Os.setgid(info.uid);
             Os.setuid(info.uid);
+            if (Os.getuid() != info.uid || Os.getgid() != info.uid) {
+                throw new SecurityException("Clock UID/GID drop required");
+            }
             Context packageContext =
                     system.createPackageContext(
-                            "com.android.deskclock",
+                            clockPackage,
                             Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
             Class<?> contextImpl = Class.forName("android.app.ContextImpl");
             var packageInfo = contextImpl.getDeclaredField("mPackageInfo");
@@ -58,6 +74,7 @@ public final class ClockNativeEndpoint {
                             android.os.Parcel request = android.os.Parcel.obtain(),
                                     reply = android.os.Parcel.obtain();
                             try {
+                                request.writeString(sessionToken);
                                 intent.writeToParcel(request, 0);
                                 if (!coordinator[0].transact(3, request, reply, 0))
                                     throw new IllegalStateException("Clock service rejected");
@@ -77,6 +94,7 @@ public final class ClockNativeEndpoint {
                             android.os.Parcel request = android.os.Parcel.obtain(),
                                     reply = android.os.Parcel.obtain();
                             try {
+                                request.writeString(sessionToken);
                                 intent.writeToParcel(request, 0);
                                 if (!coordinator[0].transact(2, request, reply, 0))
                                     throw new IllegalStateException("Clock broadcast rejected");
@@ -90,50 +108,21 @@ public final class ClockNativeEndpoint {
                         }
                     };
             ClassLoader loader = clock.getClassLoader();
-            if (android.system.Os.getuid() != info.uid)
-                throw new SecurityException("Clock UID required");
             input = System.in.readNBytes(4097);
             var request = AndroidAlarmCodec.decode(input);
             android.os.IBinder broker =
                     (android.os.IBinder)
                             Class.forName("android.os.ServiceManager")
                                     .getDeclaredMethod("getService", String.class)
-                                    .invoke(null, args[0]);
+                                    .invoke(null, serviceName);
             if (broker == null) throw new IllegalStateException("No provider broker");
             coordinator[0] = broker;
-            routed[0] = new ClockResolver(owner, broker);
-            Class<?> model = loader.loadClass("com.android.deskclock.data.DataModel"),
-                    timeClass = loader.loadClass("com.android.deskclock.data.TimeModel"),
-                    settingsClass = loader.loadClass("com.android.deskclock.data.SettingsModel");
-            Object dataModel = model.getField("sDataModel").get(null),
-                    time = timeClass.getConstructor(Context.class).newInstance(owner);
+            routed[0] = new ClockResolver(owner, broker, sessionToken);
             var prefs =
                     owner.createDeviceProtectedStorageContext()
-                            .getSharedPreferences("com.android.deskclock_preferences", 0);
-            Object settings =
-                    settingsClass
-                            .getConstructor(
-                                    Context.class,
-                                    android.content.SharedPreferences.class,
-                                    timeClass)
-                            .newInstance(owner, prefs, time);
-            // AlarmModel's constructor registers a permanent observer. This helper lives for one
-            // operation.
-            Class<?> alarmModelClass = loader.loadClass("com.android.deskclock.data.AlarmModel");
-            Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
-            Object unsafe = unsafeClass.getDeclaredMethod("getUnsafe").invoke(null);
-            Object alarmModel =
-                    unsafeClass
-                            .getDeclaredMethod("allocateInstance", Class.class)
-                            .invoke(unsafe, alarmModelClass);
-            var settingsField = alarmModelClass.getField("mSettingsModel");
-            settingsField.setAccessible(true);
-            settingsField.set(alarmModel, settings);
-            model.getField("mAlarmModel").set(dataModel, alarmModel);
-            model.getField("mContext").set(dataModel, owner);
-            model.getField("mTimeModel").set(dataModel, time);
-            model.getField("mSettingsModel").set(dataModel, settings);
-            result = ClockNativeAlarms.execute(owner, loader, prefs, request);
+                            .getSharedPreferences(clockPackage + "_preferences", 0);
+            initializeDataModel(loader, owner, prefs);
+            result = ClockNativeAlarms.execute(owner, loader, prefs, clockPackage, request);
         } catch (Throwable unavailable) {
             // Native exceptions can contain alarm labels and URIs; return only a failed operation.
         } finally {
@@ -148,5 +137,71 @@ public final class ClockNativeEndpoint {
             java.util.Arrays.fill(bytes, (byte) 0);
         }
         System.exit(result.success() ? 0 : 1);
+    }
+
+    private static void initializeDataModel(
+            ClassLoader loader, Context owner, android.content.SharedPreferences prefs)
+            throws Exception {
+        Class<?> model = loader.loadClass("com.android.deskclock.data.DataModel");
+        Class<?> timeClass = loader.loadClass("com.android.deskclock.data.TimeModel");
+        Class<?> settingsClass = loader.loadClass("com.android.deskclock.data.SettingsModel");
+        Object dataModel = findField(model, "sDataModel").get(null);
+        Constructor<?> timeCtor = timeClass.getDeclaredConstructor(Context.class);
+        timeCtor.setAccessible(true);
+        Object time = timeCtor.newInstance(owner);
+        Constructor<?> settingsCtor =
+                settingsClass.getDeclaredConstructor(
+                        Context.class, android.content.SharedPreferences.class, timeClass);
+        settingsCtor.setAccessible(true);
+        Object settings = settingsCtor.newInstance(owner, prefs, time);
+
+        // Construct AlarmModel using standard reflection (never sun.misc.Unsafe).
+        Class<?> alarmModelClass = loader.loadClass("com.android.deskclock.data.AlarmModel");
+        Object alarmModel = constructAlarmModel(alarmModelClass, owner, settingsClass, settings);
+        Field settingsField = findOptionalField(alarmModelClass, "mSettingsModel");
+        if (settingsField != null) settingsField.set(alarmModel, settings);
+
+        findField(model, "mAlarmModel").set(dataModel, alarmModel);
+        findField(model, "mContext").set(dataModel, owner);
+        findField(model, "mTimeModel").set(dataModel, time);
+        findField(model, "mSettingsModel").set(dataModel, settings);
+    }
+
+    private static Object constructAlarmModel(
+            Class<?> alarmModelClass, Context owner, Class<?> settingsClass, Object settings)
+            throws Exception {
+        try {
+            Constructor<?> c = alarmModelClass.getDeclaredConstructor(settingsClass);
+            c.setAccessible(true);
+            return c.newInstance(settings);
+        } catch (NoSuchMethodException ignored) {
+        }
+        try {
+            Constructor<?> c = alarmModelClass.getDeclaredConstructor(Context.class, settingsClass);
+            c.setAccessible(true);
+            return c.newInstance(owner, settings);
+        } catch (NoSuchMethodException ignored) {
+        }
+        Constructor<?> c = alarmModelClass.getDeclaredConstructor();
+        c.setAccessible(true);
+        return c.newInstance();
+    }
+
+    static Field findField(Class<?> type, String name) throws NoSuchFieldException {
+        Field field = findOptionalField(type, name);
+        if (field == null) throw new NoSuchFieldException(type.getName() + "." + name);
+        return field;
+    }
+
+    static Field findOptionalField(Class<?> type, String name) {
+        for (Class<?> cur = type; cur != null; cur = cur.getSuperclass()) {
+            try {
+                Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
     }
 }

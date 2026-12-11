@@ -97,9 +97,11 @@ final class AndroidTimerSync implements AutoCloseable {
             }
         if (expiring.isEmpty()) return false;
         try {
+            String clockPackage = AospClockAppProvider.installedPackage(context);
+            if (clockPackage == null) return false;
             var resources =
                     context.getPackageManager()
-                            .getResourcesForApplication(AospClockAppProvider.PACKAGE);
+                            .getResourcesForApplication(clockPackage);
             String expected;
             if (expiring.size() == 1 && !expiring.get(0).label().isEmpty())
                 expected = expiring.get(0).label();
@@ -108,7 +110,7 @@ final class AndroidTimerSync implements AutoCloseable {
                         resources.getIdentifier(
                                 expiring.size() == 1 ? "timer_times_up" : "timer_multi_times_up",
                                 "string",
-                                AospClockAppProvider.PACKAGE);
+                                clockPackage);
                 if (resource == 0) return false;
                 expected =
                         expiring.size() == 1
@@ -640,13 +642,15 @@ final class AndroidTimerSync implements AutoCloseable {
             }
             pending = new TimerMirrorLedger.Pending(sourcePhone, sourceWatch, "");
             ledger.pending = pending;
-            pending.before =
-                    pending.toWatch
-                            ? s.watch.keySet().stream().map(UUID::toString).toList()
-                            : s.phone.values().stream()
-                                    .filter(p -> p.state() != 4)
-                                    .map(p -> Integer.toString(p.id()))
-                                    .toList();
+            List<String> beforeIds = new ArrayList<>();
+            if (pending.toWatch) {
+                for (UUID id : s.watch.keySet()) beforeIds.add(id.toString());
+            } else {
+                for (var p : s.phone.values()) {
+                    if (p.state() != 4) beforeIds.add(Integer.toString(p.id()));
+                }
+            }
+            pending.before = beforeIds;
             pending.phase = TimerMirrorLedger.Phase.SENT;
             save();
             try {

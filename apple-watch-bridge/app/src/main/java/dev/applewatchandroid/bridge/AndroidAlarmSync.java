@@ -332,7 +332,9 @@ final class AndroidAlarmSync implements AutoCloseable {
         for (var link : ledger.links.values()) linked.add(link.watch());
         for (var w : state.watch.values())
             if (!w.firing() && !linked.contains(w.id())) {
-                prepare(false, w.id(), state.phone.keySet().stream().map(String::valueOf).toList());
+                List<String> phoneIds = new ArrayList<>(state.phone.size());
+                for (Long phoneId : state.phone.keySet()) phoneIds.add(String.valueOf(phoneId));
+                prepare(false, w.id(), phoneIds);
                 return finishCreation(state);
             }
         return null;
