@@ -51,6 +51,10 @@ public class VendorHalServiceResolverTest {
                 VendorHalServiceResolver.serviceFromInitRc(List.of(audio, legacy, QTI_RC), "1.1"));
         assertEquals("bt-1-0", VendorHalServiceResolver.serviceFromInitRc(List.of(audio, legacy), "1.1"));
         assertNull(VendorHalServiceResolver.serviceFromInitRc(List.of(audio), null));
+        assertTrue(VendorHalServiceResolver.declaresHidlVersion(List.of(audio, legacy, QTI_RC), "1.1"));
+        assertFalse(VendorHalServiceResolver.declaresHidlVersion(List.of(audio, legacy), "1.1"));
+        assertTrue(VendorHalServiceResolver.declaresHidlVersion(List.of(audio, legacy), "1.0"));
+        assertFalse(VendorHalServiceResolver.declaresHidlVersion(List.of(audio), "1.1"));
     }
 
     @Test public void rejectsNamesThatCouldEscapeASetpropOrShellArgument() {

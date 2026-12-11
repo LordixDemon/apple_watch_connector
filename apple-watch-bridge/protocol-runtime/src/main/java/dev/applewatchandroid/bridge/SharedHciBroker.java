@@ -94,6 +94,7 @@ final class SharedHciBroker implements BluetoothController.Callbacks,AutoCloseab
                 if(kind==0) {
                     var command=commands.offer(client,copy);requests.put(command,new Request(epochs[client.ordinal()],null));pump();
                 } else if(kind==1) {
+                    if(budget.isRecentlyDisconnected(client,copy))return; // Drop in-flight ACL after Disconnection_Complete.
                     if(!budget.claim(client,copy))throw new IllegalStateException("Logical HCI ACL quota exceeded");
                     physical.sendAclData(copy);
                 } else {
@@ -112,7 +113,7 @@ final class SharedHciBroker implements BluetoothController.Callbacks,AutoCloseab
         }
         var candidate=commands.peek(this::eligible);
         if(candidate!=null && candidate.client()==Client.WATCH && candidate.opcode()==0x200d && watchPreemptionError==0 &&
-                initiatorPhase==InitiatorPhase.NORMAL && events.initiatingClient()==Client.ANDROID && androidCreate!=null && androidCreate[3]==1) {
+                initiatorPhase==InitiatorPhase.NORMAL && events.initiatingClient()==Client.ANDROID && isBackgroundCreate(androidCreate)) {
             suspendedAndroidCreate=androidCreate.clone();initiatorPhase=InitiatorPhase.PAUSING_ANDROID;pausedWatchEpoch=epochs[Client.WATCH.ordinal()];
             internal(HciCodec.buildCommand(0x200e,new byte[0]),response-> {
                 if(responseStatus(response)!=0 && initiatorPhase==InitiatorPhase.PAUSING_ANDROID) {
@@ -150,6 +151,12 @@ final class SharedHciBroker implements BluetoothController.Callbacks,AutoCloseab
             if(client==Client.ANDROID && watchIdentity!=null && opcode==0x2029) {
                 Request held=requests.remove(command);commands.response(complete(opcode,0));
                 clearAndroidResolvingList(new ArrayList<>(androidResolvingList.values()),0,status->reply(client,held,complete(opcode,status)));
+                continue;
+            }
+            if(client==Client.ANDROID && watchIdentity!=null && opcode==0x202d && bytes.length==4 && bytes[3]==0) {
+                // Keep controller address resolution active for the reserved Watch resolving-list entry.
+                Request held=requests.remove(command);commands.response(complete(opcode,0));
+                reply(client,held,complete(opcode,0));
                 continue;
             }
             if(client!=null && opcode==HciCodec.OPCODE_RESET) {
@@ -211,7 +218,7 @@ final class SharedHciBroker implements BluetoothController.Callbacks,AutoCloseab
                 events.initiating(client,type,Arrays.copyOfRange(bytes,address,address+6));
                 initiatingCommand=command;
                 if(client==Client.ANDROID) { wipe(androidCreate);androidCreate=bytes.clone(); }
-                if(client==Client.ANDROID)System.out.println("SHARED ANDROID LE INITIATION: background="+(bytes[3]==1)+".");
+                if(client==Client.ANDROID)System.out.println("SHARED ANDROID LE INITIATION: background="+isBackgroundCreate(bytes)+".");
             }
             physical.sendHciCommand(bytes);return;
         }
@@ -439,6 +446,12 @@ final class SharedHciBroker implements BluetoothController.Callbacks,AutoCloseab
         });
     }
     private static boolean isCreate(int opcode) { return opcode==0x200d || opcode==0x2043; }
+    private static boolean isBackgroundCreate(byte[] command) {
+        if(command==null || command.length<3)return false;
+        int opcode=(command[0]&255)|((command[1]&255)<<8);
+        int filterPolicyIndex=opcode==0x200d?7:3;
+        return command.length>filterPolicyIndex && command[filterPolicyIndex]==1;
+    }
     private static boolean isStatus(int opcode) { return isCreate(opcode) || opcode==0x0406 || opcode==0x2019; }
     private static boolean globalWatchCommand(int opcode) {
         return opcode==0x2005 || opcode==0x2006 || opcode==0x2008 || opcode==0x2009 || opcode==0x200a ||

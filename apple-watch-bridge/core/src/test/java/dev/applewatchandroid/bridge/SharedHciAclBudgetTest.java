@@ -48,4 +48,17 @@ public class SharedHciAclBudgetTest {
         assertEquals(new SharedHciAclBudget.Completion(WATCH,1),budget.completed(1,10));
         assertEquals(new SharedHciAclBudget.Completion(ANDROID,3),budget.completed(700,3));
     }
+    @Test public void recentlyDisconnectedHandlesMatchOnlyPriorOwnerAndClearOnReuse() {
+        var budget=new SharedHciAclBudget(12,4);
+        budget.connected(ANDROID,5,false);
+        assertFalse(budget.isRecentlyDisconnected(ANDROID,packet(5)));
+        budget.disconnected(5);
+        assertTrue(budget.isRecentlyDisconnected(ANDROID,packet(5)));
+        assertFalse(budget.isRecentlyDisconnected(WATCH,packet(5)));
+        assertFalse(budget.isRecentlyDisconnected(ANDROID,packet(99)));
+        assertThrows(IllegalArgumentException.class,()->budget.isRecentlyDisconnected(ANDROID,new byte[]{5,0,9,0,0}));
+        budget.connected(WATCH,5,true);
+        assertFalse(budget.isRecentlyDisconnected(ANDROID,packet(5)));
+        assertFalse(budget.isRecentlyDisconnected(WATCH,packet(5)));
+    }
 }

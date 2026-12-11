@@ -111,7 +111,7 @@ public final class RootBluetoothSharedHost {
             throw new IllegalArgumentException("Invalid vendor HAL init service");
         String server="/system/bin/app_process /system/bin "+RootSharedHciServer.class.getName();
         String script="if [ -n \"$1\" ]; then "+server+" --vendor-service \"$1\"; else "+server+"; fi\n"
-                +"awc_status=$?\nif [ \"$awc_status\" -ge 128 ]; then\n"
+                +"awc_status=$?\nif [ \"$awc_status\" -ne 0 ] && [ \"$awc_status\" -ne "+EXIT_SHARED_UNAVAILABLE+" ]; then\n"
                 +"/system/bin/timeout 15 /system/bin/cmd bluetooth_manager disable\n"
                 +"/system/bin/timeout 15 /system/bin/cmd bluetooth_manager wait-for-state:STATE_OFF\n"
                 +"if [ -n \"$1\" ]; then /system/bin/setprop ctl.restart \"$1\"; fi\n"
@@ -143,11 +143,42 @@ public final class RootBluetoothSharedHost {
             if(ready==null)return false;
             if(ready.type()!=SharedHciWire.READY || ready.bytes().length!=12)throw new IOException("Shared-HCI server protocol mismatch");
             ByteBuffer metadata=ByteBuffer.wrap(ready.bytes());
-            if(metadata.getInt()!=SharedHciWire.VERSION || metadata.getInt()!=0)throw new IOException("Shared-HCI server belongs to another saved pair");
-            if(metadata.getInt()!=SharedHciWire.IMPLEMENTATION) {
-                SharedHciWire.write(output,SharedHciWire.SHUTDOWN,new byte[0]);throw new IOException("Shared-HCI backend restart requested for new implementation");
+            int version=metadata.getInt(),status=metadata.getInt(),implementation=metadata.getInt();
+            if(version!=SharedHciWire.VERSION)throw new IOException("Shared-HCI server version mismatch");
+            if(status==2) {
+                requestAdminShutdown();
+                if(waitForServerExit(10_000L))return false;
+                throw new IOException("Shared-HCI server belongs to another saved pair and did not stop");
+            }
+            if(status!=0)throw new IOException("Shared-HCI server rejected control session status="+status);
+            if(implementation!=SharedHciWire.IMPLEMENTATION) {
+                SharedHciWire.write(output,SharedHciWire.SHUTDOWN,new byte[0]);
+                if(waitForServerExit(10_000L))return false;
+                throw new IOException("Shared-HCI backend restart requested for new implementation");
             }
             return true;
         }
+    }
+    private static void requestAdminShutdown() {
+        try(var socket=new LocalSocket()) {
+            socket.connect(new LocalSocketAddress(SharedHciWire.SOCKET,LocalSocketAddress.Namespace.ABSTRACT));
+            if(socket.getPeerCredentials().getUid()!=0)return;
+            socket.setSoTimeout(2000);
+            var output=new DataOutputStream(socket.getOutputStream());
+            byte[] hello=ByteBuffer.allocate(40).putInt(SharedHciWire.VERSION).putInt(SharedHciWire.ADMIN).array();
+            SharedHciWire.write(output,SharedHciWire.HELLO,hello);
+            var ready=SharedHciWire.read(new DataInputStream(socket.getInputStream()));
+            if(ready!=null && ready.type()==SharedHciWire.READY)SharedHciWire.write(output,SharedHciWire.SHUTDOWN,new byte[0]);
+        } catch(IOException ignored) { }
+    }
+    private static boolean waitForServerExit(long timeoutMs) {
+        long deadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while(System.nanoTime()<deadline) {
+            try(var probe=new LocalSocket()) {
+                probe.connect(new LocalSocketAddress(SharedHciWire.SOCKET,LocalSocketAddress.Namespace.ABSTRACT));
+            } catch(IOException stopped) { return true; }
+            try { Thread.sleep(200); } catch(InterruptedException interrupted) { Thread.currentThread().interrupt();return false; }
+        }
+        return false;
     }
 }

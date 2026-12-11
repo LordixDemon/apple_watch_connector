@@ -12,6 +12,10 @@ public class HwBlob {
         throw new RuntimeException("Stub!");
     }
 
+    public final void putInt64(long offset, long x) {
+        throw new RuntimeException("Stub!");
+    }
+
     public final void putBool(long offset, boolean x) {
         throw new RuntimeException("Stub!");
     }

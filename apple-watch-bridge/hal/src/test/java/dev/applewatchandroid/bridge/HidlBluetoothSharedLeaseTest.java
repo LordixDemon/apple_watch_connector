@@ -78,7 +78,26 @@ public final class HidlBluetoothSharedLeaseTest {
         assertEquals("vendor.bluetooth-1-1-qti", command.get(command.size() - 1));
         assertFalse(command.get(3).contains("vendor.bluetooth-1-1-qti"));
         assertTrue(command.get(3).contains("ctl.restart \"$1\""));
+        assertTrue(command.get(3).contains("\"$awc_status\" -ne 0"));
+        assertTrue(command.get(3).contains("\"$awc_status\" -ne 4"));
         assertEquals(5, RootBluetoothSharedHost.supervisorCommand(null).size());
         assertThrows(IllegalArgumentException.class, () -> RootBluetoothSharedHost.supervisorCommand("x;reboot"));
+    }
+
+    @Test public void sharedProbeRefusesHidl10OnlyAndUnresolvedVendorServiceButAllowsHidl11Recovery() {
+        var hidl10Only = new HciBackendPolicy.Facts(false, true, false, true, HciBackendPolicy.Override.AUTO, false);
+        assertNotNull(HciBackendProbe.sharedRefusal(hidl10Only, "bt-1-0", true));
+        assertTrue(HciBackendProbe.sharedRefusal(hidl10Only, "bt-1-0", false).contains("@1.1"));
+
+        var hidl11Live = new HciBackendPolicy.Facts(false, true, true, true, HciBackendPolicy.Override.AUTO, false);
+        assertNull(HciBackendProbe.sharedRefusal(hidl11Live, "vendor.bluetooth-1-1-qti", false));
+        assertNotNull(HciBackendProbe.sharedRefusal(hidl11Live, null, true));
+
+        var crashedProxy = new HciBackendPolicy.Facts(false, false, false, true, HciBackendPolicy.Override.AUTO, false);
+        assertNull(HciBackendProbe.sharedRefusal(crashedProxy, "vendor.bluetooth-1-1-qti", true));
+        assertNotNull(HciBackendProbe.sharedRefusal(crashedProxy, "vendor.bluetooth-1-1-qti", false));
+
+        var aidlDevice = new HciBackendPolicy.Facts(true, false, false, true, HciBackendPolicy.Override.AUTO, false);
+        assertNotNull(HciBackendProbe.sharedRefusal(aidlDevice, "vendor.bluetooth-aidl", true));
     }
 }

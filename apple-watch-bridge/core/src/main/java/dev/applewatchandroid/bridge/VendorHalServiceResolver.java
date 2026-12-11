@@ -107,6 +107,24 @@ final class VendorHalServiceResolver {
         return fallback;
     }
 
+    /** True only when an init {@code .rc} service stanza explicitly declares a Bluetooth HCI HAL binary for {@code version}. */
+    static boolean declaresHidlVersion(List<String> rcFiles, String version) {
+        if (rcFiles == null || version == null) return false;
+        for (String text : rcFiles) {
+            if (text == null) continue;
+            Matcher matcher = RC_SERVICE.matcher(text);
+            while (matcher.find()) {
+                String name = matcher.group(1);
+                String binary = matcher.group(2);
+                if (isValidServiceName(name) && isBluetoothHciHalBinary(binary)
+                        && version.equals(hidlVersion(binary))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** First non-comment line of an override file, validated; null when absent or invalid. */
     static String overrideName(String fileText) {
         if (fileText == null) return null;

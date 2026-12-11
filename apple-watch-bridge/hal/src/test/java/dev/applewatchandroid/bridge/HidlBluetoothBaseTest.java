@@ -36,4 +36,14 @@ public class HidlBluetoothBaseTest {
             verify(reply).writeBuffer(header);verify(reply).send();
         }
     }
+    @Test public void getDebugInfoEncodesA24ByteHidlDebugInfoStructBlob() {
+        try(var blobs=mockConstruction(HwBlob.class)) {
+            var reply=mock(HwParcel.class);
+            assertTrue(HidlBluetoothBase.dispatch(HidlBluetoothBase.Endpoint.HCI_11,257049926,mock(HwParcel.class),reply));
+            assertEquals(1,blobs.constructed().size());
+            var info=blobs.constructed().get(0);
+            verify(info).putInt32(0,-1);verify(info).putInt64(8,0L);verify(info).putInt32(16,0);
+            verify(reply).writeBuffer(info);verify(reply).send();
+        }
+    }
 }

@@ -39,7 +39,11 @@ final class HidlBluetoothBase {
                 for(int i=0;i<endpoint.hashes.size();i++)hashes.putInt8Array(i*32L,hex(endpoint.hashes.get(i)));
                 header.putBlob(0,hashes);reply.writeBuffer(header);
             }
-            case 257049926 -> { reply.writeInt32(-1);reply.writeInt64(0);reply.writeInt32(0); }
+            case 257049926 -> {
+                HwBlob info=new HwBlob(24);
+                info.putInt32(0,-1);info.putInt64(8,0L);info.putInt32(16,0);
+                reply.writeBuffer(info);
+            }
             default -> { } // debug and ping have no return values.
         }
         reply.send();return true;

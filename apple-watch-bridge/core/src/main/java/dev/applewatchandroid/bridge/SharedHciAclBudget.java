@@ -1,11 +1,14 @@
 package dev.applewatchandroid.bridge;
 
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** ACL accounting for Android and Watch sharing one controller; never sees L2CAP contents. */
 final class SharedHciAclBudget {
+    private static final int MAX_RECENTLY_DISCONNECTED = 64;
     enum Client { ANDROID, WATCH }
     record Completion(Client client,int packets) { }
     private static final class Link {
@@ -18,6 +21,7 @@ final class SharedHciAclBudget {
     private final int[] watchShares;
     private final int[][] outstanding=new int[2][2];
     private final Map<Integer,Link> links=new HashMap<>();
+    private final Map<Integer,Client> recentlyDisconnected=new LinkedHashMap<>();
 
     SharedHciAclBudget(int classicPackets,int lePackets) {
         int shared=lePackets==0?classicPackets:lePackets;
@@ -38,13 +42,22 @@ final class SharedHciAclBudget {
             if(old.client!=client || old.pool!=pool)throw new IllegalArgumentException("HCI handle already owned");
             return;
         }
+        recentlyDisconnected.remove(handle);
         links.put(handle,new Link(client,pool));
+    }
+    static int validatedAclHandle(byte[] acl) {
+        if(acl==null || acl.length<4 || ((acl[2]&255)|((acl[3]&255)<<8))!=acl.length-4)
+            throw new IllegalArgumentException("Invalid shared HCI ACL length");
+        return ((acl[0]&255)|((acl[1]&255)<<8))&0xfff;
+    }
+    /** True when an in-flight ACL packet arrives for a handle that {@code client} just owned before disconnect. */
+    boolean isRecentlyDisconnected(Client client,byte[] acl) {
+        int handle=validatedAclHandle(acl);
+        return !links.containsKey(handle) && recentlyDisconnected.get(handle)==client;
     }
     /** False leaves the packet queued by its sender; no packet or payload is retained here. */
     boolean claim(Client client,byte[] acl) {
-        if(acl==null || acl.length<4 || ((acl[2]&255)|((acl[3]&255)<<8))!=acl.length-4)
-            throw new IllegalArgumentException("Invalid shared HCI ACL length");
-        int handle=((acl[0]&255)|((acl[1]&255)<<8))&0xfff;
+        int handle=validatedAclHandle(acl);
         Link link=links.get(handle);
         if(link==null || link.client!=client)throw new IllegalArgumentException("Foreign HCI ACL handle");
         int[] used=outstanding[client.ordinal()];
@@ -63,8 +76,21 @@ final class SharedHciAclBudget {
     }
     void disconnected(int handle) {
         Link link=links.remove(handle);
-        if(link!=null)outstanding[link.client.ordinal()][link.pool]-=link.packets;
+        if(link!=null) {
+            outstanding[link.client.ordinal()][link.pool]-=link.packets;
+            recentlyDisconnected.remove(handle);
+            if(recentlyDisconnected.size()>=MAX_RECENTLY_DISCONNECTED) {
+                recentlyDisconnected.remove(recentlyDisconnected.keySet().iterator().next());
+            }
+            recentlyDisconnected.put(handle,link.client);
+        }
     }
     Client client(int handle) { Link link=links.get(handle);return link==null?null:link.client; }
-    List<Integer> handles(Client client) { return links.entrySet().stream().filter(entry->entry.getValue().client==client).map(Map.Entry::getKey).toList(); }
+    List<Integer> handles(Client client) {
+        List<Integer> result=new ArrayList<>();
+        for(Map.Entry<Integer,Link> entry:links.entrySet()) {
+            if(entry.getValue().client==client)result.add(entry.getKey());
+        }
+        return result;
+    }
 }

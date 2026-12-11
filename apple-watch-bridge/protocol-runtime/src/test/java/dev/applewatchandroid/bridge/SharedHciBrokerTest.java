@@ -264,5 +264,44 @@ public class SharedHciBrokerTest {
         f.watch.sendAclData(acl(1));f.actor.drain();assertEquals(1,f.physical.acl.size());
         assertEquals(0,f.a.failed);assertEquals(0,f.w.failed);assertEquals(0,f.physical.closes);
     }
+    @Test public void lateInFlightAclAfterDisconnectIsDroppedWithoutDetachingAndroid() throws Exception {
+        var f=new Fixture(identity());connectWatch(f);
+        byte[] androidConnection=connected(2);androidConnection[6]=1;f.response(androidConnection);
+        f.response(new byte[]{5,4,0,2,0,0x13});
+        f.android.sendAclData(acl(2));f.actor.drain();
+        assertEquals(0,f.a.failed);assertEquals(0,f.w.failed);assertEquals(0,f.physical.acl.size());
+        assertEquals(0,f.physical.closes);
+        f.watch.sendAclData(acl(2));f.actor.drain();
+        assertEquals(1,f.w.failed);assertEquals(0,f.a.failed);
+    }
+    @Test public void androidDisablingAddressResolutionDoesNotBreakWatchPrivacyInitiation() throws Exception {
+        var f=new Fixture(identity());
+        f.android.sendHciCommand(HciCodec.buildCommand(0x202d,new byte[]{0}));f.actor.drain();
+        assertTrue(f.physical.commands.isEmpty());
+        assertArrayEquals(complete(0x202d),f.a.events.get(0));
+        connectWatch(f);
+        assertEquals(1,f.physical.commands.size());
+        assertEquals(0x43,f.physical.commands.get(0)[0]);
+        assertEquals(0,f.w.failed);assertEquals(0,f.a.failed);
+    }
+    @Test public void legacyLeCreateConnectionUsesByteSevenForInitiatorFilterPolicy() throws Exception {
+        var f=new Fixture(identity());
+        byte[] foregroundWithScanIntervalLowByteOne=new byte[25];
+        foregroundWithScanIntervalLowByteOne[0]=1; // LE_Scan_Interval LSB == 1 (NOT filter policy!)
+        foregroundWithScanIntervalLowByteOne[4]=0; // Initiator_Filter_Policy == 0 (foreground)
+        f.android.sendHciCommand(HciCodec.buildCommand(0x200d,foregroundWithScanIntervalLowByteOne));f.actor.drain();
+        f.response(status(0x200d,0));
+        requestWatch(f);
+        assertEquals(1,f.physical.commands.size()); // Must NOT preempt foreground legacy 0x200d!
+        assertArrayEquals(status(0x200d,0x0c),f.w.events.get(0));
+        f.response(failure(2));
+
+        byte[] legacyBackground=new byte[25];
+        legacyBackground[0]=0x60;legacyBackground[4]=1; // Initiator_Filter_Policy == 1 (background) at cmd[7]
+        f.android.sendHciCommand(HciCodec.buildCommand(0x200d,legacyBackground));f.actor.drain();
+        f.response(status(0x200d,0));
+        requestWatch(f);
+        assertArrayEquals(command(0x200e),f.physical.commands.get(2)); // Background legacy 0x200d IS paused for Watch.
+    }
 
 }

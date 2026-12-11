@@ -120,19 +120,20 @@ public final class RootSharedHciServer {
                 // Exclusive mode may have asked us to stop after the owner turned Android Bluetooth off.
                 boolean androidWasOn=bluetoothOn();
                 closing.set(true);socket.close();for(Session session:sessions)session.close();
-                bluetooth(false);
-                restore(manager,original);registered=false;
+                restoreVendorRegistration(manager,original,vendorService);registered=false;
                 broker.close();actor.shutdown();actor.awaitTermination(5,TimeUnit.SECONDS);
-                initialized=false;if(androidWasOn)bluetooth(true);radioChanged=false;
+                initialized=false;if(androidWasOn) { try { bluetooth(true); } catch(Exception ignored) { } }
+                radioChanged=false;
                 try { Runtime.getRuntime().removeShutdownHook(shutdown); } catch(IllegalStateException alreadyStopping) { }
             } finally {
                 closing.set(true);if(socket!=null)try { socket.close(); } catch(IOException ignored) { }
                 for(Session session:sessions)session.close();
-                if(registered) { bluetooth(false);restore(manager,original); }
-                if(broker!=null && !actor.isShutdown()) { broker.close();actor.shutdown();actor.awaitTermination(5,TimeUnit.SECONDS); }
-                else if(broker==null) { actor.shutdown();identity.close(); }
-                if(initialized && physical!=null)physical.close();
-                if(radioChanged)bluetooth(true);
+                if(registered) { restoreVendorRegistration(manager,original,vendorService);registered=false; }
+                if(broker!=null && !actor.isShutdown()) {
+                    try { broker.close();actor.shutdown();actor.awaitTermination(5,TimeUnit.SECONDS); } catch(Exception ignored) { }
+                } else if(broker==null) { actor.shutdown();identity.close(); }
+                if(initialized && physical!=null) { try { physical.close(); } catch(Exception ignored) { } }
+                if(radioChanged) { try { bluetooth(true); } catch(Exception ignored) { } }
                 Arrays.fill(fingerprint,(byte)0);
             }
         } finally { cleaned.countDown(); }
@@ -245,6 +246,18 @@ public final class RootSharedHciServer {
         Process process=new ProcessBuilder(args).redirectErrorStream(true).start();
         if(!process.waitFor(15,TimeUnit.SECONDS)) { process.destroyForcibly();throw new IOException("Bluetooth state command timeout"); }
         if(process.exitValue()!=0)throw new IOException("Bluetooth state command failed");
+    }
+    private static void restoreVendorRegistration(IHwBinder manager,IHwBinder original,String vendorService) {
+        try { bluetooth(false); } catch(Exception ignored) { }
+        boolean restored=false;
+        if(manager!=null && original!=null) {
+            try { restore(manager,original);restored=true; } catch(Exception ignored) { }
+        }
+        if(!restored && vendorService!=null) {
+            try { command("/system/bin/setprop","ctl.restart",vendorService);Thread.sleep(1000); }
+            catch(InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            catch(Exception ignored) { }
+        }
     }
     private static void restore(IHwBinder manager,IHwBinder original) throws Exception {
         HwParcel request=new HwParcel(),reply=new HwParcel();

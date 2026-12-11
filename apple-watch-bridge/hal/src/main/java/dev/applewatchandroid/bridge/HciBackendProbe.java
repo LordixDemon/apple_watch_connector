@@ -55,17 +55,35 @@ final class HciBackendProbe {
     }
 
     /**
-     * Null when the shared HIDL 1.1 backend may start. A proxy that died
-     * abnormally leaves no 1.1 registration until its vendor service restarts,
-     * so a resolved vendor init service stands in for the registration here;
-     * the server re-checks the real registration after that restart.
+     * Null when the shared HIDL 1.1 backend may start.
+     *
+     * <p>A resolved vendor init service is always required so an abnormal exit
+     * or failed restore can recover Bluetooth via {@code ctl.restart}. A proxy
+     * that died abnormally leaves neither HIDL 1.0 nor HIDL 1.1 registered;
+     * only in that case (never when HIDL 1.0 is registered without 1.1) and
+     * only when init {@code .rc} explicitly declares an {@code @1.1} HAL
+     * binary or the owner supplied a {@code vendor-hal-service} override does
+     * the probe admit crashed-proxy recovery.</p>
      */
     static String sharedRefusal(HciBackendPolicy.Facts facts, String vendorService) {
-        if (!facts.hidl11() && vendorService != null) {
-            facts = new HciBackendPolicy.Facts(facts.aidlDeclared(), true, true, facts.root(),
+        return sharedRefusal(facts, vendorService, isHidl11RecoveryEligible());
+    }
+
+    static String sharedRefusal(HciBackendPolicy.Facts facts, String vendorService, boolean hidl11RecoveryEligible) {
+        if (vendorService == null) {
+            String base = HciBackendPolicy.sharedRefusal(facts);
+            return base != null ? base : "Shared HCI requires a resolved vendor HAL init service for safe recovery";
+        }
+        if (!facts.aidlDeclared() && !facts.hidl10() && !facts.hidl11() && hidl11RecoveryEligible) {
+            facts = new HciBackendPolicy.Facts(false, true, true, facts.root(),
                     facts.override(), facts.forceAdmission());
         }
         return HciBackendPolicy.sharedRefusal(facts);
+    }
+
+    private static boolean isHidl11RecoveryEligible() {
+        if (VendorHalServiceResolver.overrideName(readSmall(SERVICE_OVERRIDE)) != null) return true;
+        return VendorHalServiceResolver.declaresHidlVersion(readBluetoothInitRcFiles(), "1.1");
     }
 
     /**
@@ -82,6 +100,10 @@ final class HciBackendProbe {
             String byPid = VendorHalServiceResolver.serviceForPid(getprop(), pid);
             if (byPid != null) return byPid;
         }
+        return VendorHalServiceResolver.serviceFromInitRc(readBluetoothInitRcFiles(), "1.1");
+    }
+
+    private static List<String> readBluetoothInitRcFiles() {
         List<String> rc = new ArrayList<>();
         for (String directory : INIT_DIRECTORIES) {
             File[] files = new File(directory).listFiles((dir, name) -> name.endsWith(".rc"));
@@ -92,7 +114,7 @@ final class HciBackendProbe {
                 if (text != null && text.contains("android.hardware.bluetooth")) rc.add(text);
             }
         }
-        return VendorHalServiceResolver.serviceFromInitRc(rc, "1.1");
+        return rc;
     }
 
     /** Pid of the first process whose argv[0] is a Bluetooth HCI HAL server, or -1. */
