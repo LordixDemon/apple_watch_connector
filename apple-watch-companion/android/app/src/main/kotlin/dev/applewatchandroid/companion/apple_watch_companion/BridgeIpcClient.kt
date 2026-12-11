@@ -96,7 +96,7 @@ internal class BridgeIpcClient(private val context: Context,
                     for (key in listOf("featureStatus", "receivingNumber")) {
                         data.getString(key)?.let { put(key, it) }
                     }
-                    for (key in listOf("callsAvailable", "callPhoneGranted", "contactsEnabled",
+                    for (key in listOf("callsEnabled", "callsAvailable", "callPhoneGranted", "contactsEnabled",
                             "callHistoryEnabled", "smsEnabled", "smsSendEnabled", "smsSendPermission")) {
                         if (data.containsKey(key)) put(key, data.getBoolean(key))
                     }
