@@ -13,6 +13,22 @@ public final class OperationalRequestTrackerTest {
     }
     private BridgeCommandCodec.Stage last() { return receipts.get(receipts.size()-1).stage(); }
 
+    @Test public void consumedMediaBurstCannotExhaustLedgerOrEvictAnOutstandingCommand() {
+        UUID epoch=tracker.newEpoch();var command=request(epoch,60000);
+        assertTrue(tracker.accept(command,0,()->true));
+        String payload=NowPlayingCodec.SNAPSHOT+Base64.getEncoder().encodeToString(NowPlayingCodec.State.empty().encode());
+        String result=NowPlayingCodec.RESULT+Base64.getEncoder().encodeToString(AppleBinaryPropertyList.encode(Map.of("success",true)));
+        for(int i=0;i<1000;i++) {
+            var snapshot=new BridgeCommandCodec.Request(UUID.randomUUID(),epoch,60000,i%2==0?payload:result);
+            assertTrue(tracker.accept(snapshot,1,()->true));tracker.mediaConsumed(snapshot);
+            assertEquals(BridgeCommandCodec.Stage.HAL_CONSUMED,last());
+        }
+        assertTrue(tracker.canSend(command,1));
+        assertFalse(tracker.accept(command,1,()->{fail("Duplicated outstanding command");return true;}));
+        assertThrows(IllegalArgumentException.class,()->tracker.mediaSuperseded(command));
+        assertTrue(tracker.canSend(command,1));
+    }
+
     @Test public void inventoryPayloadCorrelationOnlyCompletesMatchingLiveDiagnosticCommand() {
         UUID epoch = tracker.newEpoch();
         var inventory = new BridgeCommandCodec.Request(UUID.randomUUID(), epoch, 1000,

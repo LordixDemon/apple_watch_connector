@@ -252,6 +252,13 @@ final class ModernIdsOutputProcessor {
                         && event.command == IdsSocketPairCodec.COMMAND_DICTIONARY) {
                     byte[] dictionary = event.payload();
                     try {
+                        if (NowPlayingCodec.TOPIC.equals(event.topic) && runner.nowPlaying != null && runner.operationalSnapshotPublished) {
+                            try {
+                                runner.appServices.processNowPlaying(runner.nowPlaying.receive(dictionary, BridgeClock.elapsedRealtime()), remoteCid);
+                            } catch (IllegalArgumentException malformed) {
+                                log("NOW PLAYING ignored malformed envelope");
+                            }
+                        }
                         log("IDS DICTIONARY RX: topic=" + idsTopicLogLabel(event.topic)
                                 + " " + IdsCredentialsDiagnostics.describe(dictionary));
                     } finally { HalTransportSession.wipe(dictionary); }

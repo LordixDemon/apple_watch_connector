@@ -15,6 +15,92 @@ import static org.junit.Assert.assertTrue;
 
 public class BulletinDistributorCodecTest {
 
+    @Test public void modernImageFileMatchesNativeMetadataAndKeepsTextActions() throws Exception {
+        verifyImageTransfer(true);
+        verifyImageTransfer(false);
+    }
+
+    private void verifyImageTransfer(boolean resumable) throws Exception {
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZV0sAAAAASUVORK5CYII=");
+        var action = new BulletinDistributorCodec.TextInputAction("reply-id", "Reply");
+        var bulletin = new BulletinDistributorCodec.Bulletin("image-fixture", "com.example.photos", "Photos",
+                "Picture", null, "Three colored blocks", "publisher-id", "record-id", "token", true, 2, 1000)
+                .withImage(png).withTextInputAction(action);
+        byte[] original = new BulletinDistributorCodec.BulletinRequest(bulletin, true, 1000, 0).encode();
+        var session = new BulletinTransportSession();
+        try (var transfer = BulletinDistributorCodec.prepareImageTransfer(original, session, resumable)) {
+            assertNotNull(transfer);
+            byte[] header = transfer.resource();
+            assertEquals(resumable, header[0] == 1);
+            if (resumable) try (var gzip = new java.util.zip.GZIPInputStream(
+                    new java.io.ByteArrayInputStream(header, 1, header.length - 1))) { header = gzip.readAllBytes(); }
+            var values = (java.util.Map<?, ?>) AppleBinaryPropertyList.decode(header);
+            var metadata = (java.util.Map<?, ?>) values.get("ids-message-resource-transfer-metadata");
+            // Watch10 BLTPBFileURLMetaData rejects a resource without transport data under "t".
+            assertEquals(java.util.Set.of("t", "x"), metadata.keySet());
+            var transport = BulletinDistributorCodec.Trailer.decode((byte[]) metadata.get("t"));
+            assertEquals(1, transport.sequence);
+            assertEquals(session.localId(), transport.sessionId);
+            assertEquals(Integer.valueOf(1), transport.state);
+            assertTrue(transport.flag);
+            var cardTransport = BulletinDistributorCodec.splitTrailer(session.wrap(transfer.request())).trailer;
+            assertEquals(2, cardTransport.sequence);
+            assertEquals(transport.sessionId, cardTransport.sessionId);
+            metadata = (java.util.Map<?, ?>) metadata.get("x");
+            assertEquals(1, ((Number) metadata.get("BLTFileURLType")).intValue());
+            assertEquals("com.example.photos--publisher-id", metadata.get("BLTFileURLKey"));
+            assertEquals(java.util.Set.of("BLTFileURLType", "BLTFileURLKey"), metadata.keySet());
+            assertEquals(png.length, ((Number) values.get("ids-message-resource-transfer-total-bytes")).intValue());
+            byte[] data = (byte[]) values.get("ids-message-resource-transfer-data");
+            if (resumable) assertArrayEquals(png, data);
+            else {
+                assertEquals(0, java.nio.ByteBuffer.wrap(data).getLong());
+                assertArrayEquals(png, java.util.Arrays.copyOfRange(data, 8, data.length));
+            }
+            double expires = ((Number) values.get("ids-message-resource-transfer-expiry-date")).doubleValue() + 978307200.0;
+            assertTrue(expires > System.currentTimeMillis() / 1000.0 + 55);
+            var decoded = BulletinDistributorCodec.BulletinRequest.decode(transfer.request()).bulletin;
+            assertEquals("Picture", decoded.title); assertEquals("Three colored blocks", decoded.messageTitle);
+            assertEquals("publisher-id", decoded.publisherBulletinId); assertTrue(decoded.image() == null);
+            String wire = java.util.HexFormat.of().formatHex(transfer.request());
+            assertTrue(wire.contains(java.util.HexFormat.of().formatHex(action.encode())));
+            assertTrue(wire.contains(java.util.HexFormat.of().formatHex(
+                    ("file://" + values.get("ids-message-resource-transfer-url")).getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        }
+        byte[] textOnly = BridgeIpcDispatcher.getInstance().createBulletinPayload("Text", "Body", "pkg", "Name", true);
+        assertTrue(BulletinDistributorCodec.prepareImageTransfer(textOnly, session, true) == null);
+        assertEquals(3, BulletinDistributorCodec.splitTrailer(session.wrap(textOnly)).trailer.sequence);
+    }
+
+    @Test public void nativeInlineImageFieldsSurviveDurableMirrorWithoutChangingIdentity() {
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZV0sAAAAASUVORK5CYII=");
+        var dispatcher = BridgeIpcDispatcher.getInstance();
+        var queue = new NotificationMirrorQueue();
+        byte[] fingerprint = new byte[32]; fingerprint[0] = 1;
+        queue.upsert("image-key", "com.example.weather", fingerprint, identity -> dispatcher.createBulletinPayload(
+                "Forecast", null, "Rain image", "com.example.weather", "My Weather", true, true, 0,
+                identity.publisherId(), identity.recordId(), identity.replyToken(), null, java.util.List.of(), png));
+        var restored = NotificationMirrorQueue.decode(queue.encode());
+        var entry = restored.entries().get(0);
+        var decoded = BulletinDistributorCodec.BulletinRequest.decode(entry.payload()).bulletin;
+        assertEquals("My Weather", decoded.sectionDisplayName);
+        assertEquals(entry.identity().publisherId(), decoded.publisherBulletinId);
+        assertArrayEquals(png, decoded.image());
+        // Native iOS17 writer uses field8=data, field27=image1, field28=updated1.
+        String hex = java.util.HexFormat.of().formatHex(decoded.encode());
+        assertTrue(hex.contains("42" + Integer.toHexString(png.length) + java.util.HexFormat.of().formatHex(png) + "d80101e00101"));
+        var textOnly = BulletinDistributorCodec.BulletinRequest.decode(BulletinDistributorCodec.withoutImage(entry.payload()));
+        assertNull(textOnly.bulletin.image());
+        assertEquals(decoded.publisherBulletinId, textOnly.bulletin.publisherBulletinId);
+        byte[] copy = decoded.image(); copy[0] = 0;
+        assertArrayEquals(png, decoded.image());
+        assertThrows(IllegalArgumentException.class, () -> decoded.withImage(new byte[65_537]));
+        assertThrows(IllegalArgumentException.class, () -> decoded.withImage(new byte[8]));
+        restored.destroy(); queue.destroy();
+    }
+
     @Test
     public void testBulletinEncodeDecode() {
         long now = System.currentTimeMillis();

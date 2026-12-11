@@ -369,6 +369,12 @@ final class IdsModernSessionCoordinator
     synchronized Output sendClockFaceCollectionRequest(byte[] payload) { return appSender.sendClockFaceCollectionRequest(payload); }
     synchronized Output sendClockFaceDeltaRequest(byte[] payload) { return appSender.sendClockFaceDeltaRequest(payload); }
     synchronized Output sendApplicationDataResponse(String topic, byte[] payload, String outgoingResponseIdentifier) { return appSender.sendApplicationDataResponse(topic, payload, outgoingResponseIdentifier); }
+    synchronized Output sendBulletinImageResource(byte[] payload) {
+        if (payload == null || payload.length == 0 || payload.length > 70_000)
+            throw new IllegalArgumentException("Invalid bulletin resource");
+        return appSender.sendApplicationData(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                payload, IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER);
+    }
     synchronized Output sendApplicationDictionary(String topic, byte[] payload) { return appSender.sendApplicationDictionary(topic, payload); }
     synchronized Output sendApplicationDictionaryWithExpiry(String topic, byte[] payload, long expirySeconds) { return appSender.sendApplicationDictionaryWithExpiry(topic, payload, expirySeconds); }
     synchronized String pendingApplicationFramesSummary() { return dataChannelEngine.pendingApplicationFramesSummary(); }

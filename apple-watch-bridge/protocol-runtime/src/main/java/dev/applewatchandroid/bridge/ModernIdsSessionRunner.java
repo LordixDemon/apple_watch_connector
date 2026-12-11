@@ -28,6 +28,7 @@ final class ModernIdsSessionRunner {
     boolean initialWifiReceiptLogged;
     boolean initialWifiUnavailableLogged;
     boolean operationalSnapshotPublished;
+    NowPlayingSession nowPlaying;
     SoftwareUpdateSession softwareUpdate;
     boolean healthPeerIdentityPublished;
     boolean appSyncDefaultAppsSent;
@@ -189,6 +190,7 @@ final class ModernIdsSessionRunner {
         idsDeviceInfoExchange.useProfile(session.companionProfile());
         if (session.postCommit.activeInitialSetup != null) session.postCommit.activeInitialSetup.close();
         session.postCommit.activeInitialSetup = null;
+        nowPlaying = null;
         operationalSnapshotPublished = false;
         if (softwareUpdate != null) softwareUpdate.close();
         softwareUpdate = null;

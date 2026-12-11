@@ -1,4 +1,6 @@
 {
+  "notificationImages": "알림 이미지",
+  "nowPlayingEnabled": "지금 재생 중 제어",
   "@@locale": "ko",
   "bluetoothAdapter": "Bluetooth 어댑터",
   "bluetoothController": "Bluetooth 컨트롤러",

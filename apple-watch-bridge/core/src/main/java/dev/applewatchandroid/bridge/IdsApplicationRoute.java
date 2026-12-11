@@ -100,6 +100,7 @@ final class IdsApplicationRoute {
                         topic)
                 || HEALTH_SYNC_SERVICE.equals(
                         topic)
+                || NowPlayingCodec.TOPIC.equals(topic)
                 || WifiNetworkSyncCodec.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)
                 || APP_SYNC_CONDUIT_SERVICE.equals(topic)

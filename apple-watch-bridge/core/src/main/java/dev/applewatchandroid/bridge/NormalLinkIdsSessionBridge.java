@@ -140,6 +140,11 @@ final class NormalLinkIdsSessionBridge
                 topic, payload, outgoingResponseIdentifier));
     }
 
+    Output sendBulletinImageResource(byte[] payload) {
+        requireUsable();
+        return route(ids.sendBulletinImageResource(payload));
+    }
+
     Output sendApplicationDictionary(String topic, byte[] payload) {
         requireUsable();
         return route(ids.sendApplicationDictionary(topic, payload));

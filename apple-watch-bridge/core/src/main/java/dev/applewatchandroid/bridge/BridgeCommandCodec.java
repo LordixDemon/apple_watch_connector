@@ -12,7 +12,7 @@ final class BridgeCommandCodec {
     private static final int REQUEST_MAGIC = 0x41574351, STATUS_MAGIC = 0x41574353;
     // Append only: previous on-wire ordinal values must stay unchanged.
     // NATIVE_FACE_APPLIED is issued only after the complete correlated Watch readback.
-    enum Stage { HAL_ACCEPTED, IDS_QUEUED, APP_ACK_RECEIVED, APP_RESPONSE_RECEIVED, REJECTED, EXPIRED, FAILED, UNKNOWN, NATIVE_FACE_APPLIED }
+    enum Stage { HAL_ACCEPTED, IDS_QUEUED, APP_ACK_RECEIVED, APP_RESPONSE_RECEIVED, REJECTED, EXPIRED, FAILED, UNKNOWN, NATIVE_FACE_APPLIED, HAL_CONSUMED }
     record Request(UUID id, UUID epoch, long deadlineMs, String command) {
         Request {
             if (id == null || epoch == null || deadlineMs < 1 || !OperationalCommandPolicy.isAllowed(command)) {

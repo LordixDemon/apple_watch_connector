@@ -25,6 +25,26 @@ final class BulletinTransportSession {
         if (sequence == Integer.MAX_VALUE) throw new IllegalStateException("Bulletin sequence exhausted");
         return BulletinDistributorCodec.packWithTrailer(core, localId, sequence++, state == 1, state == 0 ? null : state);
     }
+    java.util.Map<String, Object> fileMetadata(java.util.Map<String, Object> extra) {
+        // BLTPBFileURLMetaData uses the same transport protobuf as a bulletin trailer,
+        // without the trailing two-byte length. Files consume the shared send sequence.
+        byte[] framed = wrap(new byte[0]);
+        try {
+            return java.util.Map.of("t", Arrays.copyOf(framed, framed.length - 2), "x", extra);
+        } finally { Arrays.fill(framed, (byte) 0); }
+    }
+    boolean isAcknowledgementForLocalSession(int type, boolean response, byte[] payload) {
+        if (type != 12 || response) return false;
+        var split = BulletinDistributorCodec.splitTrailer(payload);
+        try {
+            if (split.trailer == null || split.trailer.state != null
+                    && (split.trailer.state < 0 || split.trailer.state > 2)) return false;
+            var ack = BulletinDistributorCodec.InitialSequenceAck.decode(split.messagePayload);
+            return localId.equals(ack.sessionId()) && !Boolean.TRUE.equals(ack.assertion())
+                    && (Integer.valueOf(1).equals(ack.state()) || Integer.valueOf(2).equals(ack.state()));
+        } catch (IllegalArgumentException malformed) { return false; }
+        finally { if (split.messagePayload != payload) Arrays.fill(split.messagePayload, (byte) 0); }
+    }
     Received receive(int type, boolean response, byte[] payload) {
         BulletinDistributorCodec.MessageAndTrailer split = BulletinDistributorCodec.splitTrailer(payload);
         try {

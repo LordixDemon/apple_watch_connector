@@ -158,11 +158,23 @@ public final class BulletinDistributorCodec {
         public final boolean includesSound;
         public final int soundAlertType;
         public final long timestampMs;
+        private byte[] image;
         private TextInputAction textInputAction;
         private final List<SupplementaryAction> supplementaryActions = new ArrayList<>();
         private int feed = 59;
         private int sectionSubtype = 2;
         private boolean turnsOnDisplay;
+
+        public Bulletin withImage(byte[] bytes) {
+            if (bytes == null || bytes.length < 8 || bytes.length > 65_536
+                    || !(bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8
+                    || bytes[0] == (byte) 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G'))
+                throw new IllegalArgumentException("Invalid bulletin image");
+            image = bytes.clone();
+            return this;
+        }
+
+        public byte[] image() { return image == null ? null : image.clone(); }
 
         public Bulletin withTextInputAction(TextInputAction action) {
             this.textInputAction = action;
@@ -249,6 +261,13 @@ public final class BulletinDistributorCodec {
             // Field 7: Date (seconds since 1970 verified in BLTRemoteCompanionServer)
             writeTag(out, 7, WIRE_FIXED64);
             writeFixed64(out, Double.doubleToRawLongBits(timestampMs / 1000.0));
+            // iOS17 BLTPBBulletin: inline image8, attachmentType27=image1,
+            // containsUpdatedAttachment28. This is the native legacy data path.
+            if (image != null) {
+                writeBytesField(out, 8, image);
+                writeTag(out, 27, WIRE_VARINT); writeVarint(out, 1);
+                writeTag(out, 28, WIRE_VARINT); writeVarint(out, 1);
+            }
             if (textInputAction != null) writeBytesField(out, 9, textInputAction.encode());
             for (SupplementaryAction action : supplementaryActions) {
                 writeBytesField(out, 9, action.encode());
@@ -293,6 +312,8 @@ public final class BulletinDistributorCodec {
             String pubId = null;
             String recId = null;
             String repToken = null;
+            byte[] image = null;
+            int attachmentType = 0;
             boolean sound = true;
             int alertType = 2;
             long ts = System.currentTimeMillis();
@@ -320,6 +341,8 @@ public final class BulletinDistributorCodec {
                             reader.skipField(tag);
                         }
                     }
+                    case 8 -> image = reader.readBytes();
+                    case 27 -> attachmentType = (int) reader.readVarint();
                     case 9 -> {
                         byte[] rawAction = reader.readBytes();
                         try {
@@ -342,6 +365,10 @@ public final class BulletinDistributorCodec {
             Bulletin bulletin = new Bulletin(bId, sId, sDisplayName, t, sub, msg, pubId, recId, repToken, sound, alertType, ts)
                     .withFeed(decodedFeed)
                     .withSectionSubtype(decodedSubtype);
+            if (image != null) {
+                try { if (attachmentType == 1) bulletin.withImage(image); }
+                finally { Arrays.fill(image, (byte) 0); }
+            }
             if (decodedTurnsOnDisplay != null) bulletin.withTurnsOnDisplay(decodedTurnsOnDisplay);
             if (decodedReply != null) bulletin.withTextInputAction(decodedReply);
             for (SupplementaryAction action : decodedActions) bulletin.addSupplementaryAction(action);
@@ -394,6 +421,79 @@ public final class BulletinDistributorCodec {
             if (title.isBlank()) return null;
             return new SupplementaryAction(id, title, destructive);
         }
+    }
+
+    /** Apply today's setting to a locally generated bulletin queued before images were disabled. */
+    static byte[] withoutImage(byte[] payload) {
+        BulletinRequest request = BulletinRequest.decode(payload);
+        if (request.bulletin == null || request.bulletin.image == null) return payload;
+        Arrays.fill(request.bulletin.image, (byte) 0);
+        request.bulletin.image = null;
+        return request.encode();
+    }
+
+    /** Inline bytes are durable IPC storage; modern Watch rendering needs an IDS file first. */
+    static ImageTransfer prepareImageTransfer(byte[] request, BulletinTransportSession session, boolean resumable) {
+        Reader reader = new Reader(request);
+        byte[] bulletinBytes = null;
+        while (reader.hasRemaining()) {
+            int tag = reader.readTag();
+            if (tag >>> 3 == 1) {
+                if (bulletinBytes != null) throw new IllegalArgumentException("Duplicate bulletin");
+                bulletinBytes = reader.readBytes();
+            } else reader.skipField(tag);
+        }
+        if (bulletinBytes == null) return null;
+        byte[] image = null, chunk = null, changed = null;
+        try {
+            Bulletin bulletin = Bulletin.decode(bulletinBytes);
+            image = bulletin.image();
+            if (image == null) return null;
+            String path = "/tmp/" + UUID.nameUUIDFromBytes(bulletin.bulletinId.getBytes(StandardCharsets.UTF_8))
+                    + (image[0] == (byte) 0x89 ? ".png" : ".jpg");
+            // iOS17 attachmentKey:nil = sectionID--publisherMatchID. Type1 is attachment file.
+            chunk = resumable ? image.clone() : ByteBuffer.allocate(8 + image.length).putLong(0).put(image).array();
+            byte[] header = AppleBinaryPropertyList.encode(Map.of(
+                    "ids-message-resource-transfer-total-bytes", image.length,
+                    "ids-message-resource-transfer-url", path,
+                    "ids-message-resource-transfer-data", chunk,
+                    "ids-message-resource-transfer-expiry-date", (System.currentTimeMillis() + 60_000) / 1000.0 - 978307200.0,
+                    "ids-message-resource-transfer-metadata", session.fileMetadata(Map.of("BLTFileURLType", 1,
+                            "BLTFileURLKey", bulletin.sectionId + "--" + bulletin.publisherBulletinId))));
+            byte[] resource = header;
+            if (resumable) {
+                // Watch10's observed JW first frame: marker1 + gzip(header), raw initial data.
+                var compressed = new ByteArrayOutputStream(); compressed.write(1);
+                try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) { gzip.write(header); }
+                catch (java.io.IOException failed) { throw new IllegalStateException(failed); }
+                finally { Arrays.fill(header, (byte) 0); }
+                resource = compressed.toByteArray();
+            }
+            changed = replaceBytesField(bulletinBytes, 8, 33, ("file://" + path).getBytes(StandardCharsets.UTF_8));
+            return new ImageTransfer(replaceBytesField(request, 1, 1, changed), resource);
+        } finally {
+            Arrays.fill(bulletinBytes, (byte) 0);
+            if (image != null) Arrays.fill(image, (byte) 0);
+            if (chunk != null) Arrays.fill(chunk, (byte) 0);
+            if (changed != null) Arrays.fill(changed, (byte) 0);
+        }
+    }
+
+    // Preserve actions, icons, unknown fields and request flags byte-for-byte.
+    private static byte[] replaceBytesField(byte[] source, int removed, int added, byte[] value) {
+        Reader reader = new Reader(source);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        while (reader.hasRemaining()) {
+            int start = reader.offset, tag = reader.readTag();
+            reader.skipField(tag);
+            if (tag >>> 3 != removed && tag >>> 3 != added) out.write(source, start, reader.offset - start);
+        }
+        writeBytesField(out, added, value);
+        return out.toByteArray();
+    }
+
+    record ImageTransfer(byte[] request, byte[] resource) implements AutoCloseable {
+        @Override public void close() { Arrays.fill(request, (byte) 0); Arrays.fill(resource, (byte) 0); }
     }
 
     public static final class BulletinRequest {

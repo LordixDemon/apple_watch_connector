@@ -9,6 +9,12 @@ class AppLocalizationsRu extends AppLocalizations {
   AppLocalizationsRu([String locale = 'ru']) : super(locale);
 
   @override
+  String get notificationImages => 'Изображения в уведомлениях';
+
+  @override
+  String get nowPlayingEnabled => 'Управление воспроизведением';
+
+  @override
   String get bluetoothAdapter => 'Адаптер Bluetooth';
 
   @override

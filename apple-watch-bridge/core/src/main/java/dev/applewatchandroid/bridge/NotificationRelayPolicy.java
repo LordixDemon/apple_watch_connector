@@ -7,6 +7,7 @@ final class NotificationRelayPolicy {
     static final int MAX_APPS = 1024;
     private final boolean enabled;
     private final Set<String> blocked;
+    private final boolean includeImages;
     private final boolean onlyWhenScreenOff;
 
     NotificationRelayPolicy(boolean enabled, Set<String> blocked) {
@@ -14,6 +15,11 @@ final class NotificationRelayPolicy {
     }
 
     NotificationRelayPolicy(boolean enabled, Set<String> blocked, boolean onlyWhenScreenOff) {
+        this(enabled, blocked, onlyWhenScreenOff, true);
+    }
+
+    NotificationRelayPolicy(boolean enabled, Set<String> blocked, boolean onlyWhenScreenOff, boolean includeImages) {
+        this.includeImages = includeImages;
         if (blocked == null || blocked.size() > MAX_APPS || blocked.stream().anyMatch(p -> !validPackage(p))) {
             throw new IllegalArgumentException("Invalid notification application policy");
         }
@@ -21,6 +27,8 @@ final class NotificationRelayPolicy {
         this.blocked = Set.copyOf(blocked);
         this.onlyWhenScreenOff = onlyWhenScreenOff;
     }
+
+    boolean includeImages() { return includeImages; }
 
     boolean onlyWhenScreenOff() {
         return onlyWhenScreenOff;

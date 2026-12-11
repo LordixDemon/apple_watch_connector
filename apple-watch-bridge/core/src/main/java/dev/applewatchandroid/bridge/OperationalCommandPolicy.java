@@ -35,6 +35,14 @@ final class OperationalCommandPolicy {
         if (line.startsWith("SET_ACTIVE_FACE:")) {
             return line.substring("SET_ACTIVE_FACE:".length()).matches("[A-Za-z0-9._-]{1,128}");
         }
+        if (line.startsWith(NowPlayingCodec.SNAPSHOT) || line.startsWith(NowPlayingCodec.RESULT)) {
+            try {
+                boolean snapshot = line.startsWith(NowPlayingCodec.SNAPSHOT);
+                byte[] payload = NowPlayingCodec.commandPayload(line, snapshot ? NowPlayingCodec.SNAPSHOT : NowPlayingCodec.RESULT);
+                try { if (snapshot) NowPlayingCodec.State.decode(payload); else NowPlayingCodec.dictionary(payload); return true; }
+                finally { java.util.Arrays.fill(payload, (byte) 0); }
+            } catch (IllegalArgumentException invalid) { return false; }
+        }
         if (line.startsWith("SEND_BULLETIN:")) {
             return line.substring("SEND_BULLETIN:".length()).matches("[A-Za-z0-9+/]+={0,2}");
         }

@@ -49,6 +49,8 @@ public final class OperationalWatchService extends Service implements Operationa
             TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(32));
     private final AtomicBoolean sessionRunning = new AtomicBoolean();
     private volatile boolean stopping;
+    private AndroidNowPlaying nowPlaying;
+    private volatile boolean supportsModernServices;
     private volatile boolean connected;
     private volatile Process rootProcess;
     private volatile BufferedWriter rootInput;
@@ -65,6 +67,14 @@ public final class OperationalWatchService extends Service implements Operationa
     private int failures;
     private boolean initialWifiRequested;
     private final Runnable reconnect = this::startSession;
+
+    static void refreshMedia() {
+        OperationalWatchService service = active;
+        if (service != null && service.nowPlaying != null) {
+            boolean enabled = service.supportsModernServices && new NotificationRelaySettings(service).nowPlayingEnabled();
+            service.nowPlaying.transport(enabled && AppleWatchNotificationListenerService.listenerConnected() ? readyEpoch() : null);
+        }
+    }
 
     static boolean isRunning() { return active != null && !active.stopping; }
     static boolean hasOwner() { return active != null; }
@@ -172,6 +182,7 @@ public final class OperationalWatchService extends Service implements Operationa
                 getString(R.string.reply), getString(R.string.send));
         active = this;
         identityStore = new BridgeIdentityStore(this, this::log);
+        nowPlaying = new AndroidNowPlaying(this);
         health = new OperationalHealthController(this);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,
@@ -257,6 +268,7 @@ public final class OperationalWatchService extends Service implements Operationa
     private void publishState(String state, boolean ready) {
         if (!ready) { health.disconnect();transportEpoch = null; CompanionSessionState.softwareUpdate(null); }
         connected = ready;
+        if (nowPlaying != null) refreshMedia();
         AppleWatchNotificationListenerService.transportState(ready ? transportEpoch : null);
         CompanionSessionState.connection(ready ? "CONNECTED" : stopping ? "STOPPING" : "CONNECTING");
         BridgeIpcDispatcher.getInstance().updateConnectionState(ready, "Apple Watch");
@@ -294,8 +306,10 @@ public final class OperationalWatchService extends Service implements Operationa
             if (pairing == null) throw new IOException(getString(R.string.no_confirmed_activated_pair));
             plaintext = identityStore.restorePlaintext();
             PairingSessionRecord record = PairingSessionRecord.parse(plaintext);
-            try { OperationalSessionPolicy.requireMatchingActivatedPair(record, pairing); }
-            finally { record.destroy(); }
+            try {
+                OperationalSessionPolicy.requireMatchingActivatedPair(record, pairing);
+                supportsModernServices = record.idsLinkKind() != dev.applewatchandroid.bridge.spi.IdsLinkKind.IDS_BT_LINK;
+            } finally { record.destroy(); }
             publicKeys = identityStore.publicBundle();
             byte[] bound = IdsMessageProtectionIdentity.bindPublicBundle(publicKeys, identityStore.idsIdentifier());
             wipe(publicKeys);
@@ -552,6 +566,13 @@ public final class OperationalWatchService extends Service implements Operationa
             if (encoded.length() > ((BridgeApplicationEventCodec.MAX_FRAME + 2) / 3) * 4) throw new IllegalArgumentException();
             bytes = Base64.decode(encoded, Base64.NO_WRAP);
             try (BridgeApplicationEventCodec.Event event = BridgeApplicationEventCodec.decode(bytes)) {
+                if (NowPlayingCodec.TOPIC.equals(event.topic)) {
+                    if (event.protobufType == 1 && !event.response && active == this && connected && nowPlaying != null) {
+                        byte[] control = event.payload();
+                        try { nowPlaying.control(control); } finally { wipe(control); }
+                    }
+                    return;
+                }
                 // Use the owned child's current context, never the unscoped durable NPS cache.
                 if (active == this && connected && sessionPairing != null && transportEpoch != null) {
                     BridgeIpcDispatcher.getInstance().observeNativePreferences(event,
@@ -643,6 +664,7 @@ public final class OperationalWatchService extends Service implements Operationa
         try { unregisterReceiver(commandReceiver); } catch (IllegalArgumentException ignored) { }
         main.removeCallbacks(reconnect);
         commandExecutor.shutdownNow();
+        if (nowPlaying != null) nowPlaying.close();
         health.close();
         if (phone != null) phone.close();
         sessionExecutor.shutdown();

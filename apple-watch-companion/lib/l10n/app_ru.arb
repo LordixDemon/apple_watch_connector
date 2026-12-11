@@ -1,4 +1,6 @@
 {
+  "notificationImages": "Изображения в уведомлениях",
+  "nowPlayingEnabled": "Управление воспроизведением",
   "@@locale": "ru",
   "bluetoothAdapter": "Адаптер Bluetooth",
   "bluetoothController": "Контроллер Bluetooth",

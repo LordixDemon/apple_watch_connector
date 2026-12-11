@@ -1,4 +1,6 @@
 {
+  "notificationImages": "通知图片",
+  "nowPlayingEnabled": "正在播放控制",
   "@@locale": "zh",
   "bluetoothAdapter": "蓝牙适配器",
   "bluetoothController": "蓝牙控制器",

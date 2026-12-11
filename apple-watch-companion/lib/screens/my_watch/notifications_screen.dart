@@ -39,6 +39,8 @@ class NotificationsScreen extends StatelessWidget {
             enabled,
             mode: 'onlyWhenScreenOff',
           ),
+          setFeature: (mode, enabled) =>
+              provider.setNotificationRelay(enabled, mode: mode),
           retryPending: provider.retryPendingNotifications,
           operationStream: provider.operationStatusStream,
           sendTest: () => provider.queueTestNotification(

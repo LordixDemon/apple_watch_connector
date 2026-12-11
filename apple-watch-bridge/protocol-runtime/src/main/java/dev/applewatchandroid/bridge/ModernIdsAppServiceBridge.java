@@ -13,9 +13,33 @@ final class ModernIdsAppServiceBridge {
     private final HalTransportSession session;
     private final ModernIdsSessionRunner runner;
 
+    /** The companion protocol profile capped at 21 uses resumable transfers and may alias session replies. */
+    private boolean usesCompatibility21Bulletins() {
+        return session.companionProfile().maximum == 21;
+    }
+
     ModernIdsAppServiceBridge(HalTransportSession session, ModernIdsSessionRunner runner) {
         this.session = session;
         this.runner = runner;
+    }
+
+    void processNowPlaying(NowPlayingSession.Output output, int remoteCid) throws Exception {
+        for (byte[] dictionary : output.dictionaries()) {
+            try (var sent = runner.activeIdsBridge.sendApplicationDictionary(NowPlayingCodec.TOPIC, dictionary)) {
+                runner.outputProcessor.processModernIdsOutput(sent, remoteCid, "NOW PLAYING TX");
+            } finally { HalTransportSession.wipe(dictionary); }
+        }
+        for (byte[] control : output.controls()) {
+            byte[] frame = null;
+            try (var event = new BridgeApplicationEventCodec.Event(NowPlayingCodec.TOPIC, 1, false, control)) {
+                frame = BridgeApplicationEventCodec.encode(event);
+                System.out.println(BridgeApplicationEventCodec.PREFIX + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
+                System.out.flush();
+            } finally { HalTransportSession.wipe(frame); HalTransportSession.wipe(control); }
+        }
+        runner.flushPendingIdsFrames(remoteCid);
+        log("NOW PLAYING native: sent=" + output.dictionaries().size() + " controls=" + output.controls().size()
+                + " receivedTypes=" + output.receivedTypes() + " last=" + runner.nowPlaying.describeLastMessage() + "; metadata logged=false.");
     }
 
     void pollInitialWifiSync(int remoteCid) {
@@ -96,6 +120,21 @@ final class ModernIdsAppServiceBridge {
                     }
                 }
                 if (msg.request != null && !OPERATIONAL_REQUESTS.canSend(msg.request, BridgeClock.elapsedRealtime())) continue;
+                if (msg.request != null && NowPlayingCodec.TOPIC.equals(msg.topic)) {
+                    if (!runner.operationalSnapshotPublished || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
+                        throw new IllegalArgumentException("Media outside active transport");
+                    if (runner.nowPlaying == null) {
+                        runner.nowPlaying = new NowPlayingSession(UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
+                                msg.request.epoch(), session.companionProfile());
+                        processNowPlaying(runner.nowPlaying.start(), remoteCid);
+                    }
+                    var result = msg.request.command().startsWith(NowPlayingCodec.SNAPSHOT)
+                            ? runner.nowPlaying.update(NowPlayingCodec.State.decode(msg.payload))
+                            : runner.nowPlaying.result(msg.payload, BridgeClock.elapsedRealtime());
+                    processNowPlaying(result, remoteCid);
+                    OPERATIONAL_REQUESTS.mediaConsumed(msg.request);
+                    continue;
+                }
                 if (msg.request != null && ClockFaceDeltaCommand.matches(msg.request.command())) {
                     if (maybeParkFaceSelect(msg.request)) continue;
                     beginClockFaceDelta(msg.request, remoteCid);
@@ -186,7 +225,16 @@ final class ModernIdsAppServiceBridge {
                     outgoingPayload = preparedPing;
                 }
                 if (!msg.dataFrame && IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)) {
-                    preparedBulletin = runner.bulletinTransport.wrap(msg.payload);
+                    try (var image = msg.protobufType == BulletinDistributorCodec.TYPE_ADD_BULLETIN
+                            ? BulletinDistributorCodec.prepareImageTransfer(msg.payload, runner.bulletinTransport,
+                                    usesCompatibility21Bulletins()) : null) {
+                        if (image != null) {
+                            runner.outputProcessor.processModernIdsOutput(runner.activeIdsBridge.sendBulletinImageResource(image.resource()),
+                                    remoteCid, "BULLETIN IMAGE RESOURCE TX");
+                            runner.flushPendingIdsFrames(remoteCid);
+                        }
+                        preparedBulletin = runner.bulletinTransport.wrap(image == null ? msg.payload : image.request());
+                    }
                     outgoingPayload = preparedBulletin;
                 }
                 if (!msg.dataFrame && IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic)) {
@@ -619,9 +667,22 @@ final class ModernIdsAppServiceBridge {
             }
             finally { HalTransportSession.wipe(payload); }
         }
-        if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
-                || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic)) {
-            boolean settingsTopic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic);
+        String bulletinTopic = event.topic;
+        if (event.protobufType == BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE && !event.response
+                && runner.operationalSnapshotPublished && session.activePairingSessionRecord != null
+                && usesCompatibility21Bulletins()) {
+            // A Watch can echo a stale stream alias. Only an exact live native session ID overrides it.
+            byte[] candidate = event.payload();
+            try {
+                if (runner.bulletinTransport.isAcknowledgementForLocalSession(event.protobufType, false, candidate))
+                    bulletinTopic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
+                else if (runner.bulletinSettingsTransport.isAcknowledgementForLocalSession(event.protobufType, false, candidate))
+                    bulletinTopic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE;
+            } finally { HalTransportSession.wipe(candidate); }
+        }
+        if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(bulletinTopic)
+                || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(bulletinTopic)) {
+            boolean settingsTopic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(bulletinTopic);
             BulletinTransportSession transport = settingsTopic
                     ? runner.bulletinSettingsTransport : runner.bulletinTransport;
             byte[] payload = event.payload();
@@ -635,7 +696,7 @@ final class ModernIdsAppServiceBridge {
                 acknowledgement = received.acknowledgement();
                 if (acknowledgement != null) {
                     if (!offerOutbound(session.outboundAppMessages, new OutboundAppMessage(
-                            event.topic, BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE, acknowledgement))) {
+                            bulletinTopic, BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE, acknowledgement))) {
                         log("BULLETIN SESSION ACK rejected: outbound queue full.");
                     }
                 }
@@ -646,6 +707,7 @@ final class ModernIdsAppServiceBridge {
                 return;
             } finally { HalTransportSession.wipe(payload); HalTransportSession.wipe(acknowledgement); }
         }
+        if (!bulletinTopic.equals(event.topic)) return; // A recovered handshake carries no application action.
         if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
                 || IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(event.topic)
                 || IdsApplicationRoute.TELEPHONY_SERVICE.equals(event.topic)

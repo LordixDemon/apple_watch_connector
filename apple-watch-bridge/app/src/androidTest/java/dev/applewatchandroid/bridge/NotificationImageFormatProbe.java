@@ -1,0 +1,50 @@
+package dev.applewatchandroid.bridge;
+
+import android.app.*;
+import android.os.*;
+import android.graphics.*;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
+import java.util.*;
+
+/** Platform notification formats using synthetic local images; never posts a notification. */
+final class NotificationImageFormatProbe {
+    static void run(Instrumentation instrument) {
+        var context=instrument.getTargetContext();var result=new Bundle();var failed=new ArrayList<String>();int passed=0;
+        Bitmap red=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888);red.eraseColor(Color.RED);
+        try {
+            Notification picture=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle().bigPicture(red)).build();
+            if(image(context,picture,Color.RED))passed++;else failed.add("BigPicture bitmap");
+            Notification icon=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle().bigPicture(Icon.createWithBitmap(red))).build();
+            if(image(context,icon,Color.RED))passed++;else failed.add("BigPicture icon");
+            if(image(context,messages(context,message("image/png","red")),Color.RED))passed++;else failed.add("MessagingStyle content image");
+            if(image(context,messages(context,message("image/png","red"),message("image/png","blue")),Color.BLUE))passed++;else failed.add("Newest attachment");
+            if(image(context,messages(context,message("image/png","red"),message("image/png","missing")),Color.RED))passed++;else failed.add("Missing newest URI falls back");
+            if(image(context,messages(context,message("IMAGE/PNG","red")),Color.RED))passed++;else failed.add("Case insensitive image MIME");
+            if(NotificationImageExtractor.extract(context,messages(context,message("text/plain","red")))==null)passed++;else failed.add("Non-image ignored");
+            var remote=new Notification.MessagingStyle.Message("synthetic",0,(Person)null).setData("image/png",Uri.parse("https://example.invalid/no-fetch.png"));
+            if(NotificationImageExtractor.extract(context,messages(context,remote))==null)passed++;else failed.add("Remote URI ignored");
+            Notification avatar=new Notification.Builder(context,"synthetic").setLargeIcon(red).build();
+            if(NotificationImageExtractor.extract(context,avatar)==null)passed++;else failed.add("Avatar not body");
+            var style=new Notification.MessagingStyle(new Person.Builder().setName("Synthetic").build()).addHistoricMessage(message("image/png","red"));
+            if(NotificationImageExtractor.extract(context,new Notification.Builder(context,"synthetic").setStyle(style).build())==null)passed++;else failed.add("Historic-only image ignored");
+            result.putString("stream","Notification image formats: passed="+passed+" failed="+failed+"; synthetic images only; no notifications posted.\n");
+        } finally { red.recycle(); }
+        instrument.finish(failed.isEmpty() ? Activity.RESULT_OK : Activity.RESULT_CANCELED,result);
+    }
+    private static Notification.MessagingStyle.Message message(String mime,String path) {
+        return new Notification.MessagingStyle.Message("synthetic",0,(Person)null).setData(mime,Uri.parse("content://dev.applewatchandroid.bridge.test.images/"+path));
+    }
+    private static Notification messages(android.content.Context context,Notification.MessagingStyle.Message... messages) {
+        var style=new Notification.MessagingStyle(new Person.Builder().setName("Synthetic").build());for(var message:messages)style.addMessage(message);
+        return new Notification.Builder(context,"synthetic").setStyle(style).build();
+    }
+    private static boolean image(android.content.Context context,Notification notification,int expected) {
+        byte[] bytes=NotificationImageExtractor.extract(context,notification);if(bytes==null)return false;
+        try {
+            Bitmap image=BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(image==null)return false;
+            try { int actual=image.getPixel(image.getWidth()/2,image.getHeight()/2);return Math.abs(Color.red(actual)-Color.red(expected))<15 && Math.abs(Color.blue(actual)-Color.blue(expected))<15; }
+            finally { image.recycle(); }
+        } finally { Arrays.fill(bytes,(byte)0); }
+    }
+}
