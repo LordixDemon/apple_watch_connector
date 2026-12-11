@@ -13,8 +13,17 @@ final class ModernIdsAppServiceBridge {
     private final HalTransportSession session;
     private final ModernIdsSessionRunner runner;
 
-    /** Strategy 3 / watchOS 10 peers use resumable image transfers and may alias session replies. */
-    private boolean usesCompatibility21Bulletins() {
+    /** WatchOS 10 peers (max <= 21) use resumable image transfers and may alias session replies. */
+    boolean usesCompatibility21Bulletins() {
+        Integer observed = runner.activeIdsBridge != null
+                ? runner.activeIdsBridge.observedPeerMaxPairingVersion()
+                : null;
+        if ((observed == null || observed <= 0) && session.activePairingSessionRecord != null) {
+            observed = session.activePairingSessionRecord.observedPeerMaximum();
+        }
+        if (observed != null && observed > 0) {
+            return observed <= 21;
+        }
         return session.companionProfile().usesCompatibility21Bulletins();
     }
 

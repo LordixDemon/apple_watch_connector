@@ -5,6 +5,9 @@ import java.util.UUID;
 /** Verified reference profiles, selected by protocol evidence rather than Watch model. */
 enum CompanionProtocolProfile {
     IOS_LEGACY_S3("26.6", "23G71", 17, 26, 17),
+    // iOS 26.2 23C54: NR systemVersions init 0x1afb0..0x1b004 (min=24, max=25);
+    // IDS didConnectControlChannel 0x1002cc130..0x1002cc21c (control="5", cap=0x3ff, serviceMin=31).
+    IOS_26_2("26.2", "23C54", 24, 25, 31),
     IOS_26_6("26.6", "23G71", 25, 26, 32),
     // iOS 27.0.1 24A446: NR systemVersions init 0x23d2de2a4;
     // IDS didConnectControlChannel 0x1006fef34 (control=5, service minimum NSNumber=40).
@@ -26,6 +29,7 @@ enum CompanionProtocolProfile {
     }
     static CompanionProtocolProfile forPeerMaximum(int maximum) {
         if (maximum >= 17 && maximum <= 21) return IOS_LEGACY_S3;
+        if (maximum == 24) return IOS_26_2;
         if (maximum == 25) return IOS_26_6;
         if (maximum == 26 || maximum == 27) return IOS_27_0_1;
         throw new IllegalArgumentException("No verified companion protocol profile for the observed Watch version");
@@ -51,7 +55,9 @@ enum CompanionProtocolProfile {
         return java.util.Collections.unmodifiableMap(data);
     }
     String[] capabilities() {
-        if (this == IOS_26_6 || this == IOS_LEGACY_S3) return PhoneCapabilityUuids26_6.VALUES.clone();
+        if (this == IOS_26_2 || this == IOS_26_6 || this == IOS_LEGACY_S3) {
+            return PhoneCapabilityUuids26_6.VALUES.clone();
+        }
         var values = new java.util.LinkedHashSet<>(java.util.List.of(PhoneCapabilityUuids26_6.VALUES));
         // Removed from 24A446 NRLocalPropertyMonitor getter; three new unconditional entries.
         values.remove("282f1ee6-a144-4106-affb-2bdb5b59fd0d");

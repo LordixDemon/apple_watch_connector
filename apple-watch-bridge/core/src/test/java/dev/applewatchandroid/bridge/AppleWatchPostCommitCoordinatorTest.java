@@ -2,6 +2,7 @@ package dev.applewatchandroid.bridge;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -903,16 +904,71 @@ public final class AppleWatchPostCommitCoordinatorTest {
 
     @Test
     public void runtimeVersionFailsClosed() {
-        AppleWatchPostCommitCoordinator tooOld =
+        for (int unsupported : new int[]{16, 22, 23, 28}) {
+            AppleWatchPostCommitCoordinator coordinator =
+                    new AppleWatchPostCommitCoordinator();
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> coordinator.begin(
+                            GENERATION,
+                            PairingSessionRecord.DurableState
+                                    .IS_PAIRED_COMMITTED,
+                            false,
+                            unsupported));
+        }
+    }
+
+    @Test
+    public void watchOs11Version24StartsPostCommitAndEncodesNormalMode() {
+        AppleWatchPostCommitCoordinator coordinator =
                 new AppleWatchPostCommitCoordinator();
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> tooOld.begin(
+        List<AppleWatchPostCommitCoordinator.Action> actions =
+                coordinator.begin(
                         GENERATION,
                         PairingSessionRecord.DurableState
                                 .IS_PAIRED_COMMITTED,
                         false,
-                        24));
+                        24);
+        AppleWatchPostCommitCoordinator.Action normal =
+                find(
+                        actions,
+                        AppleWatchPostCommitCoordinator.ActionType
+                                .SEND_PAIRING_MODE_NORMAL);
+        assertNotNull(normal);
+        assertEquals(Integer.valueOf(24), normal.runtimeWatchPairingVersion);
+
+        NanoRegistryClassDCodec.PairingModeRequest ios262 =
+                normal.pairingModeNormalMessage(CompanionProtocolProfile.IOS_26_2);
+        try {
+            assertEquals(NanoRegistryClassDCodec.COMPATIBILITY_STATE_NORMAL, ios262.pairingMode);
+            assertEquals(Integer.valueOf(24), ios262.phonePairingProtocolVersionMin);
+            assertEquals(Integer.valueOf(25), ios262.phonePairingProtocolVersionMax);
+            assertEquals(Integer.valueOf(24), ios262.watchPairingProtocolVersion);
+        } finally {
+            ios262.destroy();
+        }
+
+        NanoRegistryClassDCodec.PairingModeRequest legacyS3 =
+                normal.pairingModeNormalMessage(CompanionProtocolProfile.IOS_LEGACY_S3);
+        try {
+            assertEquals(NanoRegistryClassDCodec.COMPATIBILITY_STATE_NORMAL, legacyS3.pairingMode);
+            assertEquals(Integer.valueOf(17), legacyS3.phonePairingProtocolVersionMin);
+            assertEquals(Integer.valueOf(26), legacyS3.phonePairingProtocolVersionMax);
+            assertEquals(Integer.valueOf(24), legacyS3.watchPairingProtocolVersion);
+        } finally {
+            legacyS3.destroy();
+        }
+
+        NanoRegistryClassDCodec.PairingModeRequest defaultProfile =
+                normal.pairingModeNormalMessage();
+        try {
+            assertEquals(NanoRegistryClassDCodec.COMPATIBILITY_STATE_NORMAL, defaultProfile.pairingMode);
+            assertEquals(Integer.valueOf(24), defaultProfile.phonePairingProtocolVersionMin);
+            assertEquals(Integer.valueOf(25), defaultProfile.phonePairingProtocolVersionMax);
+            assertEquals(Integer.valueOf(24), defaultProfile.watchPairingProtocolVersion);
+        } finally {
+            defaultProfile.destroy();
+        }
     }
 
     private static void assertActivationExchange(

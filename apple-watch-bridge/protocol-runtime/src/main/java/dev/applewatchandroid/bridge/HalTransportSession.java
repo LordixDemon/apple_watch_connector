@@ -141,7 +141,11 @@ final class HalTransportSession {
                 : (activePairingSessionRecord == null ? null : activePairingSessionRecord.observedPeerMaximum());
         if (maximum != null) return CompanionProtocolProfile.forPeerMaximum(maximum);
         String build = activePairingSessionRecord == null ? null : activePairingSessionRecord.peerBuildVersion();
-        return build != null && build.startsWith("24") ? CompanionProtocolProfile.IOS_27_0_1 : CompanionProtocolProfile.IOS_26_6;
+        if (build != null) {
+            if (build.startsWith("24")) return CompanionProtocolProfile.IOS_27_0_1;
+            if (build.startsWith("22")) return CompanionProtocolProfile.IOS_26_2;
+        }
+        return CompanionProtocolProfile.IOS_26_6;
     }
 
     HalTransportSession(

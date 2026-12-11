@@ -376,6 +376,7 @@ public class NowPlayingSessionTest {
         assertEquals(1,answer.dictionaries().size());
         assertEquals("pause",protocol(answer.dictionaries().get(0)).text(2,""));
         assertTrue(CompanionProtocolProfile.IOS_LEGACY_S3.usesCompatibility21Bulletins());
+        assertFalse(CompanionProtocolProfile.IOS_26_2.usesCompatibility21Bulletins());
         assertFalse(CompanionProtocolProfile.IOS_26_6.usesCompatibility21Bulletins());
         assertFalse(CompanionProtocolProfile.IOS_27_0_1.usesCompatibility21Bulletins());
     }

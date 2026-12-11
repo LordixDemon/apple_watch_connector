@@ -58,6 +58,55 @@ public final class AppleWatchInitialSetupIdsAdapterTest {
         }
     }
 
+    @Test public void watchOs11LegacyS3AndStrategy4CompleteSetupForWatch6_18Version24() {
+        var watchId = WatchPairingIdentity.deferredLegacyS3();
+        assertTrue(watchId.acceptSnapshot("Watch6,18", "MQFN3", 0x8301L));
+        assertFalse(watchId.acceptSnapshot("Watch7,5", "MQFN3", 0x8301L));
+
+        try (var legacy = AppleWatchInitialSetupIdsAdapter.forLegacyS3(1L, null, 24)) {
+            legacy.useProfile(CompanionProtocolProfile.IOS_LEGACY_S3);
+            var actions = legacy.startAfterIdsDataReady();
+            assertEquals(1, actions.size());
+            assertEquals(AppleWatchInitialSetupIdsAdapter.ActionType.SEND_COMPATIBILITY_STATE, actions.get(0).type);
+            var check = actions.get(0).compatibilityMessage(CompanionProtocolProfile.IOS_LEGACY_S3);
+            try {
+                assertEquals(Integer.valueOf(17), check.phonePairingProtocolVersionMin);
+                assertEquals(Integer.valueOf(26), check.phonePairingProtocolVersionMax);
+                assertEquals(Integer.valueOf(24), check.watchPairingProtocolVersion);
+            } finally { check.destroy(); }
+            var snapshot = watchSnapshot(true, "Watch6,18", 0x8301);
+            try {
+                legacy.acceptClassC(snapshot);
+                assertTrue(legacy.snapshot().identityValidated);
+                assertTrue(legacy.snapshot().transportCompletionIssued);
+                assertEquals(24, legacy.snapshot().advertisedPairingVersion);
+            } finally { snapshot.destroy(); }
+        }
+
+        var metadata24 = WatchSetupMetadataCodec.decodeExtendedMetadata(
+                WatchSetupMetadataCodec.encodeExtendedMetadata(24, 6, 18, false, 0x000b_0602L, null));
+        try (var strategy4 = new AppleWatchInitialSetupIdsAdapter(1L,
+                WatchSetupMetadataCodec.decodeIdentifier(hexBytes("8693f4ce")), metadata24, 24)) {
+            strategy4.useProfile(CompanionProtocolProfile.IOS_26_2);
+            var actions = strategy4.startAfterIdsDataReady();
+            assertEquals(1, actions.size());
+            assertEquals(AppleWatchInitialSetupIdsAdapter.ActionType.SEND_COMPATIBILITY_STATE, actions.get(0).type);
+            var check = actions.get(0).compatibilityMessage(CompanionProtocolProfile.IOS_26_2);
+            try {
+                assertEquals(Integer.valueOf(24), check.phonePairingProtocolVersionMin);
+                assertEquals(Integer.valueOf(25), check.phonePairingProtocolVersionMax);
+                assertEquals(Integer.valueOf(24), check.watchPairingProtocolVersion);
+            } finally { check.destroy(); }
+            var snapshot = watchSnapshot(true, "Watch6,18", 0x8301);
+            try {
+                strategy4.acceptClassC(snapshot);
+                assertTrue(strategy4.snapshot().identityValidated);
+                assertTrue(strategy4.snapshot().transportCompletionIssued);
+                assertEquals(24, strategy4.snapshot().advertisedPairingVersion);
+            } finally { snapshot.destroy(); }
+        }
+    }
+
     @Test public void explicitArrayFlagIsNotMistakenForAnAbsentLocaleProperty() {
         // Native protobuf field 8=false means NSArray, not an unset property.
         byte[] wire = java.util.HexFormat.of().parseHex(

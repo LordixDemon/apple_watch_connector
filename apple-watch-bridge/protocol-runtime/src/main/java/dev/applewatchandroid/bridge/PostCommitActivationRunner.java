@@ -233,8 +233,10 @@ final class PostCommitActivationRunner {
             log("POST-COMMIT IDS CREDENTIALS RESUME: saved mutual exchange retained; current authenticated Hello matches the same Watch and fresh data lanes are ready. Fresh command-12 response remains unobserved.");
         }
         Integer watchPairingVersion = session.activeWatchSetupMetadata != null
-                ? session.activeWatchSetupMetadata.pairingVersion : session.idsSession.activeIdsBridge.observedPeerMaxPairingVersion();
+                ? Integer.valueOf(session.activeWatchSetupMetadata.pairingVersion)
+                : session.idsSession.activeIdsBridge.observedPeerMaxPairingVersion();
         if (watchPairingVersion == null) return;
+        CompanionProtocolProfile.forPeerMaximum(watchPairingVersion);
         log("COMMIT IS PAIRED AUTHORIZED: activating AppleWatchPostCommitCoordinator "
                 + "and MobileActivationHttpProxy; starting post-commit setup & activation.");
         if (session.activePairingSessionRecord.state()

@@ -465,6 +465,48 @@ public final class AppleWatchSetupCoordinatorTest {
     }
 
     @Test
+    public void version24ZeroArgPairingModeRequestUsesIos26_2Profile() {
+        AppleWatchSetupCoordinator coordinator =
+                new AppleWatchSetupCoordinator();
+        coordinator.useProfile(CompanionProtocolProfile.IOS_26_2);
+        WatchSetupMetadataCodec.ExtendedMetadata metadata24 =
+                WatchSetupMetadataCodec
+                        .decodeExtendedMetadata(
+                                WatchSetupMetadataCodec
+                                        .encodeExtendedMetadata(
+                                                24,
+                                                6,
+                                                18,
+                                                false,
+                                                0x000b_0602L,
+                                                null));
+        coordinator.beginGeneration(
+                41,
+                physicalIdentifier(),
+                metadata24);
+        coordinator.onActiveChanged(
+                41,
+                true);
+
+        AppleWatchSetupCoordinator.Action check =
+                only(
+                        coordinator
+                                .onIdsCompatibilityVersion(
+                                        41,
+                                        24));
+        NanoRegistryClassDCodec.PairingModeRequest request =
+                check.pairingModeRequest();
+        try {
+            assertEquals(NanoRegistryClassDCodec.COMPATIBILITY_STATE_CHECK, request.pairingMode);
+            assertEquals(Integer.valueOf(24), request.phonePairingProtocolVersionMin);
+            assertEquals(Integer.valueOf(25), request.phonePairingProtocolVersionMax);
+            assertEquals(Integer.valueOf(24), request.watchPairingProtocolVersion);
+        } finally {
+            request.destroy();
+        }
+    }
+
+    @Test
     public void pairingModeAccessorRejectsNonCompatibilityAction() {
         AppleWatchSetupCoordinator coordinator =
                 new AppleWatchSetupCoordinator();

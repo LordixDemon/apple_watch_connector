@@ -1269,8 +1269,17 @@ final class AppleWatchPostCommitCoordinator {
 
         NanoRegistryClassDCodec.PairingModeRequest
                 pairingModeNormalMessage() {
-            return pairingModeNormalMessage(runtimeWatchPairingVersion != null && runtimeWatchPairingVersion == 27
-                    ? CompanionProtocolProfile.IOS_27_0_1 : CompanionProtocolProfile.IOS_26_6);
+            CompanionProtocolProfile profile;
+            if (runtimeWatchPairingVersion == null
+                    || runtimeWatchPairingVersion == 25
+                    || runtimeWatchPairingVersion == 26) {
+                profile = CompanionProtocolProfile.IOS_26_6;
+            } else if (runtimeWatchPairingVersion == 27) {
+                profile = CompanionProtocolProfile.IOS_27_0_1;
+            } else {
+                profile = CompanionProtocolProfile.forPeerMaximum(runtimeWatchPairingVersion);
+            }
+            return pairingModeNormalMessage(profile);
         }
         NanoRegistryClassDCodec.PairingModeRequest pairingModeNormalMessage(CompanionProtocolProfile profile) {
             if (type != ActionType.SEND_PAIRING_MODE_NORMAL
