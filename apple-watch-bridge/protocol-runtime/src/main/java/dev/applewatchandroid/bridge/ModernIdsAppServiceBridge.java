@@ -164,6 +164,10 @@ final class ModernIdsAppServiceBridge {
                     beginClockFaceDelta(msg.request, remoteCid);
                     continue;
                 }
+                if (NativeAutoUnlockWire.topic(msg.topic) && (msg.request == null
+                        || !runner.operationalSnapshotPublished || !session.watchUnlock.encrypted()
+                        || !msg.request.epoch().equals(runner.clockFaceObservationEpoch)))
+                    throw new IllegalStateException("Inactive Watch unlock channel");
                 byte[] outgoingPayload = msg.payload;
                 if (SoftwareUpdateCodec.TOPIC.equals(msg.topic)) {
                     if (!runner.operationalSnapshotPublished || runner.softwareUpdate == null || session.activePairingSessionRecord == null)
@@ -327,7 +331,8 @@ final class ModernIdsAppServiceBridge {
                                     : (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)
                                             || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic)
                                             || NativeCallHistorySyncCodec.TOPIC.equals(msg.topic)
-                                            || IdsApplicationRoute.isSmsTopic(msg.topic))
+                                            || IdsApplicationRoute.isSmsTopic(msg.topic)
+                                            || NativeAutoUnlockWire.terminalAtAppAck(msg.topic, msg.protobufType))
                                     ? OperationalRequestTracker.TERMINAL_AT_APP_ACK : -1);
                 }
                 runner.outputProcessor.processModernIdsOutput(
@@ -749,6 +754,8 @@ final class ModernIdsAppServiceBridge {
         if (!bulletinTopic.equals(event.topic)) return; // A recovered handshake carries no application action.
         if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
                 || IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(event.topic)
+                || (NativeAutoUnlockWire.topic(event.topic) && runner.operationalSnapshotPublished
+                        && session.watchUnlock.encrypted())
                 || IdsApplicationRoute.TELEPHONY_SERVICE.equals(event.topic)
                 || PigmentPreferenceCodec.isObservationEnvelope(event.topic, event.protobufType, event.response)) {
             byte[] payload = event.payload();

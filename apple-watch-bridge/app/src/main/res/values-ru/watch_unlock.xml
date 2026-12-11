@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TODO: Review translation with a native speaker. -->
+    <string name="unlock_title">Разблокировка телефона с Apple Watch</string>
+    <string name="unlock_details">Держите разблокированные часы с код-паролем на запястье рядом с телефоном. После неудачного распознавания отпечатка Android может запросить подтверждение у часов. Уровень сигнала Bluetooth не измеряет расстояние и не защищает от ретрансляции.</string>
+    <string name="unlock_check">Проверить часы без разблокировки</string>
+    <string name="unlock_privilege">Требуется привилегированный модуль Bridge.</string>
+    <string name="unlock_connect">Подключите сопряжённые часы в Companion.</string>
+    <string name="unlock_enroll_hint">Для регистрации включите разблокировку и подтвердите код телефона.</string>
+    <string name="unlock_credential">Подтвердите PIN-код, графический ключ или пароль телефона.</string>
+    <string name="unlock_enrolled">Часы зарегистрированы.</string>
+    <string name="unlock_checking">Проверка часов и сигнала Bluetooth…</string>
+    <string name="unlock_failed">Проверка не удалась. Наденьте и разблокируйте часы, поднесите их к телефону и повторите попытку.</string>
+    <string name="unlock_enabled">Разблокировка с часами включена.</string>
+    <string name="unlock_verified">Часы проверены. Состояние блокировки телефона не изменилось.</string>
+</resources>

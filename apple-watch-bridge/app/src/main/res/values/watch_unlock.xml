@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="unlock_title">Unlock phone with Apple Watch</string>
+    <string name="unlock_details">Wear your unlocked, passcode-protected Watch nearby. After a failed fingerprint, Android can ask the Watch for a fresh proof. Bluetooth signal strength cannot measure distance or prevent relays.</string>
+    <string name="unlock_check">Check Watch without unlocking</string>
+    <string name="unlock_privilege">Watch unlock requires the privileged Bridge module.</string>
+    <string name="unlock_connect">Connect your paired Watch in Companion.</string>
+    <string name="unlock_enroll_hint">To enroll, turn on Watch unlock and verify your phone credential.</string>
+    <string name="unlock_credential">Verify your phone PIN, pattern or password.</string>
+    <string name="unlock_enrolled">Watch enrollment is ready.</string>
+    <string name="unlock_checking">Checking your Watch and Bluetooth signal…</string>
+    <string name="unlock_failed">Watch check failed. Keep your Watch worn, unlocked and nearby, then retry.</string>
+    <string name="unlock_enabled">Watch unlock is enabled.</string>
+    <string name="unlock_verified">Watch verified. The phone stayed in its current lock state.</string>
+</resources>

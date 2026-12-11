@@ -520,7 +520,7 @@ final class IdsModernApplicationSender {
             String topic, byte[] payload, long expirySeconds) {
         coord.requireUsable();
         coord.requireControlReady();
-        if (NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+        if (NativeAutoUnlockWire.topic(topic) || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
             throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
         }
@@ -614,6 +614,12 @@ final class IdsModernApplicationSender {
             throw new IllegalArgumentException(
                     "IDS message metadata is absent");
         }
+        boolean sealedUnlock = NativeAutoUnlockEnvelope.TOPIC.equals(topic);
+        if (sealedUnlock) {
+            if (protobufType != NativeAutoUnlockEnvelope.PROTOBUF_TYPE || response)
+                throw new IllegalArgumentException("Unexpected protected unlock request");
+            HealthDataEventCodec.requireEncryptedDictionary(payload);
+        }
         IdsApplicationRoute route =
                 IdsApplicationRoute.forTopic(
                         topic);
@@ -627,7 +633,7 @@ final class IdsModernApplicationSender {
                                 topic);
         int flags =
                 metadata.flagsWithoutTopic
-                        | (mapped.includeTopic
+                        | (sealedUnlock || mapped.includeTopic
                         ? IdsSocketPairCodec.FLAG_HAS_TOPIC
                         : 0);
         IdsSocketPairCodec.ProtobufMessage envelope =
@@ -637,7 +643,7 @@ final class IdsModernApplicationSender {
                         flags,
                         metadata.peerResponseIdentifier,
                         metadata.messageUuid,
-                        mapped.wireTopic(),
+                        sealedUnlock ? topic : mapped.wireTopic(),
                         protobufType,
                         response,
                         payload,

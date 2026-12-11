@@ -55,6 +55,8 @@ public final class OperationalWatchService extends Service implements Operationa
     private volatile Process rootProcess;
     private volatile BufferedWriter rootInput;
     private volatile java.util.UUID transportEpoch;
+    private WatchUnlockKeyPreflight unlockKeyPreflight;
+    private BluetoothWatchUnlockAuthenticator bluetoothUnlock;
     private BridgeIdentityStore identityStore;
     private OperationalHealthController health;
     private OperationalPhoneFinder phone;
@@ -131,6 +133,59 @@ public final class OperationalWatchService extends Service implements Operationa
 
     static boolean isRunning() { return active != null && !active.stopping; }
     static boolean hasOwner() { return active != null; }
+    static boolean nativeUnlockProbeReady() {
+        var service=active;return service!=null && !service.stopping && service.connected && service.transportEpoch!=null;
+    }
+    private void updateUnlockAuthenticator() {
+        if(bluetoothUnlock!=null) { bluetoothUnlock.cancelAuthorization();bluetoothUnlock.clearPhoneUnlocked(); }
+        bluetoothUnlock=null;
+        if (active != null && active != this) return;
+        AndroidWatchUnlockAgent.authenticator(null);
+        if(!connected || stopping || transportEpoch==null)return;
+        try {
+            bluetoothUnlock=new BluetoothWatchUnlockAuthenticator(this,AndroidWatchUnlockAgent.userId());
+            AndroidWatchUnlockAgent.authenticator(bluetoothUnlock);
+        }catch(Exception unavailable) { log("WATCH UNLOCK native enrollment unavailable; authorizationGranted=false; valuesLogged=false."); }
+    }
+    static void checkBluetoothUnlock(java.util.function.Consumer<android.os.Bundle> callback) {
+        var service=active;
+        if(service==null || service.stopping) {
+            var result=new android.os.Bundle();result.putString("code","WATCH_DISCONNECTED");callback.accept(result);return;
+        }
+        service.main.post(()-> {
+            if(service.bluetoothUnlock==null)service.updateUnlockAuthenticator();
+            if(service.bluetoothUnlock==null) {
+                var result=new android.os.Bundle();result.putString("code","WATCH_ENROLLMENT_UNAVAILABLE");callback.accept(result);
+            }else service.bluetoothUnlock.check(callback);
+        });
+    }
+    static void cancelBluetoothUnlockCheck() {
+        var service=active;
+        if(service!=null)service.main.post(()-> { if(service.bluetoothUnlock!=null)service.bluetoothUnlock.cancelCheck(); });
+    }
+    static void enrollWatch(java.util.function.Consumer<android.os.Bundle> callback) {
+        var service = active;
+        if (service == null || !service.connected || service.stopping) {
+            var result = new android.os.Bundle();
+            result.putString("code", "WATCH_DISCONNECTED");
+            callback.accept(result);
+            return;
+        }
+        if (service.unlockKeyPreflight == null) service.unlockKeyPreflight = new WatchUnlockKeyPreflight(service);
+        service.unlockKeyPreflight.start(result -> {
+            if (result.getBoolean("nativePairingSaved")) service.updateUnlockAuthenticator();
+            callback.accept(result);
+        });
+    }
+    static boolean requestUnlockWake(java.util.UUID epoch,long deadline) {
+        var service=active;
+        return service!=null && service.enqueueCommand(WatchUnlockSession.WAKE_COMMAND,java.util.UUID.randomUUID(),epoch,deadline);
+    }
+
+    static void logUnlockAndroid(String message) {
+        var service=active;
+        if(service!=null)service.log("WATCH UNLOCK Android "+message+"; valuesLogged=false.");
+    }
     static boolean isConnected() { return active != null && active.connected; }
     static java.util.UUID readyEpoch() {
         OperationalWatchService service = active;
@@ -192,13 +247,16 @@ public final class OperationalWatchService extends Service implements Operationa
         return enqueueCommand(command, requestId, null);
     }
     private boolean enqueueCommand(String command, java.util.UUID requestId, java.util.UUID expectedEpoch) {
+        return enqueueCommand(command, requestId, expectedEpoch, BridgeClock.elapsedRealtime() + 60_000);
+    }
+    private boolean enqueueCommand(String command, java.util.UUID requestId, java.util.UUID expectedEpoch, long deadline) {
         if (stopping || !connected || !OperationalCommandPolicy.isAllowed(command)) return false;
         BufferedWriter sessionInput = rootInput;
         java.util.UUID epoch = transportEpoch;
         if (epoch == null || sessionInput == null || requestId == null) return false;
         if (expectedEpoch != null && !expectedEpoch.equals(epoch)) return false;
         BridgeCommandCodec.Request request = new BridgeCommandCodec.Request(requestId, epoch,
-                BridgeClock.elapsedRealtime() + 60_000, command);
+                deadline, command);
         try {
             commandExecutor.execute(() -> {
                 byte[] frame = BridgeCommandCodec.encode(request);
@@ -347,6 +405,8 @@ public final class OperationalWatchService extends Service implements Operationa
                 smsSender.connected();
                 main.postDelayed(readySync, ReconnectSyncGate.SETTLE_MS);
             }
+            if (!ready && unlockKeyPreflight != null) unlockKeyPreflight.disconnected();
+            updateUnlockAuthenticator();
             if (!ready && phone != null) phone.stop("transport disconnected");
             if (!stopping) getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(state));
             sendBroadcast(new Intent(UI_EVENT).setPackage(getPackageName())
@@ -485,6 +545,13 @@ public final class OperationalWatchService extends Service implements Operationa
                         log("OPERATIONAL unexpected new bond refused; existing keys retained.");
                     } else if (line.startsWith(FindMyPhoneIpcCodec.REQUEST_PREFIX)) {
                         phone.handlePhonePingRequest(line.substring(FindMyPhoneIpcCodec.REQUEST_PREFIX.length()));
+                    } else if (line.startsWith(NativeNearbyGattProbeWire.EVENT)) {
+                        String event = line;
+                        var epoch = transportEpoch;
+                        main.post(() -> {
+                            if (epoch != null && epoch.equals(transportEpoch) && bluetoothUnlock != null)
+                                bluetoothUnlock.receive(event);
+                        });
                     } else if (line.startsWith(HealthDataEventCodec.PREFIX)) {
                         health.handleHealthData(line.substring(HealthDataEventCodec.PREFIX.length()));
                     } else if (line.startsWith(HealthPeerIdentityCodec.PREFIX)) {
@@ -697,6 +764,10 @@ public final class OperationalWatchService extends Service implements Operationa
                     }
                     return;
                 }
+                if (NativeAutoUnlockWire.topic(event.topic)) {
+                    receiveUnlockEvent(event);
+                    return;
+                }
                 // Use the owned child's current context, never the unscoped durable NPS cache.
                 if (active == this && connected && sessionPairing != null && transportEpoch != null) {
                     BridgeIpcDispatcher.getInstance().observeNativePreferences(event,
@@ -729,6 +800,31 @@ public final class OperationalWatchService extends Service implements Operationa
         } catch (IllegalArgumentException malformed) {
             log("APPLICATION IPC RX rejected; payload logged=false.");
         } finally { wipe(bytes); }
+    }
+
+    private void receiveUnlockEvent(BridgeApplicationEventCodec.Event event) {
+        var epoch = transportEpoch;
+        if (active != this || !connected || stopping || epoch == null) return;
+        byte[] payload = event.payload(), plain = null, peer = null;
+        try {
+            if (NativeAutoUnlockEnvelope.TOPIC.equals(event.topic)) {
+                HealthDataEventCodec.requireEncryptedDictionary(payload);
+                peer = health.savedHealthPeerKey();
+                plain = identityStore.decryptHealthData(payload, peer);
+                NativeAutoUnlockWire.requirePayload(event.protobufType, plain);
+            }
+            var copy = new BridgeApplicationEventCodec.Event(event.topic, event.protobufType, event.response,
+                    plain == null ? payload : plain);
+            main.post(() -> {
+                try (copy) {
+                    if (!connected || stopping || !epoch.equals(transportEpoch)) return;
+                    if (unlockKeyPreflight != null) unlockKeyPreflight.receive(copy);
+                    if (bluetoothUnlock != null) bluetoothUnlock.application(copy);
+                }
+            });
+        } catch (Exception invalid) {
+            log("WATCH UNLOCK rejected inbound envelope");
+        } finally { wipe(payload); wipe(plain); wipe(peer); }
     }
 
     /** Debug-only same-app hardware probe. It never emits a Watch result or claims native origin. */
@@ -765,6 +861,11 @@ public final class OperationalWatchService extends Service implements Operationa
     }
 
     private void operationStatus(BridgeCommandCodec.Status status) {
+        main.post(() -> {
+            if (!status.epoch().equals(transportEpoch)) return;
+            if (unlockKeyPreflight != null) unlockKeyPreflight.receipt(status);
+            if (bluetoothUnlock != null) bluetoothUnlock.receipt(status);
+        });
         AppleWatchNotificationListenerService.operationStatus(status);
         BridgeIpcDispatcher.getInstance().dispatchOperationStatus(status);
         log("OPERATIONAL REQUEST: id=" + status.id() + " stage=" + status.stage()

@@ -2606,4 +2606,14 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get phoneSettingsUnavailable =>
       'Настройки телефона недоступны. Повторите попытку.';
+
+  @override
+  String get androidWatchUnlock => 'Разблокировка телефона с Apple Watch';
+
+  @override
+  String get androidWatchUnlockDetails =>
+      'Держите разблокированные часы с код-паролем на запястье рядом с телефоном. После неудачного распознавания отпечатка Android может запросить подтверждение у часов. Уровень сигнала Bluetooth не измеряет расстояние и не защищает от ретрансляции.';
+
+  @override
+  String get openUnlockSettings => 'Открыть настройки разблокировки';
 }

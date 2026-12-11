@@ -4792,6 +4792,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Phone settings unavailable. Try again.'**
   String get phoneSettingsUnavailable;
+
+  /// No description provided for @androidWatchUnlock.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock phone with Apple Watch'**
+  String get androidWatchUnlock;
+
+  /// No description provided for @androidWatchUnlockDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Wear your unlocked, passcode-protected Watch nearby. After a failed fingerprint, Android can ask the Watch for a fresh proof. Bluetooth signal strength cannot measure distance or prevent relays.'**
+  String get androidWatchUnlockDetails;
+
+  /// No description provided for @openUnlockSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open unlock settings'**
+  String get openUnlockSettings;
 }
 
 class _AppLocalizationsDelegate
