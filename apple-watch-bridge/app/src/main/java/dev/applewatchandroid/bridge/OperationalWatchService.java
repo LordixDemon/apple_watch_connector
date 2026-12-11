@@ -69,6 +69,12 @@ public final class OperationalWatchService extends Service implements Operationa
         return service != null && service.connected ? service.sessionPairing : null;
     }
     private int failures;
+    /**
+     * Set when the root shared-HCI host reported that this device cannot share
+     * the controller (AIDL HAL, HIDL 1.0 only, or owner override). Kept for the
+     * service lifetime so Bluetooth-ON reconnects do not relaunch the probe.
+     */
+    private volatile String rootSharedHciUnavailable;
     private boolean initialWifiRequested;
     private final Runnable reconnect = this::startSession;
     private final ReconnectSyncGate reconnectGate = new ReconnectSyncGate();
@@ -365,6 +371,7 @@ public final class OperationalWatchService extends Service implements Operationa
         android.os.ParcelFileDescriptor sharedHciFd = null;
         boolean handoffMayBePrepared = false;
         boolean transientBluetoothTransition = false;
+        boolean rootShared = false;
         boolean resumed = false;
         boolean retry = false;
         boolean ready = false;
@@ -393,7 +400,7 @@ public final class OperationalWatchService extends Service implements Operationa
             if (usbAdapter != null || sharedHciFd != null) {
                 if (stopping) return;
                 publishState(getString(R.string.connecting), false);
-                String[] hostArgs = new String[]{"--acknowledge-target", "CPH2653",
+                String[] hostArgs = new String[]{"--acknowledge-target", HalHostArguments.TARGET,
                         "--operational-pairing", pairing};
                 if (usbAdapter != null) {
                     transportKind = "USB HCI";
@@ -420,7 +427,19 @@ public final class OperationalWatchService extends Service implements Operationa
                 CarPlayHandoffDecision.Mode mode = CarPlayHandoffDecision.decide(
                         adapterState == BluetoothAdapter.STATE_OFF, adapterState == BluetoothAdapter.STATE_ON,
                         status.available, status.wifiReady, status.vehicleMediaActive, status.prepared);
-                if (mode == CarPlayHandoffDecision.Mode.REFUSE) throw new IOException("Bluetooth/CarPlay readiness gate refused startup");
+                // Rooted coexistence: with Android Bluetooth ON and no CarPlay lease, the
+                // shared-HCI backend keeps the phone's Bluetooth up. Devices that cannot
+                // share (reported once by the root probe) keep the exclusive backend,
+                // which needs Bluetooth OFF.
+                rootShared = mode == CarPlayHandoffDecision.Mode.REFUSE
+                        && adapterState == BluetoothAdapter.STATE_ON
+                        && rootSharedHciUnavailable == null;
+                if (mode == CarPlayHandoffDecision.Mode.REFUSE && !rootShared) {
+                    throw new IOException(rootSharedHciUnavailable != null
+                            ? "Turn Bluetooth off to connect: shared HCI is unavailable ("
+                                    + rootSharedHciUnavailable + ")"
+                            : "Bluetooth/CarPlay readiness gate refused startup");
+                }
                 boolean cooperative = mode == CarPlayHandoffDecision.Mode.COOPERATIVE_CARPLAY;
                 if (cooperative) {
                     handoffMayBePrepared = true;
@@ -429,12 +448,15 @@ public final class OperationalWatchService extends Service implements Operationa
                 }
                 if (stopping) return;
                 publishState(getString(R.string.connecting), false);
-                String entry = cooperative ? "RootBluetoothCarPlayLease" : "RootBluetoothHalHost";
+                String entry = rootShared ? "RootBluetoothSharedHost"
+                        : cooperative ? "RootBluetoothCarPlayLease" : "RootBluetoothHalHost";
+                if (rootShared) transportKind = "root shared HCI";
                 String command = "CLASSPATH=" + shellQuote(getApplicationInfo().sourceDir)
                         + " app_process " + shellQuote("-Dwatch.native.quic.path="
                             + getApplicationInfo().sourceDir + "!/lib/arm64-v8a/libwatch_replicator_quic.so")
                         + " /system/bin dev.applewatchandroid.bridge." + entry
-                        + " --acknowledge-target CPH2653 --operational-pairing " + shellQuote(pairing);
+                        + " --acknowledge-target " + HalHostArguments.TARGET
+                        + " --operational-pairing " + shellQuote(pairing);
                 process = new ProcessBuilder(RootShellCommand.arguments(command)).redirectErrorStream(true).start();
             }
             rootProcess = process;
@@ -567,19 +589,32 @@ public final class OperationalWatchService extends Service implements Operationa
                     } else if (line.startsWith("ACTIVATION-CHALLENGE-V1:") || line.startsWith("ACTIVATION-ALERT-V1:")) {
                         log("OPERATIONAL unexpected setup/activation event; stopping without new pairing.");
                         writeLine("STOP");
+                    } else if (line.startsWith(SHARED_HCI_UNAVAILABLE)) {
+                        rootSharedHciUnavailable = sharedHciReason(line);
+                        log("OPERATIONAL shared HCI unavailable: " + rootSharedHciUnavailable
+                                + "; exclusive mode requires Bluetooth OFF.");
                     } else {
                         log(line);
                     }
                 }
             }
             int exit = process.waitFor();
+            if (rootShared && exit == SHARED_HCI_EXIT_UNAVAILABLE && rootSharedHciUnavailable == null) {
+                rootSharedHciUnavailable = "probe refused";
+            }
             log("OPERATIONAL SERVICE root exited=" + exit + "; setup success inferred=false.");
-            retry = !stopping;
+            retry = !stopping && !(rootShared && rootSharedHciUnavailable != null);
         } catch (Exception error) {
             log("OPERATIONAL SERVICE error: " + error.getClass().getSimpleName() + ": " + safeMessage(error));
+            // The shared host may refuse before reading its input, so the credential write fails.
+            if (rootShared && process != null && sharedHostRefused(process)) {
+                if (rootSharedHciUnavailable == null) rootSharedHciUnavailable = "probe refused";
+                log("OPERATIONAL shared HCI unavailable; exclusive mode requires Bluetooth OFF.");
+            }
             // Configuration/Keystore/pair validation errors require explicit user correction;
             // only an already started transport (or transient boot-time BT state transition) retries.
-            retry = !stopping && (process != null || (transientBluetoothTransition && failures < 4));
+            retry = !stopping && ((process != null && !(rootShared && rootSharedHciUnavailable != null))
+                    || (transientBluetoothTransition && failures < 4));
         } finally {
             SharedHciAccess.closeQuietly(sharedHciFd);
             sharedHciFd = null;
@@ -606,6 +641,26 @@ public final class OperationalWatchService extends Service implements Operationa
                     else requestStop("session ended", false);
                 });
             }
+        }
+    }
+
+    private static final String SHARED_HCI_UNAVAILABLE = "SHARED_HCI_UNAVAILABLE:";
+    /** Mirrors {@code RootBluetoothSharedHost.EXIT_SHARED_UNAVAILABLE} in the hal module. */
+    private static final int SHARED_HCI_EXIT_UNAVAILABLE = 4;
+
+    private static String sharedHciReason(String line) {
+        String reason = line.substring(SHARED_HCI_UNAVAILABLE.length()).trim();
+        int facts = reason.indexOf(';');
+        return facts > 0 ? reason.substring(0, facts) : reason;
+    }
+
+    private static boolean sharedHostRefused(Process process) {
+        try {
+            return process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                    && process.exitValue() == SHARED_HCI_EXIT_UNAVAILABLE;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
         }
     }
 

@@ -89,6 +89,29 @@ class MagiskModuleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             builder.build_tool(tools_dir, "missing")
 
+    def test_sepolicy_covers_exclusive_and_shared_hci_for_each_root_domain(self):
+        rules = (builder.ROOT / "apple-watch-bridge/tool/magisk_module/sepolicy.rule").read_text()
+        active = [line.split() for line in rules.splitlines()
+                  if line.strip() and not line.lstrip().startswith("#")]
+        for words in active:
+            self.assertEqual(words[0], "allow", words)
+            self.assertNotIn("hwbinder", words, "hwbinder is not an SELinux class; /dev/hwbinder uses binder")
+        statements = {" ".join(words) for words in active}
+        for domain in ("magisk", "ksu"):
+            for rule in (
+                    f"allow {domain} hal_bluetooth_hwservice hwservice_manager find",
+                    f"allow {domain} hal_bluetooth_server binder {{ call transfer }}",
+                    f"allow hal_bluetooth_server {domain} binder {{ call transfer }}",
+                    f"allow {domain} hal_bluetooth_hwservice hwservice_manager {{ find add }}",
+                    f"allow {domain} hidl_manager_hwservice hwservice_manager find",
+                    f"allow hwservicemanager {domain} binder {{ call transfer }}",
+                    f"allow bluetooth {domain} binder {{ call transfer }}",
+                    f"allow {domain} bluetooth binder {{ call transfer }}"):
+                self.assertIn(rule, statements)
+        # APatch's domain is unverified, so its rules ship commented out.
+        self.assertFalse(any(words[1] == "su" or words[2] == "su" for words in active))
+        self.assertIn("# allow su hal_bluetooth_hwservice hwservice_manager { find add }", rules)
+
 
 class MagiskBootHookTest(unittest.TestCase):
     def setUp(self):
