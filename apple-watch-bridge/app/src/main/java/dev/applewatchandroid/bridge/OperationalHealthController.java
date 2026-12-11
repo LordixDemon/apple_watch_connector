@@ -36,8 +36,7 @@ final class OperationalHealthController implements AutoCloseable {
     private volatile boolean liveHeartRateActive = false;
     private volatile long liveHeartRateExpiresAtElapsedMs = 0L;
     private volatile boolean periodicPullScheduled = false;
-    private volatile boolean projectionScheduled = false;
-    private volatile long lastProjectionEndElapsedMs = HealthProjectionThrottle.NEVER;
+    private final HealthProjectionThrottle.Scheduler projectionScheduler = new HealthProjectionThrottle.Scheduler();
     private final Runnable coalescedProjectionTask = this::runCoalescedProjection;
     private volatile HealthReadScope pendingProjectionScope = null;
     private volatile UUID pendingProjectionEpoch = null;
@@ -849,18 +848,22 @@ final class OperationalHealthController implements AutoCloseable {
     private void scheduleProjection(HealthReadScope scope, UUID epoch) {
         pendingProjectionScope = scope;
         pendingProjectionEpoch = epoch;
-        if (projectionScheduled) return;
-        projectionScheduled = true;
-        host.handler().postDelayed(coalescedProjectionTask,
-                HealthProjectionThrottle.delay(lastProjectionEndElapsedMs, BridgeClock.elapsedRealtime()));
+        long delayMs = projectionScheduler.requestSchedule(BridgeClock.elapsedRealtime());
+        if (delayMs >= 0L) {
+            host.handler().postDelayed(coalescedProjectionTask, delayMs);
+        }
     }
 
     private void runCoalescedProjection() {
-        projectionScheduled = false;
+        long token = projectionScheduler.onTimerFired();
+        if (token < 0L) return;
         var scope = pendingProjectionScope;
         var epoch = pendingProjectionEpoch;
-        if (scope == null || epoch == null || host.stopping() || !host.connected()) return;
-        healthObservationQueue.submit(new byte[0], ignored -> {
+        if (scope == null || epoch == null || host.stopping() || !host.connected()) {
+            projectionScheduler.reset();
+            return;
+        }
+        boolean accepted = healthObservationQueue.submit(new byte[0], ignored -> {
             try {
                 var database = new HealthObservationDatabase(host.context());
                 var projected = database.readSummaryAndDashboard(
@@ -882,9 +885,26 @@ final class OperationalHealthController implements AutoCloseable {
             } catch (Exception invalidRead) {
                 log("HEALTH authenticated query held; errorType=" + invalidRead.getClass().getSimpleName() + ".");
             } finally {
-                lastProjectionEndElapsedMs = BridgeClock.elapsedRealtime();
+                long followUpDelayMs = projectionScheduler.onFinish(token, BridgeClock.elapsedRealtime());
+                if (followUpDelayMs >= 0L) {
+                    if (!host.stopping() && host.connected()) {
+                        host.handler().postDelayed(coalescedProjectionTask, followUpDelayMs);
+                    } else {
+                        projectionScheduler.reset();
+                    }
+                }
             }
         });
+        if (!accepted) {
+            long retryDelayMs = projectionScheduler.onSubmitRejected(token);
+            if (retryDelayMs >= 0L) {
+                if (!host.stopping() && host.connected()) {
+                    host.handler().postDelayed(coalescedProjectionTask, retryDelayMs);
+                } else {
+                    projectionScheduler.reset();
+                }
+            }
+        }
     }
 
     /**
@@ -970,13 +990,12 @@ final class OperationalHealthController implements AutoCloseable {
     void disconnect() {
         stopLiveHeartRate();
         periodicPullScheduled = false;
-        projectionScheduled = false;
+        projectionScheduler.reset();
         pendingProjectionScope = null;
         pendingProjectionEpoch = null;
         host.handler().removeCallbacks(periodicPullTask);
         // A fresh method reference would never match the posted Runnable, so remove the held instance.
         host.handler().removeCallbacks(coalescedProjectionTask);
-        lastProjectionEndElapsedMs = HealthProjectionThrottle.NEVER;
         pullContinuationHopsRemaining = 0;
         BridgeIpcDispatcher.getInstance().clearHealthSummary();
         HealthObservationDatabase.clearMemoryCache();
@@ -989,7 +1008,12 @@ final class OperationalHealthController implements AutoCloseable {
     @Override
     public void close() {
         stopLiveHeartRate();
+        periodicPullScheduled = false;
+        projectionScheduler.reset();
+        pendingProjectionScope = null;
+        pendingProjectionEpoch = null;
         host.handler().removeCallbacks(periodicPullTask);
+        host.handler().removeCallbacks(coalescedProjectionTask);
         HealthObservationDatabase.clearMemoryCache();
         healthObservationQueue.close();
     }
