@@ -135,6 +135,23 @@ final class ModernIdsAppServiceBridge {
                     OPERATIONAL_REQUESTS.mediaConsumed(msg.request);
                     continue;
                 }
+                if (msg.request != null && AppSyncConduitCodec.TOPIC.equals(msg.topic)) {
+                    if (!runner.operationalSnapshotPublished || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
+                        throw new IllegalArgumentException("Counterpart catalog outside active transport");
+                    if (WeatherCompanionCatalog.COMMAND.equals(msg.request.command())) {
+                        runner.counterpartCatalog = new WeatherCompanionCatalog(UUID.fromString(session.operationalPairingId));
+                        byte[] announcement = runner.counterpartCatalog.announce();
+                        try {
+                            runner.outputProcessor.processModernIdsOutput(runner.activeIdsBridge.sendCounterpartCatalog(announcement, null),
+                                    remoteCid, "WEATHER COUNTERPART ANNOUNCE");
+                            runner.flushPendingIdsFrames(remoteCid);
+                        } finally { HalTransportSession.wipe(announcement); }
+                    } else {
+                        runner.counterpartCatalog = null;
+                    }
+                    OPERATIONAL_REQUESTS.counterpartConsumed(msg.request);
+                    continue;
+                }
                 if (msg.request != null && ClockFaceDeltaCommand.matches(msg.request.command())) {
                     if (maybeParkFaceSelect(msg.request)) continue;
                     beginClockFaceDelta(msg.request, remoteCid);

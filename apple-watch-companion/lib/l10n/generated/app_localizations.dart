@@ -114,6 +114,12 @@ abstract class AppLocalizations {
   /// **'Now Playing controls'**
   String get nowPlayingEnabled;
 
+  /// No description provided for @weatherMapsCompass.
+  ///
+  /// In en, this message translates to:
+  /// **'Weather, Maps and Compass'**
+  String get weatherMapsCompass;
+
   /// No description provided for @bluetoothAdapter.
   ///
   /// In en, this message translates to:

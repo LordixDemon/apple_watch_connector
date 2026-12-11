@@ -67,6 +67,38 @@ public final class IdsModernSessionCoordinatorTest {
         } finally { PairedSyncResourceStore.setDirectoryForTesting(null); }
     }
 
+    @Test public void counterpartCatalogCorrelatesItsNativeDictionaryResponse() {
+        try (Side phone = phone(); Side watch = watch()) {
+            try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }
+            try (var start = phone.coordinator.startInitialLane(NanoRegistryPropertyCodec.CLASS_C_SERVICE);
+                 var ignored = pump(phone, watch, start)) { }
+            String responseId;
+            try (var sent = phone.coordinator.sendCounterpartCatalog(AppleBinaryPropertyList.encode(java.util.Map.of("T", 28L)), null);
+                 var received = pump(phone, watch, sent)) {
+                var message = received.first("watch", IdsModernSessionCoordinator.EventType.DATA_RECEIVED,
+                        AppSyncConduitCodec.TOPIC);
+                assertEquals(IdsSocketPairCodec.COMMAND_DICTIONARY, message.command);
+                assertEquals(java.util.Map.of("T", 28L), AppleBinaryPropertyList.decode(message.payload));
+                assertEquals(5, message.flags & 5);
+                assertEquals(message.messageUuid, message.outgoingResponseIdentifier);
+                responseId = message.outgoingResponseIdentifier;
+                assertTrue(received.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_C));
+            }
+            byte[] reply = AppleBinaryPropertyList.encode(java.util.Map.of("T", 29L,
+                    "DBU", UUID.randomUUID().toString(), "DBS", 43L,
+                    "BL", List.of(WeatherCompanionCatalog.WATCH_APP)));
+            try (var sent = watch.coordinator.sendCounterpartCatalog(reply, responseId);
+                 var received = pump(watch, phone, sent)) {
+                var message = received.first("phone", IdsModernSessionCoordinator.EventType.DATA_RECEIVED,
+                        AppSyncConduitCodec.TOPIC);
+                assertEquals(IdsSocketPairCodec.COMMAND_DICTIONARY, message.command);
+                assertEquals(responseId, message.peerResponseIdentifier);
+                assertEquals(0, message.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE);
+                assertArrayEquals(reply, message.payload);
+            } finally { wipe(reply); }
+        }
+    }
+
     @Test
     public void nativeResourceChunksAreAckedOnlyAfterCompleteFile() throws Exception {
         java.io.File directory = java.nio.file.Files.createTempDirectory("ids-resource-ack").toFile();

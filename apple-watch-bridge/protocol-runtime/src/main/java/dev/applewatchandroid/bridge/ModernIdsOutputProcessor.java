@@ -263,10 +263,39 @@ final class ModernIdsOutputProcessor {
                                 + " " + IdsCredentialsDiagnostics.describe(dictionary));
                     } finally { HalTransportSession.wipe(dictionary); }
                 }
+                if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED && runner.counterpartCatalog != null
+                        && event.command == IdsSocketPairCodec.COMMAND_DATA && NativeMapsCompanionCodec.TOPIC.equals(event.topic)
+                        && event.peerResponseIdentifier == null && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
+                    byte[] request = event.payload(), reply = null;
+                    try {
+                        if (NativeMapsCompanionCodec.requestType(request) == NativeMapsCompanionCodec.SERVICE_REQUEST) {
+                            reply = NativeMapsCompanionCodec.networkUnavailableReply(runner.mapsSender);
+                            processModernIdsOutput(runner.activeIdsBridge.sendApplicationDataResponse(event.topic, reply,
+                                    event.outgoingResponseIdentifier()), remoteCid, "MAPS COMPANION UNAVAILABLE");
+                            runner.flushPendingIdsFrames(remoteCid);
+                        }
+                    } catch (IllegalArgumentException invalid) {
+                        log("MAPS COMPANION ignored malformed request");
+                    } finally { HalTransportSession.wipe(request); HalTransportSession.wipe(reply); }
+                }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
                         && AppSyncConduitCodec.TOPIC.equals(event.topic)) {
                     byte[] appSyncPayload = event.payload();
                     try {
+                        if (event.command == IdsSocketPairCodec.COMMAND_DICTIONARY && runner.counterpartCatalog != null) {
+                            byte[] reply = null;
+                            try {
+                                var result = runner.counterpartCatalog.receive(appSyncPayload);
+                                reply = result.reply();
+                                if (reply != null && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
+                                    processModernIdsOutput(runner.activeIdsBridge.sendCounterpartCatalog(reply, event.outgoingResponseIdentifier()),
+                                            remoteCid, "WEATHER COUNTERPART REPLY");
+                                    runner.flushPendingIdsFrames(remoteCid);
+                                }
+                            } catch (IllegalArgumentException invalid) {
+                                log("WEATHER COUNTERPART ignored unsupported catalog request");
+                            } finally { HalTransportSession.wipe(reply); }
+                        }
                         log("APPSYNC CONDUIT RX: " + AppSyncConduitCodec.describeInbound(appSyncPayload)
                                 + "; app names logged=false.");
                     } finally { HalTransportSession.wipe(appSyncPayload); }

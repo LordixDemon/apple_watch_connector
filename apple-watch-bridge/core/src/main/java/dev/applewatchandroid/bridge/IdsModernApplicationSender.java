@@ -475,9 +475,15 @@ final class IdsModernApplicationSender {
             String topic,
             byte[] payload,
             String outgoingResponseIdentifier) {
+        return sendApplicationResponse(IdsApplicationRoute.forTopic(topic), payload, outgoingResponseIdentifier,
+                IdsSocketPairCodec.COMMAND_DATA);
+    }
+
+    IdsModernSessionCoordinator.Output sendApplicationResponse(IdsApplicationRoute route,
+            byte[] payload, String outgoingResponseIdentifier, int command) {
+        String topic = route.topic;
         coord.requireUsable();
         coord.requireControlReady();
-        IdsApplicationRoute route = IdsApplicationRoute.forTopic(topic);
         IdsModernSessionCoordinator.DataState state = coord.requireJoinedDataState(route.serviceConnectorName.encode());
         IdsModernSessionCoordinator.MessageMetadata metadata = coord.applicationMessages.nextResponseToIdentifier(
                 outgoingResponseIdentifier);
@@ -485,7 +491,7 @@ final class IdsModernApplicationSender {
         int flags = metadata.flagsWithoutTopic
                 | (mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0);
         IdsSocketPairCodec.DataMessage envelope = new IdsSocketPairCodec.DataMessage(
-                IdsSocketPairCodec.COMMAND_DATA, metadata.sequence, mapped.streamId,
+                command, metadata.sequence, mapped.streamId,
                 flags, metadata.peerResponseIdentifier, metadata.messageUuid,
                 mapped.wireTopic(), payload, null);
         byte[] frame = null;
@@ -551,13 +557,18 @@ final class IdsModernApplicationSender {
     }
 
     IdsModernSessionCoordinator.Output sendApplicationData(String topic, byte[] payload, int command, boolean requestReply,java.util.UUID healthMessage) {
+        return sendApplicationData(IdsApplicationRoute.forTopic(topic), payload, command, requestReply, healthMessage);
+    }
+
+    IdsModernSessionCoordinator.Output sendApplicationData(IdsApplicationRoute route, byte[] payload,
+            int command, boolean requestReply, java.util.UUID healthMessage) {
+        String topic = route.topic;
         coord.requireUsable();
         coord.requireControlReady();
         if (NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
             throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
         }
-        IdsApplicationRoute route = IdsApplicationRoute.forTopic(topic);
         IdsModernSessionCoordinator.DataState state = coord.requireJoinedDataState(route.serviceConnectorName.encode());
         IdsModernSessionCoordinator.MessageMetadata metadata = healthMessage!=null ? coord.applicationMessages.nextRollingHealthRequest(healthMessage)
                 : requestReply ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()

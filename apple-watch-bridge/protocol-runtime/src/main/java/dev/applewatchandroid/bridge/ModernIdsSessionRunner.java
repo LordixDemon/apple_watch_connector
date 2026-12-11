@@ -29,6 +29,8 @@ final class ModernIdsSessionRunner {
     boolean initialWifiUnavailableLogged;
     boolean operationalSnapshotPublished;
     NowPlayingSession nowPlaying;
+    WeatherCompanionCatalog counterpartCatalog;
+    final UUID mapsSender = UUID.randomUUID();
     SoftwareUpdateSession softwareUpdate;
     boolean healthPeerIdentityPublished;
     boolean appSyncDefaultAppsSent;
@@ -191,6 +193,7 @@ final class ModernIdsSessionRunner {
         if (session.postCommit.activeInitialSetup != null) session.postCommit.activeInitialSetup.close();
         session.postCommit.activeInitialSetup = null;
         nowPlaying = null;
+        counterpartCatalog = null;
         operationalSnapshotPublished = false;
         if (softwareUpdate != null) softwareUpdate.close();
         softwareUpdate = null;

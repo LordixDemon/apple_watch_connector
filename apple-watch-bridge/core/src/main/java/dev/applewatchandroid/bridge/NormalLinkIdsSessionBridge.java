@@ -145,6 +145,11 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendBulletinImageResource(payload));
     }
 
+    Output sendCounterpartCatalog(byte[] payload, String responseTo) {
+        requireUsable();
+        return route(ids.sendCounterpartCatalog(payload, responseTo));
+    }
+
     Output sendApplicationDictionary(String topic, byte[] payload) {
         requireUsable();
         return route(ids.sendApplicationDictionary(topic, payload));

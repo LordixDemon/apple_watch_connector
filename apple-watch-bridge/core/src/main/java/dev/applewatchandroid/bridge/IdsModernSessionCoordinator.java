@@ -375,6 +375,13 @@ final class IdsModernSessionCoordinator
         return appSender.sendApplicationData(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
                 payload, IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER);
     }
+
+    synchronized Output sendCounterpartCatalog(byte[] payload, String responseTo) {
+        var route = IdsApplicationRoute.counterpartCatalog();
+        return responseTo == null
+                ? appSender.sendApplicationData(route, payload, IdsSocketPairCodec.COMMAND_DICTIONARY, true, null)
+                : appSender.sendApplicationResponse(route, payload, responseTo, IdsSocketPairCodec.COMMAND_DICTIONARY);
+    }
     synchronized Output sendApplicationDictionary(String topic, byte[] payload) { return appSender.sendApplicationDictionary(topic, payload); }
     synchronized Output sendApplicationDictionaryWithExpiry(String topic, byte[] payload, long expirySeconds) { return appSender.sendApplicationDictionaryWithExpiry(topic, payload, expirySeconds); }
     synchronized String pendingApplicationFramesSummary() { return dataChannelEngine.pendingApplicationFramesSummary(); }

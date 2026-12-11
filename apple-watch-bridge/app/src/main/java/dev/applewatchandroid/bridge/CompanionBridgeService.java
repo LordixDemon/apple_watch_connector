@@ -115,6 +115,13 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                         publishState();
                         return;
                     }
+                    if ("weatherMapsCompass".equals(mode)) {
+                        stored = new NotificationRelaySettings(this).setWeatherMapsCompass(data.getBoolean("value"));
+                        if (stored) OperationalWatchService.refreshCounterparts();
+                        reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+                        publishState();
+                        return;
+                    }
                     if ("onlyWhenScreenOff".equals(mode)) {
                         stored = new NotificationRelaySettings(this).updateOnlyWhenScreenOff(data.getBoolean("value"));
                     } else {

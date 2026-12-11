@@ -15,6 +15,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get nowPlayingEnabled => 'Now Playing controls';
 
   @override
+  String get weatherMapsCompass => 'Weather, Maps and Compass';
+
+  @override
   String get bluetoothAdapter => 'Bluetooth Adapter';
 
   @override

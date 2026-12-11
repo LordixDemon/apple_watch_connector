@@ -15,6 +15,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get nowPlayingEnabled => 'Управление воспроизведением';
 
   @override
+  String get weatherMapsCompass => 'Погода, Карты и Компас';
+
+  @override
   String get bluetoothAdapter => 'Адаптер Bluetooth';
 
   @override
