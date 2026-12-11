@@ -52,6 +52,7 @@ final class WatchFeatures {
     'setWatchSetting' => 'watchSettings',
     'refreshWatchState' => 'telemetry',
     'pullHealth' ||
+    'backfillHealthHistory' ||
     'startLiveHeartRate' ||
     'stopLiveHeartRate' ||
     'triggerHeartRateMeasurement' => 'health',

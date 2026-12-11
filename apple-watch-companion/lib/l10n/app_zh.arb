@@ -744,5 +744,19 @@
   "workoutsCategory": "体能训练",
   "ultraCategory": "Ultra 与体能",
   "activityDetailTitle": "健身记录圆环",
-  "viewAllFaces": "查看全部"
+  "viewAllFaces": "查看全部",
+  "healthSharingSettings": "健康数据共享",
+  "healthSharingUnavailable": "无法完成请求。",
+  "healthConnectTitle": "共享到健康平台",
+  "healthConnectDescription": "将获准的手表数据共享至健康平台。可在 Android 设置中管理访问权限或删除共享记录。",
+  "healthConnectPermissions": "管理权限",
+  "healthConnectPermissionRequired": "需要权限",
+  "healthConnectSharing": "正在共享记录…",
+  "healthConnectRetry": "需要重试共享",
+  "healthConnectRetryAction": "重试共享",
+  "healthConnectUpToDate": "已是最新",
+  "healthHistoryBackfill": "获取手表历史记录",
+  "healthHistoryDescription": "请求手表中仍保留的旧记录。手表重新连接后会继续同步。",
+  "healthHistoryPending": "历史同步已排队",
+  "healthHistoryComplete": "历史同步完成"
 }

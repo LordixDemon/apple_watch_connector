@@ -1,0 +1,130 @@
+package dev.applewatchandroid.bridge;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+
+/** Recorded workouts and sleep sessions, using the fork's stable sleep identifier. */
+final class HealthSessionProjection {
+    record Workout(UUID id, long start, long end, long activity) {
+        @Override public String toString() { return "Watch workout (values withheld)"; }
+    }
+
+    record Stage(UUID id, long start, long end, int value) {
+        @Override public String toString() { return "Watch sleep stage (values withheld)"; }
+    }
+
+    record Sleep(UUID id, long start, long end, List<Stage> stages, List<UUID> sourceIds) {
+        @Override public String toString() { return "Watch sleep period (values withheld)"; }
+    }
+
+    private final String build;
+    private final long now;
+    private final Map<UUID, Workout> workouts = new HashMap<>();
+    private final Map<UUID, Stage> stages = new HashMap<>();
+    private final Set<UUID> seen = new HashSet<>();
+
+    HealthSessionProjection(String build, long now) {
+        this.build = build;
+        this.now = now;
+    }
+
+    void add(HealthObservationRecord record) {
+        String kind = record.kind();
+        if (!"WORKOUT".equals(kind) && !"CATEGORY".equals(kind) && !"DELETED".equals(kind)) return;
+        var header = record.header();
+        UUID id = header.uuid();
+        if (!seen.add(id) || "DELETED".equals(kind)) {
+            workouts.remove(id);
+            stages.remove(id);
+            return;
+        }
+        var definition = record.definition(build);
+        if (definition == null) return;
+        long start = HealthSampleProjection.unixMillis(header.startReferenceSeconds());
+        long end = HealthSampleProjection.unixMillis(header.endReferenceSeconds());
+        if (start < 978307200000L || end <= start || end > now + 300_000) return;
+        if ("WORKOUT".equals(kind)) {
+            var workout = record.workoutSummary();
+            if (workout == null || workout.activityType() == null) return;
+            long type = workout.activityType();
+            if (type > 0 && type <= 3000) workouts.put(id, new Workout(id, start, end, type));
+        } else if ("HKCategoryTypeIdentifierSleepAnalysis".equals(definition.identifier())) {
+            Long stage = record.categoryValue();
+            if (stage != null && stage >= 0 && stage <= 5) stages.put(id, new Stage(id, start, end, stage.intValue()));
+        }
+    }
+
+    List<Workout> workouts() {
+        return workouts.values().stream().sorted(Comparator.comparingLong(Workout::end).thenComparing(Workout::id)).toList();
+    }
+
+    List<Sleep> sleep() {
+        var ordered = stages.values().stream().sorted(Comparator.comparingLong(Stage::start).thenComparing(Stage::id)).toList();
+        var result = new ArrayList<Sleep>();
+        var group = new ArrayList<Stage>();
+        long end = 0;
+        for (var stage : ordered) {
+            if (!group.isEmpty() && stage.start > end) {
+                addSleep(result, group);
+                group.clear();
+            }
+            group.add(stage);
+            end = Math.max(end, stage.end);
+        }
+        addSleep(result, group);
+        return List.copyOf(result);
+    }
+
+    static UUID exportIdentity(Sleep sleep, UUID previousId, Set<UUID> previousSources) {
+        if (previousId == null) return sleep.id();
+        return new HashSet<>(sleep.sourceIds()).containsAll(previousSources) ? previousId : null;
+    }
+
+    private static void addSleep(List<Sleep> result, List<Stage> group) {
+        // In-bed intervals supply boundaries but never imply the wearer was asleep.
+        var sleeping = group.stream().filter(stage -> stage.value == 1 || stage.value >= 3).findFirst();
+        if (sleeping.isEmpty()) return;
+        var boundaries = new TreeMap<Long, int[]>();
+        for (var stage : group) {
+            boundaries.computeIfAbsent(stage.start, ignored -> new int[6])[stage.value]++;
+            boundaries.computeIfAbsent(stage.end, ignored -> new int[6])[stage.value]--;
+        }
+        UUID firstSleeping = sleeping.get().id;
+        var mapped = new ArrayList<Stage>();
+        int[] active = new int[6];
+        long last = boundaries.firstKey();
+        for (var boundary : boundaries.entrySet()) {
+            long end = boundary.getKey();
+            if (last < end) {
+                int value = unambiguousStage(active);
+                if (value != 0) mapped.add(new Stage(firstSleeping, last, end, value));
+            }
+            int[] delta = boundary.getValue();
+            for (int i = 0; i < active.length; i++) active[i] += delta[i];
+            last = end;
+        }
+        if (mapped.stream().noneMatch(stage -> stage.value == 1 || stage.value >= 3)) return;
+        UUID id = UUID.nameUUIDFromBytes(("AppleWatchSleepV1/" + firstSleeping).getBytes(StandardCharsets.US_ASCII));
+        result.add(new Sleep(id, boundaries.firstKey(), boundaries.lastKey(), List.copyOf(mapped),
+                group.stream().map(Stage::id).toList()));
+    }
+
+    private static int unambiguousStage(int[] active) {
+        boolean specific = active[3] > 0 || active[4] > 0 || active[5] > 0;
+        int value = 0;
+        for (int i = specific ? 2 : 1; i < active.length; i++) {
+            if (active[i] == 0) continue;
+            if (value != 0) return 0;
+            value = i;
+        }
+        return value;
+    }
+}

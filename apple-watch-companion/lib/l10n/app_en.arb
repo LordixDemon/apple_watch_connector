@@ -2332,5 +2332,19 @@
   "viewAllFaces": "See All",
   "@viewAllFaces": {
     "description": "Button label to view all watch faces in a full grid."
-  }
+  },
+  "healthSharingSettings": "Health sharing",
+  "healthSharingUnavailable": "The request could not be completed.",
+  "healthConnectTitle": "Share to Health Connect",
+  "healthConnectDescription": "Share permitted Watch data with Health Connect. Use Android Settings to manage access or delete shared records.",
+  "healthConnectPermissions": "Manage permissions",
+  "healthConnectPermissionRequired": "Permission required",
+  "healthConnectSharing": "Sharing records…",
+  "healthConnectRetry": "Sharing needs a retry",
+  "healthConnectRetryAction": "Retry sharing",
+  "healthConnectUpToDate": "Up to date",
+  "healthHistoryBackfill": "Fetch Watch history",
+  "healthHistoryDescription": "Request older records your Watch still has. Sync resumes when the Watch reconnects.",
+  "healthHistoryPending": "History sync queued",
+  "healthHistoryComplete": "History sync complete"
 }

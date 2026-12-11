@@ -1,0 +1,4 @@
+<resources>
+    <string name="health_privacy_title">Конфиденциальность в Health Connect</string>
+    <string name="health_privacy_body">Bridge хранит измерения Apple Watch на этом телефоне. При включении обмена Bridge записывает в Health Connect только разрешённые данные: пульс, пульс в покое, шаги, расстояние ходьбы, активные калории, сон, тренировки и GPS-маршруты тренировок. Bridge не читает данные Health Connect и не загружает измерения на сервер. Отключить обмен можно в Companion, а изменить доступ — в настройках Android. Уже переданные записи можно удалить в настройках Health Connect.</string>
+</resources>

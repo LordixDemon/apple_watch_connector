@@ -744,5 +744,19 @@
   "workoutsCategory": "Тренировки",
   "ultraCategory": "Ultra и показатели",
   "activityDetailTitle": "Кольца активности",
-  "viewAllFaces": "Все"
+  "viewAllFaces": "Все",
+  "healthSharingSettings": "Обмен данными о здоровье",
+  "healthSharingUnavailable": "Не удалось выполнить запрос.",
+  "healthConnectTitle": "Передавать в Health Connect",
+  "healthConnectDescription": "Разрешённые данные часов передаются в Health Connect. Управлять доступом и удалять записи можно в настройках Android.",
+  "healthConnectPermissions": "Управление разрешениями",
+  "healthConnectPermissionRequired": "Требуется разрешение",
+  "healthConnectSharing": "Передача записей…",
+  "healthConnectRetry": "Нужно повторить передачу",
+  "healthConnectRetryAction": "Повторить передачу",
+  "healthConnectUpToDate": "Данные актуальны",
+  "healthHistoryBackfill": "Загрузить историю часов",
+  "healthHistoryDescription": "Запросите более ранние записи, которые сохранились на часах. При повторном подключении синхронизация продолжится.",
+  "healthHistoryPending": "Синхронизация истории в очереди",
+  "healthHistoryComplete": "Синхронизация истории завершена"
 }

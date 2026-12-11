@@ -23,6 +23,7 @@ import '../../widgets/health/workouts_section_card.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/ios26_controls.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import 'health_sharing_screen.dart';
 
 typedef _HealthScreenSlice = ({
   bool connected,
@@ -225,7 +226,12 @@ class _HealthActivityScreenState extends State<HealthActivityScreen> {
     final s = Strings.of(context);
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
-    final trailingActions = (slice.connected || dashboard != null)
+    final hasSharing = context.select<WatchProvider, bool>(
+      (p) =>
+          p.healthSharing.connectAvailable ||
+          p.healthSharing.historyStatus != null,
+    );
+    final trailingActions = (slice.connected || dashboard != null || hasSharing)
         ? HealthNavTrailingActions(
             connected: slice.connected,
             monitorActive: liveHr.monitorActive,
@@ -234,6 +240,14 @@ class _HealthActivityScreenState extends State<HealthActivityScreen> {
             onOpenLiveHeartRate: () =>
                 _openHeartRateMonitor(autoStartLive: true),
             onSync: () => _syncNow(s),
+            settingsLabel: s.healthSharingSettings,
+            onSettings: hasSharing
+                ? () => Navigator.of(context).push(
+                    CupertinoPageRoute(
+                      builder: (_) => const HealthSharingScreen(),
+                    ),
+                  )
+                : null,
             onExport: () {
               if (dashboard != null) {
                 _showExportSheet(dashboard, s);

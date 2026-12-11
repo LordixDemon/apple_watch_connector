@@ -22,7 +22,7 @@ final class OperationalHealthController implements AutoCloseable {
     enum PullOutcome { QUEUED, RATE_LIMITED, UNAVAILABLE }
 
     private final OperationalSessionAccess host;
-    private final HealthObservationQueue healthObservationQueue = new HealthObservationQueue();
+    private final HealthObservationQueue healthObservationQueue = new HealthObservationQueue(12);
 
     private record HealthReadScope(HealthContext context, NativeHealthSyncCodec.Identity identity) { }
     private record HeartRateReading(double bpm, long sampleTimestampMs) { }
@@ -33,6 +33,13 @@ final class OperationalHealthController implements AutoCloseable {
     private volatile long lastManualPullElapsedMs = -MIN_MANUAL_PULL_GAP_MS;
     private volatile long lastLivePullElapsedMs = 0L;
     private volatile int pullContinuationHopsRemaining = 0;
+    private final HealthHistoryBackfill historyBackfill;
+    private volatile String historyStatus = "IDLE";
+    private int historyHopsRemaining;
+    private volatile long historyWindowEnd;
+    private volatile UUID historyEpoch;
+    private final Runnable historyPullTask = () -> runHistoryPull(false);
+    private final Runnable historyContinuationTask = () -> runHistoryPull(true);
     private volatile boolean liveHeartRateActive = false;
     private volatile long liveHeartRateExpiresAtElapsedMs = 0L;
     private volatile boolean periodicPullScheduled = false;
@@ -47,7 +54,15 @@ final class OperationalHealthController implements AutoCloseable {
             periodicPullScheduled = false;
             if (host.stopping() || !host.connected() || host.epoch() == null) return;
             if (!liveHeartRateActive) {
-                submitChangesPull(false, false, NativeHealthInitialChangesCodec.PRIORITY_DEFAULT);
+                // A stalled old range must never replace the ordinary incremental cadence.
+                if (submitChangesPull(false, false, NativeHealthInitialChangesCodec.PRIORITY_DEFAULT)) {
+                    historyEpoch = null;
+                    host.handler().removeCallbacks(historyContinuationTask);
+                }
+                if ("PENDING".equals(historyStatus)) {
+                    host.handler().removeCallbacks(historyPullTask);
+                    host.handler().postDelayed(historyPullTask, MIN_MANUAL_PULL_GAP_MS);
+                }
             }
             schedulePeriodicPull();
         }
@@ -73,7 +88,11 @@ final class OperationalHealthController implements AutoCloseable {
         }
     };
 
-    OperationalHealthController(OperationalSessionAccess host) { this.host = host; }
+    OperationalHealthController(OperationalSessionAccess host) {
+        this.host = host;
+        historyBackfill = new HealthHistoryBackfill(new java.io.File(host.context().getFilesDir(),
+                "health-history-cursor").toPath());
+    }
 
     void handleHealthData(String encoded) {
         byte[] bytes = null;
@@ -120,6 +139,50 @@ final class OperationalHealthController implements AutoCloseable {
         return new HealthSyncAnchorStore(new java.io.File(host.context().getFilesDir(), "health-sync-anchors").toPath());
     }
 
+    String historyStatus() { return historyStatus; }
+
+    private void historyStatus(String status) {
+        if (status.equals(historyStatus)) return;
+        historyStatus = status;
+        CompanionSessionState.healthExportChanged();
+    }
+
+    PullOutcome requestHistoryBackfill() {
+        try {
+            if (!host.connected() || host.epoch() == null || host.stopping()) return PullOutcome.UNAVAILABLE;
+            var context = healthContext();
+            var live = healthAnchorStore().read(context.pair, context.local, context.peer);
+            if (!historyBackfill.start(context.pair, context.local, context.peer, live)) {
+                return requestHealthPullStatus();
+            }
+            historyStatus("PENDING");
+            host.handler().removeCallbacks(historyPullTask);
+            host.handler().postDelayed(historyPullTask, MIN_MANUAL_PULL_GAP_MS);
+            return PullOutcome.QUEUED;
+        } catch (Exception unavailable) {
+            return PullOutcome.UNAVAILABLE;
+        }
+    }
+
+    private boolean runHistoryPull(boolean continuation) {
+        if (liveHeartRateActive || host.stopping() || !host.connected() || host.epoch() == null) return false;
+        long now = BridgeClock.elapsedRealtime();
+        if (!continuation && historyEpoch != null && now < historyWindowEnd) return false;
+        try {
+            var context = healthContext();
+            if (!historyBackfill.active(context.pair, context.local, context.peer)) return false;
+            historyStatus("PENDING");
+            if (!continuation) historyHopsRemaining = MAX_PULL_CONTINUATION_HOPS;
+            if (!submitChangesPull(continuation, false, NativeHealthInitialChangesCodec.PRIORITY_DEFAULT, true))
+                return false;
+            historyWindowEnd = now + 60_000L;
+            historyEpoch = host.epoch();
+            return true;
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+
     /** Rate-limited on-demand incremental Health Changes pull using persisted per-entity anchors. */
     PullOutcome requestHealthPullStatus() {
         if (host.stopping() || !host.connected() || host.input() == null || host.epoch() == null
@@ -131,6 +194,8 @@ final class OperationalHealthController implements AutoCloseable {
         if ((nowElapsed - lastManualPullElapsedMs) < MIN_MANUAL_PULL_GAP_MS) {
             return PullOutcome.RATE_LIMITED;
         }
+        historyEpoch = null;
+        host.handler().removeCallbacks(historyContinuationTask);
         pullContinuationHopsRemaining = MAX_PULL_CONTINUATION_HOPS;
         return submitChangesPull(false, false, NativeHealthInitialChangesCodec.PRIORITY_URGENT)
                 ? PullOutcome.QUEUED
@@ -149,6 +214,8 @@ final class OperationalHealthController implements AutoCloseable {
         if (host.stopping() || !host.connected() || host.input() == null || host.epoch() == null) {
             return false;
         }
+        historyEpoch = null;
+        host.handler().removeCallbacks(historyContinuationTask);
         liveHeartRateActive = true;
         liveHeartRateExpiresAtElapsedMs = BridgeClock.elapsedRealtime() + LIVE_HR_MAX_DURATION_MS;
         BridgeIpcDispatcher.getInstance().setLiveHeartRateMonitorActive(true);
@@ -167,6 +234,8 @@ final class OperationalHealthController implements AutoCloseable {
         host.handler().removeCallbacks(liveHeartRatePollTask);
         BridgeIpcDispatcher.getInstance().setLiveHeartRateMonitorActive(false);
         if (wasActive) {
+            host.handler().removeCallbacks(historyPullTask);
+            host.handler().postDelayed(historyPullTask, MIN_MANUAL_PULL_GAP_MS);
             log("HEALTH live heart-rate monitor stopped.");
         }
         return true;
@@ -245,6 +314,10 @@ final class OperationalHealthController implements AutoCloseable {
     }
 
     private boolean submitChangesPull(boolean isContinuation, boolean isLiveMonitor, int priority) {
+        return submitChangesPull(isContinuation, isLiveMonitor, priority, false);
+    }
+
+    private boolean submitChangesPull(boolean isContinuation, boolean isLiveMonitor, int priority, boolean history) {
         byte[] peer = null, plaintext = null, encrypted = null, frame = null;
         try {
             if (host.stopping() || !host.connected() || host.input() == null || host.epoch() == null
@@ -260,7 +333,7 @@ final class OperationalHealthController implements AutoCloseable {
             var context = healthContext();
             var profile = healthSyncStore().read(context.pair, context.local, context.peer);
             if (profile == null || profile.phase() != HealthSyncStateStore.Phase.REMOTE_FINISHED) {
-                if (isContinuation) return false;
+                if (isContinuation || history) return false;
                 boolean started = beginInitialHealthRestore(true);
                 if (started) {
                     lastManualPullElapsedMs = nowElapsed;
@@ -270,7 +343,8 @@ final class OperationalHealthController implements AutoCloseable {
             }
             peer = savedHealthPeerKey();
             if (peer == null) return false;
-            var anchors = healthAnchorStore().read(context.pair, context.local, context.peer);
+            var anchors = history ? historyBackfill.anchors(context.pair, context.local, context.peer)
+                    : healthAnchorStore().read(context.pair, context.local, context.peer);
             long deadline = nowElapsed + 60_000L;
             var prepared = new HealthChangesSessionStore.State(
                     context.pair, context.local, context.peer, profile.identity(),
@@ -309,7 +383,7 @@ final class OperationalHealthController implements AutoCloseable {
                         session.flush();
                     }
                     log("HEALTH Changes pull submitted; anchors=" + anchorCount
-                            + " cont=" + isContinuation + " live=" + isLiveMonitor
+                            + " cont=" + isContinuation + " live=" + isLiveMonitor + " history=" + history
                             + " prio=" + priority + "; values/UUIDs logged=false.");
                 } catch (Exception failure) {
                     log("HEALTH Changes pull send failed; identities/inbox retained.");
@@ -400,6 +474,10 @@ final class OperationalHealthController implements AutoCloseable {
                         binding.product(), binding.build(), UUID::randomUUID);
                 if (existing.phase() == HealthSyncStateStore.Phase.REMOTE_FINISHED) {
                     schedulePeriodicPull();
+                    host.handler().removeCallbacks(historyPullTask);
+                    host.handler().postDelayed(historyPullTask, MIN_MANUAL_PULL_GAP_MS);
+                    HealthConnectExport.reconnect(host.context(), new HealthConnectExport.Scope(
+                            owner.pair, owner.local, owner.peer, existing.identity(), owner.peerBuild));
                     // Publish existing DB snapshot immediately on reconnect so the Health tab is never blank,
                     // then run either the initial Changes session or a fresh anchor-based incremental pull.
                     scheduleProjection(new HealthReadScope(owner, existing.identity()), host.epoch());
@@ -675,13 +753,6 @@ final class OperationalHealthController implements AutoCloseable {
                                         newestHr = hr;
                                         newestHrSpeculative = changeSpeculative;
                                     }
-                                    if (change.byteCount(4) > 0) {
-                                        hasObjectWork = true;
-                                        observeHealthObjects(event, new NativeHealthIncomingPolicy.Message(
-                                                event.pair, event.epoch, nativeFrame.messageId, nativeFrame.response,
-                                                envelope.requireIdentity(), envelope.has(7), envelope.has(8)),
-                                                change, journal);
-                                    }
                                 }
                                 // Low-latency fast-path: publish live HR to Flutter BEFORE SQLite persistence finishes.
                                 if (newestHr != null && replayKey == null && event.epoch.equals(host.epoch())) {
@@ -693,25 +764,12 @@ final class OperationalHealthController implements AutoCloseable {
                                         + " objectDataCount=" + objects
                                         + " requiredAnchors=" + requiredAnchors
                                         + " changeSetStatus=" + changes.int32(5);
-                                try {
-                                    var ctx = healthContext();
-                                    if (ctx.pair.equals(event.pair)) {
-                                        boolean advanced = healthAnchorStore().advanceFromChangeSet(
-                                                ctx.pair, ctx.local, ctx.peer, changes);
-                                        if (advanced && replayKey == null
-                                                && event.epoch.equals(host.epoch())
-                                                && pullContinuationHopsRemaining > 0) {
-                                            pullContinuationHopsRemaining--;
-                                            int prio = liveHeartRateActive
-                                                    ? NativeHealthInitialChangesCodec.PRIORITY_URGENT
-                                                    : NativeHealthInitialChangesCodec.PRIORITY_DEFAULT;
-                                            host.handler().postDelayed(
-                                                    () -> submitChangesPull(true, liveHeartRateActive, prio),
-                                                    350L);
-                                        }
-                                    }
-                                } catch (Exception anchorErr) {
-                                    log("HEALTH sync anchor update failed: " + anchorErr.getClass().getSimpleName());
+                                if (!changes.children(1).isEmpty()) {
+                                    hasObjectWork = true;
+                                    observeHealthPage(event, new NativeHealthIncomingPolicy.Message(
+                                            event.pair, event.epoch, nativeFrame.messageId, nativeFrame.response,
+                                            envelope.requireIdentity(), envelope.has(7), envelope.has(8)),
+                                            changes, journal, replayKey == null);
                                 }
                             }
                             if (status != null) {
@@ -732,6 +790,8 @@ final class OperationalHealthController implements AutoCloseable {
                                     }
                                     if (replayKey == null) {
                                         BridgeIpcDispatcher.getInstance().markHealthSyncCompleted();
+                                        healthObservationQueue.submit(new byte[0],
+                                                ignored -> HealthConnectExport.syncCompleted(host.context()));
                                     }
                                 }
                             }
@@ -770,19 +830,34 @@ final class OperationalHealthController implements AutoCloseable {
         } finally { wipe(encrypted); wipe(peer); wipe(plaintext); }
     }
 
-    private void observeHealthObjects(HealthDataEventCodec.Event event, NativeHealthIncomingPolicy.Message message,
-                                      NativeHealthChangesCodec.Node change, HealthInboundJournal journal) {
-        byte[] bytes = change.original();
+    private void observeHealthPage(HealthDataEventCodec.Event event, NativeHealthIncomingPolicy.Message message,
+                                   NativeHealthChangesCodec.Node changes, HealthInboundJournal journal, boolean fresh) {
+        byte[] bytes = changes.original();
         UUID pair = event.pair, epoch = event.epoch, messageId = event.messageId;
         try {
             if (!healthObservationQueue.submit(bytes, owned -> {
-                try (var node = NativeHealthChangesCodec.decode(NativeHealthChangesCodec.Schema.CHANGE, owned)) {
-                    boolean persisted = persistHealthObjects(pair, epoch, message, node);
-                    if (persisted && journal != null) {
-                        journal.evictProcessed(messageId);
+                try (var page = NativeHealthChangesCodec.decode(NativeHealthChangesCodec.Schema.CHANGE_SET, owned)) {
+                    boolean inserted = false;
+                    for (var change : page.children(1)) {
+                        if (change.byteCount(4) == 0) continue;
+                        int count = persistHealthObjects(pair, epoch, message, change);
+                        if (count < 0) return;
+                        inserted |= count > 0;
                     }
-                } catch (IllegalArgumentException invalid) {
-                    log("HEALTH observation queue rejected record; encrypted inbox retained.");
+                    var context = healthContext();
+                    if (!context.pair.equals(pair)) return;
+                    if (inserted) HealthConnectExport.recordsChanged(host.context(), new HealthConnectExport.Scope(
+                            pair, context.local, context.peer, message.identity(), context.peerBuild));
+                    boolean advanced = message.messageId() != 7 && healthAnchorStore().advanceFromChangeSet(
+                            pair, context.local, context.peer, page);
+                    var progress = fresh && message.messageId() != 7 && epoch.equals(historyEpoch)
+                            && BridgeClock.elapsedRealtime() < historyWindowEnd
+                            ? historyBackfill.advance(pair, context.local, context.peer, page)
+                            : HealthHistoryBackfill.Progress.NONE;
+                    if (journal != null) journal.evictProcessed(messageId);
+                    if (fresh) host.handler().post(() -> continueAfterPage(epoch, advanced, progress));
+                } catch (Exception invalid) {
+                    log("HEALTH observation page held; encrypted inbox retained.");
                 }
             })) {
                 log("HEALTH observation queue full/closed; encrypted inbox retained.");
@@ -790,7 +865,34 @@ final class OperationalHealthController implements AutoCloseable {
         } finally { wipe(bytes); }
     }
 
-    private boolean persistHealthObjects(UUID pair, UUID epoch, NativeHealthIncomingPolicy.Message message,
+    private void continueAfterPage(UUID epoch, boolean advanced, HealthHistoryBackfill.Progress progress) {
+        if (!epoch.equals(host.epoch()) || host.stopping()) return;
+        if (epoch.equals(historyEpoch) && BridgeClock.elapsedRealtime() < historyWindowEnd) {
+            if (progress == HealthHistoryBackfill.Progress.COMPLETE) {
+                historyEpoch = null;
+                host.handler().removeCallbacks(historyContinuationTask);
+                historyStatus("COMPLETE");
+                HealthConnectExport.syncCompleted(host.context());
+            } else if (progress == HealthHistoryBackfill.Progress.ADVANCED && historyHopsRemaining > 0
+                    && !host.handler().hasCallbacks(historyContinuationTask)) {
+                historyHopsRemaining--;
+                host.handler().postDelayed(historyContinuationTask, 600L);
+            }
+            return;
+        }
+        if (advanced && pullContinuationHopsRemaining > 0) {
+            pullContinuationHopsRemaining--;
+            int priority = liveHeartRateActive ? NativeHealthInitialChangesCodec.PRIORITY_URGENT
+                    : NativeHealthInitialChangesCodec.PRIORITY_DEFAULT;
+            host.handler().postDelayed(() -> {
+                if (epoch.equals(host.epoch()) && (historyEpoch == null
+                        || BridgeClock.elapsedRealtime() >= historyWindowEnd))
+                    submitChangesPull(true, liveHeartRateActive, priority);
+            }, 350L);
+        }
+    }
+
+    private int persistHealthObjects(UUID pair, UUID epoch, NativeHealthIncomingPolicy.Message message,
                                          NativeHealthChangesCodec.Node change) {
         try {
             var context = healthContext();
@@ -828,7 +930,7 @@ final class OperationalHealthController implements AutoCloseable {
             if (result.inserted() > 0 || !readScope.equals(lastHealthReadScope)) {
                 scheduleProjection(readScope, epoch);
             }
-            return true;
+            return result.inserted();
         } catch (Exception unavailableOrUnsupported) {
             StackTraceElement[] trace = unavailableOrUnsupported.getStackTrace();
             String location = trace.length == 0
@@ -836,7 +938,7 @@ final class OperationalHealthController implements AutoCloseable {
                     : trace[0].getClassName() + "." + trace[0].getMethodName() + ":" + trace[0].getLineNumber();
             log("HEALTH encrypted observations held; errorType=" + unavailableOrUnsupported.getClass().getSimpleName()
                     + " location=" + location + ".");
-            return false;
+            return -1;
         }
     }
 
@@ -997,6 +1099,9 @@ final class OperationalHealthController implements AutoCloseable {
         // A fresh method reference would never match the posted Runnable, so remove the held instance.
         host.handler().removeCallbacks(coalescedProjectionTask);
         pullContinuationHopsRemaining = 0;
+        historyEpoch = null;
+        host.handler().removeCallbacks(historyPullTask);
+        host.handler().removeCallbacks(historyContinuationTask);
         BridgeIpcDispatcher.getInstance().clearHealthSummary();
         HealthObservationDatabase.clearMemoryCache();
         disconnectHealthSession();
@@ -1014,6 +1119,8 @@ final class OperationalHealthController implements AutoCloseable {
         pendingProjectionEpoch = null;
         host.handler().removeCallbacks(periodicPullTask);
         host.handler().removeCallbacks(coalescedProjectionTask);
+        host.handler().removeCallbacks(historyPullTask);
+        host.handler().removeCallbacks(historyContinuationTask);
         HealthObservationDatabase.clearMemoryCache();
         healthObservationQueue.close();
     }

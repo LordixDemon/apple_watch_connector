@@ -9,6 +9,7 @@ import '../models/watch_settings.dart';
 import '../controllers/face_library_controller.dart';
 import '../controllers/native_face_controller.dart';
 import '../controllers/native_face_autosave_controller.dart';
+import '../services/bridge_observation.dart';
 import '../services/settings_storage.dart';
 import '../services/watch_bridge_service.dart';
 import '../services/watch_face_api_service.dart';
@@ -288,6 +289,14 @@ class WatchProvider extends ChangeNotifier {
       _observations.healthDashboard == null && _cachedHealthDashboard != null;
   LiveHeartRateState get liveHeartRate => _observations.liveHeartRate;
   Future<String> pullHealth() => _bridge.pullHealth();
+  HealthSharingState get healthSharing => _observations.healthSharing;
+  Future<bool> setHealthConnectExport(bool value) =>
+      _bridge.setHealthConnectExport(value);
+  Future<bool> requestHealthConnectPermissions() =>
+      _bridge.requestHealthConnectPermissions();
+  Future<String> retryHealthConnectExport() =>
+      _bridge.retryHealthConnectExport();
+  Future<String> backfillHealthHistory() => _bridge.backfillHealthHistory();
   Future<String> startLiveHeartRate() => _bridge.startLiveHeartRate();
   Future<String> stopLiveHeartRate() => _bridge.stopLiveHeartRate();
   Future<String> triggerHeartRateMeasurement() =>

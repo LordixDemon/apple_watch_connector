@@ -250,6 +250,21 @@ mixin BridgeCommands {
   /// Queue receipt only. Triggers an on-demand read-only Health Changes pull.
   Future<String> pullHealth() => _invokeReceiptStatus('pullHealth');
 
+  Future<bool> setHealthConnectExport(bool value) => _invokeExpectedStatus(
+    'setHealthConnectExport',
+    'STORED',
+    {'value': value},
+  );
+
+  Future<bool> requestHealthConnectPermissions() =>
+      _invokeExpectedStatus('requestHealthConnectPermissions', 'OPENED');
+
+  Future<String> retryHealthConnectExport() =>
+      _invokeReceiptStatus('retryHealthConnectExport');
+
+  Future<String> backfillHealthHistory() =>
+      _invokeReceiptStatus('backfillHealthHistory');
+
   /// Starts low-latency live Watch Heart Rate polling + instant speculative HR delivery.
   Future<String> startLiveHeartRate() =>
       _invokeReceiptStatus('startLiveHeartRate');

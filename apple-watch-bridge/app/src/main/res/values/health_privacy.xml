@@ -1,0 +1,4 @@
+<resources>
+    <string name="health_privacy_title">Health Connect privacy</string>
+    <string name="health_privacy_body">Bridge stores Apple Watch measurements privately on this phone. When you enable Health Connect sharing, Bridge writes only the types you allow: heart rate, resting heart rate, steps, walking distance, active calories, recorded sleep, workouts and workout GPS routes. Bridge does not read data from Health Connect or upload measurements to a server. Turn off sharing in Companion or change access in Android Settings. Use Health Connect settings to delete records already shared.</string>
+</resources>

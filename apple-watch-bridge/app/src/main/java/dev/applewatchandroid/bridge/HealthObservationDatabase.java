@@ -32,7 +32,7 @@ final class HealthObservationDatabase {
     private static final int MAX_ROWS = 8192;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_MEMORY_CACHE_BYTES = 8 * 1024 * 1024;
-    private static final int SCHEMA_VERSION = 2;
+    private static final int SCHEMA_VERSION = 3;
     private static final double APPLE_EPOCH_OFFSET_SECONDS = 978307200.0;
     private static final Object LOCK = new Object();
 
@@ -43,6 +43,7 @@ final class HealthObservationDatabase {
     private static int verifiedCacheBytes = 0;
 
     private final File file;
+    private final Context context;
 
     record Result(int inserted, int duplicate, int uniqueQuantity, int uniqueCategory, int sampleVariants, int variants) { }
     record ReadSummary(int records, int quantityDefinitions, int categoryDefinitions, int canonicalUnits,
@@ -52,10 +53,15 @@ final class HealthObservationDatabase {
     private record Row(String kind, String object, String variant, byte[] sealed, byte[] plainCopy, long observedAtMs) { }
 
     HealthObservationDatabase(Context context) {
+        this.context = context.getApplicationContext();
         file = context.getDatabasePath("health-observations-v1.db");
     }
 
     /** Securely wipes the verified in-memory read cache (e.g. on Watch disconnect or pair change). */
+    boolean hasObservations() {
+        return Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS);
+    }
+
     static void clearMemoryCache() {
         synchronized (LOCK) {
             for (byte[] entry : VERIFIED_CACHE.values()) {
@@ -163,7 +169,22 @@ final class HealthObservationDatabase {
     }
 
     /** Callback record lifetime ends on return. Consumers publish only after this method succeeds. */
+    interface IndexedVisitor {
+        void visit(HealthObservationRecord record, String variant) throws Exception;
+    }
+
     void visit(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity, Visitor visitor) throws Exception {
+        if (visitor == null) throw new IllegalArgumentException("Missing Health observation visitor");
+        visit(pair, local, peer, identity, (record, variant) -> visitor.visit(record), false);
+    }
+
+    long visitForExport(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity,
+                        IndexedVisitor visitor) throws Exception {
+        return visit(pair, local, peer, identity, visitor, true);
+    }
+
+    private long visit(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity,
+                       IndexedVisitor visitor, boolean includePending) throws Exception {
         validateScope(pair, local, peer, identity);
         if (visitor == null) throw new IllegalArgumentException("Missing Health observation visitor");
         synchronized (LOCK) {
@@ -176,31 +197,46 @@ final class HealthObservationDatabase {
             finally { wipe(scopeBytes); }
             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
                 int ver = db.getVersion();
-                if (ver != 1 && ver != SCHEMA_VERSION)
+                if (ver < 1 || ver > SCHEMA_VERSION)
                     throw new IllegalStateException("Unsupported Health observation database version");
+                boolean pending = includePending && ver == SCHEMA_VERSION;
+                long watermark = 0;
+                if (pending) {
+                    try (var cursor = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM export_pending WHERE scope=?",
+                            new String[]{scope})) {
+                        cursor.moveToFirst();
+                        watermark = cursor.getLong(0);
+                    }
+                }
+                String regular = "SELECT kind,object,variant,length(sealed),0 AS pending FROM observations WHERE scope=?";
+                String extra = " UNION ALL SELECT p.kind,p.object,p.variant,length(p.sealed),1 FROM export_pending p"
+                        + " WHERE p.scope=? AND NOT EXISTS (SELECT 1 FROM observations o WHERE"
+                        + " o.scope=p.scope AND o.kind=p.kind AND o.object=p.object AND o.variant=p.variant)";
+                int rowLimit = pending ? 2 * MAX_ROWS : MAX_ROWS;
+                int byteLimit = pending ? 2 * MAX_BYTES : MAX_BYTES;
                 int rows = 0, bytes = 0;
-                try (var query = db.rawQuery(
-                        "SELECT kind,object,variant,length(sealed) FROM observations WHERE scope=? ORDER BY kind,object,variant",
-                        new String[]{scope})) {
+                try (var query = db.rawQuery(regular + (pending ? extra : "") + " ORDER BY kind,object,variant",
+                        pending ? new String[]{scope, scope} : new String[]{scope})) {
                     while (query.moveToNext()) {
-                        if (++rows > MAX_ROWS) throw new IllegalStateException("Health observation read rows budget");
+                        if (++rows > rowLimit) throw new IllegalStateException("Health observation read rows budget");
                         long size = query.getLong(3);
                         if (size < 29 || size > NativeHealthSyncCodec.MAX_BYTES + 37)
                             throw new GeneralSecurityException("Invalid Health observation ciphertext size");
                         bytes = Math.addExact(bytes, (int) size);
-                        if (bytes > MAX_BYTES) throw new IllegalStateException("Health observation read bytes budget");
+                        if (bytes > byteLimit) throw new IllegalStateException("Health observation read bytes budget");
                         String kind = query.getString(0), object = query.getString(1), variant = query.getString(2);
                         String keyStr = cacheKey(scope, kind, object, variant);
                         byte[] cached = VERIFIED_CACHE.get(keyStr);
                         if (cached != null) {
                             try (var record = HealthObservationRecord.decode(kind, cached)) {
-                                visitor.visit(record);
+                                visitor.visit(record, variant);
                             }
                             continue;
                         }
                         byte[] sealed = null, plain = null, domain = null, objKey = null;
                         try (var blobQ = db.rawQuery(
-                                "SELECT sealed FROM observations WHERE scope=? AND kind=? AND object=? AND variant=?",
+                                "SELECT sealed FROM " + (query.getInt(4) == 1 ? "export_pending" : "observations")
+                                        + " WHERE scope=? AND kind=? AND object=? AND variant=?",
                                 new String[]{scope, kind, object, variant})) {
                             if (!blobQ.moveToFirst()) continue;
                             sealed = blobQ.getBlob(0);
@@ -213,13 +249,30 @@ final class HealthObservationDatabase {
                                 if (!object.equals(cipher.token(domain, objKey)))
                                     throw new GeneralSecurityException("Health observation object mismatch");
                                 putCacheLocked(keyStr, plain);
-                                visitor.visit(record);
+                                visitor.visit(record, variant);
                             }
                         } finally { wipe(sealed); wipe(plain); wipe(domain); wipe(objKey); }
                     }
                 }
+                return watermark;
             }
         }
+    }
+
+    void clearExportPending(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity,
+                            long watermark) throws Exception {
+        if (watermark == 0) return;
+        synchronized (LOCK) {
+            byte[] scopeBytes = scope(pair, local, peer, identity);
+            try (var db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+                String scope = keys(true).token("scope-v1".getBytes(StandardCharsets.US_ASCII), scopeBytes);
+                db.delete("export_pending", "scope=? AND seq<=?", new String[]{scope, Long.toString(watermark)});
+            } finally { wipe(scopeBytes); }
+        }
+    }
+
+    static HealthObservationCipher exportCipher() throws Exception {
+        return keys(true);
     }
 
     /**
@@ -402,7 +455,7 @@ final class HealthObservationDatabase {
                     tables.moveToFirst();
                     if (tables.getLong(0) != 0) throw new IllegalStateException("Unrecognized Health database schema");
                 }
-            } else if (version != 1 && version != SCHEMA_VERSION) {
+            } else if (version < 1 || version > SCHEMA_VERSION) {
                 throw new IllegalStateException("Unsupported Health observation database version");
             }
             List<Row> newlyInserted = new ArrayList<>();
@@ -412,9 +465,13 @@ final class HealthObservationDatabase {
             try {
                 if (initialize) {
                     db.execSQL("CREATE TABLE observations(scope TEXT NOT NULL,kind TEXT NOT NULL,object TEXT NOT NULL,variant TEXT NOT NULL,sealed BLOB NOT NULL,observed_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,kind,object,variant)) WITHOUT ROWID");
-                    db.setVersion(SCHEMA_VERSION);
                 } else if (version == 1) {
                     db.execSQL("ALTER TABLE observations ADD COLUMN observed_at INTEGER NOT NULL DEFAULT 0");
+                }
+                if (version < SCHEMA_VERSION) {
+                    db.execSQL("CREATE TABLE export_pending(seq INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL,"
+                            + "kind TEXT NOT NULL,object TEXT NOT NULL,variant TEXT NOT NULL,sealed BLOB NOT NULL,"
+                            + "UNIQUE(scope,kind,object,variant))");
                     db.setVersion(SCHEMA_VERSION);
                 }
                 for (Row row : rows) {
@@ -440,18 +497,18 @@ final class HealthObservationDatabase {
                     newlyInserted.add(row);
                 }
                 if (inserted > 0) {
-                    pruneToBudget(db, scope, prunedCacheKeys);
+                    pruneToBudget(db, prunedCacheKeys, HealthConnectExport.canExport(context));
                 }
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
             }
             // Populate verified memory cache strictly AFTER durable SQLite commit.
-            for (String prunedKey : prunedCacheKeys) {
-                removeCacheLocked(prunedKey);
-            }
             for (Row row : newlyInserted) {
                 putCacheLocked(cacheKey(scope, row.kind, row.object, row.variant), row.plainCopy);
+            }
+            for (String prunedKey : prunedCacheKeys) {
+                removeCacheLocked(prunedKey);
             }
             int quantity = 0, category = 0, variants = 0, sampleVariants = 0;
             try (var query = db.rawQuery(
@@ -474,7 +531,7 @@ final class HealthObservationDatabase {
      * QUANTITY/CATEGORY rows first (keeping Workouts, ECGs, ActivityCaches, and recent samples intact)
      * so long-lived watches never hit a permanent database deadlock.
      */
-    private static void pruneToBudget(SQLiteDatabase db, String scope, List<String> prunedCacheKeys) {
+    private static void pruneToBudget(SQLiteDatabase db, List<String> prunedCacheKeys, boolean keepPending) {
         long rowCount, totalBytes;
         try (var budget = db.rawQuery("SELECT COUNT(*),COALESCE(SUM(length(sealed)),0) FROM observations", null)) {
             budget.moveToFirst();
@@ -482,33 +539,51 @@ final class HealthObservationDatabase {
             totalBytes = budget.getLong(1);
         }
         if (rowCount <= MAX_ROWS && totalBytes <= MAX_BYTES) return;
-        int excessRows = (int) Math.max(0L, rowCount - (MAX_ROWS - 256));
-        int targetPrune = Math.max(excessRows, 256);
+        // Prefer rolling quantities, categories and tombstones. Fall back to other rows so a
+        // database full of large workouts/ECGs/routes cannot block the next live batch.
         List<String[]> victims = new ArrayList<>();
         try (var cursor = db.rawQuery(
                 "SELECT scope,kind,object,variant,length(sealed) FROM observations "
-                        + "WHERE kind IN ('QUANTITY','CATEGORY','DELETED') "
-                        + "ORDER BY observed_at ASC, variant ASC LIMIT ?",
-                new String[]{String.valueOf(targetPrune)})) {
+                        + "ORDER BY CASE WHEN kind IN ('QUANTITY','CATEGORY','DELETED') THEN 0 ELSE 1 END,"
+                        + " observed_at ASC,variant ASC", null)) {
             long bytesFreed = 0;
             while (cursor.moveToNext()) {
                 victims.add(new String[]{cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getString(3)});
                 bytesFreed += cursor.getLong(4);
-                if (rowCount - victims.size() <= MAX_ROWS && totalBytes - bytesFreed <= MAX_BYTES) {
-                    break;
-                }
+                if (rowCount - victims.size() <= MAX_ROWS && totalBytes - bytesFreed <= MAX_BYTES) break;
             }
         }
-        for (String[] v : victims) {
-            db.delete("observations", "scope=? AND kind=? AND object=? AND variant=?", v);
-            prunedCacheKeys.add(cacheKey(v[0], v[1], v[2], v[3]));
+        for (String[] victim : victims) {
+            String where = "scope=? AND kind=? AND object=? AND variant=?";
+            if (keepPending && !"ECG".equals(victim[1]) && !"ACTIVITY_CACHE".equals(victim[1])
+                    && !"SOURCE".equals(victim[1]) && !"DEVICE".equals(victim[1])
+                    && !"DEFAULTS".equals(victim[1]) && !"PROTECTED_DEFAULTS".equals(victim[1])) {
+                db.execSQL("INSERT OR IGNORE INTO export_pending(scope,kind,object,variant,sealed)"
+                        + " SELECT scope,kind,object,variant,sealed FROM observations WHERE " + where, victim);
+            }
+            db.delete("observations", where, victim);
+            prunedCacheKeys.add(cacheKey(victim[0], victim[1], victim[2], victim[3]));
         }
-        try (var recheck = db.rawQuery("SELECT COUNT(*),COALESCE(SUM(length(sealed)),0) FROM observations", null)) {
-            recheck.moveToFirst();
-            if (recheck.getLong(0) > MAX_ROWS || recheck.getLong(1) > MAX_BYTES) {
-                throw new IllegalStateException("Health observation database budget");
+        if (keepPending) trimExportPending(db);
+    }
+
+    private static void trimExportPending(SQLiteDatabase db) {
+        long rows, bytes;
+        try (var cursor = db.rawQuery("SELECT COUNT(*),COALESCE(SUM(length(sealed)),0) FROM export_pending", null)) {
+            cursor.moveToFirst();
+            rows = cursor.getLong(0);
+            bytes = cursor.getLong(1);
+        }
+        if (rows <= MAX_ROWS && bytes <= MAX_BYTES) return;
+        long cutoff = 0;
+        try (var cursor = db.rawQuery("SELECT seq,length(sealed) FROM export_pending ORDER BY seq", null)) {
+            while ((rows > MAX_ROWS || bytes > MAX_BYTES) && cursor.moveToNext()) {
+                cutoff = cursor.getLong(0);
+                rows--;
+                bytes -= cursor.getLong(1);
             }
         }
+        db.delete("export_pending", "seq<=?", new String[]{Long.toString(cutoff)});
     }
 
     private static HealthObservationCipher keys(boolean existingDatabase) throws Exception {

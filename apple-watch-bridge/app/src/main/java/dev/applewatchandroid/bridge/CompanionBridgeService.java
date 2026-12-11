@@ -150,6 +150,23 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     handleSaveWifiCredentials(data, requestId, message.replyTo);
                     return;
                 }
+                if ("setHealthConnectExport".equals(method)) {
+                    if (!(data.get("value") instanceof Boolean)) throw new IllegalArgumentException("Missing export value");
+                    boolean saved = HealthConnectExport.setEnabled(this, data.getBoolean("value"));
+                    reply(message.replyTo, RESPONSE, response(requestId, saved ? "STORED" : "UNAVAILABLE"));
+                    return;
+                }
+                if ("retryHealthConnectExport".equals(method)) {
+                    boolean ready = HealthConnectExport.canExport(this);
+                    if (ready) HealthConnectExport.permissionsChanged(this);
+                    reply(message.replyTo, RESPONSE, response(requestId, ready ? "QUEUED" : "UNAVAILABLE"));
+                    return;
+                }
+                if ("backfillHealthHistory".equals(method)) {
+                    reply(message.replyTo, RESPONSE, response(requestId,
+                            OperationalWatchService.backfillHealthHistory().name()));
+                    return;
+                }
                 if ("pullHealth".equals(method)) {
                     var pullStatus = OperationalWatchService.pullHealth();
                     reply(message.replyTo, RESPONSE, response(requestId, pullStatus.name()));
@@ -390,6 +407,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         state.putInt("version", 1);
         state.putBoolean("connected", dispatcher.isConnected());
         new NotificationRelaySettings(this).appendState(state);
+        HealthConnectExport.appendState(this, state);
+        state.putString("healthHistoryStatus", OperationalWatchService.healthHistoryStatus());
         state.putString("deviceName", "Apple Watch");
         state.putAll(CompanionSessionState.snapshot());
         state.putBoolean("bluetoothPermission", checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)

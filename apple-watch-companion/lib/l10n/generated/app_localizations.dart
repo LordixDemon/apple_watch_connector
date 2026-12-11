@@ -4576,6 +4576,90 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'See All'**
   String get viewAllFaces;
+
+  /// No description provided for @healthSharingSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Health sharing'**
+  String get healthSharingSettings;
+
+  /// No description provided for @healthSharingUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The request could not be completed.'**
+  String get healthSharingUnavailable;
+
+  /// No description provided for @healthConnectTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Share to Health Connect'**
+  String get healthConnectTitle;
+
+  /// No description provided for @healthConnectDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Share permitted Watch data with Health Connect. Use Android Settings to manage access or delete shared records.'**
+  String get healthConnectDescription;
+
+  /// No description provided for @healthConnectPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage permissions'**
+  String get healthConnectPermissions;
+
+  /// No description provided for @healthConnectPermissionRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Permission required'**
+  String get healthConnectPermissionRequired;
+
+  /// No description provided for @healthConnectSharing.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing records…'**
+  String get healthConnectSharing;
+
+  /// No description provided for @healthConnectRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Sharing needs a retry'**
+  String get healthConnectRetry;
+
+  /// No description provided for @healthConnectRetryAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry sharing'**
+  String get healthConnectRetryAction;
+
+  /// No description provided for @healthConnectUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to date'**
+  String get healthConnectUpToDate;
+
+  /// No description provided for @healthHistoryBackfill.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetch Watch history'**
+  String get healthHistoryBackfill;
+
+  /// No description provided for @healthHistoryDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Request older records your Watch still has. Sync resumes when the Watch reconnects.'**
+  String get healthHistoryDescription;
+
+  /// No description provided for @healthHistoryPending.
+  ///
+  /// In en, this message translates to:
+  /// **'History sync queued'**
+  String get healthHistoryPending;
+
+  /// No description provided for @healthHistoryComplete.
+  ///
+  /// In en, this message translates to:
+  /// **'History sync complete'**
+  String get healthHistoryComplete;
 }
 
 class _AppLocalizationsDelegate

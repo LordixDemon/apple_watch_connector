@@ -131,7 +131,7 @@ final class HealthSyncAnchorStore {
             Long end = change.int64(3);
             if (entity == null || start == null || end == null || start < 0 || end < start) continue;
             long prev = merged.getOrDefault(entity, 0L);
-            if (end > prev && merged.size() < MAX_ENTITIES) {
+            if (end > prev && (merged.containsKey(entity) || merged.size() < MAX_ENTITIES)) {
                 merged.put(entity, end);
                 advanced = true;
             }
