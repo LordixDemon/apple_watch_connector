@@ -18,8 +18,10 @@ final class NativeHealthTypeCatalog {
     static final long CODE_ACTIVE_ENERGY=10L;
     static final long CODE_FLIGHTS_CLIMBED=12L;
     static final long CODE_OXYGEN_SATURATION=14L;
+    static final long CODE_BLOOD_GLUCOSE=15L;
     static final long CODE_BP_SYSTOLIC=16L;
     static final long CODE_BP_DIASTOLIC=17L;
+    static final long CODE_DIETARY_ENERGY_CONSUMED=29L;
     static final long CODE_RESPIRATORY_RATE=61L;
     static final long CODE_BODY_TEMPERATURE=62L;
     static final long CODE_SLEEP_ANALYSIS=63L;
@@ -27,17 +29,28 @@ final class NativeHealthTypeCatalog {
     static final long CODE_APPLE_STAND_HOUR=70L;
     static final long CODE_APPLE_EXERCISE_TIME=75L;
     static final long CODE_ACTIVITY_CACHE=76L;
+    static final long CODE_DIETARY_CAFFEINE=78L;
     static final long CODE_WORKOUT=79L;
     static final long CODE_DISTANCE_CYCLING=83L;
     static final long CODE_DIETARY_WATER=87L;
+    static final long CODE_BASAL_BODY_TEMPERATURE=90L;
+    static final long CODE_CERVICAL_MUCUS=91L;
+    static final long CODE_OVULATION_TEST=92L;
+    static final long CODE_MENSTRUAL_FLOW=95L;
+    static final long CODE_INTERMENSTRUAL_BLEEDING=96L;
     static final long CODE_MINDFUL_SESSION=99L;
+    static final long CODE_PUSH_COUNT=101L;
     static final long CODE_WORKOUT_ROUTE=102L;
     static final long CODE_STAND_HOUR_GOAL=104L;
     static final long CODE_EXERCISE_GOAL=105L;
     static final long CODE_DISTANCE_SWIMMING=110L;
+    static final long CODE_SWIMMING_STROKE_COUNT=111L;
+    static final long CODE_DISTANCE_WHEELCHAIR=113L;
+    static final long CODE_WAIST_CIRCUMFERENCE=114L;
     static final long CODE_RESTING_HEART_RATE=118L;
     static final long CODE_VO2_MAX=124L;
     static final long CODE_WALKING_HEART_RATE_AVG=137L;
+    static final long CODE_DISTANCE_DOWNHILL_SNOW_SPORTS=138L;
     static final long CODE_HRV_SDNN=139L;
     static final long CODE_HIGH_HR_EVENT=140L;
     static final long CODE_ECG=144L;
@@ -45,6 +58,7 @@ final class NativeHealthTypeCatalog {
     static final long CODE_IRREGULAR_RHYTHM_EVENT=156L;
     static final long CODE_ENV_AUDIO_EXPOSURE=172L;
     static final long CODE_HEADPHONE_AUDIO_EXPOSURE=173L;
+    static final long CODE_AUDIO_EXPOSURE_EVENT=178L;
     static final long CODE_APPLE_MOVE_TIME=179L;
     static final long CODE_MOVE_TIME_GOAL=180L;
     static final long CODE_WALKING_DOUBLE_SUPPORT=182L;
@@ -52,10 +66,18 @@ final class NativeHealthTypeCatalog {
     static final long CODE_APPLE_STAND_TIME=186L;
     static final long CODE_WALKING_SPEED=187L;
     static final long CODE_WALKING_STEP_LENGTH=188L;
+    static final long CODE_TOOTHBRUSHING_EVENT=189L;
     static final long CODE_WALKING_ASYMMETRY=194L;
+    static final long CODE_STAIR_ASCENT_SPEED=195L;
+    static final long CODE_STAIR_DESCENT_SPEED=196L;
     static final long CODE_SLEEP_DURATION_GOAL=197L;
+    static final long CODE_HEADPHONE_AUDIO_EXPOSURE_EVENT=199L;
+    static final long CODE_LOW_CARDIO_FITNESS_EVENT=236L;
+    static final long CODE_HANDWASHING_EVENT=237L;
     static final long CODE_AFIB_BURDEN=248L;
     static final long CODE_WALKING_STEADINESS=249L;
+    static final long CODE_WALKING_STEADINESS_EVENT=250L;
+    static final long CODE_HYPERTENSION_EVENT=254L;
     static final long CODE_WRIST_TEMPERATURE=256L;
     static final long CODE_RUNNING_STRIDE_LENGTH=258L;
     static final long CODE_RUNNING_VERTICAL_OSCILLATION=259L;
@@ -63,6 +85,7 @@ final class NativeHealthTypeCatalog {
     static final long CODE_HR_RECOVERY_1MIN=266L;
     static final long CODE_UNDERWATER_DEPTH=269L;
     static final long CODE_RUNNING_POWER=270L;
+    static final long CODE_ENV_SOUND_REDUCTION=272L;
     static final long CODE_RUNNING_SPEED=274L;
     static final long CODE_BREATHING_DISTURBANCES=275L;
     static final long CODE_SLEEP_APNEA_EVENT=276L;
@@ -72,7 +95,15 @@ final class NativeHealthTypeCatalog {
     static final long CODE_CYCLING_SPEED=281L;
     static final long CODE_CYCLING_CADENCE=282L;
     static final long CODE_CYCLING_FTP=283L;
+    static final long CODE_PHYSICAL_EFFORT=286L;
+    static final long CODE_DISTANCE_PADDLE_SPORTS=294L;
+    static final long CODE_DISTANCE_ROWING=295L;
+    static final long CODE_DISTANCE_CROSS_COUNTRY_SKIING=296L;
+    static final long CODE_DISTANCE_SKATING_SPORTS=297L;
     static final long CODE_ESTIMATED_WORKOUT_EFFORT=298L;
+    static final long CODE_ROWING_SPEED=301L;
+    static final long CODE_CROSS_COUNTRY_SKIING_SPEED=302L;
+    static final long CODE_PADDLE_SPORTS_SPEED=303L;
     static final long CODE_WORKOUT_EFFORT=304L;
     static final String IMAGE_SHA256="9fc7eb9ef066d2d35ef41f48f703557667bcdbc36d79be369bd0aa3674e63253";
     record Definition(int code,String identifier,String typeClass,String sampleClass,String canonicalUnit) {
@@ -199,6 +230,18 @@ final class NativeHealthTypeCatalog {
             return null;
         }
         return TYPES[code.intValue()];
+    }
+
+    /** True for wire-verified HealthKit symptom category codes present in {@link #TYPES}. */
+    static boolean isSymptomCode(long code) {
+        if ((code >= 157L && code <= 171L)
+                || (code >= 201L && code <= 207L)
+                || (code >= 220L && code <= 226L)
+                || (code >= 229L && code <= 235L)
+                || (code >= 240L && code <= 242L)) {
+            return code < TYPES.length && TYPES[(int) code] != null && TYPES[(int) code].category();
+        }
+        return false;
     }
     private static final Definition[] TYPES=new Definition[342];
     static {

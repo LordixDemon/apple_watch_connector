@@ -221,11 +221,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Pinned'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('Sleep Score'),
+      find.text('Sleep Efficiency (est.)'),
       160,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Sleep Score'), findsOneWidget);
+    expect(find.text('Sleep Efficiency (est.)'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Health Categories'),
       160,

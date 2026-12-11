@@ -2269,9 +2269,9 @@
   "@trendsSection": {
     "description": "Section heading above Fitness trends bento card."
   },
-  "sleepScoreLabel": "Sleep Score",
+  "sleepScoreLabel": "Sleep Efficiency (est.)",
   "@sleepScoreLabel": {
-    "description": "Card title for the derived sleep quality score."
+    "description": "Card title for the locally derived sleep efficiency estimate (distinct from native HKDataTypeAppleSleepScore)."
   },
   "stepCountLabel": "Step Count",
   "@stepCountLabel": {
@@ -2408,5 +2408,102 @@
   "clockStop": "Stop",
   "clockStart": "Start",
   "clockOn": "On",
-  "clockOff": "Off"
+  "clockOff": "Off",
+  "healthExportAppleXml": "Export Apple Health XML",
+  "@healthExportAppleXml": {
+    "description": "Export action sheet button to save Apple Health export.xml."
+  },
+  "healthBloodGlucose": "Blood Glucose",
+  "healthBasalBodyTemp": "Basal Body Temp",
+  "healthSoundReduction": "Sound Reduction",
+  "healthWaistCircumference": "Waist",
+  "healthStairAscent": "Stair Ascent",
+  "healthStairDescent": "Stair Descent",
+  "healthRowingSpeed": "Rowing Speed",
+  "healthSkiingSpeed": "XC Skiing Speed",
+  "healthPaddleSpeed": "Paddle Speed",
+  "healthPhysicalEffort": "Physical Effort",
+  "healthSwimStrokes": "Swim Strokes",
+  "healthPushCount": "Pushes",
+  "healthWheelchairDistance": "Wheelchair",
+  "healthSnowSportsDistance": "Snow Sports",
+  "healthPaddleDistance": "Paddle Sports",
+  "healthRowingDistance": "Rowing",
+  "healthXcSkiingDistance": "XC Skiing",
+  "healthSkatingDistance": "Skating",
+  "healthDietaryEnergy": "Dietary Energy",
+  "healthDietaryCaffeine": "Caffeine",
+  "healthAlertsRecent": "Health alerts",
+  "healthAlertHypertension": "Hypertension (30d) ×{count}",
+  "@healthAlertHypertension": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "healthAlertLowCardioFitness": "Low Cardio Fitness (30d) ×{count}",
+  "@healthAlertLowCardioFitness": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "healthAlertAudioExposure": "Loud Environment (7d) ×{count}",
+  "@healthAlertAudioExposure": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "healthAlertHeadphoneAudio": "Loud Headphones (7d) ×{count}",
+  "@healthAlertHeadphoneAudio": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "healthAlertWalkingSteadiness": "Walking Steadiness (30d) ×{count}",
+  "@healthAlertWalkingSteadiness": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "healthSleepSevenDayTrend": "7-Night Sleep Trend",
+  "healthVitalsSevenDayTrend": "7-Day Vitals Trend",
+  "bodyMeasurementsCategory": "Body Measurements",
+  "mobilityCategory": "Mobility",
+  "hearingCategory": "Hearing",
+  "cycleSymptomsCategory": "Cycle & Symptoms",
+  "mindfulnessHygieneCategory": "Mindfulness & Hygiene",
+  "healthWellnessSection": "WELLNESS & HYGIENE",
+  "healthHandwashing": "Handwashing",
+  "healthToothbrushing": "Toothbrushing",
+  "healthMenstrualFlow": "Menstrual Flow",
+  "healthIntermenstrualBleeding": "Spotting (30d)",
+  "healthOvulationTest": "Ovulation Test",
+  "healthCervicalMucus": "Cervical Mucus",
+  "healthRecentSymptoms": "Recent Symptoms (7d)",
+  "healthNoObservedCategories": "Observed health categories will appear here once synced from your Apple Watch.",
+  "healthWorkoutStrokes": "{count} strokes",
+  "@healthWorkoutStrokes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "healthWorkoutFlights": "{count} flights",
+  "@healthWorkoutFlights": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

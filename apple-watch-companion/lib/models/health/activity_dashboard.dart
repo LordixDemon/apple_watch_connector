@@ -81,10 +81,20 @@ final class ActivityDashboard {
   final double? distanceWalkingRunningMeters;
   final double? distanceCyclingMeters;
   final double? distanceSwimmingMeters;
+  final double? swimmingStrokeCount;
+  final double? pushCount;
+  final double? distanceWheelchairMeters;
+  final double? distanceSnowSportsMeters;
+  final double? distancePaddleMeters;
+  final double? distanceRowingMeters;
+  final double? distanceCrossCountrySkiingMeters;
+  final double? distanceSkatingMeters;
   final double? flightsClimbed;
   final double? timeInDaylightMinutes;
   final double? mindfulMinutes;
   final double? dietaryWaterMl;
+  final double? dietaryEnergyKcal;
+  final double? dietaryCaffeineMg;
   final double? activeEnergyGoalKcal;
   final double? exerciseGoalMinutes;
   final int? standHourGoal;
@@ -107,10 +117,20 @@ final class ActivityDashboard {
     this.distanceWalkingRunningMeters,
     this.distanceCyclingMeters,
     this.distanceSwimmingMeters,
+    this.swimmingStrokeCount,
+    this.pushCount,
+    this.distanceWheelchairMeters,
+    this.distanceSnowSportsMeters,
+    this.distancePaddleMeters,
+    this.distanceRowingMeters,
+    this.distanceCrossCountrySkiingMeters,
+    this.distanceSkatingMeters,
     this.flightsClimbed,
     this.timeInDaylightMinutes,
     this.mindfulMinutes,
     this.dietaryWaterMl,
+    this.dietaryEnergyKcal,
+    this.dietaryCaffeineMg,
     this.activeEnergyGoalKcal,
     this.exerciseGoalMinutes,
     this.standHourGoal,
@@ -132,10 +152,20 @@ final class ActivityDashboard {
       distanceWalkingRunningMeters != null ||
       distanceCyclingMeters != null ||
       distanceSwimmingMeters != null ||
+      swimmingStrokeCount != null ||
+      pushCount != null ||
+      distanceWheelchairMeters != null ||
+      distanceSnowSportsMeters != null ||
+      distancePaddleMeters != null ||
+      distanceRowingMeters != null ||
+      distanceCrossCountrySkiingMeters != null ||
+      distanceSkatingMeters != null ||
       flightsClimbed != null ||
       timeInDaylightMinutes != null ||
       mindfulMinutes != null ||
       dietaryWaterMl != null ||
+      dietaryEnergyKcal != null ||
+      dietaryCaffeineMg != null ||
       activeEnergyGoalKcal != null ||
       exerciseGoalMinutes != null ||
       standHourGoal != null ||
@@ -178,12 +208,36 @@ final class ActivityDashboard {
       distanceSwimmingMeters: HealthJson.nonNegativeDouble(
         raw['distanceSwimmingMeters'],
       ),
+      swimmingStrokeCount: HealthJson.nonNegativeDouble(
+        raw['swimmingStrokeCount'],
+      ),
+      pushCount: HealthJson.nonNegativeDouble(raw['pushCount']),
+      distanceWheelchairMeters: HealthJson.nonNegativeDouble(
+        raw['distanceWheelchairMeters'],
+      ),
+      distanceSnowSportsMeters: HealthJson.nonNegativeDouble(
+        raw['distanceSnowSportsMeters'],
+      ),
+      distancePaddleMeters: HealthJson.nonNegativeDouble(
+        raw['distancePaddleMeters'],
+      ),
+      distanceRowingMeters: HealthJson.nonNegativeDouble(
+        raw['distanceRowingMeters'],
+      ),
+      distanceCrossCountrySkiingMeters: HealthJson.nonNegativeDouble(
+        raw['distanceCrossCountrySkiingMeters'],
+      ),
+      distanceSkatingMeters: HealthJson.nonNegativeDouble(
+        raw['distanceSkatingMeters'],
+      ),
       flightsClimbed: HealthJson.nonNegativeDouble(raw['flightsClimbed']),
       timeInDaylightMinutes: HealthJson.nonNegativeDouble(
         raw['timeInDaylightMinutes'],
       ),
       mindfulMinutes: HealthJson.nonNegativeDouble(raw['mindfulMinutes']),
       dietaryWaterMl: HealthJson.nonNegativeDouble(raw['dietaryWaterMl']),
+      dietaryEnergyKcal: HealthJson.nonNegativeDouble(raw['dietaryEnergyKcal']),
+      dietaryCaffeineMg: HealthJson.nonNegativeDouble(raw['dietaryCaffeineMg']),
       activeEnergyGoalKcal: HealthJson.positiveDouble(
         raw['activeEnergyGoalKcal'],
       ),
@@ -227,11 +281,27 @@ final class ActivityDashboard {
       'distanceCyclingMeters': distanceCyclingMeters,
     if (distanceSwimmingMeters != null)
       'distanceSwimmingMeters': distanceSwimmingMeters,
+    if (swimmingStrokeCount != null) 'swimmingStrokeCount': swimmingStrokeCount,
+    if (pushCount != null) 'pushCount': pushCount,
+    if (distanceWheelchairMeters != null)
+      'distanceWheelchairMeters': distanceWheelchairMeters,
+    if (distanceSnowSportsMeters != null)
+      'distanceSnowSportsMeters': distanceSnowSportsMeters,
+    if (distancePaddleMeters != null)
+      'distancePaddleMeters': distancePaddleMeters,
+    if (distanceRowingMeters != null)
+      'distanceRowingMeters': distanceRowingMeters,
+    if (distanceCrossCountrySkiingMeters != null)
+      'distanceCrossCountrySkiingMeters': distanceCrossCountrySkiingMeters,
+    if (distanceSkatingMeters != null)
+      'distanceSkatingMeters': distanceSkatingMeters,
     if (flightsClimbed != null) 'flightsClimbed': flightsClimbed,
     if (timeInDaylightMinutes != null)
       'timeInDaylightMinutes': timeInDaylightMinutes,
     if (mindfulMinutes != null) 'mindfulMinutes': mindfulMinutes,
     if (dietaryWaterMl != null) 'dietaryWaterMl': dietaryWaterMl,
+    if (dietaryEnergyKcal != null) 'dietaryEnergyKcal': dietaryEnergyKcal,
+    if (dietaryCaffeineMg != null) 'dietaryCaffeineMg': dietaryCaffeineMg,
     if (activeEnergyGoalKcal != null)
       'activeEnergyGoalKcal': activeEnergyGoalKcal,
     if (exerciseGoalMinutes != null) 'exerciseGoalMinutes': exerciseGoalMinutes,
@@ -262,10 +332,21 @@ final class ActivityDashboard {
           other.distanceWalkingRunningMeters == distanceWalkingRunningMeters &&
           other.distanceCyclingMeters == distanceCyclingMeters &&
           other.distanceSwimmingMeters == distanceSwimmingMeters &&
+          other.swimmingStrokeCount == swimmingStrokeCount &&
+          other.pushCount == pushCount &&
+          other.distanceWheelchairMeters == distanceWheelchairMeters &&
+          other.distanceSnowSportsMeters == distanceSnowSportsMeters &&
+          other.distancePaddleMeters == distancePaddleMeters &&
+          other.distanceRowingMeters == distanceRowingMeters &&
+          other.distanceCrossCountrySkiingMeters ==
+              distanceCrossCountrySkiingMeters &&
+          other.distanceSkatingMeters == distanceSkatingMeters &&
           other.flightsClimbed == flightsClimbed &&
           other.timeInDaylightMinutes == timeInDaylightMinutes &&
           other.mindfulMinutes == mindfulMinutes &&
           other.dietaryWaterMl == dietaryWaterMl &&
+          other.dietaryEnergyKcal == dietaryEnergyKcal &&
+          other.dietaryCaffeineMg == dietaryCaffeineMg &&
           other.activeEnergyGoalKcal == activeEnergyGoalKcal &&
           other.exerciseGoalMinutes == exerciseGoalMinutes &&
           other.standHourGoal == standHourGoal &&
@@ -289,10 +370,20 @@ final class ActivityDashboard {
     distanceWalkingRunningMeters,
     distanceCyclingMeters,
     distanceSwimmingMeters,
+    swimmingStrokeCount,
+    pushCount,
+    distanceWheelchairMeters,
+    distanceSnowSportsMeters,
+    distancePaddleMeters,
+    distanceRowingMeters,
+    distanceCrossCountrySkiingMeters,
+    distanceSkatingMeters,
     flightsClimbed,
     timeInDaylightMinutes,
     mindfulMinutes,
     dietaryWaterMl,
+    dietaryEnergyKcal,
+    dietaryCaffeineMg,
     activeEnergyGoalKcal,
     exerciseGoalMinutes,
     standHourGoal,

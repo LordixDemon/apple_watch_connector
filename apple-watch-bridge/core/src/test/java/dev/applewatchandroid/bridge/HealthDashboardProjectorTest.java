@@ -376,6 +376,252 @@ public final class HealthDashboardProjectorTest {
         assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= HealthDashboardJsonCodec.MAX_JSON_BYTES);
     }
 
+    @Test
+    public void projectsPhase5QuantitiesWellnessCategoriesSevenDayVitalsTrendAndJsonRoundTrip() {
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+
+        // Vitals & Body: blood glucose (mmol/L -> mg/dL), basal body temp (degF -> degC),
+        // env sound reduction (dBASPL), waist circumference (in -> m)
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_BLOOD_GLUCOSE,
+                TODAY_START_REF + 3600, TODAY_START_REF + 3600, null, 5.5, "mmol/L");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_BASAL_BODY_TEMPERATURE,
+                TODAY_START_REF + 3600, TODAY_START_REF + 3600, null, 98.6, "degF");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_ENV_SOUND_REDUCTION,
+                TODAY_START_REF + 3600, TODAY_START_REF + 3600, 18.5, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_WAIST_CIRCUMFERENCE,
+                TODAY_START_REF + 3600, TODAY_START_REF + 3600, null, 32.0, "in");
+
+        // Mobility & Sports speeds (m/s, km/hr, mi/hr) + physical effort
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_STAIR_ASCENT_SPEED,
+                TODAY_START_REF + 4000, TODAY_START_REF + 4060, 0.42, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_STAIR_DESCENT_SPEED,
+                TODAY_START_REF + 4100, TODAY_START_REF + 4160, null, 1.8, "km/hr");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_ROWING_SPEED,
+                TODAY_START_REF + 4200, TODAY_START_REF + 4260, null, 10.0, "mi/hr");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_CROSS_COUNTRY_SKIING_SPEED,
+                TODAY_START_REF + 4300, TODAY_START_REF + 4360, 4.1, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_PADDLE_SPORTS_SPEED,
+                TODAY_START_REF + 4400, TODAY_START_REF + 4460, 2.3, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_PHYSICAL_EFFORT,
+                TODAY_START_REF + 4500, TODAY_START_REF + 4560, 6.2, null, null);
+
+        // Today cumulative sports & nutrition: swimming strokes, pushes, wheelchair/snow/paddle/rowing/xc-ski/skating distances,
+        // dietary energy (kJ -> kcal), dietary caffeine (canonical g -> mg + original mg)
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_SWIMMING_STROKE_COUNT,
+                TODAY_START_REF + 5000, TODAY_START_REF + 5600, 320.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_SWIMMING_STROKE_COUNT,
+                TODAY_START_REF + 5700, TODAY_START_REF + 6000, 180.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_PUSH_COUNT,
+                TODAY_START_REF + 6000, TODAY_START_REF + 6600, 1450.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_WHEELCHAIR,
+                TODAY_START_REF + 6000, TODAY_START_REF + 6600, null, 1.5, "km");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_DOWNHILL_SNOW_SPORTS,
+                TODAY_START_REF + 6000, TODAY_START_REF + 6600, 4200.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_PADDLE_SPORTS,
+                TODAY_START_REF + 6000, TODAY_START_REF + 6600, 2100.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_ROWING,
+                TODAY_START_REF + 6000, TODAY_START_REF + 6600, 3500.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_CROSS_COUNTRY_SKIING,
+                TODAY_START_REF + 6000, TODAY_START_REF + 6600, 5000.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_SKATING_SPORTS,
+                TODAY_START_REF + 6000, TODAY_START_REF + 6600, 2800.0, null, null);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DIETARY_ENERGY_CONSUMED,
+                TODAY_START_REF + 7000, TODAY_START_REF + 7000, null, 2092.0, "kJ"); // 500 kcal
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DIETARY_CAFFEINE,
+                TODAY_START_REF + 7100, TODAY_START_REF + 7100, 0.095, null, null); // 95 mg from canonical g
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DIETARY_CAFFEINE,
+                TODAY_START_REF + 7200, TODAY_START_REF + 7200, null, 65.0, "mg");  // +65 mg -> 160 mg
+
+        // 7d & 30d alerts
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_HYPERTENSION_EVENT,
+                TODAY_START_REF - 10 * 86400.0, TODAY_START_REF - 10 * 86400.0 + 60, 0L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_LOW_CARDIO_FITNESS_EVENT,
+                TODAY_START_REF - 15 * 86400.0, TODAY_START_REF - 15 * 86400.0 + 60, 1L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_AUDIO_EXPOSURE_EVENT,
+                TODAY_START_REF - 2 * 86400.0, TODAY_START_REF - 2 * 86400.0 + 60, 1L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_HEADPHONE_AUDIO_EXPOSURE_EVENT,
+                TODAY_START_REF - 86400.0, TODAY_START_REF - 86400.0 + 60, 1L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_WALKING_STEADINESS_EVENT,
+                TODAY_START_REF - 20 * 86400.0, TODAY_START_REF - 20 * 86400.0 + 60, 2L);
+
+        // Wellness: handwashing (2x today: 20s and 30s -> avg 25s), toothbrushing (2x today), cycle & symptoms
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_HANDWASHING_EVENT,
+                TODAY_START_REF + 8 * 3600, TODAY_START_REF + 8 * 3600 + 20, 0L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_HANDWASHING_EVENT,
+                TODAY_START_REF + 12 * 3600, TODAY_START_REF + 12 * 3600 + 30, 0L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_TOOTHBRUSHING_EVENT,
+                TODAY_START_REF + 7 * 3600, TODAY_START_REF + 7 * 3600 + 120, 0L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_TOOTHBRUSHING_EVENT,
+                TODAY_START_REF + 14 * 3600, TODAY_START_REF + 14 * 3600 + 120, 0L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_MENSTRUAL_FLOW,
+                TODAY_START_REF - 86400.0, TODAY_START_REF - 86400.0 + 3600, 3L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_INTERMENSTRUAL_BLEEDING,
+                TODAY_START_REF - 5 * 86400.0, TODAY_START_REF - 5 * 86400.0 + 60, 0L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_OVULATION_TEST,
+                TODAY_START_REF - 2 * 86400.0, TODAY_START_REF - 2 * 86400.0 + 60, 2L);
+        builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_CERVICAL_MUCUS,
+                TODAY_START_REF - 2 * 86400.0, TODAY_START_REF - 2 * 86400.0 + 60, 5L);
+        // Symptoms (7d): Headache (2x), Fatigue (1x), plus an older one (>7d) that must NOT count
+        builder.addCategory(UUID.randomUUID(), 160L, TODAY_START_REF - 86400.0, TODAY_START_REF - 86400.0 + 60, 2L);
+        builder.addCategory(UUID.randomUUID(), 160L, TODAY_START_REF + 3600, TODAY_START_REF + 3660, 3L);
+        builder.addCategory(UUID.randomUUID(), 167L, TODAY_START_REF + 7200, TODAY_START_REF + 7260, 1L);
+        builder.addCategory(UUID.randomUUID(), 167L, TODAY_START_REF - 10 * 86400.0, TODAY_START_REF - 10 * 86400.0 + 60, 1L);
+
+        // 9 days of vitals -> vitalsSevenDayTrend keeps the 7 most recent days oldest -> newest
+        for (int dayOffset = 8; dayOffset >= 0; dayOffset--) {
+            double ref = TODAY_START_REF - dayOffset * 86400.0 + 3600.0;
+            builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RESTING_HEART_RATE,
+                    ref, ref, 50.0 + dayOffset, null, null);
+            builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_HRV_SDNN,
+                    ref, ref, 60.0 + dayOffset, null, null);
+            builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_OXYGEN_SATURATION,
+                    ref, ref, 0.97, null, null);
+            builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RESPIRATORY_RATE,
+                    ref, ref, 0.25, null, null); // 15 breaths/min
+            builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_WRIST_TEMPERATURE,
+                    ref, ref, 36.2 + dayOffset * 0.05, null, null);
+        }
+
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        var a = snap.activity();
+        var v = snap.vitals();
+        var p = snap.performance();
+        var w = snap.wellness();
+
+        // Vitals & body assertions
+        assertEquals(5.5 * 18.015588, v.bloodGlucoseMgDl().value(), 1e-6);
+        assertEquals(37.0, v.basalBodyTemperatureC().value(), 1e-6);
+        assertEquals(18.5, v.environmentalSoundReductionDb().value(), 1e-6);
+        assertEquals(32.0 * 0.0254, v.waistCircumferenceM().value(), 1e-6);
+        assertEquals(1, v.hypertensionEvents30d());
+        assertEquals(1, v.lowCardioFitnessEvents30d());
+        assertEquals(1, v.audioExposureEvents7d());
+        assertEquals(1, v.headphoneAudioExposureEvents7d());
+        assertEquals(1, v.walkingSteadinessEvents30d());
+
+        // 7-day vitals trend (7 most recent days: Nov 25 .. Dec 01, oldest -> newest)
+        assertEquals(7, v.vitalsSevenDayTrend().size());
+        assertEquals("2026-11-25", v.vitalsSevenDayTrend().get(0).dateIso());
+        assertEquals("2026-12-01", v.vitalsSevenDayTrend().get(6).dateIso());
+        assertEquals(50.0, v.vitalsSevenDayTrend().get(6).restingHeartRateBpm(), 1e-6);
+        assertEquals(97.0, v.vitalsSevenDayTrend().get(6).oxygenSaturationPct(), 1e-6);
+        assertEquals(15.0, v.vitalsSevenDayTrend().get(6).respiratoryRateBpm(), 1e-6);
+        assertEquals("Health daily vitals (values withheld)", v.vitalsSevenDayTrend().get(0).toString());
+
+        // Activity & dietary assertions
+        assertEquals(500.0, a.swimmingStrokeCount(), 1e-6);
+        assertEquals(1450.0, a.pushCount(), 1e-6);
+        assertEquals(1500.0, a.distanceWheelchairMeters(), 1e-6);
+        assertEquals(4200.0, a.distanceSnowSportsMeters(), 1e-6);
+        assertEquals(2100.0, a.distancePaddleMeters(), 1e-6);
+        assertEquals(3500.0, a.distanceRowingMeters(), 1e-6);
+        assertEquals(5000.0, a.distanceCrossCountrySkiingMeters(), 1e-6);
+        assertEquals(2800.0, a.distanceSkatingMeters(), 1e-6);
+        assertEquals(500.0, a.dietaryEnergyKcal(), 1e-6);
+        assertEquals(160.0, a.dietaryCaffeineMg(), 1e-6);
+        assertEquals("mg", snap.meta().latestMetrics().get("HKQuantityTypeIdentifierDietaryCaffeine").unit());
+
+        // Performance speeds & effort assertions
+        assertEquals(0.42, p.stairAscentSpeedMps().value(), 1e-6);
+        assertEquals(0.5, p.stairDescentSpeedMps().value(), 1e-6);
+        assertEquals(4.4704, p.rowingSpeedMps().value(), 1e-6);
+        assertEquals(4.1, p.crossCountrySkiingSpeedMps().value(), 1e-6);
+        assertEquals(2.3, p.paddleSportsSpeedMps().value(), 1e-6);
+        assertEquals(6.2, p.physicalEffort().value(), 1e-6);
+
+        // Wellness assertions & privacy-safe toString()
+        assertTrue(w.hasAnyData());
+        assertEquals(2, w.handwashingEventsToday());
+        assertEquals(25.0, w.handwashingAvgDurationSec(), 1e-6);
+        assertEquals(2, w.toothbrushingEventsToday());
+        assertEquals(3L, w.menstrualFlowLatest().value());
+        assertEquals(1, w.intermenstrualBleedingEvents30d());
+        assertEquals(2L, w.ovulationTestLatest().value());
+        assertEquals(5L, w.cervicalMucusLatest().value());
+        assertEquals(Integer.valueOf(2), w.recentSymptoms7d().get("Headache"));
+        assertEquals(Integer.valueOf(1), w.recentSymptoms7d().get("Fatigue"));
+        assertEquals("Health wellness summary (values withheld)", w.toString());
+        assertEquals("Health timed category (values withheld)", w.menstrualFlowLatest().toString());
+        assertTrue(snap.toLogLine().contains("wellnessPresent=true"));
+        assertFalse(snap.toLogLine().contains("Headache"));
+
+        // JSON encoding check
+        String json = HealthDashboardJsonCodec.encode(snap);
+        assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= HealthDashboardJsonCodec.MAX_JSON_BYTES);
+        assertTrue(json.contains("\"bloodGlucoseMgDl\":"));
+        assertTrue(json.contains("\"basalBodyTemperatureC\":"));
+        assertTrue(json.contains("\"environmentalSoundReductionDb\":"));
+        assertTrue(json.contains("\"waistCircumferenceM\":"));
+        assertTrue(json.contains("\"dietaryCaffeineMg\":160"));
+        assertTrue(json.contains("\"stairAscentSpeedMps\":"));
+        assertTrue(json.contains("\"physicalEffort\":"));
+        assertTrue(json.contains("\"vitalsSevenDayTrend\":["));
+        assertTrue(json.contains("\"wellness\":{"));
+        assertTrue(json.contains("\"handwashingEventsToday\":2"));
+        assertTrue(json.contains("\"Headache\":2"));
+        assertFalse(json.contains("NaN"));
+        assertFalse(json.contains("Infinity"));
+    }
+
+    @Test
+    public void jsonCodecShedsMultiDayTrendsBeforeCoreMetricsUnder128KibBudget() {
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+
+        // Core today metric that must survive shedding
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_STEP_COUNT,
+                TODAY_START_REF + 3600, TODAY_START_REF + 3900, 9876.0, null, null);
+        // 7 days of vitals + 30 days of activity + 7 nights of sleep
+        for (int d = 0; d < 25; d++) {
+            double ref = TODAY_START_REF - d * 86400.0 + 3600.0;
+            builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_ACTIVE_ENERGY,
+                    ref, ref + 600, 450.0 + d, null, null);
+            if (d < 7) {
+                builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RESTING_HEART_RATE,
+                        ref, ref, 56.0, null, null);
+                builder.addCategory(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_SLEEP_ANALYSIS,
+                        ref, ref + 6 * 3600.0, 3L);
+            }
+        }
+        // Heavy ECG waveforms + GPS routes across 50 workouts to force > 128 KiB before shedding
+        float[] largeWave = new float[NativeHealthEcgCodec.MAX_PREVIEW_POINTS];
+        for (int i = 0; i < largeWave.length; i++) largeWave[i] = 123.456f + (i % 17);
+        for (int e = 0; e < HealthDashboardProjector.MAX_ECG_RECORDS; e++) {
+            double t = TODAY_START_REF - e * 7200.0;
+            var header = new NativeHealthObjectCodec.SampleHeader(
+                    UUID.randomUUID(), NativeHealthTypeCatalog.CODE_ECG, t, t + 30.0);
+            builder.addEcg(new NativeHealthEcgCodec.EcgSample(
+                    header, 3, "Sinus Rhythm", 68.0, 1, 512.0, 15360, largeWave));
+        }
+        List<NativeHealthLocationSeriesCodec.RoutePoint> routePts = new java.util.ArrayList<>();
+        for (int i = 0; i < NativeHealthLocationSeriesCodec.MAX_ROUTE_POINTS; i++) {
+            routePts.add(new NativeHealthLocationSeriesCodec.RoutePoint(
+                    1796137200000L + i * 1000L, 37.3318 + i * 0.0001, -122.0312 - i * 0.0001, 25.5 + i * 0.1));
+        }
+        for (int w = 0; w < HealthDashboardProjector.MAX_WORKOUTS; w++) {
+            double wStart = TODAY_START_REF - w * 40000.0;
+            double wEnd = wStart + 1800.0;
+            builder.addWorkout(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_WORKOUT,
+                    wStart, wEnd, 37L, "Running", 1800.0, 320.0, 5000.0, null);
+            var rHeader = new NativeHealthObjectCodec.SampleHeader(
+                    UUID.randomUUID(), NativeHealthTypeCatalog.CODE_WORKOUT_ROUTE, wStart, wEnd);
+            builder.addRoute(new NativeHealthLocationSeriesCodec.LocationSeries(
+                    rHeader, true, true, routePts.size(), 50.0, 10.0, 60.0, routePts));
+        }
+
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        assertEquals(7, snap.vitals().vitalsSevenDayTrend().size());
+        assertEquals(7, snap.sleepSevenDayTrend().size());
+        assertEquals(30, snap.activity().thirtyDayTrend().size());
+
+        String json = HealthDashboardJsonCodec.encode(snap);
+        assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= HealthDashboardJsonCodec.MAX_JSON_BYTES);
+        // Trends shed first while today's core metrics remain intact!
+        assertFalse(json.contains("\"vitalsSevenDayTrend\""));
+        assertFalse(json.contains("\"sleepSevenDayTrend\""));
+        assertTrue(json.contains("\"thirtyDayTrend\":[]"));
+        assertTrue(json.contains("\"steps\":9876"));
+    }
+
     // --- Minimal protobuf fixture builder for WORKOUT in OBJECT_COLLECTION (field 5) ---
 
     private static byte[] encodeWorkoutCollection(UUID uuid, long activityType,

@@ -32,9 +32,12 @@ final class HealthDashboardProjector {
     static final int MAX_ECG_RECORDS = 10;
     private static final long TWENTY_FOUR_HOURS_MS = 24L * 3600L * 1000L;
     private static final long SEVEN_DAYS_MS = 7L * TWENTY_FOUR_HOURS_MS;
+    private static final long THIRTY_DAYS_MS = 30L * TWENTY_FOUR_HOURS_MS;
     private static final long FIVE_MINUTES_MS = 5L * 60L * 1000L;
     private static final long WORKOUT_HR_PADDING_MS = 5_000L;
     private static final long WORKOUT_ROUTE_PADDING_MS = 60_000L;
+    static final int MAX_RECENT_SYMPTOMS = 12;
+    static final int MAX_VITALS_TREND_DAYS = 7;
 
     private static final Set<Long> CUMULATIVE_TODAY_CODES = Set.of(
             NativeHealthTypeCatalog.CODE_STEP_COUNT,
@@ -42,17 +45,71 @@ final class HealthDashboardProjector {
             NativeHealthTypeCatalog.CODE_BASAL_ENERGY,
             NativeHealthTypeCatalog.CODE_ACTIVE_ENERGY,
             NativeHealthTypeCatalog.CODE_FLIGHTS_CLIMBED,
+            NativeHealthTypeCatalog.CODE_DIETARY_ENERGY_CONSUMED,
             NativeHealthTypeCatalog.CODE_APPLE_EXERCISE_TIME,
+            NativeHealthTypeCatalog.CODE_DIETARY_CAFFEINE,
             NativeHealthTypeCatalog.CODE_DISTANCE_CYCLING,
             NativeHealthTypeCatalog.CODE_DIETARY_WATER,
+            NativeHealthTypeCatalog.CODE_PUSH_COUNT,
             NativeHealthTypeCatalog.CODE_DISTANCE_SWIMMING,
+            NativeHealthTypeCatalog.CODE_SWIMMING_STROKE_COUNT,
+            NativeHealthTypeCatalog.CODE_DISTANCE_WHEELCHAIR,
+            NativeHealthTypeCatalog.CODE_DISTANCE_DOWNHILL_SNOW_SPORTS,
             NativeHealthTypeCatalog.CODE_APPLE_MOVE_TIME,
             NativeHealthTypeCatalog.CODE_APPLE_STAND_TIME,
-            NativeHealthTypeCatalog.CODE_TIME_IN_DAYLIGHT
+            NativeHealthTypeCatalog.CODE_TIME_IN_DAYLIGHT,
+            NativeHealthTypeCatalog.CODE_DISTANCE_PADDLE_SPORTS,
+            NativeHealthTypeCatalog.CODE_DISTANCE_ROWING,
+            NativeHealthTypeCatalog.CODE_DISTANCE_CROSS_COUNTRY_SKIING,
+            NativeHealthTypeCatalog.CODE_DISTANCE_SKATING_SPORTS
     );
 
     record TimedValue(long timestampMs, double value) {
         @Override public String toString() { return "Health timed value (values withheld)"; }
+    }
+
+    record TimedCategory(long timestampMs, long value) {
+        @Override public String toString() { return "Health timed category (values withheld)"; }
+    }
+
+    record DailyVitals(
+            String dateIso,
+            Double restingHeartRateBpm,
+            Double hrvSdnnMs,
+            Double oxygenSaturationPct,
+            Double respiratoryRateBpm,
+            Double wristTemperatureC
+    ) {
+        boolean hasAnyData() {
+            return restingHeartRateBpm != null || hrvSdnnMs != null
+                    || oxygenSaturationPct != null || respiratoryRateBpm != null
+                    || wristTemperatureC != null;
+        }
+
+        @Override public String toString() { return "Health daily vitals (values withheld)"; }
+    }
+
+    record WellnessSummary(
+            int handwashingEventsToday,
+            Double handwashingAvgDurationSec,
+            int toothbrushingEventsToday,
+            TimedCategory menstrualFlowLatest,
+            int intermenstrualBleedingEvents30d,
+            TimedCategory ovulationTestLatest,
+            TimedCategory cervicalMucusLatest,
+            Map<String, Integer> recentSymptoms7d
+    ) {
+        boolean hasAnyData() {
+            return handwashingEventsToday > 0
+                    || toothbrushingEventsToday > 0
+                    || menstrualFlowLatest != null
+                    || intermenstrualBleedingEvents30d > 0
+                    || ovulationTestLatest != null
+                    || cervicalMucusLatest != null
+                    || !recentSymptoms7d.isEmpty();
+        }
+
+        @Override public String toString() { return "Health wellness summary (values withheld)"; }
     }
 
     record MetricSnapshot(String identifier, double value, String unit, long timestampMs) {
@@ -91,10 +148,20 @@ final class HealthDashboardProjector {
             Double distanceWalkingRunningMeters,
             Double distanceCyclingMeters,
             Double distanceSwimmingMeters,
+            Double swimmingStrokeCount,
+            Double pushCount,
+            Double distanceWheelchairMeters,
+            Double distanceSnowSportsMeters,
+            Double distancePaddleMeters,
+            Double distanceRowingMeters,
+            Double distanceCrossCountrySkiingMeters,
+            Double distanceSkatingMeters,
             Double flightsClimbed,
             Double timeInDaylightMinutes,
             Double mindfulMinutes,
             Double dietaryWaterMl,
+            Double dietaryEnergyKcal,
+            Double dietaryCaffeineMg,
             Double activeEnergyGoalKcal,
             Double exerciseGoalMinutes,
             Integer standHourGoal,
@@ -109,8 +176,13 @@ final class HealthDashboardProjector {
                     || moveTimeMinutes != null || standTimeMinutes != null || standHours != null
                     || steps != null || distanceWalkingRunningMeters != null
                     || distanceCyclingMeters != null || distanceSwimmingMeters != null
+                    || swimmingStrokeCount != null || pushCount != null
+                    || distanceWheelchairMeters != null || distanceSnowSportsMeters != null
+                    || distancePaddleMeters != null || distanceRowingMeters != null
+                    || distanceCrossCountrySkiingMeters != null || distanceSkatingMeters != null
                     || flightsClimbed != null || timeInDaylightMinutes != null
                     || mindfulMinutes != null || dietaryWaterMl != null
+                    || dietaryEnergyKcal != null || dietaryCaffeineMg != null
                     || activeEnergyGoalKcal != null || exerciseGoalMinutes != null
                     || standHourGoal != null || moveTimeGoalMinutes != null
                     || sleepDurationGoalMinutes != null || ringsPaused
@@ -138,40 +210,57 @@ final class HealthDashboardProjector {
             Double respiratoryRateTodayMax,
             TimedValue wristTemperatureC,
             TimedValue bodyTemperatureC,
+            TimedValue basalBodyTemperatureC,
             TimedValue vo2Max,
             TimedValue bloodPressureSystolicMmHg,
             TimedValue bloodPressureDiastolicMmHg,
+            TimedValue bloodGlucoseMgDl,
             TimedValue breathingDisturbances,
             TimedValue environmentalAudioDb,
             TimedValue headphoneAudioDb,
+            TimedValue environmentalSoundReductionDb,
             TimedValue bodyMassKg,
             TimedValue heightM,
             TimedValue bmi,
             TimedValue bodyFatPct,
             TimedValue leanBodyMassKg,
+            TimedValue waistCircumferenceM,
             int highHeartRateEvents7d,
             int lowHeartRateEvents7d,
             int irregularRhythmEvents7d,
-            int sleepApneaEvents7d
+            int sleepApneaEvents7d,
+            int hypertensionEvents30d,
+            int lowCardioFitnessEvents30d,
+            int audioExposureEvents7d,
+            int headphoneAudioExposureEvents7d,
+            int walkingSteadinessEvents30d,
+            List<DailyVitals> vitalsSevenDayTrend
     ) {
         boolean hasAnyData() {
             return heartRateLatest != null || restingHeartRateBpm != null
                     || walkingHeartRateAvgBpm != null || heartRateRecoveryBpm != null
                     || hrvSdnnMs != null || oxygenSaturationPct != null
                     || respiratoryRateBpm != null || wristTemperatureC != null
-                    || bodyTemperatureC != null || vo2Max != null
+                    || bodyTemperatureC != null || basalBodyTemperatureC != null || vo2Max != null
                     || bloodPressureSystolicMmHg != null || bloodPressureDiastolicMmHg != null
+                    || bloodGlucoseMgDl != null
                     || breathingDisturbances != null || environmentalAudioDb != null
-                    || headphoneAudioDb != null || bodyMassKg != null || heightM != null
+                    || headphoneAudioDb != null || environmentalSoundReductionDb != null
+                    || bodyMassKg != null || heightM != null
                     || bmi != null || bodyFatPct != null || leanBodyMassKg != null
+                    || waistCircumferenceM != null
                     || highHeartRateEvents7d > 0 || lowHeartRateEvents7d > 0
-                    || irregularRhythmEvents7d > 0 || sleepApneaEvents7d > 0;
+                    || irregularRhythmEvents7d > 0 || sleepApneaEvents7d > 0
+                    || hypertensionEvents30d > 0 || lowCardioFitnessEvents30d > 0
+                    || audioExposureEvents7d > 0 || headphoneAudioExposureEvents7d > 0
+                    || walkingSteadinessEvents30d > 0
+                    || !vitalsSevenDayTrend.isEmpty();
         }
 
         @Override public String toString() { return "Health vitals summary (values withheld)"; }
     }
 
-    /** Apple Watch Ultra running, cycling, diving, mobility, and workout effort metrics. */
+    /** Apple Watch Ultra running, cycling, diving, mobility, water sports, and workout effort metrics. */
     record PerformanceSummary(
             TimedValue runningPowerW,
             TimedValue runningSpeedMps,
@@ -190,6 +279,12 @@ final class HealthDashboardProjector {
             TimedValue walkingAsymmetryPct,
             TimedValue walkingSteadinessPct,
             TimedValue sixMinuteWalkDistanceM,
+            TimedValue stairAscentSpeedMps,
+            TimedValue stairDescentSpeedMps,
+            TimedValue rowingSpeedMps,
+            TimedValue crossCountrySkiingSpeedMps,
+            TimedValue paddleSportsSpeedMps,
+            TimedValue physicalEffort,
             TimedValue afibBurdenPct,
             TimedValue workoutEffortScore
     ) {
@@ -201,6 +296,9 @@ final class HealthDashboardProjector {
                     || walkingSpeedMps != null || walkingStepLengthM != null
                     || walkingDoubleSupportPct != null || walkingAsymmetryPct != null
                     || walkingSteadinessPct != null || sixMinuteWalkDistanceM != null
+                    || stairAscentSpeedMps != null || stairDescentSpeedMps != null
+                    || rowingSpeedMps != null || crossCountrySkiingSpeedMps != null
+                    || paddleSportsSpeedMps != null || physicalEffort != null
                     || afibBurdenPct != null || workoutEffortScore != null;
         }
 
@@ -275,7 +373,9 @@ final class HealthDashboardProjector {
             ActivitySummary activity,
             VitalsSummary vitals,
             PerformanceSummary performance,
+            WellnessSummary wellness,
             HealthSleepAggregator.SleepSessionSummary sleep,
+            List<HealthSleepAggregator.DailySleep> sleepSevenDayTrend,
             List<EcgItem> ecgRecords,
             List<WorkoutItem> workouts,
             HealthObservationSummary.Snapshot observationSummary
@@ -300,6 +400,8 @@ final class HealthDashboardProjector {
                     + " activityPresent=" + activity.hasAnyData()
                     + " vitalsPresent=" + vitals.hasAnyData()
                     + " perfPresent=" + performance.hasAnyData()
+                    + " wellnessPresent=" + wellness.hasAnyData()
+                    + " sleepTrendDays=" + sleepSevenDayTrend.size()
                     + " " + sleep.toDiagnosticFields()
                     + " retired=" + meta.retiredSamples()
                     + " tombstones=" + meta.totalTombstones()
@@ -529,6 +631,25 @@ final class HealthDashboardProjector {
         }
     }
 
+    private static final class DailyVitalsAccumulator {
+        double rhrSum = 0.0; int rhrCount = 0;
+        double hrvSum = 0.0; int hrvCount = 0;
+        double spo2Sum = 0.0; int spo2Count = 0;
+        double respSum = 0.0; int respCount = 0;
+        double wristTempSum = 0.0; int wristTempCount = 0;
+
+        DailyVitals toDailyVitals(LocalDate day) {
+            return new DailyVitals(
+                    day.toString(),
+                    rhrCount > 0 ? rhrSum / rhrCount : null,
+                    hrvCount > 0 ? hrvSum / hrvCount : null,
+                    spo2Count > 0 ? spo2Sum / spo2Count : null,
+                    respCount > 0 ? respSum / respCount : null,
+                    wristTempCount > 0 ? wristTempSum / wristTempCount : null
+            );
+        }
+    }
+
     private HealthDashboardProjector() { }
 
     static Snapshot project(HealthSampleDeduplicator.Result dedup, String build, ZoneId zone, Instant now) {
@@ -544,6 +665,7 @@ final class HealthDashboardProjector {
         LocalDate thirtyDayStart = today.minusDays(29);
         LocalDate sevenDayStart = today.minusDays(6);
         long sevenDaysAgoMs = nowMs - SEVEN_DAYS_MS;
+        long thirtyDaysAgoMs = nowMs - THIRTY_DAYS_MS;
 
         int unrecognized = Math.max(0, initialUnrecognized);
 
@@ -554,6 +676,7 @@ final class HealthDashboardProjector {
         Map<String, Integer> todayTotalsCount = new HashMap<>();
         Map<Long, TimedValue> latestByCode = new HashMap<>();
         Map<Long, Double> todaySumsByCode = new HashMap<>();
+        Map<LocalDate, DailyVitalsAccumulator> vitalsByDay = new TreeMap<>();
 
         // 30-day rolling calendar map (7-day trend is the trailing 7 entries)
         Map<LocalDate, DayAccumulator> thirtyDay = new LinkedHashMap<>();
@@ -602,15 +725,33 @@ final class HealthDashboardProjector {
                     hrTodayCount++;
                 }
             } else if (q.dataType() == NativeHealthTypeCatalog.CODE_OXYGEN_SATURATION && norm.value() > 0.0) {
+                DailyVitalsAccumulator va = vitalsByDay.computeIfAbsent(sampleDay, k -> new DailyVitalsAccumulator());
+                va.spo2Sum += norm.value();
+                va.spo2Count++;
                 if (sampleDay.equals(today)) {
                     if (norm.value() < spo2TodayMin) spo2TodayMin = norm.value();
                     if (norm.value() > spo2TodayMax) spo2TodayMax = norm.value();
                 }
             } else if (q.dataType() == NativeHealthTypeCatalog.CODE_RESPIRATORY_RATE && norm.value() > 0.0) {
+                DailyVitalsAccumulator va = vitalsByDay.computeIfAbsent(sampleDay, k -> new DailyVitalsAccumulator());
+                va.respSum += norm.value();
+                va.respCount++;
                 if (sampleDay.equals(today)) {
                     if (norm.value() < respTodayMin) respTodayMin = norm.value();
                     if (norm.value() > respTodayMax) respTodayMax = norm.value();
                 }
+            } else if (q.dataType() == NativeHealthTypeCatalog.CODE_RESTING_HEART_RATE && norm.value() > 0.0) {
+                DailyVitalsAccumulator va = vitalsByDay.computeIfAbsent(sampleDay, k -> new DailyVitalsAccumulator());
+                va.rhrSum += norm.value();
+                va.rhrCount++;
+            } else if (q.dataType() == NativeHealthTypeCatalog.CODE_HRV_SDNN && norm.value() > 0.0) {
+                DailyVitalsAccumulator va = vitalsByDay.computeIfAbsent(sampleDay, k -> new DailyVitalsAccumulator());
+                va.hrvSum += norm.value();
+                va.hrvCount++;
+            } else if (q.dataType() == NativeHealthTypeCatalog.CODE_WRIST_TEMPERATURE) {
+                DailyVitalsAccumulator va = vitalsByDay.computeIfAbsent(sampleDay, k -> new DailyVitalsAccumulator());
+                va.wristTempSum += norm.value();
+                va.wristTempCount++;
             }
 
             if (CUMULATIVE_TODAY_CODES.contains(q.dataType()) && norm.value() >= 0.0) {
@@ -643,6 +784,20 @@ final class HealthDashboardProjector {
         int lowHrEvents7d = 0;
         int irregularRhythmEvents7d = 0;
         int sleepApneaEvents7d = 0;
+        int hypertensionEvents30d = 0;
+        int lowCardioFitnessEvents30d = 0;
+        int audioExposureEvents7d = 0;
+        int headphoneAudioExposureEvents7d = 0;
+        int walkingSteadinessEvents30d = 0;
+        int handwashingEventsToday = 0;
+        double handwashingDurationSumSec = 0.0;
+        int handwashingDurationCount = 0;
+        int toothbrushingEventsToday = 0;
+        TimedCategory menstrualFlowLatest = null;
+        int intermenstrualBleedingEvents30d = 0;
+        TimedCategory ovulationTestLatest = null;
+        TimedCategory cervicalMucusLatest = null;
+        Map<String, Integer> symptomCounts7d = new HashMap<>();
 
         for (HealthSampleDeduplicator.CategoryObservation c : dedup.categories()) {
             NativeHealthTypeCatalog.Definition def = NativeHealthTypeCatalog.lookup(build, c.dataType());
@@ -657,7 +812,8 @@ final class HealthDashboardProjector {
                     latestCategories.put(def.identifier(), new CategorySnapshot(def.identifier(), c.categoryValue(), endMs));
                 }
             }
-            if (c.dataType() == NativeHealthTypeCatalog.CODE_APPLE_STAND_HOUR && c.categoryValue() != null) {
+            long type = c.dataType();
+            if (type == NativeHealthTypeCatalog.CODE_APPLE_STAND_HOUR && c.categoryValue() != null) {
                 ZonedDateTime startZdt = NativeHealthSleepCatalog.toZonedDateTime(c.startReferenceSeconds(), effectiveZone);
                 LocalDate standDay = startZdt.toLocalDate();
                 int hour = startZdt.getHour();
@@ -670,7 +826,7 @@ final class HealthDashboardProjector {
                     acc.hasData = true;
                     if (c.categoryValue() == 0L && hour >= 0 && hour < 24) acc.stoodHours.set(hour);
                 }
-            } else if (c.dataType() == NativeHealthTypeCatalog.CODE_MINDFUL_SESSION) {
+            } else if (type == NativeHealthTypeCatalog.CODE_MINDFUL_SESSION) {
                 double durationMin = (c.endReferenceSeconds() - c.startReferenceSeconds()) / 60.0;
                 if (Double.isFinite(durationMin) && durationMin > 0.0) {
                     double midRefSec = (c.startReferenceSeconds() + c.endReferenceSeconds()) * 0.5;
@@ -680,11 +836,58 @@ final class HealthDashboardProjector {
                         mindfulObservedToday = true;
                     }
                 }
-            } else if (endMs >= sevenDaysAgoMs && endMs <= nowMs + FIVE_MINUTES_MS) {
-                if (c.dataType() == NativeHealthTypeCatalog.CODE_HIGH_HR_EVENT) highHrEvents7d++;
-                else if (c.dataType() == NativeHealthTypeCatalog.CODE_LOW_HR_EVENT) lowHrEvents7d++;
-                else if (c.dataType() == NativeHealthTypeCatalog.CODE_IRREGULAR_RHYTHM_EVENT) irregularRhythmEvents7d++;
-                else if (c.dataType() == NativeHealthTypeCatalog.CODE_SLEEP_APNEA_EVENT) sleepApneaEvents7d++;
+            } else if (type == NativeHealthTypeCatalog.CODE_HANDWASHING_EVENT) {
+                double midRefSec = (c.startReferenceSeconds() + c.endReferenceSeconds()) * 0.5;
+                LocalDate day = NativeHealthSleepCatalog.toZonedDateTime(midRefSec, effectiveZone).toLocalDate();
+                if (day.equals(today)) {
+                    handwashingEventsToday++;
+                    double durSec = c.endReferenceSeconds() - c.startReferenceSeconds();
+                    if (Double.isFinite(durSec) && durSec > 0.0) {
+                        handwashingDurationSumSec += durSec;
+                        handwashingDurationCount++;
+                    }
+                }
+            } else if (type == NativeHealthTypeCatalog.CODE_TOOTHBRUSHING_EVENT) {
+                double midRefSec = (c.startReferenceSeconds() + c.endReferenceSeconds()) * 0.5;
+                LocalDate day = NativeHealthSleepCatalog.toZonedDateTime(midRefSec, effectiveZone).toLocalDate();
+                if (day.equals(today)) {
+                    toothbrushingEventsToday++;
+                }
+            } else if (type == NativeHealthTypeCatalog.CODE_MENSTRUAL_FLOW && c.categoryValue() != null) {
+                if (menstrualFlowLatest == null || endMs >= menstrualFlowLatest.timestampMs()) {
+                    menstrualFlowLatest = new TimedCategory(endMs, c.categoryValue());
+                }
+            } else if (type == NativeHealthTypeCatalog.CODE_OVULATION_TEST && c.categoryValue() != null) {
+                if (ovulationTestLatest == null || endMs >= ovulationTestLatest.timestampMs()) {
+                    ovulationTestLatest = new TimedCategory(endMs, c.categoryValue());
+                }
+            } else if (type == NativeHealthTypeCatalog.CODE_CERVICAL_MUCUS && c.categoryValue() != null) {
+                if (cervicalMucusLatest == null || endMs >= cervicalMucusLatest.timestampMs()) {
+                    cervicalMucusLatest = new TimedCategory(endMs, c.categoryValue());
+                }
+            } else {
+                boolean in7d = endMs >= sevenDaysAgoMs && endMs <= nowMs + FIVE_MINUTES_MS;
+                boolean in30d = endMs >= thirtyDaysAgoMs && endMs <= nowMs + FIVE_MINUTES_MS;
+                if (in7d) {
+                    if (type == NativeHealthTypeCatalog.CODE_HIGH_HR_EVENT) highHrEvents7d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_LOW_HR_EVENT) lowHrEvents7d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_IRREGULAR_RHYTHM_EVENT) irregularRhythmEvents7d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_SLEEP_APNEA_EVENT) sleepApneaEvents7d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_AUDIO_EXPOSURE_EVENT) audioExposureEvents7d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_HEADPHONE_AUDIO_EXPOSURE_EVENT) headphoneAudioExposureEvents7d++;
+                    else if (NativeHealthTypeCatalog.isSymptomCode(type)) {
+                        String key = def.identifier().startsWith("HKCategoryTypeIdentifier")
+                                ? def.identifier().substring("HKCategoryTypeIdentifier".length())
+                                : def.identifier();
+                        symptomCounts7d.merge(key, 1, Integer::sum);
+                    }
+                }
+                if (in30d) {
+                    if (type == NativeHealthTypeCatalog.CODE_HYPERTENSION_EVENT) hypertensionEvents30d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_LOW_CARDIO_FITNESS_EVENT) lowCardioFitnessEvents30d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_WALKING_STEADINESS_EVENT) walkingSteadinessEvents30d++;
+                    else if (type == NativeHealthTypeCatalog.CODE_INTERMENSTRUAL_BLEEDING) intermenstrualBleedingEvents30d++;
+                }
             }
         }
 
@@ -837,10 +1040,20 @@ final class HealthDashboardProjector {
                 distWalkRun,
                 todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_CYCLING),
                 todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_SWIMMING),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_SWIMMING_STROKE_COUNT),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_PUSH_COUNT),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_WHEELCHAIR),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_DOWNHILL_SNOW_SPORTS),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_PADDLE_SPORTS),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_ROWING),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_CROSS_COUNTRY_SKIING),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DISTANCE_SKATING_SPORTS),
                 flightsToday,
                 todaySumsByCode.get(NativeHealthTypeCatalog.CODE_TIME_IN_DAYLIGHT),
                 mindfulObservedToday ? mindfulMinutesToday : null,
                 todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DIETARY_WATER),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DIETARY_ENERGY_CONSUMED),
+                todaySumsByCode.get(NativeHealthTypeCatalog.CODE_DIETARY_CAFFEINE),
                 activeEnergyGoal,
                 exerciseGoal,
                 standHourGoal,
@@ -850,6 +1063,15 @@ final class HealthDashboardProjector {
                 Collections.unmodifiableList(sevenDayList),
                 Collections.unmodifiableList(thirtyDayList)
         );
+
+        List<DailyVitals> vitalsTrendAll = new ArrayList<>(vitalsByDay.size());
+        for (Map.Entry<LocalDate, DailyVitalsAccumulator> e : vitalsByDay.entrySet()) {
+            DailyVitals dv = e.getValue().toDailyVitals(e.getKey());
+            if (dv.hasAnyData()) vitalsTrendAll.add(dv);
+        }
+        List<DailyVitals> vitalsTrend7d = vitalsTrendAll.size() > MAX_VITALS_TREND_DAYS
+                ? new ArrayList<>(vitalsTrendAll.subList(vitalsTrendAll.size() - MAX_VITALS_TREND_DAYS, vitalsTrendAll.size()))
+                : vitalsTrendAll;
 
         VitalsSummary vitals = new VitalsSummary(
                 latestByCode.get(NativeHealthTypeCatalog.CODE_HEART_RATE),
@@ -869,21 +1091,31 @@ final class HealthDashboardProjector {
                 Double.isFinite(respTodayMax) ? respTodayMax : null,
                 latestByCode.get(NativeHealthTypeCatalog.CODE_WRIST_TEMPERATURE),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_BODY_TEMPERATURE),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_BASAL_BODY_TEMPERATURE),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_VO2_MAX),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_BP_SYSTOLIC),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_BP_DIASTOLIC),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_BLOOD_GLUCOSE),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_BREATHING_DISTURBANCES),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_ENV_AUDIO_EXPOSURE),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_HEADPHONE_AUDIO_EXPOSURE),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_ENV_SOUND_REDUCTION),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_BODY_MASS),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_HEIGHT),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_BMI),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_BODY_FAT),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_LEAN_BODY_MASS),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_WAIST_CIRCUMFERENCE),
                 highHrEvents7d,
                 lowHrEvents7d,
                 irregularRhythmEvents7d,
-                sleepApneaEvents7d
+                sleepApneaEvents7d,
+                hypertensionEvents30d,
+                lowCardioFitnessEvents30d,
+                audioExposureEvents7d,
+                headphoneAudioExposureEvents7d,
+                walkingSteadinessEvents30d,
+                Collections.unmodifiableList(vitalsTrend7d)
         );
 
         TimedValue effortScore = latestByCode.get(NativeHealthTypeCatalog.CODE_WORKOUT_EFFORT);
@@ -906,8 +1138,33 @@ final class HealthDashboardProjector {
                 latestByCode.get(NativeHealthTypeCatalog.CODE_WALKING_ASYMMETRY),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_WALKING_STEADINESS),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_SIX_MINUTE_WALK),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_STAIR_ASCENT_SPEED),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_STAIR_DESCENT_SPEED),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_ROWING_SPEED),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_CROSS_COUNTRY_SKIING_SPEED),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_PADDLE_SPORTS_SPEED),
+                latestByCode.get(NativeHealthTypeCatalog.CODE_PHYSICAL_EFFORT),
                 latestByCode.get(NativeHealthTypeCatalog.CODE_AFIB_BURDEN),
                 effortScore
+        );
+
+        List<Map.Entry<String, Integer>> sortedSymptoms = new ArrayList<>(symptomCounts7d.entrySet());
+        sortedSymptoms.sort(Map.Entry.<String, Integer>comparingByValue().reversed()
+                .thenComparing(Map.Entry.comparingByKey()));
+        Map<String, Integer> topSymptoms = new LinkedHashMap<>();
+        for (int i = 0; i < sortedSymptoms.size() && i < MAX_RECENT_SYMPTOMS; i++) {
+            Map.Entry<String, Integer> entry = sortedSymptoms.get(i);
+            topSymptoms.put(entry.getKey(), entry.getValue());
+        }
+        WellnessSummary wellness = new WellnessSummary(
+                handwashingEventsToday,
+                handwashingDurationCount > 0 ? (handwashingDurationSumSec / handwashingDurationCount) : null,
+                toothbrushingEventsToday,
+                menstrualFlowLatest,
+                intermenstrualBleedingEvents30d,
+                ovulationTestLatest,
+                cervicalMucusLatest,
+                Collections.unmodifiableMap(topSymptoms)
         );
 
         // ECG recordings sorted newest-first
@@ -984,6 +1241,8 @@ final class HealthDashboardProjector {
         List<HealthSampleDeduplicator.CategoryObservation> validSleep = NativeHealthTypeCatalog.isSupportedBuild(build)
                 ? dedup.sleepCategories() : Collections.emptyList();
         HealthSleepAggregator.SleepSessionSummary sleep = HealthSleepAggregator.aggregate(validSleep, effectiveZone);
+        List<HealthSleepAggregator.DailySleep> sleepSevenDayTrend =
+                HealthSleepAggregator.aggregateSevenDayTrend(validSleep, effectiveZone);
 
         Map<String, TodayTotalSnapshot> todayTotals = new TreeMap<>();
         for (Map.Entry<String, double[]> e : todayTotalsAccum.entrySet()) {
@@ -1036,7 +1295,9 @@ final class HealthDashboardProjector {
                 activity,
                 vitals,
                 performance,
+                wellness,
                 sleep,
+                sleepSevenDayTrend,
                 Collections.unmodifiableList(ecgItems),
                 Collections.unmodifiableList(workoutItems),
                 observationSummary
@@ -1103,6 +1364,24 @@ final class HealthDashboardProjector {
                 value = rawValue * 0.0254; unit = "m";
             } else if ("cm".equals(unit)) {
                 value = rawValue / 100.0; unit = "m";
+            } else if ("mm".equals(unit)) {
+                value = rawValue / 1000.0; unit = "m";
+            }
+        } else if ("m/s".equals(canonicalUnit)) {
+            if ("km/hr".equals(unit) || "km/h".equals(unit)) {
+                value = rawValue / 3.6; unit = "m/s";
+            } else if ("mi/hr".equals(unit) || "mi/h".equals(unit) || "mph".equals(unit)) {
+                value = rawValue * 0.44704; unit = "m/s";
+            } else if ("ft/s".equals(unit)) {
+                value = rawValue * 0.3048; unit = "m/s";
+            }
+        } else if (code == NativeHealthTypeCatalog.CODE_DIETARY_CAFFEINE) {
+            if ("g".equals(unit)) {
+                value = rawValue * 1000.0; unit = "mg";
+            } else if ("mcg".equals(unit) || "ug".equals(unit)) {
+                value = rawValue / 1000.0; unit = "mg";
+            } else if ("mg".equals(unit)) {
+                unit = "mg";
             }
         } else if ("cal".equals(unit)) {
             value = rawValue / 1000.0; unit = "kcal";
@@ -1122,7 +1401,8 @@ final class HealthDashboardProjector {
             value = rawValue / 60.0; unit = "min";
         } else if ("s".equals(unit) && isDurationMillisCode(code)) {
             value = rawValue * 1000.0; unit = "ms";
-        } else if (code == 15L && ("mmol<180.15588000005408>/L".equals(unit) || "mmol/L".equals(unit))) {
+        } else if (code == NativeHealthTypeCatalog.CODE_BLOOD_GLUCOSE
+                && ("mmol<180.15588000005408>/L".equals(unit) || "mmol/L".equals(unit))) {
             value = rawValue * 18.015588; unit = "mg/dL";
         }
 
@@ -1162,7 +1442,7 @@ final class HealthDashboardProjector {
     private static boolean isTemperatureCode(long code) {
         return code == NativeHealthTypeCatalog.CODE_BODY_TEMPERATURE
                 || code == NativeHealthTypeCatalog.CODE_WRIST_TEMPERATURE
-                || code == 90L
+                || code == NativeHealthTypeCatalog.CODE_BASAL_BODY_TEMPERATURE
                 || code == NativeHealthTypeCatalog.CODE_WATER_TEMPERATURE;
     }
 

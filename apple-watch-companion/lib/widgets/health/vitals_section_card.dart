@@ -1,6 +1,8 @@
+import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
 import '../../l10n/strings.dart';
 import '../../models/health_dashboard.dart';
+import '../../theme/health_colors.dart';
 import '../../theme/ios_colors.dart';
 import 'health_primitives.dart';
 import 'heart_rate_hero.dart';
@@ -50,6 +52,10 @@ class VitalsSectionCard extends StatelessWidget {
           if (tiles.isNotEmpty) ...[
             const SizedBox(height: 14),
             HealthMetricGrid(minTileWidth: 110, children: tiles),
+          ],
+          if (vitals.vitalsSevenDayTrend.length >= 2) ...[
+            const SizedBox(height: 14),
+            _VitalsSevenDayTrendChart(trend: vitals.vitalsSevenDayTrend),
           ],
           if (vitals.hasAlerts) ...[
             const SizedBox(height: 14),
@@ -148,6 +154,15 @@ class VitalsSectionCard extends StatelessWidget {
         unit: '°C',
       );
     }
+    if (vitals.basalBodyTemperatureC case final basalTemp?) {
+      addTile(
+        icon: CupertinoIcons.thermometer,
+        color: IosColors.systemPink,
+        label: s.healthBasalBodyTemp,
+        value: basalTemp.value.toStringAsFixed(2),
+        unit: '°C',
+      );
+    }
     if (vitals.vo2Max case final vo2?) {
       addTile(
         icon: CupertinoIcons.gauge,
@@ -189,6 +204,15 @@ class VitalsSectionCard extends StatelessWidget {
         unit: HealthUnits.of(s.localeName).mmHg,
       );
     }
+    if (vitals.bloodGlucoseMgDl case final glucose?) {
+      addTile(
+        icon: CupertinoIcons.drop_triangle_fill,
+        color: IosColors.systemRed,
+        label: s.healthBloodGlucose,
+        value: HealthFormat.compactNumber(glucose.value),
+        unit: HealthUnits.of(s.localeName).mgDl,
+      );
+    }
     if (vitals.breathingDisturbances case final bd?) {
       addTile(
         icon: CupertinoIcons.moon_zzz_fill,
@@ -213,6 +237,15 @@ class VitalsSectionCard extends StatelessWidget {
         color: IosColors.systemBlue,
         label: s.healthHeadphoneAudio,
         value: hp.value.round().toString(),
+        unit: HealthUnits.of(s.localeName).db,
+      );
+    }
+    if (vitals.environmentalSoundReductionDb case final sr?) {
+      addTile(
+        icon: CupertinoIcons.speaker_slash_fill,
+        color: IosColors.systemTeal,
+        label: s.healthSoundReduction,
+        value: sr.value.round().toString(),
         unit: HealthUnits.of(s.localeName).db,
       );
     }
@@ -261,10 +294,23 @@ class VitalsSectionCard extends StatelessWidget {
         unit: HealthUnits.of(s.localeName).kg,
       );
     }
+    if (vitals.waistCircumferenceM case final waist?) {
+      addTile(
+        icon: CupertinoIcons.resize_h,
+        color: IosColors.systemPurple,
+        label: s.healthWaistCircumference,
+        value: HealthFormat.compactNumber(waist.value * 100.0),
+        unit: HealthUnits.of(s.localeName).cm,
+      );
+    }
     return tiles;
   }
 
   Widget _buildAlertsBanner(AppLocalizations s) {
+    final has30d =
+        vitals.hypertensionEvents30d > 0 ||
+        vitals.lowCardioFitnessEvents30d > 0 ||
+        vitals.walkingSteadinessEvents30d > 0;
     final parts = <String>[
       if (vitals.highHeartRateEvents7d > 0)
         s.healthAlertHighHr(vitals.highHeartRateEvents7d),
@@ -274,6 +320,16 @@ class VitalsSectionCard extends StatelessWidget {
         s.healthAlertIrregularRhythm(vitals.irregularRhythmEvents7d),
       if (vitals.sleepApneaEvents7d > 0)
         s.healthAlertSleepApnea(vitals.sleepApneaEvents7d),
+      if (vitals.hypertensionEvents30d > 0)
+        s.healthAlertHypertension(vitals.hypertensionEvents30d),
+      if (vitals.lowCardioFitnessEvents30d > 0)
+        s.healthAlertLowCardioFitness(vitals.lowCardioFitnessEvents30d),
+      if (vitals.audioExposureEvents7d > 0)
+        s.healthAlertAudioExposure(vitals.audioExposureEvents7d),
+      if (vitals.headphoneAudioExposureEvents7d > 0)
+        s.healthAlertHeadphoneAudio(vitals.headphoneAudioExposureEvents7d),
+      if (vitals.walkingSteadinessEvents30d > 0)
+        s.healthAlertWalkingSteadiness(vitals.walkingSteadinessEvents30d),
     ];
     return Container(
       padding: const EdgeInsets.all(12),
@@ -297,7 +353,7 @@ class VitalsSectionCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  s.healthAlertsSevenDays,
+                  has30d ? s.healthAlertsRecent : s.healthAlertsSevenDays,
                   style: const TextStyle(
                     color: IosColors.systemOrange,
                     fontSize: 12,
@@ -309,6 +365,245 @@ class VitalsSectionCard extends StatelessWidget {
                   parts.join(' · '),
                   style: const TextStyle(color: IosColors.label, fontSize: 12),
                 ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _VitalsTrendMetric { rhr, hrv, spo2, resp, wristTemp }
+
+class _VitalsSevenDayTrendChart extends StatefulWidget {
+  final List<DailyVitalsPoint> trend;
+
+  const _VitalsSevenDayTrendChart({required this.trend});
+
+  @override
+  State<_VitalsSevenDayTrendChart> createState() =>
+      _VitalsSevenDayTrendChartState();
+}
+
+class _VitalsSevenDayTrendChartState extends State<_VitalsSevenDayTrendChart> {
+  _VitalsTrendMetric? _selected;
+
+  static double? _val(DailyVitalsPoint d, _VitalsTrendMetric m) => switch (m) {
+    _VitalsTrendMetric.rhr => d.restingHeartRateBpm,
+    _VitalsTrendMetric.hrv => d.hrvSdnnMs,
+    _VitalsTrendMetric.spo2 => d.oxygenSaturationPct,
+    _VitalsTrendMetric.resp => d.respiratoryRateBpm,
+    _VitalsTrendMetric.wristTemp => d.wristTemperatureC,
+  };
+
+  List<_VitalsTrendMetric> _availableMetrics() => [
+    for (final m in _VitalsTrendMetric.values)
+      if (widget.trend.any((d) => _val(d, m) != null)) m,
+  ];
+
+  static ({String label, String unit, Color color, int decimals}) _meta(
+    _VitalsTrendMetric m,
+    AppLocalizations s,
+    HealthUnits u,
+  ) => switch (m) {
+    _VitalsTrendMetric.rhr => (
+      label: s.healthRestingHr,
+      unit: s.bpm,
+      color: IosColors.systemPink,
+      decimals: 0,
+    ),
+    _VitalsTrendMetric.hrv => (
+      label: s.healthHrv,
+      unit: u.ms,
+      color: IosColors.systemGreen,
+      decimals: 0,
+    ),
+    _VitalsTrendMetric.spo2 => (
+      label: s.bloodOxygen,
+      unit: '%',
+      color: IosColors.systemBlue,
+      decimals: 0,
+    ),
+    _VitalsTrendMetric.resp => (
+      label: s.healthRespiratoryRate,
+      unit: u.perMin,
+      color: IosColors.systemTeal,
+      decimals: 1,
+    ),
+    _VitalsTrendMetric.wristTemp => (
+      label: s.healthWristTemp,
+      unit: '°C',
+      color: IosColors.systemOrange,
+      decimals: 1,
+    ),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final available = _availableMetrics();
+    if (available.isEmpty) return const SizedBox.shrink();
+    final active = available.contains(_selected) ? _selected! : available.first;
+    final s = Strings.of(context);
+    final u = HealthUnits.of(s.localeName);
+    final meta = _meta(active, s, u);
+    final values = widget.trend
+        .map((d) => _val(d, active))
+        .toList(growable: false);
+    final nonNull = values.whereType<double>().toList(growable: false);
+    if (nonNull.isEmpty) return const SizedBox.shrink();
+    final minVal = nonNull.reduce(math.min);
+    final maxVal = nonNull.reduce(math.max);
+    final span = math.max(0.5, maxVal - minVal);
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: HealthColors.metricTileBackground,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  s.healthVitalsSevenDayTrend,
+                  style: const TextStyle(
+                    color: IosColors.label,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${minVal.toStringAsFixed(meta.decimals)}–${maxVal.toStringAsFixed(meta.decimals)} ${meta.unit}',
+                style: TextStyle(
+                  color: meta.color,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          if (available.length > 1) ...[
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final m in available) ...[
+                    if (m != available.first) const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () => setState(() => _selected = m),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: m == active
+                              ? _meta(m, s, u).color.withValues(alpha: 0.22)
+                              : IosColors.tertiarySystemBackground,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: m == active
+                                ? _meta(m, s, u).color.withValues(alpha: 0.7)
+                                : IosColors.separator.withValues(alpha: 0.35),
+                            width: 0.7,
+                          ),
+                        ),
+                        child: Text(
+                          _meta(m, s, u).label,
+                          style: TextStyle(
+                            color: m == active
+                                ? _meta(m, s, u).color
+                                : IosColors.secondaryLabel,
+                            fontSize: 11,
+                            fontWeight: m == active
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 92,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (var i = 0; i < widget.trend.length; i++)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (values[i] != null)
+                            Text(
+                              values[i]!.toStringAsFixed(meta.decimals),
+                              style: const TextStyle(
+                                color: IosColors.secondaryLabel,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          const SizedBox(height: 4),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.bottomCenter,
+                              child: FractionallySizedBox(
+                                heightFactor: values[i] != null
+                                    ? (0.25 +
+                                              0.75 *
+                                                  ((values[i]! - minVal) /
+                                                      span))
+                                          .clamp(0.15, 1.0)
+                                    : 0.05,
+                                child: Container(
+                                  width: double.infinity,
+                                  decoration: BoxDecoration(
+                                    color: values[i] != null
+                                        ? meta.color
+                                        : meta.color.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            widget.trend[i].dateIso.length >= 10
+                                ? widget.trend[i].dateIso.substring(8, 10)
+                                : widget.trend[i].dateIso,
+                            style: const TextStyle(
+                              color: IosColors.secondaryLabel,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),

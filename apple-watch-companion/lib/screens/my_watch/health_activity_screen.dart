@@ -155,6 +155,19 @@ class _HealthActivityScreenState extends State<HealthActivityScreen> {
             },
             child: Text(s.healthExportCsv),
           ),
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.of(sheetCtx).pop();
+              _runExportAction(
+                () => HealthExportService.saveAppleHealthXml(
+                  dashboard,
+                  locale: s.localeName,
+                ),
+                s,
+              );
+            },
+            child: Text(s.healthExportAppleXml),
+          ),
         ],
         cancelButton: CupertinoActionSheetAction(
           isDefaultAction: true,
@@ -403,6 +416,8 @@ class _HealthActivityScreenState extends State<HealthActivityScreen> {
                               SleepHypnogramCard(
                                 sleep: effectiveSleep,
                                 segments: sleepSegments,
+                                sleepSevenDayTrend:
+                                    dashboard?.sleepSevenDayTrend ?? const [],
                               ),
                               const SizedBox(height: 16),
                             ],

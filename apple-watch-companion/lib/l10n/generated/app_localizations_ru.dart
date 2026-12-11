@@ -2446,7 +2446,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get trendsSection => 'Тренды';
 
   @override
-  String get sleepScoreLabel => 'Оценка сна';
+  String get sleepScoreLabel => 'Эффективность сна (оц.)';
 
   @override
   String get stepCountLabel => 'Шаги';
@@ -2703,4 +2703,154 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get clockOff => 'Выкл.';
+
+  @override
+  String get healthExportAppleXml => 'Экспорт Apple Health XML';
+
+  @override
+  String get healthBloodGlucose => 'Глюкоза крови';
+
+  @override
+  String get healthBasalBodyTemp => 'Базальная темп.';
+
+  @override
+  String get healthSoundReduction => 'Шумоподавление';
+
+  @override
+  String get healthWaistCircumference => 'Обхват талии';
+
+  @override
+  String get healthStairAscent => 'Подъём по лестн.';
+
+  @override
+  String get healthStairDescent => 'Спуск по лестн.';
+
+  @override
+  String get healthRowingSpeed => 'Скорость гребли';
+
+  @override
+  String get healthSkiingSpeed => 'Скорость лыж';
+
+  @override
+  String get healthPaddleSpeed => 'Скорость весла';
+
+  @override
+  String get healthPhysicalEffort => 'Физ. нагрузка';
+
+  @override
+  String get healthSwimStrokes => 'Гребки';
+
+  @override
+  String get healthPushCount => 'Толчки';
+
+  @override
+  String get healthWheelchairDistance => 'Коляска';
+
+  @override
+  String get healthSnowSportsDistance => 'Зимний спорт';
+
+  @override
+  String get healthPaddleDistance => 'Гребля (байдарка)';
+
+  @override
+  String get healthRowingDistance => 'Гребля';
+
+  @override
+  String get healthXcSkiingDistance => 'Беговые лыжи';
+
+  @override
+  String get healthSkatingDistance => 'Коньки';
+
+  @override
+  String get healthDietaryEnergy => 'Потребление';
+
+  @override
+  String get healthDietaryCaffeine => 'Кофеин';
+
+  @override
+  String get healthAlertsRecent => 'Оповещения здоровья';
+
+  @override
+  String healthAlertHypertension(int count) {
+    return 'Гипертония (30 дн) ×$count';
+  }
+
+  @override
+  String healthAlertLowCardioFitness(int count) {
+    return 'Низкая кардиовыносл. (30 дн) ×$count';
+  }
+
+  @override
+  String healthAlertAudioExposure(int count) {
+    return 'Громкая среда (7 дн) ×$count';
+  }
+
+  @override
+  String healthAlertHeadphoneAudio(int count) {
+    return 'Громкие наушники (7 дн) ×$count';
+  }
+
+  @override
+  String healthAlertWalkingSteadiness(int count) {
+    return 'Устойчивость ходьбы (30 дн) ×$count';
+  }
+
+  @override
+  String get healthSleepSevenDayTrend => 'Сон за 7 ночей';
+
+  @override
+  String get healthVitalsSevenDayTrend => 'Показатели за 7 дней';
+
+  @override
+  String get bodyMeasurementsCategory => 'Параметры тела';
+
+  @override
+  String get mobilityCategory => 'Подвижность';
+
+  @override
+  String get hearingCategory => 'Слух';
+
+  @override
+  String get cycleSymptomsCategory => 'Цикл и симптомы';
+
+  @override
+  String get mindfulnessHygieneCategory => 'Осознанность и гигиена';
+
+  @override
+  String get healthWellnessSection => 'ЗДОРОВЬЕ И ГИГИЕНА';
+
+  @override
+  String get healthHandwashing => 'Мытьё рук';
+
+  @override
+  String get healthToothbrushing => 'Чистка зубов';
+
+  @override
+  String get healthMenstrualFlow => 'Менструация';
+
+  @override
+  String get healthIntermenstrualBleeding => 'Выделения (30 дн)';
+
+  @override
+  String get healthOvulationTest => 'Тест на овуляцию';
+
+  @override
+  String get healthCervicalMucus => 'Цервикальная слизь';
+
+  @override
+  String get healthRecentSymptoms => 'Симптомы за 7 дней';
+
+  @override
+  String get healthNoObservedCategories =>
+      'Категории здоровья появятся здесь после синхронизации данных с Apple Watch.';
+
+  @override
+  String healthWorkoutStrokes(int count) {
+    return '$count гребк.';
+  }
+
+  @override
+  String healthWorkoutFlights(int count) {
+    return '$count прол.';
+  }
 }

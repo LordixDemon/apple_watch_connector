@@ -4481,10 +4481,10 @@ abstract class AppLocalizations {
   /// **'Trends'**
   String get trendsSection;
 
-  /// Card title for the derived sleep quality score.
+  /// Card title for the locally derived sleep efficiency estimate (distinct from native HKDataTypeAppleSleepScore).
   ///
   /// In en, this message translates to:
-  /// **'Sleep Score'**
+  /// **'Sleep Efficiency (est.)'**
   String get sleepScoreLabel;
 
   /// Fitness bento card title for daily step count.
@@ -4972,6 +4972,276 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Off'**
   String get clockOff;
+
+  /// Export action sheet button to save Apple Health export.xml.
+  ///
+  /// In en, this message translates to:
+  /// **'Export Apple Health XML'**
+  String get healthExportAppleXml;
+
+  /// No description provided for @healthBloodGlucose.
+  ///
+  /// In en, this message translates to:
+  /// **'Blood Glucose'**
+  String get healthBloodGlucose;
+
+  /// No description provided for @healthBasalBodyTemp.
+  ///
+  /// In en, this message translates to:
+  /// **'Basal Body Temp'**
+  String get healthBasalBodyTemp;
+
+  /// No description provided for @healthSoundReduction.
+  ///
+  /// In en, this message translates to:
+  /// **'Sound Reduction'**
+  String get healthSoundReduction;
+
+  /// No description provided for @healthWaistCircumference.
+  ///
+  /// In en, this message translates to:
+  /// **'Waist'**
+  String get healthWaistCircumference;
+
+  /// No description provided for @healthStairAscent.
+  ///
+  /// In en, this message translates to:
+  /// **'Stair Ascent'**
+  String get healthStairAscent;
+
+  /// No description provided for @healthStairDescent.
+  ///
+  /// In en, this message translates to:
+  /// **'Stair Descent'**
+  String get healthStairDescent;
+
+  /// No description provided for @healthRowingSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Rowing Speed'**
+  String get healthRowingSpeed;
+
+  /// No description provided for @healthSkiingSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'XC Skiing Speed'**
+  String get healthSkiingSpeed;
+
+  /// No description provided for @healthPaddleSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Paddle Speed'**
+  String get healthPaddleSpeed;
+
+  /// No description provided for @healthPhysicalEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Physical Effort'**
+  String get healthPhysicalEffort;
+
+  /// No description provided for @healthSwimStrokes.
+  ///
+  /// In en, this message translates to:
+  /// **'Swim Strokes'**
+  String get healthSwimStrokes;
+
+  /// No description provided for @healthPushCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Pushes'**
+  String get healthPushCount;
+
+  /// No description provided for @healthWheelchairDistance.
+  ///
+  /// In en, this message translates to:
+  /// **'Wheelchair'**
+  String get healthWheelchairDistance;
+
+  /// No description provided for @healthSnowSportsDistance.
+  ///
+  /// In en, this message translates to:
+  /// **'Snow Sports'**
+  String get healthSnowSportsDistance;
+
+  /// No description provided for @healthPaddleDistance.
+  ///
+  /// In en, this message translates to:
+  /// **'Paddle Sports'**
+  String get healthPaddleDistance;
+
+  /// No description provided for @healthRowingDistance.
+  ///
+  /// In en, this message translates to:
+  /// **'Rowing'**
+  String get healthRowingDistance;
+
+  /// No description provided for @healthXcSkiingDistance.
+  ///
+  /// In en, this message translates to:
+  /// **'XC Skiing'**
+  String get healthXcSkiingDistance;
+
+  /// No description provided for @healthSkatingDistance.
+  ///
+  /// In en, this message translates to:
+  /// **'Skating'**
+  String get healthSkatingDistance;
+
+  /// No description provided for @healthDietaryEnergy.
+  ///
+  /// In en, this message translates to:
+  /// **'Dietary Energy'**
+  String get healthDietaryEnergy;
+
+  /// No description provided for @healthDietaryCaffeine.
+  ///
+  /// In en, this message translates to:
+  /// **'Caffeine'**
+  String get healthDietaryCaffeine;
+
+  /// No description provided for @healthAlertsRecent.
+  ///
+  /// In en, this message translates to:
+  /// **'Health alerts'**
+  String get healthAlertsRecent;
+
+  /// No description provided for @healthAlertHypertension.
+  ///
+  /// In en, this message translates to:
+  /// **'Hypertension (30d) ×{count}'**
+  String healthAlertHypertension(int count);
+
+  /// No description provided for @healthAlertLowCardioFitness.
+  ///
+  /// In en, this message translates to:
+  /// **'Low Cardio Fitness (30d) ×{count}'**
+  String healthAlertLowCardioFitness(int count);
+
+  /// No description provided for @healthAlertAudioExposure.
+  ///
+  /// In en, this message translates to:
+  /// **'Loud Environment (7d) ×{count}'**
+  String healthAlertAudioExposure(int count);
+
+  /// No description provided for @healthAlertHeadphoneAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Loud Headphones (7d) ×{count}'**
+  String healthAlertHeadphoneAudio(int count);
+
+  /// No description provided for @healthAlertWalkingSteadiness.
+  ///
+  /// In en, this message translates to:
+  /// **'Walking Steadiness (30d) ×{count}'**
+  String healthAlertWalkingSteadiness(int count);
+
+  /// No description provided for @healthSleepSevenDayTrend.
+  ///
+  /// In en, this message translates to:
+  /// **'7-Night Sleep Trend'**
+  String get healthSleepSevenDayTrend;
+
+  /// No description provided for @healthVitalsSevenDayTrend.
+  ///
+  /// In en, this message translates to:
+  /// **'7-Day Vitals Trend'**
+  String get healthVitalsSevenDayTrend;
+
+  /// No description provided for @bodyMeasurementsCategory.
+  ///
+  /// In en, this message translates to:
+  /// **'Body Measurements'**
+  String get bodyMeasurementsCategory;
+
+  /// No description provided for @mobilityCategory.
+  ///
+  /// In en, this message translates to:
+  /// **'Mobility'**
+  String get mobilityCategory;
+
+  /// No description provided for @hearingCategory.
+  ///
+  /// In en, this message translates to:
+  /// **'Hearing'**
+  String get hearingCategory;
+
+  /// No description provided for @cycleSymptomsCategory.
+  ///
+  /// In en, this message translates to:
+  /// **'Cycle & Symptoms'**
+  String get cycleSymptomsCategory;
+
+  /// No description provided for @mindfulnessHygieneCategory.
+  ///
+  /// In en, this message translates to:
+  /// **'Mindfulness & Hygiene'**
+  String get mindfulnessHygieneCategory;
+
+  /// No description provided for @healthWellnessSection.
+  ///
+  /// In en, this message translates to:
+  /// **'WELLNESS & HYGIENE'**
+  String get healthWellnessSection;
+
+  /// No description provided for @healthHandwashing.
+  ///
+  /// In en, this message translates to:
+  /// **'Handwashing'**
+  String get healthHandwashing;
+
+  /// No description provided for @healthToothbrushing.
+  ///
+  /// In en, this message translates to:
+  /// **'Toothbrushing'**
+  String get healthToothbrushing;
+
+  /// No description provided for @healthMenstrualFlow.
+  ///
+  /// In en, this message translates to:
+  /// **'Menstrual Flow'**
+  String get healthMenstrualFlow;
+
+  /// No description provided for @healthIntermenstrualBleeding.
+  ///
+  /// In en, this message translates to:
+  /// **'Spotting (30d)'**
+  String get healthIntermenstrualBleeding;
+
+  /// No description provided for @healthOvulationTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Ovulation Test'**
+  String get healthOvulationTest;
+
+  /// No description provided for @healthCervicalMucus.
+  ///
+  /// In en, this message translates to:
+  /// **'Cervical Mucus'**
+  String get healthCervicalMucus;
+
+  /// No description provided for @healthRecentSymptoms.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent Symptoms (7d)'**
+  String get healthRecentSymptoms;
+
+  /// No description provided for @healthNoObservedCategories.
+  ///
+  /// In en, this message translates to:
+  /// **'Observed health categories will appear here once synced from your Apple Watch.'**
+  String get healthNoObservedCategories;
+
+  /// No description provided for @healthWorkoutStrokes.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} strokes'**
+  String healthWorkoutStrokes(int count);
+
+  /// No description provided for @healthWorkoutFlights.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} flights'**
+  String healthWorkoutFlights(int count);
 }
 
 class _AppLocalizationsDelegate

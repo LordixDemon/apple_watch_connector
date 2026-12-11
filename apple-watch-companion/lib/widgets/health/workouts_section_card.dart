@@ -219,6 +219,30 @@ class _WorkoutsSectionCardState extends State<WorkoutsSectionCard> {
                               fontWeight: FontWeight.w600,
                             ),
                           ),
+                        if (w.totalSwimmingStrokeCount != null &&
+                            w.totalSwimmingStrokeCount! > 0)
+                          Text(
+                            s.healthWorkoutStrokes(
+                              w.totalSwimmingStrokeCount!.round(),
+                            ),
+                            style: const TextStyle(
+                              color: IosColors.systemTeal,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        if (w.totalFlightsClimbed != null &&
+                            w.totalFlightsClimbed! > 0)
+                          Text(
+                            s.healthWorkoutFlights(
+                              w.totalFlightsClimbed!.round(),
+                            ),
+                            style: const TextStyle(
+                              color: IosColors.systemPurple,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         if (w.avgHeartRateBpm != null &&
                             w.maxHeartRateBpm != null)
                           Text(

@@ -6,6 +6,7 @@ import 'health/health_json.dart';
 import 'health/performance_dashboard.dart';
 import 'health/sleep_timeline_segment.dart';
 import 'health/vitals_dashboard.dart';
+import 'health/wellness_dashboard.dart';
 import 'health/workout_models.dart';
 import 'sleep_summary.dart';
 
@@ -16,6 +17,7 @@ export 'health/performance_dashboard.dart';
 export 'health/sleep_timeline_segment.dart';
 export 'health/timed_metric_point.dart';
 export 'health/vitals_dashboard.dart';
+export 'health/wellness_dashboard.dart';
 export 'health/workout_models.dart';
 
 /// Complete, unified Health dashboard model shared by Android and Desktop (Linux/Windows).
@@ -36,8 +38,10 @@ final class HealthDashboard {
   final ActivityDashboard activity;
   final VitalsDashboard vitals;
   final PerformanceDashboard performance;
+  final WellnessDashboard wellness;
   final SleepSummary? sleep;
   final List<SleepTimelineSegment> sleepSegments;
+  final List<DailySleepPoint> sleepSevenDayTrend;
   final List<EcgRecord> ecgRecords;
   final List<WorkoutItem> workouts;
 
@@ -56,8 +60,10 @@ final class HealthDashboard {
     this.activity = const ActivityDashboard(),
     this.vitals = const VitalsDashboard(),
     this.performance = const PerformanceDashboard(),
+    this.wellness = const WellnessDashboard(),
     this.sleep,
     this.sleepSegments = const [],
+    this.sleepSevenDayTrend = const [],
     this.ecgRecords = const [],
     this.workouts = const [],
   });
@@ -66,7 +72,9 @@ final class HealthDashboard {
       activity.hasAnyData ||
       vitals.hasAnyData ||
       performance.hasAnyData ||
+      wellness.hasAnyData ||
       sleep != null ||
+      sleepSevenDayTrend.isNotEmpty ||
       ecgRecords.isNotEmpty ||
       workouts.isNotEmpty;
 
@@ -183,9 +191,15 @@ final class HealthDashboard {
     final activity = ActivityDashboard.fromMap(map['activity']);
     final vitals = VitalsDashboard.fromMap(map['vitals']);
     final performance = PerformanceDashboard.fromMap(map['performance']);
+    final wellness = WellnessDashboard.fromMap(map['wellness']);
     final sleepMap = map['sleep'] is Map ? map['sleep'] as Map : null;
     final sleep = _decodeSleep(sleepMap, generatedAtMs);
     final segments = _decodeSleepSegments(sleepMap);
+    final sleepSevenDayTrend = HealthJson.boundedList(
+      map['sleepSevenDayTrend'] ?? sleepMap?['sevenDayTrend'],
+      14,
+      DailySleepPoint.fromMap,
+    );
     final ecgRecords = HealthJson.boundedList(map['ecg'], 20, EcgRecord.fromMap);
     final workouts = HealthJson.boundedList(
       map['workouts'],
@@ -209,8 +223,10 @@ final class HealthDashboard {
       activity: activity,
       vitals: vitals,
       performance: performance,
+      wellness: wellness,
       sleep: sleep,
       sleepSegments: segments,
+      sleepSevenDayTrend: sleepSevenDayTrend,
       ecgRecords: ecgRecords,
       workouts: workouts,
     );
@@ -272,8 +288,10 @@ final class HealthDashboard {
           other.activity == activity &&
           other.vitals == vitals &&
           other.performance == performance &&
+          other.wellness == wellness &&
           other.sleep == sleep &&
           listEquals(other.sleepSegments, sleepSegments) &&
+          listEquals(other.sleepSevenDayTrend, sleepSevenDayTrend) &&
           listEquals(other.ecgRecords, ecgRecords) &&
           listEquals(other.workouts, workouts);
 
@@ -293,8 +311,10 @@ final class HealthDashboard {
     activity,
     vitals,
     performance,
+    wellness,
     sleep,
     Object.hashAll(sleepSegments),
+    Object.hashAll(sleepSevenDayTrend),
     Object.hashAll(ecgRecords),
     Object.hashAll(workouts),
   ]);

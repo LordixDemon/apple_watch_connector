@@ -2378,7 +2378,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get trendsSection => '추세';
 
   @override
-  String get sleepScoreLabel => '수면 점수';
+  String get sleepScoreLabel => '수면 효율 (추정)';
 
   @override
   String get stepCountLabel => '걸음 수';
@@ -2628,4 +2628,154 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get clockOff => '꺼짐';
+
+  @override
+  String get healthExportAppleXml => 'Apple 건강 XML 내보내기';
+
+  @override
+  String get healthBloodGlucose => '혈당';
+
+  @override
+  String get healthBasalBodyTemp => '기초 체온';
+
+  @override
+  String get healthSoundReduction => '소음 감소';
+
+  @override
+  String get healthWaistCircumference => '허리둘레';
+
+  @override
+  String get healthStairAscent => '계단 오르기';
+
+  @override
+  String get healthStairDescent => '계단 내려가기';
+
+  @override
+  String get healthRowingSpeed => '로잉 속도';
+
+  @override
+  String get healthSkiingSpeed => '크로스컨트리 속도';
+
+  @override
+  String get healthPaddleSpeed => '패들 속도';
+
+  @override
+  String get healthPhysicalEffort => '신체 활동 강도';
+
+  @override
+  String get healthSwimStrokes => '수영 스트로크';
+
+  @override
+  String get healthPushCount => '밀기 횟수';
+
+  @override
+  String get healthWheelchairDistance => '휠체어 거리';
+
+  @override
+  String get healthSnowSportsDistance => '설상 스포츠';
+
+  @override
+  String get healthPaddleDistance => '패들 스포츠';
+
+  @override
+  String get healthRowingDistance => '로잉 거리';
+
+  @override
+  String get healthXcSkiingDistance => '크로스컨트리';
+
+  @override
+  String get healthSkatingDistance => '스케이팅';
+
+  @override
+  String get healthDietaryEnergy => '섭취 에너지';
+
+  @override
+  String get healthDietaryCaffeine => '카페인';
+
+  @override
+  String get healthAlertsRecent => '건강 알림';
+
+  @override
+  String healthAlertHypertension(int count) {
+    return '고혈압 알림 (30일) ×$count';
+  }
+
+  @override
+  String healthAlertLowCardioFitness(int count) {
+    return '낮은 심폐 피트니스 (30일) ×$count';
+  }
+
+  @override
+  String healthAlertAudioExposure(int count) {
+    return '소음 노출 (7일) ×$count';
+  }
+
+  @override
+  String healthAlertHeadphoneAudio(int count) {
+    return '높은 헤드폰 음량 (7일) ×$count';
+  }
+
+  @override
+  String healthAlertWalkingSteadiness(int count) {
+    return '보행 안정성 (30일) ×$count';
+  }
+
+  @override
+  String get healthSleepSevenDayTrend => '최근 7일 수면 추세';
+
+  @override
+  String get healthVitalsSevenDayTrend => '최근 7일 활력 징후 추세';
+
+  @override
+  String get bodyMeasurementsCategory => '신체 측정';
+
+  @override
+  String get mobilityCategory => '이동성';
+
+  @override
+  String get hearingCategory => '청력';
+
+  @override
+  String get cycleSymptomsCategory => '주기 및 증상';
+
+  @override
+  String get mindfulnessHygieneCategory => '마음 챙기기 및 위생';
+
+  @override
+  String get healthWellnessSection => '웰니스 및 위생';
+
+  @override
+  String get healthHandwashing => '손 씻기';
+
+  @override
+  String get healthToothbrushing => '양치질';
+
+  @override
+  String get healthMenstrualFlow => '생리량';
+
+  @override
+  String get healthIntermenstrualBleeding => '부정 출혈 (30일)';
+
+  @override
+  String get healthOvulationTest => '배란 테스트';
+
+  @override
+  String get healthCervicalMucus => '자궁경부 점액';
+
+  @override
+  String get healthRecentSymptoms => '최근 증상 (7일)';
+
+  @override
+  String get healthNoObservedCategories =>
+      'Apple Watch에서 데이터를 동기화하면 기록된 건강 항목이 여기에 표시됩니다.';
+
+  @override
+  String healthWorkoutStrokes(int count) {
+    return '$count 스트로크';
+  }
+
+  @override
+  String healthWorkoutFlights(int count) {
+    return '$count층';
+  }
 }

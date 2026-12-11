@@ -17,6 +17,8 @@ import 'package:apple_watch_companion/services/rust/rust_core_api.dart';
 import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
+import 'package:apple_watch_companion/widgets/health/activity_trend_chart.dart';
+import 'package:apple_watch_companion/widgets/health/health_category_browse.dart';
 import 'package:apple_watch_companion/widgets/liquid_glass/ios26_controls.dart';
 
 Map<String, dynamic> _sampleDashboardPayload() => {
@@ -850,8 +852,585 @@ void main() {
       expect(find.text('Export Health Data'), findsOneWidget);
       expect(find.text('Export JSON'), findsOneWidget);
       expect(find.text('Export CSV'), findsOneWidget);
+      expect(find.text('Export Apple Health XML'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
     }
+  });
+
+  test('Phase 5 models decode full payload and stay backwards-compatible with minimal legacy JSON', () {
+    // 1. Minimal legacy JSON (all Phase 5 fields omitted) must parse cleanly with safe defaults
+    final minimal = HealthDashboard.fromBridge({
+      'connected': true,
+      'healthPresent': true,
+      'healthObservedAt': 1796137200000,
+      'healthDashboardJson': jsonEncode({
+        'schemaVersion': 2,
+        'generatedAtMs': 1796137200000,
+        'activity': {'dateIso': '2026-12-01', 'steps': 1234},
+      }),
+    });
+    expect(minimal, isNotNull);
+    expect(minimal!.activity.steps, 1234.0);
+    expect(minimal.activity.dietaryCaffeineMg, isNull);
+    expect(minimal.vitals.vitalsSevenDayTrend, isEmpty);
+    expect(minimal.vitals.hypertensionEvents30d, 0);
+    expect(minimal.performance.stairAscentSpeedMps, isNull);
+    expect(minimal.wellness.hasAnyData, false);
+    expect(minimal.sleepSevenDayTrend, isEmpty);
+
+    // 2. Full Phase 5 payload
+    final fullPayload = <String, dynamic>{
+      ..._sampleDashboardPayload(),
+      'activity': {
+        ...(_sampleDashboardPayload()['activity'] as Map<String, dynamic>),
+        'swimmingStrokeCount': 480.0,
+        'pushCount': 920.0,
+        'distanceWheelchairMeters': 1200.0,
+        'distanceSnowSportsMeters': 4500.0,
+        'distancePaddleMeters': 1800.0,
+        'distanceRowingMeters': 2600.0,
+        'distanceCrossCountrySkiingMeters': 5100.0,
+        'distanceSkatingMeters': 3100.0,
+        'dietaryEnergyKcal': 2150.0,
+        'dietaryCaffeineMg': 145.0,
+      },
+      'vitals': {
+        ...(_sampleDashboardPayload()['vitals'] as Map<String, dynamic>),
+        'bloodGlucoseMgDl': {'tsMs': 1796130000000, 'v': 98.5},
+        'basalBodyTemperatureC': {'tsMs': 1796110000000, 'v': 36.65},
+        'environmentalSoundReductionDb': {'tsMs': 1796130000000, 'v': 16.0},
+        'waistCircumferenceM': {'tsMs': 1796090000000, 'v': 0.82},
+        'hypertensionEvents30d': 1,
+        'lowCardioFitnessEvents30d': 2,
+        'audioExposureEvents7d': 3,
+        'headphoneAudioExposureEvents7d': 1,
+        'walkingSteadinessEvents30d': 1,
+        'vitalsSevenDayTrend': [
+          {'dateIso': '2026-11-30', 'restingHeartRateBpm': 56, 'hrvSdnnMs': 60, 'oxygenSaturationPct': 98, 'respiratoryRateBpm': 14.5, 'wristTemperatureC': 36.3},
+          {'dateIso': '2026-12-01', 'restingHeartRateBpm': 54, 'hrvSdnnMs': 65, 'oxygenSaturationPct': 99, 'respiratoryRateBpm': 14.0, 'wristTemperatureC': 36.4},
+        ],
+      },
+      'performance': {
+        ...(_sampleDashboardPayload()['performance'] as Map<String, dynamic>),
+        'stairAscentSpeedMps': {'tsMs': 1796130000000, 'v': 0.44},
+        'stairDescentSpeedMps': {'tsMs': 1796130000000, 'v': 0.51},
+        'rowingSpeedMps': {'tsMs': 1796130000000, 'v': 3.2},
+        'crossCountrySkiingSpeedMps': {'tsMs': 1796130000000, 'v': 4.0},
+        'paddleSportsSpeedMps': {'tsMs': 1796130000000, 'v': 2.1},
+        'physicalEffort': {'tsMs': 1796130000000, 'v': 5.8},
+      },
+      'wellness': {
+        'handwashingEventsToday': 5,
+        'handwashingAvgDurationSec': 22.0,
+        'toothbrushingEventsToday': 2,
+        'menstrualFlowLatest': {'tsMs': 1796100000000, 'v': 3},
+        'intermenstrualBleedingEvents30d': 1,
+        'ovulationTestLatest': {'tsMs': 1796090000000, 'v': 2},
+        'cervicalMucusLatest': {'tsMs': 1796090000000, 'v': 5},
+        'recentSymptoms7d': {'Headache': 2, 'Fatigue': 1},
+      },
+      'sleepSevenDayTrend': [
+        {'wakeDateIso': '2026-11-30', 'asleepMinutes': 390, 'deepMinutes': 80, 'coreMinutes': 220, 'remMinutes': 90, 'awakeMinutes': 15},
+        {'wakeDateIso': '2026-12-01', 'asleepMinutes': 420, 'deepMinutes': 95, 'coreMinutes': 230, 'remMinutes': 95, 'awakeMinutes': 20},
+      ],
+      'workouts': [
+        {
+          'activityType': 46,
+          'activityLabel': 'Swimming',
+          'startMs': 1796122000000,
+          'endMs': 1796124100000,
+          'durationSeconds': 2100.0,
+          'totalEnergyBurnedKcal': 380.0,
+          'totalDistanceMeters': 1500.0,
+          'totalSwimmingStrokeCount': 420.0,
+          'totalFlightsClimbed': 18.0,
+          'avgHeartRateBpm': 142.0,
+          'maxHeartRateBpm': 164.0,
+        },
+      ],
+    };
+
+    final full = HealthDashboard.fromBridge({
+      'connected': true,
+      'healthPresent': true,
+      'healthObservedAt': 1796137200000,
+      'healthDashboardJson': jsonEncode(fullPayload),
+      'productType': 'Watch7,5',
+    })!;
+    expect(full.activity.swimmingStrokeCount, 480.0);
+    expect(full.activity.dietaryCaffeineMg, 145.0);
+    expect(full.vitals.bloodGlucoseMgDl?.value, 98.5);
+    expect(full.vitals.basalBodyTemperatureC?.value, 36.65);
+    expect(full.vitals.environmentalSoundReductionDb?.value, 16.0);
+    expect(full.vitals.waistCircumferenceM?.value, 0.82);
+    expect(full.vitals.hypertensionEvents30d, 1);
+    expect(full.vitals.vitalsSevenDayTrend.length, 2);
+    expect(full.performance.stairAscentSpeedMps?.value, 0.44);
+    expect(full.performance.physicalEffort?.value, 5.8);
+    expect(full.wellness.handwashingEventsToday, 5);
+    expect(full.wellness.handwashingAvgDurationSec, 22.0);
+    expect(full.wellness.recentSymptoms7d['Headache'], 2);
+    expect(full.sleepSevenDayTrend.length, 2);
+    expect(full.workouts.first.totalSwimmingStrokeCount, 420.0);
+    expect(full.workouts.first.totalFlightsClimbed, 18.0);
+  });
+
+  test('HealthExportService generates valid Apple Health export.xml and formula-safe complete CSV', () {
+    final basePayload = _sampleDashboardPayload();
+    final dashboard = HealthDashboard.fromBridge({
+      'connected': true,
+      'healthPresent': true,
+      'healthObservedAt': 1796137200000,
+      'productType': 'Watch7,5 <&"test">',
+      'healthDashboardJson': jsonEncode({
+        ...basePayload,
+        'activity': {
+          ...(basePayload['activity'] as Map<String, dynamic>),
+          'dietaryCaffeineMg': 120.0,
+        },
+        'vitals': {
+          ...(basePayload['vitals'] as Map<String, dynamic>),
+          'bloodGlucoseMgDl': {'tsMs': 1796130000000, 'v': 95.0},
+          'hypertensionEvents30d': 1,
+          'vitalsSevenDayTrend': [
+            {'dateIso': '2026-12-01', 'restingHeartRateBpm': 55, 'hrvSdnnMs': 62},
+          ],
+        },
+        'wellness': {
+          'handwashingEventsToday': 4,
+          'handwashingAvgDurationSec': 21.0,
+          'recentSymptoms7d': {'=CMD|Headache': 2},
+        },
+        'sleepSevenDayTrend': [
+          {'wakeDateIso': '2026-12-01', 'asleepMinutes': 420, 'deepMinutes': 95, 'coreMinutes': 230, 'remMinutes': 95, 'awakeMinutes': 20},
+        ],
+        'workouts': [
+          {
+            'activityType': 46,
+            'activityLabel': '=SUM(A1:A2)',
+            'startMs': 1796122000000,
+            'endMs': 1796124100000,
+            'durationSeconds': 1800.0,
+            'totalEnergyBurnedKcal': 310.0,
+            'totalDistanceMeters': 1200.0,
+            'totalSwimmingStrokeCount': 380.0,
+            'totalFlightsClimbed': 6.0,
+            'avgHeartRateBpm': 138.0,
+            'maxHeartRateBpm': 162.0,
+          },
+        ],
+      }),
+    })!;
+
+    // 1. Apple Health export.xml validation
+    final xml = HealthExportService.toAppleHealthXmlString(
+      dashboard,
+      exportedAt: DateTime.utc(2026, 12, 1, 15, 0, 0),
+      locale: 'en',
+    );
+    expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'), true);
+    expect(xml.contains('<HealthData locale="en_US">'), true);
+    expect(xml.contains('<ExportDate value="2026-12-01 15:00:00 +0000"/>'), true);
+    expect(xml.contains('sourceName="Apple Watch (Watch7,5 &lt;&amp;&quot;test&quot;&gt;)"'), true);
+    expect(xml.contains('HKQuantityTypeIdentifierStepCount'), true);
+    expect(xml.contains('HKQuantityTypeIdentifierBloodGlucose'), true);
+    expect(xml.contains('HKQuantityTypeIdentifierDietaryCaffeine'), true);
+    expect(xml.contains('HKCategoryTypeIdentifierSleepAnalysis'), true);
+    expect(xml.contains('HKCategoryValueSleepAnalysisAsleepDeep'), true);
+    expect(xml.contains('workoutActivityType="HKWorkoutActivityTypeSwimming"'), true);
+    expect(xml.contains('HKQuantityTypeIdentifierSwimmingStrokeCount'), true);
+    expect(xml.contains('<ActivitySummary dateComponents="2026-11-18"'), true);
+    expect(xml.trimRight().endsWith('</HealthData>'), true);
+    // Zero raw UUIDs
+    expect(RegExp(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}').hasMatch(xml), false);
+
+    // 2. Complete CSV + formula-injection defense
+    final csv = HealthExportService.toCsvString(dashboard);
+    expect(csv.contains('activity_30d,daily_summary,'), true);
+    expect(csv.contains('activity,dietary_caffeine,'), true);
+    expect(csv.contains('vital,blood_glucose,'), true);
+    expect(csv.contains('vital_alert,hypertension,'), true);
+    expect(csv.contains('vitals_7d,daily_vitals,2026-12-01'), true);
+    expect(csv.contains('wellness,handwashing_today,'), true);
+    expect(csv.contains('sleep_7d,nightly_summary,2026-12-01'), true);
+    expect(csv.contains('swim_strokes=380;flights_climbed=6'), true);
+    // Formula strings starting with '=' are prefixed with "'" to prevent spreadsheet formula execution
+    expect(csv.contains("workout,'=SUM(A1:A2),"), true);
+    expect(csv.contains("symptom_7d,'=CMD|Headache,"), true);
+  });
+
+  testWidgets('ActivityTrendChart switches interactively between Move, Exercise, Stand, Steps, and Distance', (
+    tester,
+  ) async {
+    final trend = [
+      const DailyActivityPoint(
+        dateIso: '2026-11-29',
+        activeEnergyKcal: 420,
+        exerciseMinutes: 25,
+        standHours: 10,
+        steps: 6400,
+        distanceMeters: 4800,
+      ),
+      const DailyActivityPoint(
+        dateIso: '2026-11-30',
+        activeEnergyKcal: 680,
+        exerciseMinutes: 48,
+        standHours: 13,
+        steps: 10500,
+        distanceMeters: 8200,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('en'),
+        home: CupertinoPageScaffold(
+          child: Center(
+            child: ActivityTrendChart(trend: trend, dense: false),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Max 680 kcal'), findsOneWidget);
+
+    await tester.tap(find.text('Exercise'));
+    await tester.pumpAndSettle();
+    expect(find.text('Max 48 min'), findsOneWidget);
+
+    await tester.tap(find.text('Stand'));
+    await tester.pumpAndSettle();
+    expect(find.text('Max 13 hr'), findsOneWidget);
+
+    await tester.tap(find.text('Steps'));
+    await tester.pumpAndSettle();
+    expect(find.text('Max 10500 steps'), findsOneWidget);
+
+    await tester.tap(find.text('Distance'));
+    await tester.pumpAndSettle();
+    expect(find.text('Max 8.2 km'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('HealthCategoryBrowseView surfaces observed-only Phase 5 categories and honest sleep efficiency label', (
+    tester,
+  ) async {
+    final basePayload = _sampleDashboardPayload();
+    final dashboard = HealthDashboard.fromBridge({
+      'connected': true,
+      'healthPresent': true,
+      'healthObservedAt': 1796137200000,
+      'healthDashboardJson': jsonEncode({
+        ...basePayload,
+        'wellness': {
+          'handwashingEventsToday': 3,
+          'handwashingAvgDurationSec': 20.0,
+          'menstrualFlowLatest': {'tsMs': 1796100000000, 'v': 3},
+          'recentSymptoms7d': {'Headache': 2},
+        },
+      }),
+    })!;
+
+    await tester.pumpWidget(
+      CupertinoApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('en'),
+        home: CupertinoPageScaffold(
+          child: SingleChildScrollView(
+            child: HealthCategoryBrowseView(
+              dashboard: dashboard,
+              sleep: dashboard.sleep,
+              sleepSegments: dashboard.sleepSegments,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sleep Efficiency (est.)'), findsOneWidget);
+    expect(find.text('Sleep Score'), findsNothing);
+    expect(find.text('Body Measurements'), findsOneWidget);
+    expect(find.text('Mobility'), findsOneWidget);
+    expect(find.text('Hearing'), findsOneWidget);
+    expect(find.text('Cycle & Symptoms'), findsOneWidget);
+    expect(find.text('Mindfulness & Hygiene'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('HealthExportService Apple Health XML preserves 4-decimal precision for fractional percentages and meters', () {
+    const ts = 1796137200000;
+    const dashboard = HealthDashboard(
+      generatedAtMs: ts,
+      live: true,
+      product: 'Watch7,5',
+      vitals: VitalsDashboard(
+        oxygenSaturationPct: TimedMetricPoint(timestampMs: ts, value: 97.5),
+        bodyFatPct: TimedMetricPoint(timestampMs: ts, value: 18.25),
+        heightM: TimedMetricPoint(timestampMs: ts, value: 1.755),
+        waistCircumferenceM: TimedMetricPoint(timestampMs: ts, value: 0.8128),
+      ),
+      performance: PerformanceDashboard(
+        afibBurdenPct: TimedMetricPoint(timestampMs: ts, value: 0.4),
+        walkingDoubleSupportPct: TimedMetricPoint(timestampMs: ts, value: 26.75),
+        walkingAsymmetryPct: TimedMetricPoint(timestampMs: ts, value: 0.4),
+        walkingSteadinessPct: TimedMetricPoint(timestampMs: ts, value: 94.5),
+      ),
+    );
+
+    final xml = HealthExportService.toAppleHealthXmlString(
+      dashboard,
+      exportedAt: DateTime.utc(2026, 12, 1, 15, 0, 0),
+    );
+
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierOxygenSaturation"[^>]*value="0\.975"/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierBodyFatPercentage"[^>]*value="0\.1825"/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierHeight"[^>]*value="1\.755"/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierWaistCircumference"[^>]*value="0\.8128"/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierAtrialFibrillationBurden"[^>]*value="0\.004"/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierWalkingDoubleSupportPercentage"[^>]*value="0\.2675"/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierWalkingAsymmetryPercentage"[^>]*value="0\.004"/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKQuantityTypeIdentifierAppleWalkingSteadiness"[^>]*value="0\.945"/>',
+      ).hasMatch(xml),
+      true,
+    );
+  });
+
+  test('HealthExportService Apple Health XML emits official HKCategoryValue strings for cycle records and skips unknown codes', () {
+    const ts = 1796137200000;
+    const knownDashboard = HealthDashboard(
+      generatedAtMs: ts,
+      live: true,
+      wellness: WellnessDashboard(
+        menstrualFlowLatest: TimedCategoryPoint(timestampMs: ts, value: 3),
+        ovulationTestLatest: TimedCategoryPoint(timestampMs: ts, value: 2),
+        cervicalMucusLatest: TimedCategoryPoint(timestampMs: ts, value: 5),
+      ),
+    );
+
+    final knownXml = HealthExportService.toAppleHealthXmlString(
+      knownDashboard,
+      exportedAt: DateTime.utc(2026, 12, 1, 15, 0, 0),
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKCategoryTypeIdentifierMenstrualFlow"[^>]*value="HKCategoryValueMenstrualFlowMedium"/>',
+      ).hasMatch(knownXml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKCategoryTypeIdentifierOvulationTestResult"[^>]*value="HKCategoryValueOvulationTestResultLuteinizingHormoneSurge"/>',
+      ).hasMatch(knownXml),
+      true,
+    );
+    expect(
+      RegExp(
+        r'<Record type="HKCategoryTypeIdentifierCervicalMucusQuality"[^>]*value="HKCategoryValueCervicalMucusQualityEggWhite"/>',
+      ).hasMatch(knownXml),
+      true,
+    );
+    expect(knownXml.contains('value="3"'), false);
+    expect(knownXml.contains('value="2"'), false);
+    expect(knownXml.contains('value="5"'), false);
+
+    const unknownDashboard = HealthDashboard(
+      generatedAtMs: ts,
+      live: true,
+      wellness: WellnessDashboard(
+        menstrualFlowLatest: TimedCategoryPoint(timestampMs: ts, value: 99),
+        ovulationTestLatest: TimedCategoryPoint(timestampMs: ts, value: 0),
+        cervicalMucusLatest: TimedCategoryPoint(timestampMs: ts, value: 42),
+      ),
+    );
+
+    final unknownXml = HealthExportService.toAppleHealthXmlString(
+      unknownDashboard,
+      exportedAt: DateTime.utc(2026, 12, 1, 15, 0, 0),
+    );
+    expect(unknownXml.contains('HKCategoryTypeIdentifierMenstrualFlow'), false);
+    expect(
+      unknownXml.contains('HKCategoryTypeIdentifierOvulationTestResult'),
+      false,
+    );
+    expect(
+      unknownXml.contains('HKCategoryTypeIdentifierCervicalMucusQuality'),
+      false,
+    );
+  });
+
+  test('HealthExportService guards non-finite NaN/Infinity values across XML and CSV and keeps non-finite workout stats self-closed', () {
+    const ts = 1796137200000;
+    const dashboardWithTrend = HealthDashboard(
+      generatedAtMs: ts,
+      live: true,
+      activity: ActivityDashboard(
+        dateIso: '2026-12-01',
+        activeEnergyKcal: double.nan,
+        exerciseMinutes: double.infinity,
+        steps: double.negativeInfinity,
+        standHours: 9,
+        activeEnergyGoalKcal: double.nan,
+        exerciseGoalMinutes: double.infinity,
+        standHourGoal: 12,
+        sevenDayTrend: [
+          DailyActivityPoint(
+            dateIso: '2026-12-01',
+            activeEnergyKcal: double.nan,
+            exerciseMinutes: double.infinity,
+            standHours: 9,
+            steps: double.nan,
+            distanceMeters: double.negativeInfinity,
+          ),
+        ],
+      ),
+      workouts: [
+        // Valid duration, but every stat is non-finite -> must stay cleanly self-closed (`/>`)
+        WorkoutItem(
+          activityType: 37,
+          activityLabel: 'Running',
+          startMs: ts - 1800000,
+          endMs: ts,
+          durationSeconds: 1800.0,
+          totalEnergyBurnedKcal: double.nan,
+          totalDistanceMeters: double.infinity,
+          avgHeartRateBpm: double.nan,
+          maxHeartRateBpm: double.infinity,
+          totalSwimmingStrokeCount: double.infinity,
+          totalFlightsClimbed: double.negativeInfinity,
+        ),
+        // Non-finite and non-positive durations -> must be skipped from XML
+        WorkoutItem(
+          activityType: 46,
+          activityLabel: 'Swimming',
+          startMs: ts - 3600000,
+          endMs: ts - 1800000,
+          durationSeconds: double.nan,
+        ),
+        WorkoutItem(
+          activityType: 13,
+          activityLabel: 'Cycling',
+          startMs: ts - 3600000,
+          endMs: ts - 1800000,
+          durationSeconds: double.infinity,
+        ),
+        WorkoutItem(
+          activityType: 52,
+          activityLabel: 'Walking',
+          startMs: ts - 3600000,
+          endMs: ts - 3600000,
+          durationSeconds: 0.0,
+        ),
+      ],
+    );
+
+    final xml = HealthExportService.toAppleHealthXmlString(
+      dashboardWithTrend,
+      exportedAt: DateTime.utc(2026, 12, 1, 15, 0, 0),
+    );
+    final csv = HealthExportService.toCsvString(dashboardWithTrend);
+
+    expect(xml.contains('NaN'), false);
+    expect(xml.contains('Infinity'), false);
+    expect(csv.contains('NaN'), false);
+    expect(csv.contains('Infinity'), false);
+
+    // Non-finite/zero-duration workouts are skipped
+    expect(xml.contains('HKWorkoutActivityTypeSwimming'), false);
+    expect(xml.contains('HKWorkoutActivityTypeCycling'), false);
+    expect(xml.contains('HKWorkoutActivityTypeWalking'), false);
+
+    // Running workout with only non-finite stats stays cleanly self-closed with no children
+    expect(
+      RegExp(
+        r'<Workout workoutActivityType="HKWorkoutActivityTypeRunning"[^>]*/>',
+      ).hasMatch(xml),
+      true,
+    );
+    expect(xml.contains('</Workout>'), false);
+    expect(xml.contains('<WorkoutStatistics'), false);
+
+    // Trend ActivitySummary safely defaults non-finite fields and goals to 0
+    expect(
+      xml.contains(
+        '<ActivitySummary dateComponents="2026-12-01" '
+        'activeEnergyBurned="0" activeEnergyBurnedGoal="0" '
+        'activeEnergyBurnedUnit="kcal" appleExerciseTime="0" '
+        'appleExerciseTimeGoal="0" appleStandHours="9" appleStandHoursGoal="12"/>',
+      ),
+      true,
+    );
+
+    // Also verify today-only ActivitySummary fallback (no 7d/30d trend) guards non-finite fields
+    const todayOnlyDashboard = HealthDashboard(
+      generatedAtMs: ts,
+      live: true,
+      activity: ActivityDashboard(
+        dateIso: '2026-12-01',
+        activeEnergyKcal: double.infinity,
+        exerciseMinutes: double.nan,
+        standHours: 7,
+        activeEnergyGoalKcal: double.negativeInfinity,
+        exerciseGoalMinutes: double.nan,
+        standHourGoal: 12,
+      ),
+    );
+    final todayXml = HealthExportService.toAppleHealthXmlString(
+      todayOnlyDashboard,
+      exportedAt: DateTime.utc(2026, 12, 1, 15, 0, 0),
+    );
+    expect(todayXml.contains('NaN'), false);
+    expect(todayXml.contains('Infinity'), false);
+    expect(
+      todayXml.contains(
+        '<ActivitySummary dateComponents="2026-12-01" '
+        'activeEnergyBurned="0" activeEnergyBurnedGoal="0" '
+        'activeEnergyBurnedUnit="kcal" appleExerciseTime="0" '
+        'appleExerciseTimeGoal="0" appleStandHours="7" appleStandHoursGoal="12"/>',
+      ),
+      true,
+    );
   });
 }

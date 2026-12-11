@@ -31,7 +31,19 @@ import java.util.TreeMap;
  */
 final class HealthSleepAggregator {
     static final double MAX_SESSION_WINDOW_SECONDS = 48.0 * 3600.0;
+    static final int MAX_SLEEP_TREND_NIGHTS = 7;
     private static final double EPSILON_SECONDS = 1e-6;
+
+    record DailySleep(
+            String wakeDateIso,
+            int asleepMinutes,
+            int deepMinutes,
+            int coreMinutes,
+            int remMinutes,
+            int awakeMinutes
+    ) {
+        @Override public String toString() { return "Health daily sleep (values withheld)"; }
+    }
 
     record SleepDayWindow(LocalDate startDate, Instant startInclusive, Instant endExclusive) {
         @Override public String toString() { return "Health sleep day window (values withheld)"; }
@@ -374,6 +386,143 @@ final class HealthSleepAggregator {
                 boundaryDateIso,
                 Collections.unmodifiableList(segments)
         );
+    }
+
+    /**
+     * Groups deduplicated sleep stage samples by Apple's {@code kHKSleepDayBoundaryHour = 18}
+     * boundary ({@code [18:00 day D, 18:00 day D+1)}) and computes masked prevailing-stage stage
+     * totals for up to the {@value #MAX_SLEEP_TREND_NIGHTS} most recent nights (oldest to newest).
+     */
+    static List<DailySleep> aggregateSevenDayTrend(
+            List<HealthSampleDeduplicator.CategoryObservation> sleepSamples,
+            ZoneId zone) {
+        if (sleepSamples == null || sleepSamples.isEmpty()) {
+            return Collections.emptyList();
+        }
+        ZoneId effectiveZone = zone == null ? ZoneId.of("UTC") : zone;
+        Map<LocalDate, List<StageInterval>> bySleepDay = new TreeMap<>();
+        for (HealthSampleDeduplicator.CategoryObservation sample : sleepSamples) {
+            if (sample == null || sample.dataType() != NativeHealthSleepCatalog.SLEEP_ANALYSIS_TYPE_CODE) continue;
+            if (!Double.isFinite(sample.startReferenceSeconds()) || !Double.isFinite(sample.endReferenceSeconds())) continue;
+            if (sample.endReferenceSeconds() <= sample.startReferenceSeconds()) continue;
+            NativeHealthSleepCatalog.Stage stage = NativeHealthSleepCatalog.Stage.fromCategoryValue(sample.categoryValue());
+            if (stage == null || stage == NativeHealthSleepCatalog.Stage.IN_BED) continue;
+            double midRefSec = (sample.startReferenceSeconds() + sample.endReferenceSeconds()) * 0.5;
+            LocalDate windowStartDate = sleepDayWindowFor(midRefSec, effectiveZone).startDate();
+            bySleepDay.computeIfAbsent(windowStartDate, k -> new ArrayList<>())
+                    .add(new StageInterval(
+                            stage, sample.startReferenceSeconds(), sample.endReferenceSeconds(), sample.arrivalIndex()));
+        }
+        if (bySleepDay.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<DailySleep> nights = new ArrayList<>(bySleepDay.size());
+        List<Span> minuteAllSpans = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        List<Span>[] minuteStageSpans = new List[6];
+        for (int s = 0; s < 6; s++) {
+            minuteStageSpans[s] = new ArrayList<>();
+        }
+        int[] earliestArrival = new int[6];
+
+        for (Map.Entry<LocalDate, List<StageInterval>> entry : bySleepDay.entrySet()) {
+            LocalDate windowStartDate = entry.getKey();
+            List<StageInterval> rows = entry.getValue();
+            if (rows.isEmpty()) continue;
+
+            double minStart = Double.POSITIVE_INFINITY;
+            double maxEnd = Double.NEGATIVE_INFINITY;
+            for (StageInterval r : rows) {
+                if (r.start() < minStart) minStart = r.start();
+                if (r.end() > maxEnd) maxEnd = r.end();
+            }
+            if (!Double.isFinite(minStart) || !Double.isFinite(maxEnd) || maxEnd <= minStart) continue;
+            if (maxEnd - minStart > MAX_SESSION_WINDOW_SECONDS) {
+                minStart = maxEnd - MAX_SESSION_WINDOW_SECONDS;
+            }
+
+            List<StageInterval> clipped = new ArrayList<>(rows.size());
+            for (StageInterval r : rows) {
+                double s = Math.max(r.start(), minStart);
+                double e = Math.min(r.end(), maxEnd);
+                if (e - s > EPSILON_SECONDS) {
+                    clipped.add(new StageInterval(r.stage(), s, e, r.arrivalIndex()));
+                }
+            }
+            if (clipped.isEmpty()) continue;
+            clipped.sort(Comparator.comparingInt(StageInterval::arrivalIndex));
+
+            long firstMinute = (long) Math.floor(minStart / 60.0);
+            long lastMinute = (long) Math.ceil(maxEnd / 60.0);
+            int slotCount = (int) Math.max(0L, lastMinute - firstMinute);
+            double[] stageSeconds = new double[6];
+
+            for (int idx = 0; idx < slotCount; idx++) {
+                double slotStart = Math.max(minStart, (firstMinute + idx) * 60.0);
+                double slotEnd = Math.min(maxEnd, (firstMinute + idx + 1) * 60.0);
+                if (slotEnd - slotStart <= EPSILON_SECONDS) continue;
+
+                minuteAllSpans.clear();
+                for (int s = 1; s <= 5; s++) {
+                    minuteStageSpans[s].clear();
+                    earliestArrival[s] = Integer.MAX_VALUE;
+                }
+                for (StageInterval row : clipped) {
+                    double ovStart = Math.max(slotStart, row.start());
+                    double ovEnd = Math.min(slotEnd, row.end());
+                    if (ovEnd - ovStart > EPSILON_SECONDS) {
+                        int code = (int) row.stage().code();
+                        Span span = new Span(ovStart, ovEnd);
+                        minuteAllSpans.add(span);
+                        minuteStageSpans[code].add(span);
+                        if (row.arrivalIndex() < earliestArrival[code]) {
+                            earliestArrival[code] = row.arrivalIndex();
+                        }
+                    }
+                }
+                if (minuteAllSpans.isEmpty()) continue;
+
+                double minuteUnion = mergedUnionSeconds(minuteAllSpans);
+                int bestCode = -1;
+                double bestCov = -1.0;
+                int bestArrival = Integer.MAX_VALUE;
+                for (int code = 1; code <= 5; code++) {
+                    if (minuteStageSpans[code].isEmpty()) continue;
+                    double cov = mergedUnionSeconds(minuteStageSpans[code]);
+                    if (cov > bestCov + EPSILON_SECONDS
+                            || (Math.abs(cov - bestCov) <= EPSILON_SECONDS && earliestArrival[code] < bestArrival)) {
+                        bestCov = cov;
+                        bestArrival = earliestArrival[code];
+                        bestCode = code;
+                    }
+                }
+                if (bestCode >= 1) {
+                    stageSeconds[bestCode] += minuteUnion;
+                }
+            }
+
+            int awakeMin = (int) Math.round(stageSeconds[2] / 60.0);
+            int coreMin = (int) Math.round(stageSeconds[3] / 60.0);
+            int deepMin = (int) Math.round(stageSeconds[4] / 60.0);
+            int remMin = (int) Math.round(stageSeconds[5] / 60.0);
+            int asleepMin = (int) Math.round(
+                    (stageSeconds[1] + stageSeconds[3] + stageSeconds[4] + stageSeconds[5]) / 60.0);
+            if (asleepMin > 0 || awakeMin > 0) {
+                nights.add(new DailySleep(
+                        windowStartDate.plusDays(1).toString(),
+                        asleepMin,
+                        deepMin,
+                        coreMin,
+                        remMin,
+                        awakeMin
+                ));
+            }
+        }
+        if (nights.size() > MAX_SLEEP_TREND_NIGHTS) {
+            nights = new ArrayList<>(nights.subList(nights.size() - MAX_SLEEP_TREND_NIGHTS, nights.size()));
+        }
+        return Collections.unmodifiableList(nights);
     }
 
     /**

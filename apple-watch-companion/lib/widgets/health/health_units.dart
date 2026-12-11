@@ -9,7 +9,10 @@ final class HealthUnits {
   final String hr;
   final String sec;
   final String meter;
+  final String km;
   final String ml;
+  final String mg;
+  final String mgDl;
   final String ms;
   final String perMin;
   final String mmHg;
@@ -18,7 +21,9 @@ final class HealthUnits {
   final String cm;
   final String watt;
   final String kmh;
+  final String mps;
   final String rpm;
+  final String met;
   final String maxPrefix;
   final String showLess;
   final String Function(int count) showMore;
@@ -31,7 +36,10 @@ final class HealthUnits {
     required this.hr,
     required this.sec,
     required this.meter,
+    required this.km,
     required this.ml,
+    required this.mg,
+    required this.mgDl,
     required this.ms,
     required this.perMin,
     required this.mmHg,
@@ -40,7 +48,9 @@ final class HealthUnits {
     required this.cm,
     required this.watt,
     required this.kmh,
+    required this.mps,
     required this.rpm,
+    required this.met,
     required this.maxPrefix,
     required this.showLess,
     required this.showMore,
@@ -53,7 +63,10 @@ final class HealthUnits {
     hr: 'hr',
     sec: 's',
     meter: 'm',
+    km: 'km',
     ml: 'mL',
+    mg: 'mg',
+    mgDl: 'mg/dL',
     ms: 'ms',
     perMin: '/min',
     mmHg: 'mmHg',
@@ -62,7 +75,9 @@ final class HealthUnits {
     cm: 'cm',
     watt: 'W',
     kmh: 'km/h',
+    mps: 'm/s',
     rpm: 'rpm',
+    met: 'MET',
     maxPrefix: 'Max',
     showLess: 'Show Less',
     showMore: (n) => 'Show $n More',
@@ -75,7 +90,10 @@ final class HealthUnits {
     hr: 'ч',
     sec: 'с',
     meter: 'м',
+    km: 'км',
     ml: 'мл',
+    mg: 'мг',
+    mgDl: 'мг/дл',
     ms: 'мс',
     perMin: '/мин',
     mmHg: 'мм рт. ст.',
@@ -84,7 +102,9 @@ final class HealthUnits {
     cm: 'см',
     watt: 'Вт',
     kmh: 'км/ч',
+    mps: 'м/с',
     rpm: 'об/мин',
+    met: 'МЕТ',
     maxPrefix: 'Макс.',
     showLess: 'Свернуть',
     showMore: (n) => 'Показать ещё $n',
@@ -97,7 +117,10 @@ final class HealthUnits {
     hr: '小时',
     sec: '秒',
     meter: '米',
+    km: '公里',
     ml: '毫升',
+    mg: '毫克',
+    mgDl: 'mg/dL',
     ms: '毫秒',
     perMin: '次/分',
     mmHg: 'mmHg',
@@ -106,7 +129,9 @@ final class HealthUnits {
     cm: '厘米',
     watt: '瓦',
     kmh: '公里/时',
+    mps: '米/秒',
     rpm: '转/分',
+    met: 'MET',
     maxPrefix: '最高',
     showLess: '收起',
     showMore: (n) => '展开其余 $n 项',
@@ -119,7 +144,10 @@ final class HealthUnits {
     hr: '시간',
     sec: '초',
     meter: 'm',
+    km: 'km',
     ml: 'mL',
+    mg: 'mg',
+    mgDl: 'mg/dL',
     ms: 'ms',
     perMin: '/분',
     mmHg: 'mmHg',
@@ -128,7 +156,9 @@ final class HealthUnits {
     cm: 'cm',
     watt: 'W',
     kmh: 'km/h',
+    mps: 'm/s',
     rpm: 'rpm',
+    met: 'MET',
     maxPrefix: '최대',
     showLess: '접기',
     showMore: (n) => '$n개 더 보기',
@@ -472,6 +502,205 @@ final class HealthUnits {
     'ko' => '최근 7일 기록',
     _ => '7-DAY HISTORY',
   };
+
+  String localizeMenstrualFlow(int value) {
+    return switch (localeCode) {
+      'ru' => switch (value) {
+        1 => 'Не указано',
+        2 => 'Лёгкие',
+        3 => 'Средние',
+        4 => 'Обильные',
+        5 => 'Нет',
+        _ => '#$value',
+      },
+      'zh' => switch (value) {
+        1 => '未指定',
+        2 => '少量',
+        3 => '中等',
+        4 => '大量',
+        5 => '无',
+        _ => '#$value',
+      },
+      'ko' => switch (value) {
+        1 => '미지정',
+        2 => '적음',
+        3 => '보통',
+        4 => '많음',
+        5 => '없음',
+        _ => '#$value',
+      },
+      _ => switch (value) {
+        1 => 'Unspecified',
+        2 => 'Light',
+        3 => 'Medium',
+        4 => 'Heavy',
+        5 => 'None',
+        _ => '#$value',
+      },
+    };
+  }
+
+  String localizeOvulationTest(int value) {
+    return switch (localeCode) {
+      'ru' => switch (value) {
+        1 => 'Отрицат.',
+        2 => 'Пик ЛГ',
+        3 => 'Неопред.',
+        4 => 'Эстроген',
+        _ => '#$value',
+      },
+      'zh' => switch (value) {
+        1 => '阴性',
+        2 => 'LH 峰值',
+        3 => '不确定',
+        4 => '雌激素升高',
+        _ => '#$value',
+      },
+      'ko' => switch (value) {
+        1 => '음성',
+        2 => 'LH 급증',
+        3 => '불확실',
+        4 => '에스트로겐',
+        _ => '#$value',
+      },
+      _ => switch (value) {
+        1 => 'Negative',
+        2 => 'LH Surge',
+        3 => 'Indeterminate',
+        4 => 'Estrogen Surge',
+        _ => '#$value',
+      },
+    };
+  }
+
+  String localizeCervicalMucus(int value) {
+    return switch (localeCode) {
+      'ru' => switch (value) {
+        1 => 'Сухо',
+        2 => 'Липкая',
+        3 => 'Кремовая',
+        4 => 'Водянистая',
+        5 => 'Яичный белок',
+        _ => '#$value',
+      },
+      'zh' => switch (value) {
+        1 => '干燥',
+        2 => '黏稠',
+        3 => '乳状',
+        4 => '水样',
+        5 => '蛋清状',
+        _ => '#$value',
+      },
+      'ko' => switch (value) {
+        1 => '건조함',
+        2 => '끈적임',
+        3 => '크림형',
+        4 => '묽음',
+        5 => '계란 흰자',
+        _ => '#$value',
+      },
+      _ => switch (value) {
+        1 => 'Dry',
+        2 => 'Sticky',
+        3 => 'Creamy',
+        4 => 'Watery',
+        5 => 'Egg White',
+        _ => '#$value',
+      },
+    };
+  }
+
+  String localizeSymptomKey(String key) {
+    if (localeCode == 'ru') {
+      return switch (key) {
+        'Headache' => 'Головная боль',
+        'Fatigue' => 'Усталость',
+        'Fever' => 'Жар',
+        'Coughing' => 'Кашель',
+        'Nausea' => 'Тошнота',
+        'Dizziness' => 'Головокружение',
+        'AbdominalCramps' => 'Спазмы в животе',
+        'LowerBackPain' => 'Боль в пояснице',
+        'SoreThroat' => 'Боль в горле',
+        'RunnyNose' => 'Насморк',
+        'SinusCongestion' => 'Заложенность носа',
+        'Chills' => 'Озноб',
+        'MoodChanges' => 'Смена настроения',
+        'SleepChanges' => 'Изменения сна',
+        'AppetiteChanges' => 'Изменения аппетита',
+        'ShortnessOfBreath' => 'Одышка',
+        'ChestTightnessOrPain' => 'Боль в груди',
+        'GeneralizedBodyAche' => 'Ломота в теле',
+        'LossOfSmell' => 'Потеря обоняния',
+        'LossOfTaste' => 'Потеря вкуса',
+        'Bloating' => 'Вздутие',
+        'HotFlashes' => 'Приливы',
+        'NightSweats' => 'Ночная потливость',
+        _ => _splitCamelCase(key),
+      };
+    }
+    if (localeCode == 'zh') {
+      return switch (key) {
+        'Headache' => '头痛',
+        'Fatigue' => '疲劳',
+        'Fever' => '发热',
+        'Coughing' => '咳嗽',
+        'Nausea' => '恶心',
+        'Dizziness' => '头晕',
+        'AbdominalCramps' => '腹痛',
+        'LowerBackPain' => '下背痛',
+        'SoreThroat' => '喉咙痛',
+        'RunnyNose' => '流鼻涕',
+        'SinusCongestion' => '鼻塞',
+        'Chills' => '发冷',
+        'MoodChanges' => '情绪变化',
+        'SleepChanges' => '睡眠变化',
+        'AppetiteChanges' => '食欲变化',
+        'ShortnessOfBreath' => '呼吸急促',
+        'ChestTightnessOrPain' => '胸闷胸痛',
+        'GeneralizedBodyAche' => '全身酸痛',
+        'LossOfSmell' => '嗅觉丧失',
+        'LossOfTaste' => '味觉丧失',
+        'Bloating' => '腹胀',
+        'HotFlashes' => '潮热',
+        'NightSweats' => '盗汗',
+        _ => _splitCamelCase(key),
+      };
+    }
+    if (localeCode == 'ko') {
+      return switch (key) {
+        'Headache' => '두통',
+        'Fatigue' => '피로',
+        'Fever' => '발열',
+        'Coughing' => '기침',
+        'Nausea' => '메스꺼움',
+        'Dizziness' => '어지럼증',
+        'AbdominalCramps' => '복통',
+        'LowerBackPain' => '요통',
+        'SoreThroat' => '인후통',
+        'RunnyNose' => '콧물',
+        'SinusCongestion' => '코막힘',
+        'Chills' => '오한',
+        'MoodChanges' => '기분 변화',
+        'SleepChanges' => '수면 변화',
+        'AppetiteChanges' => '식욕 변화',
+        'ShortnessOfBreath' => '호흡 곤란',
+        'ChestTightnessOrPain' => '가슴 답답함/통증',
+        'GeneralizedBodyAche' => '전신 통증',
+        'LossOfSmell' => '후각 상실',
+        'LossOfTaste' => '미각 상실',
+        'Bloating' => '복부 팽만',
+        'HotFlashes' => '안면 홍조',
+        'NightSweats' => '야간 발한',
+        _ => _splitCamelCase(key),
+      };
+    }
+    return _splitCamelCase(key);
+  }
+
+  static String _splitCamelCase(String input) => input
+      .replaceAllMapped(RegExp(r'(?<=[a-z])(?=[A-Z])'), (_) => ' ')
+      .replaceAllMapped(RegExp(r'(?<=[A-Z])(?=[A-Z][a-z])'), (_) => ' ');
 
   String localizeWorkoutTitle(int activityType, String fallback) {
     if (localeCode == 'en') return fallback;

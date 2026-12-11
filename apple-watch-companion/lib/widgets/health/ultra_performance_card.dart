@@ -196,6 +196,70 @@ class UltraPerformanceCard extends StatelessWidget {
           unit: units.meter,
           accentUnit: false,
         ),
+      if (p.stairAscentSpeedMps != null)
+        HealthMetricTile(
+          icon: CupertinoIcons.arrow_up_right,
+          color: IosColors.systemGreen,
+          label: s.healthStairAscent,
+          value: HealthFormat.compactNumber(
+            p.stairAscentSpeedMps!.value,
+            decimals: 2,
+          ),
+          unit: units.mps,
+          accentUnit: false,
+        ),
+      if (p.stairDescentSpeedMps != null)
+        HealthMetricTile(
+          icon: CupertinoIcons.arrow_down_right,
+          color: IosColors.systemTeal,
+          label: s.healthStairDescent,
+          value: HealthFormat.compactNumber(
+            p.stairDescentSpeedMps!.value,
+            decimals: 2,
+          ),
+          unit: units.mps,
+          accentUnit: false,
+        ),
+      if (p.rowingSpeedMps != null)
+        HealthMetricTile(
+          icon: CupertinoIcons.compass_fill,
+          color: IosColors.systemBlue,
+          label: s.healthRowingSpeed,
+          value: HealthFormat.compactNumber(p.rowingSpeedMps!.value * 3.6),
+          unit: units.kmh,
+          accentUnit: false,
+        ),
+      if (p.crossCountrySkiingSpeedMps != null)
+        HealthMetricTile(
+          icon: CupertinoIcons.snow,
+          color: IosColors.activityBlue,
+          label: s.healthSkiingSpeed,
+          value: HealthFormat.compactNumber(
+            p.crossCountrySkiingSpeedMps!.value * 3.6,
+          ),
+          unit: units.kmh,
+          accentUnit: false,
+        ),
+      if (p.paddleSportsSpeedMps != null)
+        HealthMetricTile(
+          icon: CupertinoIcons.drop_fill,
+          color: IosColors.systemTeal,
+          label: s.healthPaddleSpeed,
+          value: HealthFormat.compactNumber(
+            p.paddleSportsSpeedMps!.value * 3.6,
+          ),
+          unit: units.kmh,
+          accentUnit: false,
+        ),
+      if (p.physicalEffort != null)
+        HealthMetricTile(
+          icon: CupertinoIcons.flame_fill,
+          color: IosColors.systemOrange,
+          label: s.healthPhysicalEffort,
+          value: HealthFormat.compactNumber(p.physicalEffort!.value),
+          unit: units.met,
+          accentUnit: false,
+        ),
       if (p.afibBurdenPct != null)
         HealthMetricTile(
           icon: CupertinoIcons.heart_slash_fill,

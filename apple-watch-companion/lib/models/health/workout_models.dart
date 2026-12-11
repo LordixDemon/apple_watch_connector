@@ -140,6 +140,8 @@ final class WorkoutItem {
   final double? totalEnergyBurnedKcal;
   final double? totalBasalEnergyBurnedKcal;
   final double? totalDistanceMeters;
+  final double? totalSwimmingStrokeCount;
+  final double? totalFlightsClimbed;
   final double? avgHeartRateBpm;
   final double? maxHeartRateBpm;
   final WorkoutRoute? route;
@@ -153,6 +155,8 @@ final class WorkoutItem {
     this.totalEnergyBurnedKcal,
     this.totalBasalEnergyBurnedKcal,
     this.totalDistanceMeters,
+    this.totalSwimmingStrokeCount,
+    this.totalFlightsClimbed,
     this.avgHeartRateBpm,
     this.maxHeartRateBpm,
     this.route,
@@ -182,6 +186,12 @@ final class WorkoutItem {
       totalDistanceMeters: HealthJson.nonNegativeDouble(
         raw['totalDistanceMeters'],
       ),
+      totalSwimmingStrokeCount: HealthJson.nonNegativeDouble(
+        raw['totalSwimmingStrokeCount'],
+      ),
+      totalFlightsClimbed: HealthJson.nonNegativeDouble(
+        raw['totalFlightsClimbed'],
+      ),
       avgHeartRateBpm: HealthJson.positiveDouble(raw['avgHeartRateBpm']),
       maxHeartRateBpm: HealthJson.positiveDouble(raw['maxHeartRateBpm']),
       route: WorkoutRoute.fromMap(raw['route']),
@@ -199,6 +209,9 @@ final class WorkoutItem {
     if (totalBasalEnergyBurnedKcal != null)
       'totalBasalEnergyBurnedKcal': totalBasalEnergyBurnedKcal,
     if (totalDistanceMeters != null) 'totalDistanceMeters': totalDistanceMeters,
+    if (totalSwimmingStrokeCount != null)
+      'totalSwimmingStrokeCount': totalSwimmingStrokeCount,
+    if (totalFlightsClimbed != null) 'totalFlightsClimbed': totalFlightsClimbed,
     if (avgHeartRateBpm != null) 'avgHeartRateBpm': avgHeartRateBpm,
     if (maxHeartRateBpm != null) 'maxHeartRateBpm': maxHeartRateBpm,
     if (route != null) 'route': route!.toJson(),
@@ -216,6 +229,8 @@ final class WorkoutItem {
           other.totalEnergyBurnedKcal == totalEnergyBurnedKcal &&
           other.totalBasalEnergyBurnedKcal == totalBasalEnergyBurnedKcal &&
           other.totalDistanceMeters == totalDistanceMeters &&
+          other.totalSwimmingStrokeCount == totalSwimmingStrokeCount &&
+          other.totalFlightsClimbed == totalFlightsClimbed &&
           other.avgHeartRateBpm == avgHeartRateBpm &&
           other.maxHeartRateBpm == maxHeartRateBpm &&
           other.route == route;
@@ -230,6 +245,8 @@ final class WorkoutItem {
     totalEnergyBurnedKcal,
     totalBasalEnergyBurnedKcal,
     totalDistanceMeters,
+    totalSwimmingStrokeCount,
+    totalFlightsClimbed,
     avgHeartRateBpm,
     maxHeartRateBpm,
     route,

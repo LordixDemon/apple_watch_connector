@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:apple_watch_companion/l10n/generated/app_localizations.dart';
+import 'package:apple_watch_companion/models/health_dashboard.dart';
 import 'package:apple_watch_companion/models/sleep_summary.dart';
 import 'package:apple_watch_companion/models/watch_face.dart';
 import 'package:apple_watch_companion/providers/watch_provider.dart';
@@ -14,6 +15,7 @@ import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/services/watch_face_api_service.dart';
 import 'package:apple_watch_companion/controllers/watch_observation_controller.dart';
 import 'package:apple_watch_companion/services/bridge_transport.dart';
+import 'package:apple_watch_companion/widgets/health/sleep_hypnogram_card.dart';
 
 final class _FakeTransport implements BridgeTransport {
   @override
@@ -201,4 +203,75 @@ void main() {
       expect(find.text('WATCH MEASUREMENTS'), findsNothing);
     },
   );
+
+  testWidgets('SleepHypnogramCard renders 7-night stacked stage chart when >= 2 nights exist', (
+    tester,
+  ) async {
+    const sleep = SleepSummary(
+      observedAtMs: 1795900000000,
+      sessionStartMs: 1795860000000,
+      sessionEndMs: 1795888800000,
+      asleepMinutes: 420,
+      awakeMinutes: 20,
+      coreMinutes: 230,
+      deepMinutes: 95,
+      remMinutes: 95,
+      unspecifiedMinutes: 0,
+      inBedMinutes: 450,
+      windowMinutes: 450,
+      maskedUnionMinutes: 440,
+      uncoveredMinutes: 0,
+      overlapMinutes: 0,
+    );
+    const nights = [
+      DailySleepPoint(
+        wakeDateIso: '2026-11-29',
+        asleepMinutes: 390,
+        deepMinutes: 80,
+        coreMinutes: 220,
+        remMinutes: 90,
+        awakeMinutes: 15,
+      ),
+      DailySleepPoint(
+        wakeDateIso: '2026-11-30',
+        asleepMinutes: 420,
+        deepMinutes: 95,
+        coreMinutes: 230,
+        remMinutes: 95,
+        awakeMinutes: 20,
+      ),
+      DailySleepPoint(
+        wakeDateIso: '2026-12-01',
+        asleepMinutes: 450,
+        deepMinutes: 100,
+        coreMinutes: 250,
+        remMinutes: 100,
+        awakeMinutes: 10,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      const CupertinoApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: Locale('en'),
+        home: CupertinoPageScaffold(
+          child: SingleChildScrollView(
+            child: SleepHypnogramCard(
+              sleep: sleep,
+              sleepSevenDayTrend: nights,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('7-Night Sleep Trend'), findsOneWidget);
+    expect(find.text('Avg 7h'), findsOneWidget);
+    expect(find.text('29'), findsOneWidget);
+    expect(find.text('30'), findsOneWidget);
+    expect(find.text('01'), findsOneWidget);
+  });
 }

@@ -12,11 +12,13 @@ import 'health_primitives.dart';
 class SleepHypnogramCard extends StatelessWidget {
   final SleepSummary sleep;
   final List<SleepTimelineSegment> segments;
+  final List<DailySleepPoint> sleepSevenDayTrend;
 
   const SleepHypnogramCard({
     super.key,
     required this.sleep,
     this.segments = const [],
+    this.sleepSevenDayTrend = const [],
   });
 
   static String formatMinutes(int minutes, {String? locale}) =>
@@ -251,8 +253,228 @@ class SleepHypnogramCard extends StatelessWidget {
               ),
             ),
           ],
+          if (sleepSevenDayTrend.length >= 2) ...[
+            const SizedBox(height: 16),
+            _SleepSevenDayTrendSection(
+              nights: sleepSevenDayTrend,
+              localeName: s.localeName,
+            ),
+          ],
         ],
       ),
+    );
+  }
+}
+
+class _SleepSevenDayTrendSection extends StatelessWidget {
+  final List<DailySleepPoint> nights;
+  final String localeName;
+
+  const _SleepSevenDayTrendSection({
+    required this.nights,
+    required this.localeName,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    final units = HealthUnits.of(localeName);
+    final maxTotal = nights.fold<int>(
+      1,
+      (prev, n) => math.max(prev, n.totalMinutes),
+    );
+    final avgAsleep =
+        (nights.fold<int>(0, (sum, n) => sum + n.asleepMinutes) / nights.length)
+            .round();
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: HealthColors.metricTileBackground,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(
+                child: Text(
+                  s.healthSleepSevenDayTrend,
+                  style: const TextStyle(
+                    color: IosColors.label,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${units.avgLabel} ${HealthFormat.formatMinutes(avgAsleep, locale: localeName)}',
+                style: const TextStyle(
+                  color: IosColors.secondaryLabel,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 112,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                for (final night in nights)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      child: _StackedSleepNightBar(
+                        night: night,
+                        maxTotalMinutes: maxTotal,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            children: [
+              _StageLegendDot(color: IosColors.systemIndigo, label: s.sleepDeep),
+              _StageLegendDot(color: IosColors.systemBlue, label: s.sleepCore),
+              _StageLegendDot(color: IosColors.systemTeal, label: s.sleepRem),
+              _StageLegendDot(
+                color: IosColors.systemOrange,
+                label: s.sleepAwake,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StackedSleepNightBar extends StatelessWidget {
+  final DailySleepPoint night;
+  final int maxTotalMinutes;
+
+  const _StackedSleepNightBar({
+    required this.night,
+    required this.maxTotalMinutes,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final total = night.totalMinutes;
+    final heightRatio = maxTotalMinutes > 0
+        ? (total / maxTotalMinutes).clamp(0.0, 1.0)
+        : 0.0;
+    final unspecified = math.max(
+      0,
+      night.asleepMinutes -
+          (night.deepMinutes + night.coreMinutes + night.remMinutes),
+    );
+    final dayLabel = night.wakeDateIso.length >= 10
+        ? night.wakeDateIso.substring(8, 10)
+        : night.wakeDateIso;
+    final hoursLabel = '${(night.asleepMinutes / 60.0).toStringAsFixed(1)}h';
+
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        Text(
+          hoursLabel,
+          style: const TextStyle(
+            color: IosColors.secondaryLabel,
+            fontSize: 9.5,
+            fontWeight: FontWeight.w600,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: 4),
+        Expanded(
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: FractionallySizedBox(
+              heightFactor: total > 0 ? math.max(0.1, heightRatio) : 0.04,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(5),
+                child: Column(
+                  children: [
+                    if (night.awakeMinutes > 0)
+                      Expanded(
+                        flex: night.awakeMinutes,
+                        child: Container(color: IosColors.systemOrange),
+                      ),
+                    if (night.remMinutes > 0)
+                      Expanded(
+                        flex: night.remMinutes,
+                        child: Container(color: IosColors.systemTeal),
+                      ),
+                    if (night.coreMinutes + unspecified > 0)
+                      Expanded(
+                        flex: night.coreMinutes + unspecified,
+                        child: Container(color: IosColors.systemBlue),
+                      ),
+                    if (night.deepMinutes > 0)
+                      Expanded(
+                        flex: night.deepMinutes,
+                        child: Container(color: IosColors.systemIndigo),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 5),
+        Text(
+          dayLabel,
+          style: const TextStyle(
+            color: IosColors.secondaryLabel,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+          ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ],
+    );
+  }
+}
+
+class _StageLegendDot extends StatelessWidget {
+  final Color color;
+  final String label;
+
+  const _StageLegendDot({required this.color, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: const TextStyle(color: IosColors.secondaryLabel, fontSize: 10.5),
+        ),
+      ],
     );
   }
 }

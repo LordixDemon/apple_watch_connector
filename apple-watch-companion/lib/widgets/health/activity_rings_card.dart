@@ -163,7 +163,70 @@ class _ActivityRingsCardState extends State<ActivityRingsCard> {
           icon: CupertinoIcons.drop_fill,
           color: IosColors.systemTeal,
           label: s.healthSwimmingDistance,
-          value: '${_intFmt(a.distanceSwimmingMeters!)} ${HealthUnits.of(s.localeName).meter}',
+          value:
+              '${_intFmt(a.distanceSwimmingMeters!)} ${HealthUnits.of(s.localeName).meter}',
+        ),
+      if (a.swimmingStrokeCount != null)
+        _MetricPill(
+          icon: CupertinoIcons.drop_fill,
+          color: IosColors.systemBlue,
+          label: s.healthSwimStrokes,
+          value: _intFmt(a.swimmingStrokeCount!),
+        ),
+      if (a.pushCount != null)
+        _MetricPill(
+          icon: CupertinoIcons.arrow_right_circle_fill,
+          color: IosColors.systemTeal,
+          label: s.healthPushCount,
+          value: _intFmt(a.pushCount!),
+        ),
+      if (a.distanceWheelchairMeters != null)
+        _MetricPill(
+          icon: CupertinoIcons.location_fill,
+          color: IosColors.systemBlue,
+          label: s.healthWheelchairDistance,
+          value: s.km(
+            (a.distanceWheelchairMeters! / 1000.0).toStringAsFixed(2),
+          ),
+        ),
+      if (a.distanceSnowSportsMeters != null)
+        _MetricPill(
+          icon: CupertinoIcons.snow,
+          color: IosColors.systemTeal,
+          label: s.healthSnowSportsDistance,
+          value: s.km(
+            (a.distanceSnowSportsMeters! / 1000.0).toStringAsFixed(2),
+          ),
+        ),
+      if (a.distancePaddleMeters != null)
+        _MetricPill(
+          icon: CupertinoIcons.compass_fill,
+          color: IosColors.systemBlue,
+          label: s.healthPaddleDistance,
+          value: s.km((a.distancePaddleMeters! / 1000.0).toStringAsFixed(2)),
+        ),
+      if (a.distanceRowingMeters != null)
+        _MetricPill(
+          icon: CupertinoIcons.compass_fill,
+          color: IosColors.systemIndigo,
+          label: s.healthRowingDistance,
+          value: s.km((a.distanceRowingMeters! / 1000.0).toStringAsFixed(2)),
+        ),
+      if (a.distanceCrossCountrySkiingMeters != null)
+        _MetricPill(
+          icon: CupertinoIcons.snow,
+          color: IosColors.activityBlue,
+          label: s.healthXcSkiingDistance,
+          value: s.km(
+            (a.distanceCrossCountrySkiingMeters! / 1000.0).toStringAsFixed(2),
+          ),
+        ),
+      if (a.distanceSkatingMeters != null)
+        _MetricPill(
+          icon: CupertinoIcons.wind,
+          color: IosColors.systemTeal,
+          label: s.healthSkatingDistance,
+          value: s.km((a.distanceSkatingMeters! / 1000.0).toStringAsFixed(2)),
         ),
       if (a.flightsClimbed != null)
         _MetricPill(
@@ -177,28 +240,48 @@ class _ActivityRingsCardState extends State<ActivityRingsCard> {
           icon: CupertinoIcons.bolt_fill,
           color: IosColors.systemYellow,
           label: s.healthBasalEnergy,
-          value: '${_intFmt(a.basalEnergyKcal!)} ${HealthUnits.of(s.localeName).kcal}',
+          value:
+              '${_intFmt(a.basalEnergyKcal!)} ${HealthUnits.of(s.localeName).kcal}',
         ),
       if (a.timeInDaylightMinutes != null)
         _MetricPill(
           icon: CupertinoIcons.sun_max_fill,
           color: IosColors.systemOrange,
           label: s.healthDaylight,
-          value: '${_intFmt(a.timeInDaylightMinutes!)} ${HealthUnits.of(s.localeName).min}',
+          value:
+              '${_intFmt(a.timeInDaylightMinutes!)} ${HealthUnits.of(s.localeName).min}',
         ),
       if (a.mindfulMinutes != null)
         _MetricPill(
           icon: CupertinoIcons.sparkles,
           color: IosColors.systemTeal,
           label: s.healthMindful,
-          value: '${_intFmt(a.mindfulMinutes!)} ${HealthUnits.of(s.localeName).min}',
+          value:
+              '${_intFmt(a.mindfulMinutes!)} ${HealthUnits.of(s.localeName).min}',
         ),
       if (a.dietaryWaterMl != null)
         _MetricPill(
           icon: CupertinoIcons.drop_fill,
           color: IosColors.activityBlue,
           label: s.healthWater,
-          value: '${_intFmt(a.dietaryWaterMl!)} ${HealthUnits.of(s.localeName).ml}',
+          value:
+              '${_intFmt(a.dietaryWaterMl!)} ${HealthUnits.of(s.localeName).ml}',
+        ),
+      if (a.dietaryEnergyKcal != null)
+        _MetricPill(
+          icon: CupertinoIcons.flame,
+          color: IosColors.systemOrange,
+          label: s.healthDietaryEnergy,
+          value:
+              '${_intFmt(a.dietaryEnergyKcal!)} ${HealthUnits.of(s.localeName).kcal}',
+        ),
+      if (a.dietaryCaffeineMg != null)
+        _MetricPill(
+          icon: CupertinoIcons.bolt_circle_fill,
+          color: IosColors.systemYellow,
+          label: s.healthDietaryCaffeine,
+          value:
+              '${_intFmt(a.dietaryCaffeineMg!)} ${HealthUnits.of(s.localeName).mg}',
         ),
     ];
 

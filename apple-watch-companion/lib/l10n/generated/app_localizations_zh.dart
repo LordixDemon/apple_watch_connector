@@ -2331,7 +2331,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get trendsSection => '趋势';
 
   @override
-  String get sleepScoreLabel => '睡眠评分';
+  String get sleepScoreLabel => '睡眠效率（估算）';
 
   @override
   String get stepCountLabel => '步数';
@@ -2579,4 +2579,154 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get clockOff => '已关闭';
+
+  @override
+  String get healthExportAppleXml => '导出 Apple 健康 XML';
+
+  @override
+  String get healthBloodGlucose => '血糖';
+
+  @override
+  String get healthBasalBodyTemp => '基础体温';
+
+  @override
+  String get healthSoundReduction => '环境降噪';
+
+  @override
+  String get healthWaistCircumference => '腰围';
+
+  @override
+  String get healthStairAscent => '上楼速度';
+
+  @override
+  String get healthStairDescent => '下楼速度';
+
+  @override
+  String get healthRowingSpeed => '划船速度';
+
+  @override
+  String get healthSkiingSpeed => '越野滑雪速度';
+
+  @override
+  String get healthPaddleSpeed => '划桨速度';
+
+  @override
+  String get healthPhysicalEffort => '体能消耗';
+
+  @override
+  String get healthSwimStrokes => '划水次数';
+
+  @override
+  String get healthPushCount => '推动次数';
+
+  @override
+  String get healthWheelchairDistance => '轮椅距离';
+
+  @override
+  String get healthSnowSportsDistance => '雪上运动';
+
+  @override
+  String get healthPaddleDistance => '划桨运动';
+
+  @override
+  String get healthRowingDistance => '划船距离';
+
+  @override
+  String get healthXcSkiingDistance => '越野滑雪';
+
+  @override
+  String get healthSkatingDistance => '滑冰距离';
+
+  @override
+  String get healthDietaryEnergy => '膳食能量';
+
+  @override
+  String get healthDietaryCaffeine => '咖啡因';
+
+  @override
+  String get healthAlertsRecent => '健康提醒';
+
+  @override
+  String healthAlertHypertension(int count) {
+    return '高血压提醒 (30天) ×$count';
+  }
+
+  @override
+  String healthAlertLowCardioFitness(int count) {
+    return '低心肺适能 (30天) ×$count';
+  }
+
+  @override
+  String healthAlertAudioExposure(int count) {
+    return '高噪音环境 (7天) ×$count';
+  }
+
+  @override
+  String healthAlertHeadphoneAudio(int count) {
+    return '高音量耳机 (7天) ×$count';
+  }
+
+  @override
+  String healthAlertWalkingSteadiness(int count) {
+    return '步行稳定性 (30天) ×$count';
+  }
+
+  @override
+  String get healthSleepSevenDayTrend => '近 7 晚睡眠趋势';
+
+  @override
+  String get healthVitalsSevenDayTrend => '近 7 天生命体征趋势';
+
+  @override
+  String get bodyMeasurementsCategory => '身体测量';
+
+  @override
+  String get mobilityCategory => '行动能力';
+
+  @override
+  String get hearingCategory => '听觉';
+
+  @override
+  String get cycleSymptomsCategory => '经期与症状';
+
+  @override
+  String get mindfulnessHygieneCategory => '正念与卫生';
+
+  @override
+  String get healthWellnessSection => '日常健康与卫生';
+
+  @override
+  String get healthHandwashing => '洗手';
+
+  @override
+  String get healthToothbrushing => '刷牙';
+
+  @override
+  String get healthMenstrualFlow => '经血量';
+
+  @override
+  String get healthIntermenstrualBleeding => '经间期出血 (30天)';
+
+  @override
+  String get healthOvulationTest => '排卵测试';
+
+  @override
+  String get healthCervicalMucus => '宫颈黏液';
+
+  @override
+  String get healthRecentSymptoms => '近 7 天症状';
+
+  @override
+  String get healthNoObservedCategories =>
+      '从 Apple Watch 同步数据后，已记录的健康类别将显示在此处。';
+
+  @override
+  String healthWorkoutStrokes(int count) {
+    return '$count 次划水';
+  }
+
+  @override
+  String healthWorkoutFlights(int count) {
+    return '$count 层楼';
+  }
 }

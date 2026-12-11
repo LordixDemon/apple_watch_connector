@@ -19,6 +19,12 @@ final class PerformanceDashboard {
   final TimedMetricPoint? walkingAsymmetryPct;
   final TimedMetricPoint? walkingSteadinessPct;
   final TimedMetricPoint? sixMinuteWalkDistanceM;
+  final TimedMetricPoint? stairAscentSpeedMps;
+  final TimedMetricPoint? stairDescentSpeedMps;
+  final TimedMetricPoint? rowingSpeedMps;
+  final TimedMetricPoint? crossCountrySkiingSpeedMps;
+  final TimedMetricPoint? paddleSportsSpeedMps;
+  final TimedMetricPoint? physicalEffort;
   final TimedMetricPoint? afibBurdenPct;
   final TimedMetricPoint? workoutEffortScore;
 
@@ -40,6 +46,12 @@ final class PerformanceDashboard {
     this.walkingAsymmetryPct,
     this.walkingSteadinessPct,
     this.sixMinuteWalkDistanceM,
+    this.stairAscentSpeedMps,
+    this.stairDescentSpeedMps,
+    this.rowingSpeedMps,
+    this.crossCountrySkiingSpeedMps,
+    this.paddleSportsSpeedMps,
+    this.physicalEffort,
     this.afibBurdenPct,
     this.workoutEffortScore,
   });
@@ -62,6 +74,12 @@ final class PerformanceDashboard {
       walkingAsymmetryPct != null ||
       walkingSteadinessPct != null ||
       sixMinuteWalkDistanceM != null ||
+      stairAscentSpeedMps != null ||
+      stairDescentSpeedMps != null ||
+      rowingSpeedMps != null ||
+      crossCountrySkiingSpeedMps != null ||
+      paddleSportsSpeedMps != null ||
+      physicalEffort != null ||
       afibBurdenPct != null ||
       workoutEffortScore != null;
 
@@ -97,6 +115,18 @@ final class PerformanceDashboard {
       sixMinuteWalkDistanceM: TimedMetricPoint.fromMap(
         raw['sixMinuteWalkDistanceM'],
       ),
+      stairAscentSpeedMps: TimedMetricPoint.fromMap(raw['stairAscentSpeedMps']),
+      stairDescentSpeedMps: TimedMetricPoint.fromMap(
+        raw['stairDescentSpeedMps'],
+      ),
+      rowingSpeedMps: TimedMetricPoint.fromMap(raw['rowingSpeedMps']),
+      crossCountrySkiingSpeedMps: TimedMetricPoint.fromMap(
+        raw['crossCountrySkiingSpeedMps'],
+      ),
+      paddleSportsSpeedMps: TimedMetricPoint.fromMap(
+        raw['paddleSportsSpeedMps'],
+      ),
+      physicalEffort: TimedMetricPoint.fromMap(raw['physicalEffort']),
       afibBurdenPct: TimedMetricPoint.fromMap(raw['afibBurdenPct']),
       workoutEffortScore: TimedMetricPoint.fromMap(raw['workoutEffortScore']),
     );
@@ -131,6 +161,16 @@ final class PerformanceDashboard {
       'walkingSteadinessPct': walkingSteadinessPct!.toJson(),
     if (sixMinuteWalkDistanceM != null)
       'sixMinuteWalkDistanceM': sixMinuteWalkDistanceM!.toJson(),
+    if (stairAscentSpeedMps != null)
+      'stairAscentSpeedMps': stairAscentSpeedMps!.toJson(),
+    if (stairDescentSpeedMps != null)
+      'stairDescentSpeedMps': stairDescentSpeedMps!.toJson(),
+    if (rowingSpeedMps != null) 'rowingSpeedMps': rowingSpeedMps!.toJson(),
+    if (crossCountrySkiingSpeedMps != null)
+      'crossCountrySkiingSpeedMps': crossCountrySkiingSpeedMps!.toJson(),
+    if (paddleSportsSpeedMps != null)
+      'paddleSportsSpeedMps': paddleSportsSpeedMps!.toJson(),
+    if (physicalEffort != null) 'physicalEffort': physicalEffort!.toJson(),
     if (afibBurdenPct != null) 'afibBurdenPct': afibBurdenPct!.toJson(),
     if (workoutEffortScore != null)
       'workoutEffortScore': workoutEffortScore!.toJson(),
@@ -157,6 +197,12 @@ final class PerformanceDashboard {
           other.walkingAsymmetryPct == walkingAsymmetryPct &&
           other.walkingSteadinessPct == walkingSteadinessPct &&
           other.sixMinuteWalkDistanceM == sixMinuteWalkDistanceM &&
+          other.stairAscentSpeedMps == stairAscentSpeedMps &&
+          other.stairDescentSpeedMps == stairDescentSpeedMps &&
+          other.rowingSpeedMps == rowingSpeedMps &&
+          other.crossCountrySkiingSpeedMps == crossCountrySkiingSpeedMps &&
+          other.paddleSportsSpeedMps == paddleSportsSpeedMps &&
+          other.physicalEffort == physicalEffort &&
           other.afibBurdenPct == afibBurdenPct &&
           other.workoutEffortScore == workoutEffortScore;
 
@@ -179,6 +225,12 @@ final class PerformanceDashboard {
     walkingAsymmetryPct,
     walkingSteadinessPct,
     sixMinuteWalkDistanceM,
+    stairAscentSpeedMps,
+    stairDescentSpeedMps,
+    rowingSpeedMps,
+    crossCountrySkiingSpeedMps,
+    paddleSportsSpeedMps,
+    physicalEffort,
     afibBurdenPct,
     workoutEffortScore,
   ]);

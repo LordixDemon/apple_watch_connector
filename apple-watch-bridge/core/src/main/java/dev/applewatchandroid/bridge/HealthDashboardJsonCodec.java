@@ -20,6 +20,9 @@ final class HealthDashboardJsonCodec {
         if (snapshot == null) {
             return "{}";
         }
+        int vitalsTrendCap = snapshot.vitals().vitalsSevenDayTrend().size();
+        int sleepTrendCap = snapshot.sleepSevenDayTrend().size();
+        int thirtyDayCap = snapshot.activity().thirtyDayTrend().size();
         int hrCap = snapshot.vitals().heartRateRecentSeries().size();
         int workoutCap = snapshot.workouts().size();
         int routePtCap = NativeHealthLocationSeriesCodec.MAX_ROUTE_POINTS;
@@ -27,10 +30,17 @@ final class HealthDashboardJsonCodec {
         int ecgWaveCap = NativeHealthEcgCodec.MAX_PREVIEW_POINTS;
         int segmentCap = snapshot.sleep().segments().size();
 
-        String json = encodeWithLimits(snapshot, hrCap, workoutCap, routePtCap, ecgCap, ecgWaveCap, segmentCap);
+        String json = encodeWithLimits(
+                snapshot, vitalsTrendCap, sleepTrendCap, thirtyDayCap,
+                hrCap, workoutCap, routePtCap, ecgCap, ecgWaveCap, segmentCap);
         while (json.getBytes(StandardCharsets.UTF_8).length > MAX_JSON_BYTES
-                && (routePtCap > 0 || ecgWaveCap > 0 || hrCap > 0 || workoutCap > 0 || ecgCap > 0 || segmentCap > 0)) {
-            if (routePtCap > 40) routePtCap /= 2;
+                && (vitalsTrendCap > 0 || sleepTrendCap > 0 || thirtyDayCap > 0
+                || routePtCap > 0 || ecgWaveCap > 0 || hrCap > 0
+                || workoutCap > 0 || ecgCap > 0 || segmentCap > 0)) {
+            if (vitalsTrendCap > 0) vitalsTrendCap = 0;
+            else if (sleepTrendCap > 0) sleepTrendCap = 0;
+            else if (thirtyDayCap > 0) thirtyDayCap = 0;
+            else if (routePtCap > 40) routePtCap /= 2;
             else if (ecgWaveCap > 100) ecgWaveCap /= 2;
             else if (hrCap > 24) hrCap /= 2;
             else if (workoutCap > 10) workoutCap /= 2;
@@ -44,12 +54,15 @@ final class HealthDashboardJsonCodec {
                 ecgCap = Math.max(0, ecgCap / 2);
                 segmentCap = Math.max(0, segmentCap / 2);
             }
-            json = encodeWithLimits(snapshot, hrCap, workoutCap, routePtCap, ecgCap, ecgWaveCap, segmentCap);
+            json = encodeWithLimits(
+                    snapshot, vitalsTrendCap, sleepTrendCap, thirtyDayCap,
+                    hrCap, workoutCap, routePtCap, ecgCap, ecgWaveCap, segmentCap);
         }
         return json;
     }
 
     private static String encodeWithLimits(HealthDashboardProjector.Snapshot s,
+                                           int vitalsTrendCap, int sleepTrendCap, int thirtyDayCap,
                                            int hrCap, int workoutCap, int routePtCap,
                                            int ecgCap, int ecgWaveCap, int segmentCap) {
         StringBuilder sb = new StringBuilder(6144);
@@ -76,20 +89,32 @@ final class HealthDashboardJsonCodec {
         sb.append("},");
 
         sb.append("\"activity\":");
-        appendActivity(sb, s.activity());
+        appendActivity(sb, s.activity(), thirtyDayCap);
         sb.append(',');
 
         sb.append("\"vitals\":");
-        appendVitals(sb, s.vitals(), hrCap);
+        appendVitals(sb, s.vitals(), hrCap, vitalsTrendCap);
         sb.append(',');
 
         sb.append("\"performance\":");
         appendPerformance(sb, s.performance());
         sb.append(',');
 
+        if (s.wellness() != null && s.wellness().hasAnyData()) {
+            sb.append("\"wellness\":");
+            appendWellness(sb, s.wellness());
+            sb.append(',');
+        }
+
         sb.append("\"sleep\":");
         appendSleep(sb, s.sleep(), segmentCap);
         sb.append(',');
+
+        if (sleepTrendCap > 0 && s.sleepSevenDayTrend() != null && !s.sleepSevenDayTrend().isEmpty()) {
+            sb.append("\"sleepSevenDayTrend\":");
+            appendSleepSevenDayTrend(sb, s.sleepSevenDayTrend(), sleepTrendCap);
+            sb.append(',');
+        }
 
         sb.append("\"ecg\":");
         appendEcgs(sb, s.ecgRecords(), ecgCap, ecgWaveCap);
@@ -101,7 +126,7 @@ final class HealthDashboardJsonCodec {
         return sb.toString();
     }
 
-    private static void appendActivity(StringBuilder sb, HealthDashboardProjector.ActivitySummary a) {
+    private static void appendActivity(StringBuilder sb, HealthDashboardProjector.ActivitySummary a, int thirtyDayCap) {
         sb.append('{');
         sb.append("\"dateIso\":");
         appendJsonString(sb, a.dateIso());
@@ -122,10 +147,20 @@ final class HealthDashboardJsonCodec {
         appendNullableDouble(sb, ",\"distanceWalkingRunningMeters\":", a.distanceWalkingRunningMeters());
         appendNullableDouble(sb, ",\"distanceCyclingMeters\":", a.distanceCyclingMeters());
         appendNullableDouble(sb, ",\"distanceSwimmingMeters\":", a.distanceSwimmingMeters());
+        appendOptionalDouble(sb, ",\"swimmingStrokeCount\":", a.swimmingStrokeCount());
+        appendOptionalDouble(sb, ",\"pushCount\":", a.pushCount());
+        appendOptionalDouble(sb, ",\"distanceWheelchairMeters\":", a.distanceWheelchairMeters());
+        appendOptionalDouble(sb, ",\"distanceSnowSportsMeters\":", a.distanceSnowSportsMeters());
+        appendOptionalDouble(sb, ",\"distancePaddleMeters\":", a.distancePaddleMeters());
+        appendOptionalDouble(sb, ",\"distanceRowingMeters\":", a.distanceRowingMeters());
+        appendOptionalDouble(sb, ",\"distanceCrossCountrySkiingMeters\":", a.distanceCrossCountrySkiingMeters());
+        appendOptionalDouble(sb, ",\"distanceSkatingMeters\":", a.distanceSkatingMeters());
         appendNullableDouble(sb, ",\"flightsClimbed\":", a.flightsClimbed());
         appendNullableDouble(sb, ",\"timeInDaylightMinutes\":", a.timeInDaylightMinutes());
         appendNullableDouble(sb, ",\"mindfulMinutes\":", a.mindfulMinutes());
         appendNullableDouble(sb, ",\"dietaryWaterMl\":", a.dietaryWaterMl());
+        appendOptionalDouble(sb, ",\"dietaryEnergyKcal\":", a.dietaryEnergyKcal());
+        appendOptionalDouble(sb, ",\"dietaryCaffeineMg\":", a.dietaryCaffeineMg());
         appendNullableDouble(sb, ",\"activeEnergyGoalKcal\":", a.activeEnergyGoalKcal());
         appendNullableDouble(sb, ",\"exerciseGoalMinutes\":", a.exerciseGoalMinutes());
         appendNullableInt(sb, ",\"standHourGoal\":", a.standHourGoal());
@@ -135,7 +170,11 @@ final class HealthDashboardJsonCodec {
         sb.append(",\"sevenDayTrend\":");
         appendDailyTrend(sb, a.sevenDayTrend());
         sb.append(",\"thirtyDayTrend\":");
-        appendDailyTrend(sb, a.thirtyDayTrend());
+        if (thirtyDayCap > 0) {
+            appendDailyTrend(sb, a.thirtyDayTrend());
+        } else {
+            sb.append("[]");
+        }
         sb.append('}');
     }
 
@@ -160,7 +199,8 @@ final class HealthDashboardJsonCodec {
         sb.append(']');
     }
 
-    private static void appendVitals(StringBuilder sb, HealthDashboardProjector.VitalsSummary v, int hrCap) {
+    private static void appendVitals(StringBuilder sb, HealthDashboardProjector.VitalsSummary v,
+                                     int hrCap, int vitalsTrendCap) {
         sb.append('{');
         sb.append("\"heartRate\":");
         appendTimedValue(sb, v.heartRateLatest());
@@ -187,21 +227,48 @@ final class HealthDashboardJsonCodec {
         appendNullableDouble(sb, ",\"respiratoryRateTodayMax\":", v.respiratoryRateTodayMax());
         appendNamedTimedValue(sb, ",\"wristTemperatureC\":", v.wristTemperatureC());
         appendNamedTimedValue(sb, ",\"bodyTemperatureC\":", v.bodyTemperatureC());
+        appendOptionalTimedValue(sb, ",\"basalBodyTemperatureC\":", v.basalBodyTemperatureC());
         appendNamedTimedValue(sb, ",\"vo2Max\":", v.vo2Max());
         appendNamedTimedValue(sb, ",\"bloodPressureSystolicMmHg\":", v.bloodPressureSystolicMmHg());
         appendNamedTimedValue(sb, ",\"bloodPressureDiastolicMmHg\":", v.bloodPressureDiastolicMmHg());
+        appendOptionalTimedValue(sb, ",\"bloodGlucoseMgDl\":", v.bloodGlucoseMgDl());
         appendNamedTimedValue(sb, ",\"breathingDisturbances\":", v.breathingDisturbances());
         appendNamedTimedValue(sb, ",\"environmentalAudioDb\":", v.environmentalAudioDb());
         appendNamedTimedValue(sb, ",\"headphoneAudioDb\":", v.headphoneAudioDb());
+        appendOptionalTimedValue(sb, ",\"environmentalSoundReductionDb\":", v.environmentalSoundReductionDb());
         appendNamedTimedValue(sb, ",\"bodyMassKg\":", v.bodyMassKg());
         appendNamedTimedValue(sb, ",\"heightM\":", v.heightM());
         appendNamedTimedValue(sb, ",\"bmi\":", v.bmi());
         appendNamedTimedValue(sb, ",\"bodyFatPct\":", v.bodyFatPct());
         appendNamedTimedValue(sb, ",\"leanBodyMassKg\":", v.leanBodyMassKg());
+        appendOptionalTimedValue(sb, ",\"waistCircumferenceM\":", v.waistCircumferenceM());
         sb.append(",\"highHeartRateEvents7d\":").append(v.highHeartRateEvents7d());
         sb.append(",\"lowHeartRateEvents7d\":").append(v.lowHeartRateEvents7d());
         sb.append(",\"irregularRhythmEvents7d\":").append(v.irregularRhythmEvents7d());
         sb.append(",\"sleepApneaEvents7d\":").append(v.sleepApneaEvents7d());
+        if (v.hypertensionEvents30d() > 0) sb.append(",\"hypertensionEvents30d\":").append(v.hypertensionEvents30d());
+        if (v.lowCardioFitnessEvents30d() > 0) sb.append(",\"lowCardioFitnessEvents30d\":").append(v.lowCardioFitnessEvents30d());
+        if (v.audioExposureEvents7d() > 0) sb.append(",\"audioExposureEvents7d\":").append(v.audioExposureEvents7d());
+        if (v.headphoneAudioExposureEvents7d() > 0) sb.append(",\"headphoneAudioExposureEvents7d\":").append(v.headphoneAudioExposureEvents7d());
+        if (v.walkingSteadinessEvents30d() > 0) sb.append(",\"walkingSteadinessEvents30d\":").append(v.walkingSteadinessEvents30d());
+        if (vitalsTrendCap > 0 && v.vitalsSevenDayTrend() != null && !v.vitalsSevenDayTrend().isEmpty()) {
+            sb.append(",\"vitalsSevenDayTrend\":[");
+            List<HealthDashboardProjector.DailyVitals> vt = v.vitalsSevenDayTrend();
+            int vtStart = Math.max(0, vt.size() - vitalsTrendCap);
+            for (int i = vtStart; i < vt.size(); i++) {
+                if (i > vtStart) sb.append(',');
+                HealthDashboardProjector.DailyVitals dv = vt.get(i);
+                sb.append("{\"dateIso\":");
+                appendJsonString(sb, dv.dateIso());
+                appendOptionalDouble(sb, ",\"restingHeartRateBpm\":", dv.restingHeartRateBpm());
+                appendOptionalDouble(sb, ",\"hrvSdnnMs\":", dv.hrvSdnnMs());
+                appendOptionalDouble(sb, ",\"oxygenSaturationPct\":", dv.oxygenSaturationPct());
+                appendOptionalDouble(sb, ",\"respiratoryRateBpm\":", dv.respiratoryRateBpm());
+                appendOptionalDouble(sb, ",\"wristTemperatureC\":", dv.wristTemperatureC());
+                sb.append('}');
+            }
+            sb.append(']');
+        }
         sb.append('}');
     }
 
@@ -225,9 +292,91 @@ final class HealthDashboardJsonCodec {
         appendNamedTimedValue(sb, ",\"walkingAsymmetryPct\":", p.walkingAsymmetryPct());
         appendNamedTimedValue(sb, ",\"walkingSteadinessPct\":", p.walkingSteadinessPct());
         appendNamedTimedValue(sb, ",\"sixMinuteWalkDistanceM\":", p.sixMinuteWalkDistanceM());
+        appendOptionalTimedValue(sb, ",\"stairAscentSpeedMps\":", p.stairAscentSpeedMps());
+        appendOptionalTimedValue(sb, ",\"stairDescentSpeedMps\":", p.stairDescentSpeedMps());
+        appendOptionalTimedValue(sb, ",\"rowingSpeedMps\":", p.rowingSpeedMps());
+        appendOptionalTimedValue(sb, ",\"crossCountrySkiingSpeedMps\":", p.crossCountrySkiingSpeedMps());
+        appendOptionalTimedValue(sb, ",\"paddleSportsSpeedMps\":", p.paddleSportsSpeedMps());
+        appendOptionalTimedValue(sb, ",\"physicalEffort\":", p.physicalEffort());
         appendNamedTimedValue(sb, ",\"afibBurdenPct\":", p.afibBurdenPct());
         appendNamedTimedValue(sb, ",\"workoutEffortScore\":", p.workoutEffortScore());
         sb.append('}');
+    }
+
+    private static void appendWellness(StringBuilder sb, HealthDashboardProjector.WellnessSummary w) {
+        sb.append('{');
+        boolean first = true;
+        if (w.handwashingEventsToday() > 0) {
+            sb.append("\"handwashingEventsToday\":").append(w.handwashingEventsToday());
+            first = false;
+        }
+        if (w.handwashingAvgDurationSec() != null && Double.isFinite(w.handwashingAvgDurationSec())) {
+            if (!first) sb.append(',');
+            sb.append("\"handwashingAvgDurationSec\":");
+            appendDouble(sb, w.handwashingAvgDurationSec());
+            first = false;
+        }
+        if (w.toothbrushingEventsToday() > 0) {
+            if (!first) sb.append(',');
+            sb.append("\"toothbrushingEventsToday\":").append(w.toothbrushingEventsToday());
+            first = false;
+        }
+        if (w.menstrualFlowLatest() != null) {
+            if (!first) sb.append(',');
+            sb.append("\"menstrualFlowLatest\":");
+            appendTimedCategory(sb, w.menstrualFlowLatest());
+            first = false;
+        }
+        if (w.intermenstrualBleedingEvents30d() > 0) {
+            if (!first) sb.append(',');
+            sb.append("\"intermenstrualBleedingEvents30d\":").append(w.intermenstrualBleedingEvents30d());
+            first = false;
+        }
+        if (w.ovulationTestLatest() != null) {
+            if (!first) sb.append(',');
+            sb.append("\"ovulationTestLatest\":");
+            appendTimedCategory(sb, w.ovulationTestLatest());
+            first = false;
+        }
+        if (w.cervicalMucusLatest() != null) {
+            if (!first) sb.append(',');
+            sb.append("\"cervicalMucusLatest\":");
+            appendTimedCategory(sb, w.cervicalMucusLatest());
+            first = false;
+        }
+        if (w.recentSymptoms7d() != null && !w.recentSymptoms7d().isEmpty()) {
+            if (!first) sb.append(',');
+            sb.append("\"recentSymptoms7d\":{");
+            boolean firstSym = true;
+            for (Map.Entry<String, Integer> e : w.recentSymptoms7d().entrySet()) {
+                if (!firstSym) sb.append(',');
+                firstSym = false;
+                appendJsonString(sb, e.getKey());
+                sb.append(':').append(e.getValue());
+            }
+            sb.append('}');
+        }
+        sb.append('}');
+    }
+
+    private static void appendSleepSevenDayTrend(StringBuilder sb,
+                                                 List<HealthSleepAggregator.DailySleep> trend,
+                                                 int cap) {
+        sb.append('[');
+        int start = Math.max(0, trend.size() - cap);
+        for (int i = start; i < trend.size(); i++) {
+            if (i > start) sb.append(',');
+            HealthSleepAggregator.DailySleep d = trend.get(i);
+            sb.append("{\"wakeDateIso\":");
+            appendJsonString(sb, d.wakeDateIso());
+            sb.append(",\"asleepMinutes\":").append(d.asleepMinutes());
+            sb.append(",\"deepMinutes\":").append(d.deepMinutes());
+            sb.append(",\"coreMinutes\":").append(d.coreMinutes());
+            sb.append(",\"remMinutes\":").append(d.remMinutes());
+            sb.append(",\"awakeMinutes\":").append(d.awakeMinutes());
+            sb.append('}');
+        }
+        sb.append(']');
     }
 
     private static void appendSleep(StringBuilder sb, HealthSleepAggregator.SleepSessionSummary sleep, int segmentCap) {
@@ -384,6 +533,27 @@ final class HealthDashboardJsonCodec {
                                               HealthDashboardProjector.TimedValue tv) {
         sb.append(prefix);
         appendTimedValue(sb, tv);
+    }
+
+    private static void appendOptionalTimedValue(StringBuilder sb, String prefix,
+                                                 HealthDashboardProjector.TimedValue tv) {
+        if (tv == null || !Double.isFinite(tv.value())) return;
+        sb.append(prefix);
+        appendTimedValue(sb, tv);
+    }
+
+    private static void appendTimedCategory(StringBuilder sb, HealthDashboardProjector.TimedCategory tc) {
+        if (tc == null) {
+            sb.append("null");
+            return;
+        }
+        sb.append("{\"tsMs\":").append(tc.timestampMs()).append(",\"v\":").append(tc.value()).append('}');
+    }
+
+    private static void appendOptionalDouble(StringBuilder sb, String prefix, Double value) {
+        if (value == null || !Double.isFinite(value)) return;
+        sb.append(prefix);
+        appendDouble(sb, value);
     }
 
     private static void appendTimedValue(StringBuilder sb, HealthDashboardProjector.TimedValue tv) {

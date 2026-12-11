@@ -2445,7 +2445,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get trendsSection => 'Trends';
 
   @override
-  String get sleepScoreLabel => 'Sleep Score';
+  String get sleepScoreLabel => 'Sleep Efficiency (est.)';
 
   @override
   String get stepCountLabel => 'Step Count';
@@ -2706,4 +2706,154 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get clockOff => 'Off';
+
+  @override
+  String get healthExportAppleXml => 'Export Apple Health XML';
+
+  @override
+  String get healthBloodGlucose => 'Blood Glucose';
+
+  @override
+  String get healthBasalBodyTemp => 'Basal Body Temp';
+
+  @override
+  String get healthSoundReduction => 'Sound Reduction';
+
+  @override
+  String get healthWaistCircumference => 'Waist';
+
+  @override
+  String get healthStairAscent => 'Stair Ascent';
+
+  @override
+  String get healthStairDescent => 'Stair Descent';
+
+  @override
+  String get healthRowingSpeed => 'Rowing Speed';
+
+  @override
+  String get healthSkiingSpeed => 'XC Skiing Speed';
+
+  @override
+  String get healthPaddleSpeed => 'Paddle Speed';
+
+  @override
+  String get healthPhysicalEffort => 'Physical Effort';
+
+  @override
+  String get healthSwimStrokes => 'Swim Strokes';
+
+  @override
+  String get healthPushCount => 'Pushes';
+
+  @override
+  String get healthWheelchairDistance => 'Wheelchair';
+
+  @override
+  String get healthSnowSportsDistance => 'Snow Sports';
+
+  @override
+  String get healthPaddleDistance => 'Paddle Sports';
+
+  @override
+  String get healthRowingDistance => 'Rowing';
+
+  @override
+  String get healthXcSkiingDistance => 'XC Skiing';
+
+  @override
+  String get healthSkatingDistance => 'Skating';
+
+  @override
+  String get healthDietaryEnergy => 'Dietary Energy';
+
+  @override
+  String get healthDietaryCaffeine => 'Caffeine';
+
+  @override
+  String get healthAlertsRecent => 'Health alerts';
+
+  @override
+  String healthAlertHypertension(int count) {
+    return 'Hypertension (30d) ×$count';
+  }
+
+  @override
+  String healthAlertLowCardioFitness(int count) {
+    return 'Low Cardio Fitness (30d) ×$count';
+  }
+
+  @override
+  String healthAlertAudioExposure(int count) {
+    return 'Loud Environment (7d) ×$count';
+  }
+
+  @override
+  String healthAlertHeadphoneAudio(int count) {
+    return 'Loud Headphones (7d) ×$count';
+  }
+
+  @override
+  String healthAlertWalkingSteadiness(int count) {
+    return 'Walking Steadiness (30d) ×$count';
+  }
+
+  @override
+  String get healthSleepSevenDayTrend => '7-Night Sleep Trend';
+
+  @override
+  String get healthVitalsSevenDayTrend => '7-Day Vitals Trend';
+
+  @override
+  String get bodyMeasurementsCategory => 'Body Measurements';
+
+  @override
+  String get mobilityCategory => 'Mobility';
+
+  @override
+  String get hearingCategory => 'Hearing';
+
+  @override
+  String get cycleSymptomsCategory => 'Cycle & Symptoms';
+
+  @override
+  String get mindfulnessHygieneCategory => 'Mindfulness & Hygiene';
+
+  @override
+  String get healthWellnessSection => 'WELLNESS & HYGIENE';
+
+  @override
+  String get healthHandwashing => 'Handwashing';
+
+  @override
+  String get healthToothbrushing => 'Toothbrushing';
+
+  @override
+  String get healthMenstrualFlow => 'Menstrual Flow';
+
+  @override
+  String get healthIntermenstrualBleeding => 'Spotting (30d)';
+
+  @override
+  String get healthOvulationTest => 'Ovulation Test';
+
+  @override
+  String get healthCervicalMucus => 'Cervical Mucus';
+
+  @override
+  String get healthRecentSymptoms => 'Recent Symptoms (7d)';
+
+  @override
+  String get healthNoObservedCategories =>
+      'Observed health categories will appear here once synced from your Apple Watch.';
+
+  @override
+  String healthWorkoutStrokes(int count) {
+    return '$count strokes';
+  }
+
+  @override
+  String healthWorkoutFlights(int count) {
+    return '$count flights';
+  }
 }

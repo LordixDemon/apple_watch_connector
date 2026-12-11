@@ -206,6 +206,43 @@ public final class HealthSleepAggregationTest {
     }
 
     @Test
+    public void aggregatesMultiNightSevenDaySleepTrendAcross1800SleepDayBoundary() {
+        HealthSampleDeduplicator dedup = new HealthSampleDeduplicator();
+        // Add 9 nights across Nov 21 .. Nov 29 (each starting 23:00 and ending 06:30 next morning)
+        // Expected: trailing 7 nights returned (wakeDateIso 2026-11-24 .. 2026-11-30), oldest -> newest.
+        for (int nightIdx = 0; nightIdx < 9; nightIdx++) {
+            double eveningBase = DAY_BASE - (8 - nightIdx) * 86400.0; // Nov 21 .. Nov 29
+            double bedStart = eveningBase + 23 * 3600.0; // 23:00 (after 18:00 boundary)
+            // Deep: 60m before midnight (23:00..00:00)
+            dedup.addCategory(UUID.randomUUID(), 63L, bedStart, bedStart + 60 * 60, 4L);
+            // Core: 240m after midnight (00:00..04:00, before 18:00 next day -> SAME sleep day!)
+            dedup.addCategory(UUID.randomUUID(), 63L, bedStart + 60 * 60, bedStart + 300 * 60, 3L);
+            // REM: (60 + nightIdx * 5)m
+            double remSec = (60 + nightIdx * 5) * 60.0;
+            dedup.addCategory(UUID.randomUUID(), 63L, bedStart + 300 * 60, bedStart + 300 * 60 + remSec, 5L);
+            // Awake: 15m
+            dedup.addCategory(UUID.randomUUID(), 63L,
+                    bedStart + 300 * 60 + remSec, bedStart + 300 * 60 + remSec + 15 * 60, 2L);
+            // InBed row must NOT be double-counted into stage totals
+            dedup.addCategory(UUID.randomUUID(), 63L,
+                    bedStart - 600, bedStart + 300 * 60 + remSec + 15 * 60, 0L);
+        }
+
+        var trend = HealthSleepAggregator.aggregateSevenDayTrend(dedup.finish().sleepCategories(), UTC);
+        assertEquals(7, trend.size());
+        assertEquals("2026-11-24", trend.get(0).wakeDateIso());
+        assertEquals("2026-11-30", trend.get(6).wakeDateIso());
+        assertEquals(60, trend.get(0).deepMinutes());
+        assertEquals(240, trend.get(0).coreMinutes());
+        assertEquals(70, trend.get(0).remMinutes()); // nightIdx=2 -> 60 + 10
+        assertEquals(15, trend.get(0).awakeMinutes());
+        assertEquals(370, trend.get(0).asleepMinutes()); // 60 + 240 + 70
+        assertEquals(100, trend.get(6).remMinutes()); // nightIdx=8 -> 60 + 40
+        assertEquals(400, trend.get(6).asleepMinutes()); // 60 + 240 + 100
+        assertEquals("Health daily sleep (values withheld)", trend.get(0).toString());
+    }
+
+    @Test
     public void foreignBuildRemainsUnrecognizedAndNeverFabricatesSleep() {
         HealthObservationSummary.Builder builder = new HealthObservationSummary.Builder("24R365", UTC);
         builder.addCategory(UUID.randomUUID(), 63L, DAY_BASE, DAY_BASE + 3600, 3L);
