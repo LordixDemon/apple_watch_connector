@@ -26,6 +26,16 @@ final class UsbBluetoothAccess {
         return !UsbBluetoothController.controllers(context.getSystemService(UsbManager.class)).isEmpty();
     }
 
+    /** True when an attached USB Bluetooth controller already holds user USB permission. */
+    static boolean hasPermittedAdapter(Context context) {
+        UsbManager usb = context.getSystemService(UsbManager.class);
+        if (usb == null) return false;
+        for (UsbDevice device : UsbBluetoothController.controllers(usb)) {
+            if (usb.hasPermission(device)) return true;
+        }
+        return false;
+    }
+
     /** Blocks a worker thread until a permitted adapter is available; returns its device name. */
     static String requireAdapter(Context context, Consumer<String> log) throws IOException {
         UsbManager usb = context.getSystemService(UsbManager.class);

@@ -229,8 +229,15 @@ public final class OperationalWatchService extends Service implements Operationa
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(NOTIFICATION, notification(getString(R.string.connecting)),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        try {
+            startForeground(NOTIFICATION, notification(getString(R.string.connecting)),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        } catch (IllegalStateException | SecurityException unavailable) {
+            // Preserve operational_service_enabled so opening Companion or a subsequent event can retry.
+            log("OPERATIONAL foreground start unavailable: " + unavailable.getClass().getSimpleName());
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         CompanionSessionState.connection("CONNECTING");
         CompanionSessionState.refreshIdentity(this);
         if (!getSharedPreferences("watch_operating_mode", MODE_PRIVATE).edit()
@@ -277,6 +284,7 @@ public final class OperationalWatchService extends Service implements Operationa
         CarPlayBluetoothHandoffClient handoff = null;
         android.os.ParcelFileDescriptor sharedHciFd = null;
         boolean handoffMayBePrepared = false;
+        boolean transientBluetoothTransition = false;
         boolean resumed = false;
         boolean retry = false;
         boolean ready = false;
@@ -320,6 +328,8 @@ public final class OperationalWatchService extends Service implements Operationa
                 BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
                 if (adapter == null) throw new IOException("Bluetooth adapter unavailable");
                 int adapterState = adapter.getState();
+                transientBluetoothTransition = adapterState == BluetoothAdapter.STATE_TURNING_ON
+                        || adapterState == BluetoothAdapter.STATE_TURNING_OFF;
                 CarPlayBluetoothHandoffClient.Status status = CarPlayBluetoothHandoffClient.Status.unavailable();
                 if (adapterState == BluetoothAdapter.STATE_ON) {
                     handoff = new CarPlayBluetoothHandoffClient(getContentResolver());
@@ -485,8 +495,8 @@ public final class OperationalWatchService extends Service implements Operationa
         } catch (Exception error) {
             log("OPERATIONAL SERVICE error: " + error.getClass().getSimpleName() + ": " + safeMessage(error));
             // Configuration/Keystore/pair validation errors require explicit user correction;
-            // only an already started transport is eligible for automatic reconnect.
-            retry = !stopping && process != null;
+            // only an already started transport (or transient boot-time BT state transition) retries.
+            retry = !stopping && (process != null || (transientBluetoothTransition && failures < 4));
         } finally {
             SharedHciAccess.closeQuietly(sharedHciFd);
             sharedHciFd = null;
@@ -510,7 +520,7 @@ public final class OperationalWatchService extends Service implements Operationa
             } else {
                 main.post(() -> {
                     if (stopping) stopSelf();
-                    else requestStop("session ended");
+                    else requestStop("session ended", false);
                 });
             }
         }
@@ -597,12 +607,19 @@ public final class OperationalWatchService extends Service implements Operationa
     }
 
     private void requestStop(String source) {
+        requestStop(source, true);
+    }
+
+    private void requestStop(String source, boolean clearOwnerPreference) {
         if (stopping) return;
         stopping = true;
         main.removeCallbacks(reconnect);
-        getSharedPreferences("watch_operating_mode", MODE_PRIVATE).edit()
-                .putBoolean("operational_service_enabled", false).commit();
-        log("OPERATIONAL SERVICE stop requested: " + source + "; pair retained.");
+        if (clearOwnerPreference) {
+            getSharedPreferences("watch_operating_mode", MODE_PRIVATE).edit()
+                    .putBoolean("operational_service_enabled", false).commit();
+        }
+        log("OPERATIONAL SERVICE stop requested: " + source
+                + "; pair retained; autoResumeCleared=" + clearOwnerPreference + ".");
         publishState(getString(R.string.disconnecting), false);
         if (rootProcess == null) {
             if (!sessionRunning.get()) stopSelf();
@@ -620,7 +637,9 @@ public final class OperationalWatchService extends Service implements Operationa
     }
 
     @Override public void onDestroy() {
-        requestStop("service destroyed");
+        // System kills, app updates, and shutdowns must preserve owner auto-resume preference;
+        // explicit owner/notification stops already cleared it before onDestroy().
+        requestStop("service destroyed", false);
         try { unregisterReceiver(commandReceiver); } catch (IllegalArgumentException ignored) { }
         main.removeCallbacks(reconnect);
         commandExecutor.shutdownNow();

@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.util.Log;
 
@@ -11,11 +12,16 @@ import android.util.Log;
 public final class OperationalBootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !isReconnectBroadcast(intent.getAction())) return;
-        if (!context.getSharedPreferences("watch_operating_mode", Context.MODE_PRIVATE)
-                .getBoolean("operational_service_enabled", false)
-                || context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-                        != PackageManager.PERMISSION_GRANTED) return;
+        if (intent == null) return;
+        SharedPreferences prefs = context.getSharedPreferences("watch_operating_mode", Context.MODE_PRIVATE);
+        boolean enabled = prefs.getBoolean("operational_service_enabled", false);
+        String confirmedPairing = prefs.getString("owner_confirmed_pairing", null);
+        boolean hasBluetoothConnect = context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hasPermittedUsb = !hasBluetoothConnect && UsbBluetoothAccess.hasPermittedAdapter(context);
+        if (!shouldResume(intent.getAction(), enabled, confirmedPairing, hasBluetoothConnect, hasPermittedUsb)) {
+            return;
+        }
 
         try {
             context.startForegroundService(new Intent(context, OperationalWatchService.class)
@@ -30,5 +36,17 @@ public final class OperationalBootReceiver extends BroadcastReceiver {
     static boolean isReconnectBroadcast(String action) {
         return Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action);
+    }
+
+    static boolean shouldResume(
+            String action,
+            boolean serviceEnabled,
+            String confirmedPairing,
+            boolean hasBluetoothConnect,
+            boolean hasPermittedUsbAdapter) {
+        if (!isReconnectBroadcast(action)) return false;
+        if (!serviceEnabled) return false;
+        if (confirmedPairing == null || confirmedPairing.isBlank()) return false;
+        return hasBluetoothConnect || hasPermittedUsbAdapter;
     }
 }
