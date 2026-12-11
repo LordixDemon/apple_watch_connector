@@ -62,6 +62,56 @@ public final class LinuxIdentityStoreTest {
                 if (!Arrays.equals(sample, watch.decryptClassD(toWatch, phoneClassDPub))) {
                     throw new AssertionError("Control channel Class-D encrypt mismatch");
                 }
+                // Verify SecOTR AKE signing across Class C (0), Class A (1), Class D (2)
+                var phoneKeys = IdsMessageProtectionIdentity.parsePublicBundle(phoneBundle);
+                int[] wireClasses = {
+                        IdsControlChannelCrypto.PROTECTION_CLASS_C,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_A,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D
+                };
+                String[] names = {"C", "A", "D"};
+                byte[][] watchPubs = {watch.publicClassC(), watch.publicClassA(), watch.publicClassD()};
+                for (int i = 0; i < wireClasses.length; i++) {
+                    int wc = wireClasses[i];
+                    byte[] expectedPt = IdsSecOtrSession.extractSigningPointFromSecMpPublicIdentity(phoneKeys.get(names[i]));
+                    if (!Arrays.equals(expectedPt, ctrlCrypto.copyLocalOtrSigningPoint(wc))) {
+                        throw new AssertionError("SecOTR signing point mismatch for class " + names[i]);
+                    }
+                    try (IdsSecOtrSession sPhone = new IdsSecOtrSession(
+                            new SecureRandom(),
+                            new IdsSecOtrSession.LocalIdentitySigner() {
+                                @Override public byte[] copyLocalSigningPoint65() throws Exception {
+                                    return ctrlCrypto.copyLocalOtrSigningPoint(wc);
+                                }
+                                @Override public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                                    return ctrlCrypto.signOtrAkeHash(wc, mbHash32);
+                                }
+                            },
+                            IdsSecOtrSession.extractSigningPointFromSecMpPublicIdentity(watchPubs[i]),
+                            true);
+                         IdsSecOtrSession sWatch = new IdsSecOtrSession(
+                            new SecureRandom(),
+                            new IdsSecOtrSession.LocalIdentitySigner() {
+                                @Override public byte[] copyLocalSigningPoint65() {
+                                    return watch.copyOtrSigningPoint65(wc);
+                                }
+                                @Override public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                                    return watch.signOtrAkeHash(wc, mbHash32, new SecureRandom());
+                                }
+                            },
+                            expectedPt,
+                            true)) {
+                        byte[] p1 = sWatch.createStartPacket();
+                        byte[] p2 = sPhone.processNegotiationPacket(p1);
+                        byte[] p3 = sWatch.processNegotiationPacket(p2);
+                        byte[] p4 = sPhone.processNegotiationPacket(p3);
+                        sWatch.processNegotiationPacket(p4);
+                        byte[] ct = sWatch.signAndProtectMessage(sample);
+                        if (!Arrays.equals(sample, sPhone.verifyAndExposeMessage(ct))) {
+                            throw new AssertionError("SecOTR round-trip failed for class " + names[i]);
+                        }
+                    }
+                }
             }
             System.out.println("Linux installation identity: PASS");
         } finally {

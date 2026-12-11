@@ -1533,8 +1533,8 @@ public final class IdsUtunSessionTest {
                     IdsSocketPairCodec.UnknownMessage otr = (IdsSocketPairCodec.UnknownMessage) frame;
                     byte[] body = otr.copyBody();
                     assertEquals("Plaintext OTR header ver=1 enc=0 shouldEnc=0", 0x01, body[0] & 0xFF);
-                    assertEquals("PBBridge on Urgent lane must be prio=300 (3<<6) | protClass=1 (Class C)",
-                            0xC1, body[1] & 0xFF);
+                    assertEquals("PBBridge on Urgent lane must be prio=300 (3<<6) | protClass=0 (Class C)",
+                            0xC0, body[1] & 0xFF);
                     int sid = ((body[2] & 0xFF) << 8) | (body[3] & 0xFF);
                     long seq = ((body[4] & 0xFFL) << 24)
                             | ((body[5] & 0xFFL) << 16)
@@ -1837,9 +1837,9 @@ public final class IdsUtunSessionTest {
             OtrWrappedProtobuf prepSync = findOtrWrappedProtobuf(prepFrames, PbBridgeCodec.TYPE_PREPARE_INITIAL_SYNC);
             OtrWrappedProtobuf psyStarted = findOtrWrappedProtobuf(prepFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
             assertNotNull("Must send PushBuddyFinished(3)", buddyFinished);
-            assertEquals("PBBridge PushBuddyFinished must stay Class C(1)", 1, buddyFinished.protectionClass);
+            assertEquals("PBBridge PushBuddyFinished must stay Class C(0)", 0, buddyFinished.protectionClass);
             assertNotNull("Must send PrepareInitialSync(21)", prepSync);
-            assertEquals("PBBridge PrepareInitialSync must stay Class C(1)", 1, prepSync.protectionClass);
+            assertEquals("PBBridge PrepareInitialSync must stay Class C(0)", 0, prepSync.protectionClass);
             assertNotNull("Must send PairedSync initialSyncStarted(0)", psyStarted);
             assertEquals("watchOS 5.3 initialSyncStarted must route to com.apple.private.alloy.preferencessync",
                     PairedSyncCodec.FALLBACK_SERVICE, psyStarted.pb.topic);
@@ -1858,7 +1858,7 @@ public final class IdsUtunSessionTest {
 
             OtrWrappedProtobuf syncProgress = findOtrWrappedProtobuf(completionFrames, PbBridgeCodec.TYPE_UPDATE_SYNC_PROGRESS);
             assertNotNull("Must send UpdateSyncProgress(19)", syncProgress);
-            assertEquals("PBBridge UpdateSyncProgress must stay Class C(1)", 1, syncProgress.protectionClass);
+            assertEquals("PBBridge UpdateSyncProgress must stay Class C(0)", 0, syncProgress.protectionClass);
 
             List<OtrWrappedProtobuf> completionDefaults = findAllOtrWrappedProtobufs(
                     completionFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
@@ -2018,7 +2018,7 @@ public final class IdsUtunSessionTest {
             OtrWrappedProtobuf prepSync = findOtrWrappedProtobuf(prepFrames, PbBridgeCodec.TYPE_PREPARE_INITIAL_SYNC);
             assertNotNull(psyStarted);
             assertEquals(PairedSyncCodec.PREFERRED_SERVICE, psyStarted.pb.topic);
-            assertEquals("preferencessync.pairedsync must use Class C(1)", 1, psyStarted.protectionClass);
+            assertEquals("preferencessync.pairedsync must use Class C(0)", 0, psyStarted.protectionClass);
             String prepUuid = prepSync.pb.messageUuid;
             prepFrames.forEach(IdsSocketPairCodec.Message::destroy);
 
@@ -2033,7 +2033,7 @@ public final class IdsUtunSessionTest {
                     completionFrames, PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
             assertEquals(2, completionDefaults.size());
             assertEquals(PairedSyncCodec.PREFERRED_SERVICE, completionDefaults.get(0).pb.topic);
-            assertEquals("PSY completion on .pairedsync must use Class C(1)", 1, completionDefaults.get(0).protectionClass);
+            assertEquals("PSY completion on .pairedsync must use Class C(0)", 0, completionDefaults.get(0).protectionClass);
             assertEquals(PairedSyncCodec.FALLBACK_SERVICE, completionDefaults.get(1).pb.topic);
             assertEquals("nanoprefsyncd past-initial-sync must ALWAYS use Class D(2)", 2, completionDefaults.get(1).protectionClass);
             completionFrames.forEach(IdsSocketPairCodec.Message::destroy);
@@ -3475,6 +3475,632 @@ public final class IdsUtunSessionTest {
         }
     }
 
+    @Test
+    public void watchInitiatedOtrNegotiationAndEncryptedOperationalReplyOnWatchOs53() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng),
+                     watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(),
+                     true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 9100L);
+             Ipv6TcpStream watchUrgent = Ipv6TcpStream.active(zero, zero, 4300, 1025, 9200L);
+             IdsControlChannelCodec.StreamDecoder watchCtrlRawDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchDataDec = new IdsSocketPairCodec.StreamDecoder();
+             IdsSecOtrSession watchOtrClassC = new IdsSecOtrSession(
+                     rng,
+                     new IdsSecOtrSession.LocalIdentitySigner() {
+                         @Override public byte[] copyLocalSigningPoint65() {
+                             return watchId.copyOtrSigningPoint65(IdsControlChannelCrypto.PROTECTION_CLASS_C);
+                         }
+                         @Override public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                             return watchId.signOtrAkeHash(IdsControlChannelCrypto.PROTECTION_CLASS_C, mbHash32, rng);
+                         }
+                     },
+                     IdsSecOtrSession.extractSigningPointFromSecMpPublicIdentity(phoneId.publicClassC()),
+                     true)) {
+
+            // 1. Establish TCP 1024 + SecMP v2 encrypted Hello + SetupChannel for Unified Urgent lane
+            byte[] syn = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(syn, 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) { }
+            }
+            IdsControlChannelCodec.HelloMessage watchHello = new IdsControlChannelCodec.HelloMessage(
+                    "5", "Watch OS", "5.3", "16U569", "Watch3,4",
+                    12L, 0L, 12L, UUID.randomUUID(), UUID.randomUUID(), 0xFFL, 7);
+            byte[] watchHelloEnc = watchId.encryptClassD(
+                    IdsControlChannelCodec.encodePayload(watchHello), phoneId.publicClassD(), rng);
+            watchHello.destroy();
+            IdsControlChannelCodec.SetupChannelMessage setup = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                    IdsControlChannelCodec.PROTOCOL_TCP,
+                    4300, 0, UUID.randomUUID().toString(), null,
+                    "localdelivery", "localdelivery",
+                    "UTunDelivery-Default-Urgent", null);
+            byte[] setupEnc = watchId.encryptClassD(IdsControlChannelCodec.encodePayload(setup), phoneId.publicClassD(), rng);
+            setup.destroy();
+            ByteArrayOutputStream initCtrl = new ByteArrayOutputStream();
+            initCtrl.write(IdsControlChannelCodec.framePayload(watchHelloEnc));
+            initCtrl.write(IdsControlChannelCodec.framePayload(setupEnc));
+            List<byte[]> initReplies = new ArrayList<>();
+            for (byte[] seg : watchControl.send(initCtrl.toByteArray())) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                    initReplies.addAll(s.outboundPayloads());
+                }
+            }
+            for (byte[] utunPkt : initReplies) {
+                try (IdsUtunPacketCodec.DecodedPacket pkt = IdsUtunPacketCodec.decode(utunPkt)) {
+                    if (pkt.kind == IdsUtunPacketCodec.Kind.TCP && pkt.sourcePort == 1024 && pkt.destinationPort == 1024) {
+                        try (Ipv6TcpStream.InboundResult inRes = watchControl.accept(pkt.syntheticIpv6Packet())) {
+                            for (byte[] bytes : inRes.deliveredBytes()) {
+                                watchCtrlRawDec.pushRawFrames(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Open Urgent data lane + SocketPair Handshake
+            List<byte[]> initDataOut = establishDataTcpAndSendWatchHandshake(session, watchUrgent, 1150L);
+            decodeSocketPairFromWire(watchUrgent, watchDataDec, initDataOut);
+            assertEquals(1, session.readyDataLaneCount());
+
+            // 3. Watch (_enableOTR=YES) initiates TYPE_OTR_NEGOTIATION (0x0A) for Class C over encrypted TCP 1024!
+            String otrToken = "idsotr-300-0-UTunDelivery_Default_Urgent";
+            byte[] watchStart = watchOtrClassC.createStartPacket();
+            byte[] neg1Wire = IdsUtunSession.encodeOtrNegotiationControlMessage(otrToken, 1L, watchStart);
+            byte[] neg1Enc = watchId.encryptClassD(neg1Wire, phoneId.publicClassD(), rng);
+
+            List<byte[]> phoneNegReplies = new ArrayList<>();
+            List<IdsUtunSession.Event> neg1Events = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.framePayload(neg1Enc))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1250L)) {
+                    phoneNegReplies.addAll(s.outboundPayloads());
+                    neg1Events.addAll(s.events());
+                }
+            }
+            assertTrue("Must emit OTR_NEGOTIATION_RX",
+                    neg1Events.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.OTR_NEGOTIATION_RX
+                            && e.summary().contains("protClass=C(0)")));
+            assertTrue("Must emit OTR_NEGOTIATION_TX (DHKey)",
+                    neg1Events.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.OTR_NEGOTIATION_TX
+                            && e.summary().contains("sent=true")));
+
+            // Extract Phone's encrypted 0x0A (DHKey), feed to Watch -> Watch emits RevealSignature
+            byte[] phoneDhKeyAke = extractDecryptedOtrNegotiationData(
+                    watchControl, watchCtrlRawDec, watchId, phoneId.publicClassD(), phoneNegReplies, otrToken);
+            byte[] watchRevealSig = watchOtrClassC.processNegotiationPacket(phoneDhKeyAke);
+            byte[] neg3Enc = watchId.encryptClassD(
+                    IdsUtunSession.encodeOtrNegotiationControlMessage(otrToken, 1L, watchRevealSig),
+                    phoneId.publicClassD(), rng);
+
+            List<byte[]> phoneSigReplies = new ArrayList<>();
+            List<IdsUtunSession.Event> neg3Events = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.framePayload(neg3Enc))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1300L)) {
+                    phoneSigReplies.addAll(s.outboundPayloads());
+                    neg3Events.addAll(s.events());
+                }
+            }
+            assertTrue("Companion must emit OTR_SESSION_READY after RevealSignature",
+                    neg3Events.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.OTR_SESSION_READY
+                            && e.summary().contains(otrToken)));
+
+            byte[] phoneSigAke = extractDecryptedOtrNegotiationData(
+                    watchControl, watchCtrlRawDec, watchId, phoneId.publicClassD(), phoneSigReplies, otrToken);
+            byte[] done = watchOtrClassC.processNegotiationPacket(phoneSigAke);
+            assertEquals(0, done.length);
+            assertTrue("Watch SecOTR session must be ready", watchOtrClassC.isReady());
+
+            // 4. Companion sends Health Restore -> immediately encrypted under the ready Class C SecOTR session!
+            String queryUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            byte[] queryPayload = "health-restore".getBytes(StandardCharsets.UTF_8);
+            try (IdsUtunSession.StepResult tx = session.sendApplicationData(
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE, queryPayload, queryUuid, true, 1320L)) {
+                List<IdsSocketPairCodec.Message> frames = decodeSocketPairFromWire(
+                        watchUrgent, watchDataDec, tx.outboundPayloads());
+                assertEquals(1, frames.size());
+                IdsSocketPairCodec.UnknownMessage otr = (IdsSocketPairCodec.UnknownMessage) frames.get(0);
+                byte[] body = otr.copyBody();
+                assertEquals("Ready-OTR 0x18 must have enc=1 shouldEnc=1 ver=1 (0xC1)", 0xC1, body[0] & 0xFF);
+                assertEquals("Class C on Urgent lane must encode prio=300 | protClass=0 (Class C)",
+                        0xC0, body[1] & 0xFF);
+                byte[] dec = watchOtrClassC.verifyAndExposeMessage(Arrays.copyOfRange(body, 8, body.length));
+                IdsSocketPairCodec.Message inner = IdsSocketPairCodec.decode(dec);
+                assertTrue(inner instanceof IdsSocketPairCodec.DataMessage);
+                assertArrayEquals(queryPayload, ((IdsSocketPairCodec.DataMessage) inner).payload);
+                inner.destroy();
+            }
+
+            // 5. Watch now sends ENCRYPTED 0x18 AppAck + ENCRYPTED 0x18 DataMessage reply!
+            IdsSocketPairCodec.AppAckMessage watchAppAck = new IdsSocketPairCodec.AppAckMessage(
+                    50L, 1, queryUuid, IdsApplicationRoute.HEALTH_SYNC_SERVICE);
+            byte[] encAppAck = watchOtrClassC.signAndProtectMessage(IdsSocketPairCodec.encodeAppAck(watchAppAck));
+            watchAppAck.destroy();
+            byte[] otrAppAckWire = wrapEncryptedOtr0x18(1, 0, 3, 1, 50L, encAppAck);
+
+            byte[] replyBody = "RestoreFinished".getBytes(StandardCharsets.UTF_8);
+            IdsSocketPairCodec.DataMessage watchReply = new IdsSocketPairCodec.DataMessage(
+                    51L, 1, IdsSocketPairCodec.FLAG_HAS_TOPIC | IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                    queryUuid, UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE, replyBody, null);
+            byte[] encReply = watchOtrClassC.signAndProtectMessage(IdsSocketPairCodec.encodeData(watchReply));
+            watchReply.destroy();
+            byte[] otrReplyWire = wrapEncryptedOtr0x18(1, 0, 3, 1, 51L, encReply);
+
+            ByteArrayOutputStream watchEncryptedBurst = new ByteArrayOutputStream();
+            watchEncryptedBurst.write(otrAppAckWire);
+            watchEncryptedBurst.write(otrReplyWire);
+
+            List<byte[]> phoneDataReplies = new ArrayList<>();
+            List<IdsUtunSession.Event> rxEvents = new ArrayList<>();
+            for (byte[] seg : watchUrgent.send(watchEncryptedBurst.toByteArray())) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1350L)) {
+                    phoneDataReplies.addAll(s.outboundPayloads());
+                    rxEvents.addAll(s.events());
+                }
+            }
+            assertTrue("Must decrypt encrypted AppAck and emit ALLOY_APP_ACK_RX",
+                    rxEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_APP_ACK_RX));
+            IdsUtunSession.InboundAppAck ack = session.pollInboundAppAck();
+            assertNotNull("Encrypted Watch AppAck must be delivered", ack);
+            assertEquals(queryUuid, ack.peerResponseIdentifier());
+            try (IdsUtunSession.InboundAppMessage reply = session.pollInboundAppMessage()) {
+                assertNotNull("Encrypted Watch DataMessage reply must be delivered", reply);
+                assertEquals(IdsApplicationRoute.HEALTH_SYNC_SERVICE, reply.topic());
+                assertArrayEquals(replyBody, reply.copyPayload());
+            }
+
+            // Verify Phone's outbound frames: transport ACKs (0x01) are enc=false, while AppAck (0x07) is enc=true and decrypts on Watch!
+            List<IdsSocketPairCodec.Message> phoneOutFrames =
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, phoneDataReplies);
+            int plainAckCount = 0;
+            int encAppAckCount = 0;
+            for (IdsSocketPairCodec.Message m : phoneOutFrames) {
+                IdsSocketPairCodec.UnknownMessage otr = (IdsSocketPairCodec.UnknownMessage) m;
+                byte[] body = otr.copyBody();
+                boolean enc = ((body[0] & 0x80) != 0);
+                byte[] pay = Arrays.copyOfRange(body, 8, body.length);
+                if (!enc) {
+                    IdsSocketPairCodec.Message inner = IdsSocketPairCodec.decode(pay);
+                    assertTrue("Plaintext outbound frame after OTR ready must only be transport Ack",
+                            inner instanceof IdsSocketPairCodec.AckMessage);
+                    plainAckCount++;
+                    inner.destroy();
+                } else {
+                    byte[] dec = watchOtrClassC.verifyAndExposeMessage(pay);
+                    IdsSocketPairCodec.Message inner = IdsSocketPairCodec.decode(dec);
+                    assertTrue("Encrypted outbound AppAck must decrypt on Watch",
+                            inner instanceof IdsSocketPairCodec.AppAckMessage);
+                    encAppAckCount++;
+                    inner.destroy();
+                }
+            }
+            assertTrue("Must send plaintext transport ACKs", plainAckCount >= 2);
+            assertEquals("Must send encrypted AppAck back to Watch", 1, encAppAckCount);
+
+            // 6. Subsequent Companion outbound operational send is also encrypted under SecOTR and decrypts cleanly on Watch!
+            byte[] scanPayload = "health-changes-pull".getBytes(StandardCharsets.UTF_8);
+            try (IdsUtunSession.StepResult tx2 = session.sendApplicationData(
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE, scanPayload, null, true, 1400L)) {
+                List<IdsSocketPairCodec.Message> tx2Frames =
+                        decodeSocketPairFromWire(watchUrgent, watchDataDec, tx2.outboundPayloads());
+                assertEquals(1, tx2Frames.size());
+                IdsSocketPairCodec.UnknownMessage otr = (IdsSocketPairCodec.UnknownMessage) tx2Frames.get(0);
+                byte[] body = otr.copyBody();
+                assertEquals("Post-OTR outbound 0x18 must have enc=1 shouldEnc=1 ver=1 (0xC1)", 0xC1, body[0] & 0xFF);
+                assertEquals("Class C Urgent prio=300 | protClass=0", 0xC0, body[1] & 0xFF);
+                byte[] dec = watchOtrClassC.verifyAndExposeMessage(Arrays.copyOfRange(body, 8, body.length));
+                IdsSocketPairCodec.Message inner = IdsSocketPairCodec.decode(dec);
+                assertTrue(inner instanceof IdsSocketPairCodec.DataMessage);
+                assertArrayEquals(scanPayload, ((IdsSocketPairCodec.DataMessage) inner).payload);
+                inner.destroy();
+            }
+        }
+    }
+
+    @Test
+    public void staleWatchEncryptedOtrFrameTriggersCompanionInitiatedRenegotiation() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng),
+                     watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(),
+                     true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 9300L);
+             Ipv6TcpStream watchUrgent = Ipv6TcpStream.active(zero, zero, 4400, 1025, 9400L);
+             IdsControlChannelCodec.StreamDecoder watchCtrlRawDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchDataDec = new IdsSocketPairCodec.StreamDecoder();
+             IdsSecOtrSession watchStaleOtrD = new IdsSecOtrSession(
+                     rng,
+                     new IdsSecOtrSession.LocalIdentitySigner() {
+                         @Override public byte[] copyLocalSigningPoint65() {
+                             return watchId.copyOtrSigningPoint65(IdsControlChannelCrypto.PROTECTION_CLASS_D);
+                         }
+                         @Override public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                             return watchId.signOtrAkeHash(IdsControlChannelCrypto.PROTECTION_CLASS_D, mbHash32, rng);
+                         }
+                     },
+                     IdsSecOtrSession.extractSigningPointFromSecMpPublicIdentity(phoneId.publicClassD()),
+                     true);
+             IdsSecOtrSession discardedPhoneOtrD = new IdsSecOtrSession(
+                     rng,
+                     new IdsSecOtrSession.LocalIdentitySigner() {
+                         @Override public byte[] copyLocalSigningPoint65() {
+                             return phoneId.copyOtrSigningPoint65(IdsControlChannelCrypto.PROTECTION_CLASS_D);
+                         }
+                         @Override public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                             return phoneId.signOtrAkeHash(IdsControlChannelCrypto.PROTECTION_CLASS_D, mbHash32, rng);
+                         }
+                     },
+                     IdsSecOtrSession.extractSigningPointFromSecMpPublicIdentity(watchId.publicClassD()),
+                     true)) {
+
+            // Pre-establish a stale Watch Class-D OTR session (simulating persisted IDSOTRKeyStorage)
+            byte[] a1 = watchStaleOtrD.createStartPacket();
+            byte[] a2 = discardedPhoneOtrD.processNegotiationPacket(a1);
+            byte[] a3 = watchStaleOtrD.processNegotiationPacket(a2);
+            byte[] a4 = discardedPhoneOtrD.processNegotiationPacket(a3);
+            watchStaleOtrD.processNegotiationPacket(a4);
+            assertTrue(watchStaleOtrD.isReady());
+
+            // Bring up encrypted TCP 1024 + Urgent data lane
+            byte[] syn = IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(watchControl.startActiveOpen());
+            List<byte[]> synAck;
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(syn, 1050L)) {
+                synAck = s.outboundPayloads();
+            }
+            for (byte[] ack : feedWireToPeerTcp(watchControl, synAck)) {
+                try (IdsUtunSession.StepResult ignored = session.acceptIdsBtLinkPayload(ack, 1060L)) { }
+            }
+            IdsControlChannelCodec.HelloMessage watchHello = new IdsControlChannelCodec.HelloMessage(
+                    "5", "Watch OS", "5.3", "16U569", "Watch3,4",
+                    12L, 0L, 12L, UUID.randomUUID(), UUID.randomUUID(), 0xFFL, 7);
+            byte[] watchHelloEnc = watchId.encryptClassD(
+                    IdsControlChannelCodec.encodePayload(watchHello), phoneId.publicClassD(), rng);
+            watchHello.destroy();
+            IdsControlChannelCodec.SetupChannelMessage setup = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                    IdsControlChannelCodec.PROTOCOL_TCP,
+                    4400, 0, UUID.randomUUID().toString(), null,
+                    "localdelivery", "localdelivery",
+                    "UTunDelivery-Default-Urgent", null);
+            byte[] setupEnc = watchId.encryptClassD(IdsControlChannelCodec.encodePayload(setup), phoneId.publicClassD(), rng);
+            setup.destroy();
+            ByteArrayOutputStream initCtrl = new ByteArrayOutputStream();
+            initCtrl.write(IdsControlChannelCodec.framePayload(watchHelloEnc));
+            initCtrl.write(IdsControlChannelCodec.framePayload(setupEnc));
+            List<byte[]> initReplies = new ArrayList<>();
+            for (byte[] seg : watchControl.send(initCtrl.toByteArray())) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                    initReplies.addAll(s.outboundPayloads());
+                }
+            }
+            for (byte[] utunPkt : initReplies) {
+                try (IdsUtunPacketCodec.DecodedPacket pkt = IdsUtunPacketCodec.decode(utunPkt)) {
+                    if (pkt.kind == IdsUtunPacketCodec.Kind.TCP && pkt.sourcePort == 1024 && pkt.destinationPort == 1024) {
+                        try (Ipv6TcpStream.InboundResult inRes = watchControl.accept(pkt.syntheticIpv6Packet())) {
+                            for (byte[] bytes : inRes.deliveredBytes()) {
+                                watchCtrlRawDec.pushRawFrames(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+            List<byte[]> initDataOut = establishDataTcpAndSendWatchHandshake(session, watchUrgent, 1150L);
+            decodeSocketPairFromWire(watchUrgent, watchDataDec, initDataOut);
+            assertEquals(1, session.readyDataLaneCount());
+
+            // Watch sends stale encrypted 0x18 Class-D frame -> Companion must initiate 0x0A DHCommit!
+            byte[] staleWire = wrapEncryptedOtr0x18(1, 2, 3, 1, 70L,
+                    watchStaleOtrD.signAndProtectMessage(IdsSocketPairCodec.encodeKeepAlive()));
+            List<byte[]> renegStartPkts = new ArrayList<>();
+            List<IdsUtunSession.Event> staleEvents = new ArrayList<>();
+            for (byte[] seg : watchUrgent.send(staleWire)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1250L)) {
+                    renegStartPkts.addAll(s.outboundPayloads());
+                    staleEvents.addAll(s.events());
+                }
+            }
+            assertTrue("Companion must initiate OTR_NEGOTIATION_TX on unknown encrypted 0x18",
+                    staleEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.OTR_NEGOTIATION_TX
+                            && e.summary().contains("idsotr-300-2-UTunDelivery_Default_Urgent")));
+
+            String expectedToken = "idsotr-300-2-UTunDelivery_Default_Urgent";
+            byte[] compStartAke = extractDecryptedOtrNegotiationData(
+                    watchControl, watchCtrlRawDec, watchId, phoneId.publicClassD(), renegStartPkts, expectedToken);
+            // Watch feeds Companion's DHCommit into its existing kDone session -> resets & sends DHKey!
+            byte[] watchDhKey = watchStaleOtrD.processNegotiationPacket(compStartAke);
+            byte[] encDhKey = watchId.encryptClassD(
+                    IdsUtunSession.encodeOtrNegotiationControlMessage(expectedToken, 1L, watchDhKey),
+                    phoneId.publicClassD(), rng);
+            List<byte[]> compRevealPkts = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.framePayload(encDhKey))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1300L)) {
+                    compRevealPkts.addAll(s.outboundPayloads());
+                }
+            }
+            byte[] compRevealAke = extractDecryptedOtrNegotiationData(
+                    watchControl, watchCtrlRawDec, watchId, phoneId.publicClassD(), compRevealPkts, expectedToken);
+            byte[] watchSig = watchStaleOtrD.processNegotiationPacket(compRevealAke);
+            assertTrue(watchStaleOtrD.isReady());
+
+            byte[] encSig = watchId.encryptClassD(
+                    IdsUtunSession.encodeOtrNegotiationControlMessage(expectedToken, 1L, watchSig),
+                    phoneId.publicClassD(), rng);
+            List<IdsUtunSession.Event> finalEvents = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.framePayload(encSig))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1350L)) {
+                    finalEvents.addAll(s.events());
+                }
+            }
+            assertTrue("Companion must finish initiator AKE and emit OTR_SESSION_READY",
+                    finalEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.OTR_SESSION_READY));
+
+            // Watch sends encrypted NSS Device About reply (pbType=6) -> Companion decrypts and delivers!
+            byte[] aboutBytes = "about-watch34".getBytes(StandardCharsets.UTF_8);
+            IdsSocketPairCodec.ProtobufMessage aboutPb = new IdsSocketPairCodec.ProtobufMessage(
+                    71L, 1, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    "com.apple.private.alloy.systemsettings", 6, true, aboutBytes, null);
+            byte[] encAbout = watchStaleOtrD.signAndProtectMessage(IdsSocketPairCodec.encodeProtobuf(aboutPb));
+            aboutPb.destroy();
+            for (byte[] seg : watchUrgent.send(wrapEncryptedOtr0x18(1, 2, 3, 1, 71L, encAbout))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1400L)) {
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, s.outboundPayloads());
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage about = session.pollInboundAppMessage()) {
+                assertNotNull("Encrypted NSS Device About reply must be delivered after re-negotiation", about);
+                assertEquals("com.apple.private.alloy.systemsettings", about.topic());
+                assertEquals(6, about.protobufType());
+                assertArrayEquals(aboutBytes, about.copyPayload());
+            }
+        }
+    }
+
+    private static byte[] wrapEncryptedOtr0x18(
+            int version, int protectionClass, int priorityCode, int streamId, long seq, byte[] encryptedPayload) {
+        int bodyLen = 8 + encryptedPayload.length;
+        byte[] out = new byte[5 + bodyLen];
+        out[0] = 0x18;
+        out[1] = (byte) ((bodyLen >>> 24) & 0xFF);
+        out[2] = (byte) ((bodyLen >>> 16) & 0xFF);
+        out[3] = (byte) ((bodyLen >>> 8) & 0xFF);
+        out[4] = (byte) (bodyLen & 0xFF);
+        out[5] = (byte) ((version & 0x0F) | 0xC0);
+        out[6] = (byte) ((protectionClass & 0x03) | ((priorityCode & 0x03) << 6));
+        out[7] = (byte) ((streamId >>> 8) & 0xFF);
+        out[8] = (byte) (streamId & 0xFF);
+        out[9] = (byte) ((seq >>> 24) & 0xFF);
+        out[10] = (byte) ((seq >>> 16) & 0xFF);
+        out[11] = (byte) ((seq >>> 8) & 0xFF);
+        out[12] = (byte) (seq & 0xFF);
+        System.arraycopy(encryptedPayload, 0, out, 13, encryptedPayload.length);
+        return out;
+    }
+
+    private static byte[] extractDecryptedOtrNegotiationData(
+            Ipv6TcpStream watchControl,
+            IdsControlChannelCodec.StreamDecoder watchCtrlRawDec,
+            IdsMessageProtectionIdentity watchId,
+            byte[] phoneClassDPub,
+            List<byte[]> phoneUtunPkts,
+            String expectedToken) throws Exception {
+        for (byte[] utunPkt : phoneUtunPkts) {
+            try (IdsUtunPacketCodec.DecodedPacket pkt = IdsUtunPacketCodec.decode(utunPkt)) {
+                if (pkt.kind == IdsUtunPacketCodec.Kind.TCP && pkt.sourcePort == 1024 && pkt.destinationPort == 1024) {
+                    try (Ipv6TcpStream.InboundResult inRes = watchControl.accept(pkt.syntheticIpv6Packet())) {
+                        for (byte[] bytes : inRes.deliveredBytes()) {
+                            for (byte[] encFrame : watchCtrlRawDec.pushRawFrames(bytes)) {
+                                byte[] plain = watchId.decryptClassD(encFrame, phoneClassDPub);
+                                if (plain.length >= 10 && (plain[0] & 0xFF) == IdsControlChannelCodec.TYPE_OTR_NEGOTIATION) {
+                                    assertEquals(1, plain[1] & 0xFF);
+                                    int tokLen = ((plain[2] & 0xFF) << 8) | (plain[3] & 0xFF);
+                                    String tok = new String(plain, 4, tokLen, StandardCharsets.UTF_8);
+                                    assertEquals(expectedToken, tok);
+                                    int dataLen = ((plain[4 + tokLen + 4] & 0xFF) << 8) | (plain[4 + tokLen + 5] & 0xFF);
+                                    return Arrays.copyOfRange(plain, 4 + tokLen + 6, 4 + tokLen + 6 + dataLen);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        throw new AssertionError("No encrypted TYPE_OTR_NEGOTIATION (0x0A) frame found for token=" + expectedToken);
+    }
+
+    @Test
+    public void companionOperationalSendBeforeOtrReadyQueuesInitiatesNegotiationAndFlushesEncrypted() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng),
+                     watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(),
+                     true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 9500L);
+             Ipv6TcpStream watchUrgent = Ipv6TcpStream.active(zero, zero, 4500, 1025, 9600L);
+             IdsControlChannelCodec.StreamDecoder watchCtrlRawDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchDataDec = new IdsSocketPairCodec.StreamDecoder();
+             IdsSecOtrSession watchOtrClassC = new IdsSecOtrSession(
+                     rng,
+                     new IdsSecOtrSession.LocalIdentitySigner() {
+                         @Override public byte[] copyLocalSigningPoint65() {
+                             return watchId.copyOtrSigningPoint65(IdsControlChannelCrypto.PROTECTION_CLASS_C);
+                         }
+                         @Override public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                             return watchId.signOtrAkeHash(IdsControlChannelCrypto.PROTECTION_CLASS_C, mbHash32, rng);
+                         }
+                     },
+                     IdsSecOtrSession.extractSigningPointFromSecMpPublicIdentity(phoneId.publicClassC()),
+                     true)) {
+
+            // 1. Encrypted watchOS 5.3 control channel + unified Urgent lane
+            byte[] syn = watchControl.startActiveOpen();
+            try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(syn), 1010L)) {
+                for (byte[] p : s.outboundPayloads()) {
+                    try (IdsUtunPacketCodec.DecodedPacket pkt = IdsUtunPacketCodec.decode(p);
+                         Ipv6TcpStream.InboundResult inRes = watchControl.accept(pkt.syntheticIpv6Packet())) {
+                        for (byte[] ack : inRes.outboundPackets()) {
+                            session.acceptIdsBtLinkPayload(
+                                    IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(ack), 1020L).close();
+                        }
+                    }
+                }
+            }
+            IdsControlChannelCodec.HelloMessage watchHello = new IdsControlChannelCodec.HelloMessage(
+                    "5", "Watch OS", "5.3", "16U569", "Watch3,4",
+                    12L, 0L, 12L, UUID.randomUUID(), UUID.randomUUID(), 0xFFL, 7);
+            byte[] helloEnc = watchId.encryptClassD(IdsControlChannelCodec.encodePayload(watchHello), phoneId.publicClassD(), rng);
+            watchHello.destroy();
+            IdsControlChannelCodec.SetupChannelMessage setupUrgent = new IdsControlChannelCodec.SetupChannelMessage(
+                    IdsControlChannelCodec.TYPE_SETUP_CHANNEL, IdsControlChannelCodec.PROTOCOL_TCP,
+                    4500, 0, UUID.randomUUID().toString(), null,
+                    "localdelivery", "localdelivery",
+                    "UTunDelivery-Default-Urgent", null);
+            byte[] setupEnc = watchId.encryptClassD(IdsControlChannelCodec.encodePayload(setupUrgent), phoneId.publicClassD(), rng);
+            setupUrgent.destroy();
+            List<byte[]> initCtrlOut = new ArrayList<>();
+            for (byte[] frame : new byte[][]{
+                    IdsControlChannelCodec.framePayload(helloEnc),
+                    IdsControlChannelCodec.framePayload(setupEnc)}) {
+                for (byte[] seg : watchControl.send(frame)) {
+                    try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                            IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1100L)) {
+                        initCtrlOut.addAll(s.outboundPayloads());
+                    }
+                }
+            }
+            for (byte[] utunPkt : initCtrlOut) {
+                try (IdsUtunPacketCodec.DecodedPacket pkt = IdsUtunPacketCodec.decode(utunPkt)) {
+                    if (pkt.kind == IdsUtunPacketCodec.Kind.TCP && pkt.sourcePort == 1024 && pkt.destinationPort == 1024) {
+                        try (Ipv6TcpStream.InboundResult inRes = watchControl.accept(pkt.syntheticIpv6Packet())) {
+                            for (byte[] bytes : inRes.deliveredBytes()) {
+                                watchCtrlRawDec.pushRawFrames(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+            List<byte[]> initDataOut = establishDataTcpAndSendWatchHandshake(session, watchUrgent, 1150L);
+            decodeSocketPairFromWire(watchUrgent, watchDataDec, initDataOut);
+
+            // 2. Companion sends two Class C messages (Health Restore DataMessage + SockPuppet ProtobufMessage) BEFORE Watch initiates OTR!
+            String otrToken = "idsotr-300-0-UTunDelivery_Default_Urgent";
+            byte[] healthBody = "health-restore-payload".getBytes(StandardCharsets.UTF_8);
+            byte[] spBody = "sockpuppet-ping".getBytes(StandardCharsets.UTF_8);
+            List<byte[]> ctrlInitBurst = new ArrayList<>();
+            List<IdsUtunSession.Event> sendEvents = new ArrayList<>();
+            try (IdsUtunSession.StepResult tx1 = session.sendApplicationData(
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE, healthBody,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT), true, 1200L)) {
+                ctrlInitBurst.addAll(tx1.outboundPayloads());
+                sendEvents.addAll(tx1.events());
+            }
+            try (IdsUtunSession.StepResult tx2 = session.sendApplicationProtobuf(
+                    "com.apple.private.alloy.sockpuppet", 1,
+                    false, spBody, UUID.randomUUID().toString().toUpperCase(Locale.ROOT), true, 1210L)) {
+                ctrlInitBurst.addAll(tx2.outboundPayloads());
+                sendEvents.addAll(tx2.events());
+            }
+
+            // ZERO plaintext operational data frames may leak onto watchUrgent before AKE completes!
+            List<IdsSocketPairCodec.Message> prematureData = decodeSocketPairFromWire(watchUrgent, watchDataDec, ctrlInitBurst);
+            assertTrue("Operational sends must queue until SecOTR is ready instead of leaking enc=false",
+                    prematureData.isEmpty());
+            assertTrue("Must mark ALLOY_MESSAGE_TX as otrQueued=true",
+                    sendEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                            && e.summary().contains("otrQueued=true")));
+            assertEquals("Must send exactly one initial 0x0A DH-Commit (rate-limited across back-to-back sends)",
+                    1L, sendEvents.stream().filter(e -> e.kind() == IdsUtunSession.EventKind.OTR_NEGOTIATION_TX).count());
+
+            // 3. Watch completes Companion-initiated 4-message AKE over encrypted TCP 1024!
+            byte[] phoneDhCommit = extractDecryptedOtrNegotiationData(
+                    watchControl, watchCtrlRawDec, watchId, phoneId.publicClassD(), ctrlInitBurst, otrToken);
+            assertEquals(IdsSecOtrSession.MSG_DH_COMMIT, phoneDhCommit[2] & 0xFF);
+            byte[] watchDhKey = watchOtrClassC.processNegotiationPacket(phoneDhCommit);
+            byte[] neg2Enc = watchId.encryptClassD(
+                    IdsUtunSession.encodeOtrNegotiationControlMessage(otrToken, 1L, watchDhKey),
+                    phoneId.publicClassD(), rng);
+            List<byte[]> phoneRevealBurst = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.framePayload(neg2Enc))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1250L)) {
+                    phoneRevealBurst.addAll(s.outboundPayloads());
+                }
+            }
+            byte[] phoneRevealSig = extractDecryptedOtrNegotiationData(
+                    watchControl, watchCtrlRawDec, watchId, phoneId.publicClassD(), phoneRevealBurst, otrToken);
+            assertEquals(IdsSecOtrSession.MSG_REVEAL_SIGNATURE, phoneRevealSig[2] & 0xFF);
+            byte[] watchSig = watchOtrClassC.processNegotiationPacket(phoneRevealSig);
+            assertTrue("Watch SecOTR must be ready after sending Signature", watchOtrClassC.isReady());
+
+            byte[] neg4Enc = watchId.encryptClassD(
+                    IdsUtunSession.encodeOtrNegotiationControlMessage(otrToken, 1L, watchSig),
+                    phoneId.publicClassD(), rng);
+            List<byte[]> flushBurst = new ArrayList<>();
+            List<IdsUtunSession.Event> readyEvents = new ArrayList<>();
+            for (byte[] seg : watchControl.send(IdsControlChannelCodec.framePayload(neg4Enc))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1300L)) {
+                    flushBurst.addAll(s.outboundPayloads());
+                    readyEvents.addAll(s.events());
+                }
+            }
+            assertTrue("Companion must emit OTR_SESSION_READY with flushedQueued=2",
+                    readyEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.OTR_SESSION_READY
+                            && e.summary().contains("flushedQueued=2")));
+
+            // 4. Both queued frames MUST flush immediately as encrypted 0x18 (0xC1, protClass=0 Class C) and decrypt on Watch!
+            List<IdsSocketPairCodec.Message> flushedFrames = decodeSocketPairFromWire(watchUrgent, watchDataDec, flushBurst);
+            assertEquals("Both queued operational frames must flush immediately on OTR_SESSION_READY",
+                    2, flushedFrames.size());
+            IdsSocketPairCodec.UnknownMessage otr0 = (IdsSocketPairCodec.UnknownMessage) flushedFrames.get(0);
+            byte[] body0 = otr0.copyBody();
+            assertEquals(0xC1, body0[0] & 0xFF);
+            assertEquals(0xC0, body0[1] & 0xFF);
+            IdsSocketPairCodec.Message inner0 = IdsSocketPairCodec.decode(
+                    watchOtrClassC.verifyAndExposeMessage(Arrays.copyOfRange(body0, 8, body0.length)));
+            assertTrue(inner0 instanceof IdsSocketPairCodec.DataMessage);
+            assertArrayEquals(healthBody, ((IdsSocketPairCodec.DataMessage) inner0).payload);
+            inner0.destroy();
+
+            IdsSocketPairCodec.UnknownMessage otr1 = (IdsSocketPairCodec.UnknownMessage) flushedFrames.get(1);
+            byte[] body1 = otr1.copyBody();
+            assertEquals(0xC1, body1[0] & 0xFF);
+            assertEquals(0xC0, body1[1] & 0xFF);
+            IdsSocketPairCodec.Message inner1 = IdsSocketPairCodec.decode(
+                    watchOtrClassC.verifyAndExposeMessage(Arrays.copyOfRange(body1, 8, body1.length)));
+            assertTrue(inner1 instanceof IdsSocketPairCodec.ProtobufMessage);
+            assertArrayEquals(spBody, ((IdsSocketPairCodec.ProtobufMessage) inner1).payload);
+            inner1.destroy();
+        }
+    }
+
     private static IdsControlChannelCrypto controlCryptoFor(
             IdsMessageProtectionIdentity identity, SecureRandom rng) {
         return new IdsControlChannelCrypto() {
@@ -3491,6 +4117,16 @@ public final class IdsUtunSessionTest {
             @Override
             public byte[] decryptControlMessageUnverified(byte[] encrypted) throws Exception {
                 return identity.decryptClassDWithoutPeerKey(encrypted);
+            }
+
+            @Override
+            public byte[] copyLocalOtrSigningPoint(int wireProtectionClass) {
+                return identity.copyOtrSigningPoint65(wireProtectionClass);
+            }
+
+            @Override
+            public byte[] signOtrAkeHash(int wireProtectionClass, byte[] mbHash32) throws Exception {
+                return identity.signOtrAkeHash(wireProtectionClass, mbHash32, rng);
             }
         };
     }

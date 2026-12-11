@@ -134,6 +134,9 @@ public final class LinuxHealthControllerTest {
             // 5. Verify Legacy S2 watchOS 5.3 (Watch3,4 / 16U569) end-to-end Health Restore (protoVer=10)
             //    -> Changes pull -> timestamped Heart Rate sample ingestion into health-latest.json
             verifyLegacyWatchOs53EndToEndHeartRateSync();
+
+            // 6. Verify Restore 60s deadline expiry transitions state to EXPIRED and unblocks manual Sync retry
+            verifyRestoreDeadlineExpiryAndManualRetry();
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
@@ -328,6 +331,134 @@ public final class LinuxHealthControllerTest {
                 assertContains(snapJson, ",\"v\":78}");
                 assertContains(snapJson, "\"HKQuantityTypeIdentifierHeartRate\":{\"value\":78.00,\"unit\":\"bpm\",\"timestampMs\":");
                 assertNotContains(snapJson, hrUuid.toString());
+            }
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
+    }
+
+    private static void verifyRestoreDeadlineExpiryAndManualRetry() throws Exception {
+        Path root = Files.createTempDirectory("watch-health-restore-expiry-");
+        SecureRandom rng = new SecureRandom();
+        try (IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng)) {
+            LinuxSecretStore secrets = new LinuxSecretStore(root.resolve("identity"));
+            LinuxIdentityStore idStore = new LinuxIdentityStore(secrets, rng);
+            byte[] localBundle = idStore.idsPublicBundle();
+            String localIdsUuid = IdsMessageProtectionIdentity.publicBundleIdentifier(localBundle);
+            UUID peerIdsUuid = UUID.randomUUID();
+            UUID nrUuid = UUID.randomUUID();
+            UUID epoch = UUID.randomUUID();
+            byte[] localAddr = new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC1};
+            byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC9};
+            byte[] ltk = new byte[16], irk = new byte[16], csrk = new byte[16], genUuid = new byte[16];
+            rng.nextBytes(ltk);
+            rng.nextBytes(irk);
+            rng.nextBytes(csrk);
+            rng.nextBytes(genUuid);
+            byte[] bond = BluetoothBondSecretRecord.encode(
+                    1, localAddr, 1, peerAddr, 1, peerAddr, ltk, irk, csrk, 16);
+            byte[] ext = LegacyIdsPeerKeysCodec.encode(
+                    watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(), peerIdsUuid.toString());
+            PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                    genUuid,
+                    PairingStrategyId.SEQUENTIAL_S2,
+                    IdsLinkKind.IDS_BT_LINK,
+                    bond,
+                    true,
+                    0,
+                    new byte[8],
+                    "Apple Watch",
+                    "16U569",
+                    "Watch3,4",
+                    UUID.randomUUID().toString(),
+                    nrUuid.toString(),
+                    localIdsUuid,
+                    ext);
+            PairingSessionRecord rec = base.withLegacyProgress(
+                    PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                    IdsLinkKind.IDS_BT_LINK,
+                    "Watch3,4",
+                    "16U569",
+                    ext);
+            UUID pairUuid = UUID.fromString(OperationalSessionPolicy.pairingId(rec));
+            try {
+                secrets.store("pairing.sealed", rec.serialize());
+            } finally {
+                base.destroy();
+                rec.destroy();
+                Arrays.fill(ltk, (byte) 0);
+                Arrays.fill(irk, (byte) 0);
+                Arrays.fill(csrk, (byte) 0);
+                Arrays.fill(bond, (byte) 0);
+                Arrays.fill(ext, (byte) 0);
+            }
+
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(16);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(root, secrets, idStore, outbound, stop)) {
+                controller.setRestoreTimeoutMsForTest(120L);
+                byte[] peerFrame;
+                try (var peerIdent = new HealthPeerIdentityCodec.Identity(
+                        pairUuid, epoch, UUID.fromString(localIdsUuid), peerIdsUuid, watchId.publicClassA())) {
+                    peerFrame = HealthPeerIdentityCodec.encode(peerIdent);
+                }
+                byte[] regFrame = HealthRegistryObservationCodec.encode(new HealthRegistryObservationCodec.Observation(
+                        pairUuid, epoch, UUID.fromString(localIdsUuid), peerIdsUuid, "Watch3,4", "16U569", null));
+
+                controller.handleLine(HealthPeerIdentityCodec.PREFIX
+                        + BridgeBase64.encodeToString(peerFrame, BridgeBase64.NO_WRAP));
+                controller.handleLine(HealthRegistryObservationCodec.PREFIX
+                        + BridgeBase64.encodeToString(regFrame, BridgeBase64.NO_WRAP));
+                controller.awaitIdleForTest();
+
+                // 1. First Restore queued
+                UUID firstRestoreMsg = null;
+                ProtocolHost.OutboundAppMessage polled;
+                while ((polled = outbound.poll()) != null) {
+                    if (polled.health != null) firstRestoreMsg = polled.health.message();
+                }
+                if (firstRestoreMsg == null) {
+                    throw new AssertionError("Initial Restore must be queued");
+                }
+
+                // 2. Immediate manual Sync BEFORE deadline must NOT send duplicate Restore
+                controller.triggerPull();
+                controller.awaitIdleForTest();
+                while ((polled = outbound.poll()) != null) {
+                    if (polled.health != null) {
+                        throw new AssertionError("Manual Sync before deadline must NOT duplicate pending Restore");
+                    }
+                }
+
+                // 3. Wait past the 120ms test deadline so the scheduled expiry fires -> restorePhase == EXPIRED
+                long waitStart = System.nanoTime();
+                String expiredSnap = "";
+                while ((System.nanoTime() - waitStart) < 2_000_000_000L) {
+                    controller.awaitIdleForTest();
+                    expiredSnap = Files.readString(root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                    if (expiredSnap.contains("\"restorePhase\":\"EXPIRED\"")) {
+                        break;
+                    }
+                    Thread.sleep(25L);
+                }
+                assertContains(expiredSnap, "\"restorePhase\":\"EXPIRED\"");
+                assertContains(expiredSnap, "\"lastEvent\":\"RESTORE_EXPIRED\"");
+
+                // 4. Manual Sync AFTER expiry MUST prepareRetry and queue a brand-new Restore message
+                controller.triggerPull();
+                controller.awaitIdleForTest();
+                UUID retryRestoreMsg = null;
+                while ((polled = outbound.poll()) != null) {
+                    if (polled.health != null) retryRestoreMsg = polled.health.message();
+                }
+                if (retryRestoreMsg == null) {
+                    throw new AssertionError("Manual Sync after Restore expiry must queue a retry Restore");
+                }
+                if (retryRestoreMsg.equals(firstRestoreMsg)) {
+                    throw new AssertionError("Retry Restore must use a fresh message UUID");
+                }
             }
         } finally {
             try (var paths = Files.walk(root)) {

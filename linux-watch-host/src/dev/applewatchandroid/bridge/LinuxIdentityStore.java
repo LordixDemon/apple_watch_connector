@@ -129,6 +129,20 @@ final class LinuxIdentityStore {
         } finally { Arrays.fill(record, (byte) 0); }
     }
 
+    byte[] copyLocalOtrSigningPoint(int wireProtectionClass) throws Exception {
+        byte[] record = secrets.load(IDS_RECORD);
+        try (IdsMessageProtectionIdentity identity = openIdsIdentity(record)) {
+            return identity.copyOtrSigningPoint65(wireProtectionClass);
+        } finally { Arrays.fill(record, (byte) 0); }
+    }
+
+    byte[] signOtrAkeHash(int wireProtectionClass, byte[] mbHash32) throws Exception {
+        byte[] record = secrets.load(IDS_RECORD);
+        try (IdsMessageProtectionIdentity identity = openIdsIdentity(record)) {
+            return identity.signOtrAkeHash(wireProtectionClass, mbHash32, random);
+        } finally { Arrays.fill(record, (byte) 0); }
+    }
+
     IdsControlChannelCrypto controlChannelCrypto() {
         return new IdsControlChannelCrypto() {
             @Override
@@ -144,6 +158,16 @@ final class LinuxIdentityStore {
             @Override
             public byte[] decryptControlMessageUnverified(byte[] encrypted) throws Exception {
                 return decryptControlChannelUnverified(encrypted);
+            }
+
+            @Override
+            public byte[] copyLocalOtrSigningPoint(int wireProtectionClass) throws Exception {
+                return LinuxIdentityStore.this.copyLocalOtrSigningPoint(wireProtectionClass);
+            }
+
+            @Override
+            public byte[] signOtrAkeHash(int wireProtectionClass, byte[] mbHash32) throws Exception {
+                return LinuxIdentityStore.this.signOtrAkeHash(wireProtectionClass, mbHash32);
             }
         };
     }

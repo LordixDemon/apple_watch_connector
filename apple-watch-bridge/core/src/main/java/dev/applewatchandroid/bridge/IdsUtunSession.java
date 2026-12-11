@@ -71,6 +71,8 @@ public final class IdsUtunSession implements AutoCloseable {
     private static final int SOCKETPAIR_CMD_ENCRYPTED = 0x05;
     private static final int SOCKETPAIR_CMD_OTR_ENCRYPTED = 0x17;
     private static final int SOCKETPAIR_CMD_OTR = 0x18;
+    private static final int OTR_CONTROL_MESSAGE_VERSION = 1;
+    private static final long OTR_RENEGOTIATION_COOLDOWN_MS = 2_000L;
     private static final int SOCKETPAIR_CMD_ERROR = 0x26;
     private static final long HELLO_CAP_BASELINE = 0x08DL;
     private static final long HELLO_CAP_LEGACY_V5_DEFAULT = 0x2FFL;
@@ -275,6 +277,10 @@ public final class IdsUtunSession implements AutoCloseable {
         STAGE3_PAIRED_SYNC_COMPLETE,
         STAGE3_IS_SETUP_OBSERVED,
         SOCKETPAIR_OTR_RX,
+        OTR_NEGOTIATION_RX,
+        OTR_NEGOTIATION_TX,
+        OTR_SESSION_READY,
+        OTR_CRYPTO_ERROR,
         SOCKETPAIR_UNKNOWN_RX,
         ALLOY_MESSAGE_RX,
         ALLOY_MESSAGE_TX,
@@ -454,6 +460,74 @@ public final class IdsUtunSession implements AutoCloseable {
     private record OutboundOperationalMeta(String topic, String kind, String protClass, String corr) {
     }
 
+    private static final int MAX_PENDING_OTR_FRAMES_PER_TOKEN = 64;
+
+    private static final class PendingOtrTx implements AutoCloseable {
+        final DataLane lane;
+        final int protectionClass;
+        final int priorityCode;
+        final int streamId;
+        final long sequence;
+        final byte[] payload;
+
+        PendingOtrTx(
+                DataLane lane,
+                int protectionClass,
+                int priorityCode,
+                int streamId,
+                long sequence,
+                byte[] payload) {
+            this.lane = lane;
+            this.protectionClass = protectionClass;
+            this.priorityCode = priorityCode;
+            this.streamId = streamId;
+            this.sequence = sequence;
+            this.payload = payload.clone();
+        }
+
+        @Override
+        public void close() {
+            Arrays.fill(payload, (byte) 0);
+        }
+    }
+
+    private static final class OtrSessionEntry implements AutoCloseable {
+        final String token;
+        final int protectionClass;
+        final int priority;
+        final IdsSecOtrSession session;
+        final ArrayDeque<PendingOtrTx> pendingOutbound = new ArrayDeque<>();
+        long negotiationCount;
+        long lastInitiatedAtMs = Long.MIN_VALUE;
+        long lastNegotiationRxAtMs = Long.MIN_VALUE;
+
+        OtrSessionEntry(String token, int protectionClass, int priority, IdsSecOtrSession session) {
+            this.token = token;
+            this.protectionClass = protectionClass;
+            this.priority = priority;
+            this.session = session;
+        }
+
+        @Override
+        public void close() {
+            while (!pendingOutbound.isEmpty()) {
+                PendingOtrTx pending = pendingOutbound.pollFirst();
+                if (pending != null) {
+                    pending.close();
+                }
+            }
+            session.close();
+        }
+    }
+
+    private final Map<String, OtrSessionEntry> otrSessionsByToken = new LinkedHashMap<>();
+    private final Map<Integer, String> observedOtrTokenSuffixByPriority = new HashMap<>();
+    private int otrNegotiationsRx;
+    private int otrNegotiationsTx;
+    private int otrEncryptedFramesRx;
+    private int otrEncryptedFramesTx;
+    private int otrDecryptFailures;
+
     private final ArrayDeque<InboundAppMessage> inboundAppMessages = new ArrayDeque<>();
     private final ArrayDeque<InboundAppAck> inboundAppAcks = new ArrayDeque<>();
     private final Map<String, String> outboundOperationalTopicByUuid = new LinkedHashMap<>();
@@ -598,6 +672,8 @@ public final class IdsUtunSession implements AutoCloseable {
             int strategyWireId,
             IdsControlChannelCrypto controlChannelCrypto,
             byte[] peerClassDPublicKey,
+            byte[] peerClassCPublicKey,
+            byte[] peerClassAPublicKey,
             boolean expectEncryptedControlChannel,
             long nowMs) {
         this.random = random == null ? new SecureRandom() : random;
@@ -621,6 +697,14 @@ public final class IdsUtunSession implements AutoCloseable {
             IdsMessageProtectionIdentity.validatePublic(peerClassDPublicKey);
             this.peerClassDPublicKey = peerClassDPublicKey.clone();
         }
+        if (peerClassCPublicKey != null && peerClassCPublicKey.length > 0) {
+            IdsMessageProtectionIdentity.validatePublic(peerClassCPublicKey);
+            this.peerClassCPublicKey = peerClassCPublicKey.clone();
+        }
+        if (peerClassAPublicKey != null && peerClassAPublicKey.length > 0) {
+            IdsMessageProtectionIdentity.validatePublic(peerClassAPublicKey);
+            this.peerClassAPublicKey = peerClassAPublicKey.clone();
+        }
         this.createdAtMs = nowMs;
         this.lastKeepAliveAtMs = nowMs;
     }
@@ -633,7 +717,7 @@ public final class IdsUtunSession implements AutoCloseable {
             long nowMs) {
         return new IdsUtunSession(
                 random, localIdsDeviceUuid, localBluetoothAddressLe6, null, reconnectMode, false, false, null, 0,
-                null, null, false, nowMs);
+                null, null, null, null, false, nowMs);
     }
 
     public static IdsUtunSession create(
@@ -654,6 +738,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 false,
                 null,
                 0,
+                null,
+                null,
                 null,
                 null,
                 false,
@@ -679,6 +765,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 resumePostActivationSync,
                 null,
                 0,
+                null,
+                null,
                 null,
                 null,
                 false,
@@ -706,6 +794,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 resumePostActivationSync,
                 expectedPeerBuildVersion,
                 strategyWireId,
+                null,
+                null,
                 null,
                 null,
                 false,
@@ -738,6 +828,42 @@ public final class IdsUtunSession implements AutoCloseable {
                 strategyWireId,
                 controlChannelCrypto,
                 peerClassDPublicKey,
+                null,
+                null,
+                expectEncryptedControlChannel,
+                nowMs);
+    }
+
+    public static IdsUtunSession create(
+            SecureRandom random,
+            UUID localIdsDeviceUuid,
+            byte[] localBluetoothAddressLe6,
+            byte[] localIdsPublicBundle,
+            boolean reconnectMode,
+            boolean commitAuthorized,
+            boolean resumePostActivationSync,
+            String expectedPeerBuildVersion,
+            int strategyWireId,
+            IdsControlChannelCrypto controlChannelCrypto,
+            byte[] peerClassDPublicKey,
+            byte[] peerClassCPublicKey,
+            byte[] peerClassAPublicKey,
+            boolean expectEncryptedControlChannel,
+            long nowMs) {
+        return new IdsUtunSession(
+                random,
+                localIdsDeviceUuid,
+                localBluetoothAddressLe6,
+                localIdsPublicBundle,
+                reconnectMode,
+                commitAuthorized,
+                resumePostActivationSync,
+                expectedPeerBuildVersion,
+                strategyWireId,
+                controlChannelCrypto,
+                peerClassDPublicKey,
+                peerClassCPublicKey,
+                peerClassAPublicKey,
                 expectEncryptedControlChannel,
                 nowMs);
     }
@@ -1015,6 +1141,21 @@ public final class IdsUtunSession implements AutoCloseable {
             }
         }
 
+        // 9. Retry pending SecOTR negotiation if queued operational frames are still awaiting AKE.
+        if (controlStream != null && controlTcpEstablished && !otrSessionsByToken.isEmpty()) {
+            for (OtrSessionEntry entry : new ArrayList<>(otrSessionsByToken.values())) {
+                if (!entry.session.isReady()
+                        && !entry.pendingOutbound.isEmpty()
+                        && (entry.lastInitiatedAtMs == Long.MIN_VALUE
+                                || (nowMs - entry.lastInitiatedAtMs) >= OTR_RENEGOTIATION_COOLDOWN_MS)
+                        && (entry.lastNegotiationRxAtMs == Long.MIN_VALUE
+                                || (nowMs - entry.lastNegotiationRxAtMs) >= OTR_RENEGOTIATION_COOLDOWN_MS)) {
+                    initiateOtrNegotiationIfAllowed(
+                            entry.token, entry.protectionClass, entry.priority, false, nowMs, outbound, events);
+                }
+            }
+        }
+
         return new StepResult(outbound, events);
     }
 
@@ -1081,12 +1222,13 @@ public final class IdsUtunSession implements AutoCloseable {
         String protClass = protectionClassName(protectionClassForTopic(topic));
         String corr = correlationPrefix(msgUuid);
         recordOutboundOperational(seqBefore, msgUuid, topic, "data", protClass, corr);
-        sendAlloyDataWithUuid(lane, topic, payload, extraFlags, msgUuid, outbound);
+        boolean otrQueued = sendAlloyDataWithUuid(
+                lane, topic, payload, extraFlags, msgUuid, true, nowMs, outbound, events);
         events.add(new Event(
                 EventKind.ALLOY_MESSAGE_TX,
                 String.format(
                         Locale.US,
-                        "topic=%s kind=data lane=%s protClass=%s seq=%d corr=%s flags=0x%02X bytes=%d utunPkts=%d otr=%s",
+                        "topic=%s kind=data lane=%s protClass=%s seq=%d corr=%s flags=0x%02X bytes=%d utunPkts=%d otr=%s%s",
                         topic,
                         lane.name,
                         protClass,
@@ -1095,7 +1237,8 @@ public final class IdsUtunSession implements AutoCloseable {
                         extraFlags,
                         payload.length,
                         outbound.size(),
-                        lane.peerUsesPlaintextOtrEnvelope)));
+                        lane.peerUsesPlaintextOtrEnvelope,
+                        otrQueued ? " otrQueued=true" : "")));
         return new StepResult(outbound, events);
     }
 
@@ -1140,12 +1283,13 @@ public final class IdsUtunSession implements AutoCloseable {
         String protClass = protectionClassName(protectionClassForTopic(topic));
         String corr = correlationPrefix(msgUuid);
         recordOutboundOperational(seq, msgUuid, topic, "protobuf(" + protobufType + ")", protClass, corr);
-        sendAlloyProtobuf(lane, topic, seq, flags, null, msgUuid, protobufType, response, payload, outbound);
+        boolean otrQueued = sendAlloyProtobufOperational(
+                lane, topic, seq, flags, null, msgUuid, protobufType, response, payload, nowMs, outbound, events);
         events.add(new Event(
                 EventKind.ALLOY_MESSAGE_TX,
                 String.format(
                         Locale.US,
-                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s seq=%d corr=%s flags=0x%02X bytes=%d utunPkts=%d otr=%s",
+                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s seq=%d corr=%s flags=0x%02X bytes=%d utunPkts=%d otr=%s%s",
                         topic,
                         protobufType,
                         lane.name,
@@ -1155,7 +1299,8 @@ public final class IdsUtunSession implements AutoCloseable {
                         flags,
                         payload.length,
                         outbound.size(),
-                        lane.peerUsesPlaintextOtrEnvelope)));
+                        lane.peerUsesPlaintextOtrEnvelope,
+                        otrQueued ? " otrQueued=true" : "")));
         return new StepResult(outbound, events);
     }
 
@@ -1399,10 +1544,17 @@ public final class IdsUtunSession implements AutoCloseable {
 
     public synchronized String diagnosticSummary() {
         String ctrlState = controlStream == null ? "NONE" : controlStream.state().name();
+        int readyOtrSessions = 0;
+        for (OtrSessionEntry entry : otrSessionsByToken.values()) {
+            if (entry.session.isReady()) {
+                readyOtrSessions++;
+            }
+        }
         return String.format(
                 Locale.US,
-                "utunTcp=%d udp=%d lmCmd=%d comp=%d enc=%d bareHello=%d otrRx=%d unkSpRx=%d ctrlTcp=%s "
-                        + "ctrlRxB=%d ctrlEnc=%s encRx=%d encTx=%d encFail=%d hasPeerKey=%s encCtrl=%s staleRst=%d/%d "
+                "utunTcp=%d udp=%d lmCmd=%d comp=%d enc=%d bareHello=%d otrRx=%d unkSpRx=%d "
+                        + "otrEncRx=%d otrEncTx=%d otrNeg=%d/%d otrReady=%d otrFail=%d ctrlTcp=%s "
+                        + "ctrlRxB=%d ctrlEnc=%s encRx=%d encTx=%d encFail=%d hasPeerKeys=%s/%s/%s encCtrl=%s staleRst=%d/%d "
                         + "peerHello=%s localHello=%s dataLanes=%d readyLanes=%d nrProbe=%s watchProps=%s "
                         + "stage3=%s activated=%s syncPrep=%s psyCap=%s psyTopic=%s psySent=%s psyAppAck=%s/%s isSetup=%s",
                 utunTcpFramesRx,
@@ -1413,6 +1565,12 @@ public final class IdsUtunSession implements AutoCloseable {
                 bareHelloFramesRx,
                 otrFramesRx,
                 unknownSocketPairFramesRx,
+                otrEncryptedFramesRx,
+                otrEncryptedFramesTx,
+                otrNegotiationsRx,
+                otrNegotiationsTx,
+                readyOtrSessions,
+                otrDecryptFailures,
                 ctrlState,
                 controlStreamRxBytes,
                 controlChannelEncrypted,
@@ -1420,6 +1578,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 encryptedControlMessagesTx,
                 encryptedControlDecryptFailures,
                 peerClassDPublicKey != null,
+                peerClassCPublicKey != null,
+                peerClassAPublicKey != null,
                 encryptControlChannelRxFlags >= 0
                         ? String.format(Locale.US, "0x%02X", encryptControlChannelRxFlags)
                         : "none",
@@ -1461,6 +1621,11 @@ public final class IdsUtunSession implements AutoCloseable {
         lanesByLocalGuid.clear();
         lanesByKey.clear();
         observedPeerStreamTopics.clear();
+        for (OtrSessionEntry entry : otrSessionsByToken.values()) {
+            entry.close();
+        }
+        otrSessionsByToken.clear();
+        observedOtrTokenSuffixByPriority.clear();
         InboundAppMessage queuedApp;
         while ((queuedApp = inboundAppMessages.pollFirst()) != null) {
             queuedApp.close();
@@ -1876,7 +2041,7 @@ public final class IdsUtunSession implements AutoCloseable {
                     } else if (msg instanceof IdsControlChannelCodec.SetupChannelMessage setup) {
                         handleSetupChannelMessage(setup, nowMs, outbound, events);
                     } else if (msg instanceof IdsControlChannelCodec.GenericControlMessage generic) {
-                        handleGenericControlMessage(generic, outbound, events);
+                        handleGenericControlMessage(generic, nowMs, outbound, events);
                     } else {
                         events.add(new Event(
                                 EventKind.CONTROL_MESSAGE_RX,
@@ -2368,6 +2533,7 @@ public final class IdsUtunSession implements AutoCloseable {
 
     private void handleGenericControlMessage(
             IdsControlChannelCodec.GenericControlMessage generic,
+            long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
         String name = IdsControlChannelCodec.typeName(generic.type);
@@ -2427,25 +2593,22 @@ public final class IdsUtunSession implements AutoCloseable {
                             channelName)));
             return;
         }
-        if (generic.type == IdsControlChannelCodec.TYPE_OTR_NEGOTIATION && generic.rawPayload.length >= 7) {
-            byte[] raw = generic.rawPayload;
-            long count = readU32(raw, 1);
-            int tokenLen = readU16(raw, 5);
-            String token = (tokenLen > 0 && 7 + tokenLen <= raw.length)
-                    ? sanitizeAsciiLabel(raw, 7, tokenLen)
-                    : "none";
-            int dataBytes = Math.max(0, raw.length - 7 - Math.min(tokenLen, Math.max(0, raw.length - 7)));
+        if (generic.type == IdsControlChannelCodec.TYPE_OTR_NEGOTIATION) {
+            handleOtrNegotiationControlMessage(generic.rawPayload, nowMs, outbound, events);
+            return;
+        }
+        if (generic.type == IdsControlChannelCodec.TYPE_SUSPEND_OTR_NEGOTIATION) {
+            int protClass = generic.rawPayload.length >= 2 ? (generic.rawPayload[1] & 0xFF) : -1;
             events.add(new Event(
                     EventKind.CONTROL_MESSAGE_RX,
                     String.format(
                             Locale.US,
-                            "type=%s(0x%02X) count=%d token=%s dataBytes=%d bytes=%d",
+                            "type=%s(0x%02X) protClass=%s(%d) bytes=%d",
                             name,
                             generic.type,
-                            count,
-                            token,
-                            dataBytes,
-                            raw.length)));
+                            protectionClassName(protClass),
+                            protClass,
+                            generic.rawPayload.length)));
             return;
         }
         if (generic.type == IdsControlChannelCodec.TYPE_ENCRYPT_CONTROL_CHANNEL && generic.rawPayload.length >= 2) {
@@ -3009,28 +3172,34 @@ public final class IdsUtunSession implements AutoCloseable {
                 int streamId = readU16(body, 2);
                 long seq = readU32(body, 4);
                 byte[] payload = Arrays.copyOfRange(body, 8, body.length);
+                lane.peerUsesPlaintextOtrEnvelope = true;
+                lane.otrVersion = version;
                 try {
-                    String innerKind = classifyOtrPayload(payload);
-                    events.add(new Event(
-                            EventKind.SOCKETPAIR_OTR_RX,
-                            String.format(
-                                    Locale.US,
-                                    "cmd=0x18(OTRMessage) lane=%s ver=%d enc=%s shouldEnc=%s protClass=%s(%d) prio=%d streamId=%d seq=%d payloadBytes=%d inner=%s",
-                                    lane.name,
-                                    version,
-                                    encrypted,
-                                    shouldEncrypt,
-                                    protectionClassName(protectionClass),
-                                    protectionClass,
-                                    priority,
-                                    streamId,
-                                    seq,
-                                    payload.length,
-                                    innerKind)));
                     if (!encrypted) {
+                        String innerKind = classifyOtrPayload(payload);
+                        events.add(new Event(
+                                EventKind.SOCKETPAIR_OTR_RX,
+                                String.format(
+                                        Locale.US,
+                                        "cmd=0x18(OTRMessage) lane=%s ver=%d enc=false shouldEnc=%s protClass=%s(%d) prio=%d streamId=%d seq=%d payloadBytes=%d inner=%s",
+                                        lane.name,
+                                        version,
+                                        shouldEncrypt,
+                                        protectionClassName(protectionClass),
+                                        protectionClass,
+                                        priority,
+                                        streamId,
+                                        seq,
+                                        payload.length,
+                                        innerKind)));
                         dispatchPlaintextOtrPayload(
                                 lane, payload, seq, protectionClass, true, version,
                                 nowMs, outbound, events, depth);
+                    } else {
+                        otrEncryptedFramesRx++;
+                        handleEncryptedOtrFrame(
+                                lane, version, shouldEncrypt, protectionClass, priority,
+                                streamId, seq, payload, nowMs, outbound, events, depth);
                     }
                 } finally {
                     Arrays.fill(payload, (byte) 0);
@@ -4412,7 +4581,7 @@ public final class IdsUtunSession implements AutoCloseable {
     }
 
     private static DataLane selectLaneForTopic(String topic, DataLane classCLane, DataLane classDLane) {
-        if (protectionClassForTopic(topic) == 1) {
+        if (protectionClassForTopic(topic) == IdsControlChannelCrypto.PROTECTION_CLASS_C) {
             return classCLane != null ? classCLane : classDLane;
         }
         return classDLane != null ? classDLane : classCLane;
@@ -4799,18 +4968,24 @@ public final class IdsUtunSession implements AutoCloseable {
                 payload,
                 0,
                 UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
-                outbound);
+                false,
+                0L,
+                outbound,
+                null);
     }
 
-    private void sendAlloyDataWithUuid(
+    private boolean sendAlloyDataWithUuid(
             DataLane lane,
             String topic,
             byte[] payload,
             int extraFlags,
             String messageUuid,
-            List<byte[]> outbound) {
+            boolean queueIfOtrNotReady,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
         if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
-            return;
+            return false;
         }
         IdsServiceMapState.OutgoingRoute route = serviceMap.routeOutgoing(topic);
         int wireFlags = extraFlags | (route.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0);
@@ -4827,7 +5002,8 @@ public final class IdsUtunSession implements AutoCloseable {
         byte[] encoded = null;
         try {
             encoded = IdsSocketPairCodec.encodeData(dataMsg);
-            sendAlloySocketPairFrame(lane, topic, route.streamId, dataSeq, encoded, outbound);
+            return sendAlloySocketPairFrame(
+                    lane, topic, route.streamId, dataSeq, encoded, queueIfOtrNotReady, nowMs, outbound, events) < 0;
         } finally {
             if (encoded != null) {
                 Arrays.fill(encoded, (byte) 0);
@@ -4900,6 +5076,48 @@ public final class IdsUtunSession implements AutoCloseable {
      * 0x15; bare 0x15 chunks carrying an inner 0x18 reassemble into a raw 0x18 frame that
      * IDSUTunConnection never unwraps or ACKs.
      */
+    private boolean sendAlloyProtobufOperational(
+            DataLane lane,
+            String topic,
+            long sequence,
+            int flags,
+            String peerResponseIdentifier,
+            String messageUuid,
+            int protobufType,
+            boolean response,
+            byte[] payload,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            return false;
+        }
+        IdsServiceMapState.OutgoingRoute route = serviceMap.routeOutgoing(topic);
+        int wireFlags = route.includeTopic ? (flags | IdsSocketPairCodec.FLAG_HAS_TOPIC) : flags;
+        IdsSocketPairCodec.ProtobufMessage pb = new IdsSocketPairCodec.ProtobufMessage(
+                sequence,
+                route.streamId,
+                wireFlags,
+                peerResponseIdentifier,
+                messageUuid,
+                route.wireTopic(),
+                protobufType,
+                response,
+                payload,
+                null);
+        byte[] encoded = null;
+        try {
+            encoded = IdsSocketPairCodec.encodeProtobuf(pb);
+            return sendAlloySocketPairFrame(
+                    lane, topic, route.streamId, sequence, encoded, true, nowMs, outbound, events) < 0;
+        } finally {
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
+            pb.destroy();
+        }
+    }
+
     private int sendAlloySocketPairFrame(
             DataLane lane,
             String topic,
@@ -4907,22 +5125,42 @@ public final class IdsUtunSession implements AutoCloseable {
             long sequence,
             byte[] innerFrame,
             List<byte[]> outbound) {
+        return sendAlloySocketPairFrame(lane, topic, streamId, sequence, innerFrame, false, 0L, outbound, null);
+    }
+
+    private int sendAlloySocketPairFrame(
+            DataLane lane,
+            String topic,
+            int streamId,
+            long sequence,
+            byte[] innerFrame,
+            boolean queueIfOtrNotReady,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
         if (!lane.peerUsesPlaintextOtrEnvelope) {
             return sendSocketPairFrame(lane, innerFrame, outbound);
         }
         int protectionClass = protectionClassForTopic(topic);
         int priorityCode = lane.otrPriorityCode();
         if (innerFrame.length <= IdsSocketPairCodec.FRAGMENT_FRAME_LIMIT) {
-            sendPlaintextOtrPayload(lane, protectionClass, priorityCode, streamId, sequence, innerFrame, outbound);
-            return 1;
+            boolean queued = sendPlaintextOtrPayload(
+                    lane, protectionClass, priorityCode, streamId, sequence, innerFrame,
+                    queueIfOtrNotReady, nowMs, outbound, events);
+            return queued ? -1 : 1;
         }
         long fragId = nextFragmentedMessageId++;
         List<byte[]> fragments = IdsSocketPairCodec.fragment(fragId, innerFrame);
+        boolean anyQueued = false;
         try {
             for (byte[] frag : fragments) {
-                sendPlaintextOtrPayload(lane, protectionClass, priorityCode, streamId, sequence, frag, outbound);
+                if (sendPlaintextOtrPayload(
+                        lane, protectionClass, priorityCode, streamId, sequence, frag,
+                        queueIfOtrNotReady, nowMs, outbound, events)) {
+                    anyQueued = true;
+                }
             }
-            return fragments.size();
+            return anyQueued ? -fragments.size() : fragments.size();
         } finally {
             for (byte[] frag : fragments) {
                 Arrays.fill(frag, (byte) 0);
@@ -4930,26 +5168,76 @@ public final class IdsUtunSession implements AutoCloseable {
         }
     }
 
-    private void sendPlaintextOtrPayload(
+    private boolean sendPlaintextOtrPayload(
             DataLane lane,
             int protectionClass,
             int priorityCode,
             int streamId,
             long sequence,
             byte[] payload,
-            List<byte[]> outbound) {
-        byte[] wrapped = encodePlaintextOtrMessage(
+            boolean queueIfOtrNotReady,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        int priority = priorityCode * 100;
+        OtrSessionEntry entry = findReadyOtrSession(lane, priority, protectionClass);
+        if (entry == null
+                && queueIfOtrNotReady
+                && reconnectMode
+                && controlChannelEncrypted
+                && controlTcpEstablished
+                && controlStream != null
+                && peerPublicKeyForProtectionClass(protectionClass) != null) {
+            String targetToken = canonicalOtrToken(lane, priority, protectionClass);
+            try {
+                OtrSessionEntry pendingEntry = getOrCreateOtrSession(targetToken, protectionClass, priority);
+                if (pendingEntry != null) {
+                    if (pendingEntry.pendingOutbound.size() >= MAX_PENDING_OTR_FRAMES_PER_TOKEN) {
+                        PendingOtrTx dropped = pendingEntry.pendingOutbound.pollFirst();
+                        if (dropped != null) {
+                            dropped.close();
+                        }
+                    }
+                    pendingEntry.pendingOutbound.addLast(new PendingOtrTx(
+                            lane, protectionClass, priorityCode, streamId, sequence, payload));
+                    initiateOtrNegotiationIfAllowed(
+                            targetToken, protectionClass, priority, false, nowMs, outbound, events);
+                    return true;
+                }
+            } catch (Exception ignoredOtrQueueFailure) {
+                // Fall through if local OTR signer is unavailable.
+            }
+        }
+        byte[] wirePayload = payload;
+        boolean encrypted = false;
+        if (entry != null) {
+            try {
+                wirePayload = entry.session.signAndProtectMessage(payload);
+                encrypted = true;
+                otrEncryptedFramesTx++;
+            } catch (Exception ignoredEncryptFailure) {
+                wirePayload = payload;
+                encrypted = false;
+            }
+        }
+        byte[] wrapped = encodeOtrMessage(
                 lane.otrVersion,
+                encrypted,
+                encrypted,
                 protectionClass,
                 priorityCode,
                 streamId,
                 sequence,
-                payload);
+                wirePayload);
         try {
             addEncodedTcpPackets(lane.tcp.send(wrapped), outbound);
         } finally {
             Arrays.fill(wrapped, (byte) 0);
+            if (encrypted && wirePayload != payload) {
+                Arrays.fill(wirePayload, (byte) 0);
+            }
         }
+        return false;
     }
 
     private void dispatchPlaintextOtrPayload(
@@ -5048,9 +5336,11 @@ public final class IdsUtunSession implements AutoCloseable {
         if (streamId > 0 && inlineTopic != null && !inlineTopic.isBlank()) {
             observedPeerStreamTopics.put(streamId, inlineTopic);
         }
-        String fallbackByClass = otrProtectionClass == 2
+        String fallbackByClass = otrProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_D
                 ? NanoRegistryPropertyCodec.CLASS_D_SERVICE
-                : (otrProtectionClass == 1 ? NanoRegistryPropertyCodec.CLASS_C_SERVICE : lane.fallbackTopic());
+                : (otrProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_C
+                        ? NanoRegistryPropertyCodec.CLASS_C_SERVICE
+                        : lane.fallbackTopic());
         String peerFallback = (streamId > 0 && observedPeerStreamTopics.containsKey(streamId))
                 ? observedPeerStreamTopics.get(streamId)
                 : fallbackByClass;
@@ -5200,12 +5490,12 @@ public final class IdsUtunSession implements AutoCloseable {
         if (NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(topic)
                 || PbBridgeCodec.SERVICE.equals(topic)
                 || PairedSyncCodec.PREFERRED_SERVICE.equals(topic)
-                || SoftwareUpdateCodec.TOPIC.equals(topic)
-                || IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
+                || "com.apple.private.alloy.sockpuppet".equals(topic)
+                || "com.apple.private.alloy.watchconnectivity".equals(topic)
                 || isHealthSyncTopic(topic)) {
-            return 1; // Class C
+            return IdsControlChannelCrypto.PROTECTION_CLASS_C; // 0 = Class C (IDSDataProtectionClassC)
         }
-        return 2; // Class D (including com.apple.private.alloy.preferencessync)
+        return IdsControlChannelCrypto.PROTECTION_CLASS_D; // 2 = Class D (IDSDataProtectionClassD)
     }
 
     private static long sendStatelessUtunRst(
@@ -5256,14 +5546,29 @@ public final class IdsUtunSession implements AutoCloseable {
             int streamId,
             long sequence,
             byte[] innerFrame) {
-        int bodyLen = 8 + innerFrame.length;
+        return encodeOtrMessage(version, false, false, protectionClass, priorityCode, streamId, sequence, innerFrame);
+    }
+
+    private static byte[] encodeOtrMessage(
+            int version,
+            boolean encrypted,
+            boolean shouldEncrypt,
+            int protectionClass,
+            int priorityCode,
+            int streamId,
+            long sequence,
+            byte[] payload) {
+        int bodyLen = 8 + payload.length;
         byte[] out = new byte[5 + bodyLen];
         out[0] = (byte) SOCKETPAIR_CMD_OTR;
         out[1] = (byte) ((bodyLen >>> 24) & 0xFF);
         out[2] = (byte) ((bodyLen >>> 16) & 0xFF);
         out[3] = (byte) ((bodyLen >>> 8) & 0xFF);
         out[4] = (byte) (bodyLen & 0xFF);
-        out[5] = (byte) (version & 0x0F); // encrypted=0, shouldEncrypt=0
+        int verBits = (version & 0x0F)
+                | (encrypted ? 0x80 : 0)
+                | (shouldEncrypt ? 0x40 : 0);
+        out[5] = (byte) verBits;
         out[6] = (byte) ((protectionClass & 0x03) | ((priorityCode & 0x03) << 6));
         out[7] = (byte) ((streamId >>> 8) & 0xFF);
         out[8] = (byte) (streamId & 0xFF);
@@ -5271,8 +5576,541 @@ public final class IdsUtunSession implements AutoCloseable {
         out[10] = (byte) ((sequence >>> 16) & 0xFF);
         out[11] = (byte) ((sequence >>> 8) & 0xFF);
         out[12] = (byte) (sequence & 0xFF);
-        System.arraycopy(innerFrame, 0, out, 13, innerFrame.length);
+        System.arraycopy(payload, 0, out, 13, payload.length);
         return out;
+    }
+
+    // ---- Apple SecOTR Negotiation (0x0A) & Encrypted 0x18 Handling ----
+
+    /**
+     * Parses Apple {@code IDSUTunControlChannel} {@code TYPE_OTR_NEGOTIATION (0x0A)}:
+     * {@code [0x0A][u8 version=1][u16be tokenLen][token UTF-8][u32be count][u16be dataLen][data]}.
+     */
+    private void handleOtrNegotiationControlMessage(
+            byte[] raw,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (raw == null || raw.length < 4) {
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    "TYPE_OTR_NEGOTIATION(0x0A) too short: bytes=" + (raw == null ? 0 : raw.length)));
+            return;
+        }
+        int version = raw[1] & 0xFF;
+        if (version != OTR_CONTROL_MESSAGE_VERSION) {
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    String.format(Locale.US, "Unsupported OTR negotiation control version=%d bytes=%d", version, raw.length)));
+            return;
+        }
+        int tokenLen = readU16(raw, 2);
+        int offset = 4;
+        String token = "";
+        if (tokenLen > 0) {
+            if (offset + tokenLen > raw.length) {
+                events.add(new Event(
+                        EventKind.OTR_CRYPTO_ERROR,
+                        String.format(Locale.US, "Truncated OTR negotiation token: tokenLen=%d bytes=%d", tokenLen, raw.length)));
+                return;
+            }
+            token = new String(raw, offset, tokenLen, StandardCharsets.UTF_8);
+            offset += tokenLen;
+        }
+        if (raw.length - offset < 6) {
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    String.format(Locale.US, "Truncated OTR negotiation header after token=%s remaining=%d", token, raw.length - offset)));
+            return;
+        }
+        long count = readU32(raw, offset);
+        int dataLen = readU16(raw, offset + 4);
+        offset += 6;
+        if (offset + dataLen > raw.length || dataLen == 0) {
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    String.format(
+                            Locale.US,
+                            "Invalid OTR negotiation payload length: token=%s count=0x%08X dataLen=%d remaining=%d",
+                            token, count, dataLen, raw.length - offset)));
+            return;
+        }
+        byte[] negotiationData = Arrays.copyOfRange(raw, offset, offset + dataLen);
+        otrNegotiationsRx++;
+        int akePacketType = (negotiationData.length >= 3 && negotiationData[0] == 0x00 && negotiationData[1] == 0x02)
+                ? (negotiationData[2] & 0xFF)
+                : -1;
+        int protClass = parseProtectionClassFromOtrToken(token);
+        int prio = parsePriorityFromOtrToken(token);
+        rememberOtrTokenSuffix(token, prio);
+        events.add(new Event(
+                EventKind.OTR_NEGOTIATION_RX,
+                String.format(
+                        Locale.US,
+                        "token=%s protClass=%s(%d) prio=%d count=0x%08X akeType=0x%02X dataBytes=%d",
+                        token,
+                        protectionClassName(protClass),
+                        protClass,
+                        prio,
+                        count,
+                        akePacketType & 0xFF,
+                        dataLen)));
+        try {
+            OtrSessionEntry entry = getOrCreateOtrSession(token, protClass, prio);
+            if (entry == null) {
+                events.add(new Event(
+                        EventKind.OTR_CRYPTO_ERROR,
+                        String.format(
+                                Locale.US,
+                                "Cannot negotiate SecOTR for token=%s protClass=%s(%d): missing local signer or peer public key",
+                                token, protectionClassName(protClass), protClass)));
+                return;
+            }
+            boolean wasReady = entry.session.isReady();
+            entry.lastNegotiationRxAtMs = nowMs;
+            byte[] replyData = entry.session.processNegotiationPacket(negotiationData);
+            try {
+                if (replyData != null && replyData.length > 0) {
+                    entry.negotiationCount = count;
+                    sendOtrNegotiationControlMessage(token, count, replyData, outbound, events);
+                }
+            } finally {
+                if (replyData != null) {
+                    Arrays.fill(replyData, (byte) 0);
+                }
+            }
+            if (entry.session.isReady() && (!wasReady || akePacketType == IdsSecOtrSession.MSG_REVEAL_SIGNATURE
+                    || akePacketType == IdsSecOtrSession.MSG_SIGNATURE)) {
+                entry.negotiationCount = count;
+                int flushed = flushPendingOtrOutbound(entry, outbound, events);
+                events.add(new Event(
+                        EventKind.OTR_SESSION_READY,
+                        String.format(
+                                Locale.US,
+                                "token=%s protClass=%s(%d) prio=%d count=0x%08X flushedQueued=%d",
+                                token,
+                                protectionClassName(protClass),
+                                protClass,
+                                prio,
+                                count,
+                                flushed)));
+            }
+        } catch (Exception otrFailure) {
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    String.format(
+                            Locale.US,
+                            "SecOTR AKE failed for token=%s protClass=%s(%d): %s",
+                            token,
+                            protectionClassName(protClass),
+                            protClass,
+                            safeExceptionReason(otrFailure))));
+        } finally {
+            Arrays.fill(negotiationData, (byte) 0);
+        }
+    }
+
+    private void handleEncryptedOtrFrame(
+            DataLane lane,
+            int version,
+            boolean shouldEncrypt,
+            int protectionClass,
+            int priority,
+            int streamId,
+            long seq,
+            byte[] encryptedPayload,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events,
+            int depth) {
+        OtrSessionEntry entry = findReadyOtrSession(lane, priority, protectionClass);
+        if (entry == null) {
+            otrDecryptFailures++;
+            String targetToken = canonicalOtrToken(lane, priority, protectionClass);
+            events.add(new Event(
+                    EventKind.SOCKETPAIR_OTR_RX,
+                    String.format(
+                            Locale.US,
+                            "cmd=0x18(OTRMessage) lane=%s ver=%d enc=true shouldEnc=%s protClass=%s(%d) prio=%d streamId=%d seq=%d payloadBytes=%d decrypted=false(noReadySession token=%s)",
+                            lane.name, version, shouldEncrypt,
+                            protectionClassName(protectionClass), protectionClass,
+                            priority, streamId, seq, encryptedPayload.length, targetToken)));
+            initiateOtrNegotiationIfAllowed(targetToken, protectionClass, priority, false, nowMs, outbound, events);
+            return;
+        }
+        byte[] plaintext = null;
+        try {
+            plaintext = entry.session.verifyAndExposeMessage(encryptedPayload);
+            String innerKind = classifyOtrPayload(plaintext);
+            events.add(new Event(
+                    EventKind.SOCKETPAIR_OTR_RX,
+                    String.format(
+                            Locale.US,
+                            "cmd=0x18(OTRMessage) lane=%s ver=%d enc=true shouldEnc=%s protClass=%s(%d) prio=%d streamId=%d seq=%d payloadBytes=%d decrypted=true plainBytes=%d inner=%s",
+                            lane.name, version, shouldEncrypt,
+                            protectionClassName(protectionClass), protectionClass,
+                            priority, streamId, seq, encryptedPayload.length,
+                            plaintext.length, innerKind)));
+            dispatchPlaintextOtrPayload(
+                    lane, plaintext, seq, protectionClass, true, version,
+                    nowMs, outbound, events, depth);
+        } catch (Exception decryptFailure) {
+            otrDecryptFailures++;
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    String.format(
+                            Locale.US,
+                            "SecOTR decrypt failed for token=%s lane=%s protClass=%s(%d) seq=%d (%s); initiating re-negotiation",
+                            entry.token, lane.name,
+                            protectionClassName(protectionClass), protectionClass,
+                            seq, safeExceptionReason(decryptFailure))));
+            initiateOtrNegotiationIfAllowed(entry.token, protectionClass, priority, true, nowMs, outbound, events);
+        } finally {
+            if (plaintext != null) {
+                Arrays.fill(plaintext, (byte) 0);
+            }
+        }
+    }
+
+    private int flushPendingOtrOutbound(
+            OtrSessionEntry readyEntry,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (readyEntry == null || !readyEntry.session.isReady()) {
+            return 0;
+        }
+        List<PendingOtrTx> toFlush = new ArrayList<>();
+        while (!readyEntry.pendingOutbound.isEmpty()) {
+            PendingOtrTx p = readyEntry.pendingOutbound.pollFirst();
+            if (p != null) {
+                toFlush.add(p);
+            }
+        }
+        // Also drain any sibling token entry for the same (protectionClass, priority) in case
+        // Watch negotiated with a slightly different _otrTokenIdentifier suffix.
+        for (OtrSessionEntry other : otrSessionsByToken.values()) {
+            if (other != readyEntry
+                    && other.protectionClass == readyEntry.protectionClass
+                    && (other.priority == readyEntry.priority || other.priority < 0 || readyEntry.priority < 0)) {
+                while (!other.pendingOutbound.isEmpty()) {
+                    PendingOtrTx p = other.pendingOutbound.pollFirst();
+                    if (p != null) {
+                        toFlush.add(p);
+                    }
+                }
+            }
+        }
+        int flushed = 0;
+        for (PendingOtrTx pending : toFlush) {
+            byte[] encrypted = null;
+            byte[] wrapped = null;
+            try (pending) {
+                if (pending.lane == null
+                        || pending.lane.tcp == null
+                        || pending.lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+                    continue;
+                }
+                encrypted = readyEntry.session.signAndProtectMessage(pending.payload);
+                wrapped = encodeOtrMessage(
+                        pending.lane.otrVersion,
+                        true,
+                        true,
+                        pending.protectionClass,
+                        pending.priorityCode,
+                        pending.streamId,
+                        pending.sequence,
+                        encrypted);
+                addEncodedTcpPackets(pending.lane.tcp.send(wrapped), outbound);
+                otrEncryptedFramesTx++;
+                flushed++;
+            } catch (Exception flushFailure) {
+                if (events != null) {
+                    events.add(new Event(
+                            EventKind.OTR_CRYPTO_ERROR,
+                            String.format(
+                                    Locale.US,
+                                    "SecOTR flush failed for token=%s seq=%d: %s",
+                                    readyEntry.token, pending.sequence, safeExceptionReason(flushFailure))));
+                }
+            } finally {
+                if (wrapped != null) {
+                    Arrays.fill(wrapped, (byte) 0);
+                }
+                if (encrypted != null) {
+                    Arrays.fill(encrypted, (byte) 0);
+                }
+            }
+        }
+        return flushed;
+    }
+
+    private void initiateOtrNegotiationIfAllowed(
+            String token,
+            int protectionClass,
+            int priority,
+            boolean forceResetOnDecryptFailure,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
+        if (controlStream == null || !controlTcpEstablished) {
+            return;
+        }
+        try {
+            OtrSessionEntry entry = getOrCreateOtrSession(token, protectionClass, priority);
+            if (entry == null) {
+                if (events != null) {
+                    events.add(new Event(
+                            EventKind.OTR_CRYPTO_ERROR,
+                            String.format(
+                                    Locale.US,
+                                    "Cannot initiate SecOTR for token=%s protClass=%s(%d): missing local signer or peer public key",
+                                    token, protectionClassName(protectionClass), protectionClass)));
+                }
+                return;
+            }
+            if (entry.lastInitiatedAtMs != Long.MIN_VALUE
+                    && (nowMs - entry.lastInitiatedAtMs) < OTR_RENEGOTIATION_COOLDOWN_MS) {
+                return;
+            }
+            if (!forceResetOnDecryptFailure
+                    && !entry.session.isReady()
+                    && entry.lastNegotiationRxAtMs != Long.MIN_VALUE
+                    && (nowMs - entry.lastNegotiationRxAtMs) < OTR_RENEGOTIATION_COOLDOWN_MS) {
+                return;
+            }
+            entry.lastInitiatedAtMs = nowMs;
+            entry.negotiationCount = (entry.negotiationCount + 1L) & 0xFFFF_FFFFL;
+            if (entry.negotiationCount == 0L) {
+                entry.negotiationCount = 1L;
+            }
+            byte[] startPkt = entry.session.createStartPacket();
+            try {
+                sendOtrNegotiationControlMessage(entry.token, entry.negotiationCount, startPkt, outbound, events);
+            } finally {
+                Arrays.fill(startPkt, (byte) 0);
+            }
+        } catch (Exception initFailure) {
+            if (events != null) {
+                events.add(new Event(
+                        EventKind.OTR_CRYPTO_ERROR,
+                        String.format(
+                                Locale.US,
+                                "Failed to initiate SecOTR for token=%s: %s",
+                                token, safeExceptionReason(initFailure))));
+            }
+        }
+    }
+
+    private void sendOtrNegotiationControlMessage(
+            String token,
+            long count,
+            byte[] negotiationData,
+            List<byte[]> outbound,
+            List<Event> events) {
+        byte[] encoded = encodeOtrNegotiationControlMessage(token, count, negotiationData);
+        int akeType = (negotiationData.length >= 3 && negotiationData[0] == 0x00 && negotiationData[1] == 0x02)
+                ? (negotiationData[2] & 0xFF)
+                : -1;
+        try {
+            boolean sent = sendControlPayload(encoded, outbound, events);
+            if (sent) {
+                otrNegotiationsTx++;
+            }
+            if (events != null) {
+                events.add(new Event(
+                        EventKind.OTR_NEGOTIATION_TX,
+                        String.format(
+                                Locale.US,
+                                "token=%s count=0x%08X akeType=0x%02X dataBytes=%d sent=%s ctrlEnc=%s",
+                                token, count, akeType & 0xFF, negotiationData.length, sent, controlChannelEncrypted)));
+            }
+        } finally {
+            Arrays.fill(encoded, (byte) 0);
+        }
+    }
+
+    static byte[] encodeOtrNegotiationControlMessage(String token, long count, byte[] negotiationData) {
+        byte[] tokenBytes = token == null ? new byte[0] : token.getBytes(StandardCharsets.UTF_8);
+        if (tokenBytes.length > 0xFFFF || negotiationData.length > 0xFFFF) {
+            throw new IllegalArgumentException("OTR negotiation message exceeds u16 wire field");
+        }
+        byte[] out = new byte[1 + 1 + 2 + tokenBytes.length + 4 + 2 + negotiationData.length];
+        int p = 0;
+        out[p++] = (byte) IdsControlChannelCodec.TYPE_OTR_NEGOTIATION;
+        out[p++] = (byte) OTR_CONTROL_MESSAGE_VERSION;
+        out[p++] = (byte) ((tokenBytes.length >>> 8) & 0xFF);
+        out[p++] = (byte) (tokenBytes.length & 0xFF);
+        System.arraycopy(tokenBytes, 0, out, p, tokenBytes.length);
+        p += tokenBytes.length;
+        out[p++] = (byte) ((count >>> 24) & 0xFF);
+        out[p++] = (byte) ((count >>> 16) & 0xFF);
+        out[p++] = (byte) ((count >>> 8) & 0xFF);
+        out[p++] = (byte) (count & 0xFF);
+        out[p++] = (byte) ((negotiationData.length >>> 8) & 0xFF);
+        out[p++] = (byte) (negotiationData.length & 0xFF);
+        System.arraycopy(negotiationData, 0, out, p, negotiationData.length);
+        return out;
+    }
+
+    private OtrSessionEntry getOrCreateOtrSession(String token, int protectionClass, int priority) throws Exception {
+        OtrSessionEntry existing = otrSessionsByToken.get(token);
+        if (existing != null) {
+            return existing;
+        }
+        byte[] peerMpKey = peerPublicKeyForProtectionClass(protectionClass);
+        if (peerMpKey == null) {
+            return null;
+        }
+        IdsSecOtrSession.LocalIdentitySigner signer = localOtrSignerForProtectionClass(protectionClass);
+        if (signer == null) {
+            return null;
+        }
+        byte[] peerPoint65 = IdsSecOtrSession.extractSigningPointFromSecMpPublicIdentity(peerMpKey);
+        try {
+            IdsSecOtrSession session = new IdsSecOtrSession(random, signer, peerPoint65, true);
+            OtrSessionEntry entry = new OtrSessionEntry(token, protectionClass, priority, session);
+            otrSessionsByToken.put(token, entry);
+            return entry;
+        } finally {
+            Arrays.fill(peerPoint65, (byte) 0);
+        }
+    }
+
+    private OtrSessionEntry findReadyOtrSession(DataLane lane, int priority, int protectionClass) {
+        String canonical = canonicalOtrToken(lane, priority, protectionClass);
+        OtrSessionEntry direct = otrSessionsByToken.get(canonical);
+        if (direct != null && direct.session.isReady()) {
+            return direct;
+        }
+        // Fallback: match by (priority, protectionClass) in case Watch uses a different _otrTokenIdentifier suffix
+        for (OtrSessionEntry entry : otrSessionsByToken.values()) {
+            if (entry.protectionClass == protectionClass
+                    && (entry.priority == priority || entry.priority < 0)
+                    && entry.session.isReady()) {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    private String canonicalOtrToken(DataLane lane, int priority, int protectionClass) {
+        boolean useNamed = peerHello != null && (peerHello.capabilityFlags & 0x40L) != 0L;
+        if (useNamed) {
+            String suffix = observedOtrTokenSuffixByPriority.get(priority);
+            if (suffix == null || suffix.isBlank()) {
+                suffix = (lane != null && lane.name != null && !lane.name.isBlank())
+                        ? lane.name.replace('-', '_')
+                        : "UTunDelivery_Default_Urgent";
+            }
+            return "idsotr-" + priority + "-" + protectionClass + "-" + suffix;
+        }
+        return "idsotr-" + priority + "-" + protectionClass;
+    }
+
+    private void rememberOtrTokenSuffix(String token, int priority) {
+        if (token == null || priority <= 0) {
+            return;
+        }
+        String[] parts = token.split("-", 4);
+        if (parts.length == 4 && "idsotr".equals(parts[0]) && !parts[3].isBlank()) {
+            observedOtrTokenSuffixByPriority.put(priority, parts[3]);
+        }
+    }
+
+    private static int parseProtectionClassFromOtrToken(String token) {
+        if (token == null || token.isBlank()) {
+            return IdsControlChannelCrypto.PROTECTION_CLASS_C;
+        }
+        String[] parts = token.split("-");
+        if (parts.length >= 3 && "idsotr".equals(parts[0])) {
+            try {
+                int c = Integer.parseInt(parts[2]);
+                if (c >= 0 && c <= 2) {
+                    return c;
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall through to topic lookup
+            }
+        }
+        if (parts.length >= 3) {
+            // Legacy 0x17 per-topic token: <topic>-<priority>-<fileXfer>
+            int lastDash = token.lastIndexOf('-');
+            int prevDash = lastDash > 0 ? token.lastIndexOf('-', lastDash - 1) : -1;
+            if (prevDash > 0) {
+                return protectionClassForTopic(token.substring(0, prevDash));
+            }
+        }
+        return IdsControlChannelCrypto.PROTECTION_CLASS_C;
+    }
+
+    private static int parsePriorityFromOtrToken(String token) {
+        if (token == null || token.isBlank()) {
+            return -1;
+        }
+        String[] parts = token.split("-");
+        if (parts.length >= 3 && "idsotr".equals(parts[0])) {
+            try {
+                return Integer.parseInt(parts[1]);
+            } catch (NumberFormatException ignored) {
+                return -1;
+            }
+        }
+        if (parts.length >= 3) {
+            try {
+                return Integer.parseInt(parts[parts.length - 2]);
+            } catch (NumberFormatException ignored) {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    private byte[] peerPublicKeyForProtectionClass(int wireProtectionClass) {
+        return switch (wireProtectionClass) {
+            case IdsControlChannelCrypto.PROTECTION_CLASS_C -> peerClassCPublicKey;
+            case IdsControlChannelCrypto.PROTECTION_CLASS_A -> peerClassAPublicKey;
+            case IdsControlChannelCrypto.PROTECTION_CLASS_D -> peerClassDPublicKey;
+            default -> null;
+        };
+    }
+
+    private IdsSecOtrSession.LocalIdentitySigner localOtrSignerForProtectionClass(int wireProtectionClass) {
+        if (controlChannelCrypto != null) {
+            try {
+                byte[] probe = controlChannelCrypto.copyLocalOtrSigningPoint(wireProtectionClass);
+                Arrays.fill(probe, (byte) 0);
+                return new IdsSecOtrSession.LocalIdentitySigner() {
+                    @Override
+                    public byte[] copyLocalSigningPoint65() throws Exception {
+                        return controlChannelCrypto.copyLocalOtrSigningPoint(wireProtectionClass);
+                    }
+
+                    @Override
+                    public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                        return controlChannelCrypto.signOtrAkeHash(wireProtectionClass, mbHash32);
+                    }
+                };
+            } catch (UnsupportedOperationException unsupportedByTestStub) {
+                // Fall through to ephemeral identity if available
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+        if (ephemeralMessageProtection != null) {
+            IdsMessageProtectionIdentity eph = ephemeralMessageProtection;
+            return new IdsSecOtrSession.LocalIdentitySigner() {
+                @Override
+                public byte[] copyLocalSigningPoint65() {
+                    return eph.copyOtrSigningPoint65(wireProtectionClass);
+                }
+
+                @Override
+                public byte[] signSha1Ecdsa(byte[] mbHash32) throws Exception {
+                    return eph.signOtrAkeHash(wireProtectionClass, mbHash32, random);
+                }
+            };
+        }
+        return null;
     }
 
     private static boolean isCompleteSocketPairFrame(byte[] bytes) {
@@ -5318,9 +6156,9 @@ public final class IdsUtunSession implements AutoCloseable {
 
     private static String protectionClassName(int protectionClass) {
         return switch (protectionClass) {
-            case 0 -> "A";
-            case 1 -> "C";
-            case 2 -> "D";
+            case IdsControlChannelCrypto.PROTECTION_CLASS_C -> "C";
+            case IdsControlChannelCrypto.PROTECTION_CLASS_A -> "A";
+            case IdsControlChannelCrypto.PROTECTION_CLASS_D -> "D";
             default -> "Unknown";
         };
     }

@@ -45,6 +45,7 @@ final class LinuxHealthController implements AutoCloseable {
     private static final long CACHE_SAVE_DEBOUNCE_MS = 2_000L;
     private static final int MAX_CONTINUATION_HOPS = 8;
     private static final long CONTINUATION_DELAY_MS = 500L;
+    private static final long DEFAULT_RESTORE_TIMEOUT_MS = 60_000L;
 
     private final Path healthDir;
     private final Path snapshotFile;
@@ -69,6 +70,8 @@ final class LinuxHealthController implements AutoCloseable {
     private HealthRegistryObservationCodec.Observation registryObservation;
     private ScheduledFuture<?> periodicTask;
     private ScheduledFuture<?> continuationTask;
+    private ScheduledFuture<?> restoreDeadlineTask;
+    private volatile long restoreTimeoutMs = DEFAULT_RESTORE_TIMEOUT_MS;
     private int continuationHopsRemaining;
     private long lastPullAtMs;
     private String product;
@@ -217,6 +220,10 @@ final class LinuxHealthController implements AutoCloseable {
             if (continuationTask != null) {
                 continuationTask.cancel(false);
                 continuationTask = null;
+            }
+            if (restoreDeadlineTask != null) {
+                restoreDeadlineTask.cancel(false);
+                restoreDeadlineTask = null;
             }
             continuationHopsRemaining = 0;
             currentEpoch = null;
@@ -467,15 +474,28 @@ final class LinuxHealthController implements AutoCloseable {
                 return;
             }
             boolean sameEpoch = existing.epoch() != null && existing.epoch().equals(currentEpoch);
+            long nowElapsed = BridgeClock.elapsedRealtime();
+            if (sameEpoch && existing.pending() && existing.message() != null && nowElapsed >= existing.deadline()) {
+                existing = syncStore.expire(
+                        ctx.pair, ctx.local, ctx.peer, currentEpoch, existing.message(), nowElapsed);
+                restorePhase = existing.phase().name();
+                if (existing.phase() == HealthSyncStateStore.Phase.EXPIRED) {
+                    lastEvent = "RESTORE_EXPIRED";
+                    ProtocolHost.log("LINUX HEALTH initial Restore deadline elapsed; retrying.");
+                }
+            }
             if (sameEpoch && (!allowRetryInSameEpoch || existing.pending())) {
                 if (allowRetryInSameEpoch) {
+                    long remainingSec = existing.pending()
+                            ? Math.max(0L, (existing.deadline() - nowElapsed + 999L) / 1000L)
+                            : 0L;
                     ProtocolHost.log("LINUX HEALTH initial Restore already " + existing.phase()
-                            + " in current epoch; awaiting Watch response.");
+                            + " in current epoch; awaiting Watch response (remaining=" + remainingSec + "s).");
                 }
                 writeSnapshotQuietly();
                 return;
             }
-            long deadline = BridgeClock.elapsedRealtime() + 60_000L;
+            long deadline = BridgeClock.elapsedRealtime() + restoreTimeoutMs;
             var prepared = sameEpoch
                     ? syncStore.prepareRetry(
                             ctx.pair, ctx.local, ctx.peer, currentEpoch, deadline, UUID.randomUUID(), UUID.randomUUID())
@@ -494,6 +514,33 @@ final class LinuxHealthController implements AutoCloseable {
                     + " product=" + binding.product()
                     + " build=" + binding.build()
                     + " protoVer=" + prepared.version());
+            if (restoreDeadlineTask != null) {
+                restoreDeadlineTask.cancel(false);
+                restoreDeadlineTask = null;
+            }
+            if (queued && !executor.isShutdown()) {
+                final HealthContext deadlineCtx = ctx;
+                final UUID deadlineEpoch = prepared.epoch();
+                final UUID deadlineMsg = prepared.message();
+                final long delayMs = Math.max(1L, prepared.deadline() - BridgeClock.elapsedRealtime());
+                restoreDeadlineTask = executor.schedule(() -> {
+                    try {
+                        if (stop.get() || !deadlineEpoch.equals(currentEpoch)) return;
+                        var expired = syncStore.expire(
+                                deadlineCtx.pair, deadlineCtx.local, deadlineCtx.peer,
+                                deadlineEpoch, deadlineMsg, BridgeClock.elapsedRealtime());
+                        if (expired.phase() == HealthSyncStateStore.Phase.EXPIRED) {
+                            restorePhase = expired.phase().name();
+                            lastEvent = "RESTORE_EXPIRED";
+                            ProtocolHost.log("LINUX HEALTH initial Restore response deadline expired after "
+                                    + Math.max(1L, restoreTimeoutMs / 1000L) + "s; manual Sync may retry.");
+                            writeSnapshotQuietly();
+                        }
+                    } catch (Exception ignored) {
+                        // Store unavailable or epoch changed.
+                    }
+                }, delayMs, TimeUnit.MILLISECONDS);
+            }
             writeSnapshotQuietly();
         } catch (Exception e) {
             lastEvent = "RESTORE_ERR:" + e.getClass().getSimpleName() + ":" + safeReason(e.getMessage());
@@ -513,7 +560,7 @@ final class LinuxHealthController implements AutoCloseable {
             peerKey = peerStore.read(ctx.pair, ctx.local, ctx.peer);
             if (peerKey == null) return;
             Map<Long, Long> anchors = anchorStore.read(ctx.pair, ctx.local, ctx.peer);
-            long deadline = BridgeClock.elapsedRealtime() + 60_000L;
+            long deadline = BridgeClock.elapsedRealtime() + restoreTimeoutMs;
             var prepared = new HealthChangesSessionStore.State(
                     ctx.pair, ctx.local, ctx.peer, profile.identity(),
                     UUID.randomUUID(), UUID.randomUUID(), currentEpoch,
@@ -682,6 +729,12 @@ final class LinuxHealthController implements AutoCloseable {
         }
         flushCacheQuietly(true);
         writeSnapshotQuietly();
+    }
+
+    /** Package-private test hook to override the Restore response timeout (default 60s). */
+    void setRestoreTimeoutMsForTest(long timeoutMs) {
+        if (timeoutMs <= 0L) throw new IllegalArgumentException("timeoutMs must be positive");
+        this.restoreTimeoutMs = timeoutMs;
     }
 
     /** Package-private test hook to flush queued executor work synchronously. */
@@ -1082,6 +1135,7 @@ final class LinuxHealthController implements AutoCloseable {
         ProtocolHost.setHealthPullHandler(null);
         if (periodicTask != null) periodicTask.cancel(false);
         if (continuationTask != null) continuationTask.cancel(false);
+        if (restoreDeadlineTask != null) restoreDeadlineTask.cancel(false);
         try {
             if (!executor.isShutdown()) {
                 executor.submit(() -> flushCacheQuietly(true));

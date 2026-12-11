@@ -190,6 +190,24 @@ final class BridgeIdentityStore {
             } finally { wipe(sealed); }
         }
     }
+    byte[] copyLocalOtrSigningPoint(int wireProtectionClass) throws Exception {
+        synchronized (FILE_LOCK) {
+            byte[] sealed = readBoundedFile(new File(getFilesDir(), "ids-message-protection.v1.aesgcm"), 32 * 1024);
+            try (var identity = IdsMessageProtectionIdentity.open(sealed,
+                    getOrCreateEncryptionKey("apple-watch-bridge.ids-message-protection.v1"))) {
+                return identity.copyOtrSigningPoint65(wireProtectionClass);
+            } finally { wipe(sealed); }
+        }
+    }
+    byte[] signOtrAkeHash(int wireProtectionClass, byte[] mbHash32) throws Exception {
+        synchronized (FILE_LOCK) {
+            byte[] sealed = readBoundedFile(new File(getFilesDir(), "ids-message-protection.v1.aesgcm"), 32 * 1024);
+            try (var identity = IdsMessageProtectionIdentity.open(sealed,
+                    getOrCreateEncryptionKey("apple-watch-bridge.ids-message-protection.v1"))) {
+                return identity.signOtrAkeHash(wireProtectionClass, mbHash32, new java.security.SecureRandom());
+            } finally { wipe(sealed); }
+        }
+    }
     IdsControlChannelCrypto controlChannelCrypto() {
         return new IdsControlChannelCrypto() {
             @Override
@@ -205,6 +223,16 @@ final class BridgeIdentityStore {
             @Override
             public byte[] decryptControlMessageUnverified(byte[] encrypted) throws Exception {
                 return decryptControlChannelUnverified(encrypted);
+            }
+
+            @Override
+            public byte[] copyLocalOtrSigningPoint(int wireProtectionClass) throws Exception {
+                return BridgeIdentityStore.this.copyLocalOtrSigningPoint(wireProtectionClass);
+            }
+
+            @Override
+            public byte[] signOtrAkeHash(int wireProtectionClass, byte[] mbHash32) throws Exception {
+                return BridgeIdentityStore.this.signOtrAkeHash(wireProtectionClass, mbHash32);
             }
         };
     }

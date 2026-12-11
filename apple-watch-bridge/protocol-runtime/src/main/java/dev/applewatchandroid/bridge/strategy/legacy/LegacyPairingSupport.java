@@ -269,11 +269,15 @@ public final class LegacyPairingSupport {
                 && workingRecord.state().ordinal() < PairingSessionRecord.DurableState.PAIRED_SYNC_COMPLETE.ordinal();
         String expectedPeerBuild = ctx.watchOsVersion();
         byte[] savedPeerClassDKey = null;
+        byte[] savedPeerClassCKey = null;
+        byte[] savedPeerClassAKey = null;
         if (workingRecord != null) {
             byte[] savedExtension = workingRecord.strategyExtension();
             try (LegacyIdsPeerKeysCodec.PeerKeys savedKeys = LegacyIdsPeerKeysCodec.decodeOrNull(savedExtension)) {
                 if (savedKeys != null) {
                     savedPeerClassDKey = savedKeys.copyClassDPublicKey();
+                    savedPeerClassCKey = savedKeys.copyClassCPublicKey();
+                    savedPeerClassAKey = savedKeys.copyClassAPublicKey();
                 }
             } finally {
                 if (savedExtension != null) {
@@ -300,6 +304,8 @@ public final class LegacyPairingSupport {
                      ctx.requestedStrategy().wireId(),
                      ctx.controlChannelCrypto(),
                      savedPeerClassDKey,
+                     savedPeerClassCKey,
+                     savedPeerClassAKey,
                      expectEncryptedControl,
                      startMs);
              LegacyActivationProxy activationProxy = new LegacyActivationProxy()) {
@@ -308,14 +314,16 @@ public final class LegacyPairingSupport {
             if (reconnectMode) {
                 ctx.ui().log(String.format(
                         Locale.US,
-                        "[EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S%d localCID=0x%04X remoteCID=0x%04X fcs=%s resumeSync=%s hasCtrlCrypto=%s hasPeerClassDKey=%s.",
+                        "[EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S%d localCID=0x%04X remoteCID=0x%04X fcs=%s resumeSync=%s hasCtrlCrypto=%s hasPeerClassDKey=%s hasPeerClassCKey=%s hasPeerClassAKey=%s.",
                         ctx.requestedStrategy().wireId(),
                         channel.localCid(),
                         channel.remoteCid(),
                         channel.fcs(),
                         resumePostActivationSync,
                         ctx.controlChannelCrypto() != null,
-                        savedPeerClassDKey != null));
+                        savedPeerClassDKey != null,
+                        savedPeerClassCKey != null,
+                        savedPeerClassAKey != null));
             }
             try {
                 while (link.isOpen()) {
@@ -840,6 +848,12 @@ public final class LegacyPairingSupport {
             }
             if (savedPeerClassDKey != null) {
                 Arrays.fill(savedPeerClassDKey, (byte) 0);
+            }
+            if (savedPeerClassCKey != null) {
+                Arrays.fill(savedPeerClassCKey, (byte) 0);
+            }
+            if (savedPeerClassAKey != null) {
+                Arrays.fill(savedPeerClassAKey, (byte) 0);
             }
             if (ownsWorkingRecord && workingRecord != null) {
                 workingRecord.destroy();
