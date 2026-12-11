@@ -573,11 +573,26 @@ final class NormalLinkLifecycleManager {
                 for (byte[] response : responses) session.sendL2cap(cid, response, "NORMAL LE SIGNALING RESPONSE");
             } finally { responses.forEach(response -> HalTransportSession.wipe(response)); }
             for (WatchLinkPowerPolicy.LeParameters requested : acceptedUpdates) {
+                int handle = session.connectionHandle;
+                if (handle < 0) continue;
+                long nowMs = BridgeClock.elapsedRealtime();
+                if (session.leLinkScheduler.hasPendingUpdate(nowMs)) {
+                    log("LE PARAMETERS: Watch L2CAP update request accepted while an update is already pending; deferring HCI 0x2013.");
+                    continue;
+                }
                 // As central, an accepted L2CAP request is applied with LE Connection Update.
-                session.leLinkScheduler.peerAccepted(requested, BridgeClock.elapsedRealtime());
-                byte[] update = WatchLinkPowerPolicy.connectionUpdateCommand(session.connectionHandle, requested);
-                try { session.hci.sendHciCommand(update); } finally { HalTransportSession.wipe(update); }
-                log("LE PARAMETERS: Watch L2CAP update request accepted (iOS rules): " + requested + ".");
+                session.leLinkScheduler.peerAccepted(handle, requested, nowMs);
+                byte[] update = WatchLinkPowerPolicy.connectionUpdateCommand(handle, requested);
+                try {
+                    session.hci.sendHciCommand(update);
+                    log("LE PARAMETERS: Watch L2CAP update request accepted (iOS rules): " + requested + ".");
+                } catch (Exception failed) {
+                    session.leLinkScheduler.onCommandSendFailed(BridgeClock.elapsedRealtime());
+                    log("LE PARAMETERS: Watch L2CAP update HCI 0x2013 failed: "
+                            + failed.getClass().getSimpleName() + ".");
+                } finally {
+                    HalTransportSession.wipe(update);
+                }
             }
         } else if (cid == HciCodec.BT_CL_SIGNALING_CID && opcode == HciCodec.BT_CL_SERVICE_REMOVED) {
             HciCodec.BtClPdu removed = HciCodec.parseBtCl(HciCodec.BT_CL_CURRENT_VERSION, l2cap.payload);

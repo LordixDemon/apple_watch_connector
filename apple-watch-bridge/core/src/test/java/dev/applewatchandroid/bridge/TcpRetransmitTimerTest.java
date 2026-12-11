@@ -76,4 +76,61 @@ public final class TcpRetransmitTimerTest {
             assertEquals(0L, sender.unacknowledgedSendBytes());
         }
     }
+
+    @Test public void activeFlowCannotStarveRetransmitTimerOfStalledPeerFlow() {
+        byte[] phoneD = new byte[16], watchD = new byte[16], phoneC = new byte[16], watchC = new byte[16];
+        phoneD[0] = (byte) 0xfd; phoneD[15] = 1;
+        watchD[0] = (byte) 0xfd; watchD[15] = 2;
+        phoneC[0] = (byte) 0xfd; phoneC[15] = 3;
+        watchC[0] = (byte) 0xfd; watchC[15] = 4;
+        var random = new java.security.SecureRandom();
+        try (var phone = new IdsIpv6TcpRouter(random, phoneD, watchD, phoneC, watchC);
+             var watch = new IdsIpv6TcpRouter(random, watchD, phoneD, watchC, phoneC)) {
+            watch.listen(OrdinaryIkeAuth.DataClass.CLASS_C, 61314);
+            watch.listen(OrdinaryIkeAuth.DataClass.CLASS_D, 61314);
+            long stalledId = establishFlow(phone, watch, OrdinaryIkeAuth.DataClass.CLASS_C, 50001, 61314);
+            long activeId = establishFlow(phone, watch, OrdinaryIkeAuth.DataClass.CLASS_D, 50002, 61314);
+
+            // Send unacknowledged data on stalledId at t=0 (drop packets in transit).
+            try (var ignored = phone.send(stalledId, new byte[200])) { }
+            phone.observeRetransmitTimers(0L);
+            long initialToken = phone.acknowledgementProgress();
+
+            // Exchange acknowledged traffic on activeId at t=300, 600, 900 (advancing SND.UNA each time).
+            for (long t : new long[]{300L, 600L, 900L}) {
+                try (var sent = phone.send(activeId, new byte[40])) {
+                    for (byte[] pkt : sent.packets()) {
+                        try (var rx = watch.accept(OrdinaryIkeAuth.DataClass.CLASS_D, pkt)) {
+                            for (byte[] ack : rx.outboundPackets()) {
+                                try (var ignored = phone.accept(OrdinaryIkeAuth.DataClass.CLASS_D, ack)) { }
+                            }
+                        }
+                    }
+                }
+                assertTrue(phone.retransmitDueOutstanding(t).isEmpty());
+            }
+            assertNotEquals(initialToken, phone.acknowledgementProgress());
+
+            // At t=1000ms, stalledId has waited a full RTO and MUST retransmit its CLASS_C segment
+            // despite activeId advancing SND.UNA repeatedly during the same second.
+            var due = phone.retransmitDueOutstanding(1_000L);
+            try {
+                assertEquals(1, due.size());
+                assertEquals(OrdinaryIkeAuth.DataClass.CLASS_C, due.get(0).dataClass);
+            } finally {
+                for (var batch : due) batch.close();
+            }
+        }
+    }
+
+    private static long establishFlow(
+            IdsIpv6TcpRouter phone, IdsIpv6TcpRouter watch,
+            OrdinaryIkeAuth.DataClass dataClass, int localPort, int remotePort) {
+        try (var open = phone.openActive(dataClass, localPort, remotePort, new byte[0]);
+             var atWatch = watch.accept(dataClass, open.packet());
+             var atPhone = phone.accept(dataClass, atWatch.outboundPackets().get(0));
+             var finalAtWatch = watch.accept(dataClass, atPhone.outboundPackets().get(0))) {
+            return open.connectionId;
+        }
+    }
 }

@@ -497,6 +497,23 @@ final class IdsModernSessionCoordinator
         return output.build();
     }
 
+    synchronized void observeTcpRetransmitTimers(long nowMs) {
+        requireUsable();
+        transport.observeRetransmitTimers(nowMs);
+    }
+
+    synchronized void resetTcpRetransmitTimers() {
+        requireUsable();
+        transport.resetRetransmitTimers();
+    }
+
+    synchronized Output retransmitDueTcpOutstanding(long nowMs) {
+        requireUsable();
+        OutputBuilder output = new OutputBuilder();
+        addPackets(output, transport.retransmitDueOutstanding(nowMs));
+        return output.build();
+    }
+
     synchronized long tcpUnacknowledgedSendBytes() {
         requireUsable();
         return transport.unacknowledgedSendBytes();

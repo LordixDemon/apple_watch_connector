@@ -148,11 +148,15 @@ final class WatchLinkPowerPolicy {
                 }
                 return Keepalive.RECEIVER_READY;
             }
-            if (outstanding <= 0 || outstanding != lastOutstanding || oldestTx != lastOldestTx) {
-                // Nothing waiting, or the Watch acknowledged something: restart the retransmission timer.
+            if (outstanding <= 0 || lastOutstanding <= 0
+                    || outstanding < lastOutstanding || oldestTx != lastOldestTx) {
+                // Nothing waiting, first frame just became outstanding, or the Watch acknowledged something.
                 progressMs = nowMs;
                 lastOutstanding = outstanding;
                 lastOldestTx = oldestTx;
+            } else if (outstanding > lastOutstanding) {
+                // Additional frames queued behind the same stalled oldestTx must not reset its timer.
+                lastOutstanding = outstanding;
             }
             if (transmitBlocked) {
                 // Monitor timer: repeat the Poll until the Watch answers with Final (or RR after RNR).
@@ -204,7 +208,7 @@ final class WatchLinkPowerPolicy {
         if (p.minInterval < 6 || p.minInterval > 3200) return false;
         if (p.maxInterval < 6 || p.maxInterval > 3200) return false;
         if (p.maxInterval < p.minInterval) return false;
-        if (p.latency > 500) return false;
+        if (p.latency < 0 || p.latency > 500) return false;
         if (p.timeout < 10 || p.timeout > 3200) return false;
         double maxMs = p.maxIntervalMs();
         double perWake = maxMs * (p.latency + 1);
@@ -256,7 +260,8 @@ final class WatchLinkPowerPolicy {
 
     static LeParameters remoteParameterRequest(byte[] event, int connectionHandle) {
         if (event == null || event.length != 13 || (event[0] & 255) != 0x3e
-                || (event[1] & 255) != 11 || event[2] != 6 || u16(event, 3) != connectionHandle) return null;
+                || (event[1] & 255) != 11 || event[2] != 6
+                || (u16(event, 3) & 0x0FFF) != connectionHandle) return null;
         return new LeParameters(u16(event, 5), u16(event, 7), u16(event, 9), u16(event, 11));
     }
 
@@ -327,11 +332,61 @@ final class WatchLinkPowerPolicy {
 
         /** The Watch asked for parameters iOS would accept; the controller is applying them. */
         synchronized void peerAccepted(LeParameters requested, long nowMs) {
+            peerAccepted(handle, requested, nowMs);
+        }
+
+        /** Records an accepted peer update, binding the connection handle if not yet attached. */
+        synchronized void peerAccepted(int connectionHandle, LeParameters requested, long nowMs) {
             if (requested == null) return;
-            idleTarget = requested;
+            if (connectionHandle >= 0 && handle != connectionHandle) {
+                connected(connectionHandle, nowMs);
+            }
+            // Only replace the idle target when the peer asked for a power-saving profile;
+            // fast active bursts requested by the Watch must not disable later idle relaxation.
+            if (isRelaxedProfile(requested)) {
+                idleTarget = requested;
+            } else {
+                lastBusyMs = nowMs;
+            }
             pending = requested;
             pendingSinceMs = nowMs;
             lastUpdateMs = nowMs;
+        }
+
+        synchronized boolean hasPendingUpdate(long nowMs) {
+            return pending != null && nowMs - pendingSinceMs < PENDING_TIMEOUT_MS;
+        }
+
+        synchronized void onCommandSendFailed(long nowMs) {
+            pending = null;
+            backoffUntilMs = nowMs + FAILURE_BACKOFF_MS;
+        }
+
+        /** Transfers negotiated parameters from an earlier setup-phase scheduler on the same handle. */
+        synchronized void adoptExistingConnection(LeScheduler previous, int connectionHandle, long nowMs) {
+            if (connectionHandle < 0) return;
+            if (previous != null) {
+                synchronized (previous) {
+                    if (previous.handle == connectionHandle) {
+                        handle = previous.handle;
+                        current = previous.current;
+                        idleTarget = previous.idleTarget;
+                        pending = previous.pending;
+                        pendingSinceMs = previous.pendingSinceMs;
+                        lastUpdateMs = previous.lastUpdateMs;
+                        lastBusyMs = Math.max(previous.lastBusyMs, nowMs);
+                        backoffUntilMs = previous.backoffUntilMs;
+                        Arrays.fill(frameTimes, Long.MIN_VALUE / 2);
+                        frameIndex = 0;
+                        return;
+                    }
+                }
+            }
+            connected(connectionHandle, nowMs);
+        }
+
+        private static boolean isRelaxedProfile(LeParameters p) {
+            return p.latency > 0 || p.minInterval >= IDLE.minInterval;
         }
 
         /** Returns the HCI command to send now, or null. */

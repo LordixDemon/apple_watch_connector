@@ -213,7 +213,10 @@ final class ModernIdsSessionRunner {
         session.postCommit.initialPropertiesReceived = false;
         linkPowerMode = session.linkPowerMode();
         ertmKeepalive = new WatchLinkPowerPolicy.ErtmKeepalive(linkPowerMode);
-        session.leLinkScheduler = new WatchLinkPowerPolicy.LeScheduler(linkPowerMode);
+        WatchLinkPowerPolicy.LeScheduler previousScheduler = session.leLinkScheduler;
+        WatchLinkPowerPolicy.LeScheduler nextScheduler = new WatchLinkPowerPolicy.LeScheduler(linkPowerMode);
+        nextScheduler.adoptExistingConnection(previousScheduler, session.connectionHandle, BridgeClock.elapsedRealtime());
+        session.leLinkScheduler = nextScheduler;
         operationalTcpTimer.reset();
         lastKeepalivePollMs = 0L;
         log("LINK POWER: mode=" + linkPowerMode
@@ -787,6 +790,24 @@ final class ModernIdsSessionRunner {
                 if (!linkDirectorFrames.isEmpty()) {
                     session.postCommit.completePendingPostCommitSends(remoteCid);
                 }
+                if (operationalLink() && linkPowerMode.silentIdle()
+                        && (activeIdsBridge.ertmTransmitBlocked() || activeIdsBridge.ertmOutstandingCount() > 0)) {
+                    // Run ERTM retransmission/monitor timers even under continuous RX so
+                    // transmitBlocked() cannot deadlock waiting for a 500 ms quiet slice.
+                    long timerNow = BridgeClock.elapsedRealtime();
+                    WatchLinkPowerPolicy.Keepalive duePoll = ertmKeepalive.onQuietSlice(
+                            timerNow,
+                            activeIdsBridge.ertmOutstandingCount(),
+                            activeIdsBridge.ertmOldestTxSequence(),
+                            activeIdsBridge.ertmTransmitBlocked());
+                    if (duePoll == WatchLinkPowerPolicy.Keepalive.POLL) {
+                        lastKeepalivePollMs = timerNow;
+                        byte[] pollFrame = activeIdsBridge.buildReceiverReadyPoll();
+                        if (pollFrame != null && pollFrame.length > 0) {
+                            session.sendL2cap(remoteCid, pollFrame, "NORMAL ERTM MONITOR POLL");
+                        }
+                    }
+                }
             }
             maybeUpdateLeLinkParameters();
             long sliceMs =
@@ -1045,11 +1066,12 @@ final class ModernIdsSessionRunner {
         boolean operational = operationalLink();
         long unacknowledged = activeIdsBridge.tcpUnacknowledgedSendBytes();
         long nowMs = BridgeClock.elapsedRealtime();
-        // Operational streams wait one RTO from the oldest unacknowledged byte (with backoff) instead of
-        // re-sending a request that left milliseconds ago; setup keeps its tuned 1 s pacing.
+        // Operational streams track an independent RFC-6298 timer per TCP flow so activity on one
+        // lane can never reset or starve another stalled lane; setup keeps its tuned 1 s pacing.
         if (operational) {
-            operationalTcpTimer.observe(nowMs, unacknowledged, activeIdsBridge.tcpAcknowledgementProgress());
+            activeIdsBridge.observeTcpRetransmitTimers(nowMs);
         } else {
+            activeIdsBridge.resetTcpRetransmitTimers();
             operationalTcpTimer.reset();
         }
         if (activeIdsBridge.hasDeferredIpv6()
@@ -1057,9 +1079,21 @@ final class ModernIdsSessionRunner {
                 || unacknowledged == 0L) {
             return;
         }
-        if (operational ? !operationalTcpTimer.due(nowMs) : nowMs - lastTcpRetransmitMs < 1_000L) return;
+        if (operational) {
+            NormalLinkIdsSessionBridge.Output due = activeIdsBridge.retransmitDueTcpOutstanding(nowMs);
+            if (due.ertmFrames().isEmpty()) {
+                due.close();
+                return;
+            }
+            lastTcpRetransmitMs = nowMs;
+            log("[TCP TX RETRANSMIT] timer streams="
+                    + activeIdsBridge.tcpUnacknowledgedSendSummary());
+            processModernIdsOutput(due, remoteCid, "NORMAL IDS TCP TIMER RETRANSMIT");
+            flushPendingIdsFrames(remoteCid);
+            return;
+        }
+        if (nowMs - lastTcpRetransmitMs < 1_000L) return;
         lastTcpRetransmitMs = nowMs;
-        if (operational) operationalTcpTimer.retransmitted(nowMs);
         log("[TCP TX RETRANSMIT] timer streams="
                 + activeIdsBridge.tcpUnacknowledgedSendSummary());
         processModernIdsOutput(activeIdsBridge.retransmitTcpOutstanding(),
@@ -1120,6 +1154,7 @@ final class ModernIdsSessionRunner {
             log("LE PARAMETERS: requesting " + scheduler.pending()
                     + (WatchLinkPowerPolicy.ACTIVE.equals(scheduler.pending()) ? " (active)" : " (idle)") + ".");
         } catch (Exception failed) {
+            scheduler.onCommandSendFailed(BridgeClock.elapsedRealtime());
             log("LE PARAMETERS: update command not sent: " + safeMessage(failed));
         } finally { HalTransportSession.wipe(update); }
     }

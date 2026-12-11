@@ -301,4 +301,47 @@ public final class WatchLinkPowerPolicyTest {
         assertEquals(600L, WatchLinkPowerPolicy.firstErtmRetransmitDelayMs(Mode.LEGACY, true, 600L));
         assertEquals(0L, WatchLinkPowerPolicy.firstErtmRetransmitDelayMs(Mode.LEGACY, true, 0L));
     }
+
+    @Test public void growingOutstandingWithSameOldestTxDoesNotResetRetransmissionTimer() {
+        ErtmKeepalive keepalive = new ErtmKeepalive(Mode.IOS);
+        assertEquals(Keepalive.NONE, keepalive.onQuietSlice(1_000, 1, 7, false));
+        // More frames queued behind stalled TxSeq 7 must NOT reset progressMs.
+        assertEquals(Keepalive.NONE, keepalive.onQuietSlice(2_500, 2, 7, false));
+        assertEquals(Keepalive.POLL, keepalive.onQuietSlice(3_000, 3, 7, false));
+    }
+
+    @Test public void validatorRejectsNegativeLatencyAndRemoteRequestMasksHandleBits() {
+        assertFalse(WatchLinkPowerPolicy.iosAcceptsPeerRequest(new LeParameters(12, 24, -1, 400)));
+        byte[] eventWithReservedBits = {0x3e, 11, 6, 0x37, (byte) 0xF0, 12, 0, 24, 0, 0, 0, (byte) 0x90, 1};
+        assertEquals(new LeParameters(12, 24, 0, 400),
+                WatchLinkPowerPolicy.remoteParameterRequest(eventWithReservedBits, 0x37));
+    }
+
+    @Test public void peerAcceptedBeforeFirstPollBindsHandleAndFastBurstKeepsIdleTarget() {
+        LeScheduler setupScheduler = new LeScheduler(Mode.IOS);
+        LeParameters fastBurst = new LeParameters(12, 24, 0, 400); // 15-30 ms, latency 0
+        // Accepted during setup before poll() was ever called.
+        setupScheduler.peerAccepted(0x41, fastBurst, 1_000);
+        assertNotNull(setupScheduler.onEvent(updateComplete(0, 0x41, 16, 0, 400), 1_200));
+        assertEquals(fastBurst, setupScheduler.current());
+
+        // Transferring into the operational scheduler preserves the negotiated state.
+        LeScheduler operational = new LeScheduler(Mode.IOS);
+        operational.adoptExistingConnection(setupScheduler, 0x41, 2_000);
+        assertEquals(fastBurst, operational.current());
+        // After 20 s of idle, the fast burst must still relax to IDLE rather than staying fast forever.
+        byte[] idle = operational.poll(22_000, 0x41, false);
+        assertArrayEquals(WatchLinkPowerPolicy.connectionUpdateCommand(0x41, WatchLinkPowerPolicy.IDLE), idle);
+    }
+
+    @Test public void commandSendFailureClearsPendingAndBacksOff() {
+        LeScheduler scheduler = new LeScheduler(Mode.IOS);
+        assertNull(scheduler.poll(0, 0x41, false));
+        assertNotNull(scheduler.poll(20_000, 0x41, false));
+        assertTrue(scheduler.hasPendingUpdate(20_100));
+        scheduler.onCommandSendFailed(20_100);
+        assertFalse(scheduler.hasPendingUpdate(20_100));
+        assertNull(scheduler.poll(30_000, 0x41, false));
+        assertNotNull(scheduler.poll(140_100, 0x41, false));
+    }
 }

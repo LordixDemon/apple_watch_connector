@@ -535,6 +535,60 @@ final class IdsIpv6TcpRouter
         return batches;
     }
 
+    /** Updates each stream's independent RFC-6298 retransmission timer without transmitting. */
+    synchronized void observeRetransmitTimers(long nowMs) {
+        if (closed) return;
+        for (Endpoint endpoint : byId.values()) {
+            endpoint.retransmitTimer.observe(
+                    nowMs,
+                    endpoint.stream.unacknowledgedSendBytes(),
+                    endpoint.stream.sendUnacknowledged());
+        }
+    }
+
+    /** Resets all per-stream retransmission timers (used during setup mode). */
+    synchronized void resetRetransmitTimers() {
+        if (closed) return;
+        for (Endpoint endpoint : byId.values()) {
+            endpoint.retransmitTimer.reset();
+        }
+    }
+
+    /**
+     * Retransmits only those streams whose own oldest unacknowledged byte has waited a full RTO.
+     * Activity on another stream can never reset or starve a stalled stream's timer.
+     */
+    synchronized List<PacketBatch> retransmitDueOutstanding(long nowMs) {
+        if (closed) {
+            return List.of();
+        }
+        observeRetransmitTimers(nowMs);
+        List<PacketBatch> batches = new ArrayList<>();
+        List<Endpoint> endpoints = new ArrayList<>(byId.values());
+        int count = endpoints.size();
+        if (count == 0) return batches;
+        int start = nextRetransmitEndpoint % count;
+        int scanned = 0;
+        while (scanned < count && batches.size() < Ipv6TcpStream.MAX_RETRANSMIT_PER_PASS) {
+            Endpoint endpoint = endpoints.get((start + scanned++) % count);
+            if (endpoint.stream.unacknowledgedSendBytes() <= 0L || !endpoint.retransmitTimer.due(nowMs)) {
+                continue;
+            }
+            List<byte[]> packets = endpoint.stream.retransmitOutstanding();
+            try {
+                if (!packets.isEmpty()) {
+                    endpoint.retransmitTimer.retransmitted(nowMs);
+                    batches.add(new PacketBatch(endpoint.key.dataClass,
+                            List.of(packets.get(0))));
+                }
+            } finally {
+                for (byte[] packet : packets) wipe(packet);
+            }
+        }
+        nextRetransmitEndpoint = (start + scanned) % count;
+        return batches;
+    }
+
     synchronized long unacknowledgedSendBytes() {
         if (closed) {
             return 0L;
@@ -1299,6 +1353,7 @@ final class IdsIpv6TcpRouter
         final long id;
         ConnectionKey key;
         final Ipv6TcpStream stream;
+        final TcpRetransmitTimer retransmitTimer = new TcpRetransmitTimer();
         final boolean isAdopted;
         final boolean drainOnly;
         /** SA used for replies when it differs from the inbound class. */

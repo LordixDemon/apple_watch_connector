@@ -520,6 +520,7 @@ final class HalTransportSession {
                 normalLink.awaitConnectionComplete(target);
         createPending = false;
         connectionHandle = connection.connectionHandle;
+        leLinkScheduler.connected(connectionHandle, BridgeClock.elapsedRealtime());
         peerConnectionAddressType =
                 connection.peerAddressType;
         peerConnectionAddress =
@@ -1616,7 +1617,8 @@ final class HalTransportSession {
                         try {
                             hci.sendHciCommand(parameterReply);
                             if (accepted) {
-                                leLinkScheduler.peerAccepted(remoteRequest, BridgeClock.elapsedRealtime());
+                                leLinkScheduler.peerAccepted(
+                                        connectionHandle, remoteRequest, BridgeClock.elapsedRealtime());
                                 log("LE PARAMETERS: Watch link-layer request accepted (iOS rules): "
                                         + remoteRequest + ".");
                             } else {

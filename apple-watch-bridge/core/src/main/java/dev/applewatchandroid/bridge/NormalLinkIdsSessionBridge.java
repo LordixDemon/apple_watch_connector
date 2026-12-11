@@ -547,6 +547,22 @@ final class NormalLinkIdsSessionBridge
                 ids.retransmitTcpOutstanding());
     }
 
+    void observeTcpRetransmitTimers(long nowMs) {
+        requireUsable();
+        ids.observeTcpRetransmitTimers(nowMs);
+    }
+
+    void resetTcpRetransmitTimers() {
+        requireUsable();
+        ids.resetTcpRetransmitTimers();
+    }
+
+    Output retransmitDueTcpOutstanding(long nowMs) {
+        requireUsable();
+        return route(
+                ids.retransmitDueTcpOutstanding(nowMs));
+    }
+
     byte[] copyOldestUnacknowledgedErtmFrame() {
         requireUsable();
         return normalLink.copyOldestUnacknowledgedErtmFrame();

@@ -819,6 +819,35 @@ final class IdsServiceConnectorCoordinator
         return packets;
     }
 
+    synchronized void observeRetransmitTimers(long nowMs) {
+        if (!closed) {
+            tcp.observeRetransmitTimers(nowMs);
+        }
+    }
+
+    synchronized void resetRetransmitTimers() {
+        if (!closed) {
+            tcp.resetRetransmitTimers();
+        }
+    }
+
+    synchronized List<RoutedPacket> retransmitDueOutstanding(long nowMs) {
+        if (closed) {
+            return List.of();
+        }
+        List<RoutedPacket> packets = new ArrayList<>();
+        for (IdsIpv6TcpRouter.PacketBatch batch : tcp.retransmitDueOutstanding(nowMs)) {
+            try {
+                for (byte[] p : batch.packets()) {
+                    packets.add(new RoutedPacket(batch.dataClass, p));
+                }
+            } finally {
+                batch.close();
+            }
+        }
+        return packets;
+    }
+
     synchronized long unacknowledgedSendBytes() {
         if (closed) {
             return 0L;
