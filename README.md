@@ -96,8 +96,8 @@ Recent milestones (November–December 2026):
 - [x] **Find Watch / Find Phone:** Find Watch (`pingWatch`) on Android, Linux & Windows; Find Phone (Watch → Phone) on Android
 - [x] **Companion Internet Relay (Shoes proxy):** Userspace Watch internet access over IPv6/ESP on Android, Linux & Windows (no OS TUN required)
 - [x] **Watch OTA software updates:** Native check, download/prepare, terms acceptance (desktop), and install control *(physical install acceptance pending)*
-- [x] **Health, Sleep & Live Heart Rate:** Decoded workout/sleep/vitals/ECG cache, Bento Health dashboard, offline pair-scoped persistence, real-time Heart Rate view & Watch sensor wakeup (`23S303` / `23S620`; Android & shared desktop `LinuxHealthController`)
-- [ ] **Full HealthKit parity:** Complete metric coverage across all watchOS builds and full historical anchor sync
+- [x] **Health, Sleep, Live Heart Rate & Export (Android, Linux & Windows):** Full wire-verified NanoSync metrics & categories across verified watchOS generations (`5.3`, `10.x`, `11.x`, `26.x`, incl. SE 3 & Series 11), historical anchor backfill, 3s Live Heart Rate + Watch PPG sensor wakeup, 7-day Sleep/Vitals/Activity trend charts, 24 Android Health Connect API 34/36 write permissions, CSV & Apple Health `export.xml`
+- [ ] **Remaining HealthKit parity:** Unverified watchOS `6–9` & `27` protocol versions, bidirectional write-back to Watch (profile/goals/sleep schedule), and opaque containers (`Correlation`, `HeartbeatSeries`, `StateOfMind`, `MedicationDoseEvent`)
 - [ ] **Desktop UI parity for services:** Expose native Watch Faces, Wi-Fi provisioning, and Windows notification relay through the desktop FFI
 - [ ] **Calls, SMS & audio relay:** Cellular/call routing and Bluetooth audio handoff
 - [ ] **StateReplicator QUIC persistence:** Full watchOS 26+ QUIC state-replicator file sync *(discovery & probe implemented)*
