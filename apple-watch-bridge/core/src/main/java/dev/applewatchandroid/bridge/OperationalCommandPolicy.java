@@ -33,6 +33,40 @@ final class OperationalCommandPolicy {
             try { WatchSettingsCodec.parseCommand(line); return true; }
             catch (IllegalArgumentException invalid) { return false; }
         }
+        if (line.startsWith(NativeAddressBookSyncCodec.COMMAND)) {
+            byte[] payload = null;
+            try { payload = NativeAddressBookSyncCodec.commandPayload(line); return true; }
+            catch (IllegalArgumentException invalid) { return false; }
+            finally { if (payload != null) java.util.Arrays.fill(payload, (byte) 0); }
+        }
+        if (line.startsWith(NativeCallHistorySyncCodec.COMMAND)) {
+            byte[] payload = null;
+            try { payload = NativeCallHistorySyncCodec.commandPayload(line); return true; }
+            catch (IllegalArgumentException invalid) { return false; }
+            finally { if (payload != null) java.util.Arrays.fill(payload, (byte) 0); }
+        }
+        if (line.startsWith(NativeSmsRelayCodec.COMMAND)) {
+            byte[] payload = null;
+            try { payload = NativeSmsRelayCodec.commandPayload(line); return true; }
+            catch (IllegalArgumentException invalid) { return false; }
+            finally { if (payload != null) java.util.Arrays.fill(payload, (byte) 0); }
+        }
+        if (line.startsWith(NativeSmsOutgoingCodec.RESULT)) {
+            byte[] payload = null;
+            try { payload = NativeSmsOutgoingCodec.resultPayload(line); return true; }
+            catch (IllegalArgumentException invalid) { return false; }
+            finally { if (payload != null) java.util.Arrays.fill(payload, (byte) 0); }
+        }
+        if (line.startsWith(CallRelayCodec.SNAPSHOT)) {
+            byte[] payload = null;
+            try {
+                payload = CallRelayCodec.commandPayload(line);
+                CallRelayCodec.Snapshot.decode(payload);
+                return true;
+            }
+            catch (IllegalArgumentException invalid) { return false; }
+            finally { if (payload != null) java.util.Arrays.fill(payload, (byte) 0); }
+        }
         if (line.startsWith("SET_ACTIVE_FACE:")) {
             return line.substring("SET_ACTIVE_FACE:".length()).matches("[A-Za-z0-9._-]{1,128}");
         }

@@ -17,6 +17,14 @@ final class IdsSocketPairCodec {
     static final int COMMAND_PROTOBUF = 0x03;
     static final int COMMAND_HANDSHAKE = 0x04;
     static final int COMMAND_DICTIONARY = 0x06;
+    static final int COMMAND_SESSION_INVITATION = 0x08;
+    static final int COMMAND_SESSION_ACCEPT = 0x09;
+    static final int COMMAND_SESSION_DECLINE = 0x0a;
+    static final int COMMAND_SESSION_CANCEL = 0x0b;
+    static final int COMMAND_SESSION_MESSAGE = 0x0c;
+    static final int COMMAND_SESSION_END = 0x0d;
+    static final int COMMAND_SMS_OUTGOING = 0x10;
+    static final int COMMAND_SESSION_REINITIATE = 0x29;
     static final int COMMAND_APP_ACK = 0x07;
     static final int COMMAND_FRAGMENT = 0x15;
     /** IDSFoundation IDSSocketPairResourceTransferMessage. macOS command IMP is mov w0, #0x16. */
@@ -45,6 +53,11 @@ final class IdsSocketPairCodec {
     private static final int MAX_IN_FLIGHT_FRAGMENTED_MESSAGES = 16;
 
     private IdsSocketPairCodec() {
+    }
+
+    static boolean isSessionCommand(int command) {
+        return command >= COMMAND_SESSION_INVITATION && command <= COMMAND_SESSION_END
+                || command == COMMAND_SESSION_REINITIATE;
     }
 
     static byte[] encodeHandshake(
@@ -194,6 +207,8 @@ final class IdsSocketPairCodec {
             super(command);
             if (command != COMMAND_DATA
                     && command != COMMAND_DICTIONARY
+                    && command != COMMAND_SMS_OUTGOING
+                    && !isSessionCommand(command)
                     && command != COMMAND_RESOURCE_TRANSFER) {
                 throw new IllegalArgumentException("Invalid IDS Data/Dictionary command");
             }

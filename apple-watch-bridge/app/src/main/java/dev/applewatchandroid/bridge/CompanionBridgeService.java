@@ -187,6 +187,48 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             OperationalWatchService.triggerHeartRateMeasurement() ? "SENT" : "UNAVAILABLE"));
                     return;
                 }
+                if ("getContactsStatus".equals(method) || "setContactsEnabled".equals(method)
+                        || "syncContacts".equals(method)) {
+                    if ("setContactsEnabled".equals(method)) AndroidContactsSync.enabled(this, data.getBoolean("value", false));
+                    if (!"getContactsStatus".equals(method)) OperationalWatchService.refreshContacts();
+                    Bundle result = AndroidContactsSync.status(this);
+                    result.putString("featureStatus", result.getString("status"));
+                    result.putAll(response(requestId, "OK"));
+                    reply(message.replyTo, RESPONSE, result);
+                    return;
+                }
+                if ("getCallHistoryStatus".equals(method) || "setCallHistoryEnabled".equals(method)
+                        || "syncCallHistory".equals(method)) {
+                    if ("setCallHistoryEnabled".equals(method)) AndroidCallHistorySync.enabled(this, data.getBoolean("value", false));
+                    if (!"getCallHistoryStatus".equals(method)) OperationalWatchService.refreshCallHistory();
+                    Bundle result = AndroidCallHistorySync.status(this);
+                    result.putString("featureStatus", result.getString("status"));
+                    result.putAll(response(requestId, "OK"));
+                    reply(message.replyTo, RESPONSE, result);
+                    return;
+                }
+                if (java.util.Set.of("getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled",
+                        "setSmsReceivingNumber", "syncSms").contains(method)) {
+                    switch (method) {
+                        case "setSmsSyncEnabled" -> AndroidSmsSync.enabled(this, data.getBoolean("value", false));
+                        case "setSmsSendEnabled" -> AndroidSmsSender.enabled(this, data.getBoolean("value", false));
+                        case "setSmsReceivingNumber" -> AndroidSmsSync.receivingNumber(this, data.getString("number", ""));
+                    }
+                    if (!"getSmsStatus".equals(method)) OperationalWatchService.refreshSms();
+                    Bundle result = AndroidSmsSync.status(this);
+                    result.putString("featureStatus", result.getString("status"));
+                    result.putAll(response(requestId, "OK"));
+                    reply(message.replyTo, RESPONSE, result);
+                    return;
+                }
+                if ("getCallsStatus".equals(method)) {
+                    Bundle result = response(requestId, "OK");
+                    result.putBoolean("callsAvailable", BridgeInCallService.available(this));
+                    result.putBoolean("callPhoneGranted", checkSelfPermission(android.Manifest.permission.CALL_PHONE)
+                            == PackageManager.PERMISSION_GRANTED);
+                    reply(message.replyTo, RESPONSE, result);
+                    return;
+                }
                 String command;
                 UUID expectedCommandEpoch = null;
                 String nativeFaceTarget = null;
@@ -406,6 +448,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         Bundle state = new Bundle();
         state.putInt("version", 1);
         state.putBoolean("connected", dispatcher.isConnected());
+        state.putBoolean("phoneServicesAvailable", true);
         new NotificationRelaySettings(this).appendState(state);
         HealthConnectExport.appendState(this, state);
         state.putString("healthHistoryStatus", OperationalWatchService.healthHistoryStatus());

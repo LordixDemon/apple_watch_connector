@@ -68,6 +68,7 @@ final class IdsModernSessionCoordinator
     static volatile java.util.function.Consumer<String> diagnosticLogger;
 
     final SecureRandom random;
+    final CallMediaTransportSession callMedia;
     final IdsApplicationMessageAllocator applicationMessages;
     final IdsServiceConnectorCoordinator transport;
     final IdsPortMap setupPorts;
@@ -255,6 +256,7 @@ final class IdsModernSessionCoordinator
                 localIdsDeviceUuid;
         this.directMessagingSupported =
                 directMessagingSupported;
+        this.callMedia = new CallMediaTransportSession(random);
         this.setupPorts =
                 new IdsPortMap(random);
         transport =
@@ -363,6 +365,11 @@ final class IdsModernSessionCoordinator
     synchronized Output sendApplicationProtobuf(String topic, int protobufType, byte[] payload) { return appSender.sendApplicationProtobuf(topic, protobufType, payload); }
     synchronized Output sendWatchReboot() { return appSender.sendWatchReboot(); }
     synchronized Output sendFindMyLocalResponse(int protobufType, byte[] payload, String responseId) { return appSender.sendFindMyLocalResponse(protobufType, payload, responseId); }
+    synchronized Output sendCallSessionData(int command, byte[] payload) {
+        if (!IdsSocketPairCodec.isSessionCommand(command)) throw new IllegalArgumentException("Invalid IDS call session command");
+        return appSender.sendApplicationData(CallRelayCodec.TOPIC, payload, command);
+    }
+
     synchronized Output sendApplicationData(String topic, byte[] payload) { return appSender.sendApplicationData(topic, payload); }
     synchronized Output sendSoftwareUpdateRequest(byte[] payload) { return appSender.sendSoftwareUpdateRequest(payload); }
     synchronized Output sendHealthSyncRequest(byte[] encrypted, java.util.UUID message) { return appSender.sendHealthSyncRequest(encrypted, message); }
@@ -1240,6 +1247,7 @@ final class IdsModernSessionCoordinator
                                 failure,
                                 closeFailure);
             }
+            callMedia.close();
             setupPorts.close();
             ssrcs.close();
             applicationMessages.close();

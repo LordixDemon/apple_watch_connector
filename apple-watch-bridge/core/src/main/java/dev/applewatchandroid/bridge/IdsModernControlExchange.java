@@ -429,6 +429,7 @@ final class IdsModernControlExchange {
      * a late Close for a superseded attempt must not tear down its successor.
      */
     void acceptCloseChannel(IdsControlChannelCodec.CloseChannelMessage message) {
+        coord.callMedia.end(message);
         IdsServiceConnectorName key;
         try {
             key = IdsServiceConnectorName.of(message.account, message.service, message.name);
@@ -448,6 +449,7 @@ final class IdsModernControlExchange {
     void acceptDirectSetup(
             IdsControlChannelCodec.SetupChannelMessage incoming,
             IdsModernSessionCoordinator.OutputBuilder output) {
+        if (replyToCallMediaSetup(incoming, output)) return;
         boolean isReply = incoming.forLocalGuid != null;
         IdsModernSessionCoordinator.DataState state = findDataState(
                 incoming.account,
@@ -489,6 +491,18 @@ final class IdsModernControlExchange {
         completeSetupEstablishment(
                 state,
                 output);
+    }
+
+    private boolean replyToCallMediaSetup(IdsControlChannelCodec.Message message,
+            IdsModernSessionCoordinator.OutputBuilder output) {
+        byte[] reply = coord.callMedia.setup(message);
+        if (reply == null) return false;
+        try {
+            coord.sendApplication(activeControlConnection(), reply, output);
+            var logger = IdsModernSessionCoordinator.diagnosticLogger;
+            if (logger != null) logger.accept("CALL MEDIA: native UDP Setup replied; currentSession=true.");
+            return true;
+        } finally { IdsModernSessionCoordinator.wipe(reply); }
     }
 
     void replyToIncomingPlainSetup(
@@ -598,6 +612,7 @@ final class IdsModernControlExchange {
     void acceptEncryptedSetup(
             IdsControlChannelCodec.SetupEncryptedChannelMessage incoming,
             IdsModernSessionCoordinator.OutputBuilder output) {
+        if (replyToCallMediaSetup(incoming, output)) return;
         boolean isReply = incoming.forLocalGuid != null;
         IdsModernSessionCoordinator.DataState state = findDataState(
                 incoming.account,

@@ -89,6 +89,13 @@ internal class BridgeIpcClient(private val context: Context,
                     put("requestId", id); put("status", status); put("faceId", data.getString("faceId"))
                     put("archive", data.getByteArray("archive")); put("uploadId", data.getString("uploadId"))
                     put("sha256", data.getString("sha256"))
+                    for (key in listOf("featureStatus", "receivingNumber")) {
+                        data.getString(key)?.let { put(key, it) }
+                    }
+                    for (key in listOf("callsAvailable", "callPhoneGranted", "contactsEnabled",
+                            "callHistoryEnabled", "smsEnabled", "smsSendEnabled", "smsSendPermission")) {
+                        if (data.containsKey(key)) put(key, data.getBoolean(key))
+                    }
                     for (key in listOf("total", "offset")) if (data.containsKey(key)) put(key, data.getInt(key))
                 })
                 if (status != "SUBSCRIBED") onEvent(mapOf(

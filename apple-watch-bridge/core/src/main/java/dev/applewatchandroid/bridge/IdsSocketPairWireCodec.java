@@ -277,6 +277,14 @@ final class IdsSocketPairWireCodec {
             return switch (command) {
                 case IdsSocketPairCodec.COMMAND_DATA,
                         IdsSocketPairCodec.COMMAND_DICTIONARY,
+                        IdsSocketPairCodec.COMMAND_SMS_OUTGOING,
+                        IdsSocketPairCodec.COMMAND_SESSION_INVITATION,
+                        IdsSocketPairCodec.COMMAND_SESSION_ACCEPT,
+                        IdsSocketPairCodec.COMMAND_SESSION_DECLINE,
+                        IdsSocketPairCodec.COMMAND_SESSION_CANCEL,
+                        IdsSocketPairCodec.COMMAND_SESSION_MESSAGE,
+                        IdsSocketPairCodec.COMMAND_SESSION_END,
+                        IdsSocketPairCodec.COMMAND_SESSION_REINITIATE,
                         IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER ->
                         parseData(
                                 command,

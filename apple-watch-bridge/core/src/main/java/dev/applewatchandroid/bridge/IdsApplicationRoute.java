@@ -22,6 +22,9 @@ final class IdsApplicationRoute {
             "com.apple.private.alloy.findmylocaldevice";
     static final String HEALTH_SYNC_SERVICE =
             "com.apple.private.alloy.health.sync.classc";
+    static final String SMS_SERVICE = "com.apple.private.alloy.sms";
+    static final String WATCH_SMS_SERVICE = "com.apple.private.alloy.sms.watch";
+    static final String CALL_HISTORY_SYNC_SERVICE = "com.apple.private.alloy.callhistorysync";
     static final String TELEPHONY_SERVICE =
             "com.apple.private.alloy.telephony";
     static final String TIMESYNC_SERVICE =
@@ -43,7 +46,9 @@ final class IdsApplicationRoute {
     private IdsApplicationRoute(
             String topic,
             int idsProtectionClass) {
-        this(topic, idsProtectionClass, IdsUtunConnectionName.PRIORITY_URGENT);
+        this(topic, idsProtectionClass,
+                NativeAddressBookSyncCodec.TOPIC.equals(topic) || CALL_HISTORY_SYNC_SERVICE.equals(topic)
+                        ? IdsUtunConnectionName.PRIORITY_DEFAULT : IdsUtunConnectionName.PRIORITY_URGENT);
     }
 
     private IdsApplicationRoute(String topic, int idsProtectionClass, int priority) {
@@ -71,6 +76,10 @@ final class IdsApplicationRoute {
                 IdsUtunConnectionName.PRIORITY_DEFAULT);
     }
 
+    static boolean isSmsTopic(String topic) {
+        return SMS_SERVICE.equals(topic) || WATCH_SMS_SERVICE.equals(topic);
+    }
+
     static IdsApplicationRoute forTopic(
             String topic) {
         if (NativeMapsCompanionCodec.TOPIC.equals(topic)) {
@@ -90,6 +99,8 @@ final class IdsApplicationRoute {
                 || TIMEZONESYNC_SERVICE.equals(topic)
                 || CLOCKFACE_SYNC_SERVICE.equals(topic)
                 || SoftwareUpdateCodec.TOPIC.equals(topic)
+                || isSmsTopic(topic)
+                || CallRelayCodec.TOPIC.equals(topic)
                 || FIND_MY_LOCAL_SERVICE.equals(topic)) {
             return new IdsApplicationRoute(
                     topic,
@@ -111,6 +122,8 @@ final class IdsApplicationRoute {
                 || HEALTH_SYNC_SERVICE.equals(
                         topic)
                 || NowPlayingCodec.TOPIC.equals(topic)
+                || NativeAddressBookSyncCodec.TOPIC.equals(topic)
+                || CALL_HISTORY_SYNC_SERVICE.equals(topic)
                 || WifiNetworkSyncCodec.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)
                 || APP_SYNC_CONDUIT_SERVICE.equals(topic)

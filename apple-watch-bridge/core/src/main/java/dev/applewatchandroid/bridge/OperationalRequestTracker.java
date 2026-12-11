@@ -16,7 +16,7 @@ final class OperationalRequestTracker {
     private static final class Entry {
         final UUID id, epoch;
         final long deadlineMs;
-        final boolean diagnosticInventory, mediaRequest;
+        final boolean callState, diagnosticInventory, mediaRequest;
         BridgeCommandCodec.Stage stage = HAL_ACCEPTED;
         String messageUuid, topic;
         int responseType = -1;
@@ -24,6 +24,7 @@ final class OperationalRequestTracker {
             id = request.id();
             epoch = request.epoch();
             deadlineMs = request.deadlineMs();
+            callState = request.command().startsWith(CallRelayCodec.SNAPSHOT);
             diagnosticInventory = SysdiagnoseArchiveInventory.COMMAND.equals(request.command());
             mediaRequest = media(request);
         }
@@ -63,7 +64,9 @@ final class OperationalRequestTracker {
             Iterator<Entry> iterator = entries.values().iterator();
             while (iterator.hasNext()) {
                 Entry entry = iterator.next();
-                if (!entry.pending() && entry.deadlineMs <= now) iterator.remove();
+                if (!entry.pending() && (entry.deadlineMs <= now
+                        || entry.callState
+                            && request.command().startsWith(CallRelayCodec.SNAPSHOT))) iterator.remove();
             }
         }
         if (entries.size() >= capacity) {
@@ -147,6 +150,12 @@ final class OperationalRequestTracker {
             throw new IllegalArgumentException("Not a local service command");
         Entry entry = entries.get(request.id());
         if (entry != null && request.epoch().equals(epoch) && entry.stage == HAL_ACCEPTED) emit(entry, HAL_CONSUMED);
+    }
+    synchronized void callStateConsumed(BridgeCommandCodec.Request request) {
+        Entry entry = entries.get(request.id());
+        if (entry != null && entry.callState && entry.stage == HAL_ACCEPTED && request.epoch().equals(epoch)) {
+            emit(entry, HAL_CONSUMED);
+        }
     }
     synchronized void failed(BridgeCommandCodec.Request request) {
         Entry entry = entries.get(request.id());

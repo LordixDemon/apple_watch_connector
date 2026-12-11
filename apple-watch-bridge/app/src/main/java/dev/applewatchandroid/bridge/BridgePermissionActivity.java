@@ -40,7 +40,17 @@ public final class BridgePermissionActivity extends Activity {
             return;
         }
         java.util.ArrayList<String> missing = new java.util.ArrayList<>();
-        String[] requested = "flash".equals(getIntent().getStringExtra("scope"))
+        String[] requested = "calls".equals(getIntent().getStringExtra("scope"))
+                ? new String[]{Manifest.permission.CALL_PHONE}
+                : "sms".equals(getIntent().getStringExtra("scope"))
+                ? new String[]{Manifest.permission.READ_SMS, Manifest.permission.READ_PHONE_NUMBERS}
+                : "smsSend".equals(getIntent().getStringExtra("scope"))
+                ? new String[]{Manifest.permission.SEND_SMS}
+                : "callHistory".equals(getIntent().getStringExtra("scope"))
+                ? new String[]{Manifest.permission.READ_CALL_LOG}
+                : "contacts".equals(getIntent().getStringExtra("scope"))
+                ? new String[]{Manifest.permission.READ_CONTACTS}
+                : "flash".equals(getIntent().getStringExtra("scope"))
                 ? new String[]{Manifest.permission.CAMERA}
                 : new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN,
                         Manifest.permission.POST_NOTIFICATIONS};
@@ -66,7 +76,13 @@ public final class BridgePermissionActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
-        if (code == 351) { BridgeIpcDispatcher.getInstance().refreshPhoneFindState(); finish(); }
+        if (code == 351) {
+            OperationalWatchService.refreshSms();
+            OperationalWatchService.refreshCallHistory();
+            OperationalWatchService.refreshContacts();
+            BridgeIpcDispatcher.getInstance().refreshPhoneFindState();
+            finish();
+        }
         if (code == 353) {
             HealthConnectExport.permissionsChanged(this);
             boolean anyGranted = false;

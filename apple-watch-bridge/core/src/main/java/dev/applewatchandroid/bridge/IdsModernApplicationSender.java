@@ -436,7 +436,9 @@ final class IdsModernApplicationSender {
     }
 
     IdsModernSessionCoordinator.Output sendApplicationData(String topic, byte[] payload) {
-        return sendApplicationData(topic, payload, IdsSocketPairCodec.COMMAND_DATA);
+        boolean addressBook = NativeAddressBookSyncCodec.TOPIC.equals(topic);
+        if (addressBook) NativeAddressBookSyncCodec.validateRequest(payload);
+        return sendApplicationData(topic, payload, IdsSocketPairCodec.COMMAND_DATA, addressBook);
     }
 
     IdsModernSessionCoordinator.Output sendSoftwareUpdateRequest(byte[] payload) {
@@ -572,7 +574,11 @@ final class IdsModernApplicationSender {
         IdsModernSessionCoordinator.DataState state = coord.requireJoinedDataState(route.serviceConnectorName.encode());
         IdsModernSessionCoordinator.MessageMetadata metadata = healthMessage!=null ? coord.applicationMessages.nextRollingHealthRequest(healthMessage)
                 : requestReply ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
-                : (WifiNetworkSyncCodec.TOPIC.equals(topic) || command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER) ? coord.applicationMessages.nextOneWayRequestingAppAck()
+                : (WifiNetworkSyncCodec.TOPIC.equals(topic)
+                        || NativeCallHistorySyncCodec.TOPIC.equals(topic)
+                        || command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER
+                        || (command == IdsSocketPairCodec.COMMAND_DICTIONARY && IdsApplicationRoute.isSmsTopic(topic)))
+                    ? coord.applicationMessages.nextOneWayRequestingAppAck()
                 : coord.applicationMessages.nextOneWay();
         IdsServiceMapState.OutgoingRoute mapped = coord.control.serviceMap().routeOutgoing(topic);
         IdsSocketPairCodec.DataMessage envelope = new IdsSocketPairCodec.DataMessage(

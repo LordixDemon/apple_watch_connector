@@ -57,6 +57,22 @@ final class NormalLinkIdsSessionBridge
         return ids;
     }
 
+    List<byte[]> sendCallMedia(java.util.UUID session, byte[] media) {
+        requireUsable();
+        byte[] local = normalLink.localClassD(), remote = normalLink.remoteClassD(), packet = null;
+        try {
+            packet = ids.callMedia.send(session, local, remote, media);
+            byte[] frame = normalLink.sendIpv6(OrdinaryIkeAuth.DataClass.CLASS_D, packet);
+            // Drop voice under congestion instead of adding it to the application queue.
+            return frame == null ? List.of() : List.of(frame);
+        } finally { wipe(local); wipe(remote); wipe(packet); }
+    }
+
+    Output sendCallSessionData(int command, byte[] payload) {
+        requireUsable();
+        return route(ids.sendCallSessionData(command, payload));
+    }
+
     Output startControl() {
         requireUsable();
         return route(
@@ -520,6 +536,11 @@ final class NormalLinkIdsSessionBridge
             NormalLinkPipeSession.DeliveredIp packet,
             List<byte[]> ertmFrames,
             List<NormalLinkPipeSession.DeliveredIp> passthroughIp) {
+        if (ids.callMedia.hasLanes()) {
+            byte[] local = normalLink.localClassD(), remote = normalLink.remoteClassD();
+            try { if (ids.callMedia.accept(packet, local, remote)) return; }
+            finally { wipe(local); wipe(remote); }
+        }
         if (nativeQuic != null && nativeQuic.accept(packet)) {
             ertmFrames.addAll(nativeQuic.poll(normalLink));
             return;

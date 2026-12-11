@@ -238,6 +238,26 @@ class ProtocolHost {
                 topic = AppSyncConduitCodec.TOPIC;
                 type = 0;
                 payload = new byte[0];
+            } else if (command.startsWith(NativeAddressBookSyncCodec.COMMAND)) {
+                topic = NativeAddressBookSyncCodec.TOPIC;
+                type = 0;
+                payload = NativeAddressBookSyncCodec.commandPayload(command);
+            } else if (command.startsWith(NativeCallHistorySyncCodec.COMMAND)) {
+                topic = NativeCallHistorySyncCodec.TOPIC;
+                type = 0;
+                payload = NativeCallHistorySyncCodec.commandPayload(command);
+            } else if (command.startsWith(NativeSmsRelayCodec.COMMAND)) {
+                topic = NativeSmsRelayCodec.TOPIC;
+                type = -1;
+                payload = NativeSmsRelayCodec.commandPayload(command);
+            } else if (command.startsWith(NativeSmsOutgoingCodec.RESULT)) {
+                topic = NativeSmsRelayCodec.TOPIC;
+                type = -1;
+                payload = NativeSmsOutgoingCodec.resultPayload(command);
+            } else if (command.startsWith(CallRelayCodec.SNAPSHOT)) {
+                topic = CallRelayCodec.TOPIC;
+                type = 0;
+                payload = CallRelayCodec.commandPayload(command);
             } else if (command.startsWith("REMOVE_BULLETIN:")) {
                 topic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
                 type = BulletinDistributorCodec.TYPE_REMOVE_BULLETIN;
@@ -254,6 +274,11 @@ class ProtocolHost {
                 payload = BridgeBase64.decode(command.substring("SEND_BULLETIN:".length()), BridgeBase64.NO_WRAP);
             }
             message = new OutboundAppMessage(topic, type, payload, command.equals("REQUEST_FACE_COLLECTION")
+                    || command.startsWith(CallRelayCodec.SNAPSHOT)
+                    || command.startsWith(NativeSmsOutgoingCodec.RESULT)
+                    || command.startsWith(NativeSmsRelayCodec.COMMAND)
+                    || command.startsWith(NativeCallHistorySyncCodec.COMMAND)
+                    || command.startsWith(NativeAddressBookSyncCodec.COMMAND)
                     || SoftwareUpdateSession.allows(command)
                     || command.equals(WifiNetworkSyncCodec.COMMAND) || ClockFaceDeltaCommand.matches(command), request);
             OutboundAppMessage outgoing = message;

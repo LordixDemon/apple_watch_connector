@@ -23,6 +23,7 @@ final class WatchFeatures {
   bool get softwareUpdates => supports('softwareUpdates');
   bool get health => supports('health');
   bool get appManagement => supports('appManagement');
+  bool get phoneServices => supports('phoneServices');
 
   @override
   bool operator ==(Object other) =>
@@ -66,6 +67,23 @@ final class WatchFeatures {
     'setNotificationRelay' ||
     'retryPendingNotifications' ||
     'requestNotificationAccess' => 'notificationRelay',
+    'getCallsStatus' ||
+    'getContactsStatus' ||
+    'setContactsEnabled' ||
+    'syncContacts' ||
+    'requestContactsPermission' ||
+    'getCallHistoryStatus' ||
+    'setCallHistoryEnabled' ||
+    'syncCallHistory' ||
+    'requestCallHistoryPermission' ||
+    'getSmsStatus' ||
+    'setSmsSyncEnabled' ||
+    'setSmsSendEnabled' ||
+    'setSmsReceivingNumber' ||
+    'syncSms' ||
+    'requestSmsPermission' ||
+    'requestSmsSendPermission' ||
+    'requestCallPhonePermission' => 'phoneServices',
     _ => null,
   };
 }

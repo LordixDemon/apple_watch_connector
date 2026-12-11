@@ -2468,4 +2468,71 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get healthHistoryComplete => '이전 기록 동기화 완료';
+
+  @override
+  String get phoneServices => '전화 서비스';
+
+  @override
+  String get phoneCalls => '통화';
+
+  @override
+  String get phoneContacts => '연락처';
+
+  @override
+  String get phoneCallHistory => '통화 기록';
+
+  @override
+  String get phoneSmsSync => 'SMS 동기화';
+
+  @override
+  String get phoneSmsSend => '시계에서 SMS 보내기';
+
+  @override
+  String get phoneCallReady => 'Android 통화 접근이 허용됨';
+
+  @override
+  String get phoneCallAccess =>
+      '휴대전화 통화를 사용하려면 Android에서 Bridge 웨어러블 통화 서비스를 활성화하세요.';
+
+  @override
+  String get phoneCallPermission => '발신 통화 허용';
+
+  @override
+  String get phoneCallNotificationAccess => '통화 알림 접근 허용';
+
+  @override
+  String get phoneGrantPermission => 'Android 접근 허용';
+
+  @override
+  String get phoneSyncNow => '지금 동기화';
+
+  @override
+  String get phoneSmsNumber => '수신 SIM 번호';
+
+  @override
+  String get phoneSaveNumber => '수신 번호 저장';
+
+  @override
+  String get phoneSmsNumberNeeded => 'SMS를 받는 SIM의 전화번호를 입력하세요.';
+
+  @override
+  String get phoneSmsSimNeeded => 'Android 설정에서 SMS용 SIM을 선택하세요.';
+
+  @override
+  String get phoneSyncRunning => '동기화 중…';
+
+  @override
+  String get phoneSyncNeedsWatch => '동기화하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get phoneSyncConfirmed => '최신 상태';
+
+  @override
+  String get phoneSyncTransferred => '시계에서 수신을 확인함';
+
+  @override
+  String get phoneSyncRetry => '동기화가 완료되지 않았습니다. 다시 시도하세요.';
+
+  @override
+  String get phoneSettingsUnavailable => '전화 설정을 사용할 수 없습니다. 다시 시도하세요.';
 }

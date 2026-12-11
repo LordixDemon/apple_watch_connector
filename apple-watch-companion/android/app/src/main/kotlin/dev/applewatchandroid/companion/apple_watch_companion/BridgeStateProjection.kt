@@ -19,7 +19,8 @@ internal object BridgeStateProjection {
         put("features", mapOf(
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
-            "health" to true, "appManagement" to false))
+            "health" to true, "appManagement" to false,
+            "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
         put("wifiAvailable", true)

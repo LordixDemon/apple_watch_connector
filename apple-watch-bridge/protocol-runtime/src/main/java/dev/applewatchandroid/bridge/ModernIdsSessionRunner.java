@@ -81,17 +81,20 @@ final class ModernIdsSessionRunner {
     AirTrafficSessionController airTrafficSession;
 
     final ModernIdsAppServiceBridge appServices;
+    final ModernCallRelay callRelay;
     final ModernIdsOutputProcessor outputProcessor;
     final ModernIdsMaintenanceController maintenance;
 
     ModernIdsSessionRunner(HalTransportSession session) {
         this.appServices = new ModernIdsAppServiceBridge(session, this);
         this.outputProcessor = new ModernIdsOutputProcessor(session, this);
+        this.callRelay = new ModernCallRelay(session, this);
         this.maintenance = new ModernIdsMaintenanceController(session, this);
         this.session = session;
     }
 
     void cleanup() {
+        callRelay.reset();
         initialWifiSync.close();
         findMyPhone.reset(null);
         pendingPhoneReplies.clear();
@@ -147,6 +150,7 @@ final class ModernIdsSessionRunner {
             throw new HostException(
                     "IDS normal-link ownership is inconsistent");
         }
+        callRelay.reset();
         if (activeIdsBridge != null) {
             try {
                 long lastSeq = activeIdsBridge.ids().sequenceAllocator().peek();
@@ -816,7 +820,7 @@ final class ModernIdsSessionRunner {
             }
             maybeUpdateLeLinkParameters();
             long sliceMs =
-                    pendingNanoSetup
+                    callRelay.audioPending() ? 20L : pendingNanoSetup
                             ? 80L
                             : (activeIdsBridge != null && activeIdsBridge.hasActiveInternetRelayFlows()
                             ? 25L

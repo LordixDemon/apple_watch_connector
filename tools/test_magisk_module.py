@@ -104,6 +104,7 @@ class MagiskBootHookTest(unittest.TestCase):
                           "450 39 0:23 /priv-app /priv-app ro,relatime shared:13 - tmpfs magisk rw,seclabel\n")
         self.mounts.write_text(self.mountinfo)
         self.calls = self.root / "calls"
+        self.appops = self.root / "appops"
         self.shim_bin = None
         if subprocess.run(["stat", "-c", "%a", str(self.xbin)],
                           capture_output=True).returncode != 0:
@@ -143,7 +144,10 @@ fi
                 .replace("/proc/self/mountinfo", str(self.mounts))
                 .replace("/data/adb/magisk/busybox mount", str(self.root / "mount"))
                 .replace("/system/bin/mount", str(self.root / "mount")))
-        run_env = {**os.environ, "CALLS": str(self.calls),
+        shims = """getprop() { [ "$1" = sys.boot_completed ] && printf '%s\\n' 1; }
+cmd() { printf '%s\\n' "$*" >> "$APPOPS"; }
+"""
+        run_env = {**os.environ, "CALLS": str(self.calls), "APPOPS": str(self.appops),
                    "MOUNTINFO": str(self.mounts), **env}
         if self.shim_bin is not None:
             path_entries = run_env.get("PATH", os.defpath).split(os.pathsep)
@@ -153,7 +157,7 @@ fi
             else:
                 path_entries.insert(0, str(self.shim_bin))
             run_env["PATH"] = os.pathsep.join(path_entries)
-        result = subprocess.run(["sh", "-s"], input="export HOOK_PID=$$\n" + body,
+        result = subprocess.run(["sh", "-s"], input="export HOOK_PID=$$\n" + shims + body,
                                 env=run_env,
                                 text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, status, result.stderr)
@@ -172,6 +176,8 @@ fi
         self.run_hook()
         self.assertEqual(stat.S_IMODE(self.xbin.stat().st_mode), 0o750)
         self.assertFalse(self.calls.exists())
+        self.assertEqual(self.appops.read_text().splitlines(),
+                         ["appops set --user 0 dev.applewatchandroid.bridge MANAGE_ONGOING_CALLS allow"])
 
     def test_unrelated_or_ambiguous_mount_is_never_remounted(self):
         for data in (self.mountinfo.replace("tmpfs magisk", "ext4 /dev/block/system"),

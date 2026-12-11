@@ -2420,4 +2420,70 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get healthHistoryComplete => '历史同步完成';
+
+  @override
+  String get phoneServices => '电话服务';
+
+  @override
+  String get phoneCalls => '通话';
+
+  @override
+  String get phoneContacts => '联系人';
+
+  @override
+  String get phoneCallHistory => '通话记录';
+
+  @override
+  String get phoneSmsSync => '同步短信';
+
+  @override
+  String get phoneSmsSend => '从手表发送短信';
+
+  @override
+  String get phoneCallReady => '已启用 Android 通话访问';
+
+  @override
+  String get phoneCallAccess => '接听手机来电需在 Android 上启用 Bridge 手表通话服务。';
+
+  @override
+  String get phoneCallPermission => '允许拨打电话';
+
+  @override
+  String get phoneCallNotificationAccess => '允许访问来电通知';
+
+  @override
+  String get phoneGrantPermission => '授予 Android 访问权限';
+
+  @override
+  String get phoneSyncNow => '立即同步';
+
+  @override
+  String get phoneSmsNumber => '接收短信的 SIM 卡号码';
+
+  @override
+  String get phoneSaveNumber => '保存接收号码';
+
+  @override
+  String get phoneSmsNumberNeeded => '请输入接收短信的 SIM 卡号码。';
+
+  @override
+  String get phoneSmsSimNeeded => '请在 Android 设置中选择短信 SIM 卡。';
+
+  @override
+  String get phoneSyncRunning => '正在同步…';
+
+  @override
+  String get phoneSyncNeedsWatch => '请连接 Apple Watch 以同步。';
+
+  @override
+  String get phoneSyncConfirmed => '已同步';
+
+  @override
+  String get phoneSyncTransferred => '手表已确认接收';
+
+  @override
+  String get phoneSyncRetry => '同步未完成，请重试。';
+
+  @override
+  String get phoneSettingsUnavailable => '电话设置不可用，请重试。';
 }

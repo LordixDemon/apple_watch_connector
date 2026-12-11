@@ -12,6 +12,7 @@ import 'general_settings_screen.dart';
 import 'health_activity_screen.dart';
 import 'notifications_screen.dart';
 import 'orientation_screen.dart';
+import 'phone_services_screen.dart';
 import 'software_update_screen.dart';
 import 'storage_screen.dart';
 
@@ -34,7 +35,9 @@ class MyWatchSettingsGroups extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Group 1: Watch interactive surfaces (Notifications, Health)
-        if (connection.features.notifications || connection.features.health)
+        if (connection.features.notifications ||
+            connection.features.health ||
+            connection.features.phoneServices)
           IosListSection(
             margin: const EdgeInsets.fromLTRB(
               CompanionSpacing.pageInset,
@@ -49,6 +52,13 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.systemRed,
                   title: s.notifications,
                   onTap: () => onPushScreen(const NotificationsScreen()),
+                ),
+              if (connection.features.phoneServices)
+                IosListTile(
+                  icon: CupertinoIcons.phone_fill,
+                  iconBackgroundColor: IosColors.systemGreen,
+                  title: s.phoneServices,
+                  onTap: () => onPushScreen(const PhoneServicesScreen()),
                 ),
               if (connection.features.health)
                 IosListTile(
@@ -161,6 +171,14 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               icon: CupertinoIcons.bell_fill,
               color: IosColors.systemRed,
               onTap: () => onPushScreen(const NotificationsScreen()),
+            ),
+          if (connection.features.phoneServices)
+            (
+              title: s.phoneServices,
+              keywords: 'phone calls sms messages contacts recents',
+              icon: CupertinoIcons.phone_fill,
+              color: IosColors.systemGreen,
+              onTap: () => onPushScreen(const PhoneServicesScreen()),
             ),
           if (connection.features.health)
             (
