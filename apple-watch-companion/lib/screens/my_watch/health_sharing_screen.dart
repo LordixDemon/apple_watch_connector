@@ -48,6 +48,10 @@ class _HealthSharingScreenState extends State<HealthSharingScreen> {
       'UP_TO_DATE' => s.healthConnectUpToDate,
       _ => null,
     };
+    final hasPermissionCounts = state.totalPermissions > 0;
+    final permissionProgress = hasPermissionCounts
+        ? '${state.grantedPermissions} / ${state.totalPermissions}'
+        : null;
     final historyStatus = switch (state.historyStatus) {
       'PENDING' => s.healthHistoryPending,
       'COMPLETE' => s.healthHistoryComplete,
@@ -89,9 +93,11 @@ class _HealthSharingScreenState extends State<HealthSharingScreen> {
                   ),
                   showChevron: false,
                 ),
-                if (state.connectEnabled && state.needsPermissions)
+                if (state.connectEnabled &&
+                    (state.needsPermissions || hasPermissionCounts))
                   IosListTile(
                     title: s.healthConnectPermissions,
+                    trailingText: permissionProgress,
                     onTap: _busy
                         ? null
                         : () => _perform(

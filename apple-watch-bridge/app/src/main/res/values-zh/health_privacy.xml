@@ -1,4 +1,4 @@
 <resources>
     <string name="health_privacy_title">健康平台隐私</string>
-    <string name="health_privacy_body">Bridge 会将 Apple Watch 的测量数据私密地保存在此手机上。启用共享后，Bridge 只向健康平台写入您允许的数据类型：心率、静息心率、步数、步行距离、活动热量、睡眠、锻炼及锻炼 GPS 路线。Bridge 不读取健康平台数据，也不会将测量数据上传到服务器。您可在 Companion 中关闭共享，或在 Android 设置中更改访问权限。已共享的记录可在健康平台设置中删除。</string>
+    <string name="health_privacy_body">Bridge 会将 Apple Watch 的测量数据私密地保存在此手机上。启用共享后，Bridge 只向健康平台写入您允许的数据类型：心率、静息心率、血氧饱和度、呼吸频率、最大摄氧量、体温与基础体温、血糖、步数、距离、活动热量、爬楼层数、轮椅推动次数、功率、速度、骑行踏频、体重、身高、体脂率、去脂体重、饮水量、睡眠、正念冥想、锻炼及锻炼 GPS 路线。Bridge 不读取健康平台数据，也不会将测量数据上传到服务器。您可在 Companion 中关闭共享，或在 Android 设置中更改访问权限。已共享的记录可在健康平台设置中删除。</string>
 </resources>

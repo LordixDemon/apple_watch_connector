@@ -132,6 +132,9 @@ internal object BridgeStateProjection {
         for (key in listOf("healthConnectAvailable", "healthConnectEnabled", "healthConnectNeedsPermissions")) {
             if (data.containsKey(key)) put(key, data.getBoolean(key))
         }
+        for (key in listOf("healthConnectGrantedCount", "healthConnectTotalCount")) {
+            if (data.containsKey(key)) put(key, data.getInt(key))
+        }
         data.getString("healthConnectStatus")?.let { put("healthConnectStatus", it) }
         data.getString("healthHistoryStatus")?.let { put("healthHistoryStatus", it) }
         if (data.containsKey("healthPresent")) put("healthPresent", data.getBoolean("healthPresent"))

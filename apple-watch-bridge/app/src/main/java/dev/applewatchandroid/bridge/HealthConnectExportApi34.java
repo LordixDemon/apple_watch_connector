@@ -9,6 +9,7 @@ import android.health.connect.HealthConnectException;
 import android.health.connect.HealthConnectManager;
 import android.health.connect.InsertRecordsResponse;
 import android.health.connect.datatypes.Record;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.OutcomeReceiver;
 
@@ -86,9 +87,17 @@ final class HealthConnectExportApi34 {
         CompanionSessionState.healthExportChanged();
     }
 
+    private static int effectiveSdkInt() {
+        return Math.max(34, Build.VERSION.SDK_INT);
+    }
+
     static boolean canExport(Context context) {
+        return canExport(context, effectiveSdkInt());
+    }
+
+    static boolean canExport(Context context, int sdkInt) {
         if (!settings(context).getBoolean("enabled", false)) return false;
-        for (String permission : HealthConnectExport.PERMISSIONS) {
+        for (String permission : HealthConnectExport.permissionsForSdk(sdkInt)) {
             if (!HealthConnectExport.ROUTE.equals(permission)
                     && HealthConnectExport.granted(context, permission)) {
                 return true;
@@ -98,19 +107,27 @@ final class HealthConnectExportApi34 {
     }
 
     static void appendState(Context context, Bundle state) {
+        appendState(context, state, effectiveSdkInt());
+    }
+
+    static void appendState(Context context, Bundle state, int sdkInt) {
         if (!available(context)) return;
         state.putBoolean("healthConnectAvailable", true);
         boolean enabled = settings(context).getBoolean("enabled", false);
         state.putBoolean("healthConnectEnabled", enabled);
-        boolean needsPermissions = false;
-        for (String permission : HealthConnectExport.PERMISSIONS) {
-            if (!HealthConnectExport.granted(context, permission)) {
-                needsPermissions = true;
-                break;
+        String[] expected = HealthConnectExport.permissionsForSdk(sdkInt);
+        int grantedCount = 0;
+        for (String permission : expected) {
+            if (HealthConnectExport.granted(context, permission)) {
+                grantedCount++;
             }
         }
+        int totalCount = expected.length;
+        boolean needsPermissions = grantedCount < totalCount;
         state.putBoolean("healthConnectNeedsPermissions", needsPermissions);
-        state.putString("healthConnectStatus", !enabled ? "OFF" : !canExport(context) ? "PERMISSION_REQUIRED" : status);
+        state.putInt("healthConnectGrantedCount", grantedCount);
+        state.putInt("healthConnectTotalCount", totalCount);
+        state.putString("healthConnectStatus", !enabled ? "OFF" : !canExport(context, sdkInt) ? "PERMISSION_REQUIRED" : status);
     }
 
     static void recordsChanged(Context context, HealthConnectExport.Scope scope) {
@@ -230,6 +247,15 @@ final class HealthConnectExportApi34 {
                                 List.of(), (id, version) -> HealthConnectRecords.workout(id, version, workout, points));
                     }
                 }
+                if (Build.VERSION.SDK_INT >= 36 && permissions.contains(HealthConnectExport.WRITE_MINDFULNESS)) {
+                    for (var session : sessions.mindfulness()) {
+                        var fingerprint = new StringBuilder()
+                                .append(session.start()).append('/').append(session.end());
+                        add(db, scope, items, session.id(), "MINDFULNESS",
+                                digest(cipher, "MINDFULNESS", fingerprint), false, List.of(),
+                                (id, version) -> HealthConnectRecordsApi36.mindfulness(id, version, session));
+                    }
+                }
             }
             send(new Run(context, scope, database, watermark, items, permissions), 0, BATCH_SIZE);
         } catch (Exception unavailable) {
@@ -239,26 +265,42 @@ final class HealthConnectExportApi34 {
 
     private static Set<String> permissions(Context context) {
         var granted = new HashSet<String>();
-        for (String permission : HealthConnectExport.PERMISSIONS) {
+        for (String permission : HealthConnectExport.permissionsForSdk(effectiveSdkInt())) {
             if (HealthConnectExport.granted(context, permission)) granted.add(permission);
         }
         return granted;
     }
 
-    private static Set<String> clearablePendingKinds(Set<String> granted) {
+    static Set<String> clearablePendingKinds(Set<String> granted) {
+        return clearablePendingKinds(granted, effectiveSdkInt());
+    }
+
+    static Set<String> clearablePendingKinds(Set<String> granted, int sdkInt) {
         var kinds = new HashSet<String>();
-        boolean allQuantities = granted.contains(PREFIX + "HEART_RATE")
-                && granted.contains(PREFIX + "RESTING_HEART_RATE")
-                && granted.contains(PREFIX + "STEPS")
-                && granted.contains(PREFIX + "DISTANCE")
-                && granted.contains(PREFIX + "ACTIVE_CALORIES_BURNED");
+        boolean allQuantities = true;
+        for (HealthSampleProjection.Kind kind : HealthSampleProjection.Kind.values()) {
+            if (!granted.contains(quantityPermission(kind))) {
+                allQuantities = false;
+                break;
+            }
+        }
         if (allQuantities) kinds.add("QUANTITY");
-        if (granted.contains(PREFIX + "SLEEP")) kinds.add("CATEGORY");
+        boolean allCategories = granted.contains(PREFIX + "SLEEP")
+                && (sdkInt < 36 || granted.contains(HealthConnectExport.WRITE_MINDFULNESS));
+        if (allCategories) kinds.add("CATEGORY");
         if (granted.contains(PREFIX + "EXERCISE") && granted.contains(ROUTE)) {
             kinds.add("WORKOUT");
             kinds.add("ROUTE");
         }
-        if (granted.size() == HealthConnectExport.PERMISSIONS.length) {
+        String[] expected = HealthConnectExport.permissionsForSdk(sdkInt);
+        boolean allPermissions = expected.length > 0;
+        for (String permission : expected) {
+            if (!granted.contains(permission)) {
+                allPermissions = false;
+                break;
+            }
+        }
+        if (allPermissions) {
             kinds.add("DELETED");
         }
         return kinds;
@@ -270,11 +312,29 @@ final class HealthConnectExportApi34 {
         finally { record.destroy(); }
     }
 
-    private static String quantityPermission(HealthSampleProjection.Kind kind) {
+    static String quantityPermission(HealthSampleProjection.Kind kind) {
         return switch (kind) {
-            case HEART_RATE, STEPS, RESTING_HEART_RATE -> PREFIX + kind.name();
+            case HEART_RATE -> PREFIX + "HEART_RATE";
+            case RESTING_HEART_RATE -> PREFIX + "RESTING_HEART_RATE";
+            case STEPS -> PREFIX + "STEPS";
             case WALKING_DISTANCE -> PREFIX + "DISTANCE";
             case ACTIVE_ENERGY -> PREFIX + "ACTIVE_CALORIES_BURNED";
+            case OXYGEN_SATURATION -> PREFIX + "OXYGEN_SATURATION";
+            case RESPIRATORY_RATE -> PREFIX + "RESPIRATORY_RATE";
+            case VO2_MAX -> PREFIX + "VO2_MAX";
+            case FLOORS_CLIMBED -> PREFIX + "FLOORS_CLIMBED";
+            case BODY_TEMPERATURE -> PREFIX + "BODY_TEMPERATURE";
+            case BASAL_BODY_TEMPERATURE -> PREFIX + "BASAL_BODY_TEMPERATURE";
+            case BODY_MASS -> PREFIX + "WEIGHT";
+            case HEIGHT -> PREFIX + "HEIGHT";
+            case BODY_FAT -> PREFIX + "BODY_FAT";
+            case LEAN_BODY_MASS -> PREFIX + "LEAN_BODY_MASS";
+            case HYDRATION -> PREFIX + "HYDRATION";
+            case WHEELCHAIR_PUSHES -> PREFIX + "WHEELCHAIR_PUSHES";
+            case POWER -> PREFIX + "POWER";
+            case SPEED -> PREFIX + "SPEED";
+            case CYCLING_CADENCE -> PREFIX + "EXERCISE";
+            case BLOOD_GLUCOSE -> PREFIX + "BLOOD_GLUCOSE";
         };
     }
 

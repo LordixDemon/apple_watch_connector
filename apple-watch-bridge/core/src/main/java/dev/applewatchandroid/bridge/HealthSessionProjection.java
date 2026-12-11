@@ -29,10 +29,15 @@ final class HealthSessionProjection {
         @Override public String toString() { return "Watch sleep period (values withheld)"; }
     }
 
+    record Mindfulness(UUID id, long start, long end) {
+        @Override public String toString() { return "Watch mindfulness session (values withheld)"; }
+    }
+
     private final String build;
     private final long now;
     private final Map<UUID, Workout> workouts = new HashMap<>();
     private final Map<UUID, Stage> stages = new HashMap<>();
+    private final Map<UUID, Mindfulness> mindfulness = new HashMap<>();
     private final Set<UUID> seen = new HashSet<>();
 
     HealthSessionProjection(String build, long now) {
@@ -48,6 +53,7 @@ final class HealthSessionProjection {
         if (!seen.add(id) || "DELETED".equals(kind)) {
             workouts.remove(id);
             stages.remove(id);
+            mindfulness.remove(id);
             return;
         }
         var definition = record.definition(build);
@@ -65,7 +71,16 @@ final class HealthSessionProjection {
         } else if ("HKCategoryTypeIdentifierSleepAnalysis".equals(definition.identifier())) {
             Long stage = record.categoryValue();
             if (stage != null && stage >= 0 && stage <= 5) stages.put(id, new Stage(id, start, end, stage.intValue()));
+        } else if ("HKCategoryTypeIdentifierMindfulSession".equals(definition.identifier())) {
+            Long value = record.categoryValue();
+            if (value == null || value == 0L) mindfulness.put(id, new Mindfulness(id, start, end));
         }
+    }
+
+    List<Mindfulness> mindfulness() {
+        var ordered = new ArrayList<>(mindfulness.values());
+        ordered.sort(Comparator.comparingLong(Mindfulness::end).thenComparing(Mindfulness::id));
+        return List.copyOf(ordered);
     }
 
     List<Workout> workouts() {

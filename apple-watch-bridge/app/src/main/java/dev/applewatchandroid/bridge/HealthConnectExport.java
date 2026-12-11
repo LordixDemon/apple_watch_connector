@@ -14,10 +14,47 @@ import java.util.UUID;
 final class HealthConnectExport {
     static final String PREFIX = "android.permission.health.WRITE_";
     static final String ROUTE = PREFIX + "EXERCISE_ROUTE";
+    static final String WRITE_MINDFULNESS = PREFIX + "MINDFULNESS";
     static final String[] PERMISSIONS = {
-            PREFIX + "HEART_RATE", PREFIX + "STEPS", PREFIX + "DISTANCE", PREFIX + "ACTIVE_CALORIES_BURNED",
-            PREFIX + "RESTING_HEART_RATE", PREFIX + "SLEEP", PREFIX + "EXERCISE", ROUTE
+            PREFIX + "HEART_RATE",
+            PREFIX + "RESTING_HEART_RATE",
+            PREFIX + "STEPS",
+            PREFIX + "DISTANCE",
+            PREFIX + "ACTIVE_CALORIES_BURNED",
+            PREFIX + "OXYGEN_SATURATION",
+            PREFIX + "RESPIRATORY_RATE",
+            PREFIX + "VO2_MAX",
+            PREFIX + "FLOORS_CLIMBED",
+            PREFIX + "BODY_TEMPERATURE",
+            PREFIX + "BASAL_BODY_TEMPERATURE",
+            PREFIX + "WEIGHT",
+            PREFIX + "HEIGHT",
+            PREFIX + "BODY_FAT",
+            PREFIX + "LEAN_BODY_MASS",
+            PREFIX + "HYDRATION",
+            PREFIX + "WHEELCHAIR_PUSHES",
+            PREFIX + "POWER",
+            PREFIX + "SPEED",
+            PREFIX + "BLOOD_GLUCOSE",
+            PREFIX + "SLEEP",
+            PREFIX + "EXERCISE",
+            ROUTE
     };
+    private static final String[] PERMISSIONS_API_36;
+    static {
+        PERMISSIONS_API_36 = new String[PERMISSIONS.length + 1];
+        System.arraycopy(PERMISSIONS, 0, PERMISSIONS_API_36, 0, PERMISSIONS.length);
+        PERMISSIONS_API_36[PERMISSIONS.length] = WRITE_MINDFULNESS;
+    }
+
+    static String[] permissionsForCurrentSdk() {
+        return permissionsForSdk(Build.VERSION.SDK_INT);
+    }
+
+    static String[] permissionsForSdk(int sdkInt) {
+        if (sdkInt < 34) return new String[0];
+        return sdkInt >= 36 ? PERMISSIONS_API_36.clone() : PERMISSIONS.clone();
+    }
 
     record Scope(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity, String build) {
         @Override public String toString() { return "Health export scope (identities withheld)"; }

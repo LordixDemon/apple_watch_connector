@@ -467,6 +467,107 @@ void main() {
     expect(transport.invoked, contains('backfillHealthHistory'));
   });
 
+  test('BridgeObservation decodes healthConnectGrantedCount and healthConnectTotalCount', () {
+    final partial = BridgeObservation.decode({
+      'healthConnectAvailable': true,
+      'healthConnectEnabled': true,
+      'healthConnectNeedsPermissions': true,
+      'healthConnectGrantedCount': 14,
+      'healthConnectTotalCount': 23,
+      'healthConnectStatus': 'UP_TO_DATE',
+    });
+    expect(partial.healthSharing.connectAvailable, true);
+    expect(partial.healthSharing.connectEnabled, true);
+    expect(partial.healthSharing.needsPermissions, true);
+    expect(partial.healthSharing.grantedPermissions, 14);
+    expect(partial.healthSharing.totalPermissions, 23);
+
+    final omitted = BridgeObservation.decode({
+      'healthConnectAvailable': true,
+    });
+    expect(omitted.healthSharing.grantedPermissions, 0);
+    expect(omitted.healthSharing.totalPermissions, 0);
+
+    final clamped = BridgeObservation.decode({
+      'healthConnectAvailable': true,
+      'healthConnectGrantedCount': -3,
+      'healthConnectTotalCount': -1,
+    });
+    expect(clamped.healthSharing.grantedPermissions, 0);
+    expect(clamped.healthSharing.totalPermissions, 0);
+  });
+
+  testWidgets('HealthSharingScreen displays partial and full Health Connect permission progress', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final transport = _FakeTransport();
+    final bridge = WatchBridgeService(transport: transport);
+    final provider = WatchProvider(
+      storage: SettingsStorage(prefs),
+      bridge: bridge,
+      apiService: _NoNetworkFaces(),
+    );
+    addTearDown(() async {
+      provider.dispose();
+      bridge.dispose();
+      await transport.controller.close();
+    });
+    await tester.pumpWidget(
+      ChangeNotifierProvider<WatchProvider>.value(
+        value: provider,
+        child: const CupertinoApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: Locale('en'),
+          home: HealthActivityScreen(),
+        ),
+      ),
+    );
+    transport.controller.add({
+      'type': 'connection',
+      'data': {
+        'connected': true,
+        'hasPair': true,
+        'features': {'health': true},
+        'healthConnectAvailable': true,
+        'healthConnectEnabled': true,
+        'healthConnectNeedsPermissions': true,
+        'healthConnectGrantedCount': 14,
+        'healthConnectTotalCount': 23,
+        'healthConnectStatus': 'UP_TO_DATE',
+      },
+    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.gear));
+    await tester.pumpAndSettle();
+    expect(find.text('Manage permissions'), findsOneWidget);
+    expect(find.text('14 / 23'), findsOneWidget);
+
+    // Full grant still shows Manage permissions with 23 / 23 and opens permission manager on tap
+    transport.controller.add({
+      'type': 'connection',
+      'data': {
+        'connected': true,
+        'hasPair': true,
+        'features': {'health': true},
+        'healthConnectAvailable': true,
+        'healthConnectEnabled': true,
+        'healthConnectNeedsPermissions': false,
+        'healthConnectGrantedCount': 23,
+        'healthConnectTotalCount': 23,
+        'healthConnectStatus': 'UP_TO_DATE',
+      },
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Manage permissions'), findsOneWidget);
+    expect(find.text('23 / 23'), findsOneWidget);
+    await tester.tap(find.text('Manage permissions'));
+    await tester.pumpAndSettle();
+    expect(transport.invoked, contains('requestHealthConnectPermissions'));
+  });
+
   testWidgets('HealthActivityScreen renders full dashboard, 7-day toggle, Sync Now, and Export without overflow', (
     tester,
   ) async {

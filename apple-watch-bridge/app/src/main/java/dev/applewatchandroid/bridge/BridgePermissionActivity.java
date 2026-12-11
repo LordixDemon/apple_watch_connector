@@ -15,13 +15,25 @@ public final class BridgePermissionActivity extends Activity {
         super.onCreate(state);
         if ("healthConnect".equals(getIntent().getStringExtra("scope"))) {
             if (HealthConnectExport.available(this)) {
-                String[] missing = java.util.Arrays.stream(HealthConnectExport.PERMISSIONS)
+                String[] missing = java.util.Arrays.stream(HealthConnectExport.permissionsForCurrentSdk())
                         .filter(permission -> !HealthConnectExport.granted(this, permission)).toArray(String[]::new);
                 if (missing.length > 0) {
                     if (state == null) {
                         healthConnectRequestedAtMs = android.os.SystemClock.elapsedRealtime();
                         requestPermissions(missing, 353);
                     }
+                    return;
+                }
+                if (state == null) {
+                    var manage = new android.content.Intent(ACTION_MANAGE_HEALTH_PERMISSIONS)
+                            .putExtra(android.content.Intent.EXTRA_PACKAGE_NAME, getPackageName());
+                    try {
+                        startActivityForResult(manage, 354);
+                        return;
+                    } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                        // Fall through and finish cleanly.
+                    }
+                } else {
                     return;
                 }
             }

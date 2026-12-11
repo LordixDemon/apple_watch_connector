@@ -111,4 +111,34 @@ public final class HealthSessionProjectionTest {
         assertEquals(id,projection.sleep().get(0).id());add(projection,3,3,1000,1100);
         assertEquals(2,projection.sleep().size());
     }
+    @Test public void mindfulnessSessionsProjectValidIntervalsAndRespectTombstones() {
+        byte[] id1 = ByteBuffer.allocate(16).putLong(2).putLong(1).array();
+        byte[] id2 = ByteBuffer.allocate(16).putLong(2).putLong(2).array();
+        byte[] idZeroLen = ByteBuffer.allocate(16).putLong(2).putLong(3).array();
+        byte[] s1 = join(blob(1, blob(1, id1)), number(2, NativeHealthTypeCatalog.CODE_MINDFUL_SESSION),
+                real(3, 700000000), real(4, 700000300));
+        byte[] w1 = blob(3, join(blob(1, s1), number(2, 0)));
+        byte[] s2 = join(blob(1, blob(1, id2)), number(2, NativeHealthTypeCatalog.CODE_MINDFUL_SESSION),
+                real(3, 700000400), real(4, 700000700));
+        byte[] w2 = blob(3, join(blob(1, s2), number(2, 0)));
+        byte[] del2 = blob(9, join(blob(1, s2)));
+        byte[] sZero = join(blob(1, blob(1, idZeroLen)), number(2, NativeHealthTypeCatalog.CODE_MINDFUL_SESSION),
+                real(3, 700000800), real(4, 700000800));
+        byte[] wZero = blob(3, join(blob(1, sZero), number(2, 0)));
+
+        var projection = new HealthSessionProjection("23S620", NOW);
+        try (var r1 = HealthObservationRecord.decode("CATEGORY", ByteBuffer.allocate(w1.length + 8).putInt(3).putInt(0).put(w1).array());
+             var r2 = HealthObservationRecord.decode("CATEGORY", ByteBuffer.allocate(w2.length + 8).putInt(3).putInt(0).put(w2).array());
+             var d2 = HealthObservationRecord.decode("DELETED", ByteBuffer.allocate(del2.length + 8).putInt(9).putInt(0).put(del2).array());
+             var rZero = HealthObservationRecord.decode("CATEGORY", ByteBuffer.allocate(wZero.length + 8).putInt(3).putInt(0).put(wZero).array())) {
+            projection.add(r1);
+            projection.add(r2);
+            projection.add(d2);
+            projection.add(rZero);
+        }
+        assertEquals(1, projection.mindfulness().size());
+        var session = projection.mindfulness().get(0);
+        assertEquals(300_000L, session.end() - session.start());
+        assertFalse(session.toString().contains("700000"));
+    }
 }

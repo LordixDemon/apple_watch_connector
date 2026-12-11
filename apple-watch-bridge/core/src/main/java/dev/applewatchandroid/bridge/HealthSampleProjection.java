@@ -11,7 +11,33 @@ import java.util.UUID;
 
 /** Supported Health Connect quantities projected from verified Watch observations. */
 final class HealthSampleProjection {
-    enum Kind { HEART_RATE, STEPS, WALKING_DISTANCE, ACTIVE_ENERGY, RESTING_HEART_RATE }
+    static final double BLOOD_GLUCOSE_MG_DL_PER_MMOL_L = 18.015588;
+    static final double MAX_BLOOD_GLUCOSE_MMOL_L = 50.0;
+
+    enum Kind {
+        HEART_RATE,
+        STEPS,
+        /** Covers all Watch cumulative distance types (walking/running, cycling, swimming, wheelchair, snow/water/skating) mapped to DistanceRecord. */
+        WALKING_DISTANCE,
+        ACTIVE_ENERGY,
+        RESTING_HEART_RATE,
+        OXYGEN_SATURATION,
+        RESPIRATORY_RATE,
+        VO2_MAX,
+        FLOORS_CLIMBED,
+        BODY_TEMPERATURE,
+        BASAL_BODY_TEMPERATURE,
+        BODY_MASS,
+        HEIGHT,
+        BODY_FAT,
+        LEAN_BODY_MASS,
+        HYDRATION,
+        WHEELCHAIR_PUSHES,
+        POWER,
+        SPEED,
+        CYCLING_CADENCE,
+        BLOOD_GLUCOSE
+    }
 
     record SeriesPoint(long timestampMs, double value) {
         @Override public String toString() { return "Received Health series point (values withheld)"; }
@@ -58,41 +84,79 @@ final class HealthSampleProjection {
             case "HKQuantityTypeIdentifierHeartRate" -> Kind.HEART_RATE;
             case "HKQuantityTypeIdentifierRestingHeartRate" -> Kind.RESTING_HEART_RATE;
             case "HKQuantityTypeIdentifierStepCount" -> Kind.STEPS;
-            case "HKQuantityTypeIdentifierDistanceWalkingRunning" -> Kind.WALKING_DISTANCE;
+            case "HKQuantityTypeIdentifierDistanceWalkingRunning",
+                 "HKQuantityTypeIdentifierDistanceCycling",
+                 "HKQuantityTypeIdentifierDistanceSwimming",
+                 "HKQuantityTypeIdentifierDistanceWheelchair",
+                 "HKQuantityTypeIdentifierDistanceDownhillSnowSports",
+                 "HKQuantityTypeIdentifierDistancePaddleSports",
+                 "HKQuantityTypeIdentifierDistanceRowing",
+                 "HKQuantityTypeIdentifierDistanceCrossCountrySkiing",
+                 "HKQuantityTypeIdentifierDistanceSkatingSports" -> Kind.WALKING_DISTANCE;
             case "HKQuantityTypeIdentifierActiveEnergyBurned" -> Kind.ACTIVE_ENERGY;
+            case "HKQuantityTypeIdentifierOxygenSaturation" -> Kind.OXYGEN_SATURATION;
+            case "HKQuantityTypeIdentifierRespiratoryRate" -> Kind.RESPIRATORY_RATE;
+            case "HKQuantityTypeIdentifierVO2Max" -> Kind.VO2_MAX;
+            case "HKQuantityTypeIdentifierFlightsClimbed" -> Kind.FLOORS_CLIMBED;
+            case "HKQuantityTypeIdentifierBodyTemperature" -> Kind.BODY_TEMPERATURE;
+            case "HKQuantityTypeIdentifierBasalBodyTemperature" -> Kind.BASAL_BODY_TEMPERATURE;
+            case "HKQuantityTypeIdentifierBodyMass" -> Kind.BODY_MASS;
+            case "HKQuantityTypeIdentifierHeight" -> Kind.HEIGHT;
+            case "HKQuantityTypeIdentifierBodyFatPercentage" -> Kind.BODY_FAT;
+            case "HKQuantityTypeIdentifierLeanBodyMass" -> Kind.LEAN_BODY_MASS;
+            case "HKQuantityTypeIdentifierDietaryWater" -> Kind.HYDRATION;
+            case "HKQuantityTypeIdentifierPushCount" -> Kind.WHEELCHAIR_PUSHES;
+            case "HKQuantityTypeIdentifierRunningPower",
+                 "HKQuantityTypeIdentifierCyclingPower" -> Kind.POWER;
+            case "HKQuantityTypeIdentifierWalkingSpeed",
+                 "HKQuantityTypeIdentifierRunningSpeed",
+                 "HKQuantityTypeIdentifierCyclingSpeed",
+                 "HKQuantityTypeIdentifierRowingSpeed",
+                 "HKQuantityTypeIdentifierCrossCountrySkiingSpeed",
+                 "HKQuantityTypeIdentifierPaddleSportsSpeed" -> Kind.SPEED;
+            case "HKQuantityTypeIdentifierCyclingCadence" -> Kind.CYCLING_CADENCE;
+            case "HKQuantityTypeIdentifierBloodGlucose" -> Kind.BLOOD_GLUCOSE;
             default -> null;
         };
         if (kind == null) return;
 
         String expectedCanonicalUnit = switch (kind) {
-            case HEART_RATE -> "count/s";
-            case RESTING_HEART_RATE -> "count/min";
-            case STEPS -> "count";
-            case WALKING_DISTANCE -> "m";
+            case HEART_RATE, RESPIRATORY_RATE -> "count/s";
+            case RESTING_HEART_RATE, CYCLING_CADENCE -> "count/min";
+            case STEPS, FLOORS_CLIMBED, WHEELCHAIR_PUSHES -> "count";
+            case WALKING_DISTANCE, HEIGHT -> "m";
             case ACTIVE_ENERGY -> "kcal";
+            case OXYGEN_SATURATION, BODY_FAT -> "%";
+            case VO2_MAX -> "ml/(kg*min)";
+            case BODY_TEMPERATURE, BASAL_BODY_TEMPERATURE -> "degC";
+            case BODY_MASS, LEAN_BODY_MASS -> "kg";
+            case HYDRATION -> "mL";
+            case POWER -> "W";
+            case SPEED -> "m/s";
+            case BLOOD_GLUCOSE -> "mg/dL";
         };
         if (!expectedCanonicalUnit.equals(definition.canonicalUnit())) return;
 
-        boolean rate = kind == Kind.HEART_RATE || kind == Kind.RESTING_HEART_RATE;
+        boolean cumulative = isCumulative(kind);
         long start = unixMillis(header.startReferenceSeconds()), end = unixMillis(header.endReferenceSeconds());
-        if (start < 978307200000L || end < start || end > now + 300_000 || (!rate && start == end)) return;
+        if (start < 978307200000L || end < start || end > now + 300_000 || (cumulative && start == end)) return;
 
         List<SeriesPoint> points = List.of();
         Double resolvedValue = null;
 
         Double canonical = record.canonicalValue();
         if (canonical != null && Double.isFinite(canonical)) {
-            resolvedValue = convertUnit(kind, canonical, expectedCanonicalUnit);
+            resolvedValue = convertUnit(kind, canonical, expectedCanonicalUnit, true);
         } else {
             Double original = record.originalValue();
             if (original != null && Double.isFinite(original)) {
                 String unit = record.originalUnit() != null ? record.originalUnit() : expectedCanonicalUnit;
-                resolvedValue = convertUnit(kind, original, unit);
+                resolvedValue = convertUnit(kind, original, unit, false);
             }
         }
 
-        if (kind == Kind.HEART_RATE) {
-            var extracted = extractHeartRateSeries(record.quantitySeriesData(), expectedCanonicalUnit, start, end);
+        if (isSeries(kind)) {
+            var extracted = extractSeriesPoints(kind, record.quantitySeriesData(), expectedCanonicalUnit, start, end);
             if (!extracted.points.isEmpty()) {
                 points = extracted.points;
             }
@@ -100,32 +164,63 @@ final class HealthSampleProjection {
                 resolvedValue = extracted.latestValue;
             }
         } else if (resolvedValue == null) {
-            Double seriesValue = switch (kind) {
-                case STEPS, WALKING_DISTANCE, ACTIVE_ENERGY ->
-                        extractCumulativeSeriesSum(record.quantitySeriesData(), start, end);
-                case RESTING_HEART_RATE ->
-                        extractRestingHeartRateSeriesValue(record.quantitySeriesData(), expectedCanonicalUnit, start, end);
-                case HEART_RATE -> null;
-            };
-            if (seriesValue != null && Double.isFinite(seriesValue)) {
-                resolvedValue = kind == Kind.RESTING_HEART_RATE
-                        ? seriesValue
-                        : convertUnit(kind, seriesValue, expectedCanonicalUnit);
+            if (cumulative) {
+                Double seriesSum = extractCumulativeSeriesSum(record.quantitySeriesData(), start, end);
+                if (seriesSum != null && Double.isFinite(seriesSum)) {
+                    resolvedValue = convertUnit(kind, seriesSum, expectedCanonicalUnit, true);
+                }
+            } else {
+                resolvedValue = extractLatestSeriesValue(kind, record.quantitySeriesData(), expectedCanonicalUnit, start, end);
             }
         }
 
-        if (resolvedValue == null || !Double.isFinite(resolvedValue)) return;
-        double value = resolvedValue;
-        if (value < 0
-                || rate && !isValidBpm(value)
-                || kind == Kind.STEPS && (value != Math.rint(value) || value > 1_000_000)) return;
-        samples.put(id, new Sample(id, kind, start, end, value, points));
+        if (resolvedValue == null || !isValidValue(kind, resolvedValue)) return;
+        samples.put(id, new Sample(id, kind, start, end, resolvedValue, points));
+    }
+
+    private static boolean isCumulative(Kind kind) {
+        return switch (kind) {
+            case STEPS, WALKING_DISTANCE, ACTIVE_ENERGY, FLOORS_CLIMBED, HYDRATION, WHEELCHAIR_PUSHES -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isSeries(Kind kind) {
+        return switch (kind) {
+            case HEART_RATE, POWER, SPEED, CYCLING_CADENCE -> true;
+            default -> false;
+        };
     }
 
     private static boolean isValidBpm(double bpm) {
         if (!Double.isFinite(bpm) || bpm <= 0.0 || bpm > 300.0) return false;
         long rounded = Math.round(bpm);
         return rounded >= 1L && rounded <= 300L;
+    }
+
+    private static boolean isValidValue(Kind kind, double value) {
+        if (!Double.isFinite(value)) return false;
+        return switch (kind) {
+            case HEART_RATE, RESTING_HEART_RATE -> isValidBpm(value);
+            case STEPS -> value >= 0.0 && value <= 1_000_000.0 && value == Math.rint(value);
+            case WALKING_DISTANCE -> value > 0.0 && value <= 1_000_000.0;
+            case ACTIVE_ENERGY -> value >= 0.0 && value <= 1_000_000.0;
+            case OXYGEN_SATURATION, BODY_FAT -> value > 0.0 && value <= 100.0;
+            case RESPIRATORY_RATE -> value > 0.0 && value <= 120.0;
+            // Android Health Connect Vo2MaxRecord enforces [0.0, 100.0] mL/(kg*min).
+            case VO2_MAX -> value > 0.0 && value <= 100.0;
+            case FLOORS_CLIMBED -> value > 0.0 && value <= 10_000.0;
+            case BODY_TEMPERATURE, BASAL_BODY_TEMPERATURE -> value >= 25.0 && value <= 45.0;
+            case BODY_MASS, LEAN_BODY_MASS -> value > 0.0 && value <= 500.0;
+            case HEIGHT -> value > 0.2 && value <= 3.0;
+            case HYDRATION -> value > 0.0 && value <= 20_000.0;
+            case WHEELCHAIR_PUSHES -> value > 0.0 && value <= 1_000_000.0 && value == Math.rint(value);
+            case POWER -> value >= 0.0 && value <= 5_000.0;
+            case SPEED -> value >= 0.0 && value <= 100.0;
+            case CYCLING_CADENCE -> value >= 0.0 && value <= 300.0;
+            // Android Health Connect BloodGlucoseRecord enforces [0.0, 50.0] mmol/L (~900.78 mg/dL).
+            case BLOOD_GLUCOSE -> value > 0.0 && (value / BLOOD_GLUCOSE_MG_DL_PER_MMOL_L) <= MAX_BLOOD_GLUCOSE_MMOL_L;
+        };
     }
 
     private static long datumTimestampMs(HealthObservationRecord.SeriesDatum datum, long start, long end) {
@@ -147,23 +242,23 @@ final class HealthSampleProjection {
         return startMs;
     }
 
-    private static ExtractedSeries extractHeartRateSeries(
-            List<HealthObservationRecord.SeriesDatum> series, String canonicalUnit, long start, long end) {
+    private static ExtractedSeries extractSeriesPoints(
+            Kind kind, List<HealthObservationRecord.SeriesDatum> series, String canonicalUnit, long start, long end) {
         if (series.isEmpty()) return new ExtractedSeries(List.of(), null);
         var validPoints = new ArrayList<SeriesPoint>(series.size());
         Double lastValidScalar = null;
         for (var datum : series) {
             Double rawVal = datum.value();
             if (rawVal == null || !Double.isFinite(rawVal)) continue;
-            Double bpm = convertUnit(Kind.HEART_RATE, rawVal, canonicalUnit);
-            if (bpm == null || !isValidBpm(bpm)) continue;
+            Double converted = convertUnit(kind, rawVal, canonicalUnit, true);
+            if (converted == null || !isValidValue(kind, converted)) continue;
             if (datum.endReferenceSeconds() == null && datum.startReferenceSeconds() == null) {
-                lastValidScalar = bpm;
+                lastValidScalar = converted;
                 continue;
             }
             long tsMs = datumTimestampMs(datum, start, end);
             if (tsMs < 0L) continue;
-            validPoints.add(new SeriesPoint(tsMs, bpm));
+            validPoints.add(new SeriesPoint(tsMs, converted));
         }
         if (!validPoints.isEmpty()) {
             validPoints.sort(Comparator.comparingLong(SeriesPoint::timestampMs));
@@ -196,40 +291,40 @@ final class HealthSampleProjection {
         return sum;
     }
 
-    private static Double extractRestingHeartRateSeriesValue(
-            List<HealthObservationRecord.SeriesDatum> series, String canonicalUnit, long start, long end) {
+    private static Double extractLatestSeriesValue(
+            Kind kind, List<HealthObservationRecord.SeriesDatum> series, String canonicalUnit, long start, long end) {
         if (series.isEmpty()) return null;
         long latestTs = Long.MIN_VALUE;
-        Double latestTimedBpm = null;
-        Double lastUntimedBpm = null;
+        Double latestTimed = null;
+        Double lastUntimed = null;
         for (var datum : series) {
             Double rawVal = datum.value();
             if (rawVal == null || !Double.isFinite(rawVal)) continue;
-            Double bpm = convertUnit(Kind.RESTING_HEART_RATE, rawVal, canonicalUnit);
-            if (bpm == null || !isValidBpm(bpm)) continue;
+            Double converted = convertUnit(kind, rawVal, canonicalUnit, true);
+            if (converted == null || !isValidValue(kind, converted)) continue;
             if (datum.endReferenceSeconds() == null && datum.startReferenceSeconds() == null) {
-                lastUntimedBpm = bpm;
+                lastUntimed = converted;
                 continue;
             }
             long tsMs = datumTimestampMs(datum, start, end);
             if (tsMs < 0L) continue;
             if (tsMs >= latestTs) {
                 latestTs = tsMs;
-                latestTimedBpm = bpm;
+                latestTimed = converted;
             }
         }
-        return latestTimedBpm != null ? latestTimedBpm : lastUntimedBpm;
+        return latestTimed != null ? latestTimed : lastUntimed;
     }
 
-    private static Double convertUnit(Kind kind, double rawValue, String unit) {
+    private static Double convertUnit(Kind kind, double rawValue, String unit, boolean fromCanonical) {
         if (unit == null || !Double.isFinite(rawValue)) return null;
         return switch (kind) {
-            case HEART_RATE, RESTING_HEART_RATE -> switch (unit) {
+            case HEART_RATE, RESTING_HEART_RATE, RESPIRATORY_RATE, CYCLING_CADENCE -> switch (unit) {
                 case "count/s" -> rawValue * 60.0;
                 case "count/min" -> rawValue;
                 default -> null;
             };
-            case STEPS -> "count".equals(unit) ? rawValue : null;
+            case STEPS, FLOORS_CLIMBED, WHEELCHAIR_PUSHES -> "count".equals(unit) ? rawValue : null;
             case WALKING_DISTANCE -> switch (unit) {
                 case "m" -> rawValue;
                 case "km" -> rawValue * 1000.0;
@@ -245,6 +340,53 @@ final class HealthSampleProjection {
                 case "cal" -> rawValue / 1000.0;
                 case "kJ" -> rawValue / 4.184;
                 case "J" -> rawValue / 4184.0;
+                default -> null;
+            };
+            case OXYGEN_SATURATION, BODY_FAT -> {
+                if (!"%".equals(unit)) yield null;
+                yield fromCanonical
+                        ? rawValue * 100.0
+                        : ((rawValue >= 0.0 && rawValue <= 1.0) ? rawValue * 100.0 : rawValue);
+            }
+            case VO2_MAX -> ("ml/(kg*min)".equals(unit) || "mL/(kg*min)".equals(unit)) ? rawValue : null;
+            case BODY_TEMPERATURE, BASAL_BODY_TEMPERATURE -> switch (unit) {
+                case "degC" -> rawValue;
+                case "degF" -> (rawValue - 32.0) * 5.0 / 9.0;
+                default -> null;
+            };
+            case BODY_MASS, LEAN_BODY_MASS -> switch (unit) {
+                case "kg" -> rawValue;
+                case "lb" -> rawValue * 0.45359237;
+                case "g" -> rawValue / 1000.0;
+                default -> null;
+            };
+            case HEIGHT -> switch (unit) {
+                case "m" -> rawValue;
+                case "cm" -> rawValue / 100.0;
+                case "ft" -> rawValue * 0.3048;
+                case "in" -> rawValue * 0.0254;
+                default -> null;
+            };
+            case HYDRATION -> switch (unit) {
+                case "mL" -> rawValue;
+                case "L" -> rawValue * 1000.0;
+                case "fl_oz_us" -> rawValue * 29.5735295625;
+                default -> null;
+            };
+            case POWER -> switch (unit) {
+                case "W" -> rawValue;
+                case "kW" -> rawValue * 1000.0;
+                default -> null;
+            };
+            case SPEED -> switch (unit) {
+                case "m/s" -> rawValue;
+                case "km/hr", "km/h" -> rawValue / 3.6;
+                case "mi/hr", "mi/h" -> rawValue * 0.44704;
+                default -> null;
+            };
+            case BLOOD_GLUCOSE -> switch (unit) {
+                case "mg/dL" -> rawValue;
+                case "mmol/L", "mmol<180.15588000005408>/L" -> rawValue * BLOOD_GLUCOSE_MG_DL_PER_MMOL_L;
                 default -> null;
             };
         };

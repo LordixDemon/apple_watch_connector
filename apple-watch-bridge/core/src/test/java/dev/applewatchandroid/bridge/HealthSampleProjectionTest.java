@@ -429,4 +429,295 @@ public final class HealthSampleProjectionTest {
             assertTrue(projection.samples().isEmpty());
         }
     }
+
+    @Test public void projectsOxygenSaturationAndBodyFatFromCanonicalFractionsAndOriginalPercentages() {
+        // SpO2 (14): canonical 0.98 -> 98%, 1.0 -> 100%, original 97.5 "%" -> 97.5%, original 0.96 "%" -> 96%
+        var spo2Canon = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(14, 700000000d, 700000000d, 0.98, null, null, List.of(), "QUANTITY")) { spo2Canon.add(r); }
+        assertEquals(1, spo2Canon.samples().size());
+        assertEquals(HealthSampleProjection.Kind.OXYGEN_SATURATION, spo2Canon.samples().get(0).kind());
+        assertEquals(98.0, spo2Canon.samples().get(0).value(), 1e-6);
+
+        var spo2Full = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(14, 700000000d, 700000000d, 1.0, null, null, List.of(), "QUANTITY")) { spo2Full.add(r); }
+        assertEquals(100.0, spo2Full.samples().get(0).value(), 1e-6);
+
+        var spo2OrigPct = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(14, 700000000d, 700000000d, null, 97.5, "%", List.of(), "QUANTITY")) { spo2OrigPct.add(r); }
+        assertEquals(97.5, spo2OrigPct.samples().get(0).value(), 1e-6);
+
+        var spo2OrigFrac = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(14, 700000000d, 700000000d, null, 0.96, "%", List.of(), "QUANTITY")) { spo2OrigFrac.add(r); }
+        assertEquals(96.0, spo2OrigFrac.samples().get(0).value(), 1e-6);
+
+        // Reject out-of-range canonical (>1.0, <=0) and original (>100, <=0)
+        for (double badCanon : new double[]{0.0, -0.1, 1.05}) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(14, 700000000d, 700000000d, badCanon, null, null, List.of(), "QUANTITY")) { p.add(r); }
+            assertTrue(p.samples().isEmpty());
+        }
+        var badSpo2Orig = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(14, 700000000d, 700000000d, null, 100.1, "%", List.of(), "QUANTITY")) { badSpo2Orig.add(r); }
+        assertTrue(badSpo2Orig.samples().isEmpty());
+
+        // Body Fat (1): canonical 0.185 -> 18.5%, original 22.5 "%" -> 22.5%, rejects 0 and 1.05 canonical
+        var bfCanon = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(1, 700000000d, 700000000d, 0.185, null, null, List.of(), "QUANTITY")) { bfCanon.add(r); }
+        assertEquals(HealthSampleProjection.Kind.BODY_FAT, bfCanon.samples().get(0).kind());
+        assertEquals(18.5, bfCanon.samples().get(0).value(), 1e-6);
+
+        var bfOrig = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(1, 700000000d, 700000000d, null, 22.5, "%", List.of(), "QUANTITY")) { bfOrig.add(r); }
+        assertEquals(22.5, bfOrig.samples().get(0).value(), 1e-6);
+
+        var bfBad = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(1, 700000000d, 700000000d, 1.05, null, null, List.of(), "QUANTITY")) { bfBad.add(r); }
+        assertTrue(bfBad.samples().isEmpty());
+    }
+
+    @Test public void projectsVitalsBodyMeasurementsAndBloodGlucoseWithRangeAndUnitChecks() {
+        // Respiratory Rate (61): canonical count/s -> *60, original count/min -> identity, valid (0, 120]
+        var rrCanon = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(61, 700000000d, 700000000d, 0.25, null, null, List.of(), "QUANTITY")) { rrCanon.add(r); }
+        assertEquals(HealthSampleProjection.Kind.RESPIRATORY_RATE, rrCanon.samples().get(0).kind());
+        assertEquals(15.0, rrCanon.samples().get(0).value(), 1e-6);
+
+        var rrOrig = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(61, 700000000d, 700000000d, null, 18.5, "count/min", List.of(), "QUANTITY")) { rrOrig.add(r); }
+        assertEquals(18.5, rrOrig.samples().get(0).value(), 1e-6);
+
+        var rrBad = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(61, 700000000d, 700000000d, null, 121.0, "count/min", List.of(), "QUANTITY")) { rrBad.add(r); }
+        assertTrue(rrBad.samples().isEmpty());
+
+        // VO2 Max (124): canonical ml/(kg*min), valid (0, 100] (Health Connect cap)
+        var vo2 = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(124, 700000000d, 700000000d, 52.4, null, null, List.of(), "QUANTITY")) { vo2.add(r); }
+        assertEquals(HealthSampleProjection.Kind.VO2_MAX, vo2.samples().get(0).kind());
+        assertEquals(52.4, vo2.samples().get(0).value(), 1e-6);
+
+        for (double badVo2 : new double[]{0.0, -1.0, 100.1}) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(124, 700000000d, 700000000d, badVo2, null, null, List.of(), "QUANTITY")) { p.add(r); }
+            assertTrue(p.samples().isEmpty());
+        }
+
+        // Body Temperature (62) & Basal Body Temperature (90): degC / degF fallback, valid [25, 45]
+        var tempC = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(62, 700000000d, 700000000d, 36.7, null, null, List.of(), "QUANTITY")) { tempC.add(r); }
+        assertEquals(HealthSampleProjection.Kind.BODY_TEMPERATURE, tempC.samples().get(0).kind());
+        assertEquals(36.7, tempC.samples().get(0).value(), 1e-6);
+
+        var basalF = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(90, 700000000d, 700000000d, null, 98.6, "degF", List.of(), "QUANTITY")) { basalF.add(r); }
+        assertEquals(HealthSampleProjection.Kind.BASAL_BODY_TEMPERATURE, basalF.samples().get(0).kind());
+        assertEquals(37.0, basalF.samples().get(0).value(), 1e-6);
+
+        for (double badTemp : new double[]{24.9, 45.1}) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(62, 700000000d, 700000000d, badTemp, null, null, List.of(), "QUANTITY")) { p.add(r); }
+            assertTrue(p.samples().isEmpty());
+        }
+
+        // Body Mass (3) & Lean Body Mass (4): kg / lb / g, valid (0, 500]
+        var weightLb = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(3, 700000000d, 700000000d, null, 150.0, "lb", List.of(), "QUANTITY")) { weightLb.add(r); }
+        assertEquals(HealthSampleProjection.Kind.BODY_MASS, weightLb.samples().get(0).kind());
+        assertEquals(68.0388555, weightLb.samples().get(0).value(), 1e-6);
+
+        var lbmG = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(4, 700000000d, 700000000d, null, 60_000.0, "g", List.of(), "QUANTITY")) { lbmG.add(r); }
+        assertEquals(HealthSampleProjection.Kind.LEAN_BODY_MASS, lbmG.samples().get(0).kind());
+        assertEquals(60.0, lbmG.samples().get(0).value(), 1e-6);
+
+        var badWeight = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(3, 700000000d, 700000000d, 500.1, null, null, List.of(), "QUANTITY")) { badWeight.add(r); }
+        assertTrue(badWeight.samples().isEmpty());
+
+        // Height (2): m / cm / ft / in, valid (0.2, 3.0]
+        var heightCm = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(2, 700000000d, 700000000d, null, 178.0, "cm", List.of(), "QUANTITY")) { heightCm.add(r); }
+        assertEquals(HealthSampleProjection.Kind.HEIGHT, heightCm.samples().get(0).kind());
+        assertEquals(1.78, heightCm.samples().get(0).value(), 1e-6);
+
+        var heightFt = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(2, 700000000d, 700000000d, null, 6.0, "ft", List.of(), "QUANTITY")) { heightFt.add(r); }
+        assertEquals(1.8288, heightFt.samples().get(0).value(), 1e-6);
+
+        var heightIn = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(2, 700000000d, 700000000d, null, 70.0, "in", List.of(), "QUANTITY")) { heightIn.add(r); }
+        assertEquals(1.778, heightIn.samples().get(0).value(), 1e-6);
+
+        for (double badHeight : new double[]{0.2, 3.01}) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(2, 700000000d, 700000000d, badHeight, null, null, List.of(), "QUANTITY")) { p.add(r); }
+            assertTrue(p.samples().isEmpty());
+        }
+
+        // Blood Glucose (15): mg/dL, mmol/L, mmol<180.15588000005408>/L, valid (0, 50 mmol/L]
+        var bgMg = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(15, 700000000d, 700000000d, 98.0, null, null, List.of(), "QUANTITY")) { bgMg.add(r); }
+        assertEquals(HealthSampleProjection.Kind.BLOOD_GLUCOSE, bgMg.samples().get(0).kind());
+        assertEquals(98.0, bgMg.samples().get(0).value(), 1e-6);
+
+        var bgMmol = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(15, 700000000d, 700000000d, null, 5.5, "mmol/L", List.of(), "QUANTITY")) { bgMmol.add(r); }
+        assertEquals(5.5 * 18.015588, bgMmol.samples().get(0).value(), 1e-6);
+
+        var bgMolar = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(15, 700000000d, 700000000d, null, 6.0, "mmol<180.15588000005408>/L", List.of(), "QUANTITY")) {
+            bgMolar.add(r);
+        }
+        assertEquals(6.0 * 18.015588, bgMolar.samples().get(0).value(), 1e-6);
+
+        for (double badBg : new double[]{0.0, -5.0, 901.0, 1500.0}) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(15, 700000000d, 700000000d, badBg, null, null, List.of(), "QUANTITY")) { p.add(r); }
+            assertTrue(p.samples().isEmpty());
+        }
+    }
+
+    @Test public void projectsCumulativeIntervalsMultiSportDistanceAndRejectsZeroLengthIntervals() {
+        // Floors Climbed (12): cumulative, end > start, (0, 10_000]
+        var floors = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(12, 700000000d, 700000060d, 5.0, null, null, List.of(), "QUANTITY")) { floors.add(r); }
+        assertEquals(HealthSampleProjection.Kind.FLOORS_CLIMBED, floors.samples().get(0).kind());
+        assertEquals(5.0, floors.samples().get(0).value(), 1e-6);
+
+        var floorsSameTs = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(12, 700000000d, 700000000d, 5.0, null, null, List.of(), "QUANTITY")) { floorsSameTs.add(r); }
+        assertTrue(floorsSameTs.samples().isEmpty());
+
+        var floorsNegSeries = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sampleWithRawDatums(12, 700000000d, 700000060d, null, null, null,
+                List.of(new RawDatum(700000020d, 3.0, null), new RawDatum(700000040d, -1.0, null)), "QUANTITY")) {
+            floorsNegSeries.add(r);
+        }
+        assertTrue(floorsNegSeries.samples().isEmpty());
+
+        // Hydration (87): cumulative mL / L / fl_oz_us, end > start, (0, 20_000]
+        var waterL = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(87, 700000000d, 700000060d, null, 0.75, "L", List.of(), "QUANTITY")) { waterL.add(r); }
+        assertEquals(HealthSampleProjection.Kind.HYDRATION, waterL.samples().get(0).kind());
+        assertEquals(750.0, waterL.samples().get(0).value(), 1e-6);
+
+        var waterOz = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(87, 700000000d, 700000060d, null, 8.0, "fl_oz_us", List.of(), "QUANTITY")) { waterOz.add(r); }
+        assertEquals(8.0 * 29.5735295625, waterOz.samples().get(0).value(), 1e-6);
+
+        var waterSameTs = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(87, 700000000d, 700000000d, 250.0, null, null, List.of(), "QUANTITY")) { waterSameTs.add(r); }
+        assertTrue(waterSameTs.samples().isEmpty());
+
+        var waterTooHigh = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(87, 700000000d, 700000060d, 20_001.0, null, null, List.of(), "QUANTITY")) { waterTooHigh.add(r); }
+        assertTrue(waterTooHigh.samples().isEmpty());
+
+        // Wheelchair Pushes (101): integer count, end > start, (0, 1_000_000]
+        var pushes = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(101, 700000000d, 700000060d, 120.0, null, null, List.of(), "QUANTITY")) { pushes.add(r); }
+        assertEquals(HealthSampleProjection.Kind.WHEELCHAIR_PUSHES, pushes.samples().get(0).kind());
+        assertEquals(120.0, pushes.samples().get(0).value(), 1e-6);
+
+        for (double badPush : new double[]{0.0, -5.0, 12.5, 1_000_001.0}) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(101, 700000000d, 700000060d, badPush, null, null, List.of(), "QUANTITY")) { p.add(r); }
+            assertTrue(p.samples().isEmpty());
+        }
+        var pushesSameTs = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(101, 700000000d, 700000000d, 50.0, null, null, List.of(), "QUANTITY")) { pushesSameTs.add(r); }
+        assertTrue(pushesSameTs.samples().isEmpty());
+
+        // All 9 Watch distance codes map to WALKING_DISTANCE and reject 0 / >1_000_000 / start == end
+        for (int code : new int[]{8, 83, 110, 113, 138, 294, 295, 296, 297}) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(code, 700000000d, 700000060d, 420.5, null, null, List.of(), "QUANTITY")) { p.add(r); }
+            assertEquals("code " + code, 1, p.samples().size());
+            assertEquals(HealthSampleProjection.Kind.WALKING_DISTANCE, p.samples().get(0).kind());
+            assertEquals(420.5, p.samples().get(0).value(), 1e-6);
+        }
+        var badDistZero = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(83, 700000000d, 700000060d, 0.0, null, null, List.of(), "QUANTITY")) { badDistZero.add(r); }
+        assertTrue(badDistZero.samples().isEmpty());
+
+        var badDistHigh = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(83, 700000000d, 700000060d, 1_000_001.0, null, null, List.of(), "QUANTITY")) { badDistHigh.add(r); }
+        assertTrue(badDistHigh.samples().isEmpty());
+    }
+
+    @Test public void projectsPowerSpeedAndCyclingCadenceWithSeriesExtractionAndDeduplication() {
+        // Power (270 Running, 280 Cycling): W / kW, [0, 5_000], series points sorted & deduped
+        var powerSeries = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sampleWithRawDatums(270, 700000000d, 700000060d, null, null, null,
+                List.of(
+                        new RawDatum(700000040d, 310.0, null),
+                        new RawDatum(700000010d, 250.0, null),
+                        new RawDatum(700000010d, 265.0, null),
+                        new RawDatum(700000020d, 5500.0, null) // out of range -> skipped
+                ), "QUANTITY")) {
+            powerSeries.add(r);
+        }
+        assertEquals(1, powerSeries.samples().size());
+        var pSample = powerSeries.samples().get(0);
+        assertEquals(HealthSampleProjection.Kind.POWER, pSample.kind());
+        assertEquals(2, pSample.points().size());
+        assertEquals(265.0, pSample.points().get(0).value(), 1e-6);
+        assertEquals(310.0, pSample.points().get(1).value(), 1e-6);
+        assertEquals(310.0, pSample.value(), 1e-6);
+
+        var cyclingPower = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(280, 700000000d, 700000000d, null, 0.25, "kW", List.of(), "QUANTITY")) { cyclingPower.add(r); }
+        assertEquals(250.0, cyclingPower.samples().get(0).value(), 1e-6);
+
+        // Speed (187, 274, 281, 301, 302, 303): m/s, km/hr, mi/hr, [0, 100]
+        for (int code : new int[]{187, 274, 281, 301, 302, 303}) {
+            var sp = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(code, 700000000d, 700000000d, 3.2, null, null, List.of(), "QUANTITY")) { sp.add(r); }
+            assertEquals("code " + code, 1, sp.samples().size());
+            assertEquals(HealthSampleProjection.Kind.SPEED, sp.samples().get(0).kind());
+        }
+        var speedKmHr = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(281, 700000000d, 700000060d, null, 36.0, "km/hr", List.of(), "QUANTITY")) { speedKmHr.add(r); }
+        assertEquals(10.0, speedKmHr.samples().get(0).value(), 1e-6);
+
+        var speedMiHr = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(274, 700000000d, 700000060d, null, 10.0, "mi/hr", List.of(), "QUANTITY")) { speedMiHr.add(r); }
+        assertEquals(4.4704, speedMiHr.samples().get(0).value(), 1e-6);
+
+        var badSpeed = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(281, 700000000d, 700000060d, 100.1, null, null, List.of(), "QUANTITY")) { badSpeed.add(r); }
+        assertTrue(badSpeed.samples().isEmpty());
+
+        // Cycling Cadence (282): count/min, [0, 300], series points
+        var cadence = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sampleWithRawDatums(282, 700000000d, 700000060d, null, null, null,
+                List.of(
+                        new RawDatum(700000020d, 85.0, null),
+                        new RawDatum(700000050d, 92.5, null),
+                        new RawDatum(700000050d, 95.0, null)
+                ), "QUANTITY")) {
+            cadence.add(r);
+        }
+        assertEquals(1, cadence.samples().size());
+        assertEquals(HealthSampleProjection.Kind.CYCLING_CADENCE, cadence.samples().get(0).kind());
+        assertEquals(2, cadence.samples().get(0).points().size());
+        assertEquals(95.0, cadence.samples().get(0).value(), 1e-6);
+
+        var badCadence = new HealthSampleProjection("23S620", 1700000000000L);
+        try (var r = sample(282, 700000000d, 700000000d, 300.1, null, null, List.of(), "QUANTITY")) { badCadence.add(r); }
+        assertTrue(badCadence.samples().isEmpty());
+    }
+
+    @Test public void explicitlyUnmappedClinicalTypesAreNeverProjected() {
+        // HRV SDNN (139), Basal Energy (9), Blood Pressure Systolic/Diastolic (16/17), Wrist Temp (256)
+        int[] forbiddenCodes = {139, 9, 16, 17, 256};
+        double[] values = {65.0, 120.0, 120.0, 80.0, 36.5};
+        for (int i = 0; i < forbiddenCodes.length; i++) {
+            var p = new HealthSampleProjection("23S620", 1700000000000L);
+            try (var r = sample(forbiddenCodes[i], 700000000d, 700000060d, values[i], null, null, List.of(), "QUANTITY")) {
+                p.add(r);
+            }
+            assertTrue("Code " + forbiddenCodes[i] + " must NOT map to Health Connect", p.samples().isEmpty());
+        }
+    }
 }

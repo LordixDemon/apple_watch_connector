@@ -18,6 +18,8 @@ typedef HealthSharingState = ({
   bool connectAvailable,
   bool connectEnabled,
   bool needsPermissions,
+  int grantedPermissions,
+  int totalPermissions,
   String connectStatus,
   String? historyStatus,
 });
@@ -26,9 +28,19 @@ const unavailableHealthSharing = (
   connectAvailable: false,
   connectEnabled: false,
   needsPermissions: false,
+  grantedPermissions: 0,
+  totalPermissions: 0,
   connectStatus: '',
   historyStatus: null,
 );
+
+int _nonNegativeInt(Object? value) {
+  if (value is num) {
+    final v = value.toInt();
+    return v > 0 ? v : 0;
+  }
+  return 0;
+}
 
 /// One connection publication decoded before any of its projections are emitted.
 final class BridgeObservation {
@@ -136,6 +148,8 @@ final class BridgeObservation {
         connectAvailable: data['healthConnectAvailable'] == true,
         connectEnabled: data['healthConnectEnabled'] == true,
         needsPermissions: data['healthConnectNeedsPermissions'] == true,
+        grantedPermissions: _nonNegativeInt(data['healthConnectGrantedCount']),
+        totalPermissions: _nonNegativeInt(data['healthConnectTotalCount']),
         connectStatus: data['healthConnectStatus'] as String? ?? '',
         historyStatus: data['healthHistoryStatus'] as String?,
       ),
