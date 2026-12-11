@@ -23,15 +23,29 @@ public final class NativeHealthPhase2CodecsTest {
                     - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
 
     @Test
-    public void supportsUltraAndWatchOs263ModelsWhileKeepingStrictInvalidRejections() {
+    public void supportsUltraAndWatchOs26ModelsWhileKeepingStrictInvalidRejections() {
         assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,5", "23S303"));
+        assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,4", "23S303"));
         assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,5", "23S620"));
         assertTrue(HealthSyncStateStore.isSupportedProfile("Watch6,18", "23S620"));
         assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,12", "23S620"));
         assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,13", "23S620"));
-        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,4", "23S303"));
-        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,5", "23S304"));
-        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,13", "23S303"));
+        assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,14", "23R350"));
+        assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,16", "23U67"));
+        assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,17", "23U95"));
+        assertTrue(HealthSyncStateStore.isSupportedProfile("Watch7,20", "23V100"));
+
+        // Unverified trains, malformed builds, and impossible hardware/OS combinations must fail.
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,5", "24R365"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,5", "20R361"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch3,4", "17S84"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,5", "23S303 "));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,5", "23S1"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch3,4", "23S620"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch5,1", "22R349"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,17", "22R349"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,17", "16U569"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch9,9", "23S620"));
     }
 
     @Test

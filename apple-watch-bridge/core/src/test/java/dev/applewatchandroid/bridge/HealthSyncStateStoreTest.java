@@ -40,14 +40,20 @@ public final class HealthSyncStateStoreTest {
         java.util.function.Supplier<UUID> unused=()->{fail("Generated before validating context");return null;};
         assertThrows(IllegalArgumentException.class,()->store.initialize(null,LOCAL,PEER,NATIVE,"Watch7,5","23S303",unused));
         assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,LOCAL,NATIVE,"Watch7,5","23S303",unused));
-        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,4","23S303",unused));
-        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,5","23S304",unused));
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch3,4","23S303",unused));
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,5","24R365",unused));
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,5","20R361",unused));
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,5","23S303 ",unused));
         assertNull(store.read(PAIR,LOCAL,PEER));
-        // Watch6,9 / 23S620 and Watch7,13 / 23S620 are verified Health profiles.
+        // Watch6,9 / 23S620 and Watch7,13 / 23S620 are verified watchOS 26 Health profiles.
         var w69=store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch6,9","23S620",()->HEALTH);
         assertEquals(NATIVE,w69.persistent());
         var w713Store=new HealthSyncStateStore(Files.createTempDirectory("health-w713"));
-        assertThrows(IllegalArgumentException.class,()->w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,13","23S303",unused));
+        // Cross-generation hardware/OS combinations remain strictly rejected.
+        assertThrows(IllegalArgumentException.class,()->w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,13","22R349",unused));
+        assertThrows(IllegalArgumentException.class,()->w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,17","22R349",unused));
+        assertThrows(IllegalArgumentException.class,()->w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,17","16U569",unused));
+        assertThrows(IllegalArgumentException.class,()->w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,1","22R349",unused));
         var w713=w713Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,13","23S620",()->HEALTH);
         assertEquals(NATIVE,w713.persistent());
         assertNotNull(NativeHealthTypeCatalog.lookup("23S620",5L));
@@ -56,7 +62,8 @@ public final class HealthSyncStateStoreTest {
         var store=new HealthSyncStateStore(Files.createTempDirectory("health-watchos10"));
         java.util.function.Supplier<UUID> unused=()->{fail("Generated before validating profile");return null;};
         assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch3,4","21S71",unused));
-        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","21S72",unused));
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","20R361",unused));
+        assertThrows(IllegalArgumentException.class,()->store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","21S1",unused));
         var state=store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","21S71",()->HEALTH);
         assertEquals(15,state.identity().version());
         assertEquals(state,store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch5,10","21S71",unused));
@@ -76,6 +83,30 @@ public final class HealthSyncStateStoreTest {
         var w26Store=new HealthSyncStateStore(Files.createTempDirectory("health-w61-26"));
         assertEquals(17,w26Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch6,1","23U95",()->HEALTH).version());
         assertNotNull(NativeHealthTypeCatalog.lookup("23U95",341L));
+
+        // SE 3 (Watch7,13-7,16) and Series 11 (Watch7,17-7,20) across watchOS 26 trains
+        for (String product : new String[]{"Watch7,14","Watch7,15","Watch7,16","Watch7,17","Watch7,18","Watch7,19","Watch7,20"}) {
+            for (String build : new String[]{"23R350","23S303","23S620","23U67","23U95","23V100"}) {
+                assertTrue(product + " on " + build, HealthSyncStateStore.isSupportedProfile(product, build));
+                assertEquals(17, HealthSyncStateStore.protocolVersionForBuild(build));
+            }
+        }
+        var s11Store=new HealthSyncStateStore(Files.createTempDirectory("health-w717-26"));
+        assertEquals(17,s11Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,17","23U67",()->HEALTH).version());
+        var se3Store=new HealthSyncStateStore(Files.createTempDirectory("health-w715-26"));
+        assertEquals(17,se3Store.initialize(PAIR,LOCAL,PEER,NATIVE,"Watch7,15","23R350",()->HEALTH).version());
+
+        // Unverified watchOS trains and malformed builds always return -1 and false
+        for (String badBuild : new String[]{"17S84","18R382","19R346","20R361","24R365",null,"","23S303 "," 23S303","23S","23S1","99Z999"}) {
+            assertEquals(-1, HealthSyncStateStore.protocolVersionForBuild(badBuild));
+            assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,5", badBuild));
+        }
+        // Impossible cross-generation hardware/OS combinations
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch3,4", "23S620"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,17", "16U569"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch7,17", "22R349"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile("Watch5,1", "22R349"));
+        assertFalse(HealthSyncStateStore.isSupportedProfile(null, "23S620"));
     }
     @Test public void corruptOversizedSymlinkAndTruncatedFilesNeverRegenerate() throws Exception {
         for(int kind=0;kind<4;kind++) {

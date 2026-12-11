@@ -44,7 +44,10 @@ final class HealthSyncStateStore {
             "Watch6,10", "Watch6,11", "Watch6,12", "Watch6,13",
             "Watch6,14", "Watch6,15", "Watch6,16", "Watch6,17", "Watch6,18",
             "Watch7,1", "Watch7,2", "Watch7,3", "Watch7,4", "Watch7,5",
-            "Watch7,8", "Watch7,9", "Watch7,10", "Watch7,11", "Watch7,12", "Watch7,13"
+            "Watch7,8", "Watch7,9", "Watch7,10", "Watch7,11",
+            "Watch7,12",
+            "Watch7,13", "Watch7,14", "Watch7,15", "Watch7,16",
+            "Watch7,17", "Watch7,18", "Watch7,19", "Watch7,20"
     );
 
     private static final java.util.Set<String> PRODUCTS_WATCHOS_10 = java.util.Set.of(
@@ -79,38 +82,24 @@ final class HealthSyncStateStore {
 
     /** Exact Apple HKSyncProtocolVersion verified from HealthKit.HKSyncProtocolVersionToString. */
     static int protocolVersionForBuild(String build) {
-        if ("23S303".equals(build) || NativeHealthTypeCatalog.isWatchOs26UniversalBuild(build)) {
-            return 17;
-        }
-        if (NativeHealthTypeCatalog.isWatchOs11Build(build)) {
-            return 16; // iOS 18.x / watchOS 11.x
-        }
-        if (NativeHealthTypeCatalog.isWatchOs10Build(build)) {
-            return 15; // iOS 17.x / watchOS 10.x (e.g. 21S71, 21S651)
-        }
-        if (NativeHealthTypeCatalog.isLegacyWatchOs53Build(build)) {
-            return 10; // iOS 12.2-12.4 / watchOS 5.2-5.3 (e.g. 16U569)
-        }
-        return -1;
+        NativeHealthTypeCatalog.WatchOsGeneration gen = NativeHealthTypeCatalog.generationForBuild(build);
+        return gen != null ? gen.protocolVersion : -1;
     }
 
     static boolean isSupportedProfile(String product, String build) {
-        if (NativeHealthTypeCatalog.isWatchOs10Build(build)) {
-            return product != null && PRODUCTS_WATCHOS_10.contains(product);
+        if (product == null) {
+            return false;
         }
-        if (NativeHealthTypeCatalog.isWatchOs11Build(build)) {
-            return product != null && PRODUCTS_WATCHOS_11.contains(product);
+        NativeHealthTypeCatalog.WatchOsGeneration gen = NativeHealthTypeCatalog.generationForBuild(build);
+        if (gen == null) {
+            return false;
         }
-        if ("23S303".equals(build)) {
-            return "Watch7,5".equals(product);
-        }
-        if (NativeHealthTypeCatalog.isWatchOs26UniversalBuild(build)) {
-            return product != null && PRODUCTS_WATCHOS_26.contains(product);
-        }
-        if (NativeHealthTypeCatalog.isLegacyWatchOs53Build(build)) {
-            return product != null && PRODUCTS_WATCHOS_5_3.contains(product);
-        }
-        return false;
+        return switch (gen) {
+            case WATCHOS_5_3 -> PRODUCTS_WATCHOS_5_3.contains(product);
+            case WATCHOS_10_EARLY, WATCHOS_10_LATE -> PRODUCTS_WATCHOS_10.contains(product);
+            case WATCHOS_11 -> PRODUCTS_WATCHOS_11.contains(product);
+            case WATCHOS_26 -> PRODUCTS_WATCHOS_26.contains(product);
+        };
     }
     /** Exact verified target profiles only. Unknown firmware never inherits this contract. */
     State initialize(UUID pair, UUID local, UUID peer, UUID nativePairing, String product, String build, Supplier<UUID> healthUuid) throws IOException {

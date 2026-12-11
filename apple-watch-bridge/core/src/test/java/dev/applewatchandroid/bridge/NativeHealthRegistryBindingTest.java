@@ -22,11 +22,19 @@ public final class NativeHealthRegistryBindingTest {
     @Test public void conflictingBuildUnknownFirmwareUnknownModelAndMissingReservedIdentityRefuse() {
         assertThrows(IllegalArgumentException.class,()->bind(observation("23S304",null),REGISTRY,"23S303"));
         assertThrows(IllegalArgumentException.class,()->bind(observation(null,null),REGISTRY,null));
-        assertThrows(IllegalArgumentException.class,()->bind(observation(null,null),REGISTRY,"23S304"));
+        assertThrows(IllegalArgumentException.class,()->bind(observation(null,null),REGISTRY,"24R365"));
+        assertThrows(IllegalArgumentException.class,()->bind(observation(null,null),REGISTRY,"20R361"));
         assertThrows(IllegalArgumentException.class,()->bind(observation(null,null),null,"23S303"));
         assertThrows(IllegalArgumentException.class,()->bind(observation(null,null),new UUID(0,0),"23S303"));
-        var unknown=new HealthRegistryObservationCodec.Observation(PAIR,EPOCH,LOCAL,PEER,"Watch7,4",null,null);
-        assertThrows(IllegalArgumentException.class,()->bind(unknown,REGISTRY,"23S303"));
+        var unsupportedModel=new HealthRegistryObservationCodec.Observation(PAIR,EPOCH,LOCAL,PEER,"Watch3,4",null,null);
+        assertThrows(IllegalArgumentException.class,()->bind(unsupportedModel,REGISTRY,"23S303"));
+        var unknownModel=new HealthRegistryObservationCodec.Observation(PAIR,EPOCH,LOCAL,PEER,"Watch9,9",null,null);
+        assertThrows(IllegalArgumentException.class,()->bind(unknownModel,REGISTRY,"23S620"));
+        // SE 3 and Series 11 bind cleanly on verified watchOS 26 trains.
+        var s11=new HealthRegistryObservationCodec.Observation(PAIR,EPOCH,LOCAL,PEER,"Watch7,17","23U67",null);
+        assertEquals("Watch7,17",bind(s11,REGISTRY,"23U67").product());
+        var se3=new HealthRegistryObservationCodec.Observation(PAIR,EPOCH,LOCAL,PEER,"Watch7,15","23R350",null);
+        assertEquals("Watch7,15",bind(se3,REGISTRY,"23R350").product());
     }
     @Test public void staleForeignRegistryEvidenceNeverCreatesALocalBinding() {
         for(var foreign:List.of(new HealthRegistryObservationCodec.Observation(UUID.randomUUID(),EPOCH,LOCAL,PEER,"Watch7,5",null,null),

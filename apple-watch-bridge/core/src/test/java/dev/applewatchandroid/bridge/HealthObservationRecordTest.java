@@ -58,7 +58,7 @@ public final class HealthObservationRecordTest {
         try(var record=HealthObservationRecord.decode("QUANTITY",cell(4,0,COLLECTION));
             var mismatch=HealthObservationRecord.decode("CATEGORY",cell(3,0,"1a2c0a28"+SAMPLE+"1000"));
             var wide=HealthObservationRecord.decode("QUANTITY",cell(4,0,"222e0a2c"+SAMPLE.replace("1007","108780808010")))) {
-            assertNull(record.definition("23S304"));assertNull(record.definition(null));
+            assertNull(record.definition("24R365"));assertNull(record.definition(null));
             assertNull(mismatch.definition("23S303"));assertEquals(Long.valueOf(0),mismatch.categoryValue());
             assertEquals(Long.valueOf(4294967303L),wide.header().dataType());assertNull(wide.definition("23S303"));
         }

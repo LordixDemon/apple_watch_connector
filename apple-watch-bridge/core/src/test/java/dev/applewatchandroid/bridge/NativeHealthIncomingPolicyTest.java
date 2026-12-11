@@ -80,7 +80,7 @@ public final class NativeHealthIncomingPolicyTest {
     @Test public void unknownBuildAndUnavailableProfileStayHeld() {
         assertEquals(NativeHealthIncomingPolicy.Reason.PROFILE_UNAVAILABLE,
                 NativeHealthIncomingPolicy.inspect(context(),null,changes()).reason());
-        var unknown=new NativeHealthIncomingPolicy.Context(PAIR,LOCAL,PEER,CURRENT_EPOCH,"23S304");
+        var unknown=new NativeHealthIncomingPolicy.Context(PAIR,LOCAL,PEER,CURRENT_EPOCH,"24R365");
         assertEquals(NativeHealthIncomingPolicy.Reason.FOREIGN_BUILD,
                 NativeHealthIncomingPolicy.inspect(unknown,profile(HealthSyncStateStore.Phase.REMOTE_FINISHED),changes()).reason());
     }

@@ -207,7 +207,7 @@ public final class HealthSleepAggregationTest {
 
     @Test
     public void foreignBuildRemainsUnrecognizedAndNeverFabricatesSleep() {
-        HealthObservationSummary.Builder builder = new HealthObservationSummary.Builder("23S999", UTC);
+        HealthObservationSummary.Builder builder = new HealthObservationSummary.Builder("24R365", UTC);
         builder.addCategory(UUID.randomUUID(), 63L, DAY_BASE, DAY_BASE + 3600, 3L);
         HealthObservationSummary.Snapshot snapshot = builder.build();
         assertEquals(1, snapshot.unrecognizedSamples());

@@ -125,7 +125,7 @@ public final class NativeHealthReceivePolicyTest {
             assertEquals(NativeHealthReceivePolicy.Outcome.HELD,plan(wire,null,e->null).outcome());
         }
         try(var change=NativeHealthChangesCodec.decode(NativeHealthChangesCodec.Schema.CHANGE,hex(QUANTITY+"3001"))) {
-            assertEquals(NativeHealthReceivePolicy.Reason.FOREIGN_BUILD,NativeHealthReceivePolicy.prepare(change,"23S304",null,e->null).reason());
+            assertEquals(NativeHealthReceivePolicy.Reason.FOREIGN_BUILD,NativeHealthReceivePolicy.prepare(change,"24R365",null,e->null).reason());
         }
     }
     @Test public void unsignedVersionRangeRejectsOverflowDuplicateWrongWireAndPreservesAbsence() {

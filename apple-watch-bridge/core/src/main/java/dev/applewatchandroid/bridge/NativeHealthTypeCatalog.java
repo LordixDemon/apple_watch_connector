@@ -80,53 +80,123 @@ final class NativeHealthTypeCatalog {
         boolean category() { return "HKCategoryType".equals(typeClass); }
         boolean workout() { return "HKWorkoutType".equals(typeClass); }
     }
-    private static final java.util.Set<String> WATCHOS_10_PRE_10_2_BUILDS = java.util.Set.of(
-            "21R356", "21R360", "21R362", "21S67", "21S71"
-    );
-    private static final java.util.Set<String> WATCHOS_10_POST_10_2_BUILDS = java.util.Set.of(
-            "21S364", "21S644", "21S651", "21T216", "21T576", "21U577", "21U580"
-    );
-    private static final java.util.Set<String> WATCHOS_11_BUILDS = java.util.Set.of(
-            "22R349", "22R350", "22R361", "22R585",
-            "22S101", "22S560", "22S564", "22T251", "22T572", "22U84", "22U90"
-    );
+    /**
+     * Verified watchOS generations whose native HealthKit {@code HKSyncProtocolVersion} and
+     * {@code HKDataTypeCode} slot boundaries have been audited directly from Apple binaries.
+     * Unverified trains (e.g. watchOS 6–9 {@code 17*}–{@code 20*}, watchOS 27 {@code 24*})
+     * are never guessed and always resolve to {@code null}.
+     */
+    enum WatchOsGeneration {
+        /** watchOS 5.3 (iOS 12.4 era, 16U*): protocol v10, codes <= 156 (blocks watchOS 6+ >= 157). */
+        WATCHOS_5_3(10, 157),
+        /** watchOS 10.0–10.1.x (21R*, 21S<300): protocol v15, 294-entry table, 292/293 still reserved. */
+        WATCHOS_10_EARLY(15, 294, 254, 275, 276, 285, 292, 293),
+        /** watchOS 10.2–10.6.x (21S>=300, 21T*, 21U*): protocol v15, 294-entry table, 292/293 active. */
+        WATCHOS_10_LATE(15, 294, 254, 275, 276, 285),
+        /** watchOS 11.x (iOS 18 era, 22[RSTUV]*): protocol v16, max valid code 316, 254/285 reserved. */
+        WATCHOS_11(16, 317, 254, 285),
+        /** watchOS 26.x (iOS 26 era, 23[RSTUV]*): protocol v17, full 342-entry table. */
+        WATCHOS_26(17, 342);
+
+        final int protocolVersion;
+        final int maxCodeExclusive;
+        private final int[] reservedCodes;
+
+        WatchOsGeneration(int protocolVersion, int maxCodeExclusive, int... reservedCodes) {
+            this.protocolVersion = protocolVersion;
+            this.maxCodeExclusive = maxCodeExclusive;
+            this.reservedCodes = reservedCodes;
+        }
+
+        boolean supportsCode(long code) {
+            if (code < 0 || code >= maxCodeExclusive) {
+                return false;
+            }
+            for (int reserved : reservedCodes) {
+                if (code == reserved) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    private static final java.util.regex.Pattern WATCHOS_5_3_PATTERN =
+            java.util.regex.Pattern.compile("16U[1-9][0-9]{2,3}[a-z]?");
+    private static final java.util.regex.Pattern WATCHOS_10_R_PATTERN =
+            java.util.regex.Pattern.compile("21R[1-9][0-9]{1,4}[a-z]?");
+    private static final java.util.regex.Pattern WATCHOS_10_S_PATTERN =
+            java.util.regex.Pattern.compile("21S([1-9][0-9]{1,4})[a-z]?");
+    private static final java.util.regex.Pattern WATCHOS_10_TU_PATTERN =
+            java.util.regex.Pattern.compile("21[TU][1-9][0-9]{1,4}[a-z]?");
+    private static final java.util.regex.Pattern WATCHOS_11_PATTERN =
+            java.util.regex.Pattern.compile("22[RSTUV][1-9][0-9]{1,4}[a-z]?");
+    private static final java.util.regex.Pattern WATCHOS_26_PATTERN =
+            java.util.regex.Pattern.compile("23[RSTUV][1-9][0-9]{1,4}[a-z]?");
+
     static final String BUILD_23U95 = "23U95";
 
     private NativeHealthTypeCatalog() { }
+
+    /**
+     * Resolves a verified watchOS generation strictly from an exact Apple build string
+     * (no surrounding whitespace, no leading zeros, no unverified trains).
+     */
+    static WatchOsGeneration generationForBuild(String build) {
+        if (build == null || build.length() < 5 || build.length() > 9) {
+            return null;
+        }
+        if (WATCHOS_5_3_PATTERN.matcher(build).matches()) {
+            return WatchOsGeneration.WATCHOS_5_3;
+        }
+        if (WATCHOS_10_R_PATTERN.matcher(build).matches()) {
+            return WatchOsGeneration.WATCHOS_10_EARLY;
+        }
+        java.util.regex.Matcher watchOs10S = WATCHOS_10_S_PATTERN.matcher(build);
+        if (watchOs10S.matches()) {
+            int buildNumber = Integer.parseInt(watchOs10S.group(1));
+            return buildNumber < 300
+                    ? WatchOsGeneration.WATCHOS_10_EARLY
+                    : WatchOsGeneration.WATCHOS_10_LATE;
+        }
+        if (WATCHOS_10_TU_PATTERN.matcher(build).matches()) {
+            return WatchOsGeneration.WATCHOS_10_LATE;
+        }
+        if (WATCHOS_11_PATTERN.matcher(build).matches()) {
+            return WatchOsGeneration.WATCHOS_11;
+        }
+        if (WATCHOS_26_PATTERN.matcher(build).matches()) {
+            return WatchOsGeneration.WATCHOS_26;
+        }
+        return null;
+    }
+
     static boolean isLegacyWatchOs53Build(String build) {
-        return build != null && build.matches("16U[0-9]{3,4}");
+        return generationForBuild(build) == WatchOsGeneration.WATCHOS_5_3;
     }
+
     static boolean isWatchOs10Build(String build) {
-        return build != null && (WATCHOS_10_PRE_10_2_BUILDS.contains(build)
-                || WATCHOS_10_POST_10_2_BUILDS.contains(build));
+        WatchOsGeneration gen = generationForBuild(build);
+        return gen == WatchOsGeneration.WATCHOS_10_EARLY || gen == WatchOsGeneration.WATCHOS_10_LATE;
     }
+
     static boolean isWatchOs11Build(String build) {
-        return build != null && WATCHOS_11_BUILDS.contains(build);
+        return generationForBuild(build) == WatchOsGeneration.WATCHOS_11;
     }
+
     static boolean isWatchOs26UniversalBuild(String build) {
-        return BUILD_23S620.equals(build) || BUILD_23U95.equals(build);
+        return generationForBuild(build) == WatchOsGeneration.WATCHOS_26;
     }
+
     static boolean isSupportedBuild(String build) {
-        return BUILD.equals(build)
-                || isWatchOs26UniversalBuild(build)
-                || isWatchOs10Build(build)
-                || isWatchOs11Build(build)
-                || isLegacyWatchOs53Build(build);
+        return generationForBuild(build) != null;
     }
+
     /** Preserve full-width code; holes/foreign builds are unknown, never narrowed or defaulted. */
-    static Definition lookup(String build,Long code) {
-        if(!isSupportedBuild(build) || code==null || code<0 || code>=TYPES.length)return null;
-        if(WATCHOS_10_PRE_10_2_BUILDS.contains(build)) {
-            // watchOS 10.0–10.1.1 (e.g. 21S71): exact 294-entry arm64_32 table; all 245 defined records
-            // equal the shared definitions. These slots were still reserved there.
-            // Native table SHA256: fa3ece6c24d0edea218f0de826277511d3dd07683c464c125c2414bac30658d2.
-            if(code>=294 || code==254 || code==275 || code==276 || code==285 || code==292 || code==293)return null;
-        } else if(WATCHOS_10_POST_10_2_BUILDS.contains(build)) {
-            // watchOS 10.2–10.6.1 added UnprocessedBloodOxygen (292/293); watchOS 11+ (>=294) and 26 slots remain absent.
-            if(code>=294 || code==254 || code==275 || code==276 || code==285)return null;
-        } else if(isWatchOs11Build(build)) {
-            // watchOS 11.x (iOS 18): max valid HKDataTypeCode is 316; watchOS 26 Hypertension (254/285) absent.
-            if(code>=317 || code==254 || code==285)return null;
+    static Definition lookup(String build, Long code) {
+        WatchOsGeneration gen = generationForBuild(build);
+        if (gen == null || code == null || !gen.supportsCode(code) || code >= TYPES.length) {
+            return null;
         }
         return TYPES[code.intValue()];
     }

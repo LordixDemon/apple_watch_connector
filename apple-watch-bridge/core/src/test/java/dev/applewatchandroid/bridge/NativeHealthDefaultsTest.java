@@ -90,7 +90,7 @@ public final class NativeHealthDefaultsTest {
         }
     }
     @Test public void unsupportedBuildEntityUnknownFieldsAndNonfiniteDatesAreHeld() {
-        assertThrows(IllegalArgumentException.class,()->NativeHealthDefaults.decode(DEFAULTS,"23S304",dictionary()));
+        assertThrows(IllegalArgumentException.class,()->NativeHealthDefaults.decode(DEFAULTS,"24R365",dictionary()));
         assertThrows(IllegalArgumentException.class,()->NativeHealthDefaults.decode(NativeHealthReceivePolicy.Entity.SOURCE,"23S303",dictionary()));
         for(byte[] wire:new byte[][]{join(dictionary(),vi(5,0)),dictionary(join(pair(0),vi(7,0))),dictionary(pair(Double.NaN)),dictionary(pair(Double.POSITIVE_INFINITY))})
             assertThrows(IllegalArgumentException.class,()->read(wire));
