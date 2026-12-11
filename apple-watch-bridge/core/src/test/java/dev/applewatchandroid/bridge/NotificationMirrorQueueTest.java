@@ -123,4 +123,40 @@ public class NotificationMirrorQueueTest {
         assertTrue(bytes.hasActive("newest"));
         assertTrue(bytes.encode().length <= NotificationMirrorQueue.MAX_BYTES);
     }
+
+    @Test public void deliveredToWatchTracksOnlyConfirmedAppAckAcrossUpdatesAndRestarts() {
+        var q = new NotificationMirrorQueue();
+        post(q, "chat-offline", 1);
+        assertTrue(q.hasActive("chat-offline"));
+        assertFalse(q.hasDelivered("chat-offline"));
+
+        // Offline update before any APP_ACK must keep deliveredToWatch=false so callers still emit UPDATE_TYPE_ADD.
+        post(q, "chat-offline", 2);
+        q = restart(q);
+        assertTrue(q.hasActive("chat-offline"));
+        assertFalse(q.hasDelivered("chat-offline"));
+        assertEquals(1, q.pending().size());
+
+        // Confirming APP_ACK sets deliveredToWatch=true durably.
+        assertTrue(q.acknowledge(q.entries().get(0).revision()));
+        q = restart(q);
+        assertTrue(q.hasActive("chat-offline"));
+        assertTrue(q.hasDelivered("chat-offline"));
+        assertTrue(q.pending().isEmpty());
+
+        // Subsequent update preserves deliveredToWatch=true even while pending so callers emit UPDATE_TYPE_MODIFY.
+        post(q, "chat-offline", 3);
+        q = restart(q);
+        assertTrue(q.hasActive("chat-offline"));
+        assertTrue(q.hasDelivered("chat-offline"));
+        assertEquals(1, q.pending().size());
+
+        // Removal clears active/delivered state and a reused key starts fresh as undelivered.
+        assertTrue(q.remove("chat-offline"));
+        assertFalse(q.hasActive("chat-offline"));
+        assertFalse(q.hasDelivered("chat-offline"));
+        post(q, "chat-offline", 4);
+        assertTrue(q.hasActive("chat-offline"));
+        assertFalse(q.hasDelivered("chat-offline"));
+    }
 }

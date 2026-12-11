@@ -227,6 +227,10 @@ public final class OperationalWatchService extends Service implements Operationa
         OperationalWatchService service = active;
         return service != null && service.connected ? service.transportEpoch : null;
     }
+    static java.util.UUID modernReadyEpoch() {
+        OperationalWatchService service = active;
+        return service != null && service.connected && service.supportsModernServices ? service.transportEpoch : null;
+    }
     static void start(Context context) {
         context.startForegroundService(new Intent(context, OperationalWatchService.class).setAction(ACTION_START));
     }
@@ -431,7 +435,7 @@ public final class OperationalWatchService extends Service implements Operationa
         if (!ready) { health.disconnect();transportEpoch = null; CompanionSessionState.softwareUpdate(null); }
         connected = ready;
         if (nowPlaying != null) refreshMedia();
-        AppleWatchNotificationListenerService.transportState(ready ? transportEpoch : null);
+        AppleWatchNotificationListenerService.transportState(ready && supportsModernServices ? transportEpoch : null);
         BridgeInCallService.transport(this, ready ? transportEpoch : null);
         CompanionSessionState.connection(ready ? "CONNECTED" : stopping ? "STOPPING" : "CONNECTING");
         BridgeIpcDispatcher.getInstance().updateConnectionState(ready, "Apple Watch");

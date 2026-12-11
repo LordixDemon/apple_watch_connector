@@ -67,6 +67,72 @@ public final class IdsModernSessionCoordinatorTest {
         } finally { PairedSyncResourceStore.setDirectoryForTesting(null); }
     }
 
+    @Test public void bulletinSettingsAliasedAppAckRecoversExactSettingsTopic() throws Exception {
+        try (Side phone = phone(); Side watch = watch()) {
+            try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }
+            try (var start = phone.coordinator.startInitialLane(NanoRegistryPropertyCodec.CLASS_D_SERVICE);
+                 var ignored = pump(phone, watch, start)) { }
+            try (var start = phone.coordinator.startInitialLane(NanoRegistryPropertyCodec.CLASS_C_SERVICE);
+                 var ignored = pump(phone, watch, start)) { }
+
+            byte[] sectionInfo = new BulletinDistributorCodec.SetSectionInfoRequest(
+                    new BulletinDistributorCodec.SectionInfo("com.chat", "Chat", true, null)).encode();
+            String settingsMsgUuid;
+            try (var sent = phone.coordinator.sendApplicationProtobuf(
+                    IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                    BulletinDistributorCodec.TYPE_SET_SECTION_INFO,
+                    sectionInfo)) {
+                settingsMsgUuid = sent.events().stream()
+                        .filter(e -> e.type == IdsModernSessionCoordinator.EventType.PROTOBUF_SENT
+                                && IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(e.topic))
+                        .findFirst().orElseThrow().messageUuid;
+                assertEquals(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        phone.coordinator.bulletinAppAckTopics.get(settingsMsgUuid));
+            }
+            // Simulate a watchOS 10 compat21 aliased AppAck arriving with an unrelated streamId and no topic.
+            var aliasedAck = new IdsSocketPairCodec.AppAckMessage(77, 1, settingsMsgUuid, null);
+            byte[] ackFrame = IdsSocketPairCodec.encodeAppAck(aliasedAck);
+            try (var output = receiveNativeResourceFrame(phone.coordinator, ackFrame)) {
+                var ackEvent = output.events().stream()
+                        .filter(e -> e.type == IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED)
+                        .findFirst().orElseThrow();
+                assertEquals(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE, ackEvent.topic);
+                assertEquals(settingsMsgUuid, ackEvent.peerResponseIdentifier);
+                assertFalse(phone.coordinator.bulletinAppAckTopics.containsKey(settingsMsgUuid));
+            } finally {
+                aliasedAck.destroy();
+                wipe(ackFrame);
+            }
+            // Also verify BULLETIN_DISTRIBUTOR_SERVICE aliased AppAck still recovers BULLETIN_DISTRIBUTOR_SERVICE.
+            byte[] bulletin = BridgeIpcDispatcher.getInstance().createBulletinPayload("T", "B", "com.chat", "Chat", false);
+            String bulletinMsgUuid;
+            try (var sent = phone.coordinator.sendApplicationProtobuf(
+                    IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                    BulletinDistributorCodec.TYPE_ADD_BULLETIN,
+                    bulletin)) {
+                bulletinMsgUuid = sent.events().stream()
+                        .filter(e -> e.type == IdsModernSessionCoordinator.EventType.PROTOBUF_SENT
+                                && IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(e.topic))
+                        .findFirst().orElseThrow().messageUuid;
+                assertEquals(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        phone.coordinator.bulletinAppAckTopics.get(bulletinMsgUuid));
+            }
+            var aliasedBulletinAck = new IdsSocketPairCodec.AppAckMessage(78, 1, bulletinMsgUuid, null);
+            byte[] bulletinAckFrame = IdsSocketPairCodec.encodeAppAck(aliasedBulletinAck);
+            try (var output = receiveNativeResourceFrame(phone.coordinator, bulletinAckFrame)) {
+                var ackEvent = output.events().stream()
+                        .filter(e -> e.type == IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED)
+                        .findFirst().orElseThrow();
+                assertEquals(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE, ackEvent.topic);
+                assertEquals(bulletinMsgUuid, ackEvent.peerResponseIdentifier);
+                assertFalse(phone.coordinator.bulletinAppAckTopics.containsKey(bulletinMsgUuid));
+            } finally {
+                aliasedBulletinAck.destroy();
+                wipe(bulletinAckFrame);
+            }
+        }
+    }
+
     @Test public void counterpartCatalogCorrelatesItsNativeDictionaryResponse() {
         try (Side phone = phone(); Side watch = watch()) {
             try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }

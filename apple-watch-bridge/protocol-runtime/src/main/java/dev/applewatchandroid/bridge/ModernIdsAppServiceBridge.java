@@ -92,17 +92,43 @@ final class ModernIdsAppServiceBridge {
         }
     }
 
+    private OutboundAppMessage pollNextOutboundAppMessage() {
+        OutboundAppMessage priority = session.priorityOutboundAppMessages.poll();
+        return priority != null ? priority : session.outboundAppMessages.poll();
+    }
+
+    void queuePrioritySequenceAck(String topic, byte[] acknowledgement) {
+        OutboundAppMessage ack = new OutboundAppMessage(
+                topic, BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE, acknowledgement);
+        if (session.priorityOutboundAppMessages.offer(ack)) return;
+        OutboundAppMessage victim = null;
+        for (OutboundAppMessage existing : session.priorityOutboundAppMessages) {
+            if (topic.equals(existing.topic)) {
+                victim = existing;
+                break;
+            }
+        }
+        if (victim == null) victim = session.priorityOutboundAppMessages.poll();
+        else session.priorityOutboundAppMessages.remove(victim);
+        if (victim != null) HalTransportSession.wipe(victim.payload);
+        if (!session.priorityOutboundAppMessages.offer(ack)) {
+            HalTransportSession.wipe(ack.payload);
+            log("BULLETIN SESSION ACK rejected: priority queue full.");
+        }
+    }
+
     void drainOutboundAppMessages(int remoteCid) {
         OPERATIONAL_REQUESTS.expire(BridgeClock.elapsedRealtime());
         runner.callRelay.poll(remoteCid);
         drainPhonePingReplies(remoteCid);
         advanceClockFaceDelta(remoteCid);
         drainPendingFaceSelect(remoteCid);
-        if (runner.activeIdsBridge == null || session.outboundAppMessages.isEmpty()) {
+        if (runner.activeIdsBridge == null
+                || (session.priorityOutboundAppMessages.isEmpty() && session.outboundAppMessages.isEmpty())) {
             return;
         }
         OutboundAppMessage msg;
-        while ((msg = session.outboundAppMessages.poll()) != null) {
+        while ((msg = pollNextOutboundAppMessage()) != null) {
             byte[] preparedBulletin = null;
             byte[] preparedPing = null;
             byte[] preparedFace = null;
@@ -750,10 +776,7 @@ final class ModernIdsAppServiceBridge {
                 }
                 acknowledgement = received.acknowledgement();
                 if (acknowledgement != null) {
-                    if (!offerOutbound(session.outboundAppMessages, new OutboundAppMessage(
-                            bulletinTopic, BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE, acknowledgement))) {
-                        log("BULLETIN SESSION ACK rejected: outbound queue full.");
-                    }
+                    queuePrioritySequenceAck(bulletinTopic, acknowledgement);
                 }
                 log((settingsTopic ? "BULLETIN SETTINGS" : "BULLETIN") + " SESSION RX: type=" + event.protobufType
                         + " localState=" + received.localState() + "; handshake state is not notification delivery.");
@@ -768,6 +791,7 @@ final class ModernIdsAppServiceBridge {
                 && OPERATIONAL_REQUESTS.isClockResponse(event.topic, event.peerResponseIdentifier,
                         event.protobufType, event.response, BridgeClock.elapsedRealtime());
         if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
+                || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic)
                 || clockResponse
                 || IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(event.topic)
                 || (NativeAutoUnlockWire.topic(event.topic) && runner.operationalSnapshotPublished
@@ -815,7 +839,16 @@ final class ModernIdsAppServiceBridge {
                 log("WATCH ACTION: Notification dismissed on Apple Watch");
             } else if (event.protobufType == BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION) {
                 log("WATCH ACTION: Notification supplementary action from Apple Watch");
+            } else if (event.protobufType == BulletinDistributorCodec.TYPE_ACKNOWLEDGE_ACTION) {
+                log("WATCH ACTION: Notification acknowledged on Apple Watch");
+            } else if (event.protobufType == BulletinDistributorCodec.TYPE_SNOOZE_ACTION) {
+                log("WATCH ACTION: Notification snoozed on Apple Watch");
+            } else if (event.protobufType == BulletinDistributorCodec.TYPE_REMOVE_BULLETIN_FROM_WATCH) {
+                log("WATCH ACTION: Notification removed on Apple Watch");
             }
+        } else if (IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic)) {
+            log("WATCH BULLETIN SETTINGS RX: type=" + event.protobufType + " response=" + event.response
+                    + "; identifiers/content logged=false.");
         } else if (IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(event.topic)) {
             log("WATCH TELEMETRY: Health sync packet received from Apple Watch");
             System.out.println("EVENT:HEALTH_UPDATE");

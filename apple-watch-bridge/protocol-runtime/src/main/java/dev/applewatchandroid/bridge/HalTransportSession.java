@@ -32,6 +32,8 @@ final class HalTransportSession {
     byte[] localIdsPublicBundle;
     final BlockingQueue<byte[]> restoredPairingSessionRecords;
     final BlockingQueue<OutboundAppMessage> outboundAppMessages;
+    /** Dedicated priority queue for bulletin/settings TYPE_ACK_INITIAL_SEQUENCE handshakes. */
+    final BlockingQueue<OutboundAppMessage> priorityOutboundAppMessages = new LinkedBlockingQueue<>(64);
     final BlockingQueue<Packet> packets = new LinkedBlockingQueue<>(4096);
     final ArrayDeque<Packet> deferredControllerPackets = new ArrayDeque<>();
     final BlockingQueue<byte[]> deferredSmpPdus = new LinkedBlockingQueue<>(16);
@@ -1766,6 +1768,13 @@ final class HalTransportSession {
         enqueue(new Packet(kind, bytes.clone()));
     }
 
+    void clearPriorityOutboundAppMessages() {
+        OutboundAppMessage queued;
+        while ((queued = priorityOutboundAppMessages.poll()) != null) {
+            wipe(queued.payload);
+        }
+    }
+
     void checkStop() throws StopRequested {
         if (stopRequested.get()) {
             throw new StopRequested();
@@ -1783,6 +1792,7 @@ final class HalTransportSession {
         FIND_MY_PHONE_RESULTS.clear();
         log("HCI ACL CREDIT FINAL: " + aclCredits.summary());
         OutboundAppMessage queuedApplication;
+        clearPriorityOutboundAppMessages();
         while ((queuedApplication = outboundAppMessages.poll()) != null) {
             wipe(queuedApplication.payload);
         }

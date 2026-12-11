@@ -90,4 +90,131 @@ public class BulletinNativeActionTest {
         assertThrows(IllegalArgumentException.class, () -> BulletinActionDecoder.decode(8, false, packed));
         assertThrows(IllegalArgumentException.class, () -> BulletinDistributorCodec.Trailer.decode(hex("0801220101")));
     }
+
+    @Test public void nonReplySupplementaryActionWithValidActionInfoDecodesAsAction() {
+        // Real watchOS BLTActionTypeFactory populates field 5 (actionInfo) whenever action.context is non-nil.
+        var base = new BulletinDistributorCodec.SupplementaryActionRequest(
+                "PUB-A.act.0.TOK-A", "PUB-A", "REC-A", "com.chat", null, true);
+
+        byte[] emptyDictContext = base.encodeWithContext(java.util.Map.of());
+        var decodedEmpty = BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(emptyDictContext));
+        assertNotNull(decodedEmpty);
+        assertEquals(BulletinActionDecoder.Kind.ACTION, decodedEmpty.kind());
+        assertEquals("PUB-A.act.0.TOK-A", decodedEmpty.identifier());
+        assertNull(decodedEmpty.replyText());
+
+        byte[] nonReplyContext = base.encodeWithContext(java.util.Map.of(
+                "source", "watchOS",
+                "userResponseInfo", java.util.Map.of("otherKey", 1L)));
+        var decodedNonReply = BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(nonReplyContext));
+        assertNotNull(decodedNonReply);
+        assertEquals(BulletinActionDecoder.Kind.ACTION, decodedNonReply.kind());
+        assertEquals("PUB-A.act.0.TOK-A", decodedNonReply.identifier());
+
+        // Valid empty BLTPBActionInformation submessage (0 bytes in field 5) also decodes as ACTION.
+        byte[] emptyActionInfo = concat(base.encodeWithContext(null), new byte[]{0x2a, 0x00});
+        var decodedZeroLen = BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(emptyActionInfo));
+        assertNotNull(decodedZeroLen);
+        assertEquals(BulletinActionDecoder.Kind.ACTION, decodedZeroLen.kind());
+    }
+
+    @Test public void replyOnlyIdentifierOrEmptyTypedTextOrCorruptActionInfoNeverBecomesAction() {
+        // Reply-only identifier without typed text fails closed (never degrades to Kind.ACTION).
+        var replyNoInfo = new BulletinDistributorCodec.SupplementaryActionRequest(
+                "PUB-A.reply.TOK-A", "PUB-A", "REC-A", "com.chat", null, false);
+        assertNull(BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(replyNoInfo.encode())));
+        assertNull(BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(replyNoInfo.encodeWithContext(java.util.Map.of()))));
+
+        // Empty UIUserNotificationActionResponseTypedTextKey fails closed (not REPLY and not ACTION).
+        var emptyReply = new BulletinDistributorCodec.SupplementaryActionRequest(
+                "PUB-A.act.0.TOK-A", "PUB-A", "REC-A", "com.chat", "");
+        assertNull(BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(emptyReply.encode())));
+
+        // Corrupt protobuf inside field 5 fails closed (null in decoder, throws in codec).
+        byte[] baseNoInfo = new BulletinDistributorCodec.SupplementaryActionRequest(
+                "PUB-A.act.0.TOK-A", "PUB-A", "REC-A", "com.chat", null, false).encode();
+        byte[] corruptProtoInfo = concat(baseNoInfo, hex("2a0568656c6c6f"));
+        assertThrows(IllegalArgumentException.class, () -> BulletinDistributorCodec.SupplementaryActionRequest.decode(corruptProtoInfo));
+        assertNull(BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(corruptProtoInfo)));
+
+        // Corrupt bplist inside field 4 of actionInfo fails closed (null in decoder, throws in codec).
+        byte[] corruptBplistInfo = concat(baseNoInfo, hex("2a07220562706c6973"));
+        assertThrows(IllegalArgumentException.class, () -> BulletinDistributorCodec.SupplementaryActionRequest.decode(corruptBplistInfo));
+        assertNull(BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(corruptBplistInfo)));
+
+        // Non-Map bplist root inside field 4 fails closed (null in decoder).
+        byte[] listBplist = AppleBinaryPropertyList.encode(java.util.List.of("not-a-dict"));
+        byte[] field4 = new byte[2 + listBplist.length];
+        field4[0] = 0x22;
+        field4[1] = (byte) listBplist.length;
+        System.arraycopy(listBplist, 0, field4, 2, listBplist.length);
+        byte[] field5 = new byte[2 + field4.length];
+        field5[0] = 0x2a;
+        field5[1] = (byte) field4.length;
+        System.arraycopy(field4, 0, field5, 2, field4.length);
+        byte[] nonMapContext = concat(baseNoInfo, field5);
+        assertNull(BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, pack(nonMapContext)));
+    }
+
+    @Test public void watchAcknowledgeSnoozeAndRemoveBulletinActionsDecodeAndValidate() {
+        // Type 5: BLTPBHandleAcknowledgeActionRequest (with and without valid actionInfo)
+        byte[] ackNoInfo = new BulletinDistributorCodec.AcknowledgeActionRequest("PUB-5", "REC-5", "com.chat").encode();
+        var ackAction = BulletinActionDecoder.decode(BulletinDistributorCodec.TYPE_ACKNOWLEDGE_ACTION, false, pack(ackNoInfo));
+        assertNotNull(ackAction);
+        assertEquals(BulletinActionDecoder.Kind.ACKNOWLEDGE, ackAction.kind());
+        assertEquals("PUB-5", ackAction.publisherId());
+        assertEquals("REC-5", ackAction.recordId());
+        assertEquals("com.chat", ackAction.sectionId());
+
+        byte[] ackWithInfo = new BulletinDistributorCodec.AcknowledgeActionRequest("PUB-5", "REC-5", "com.chat")
+                .encode(java.util.Map.of("origin", "watch"));
+        var ackWithInfoDecoded = BulletinActionDecoder.decode(BulletinDistributorCodec.TYPE_ACKNOWLEDGE_ACTION, false, pack(ackWithInfo));
+        assertNotNull(ackWithInfoDecoded);
+        assertEquals(BulletinActionDecoder.Kind.ACKNOWLEDGE, ackWithInfoDecoded.kind());
+
+        byte[] ackCorruptInfo = concat(ackNoInfo, hex("220568656c6c6f"));
+        assertNull(BulletinActionDecoder.decode(BulletinDistributorCodec.TYPE_ACKNOWLEDGE_ACTION, false, pack(ackCorruptInfo)));
+
+        // Type 6: BLTPBHandleSnoozeActionRequest (with and without valid actionInfo)
+        byte[] snoozeBytes = new BulletinDistributorCodec.SnoozeActionRequest("PUB-6", "REC-6", "com.calendar")
+                .encode(java.util.Map.of());
+        var snoozeAction = BulletinActionDecoder.decode(BulletinDistributorCodec.TYPE_SNOOZE_ACTION, false, pack(snoozeBytes));
+        assertNotNull(snoozeAction);
+        assertEquals(BulletinActionDecoder.Kind.SNOOZE, snoozeAction.kind());
+        assertEquals("PUB-6", snoozeAction.publisherId());
+        assertEquals("REC-6", snoozeAction.recordId());
+        assertEquals("com.calendar", snoozeAction.sectionId());
+
+        byte[] snoozeNoInfo = new BulletinDistributorCodec.SnoozeActionRequest("PUB-6", "REC-6", "com.calendar").encode();
+        byte[] snoozeCorruptInfo = concat(snoozeNoInfo, hex("22070a0568656c6c6f"));
+        assertNull(BulletinActionDecoder.decode(BulletinDistributorCodec.TYPE_SNOOZE_ACTION, false, pack(snoozeCorruptInfo)));
+
+        // Type 10: BLTPBRemoveBulletinRequest (Watch -> Phone uses type 10, NOT Phone -> Watch type 2!)
+        byte[] removeBytes = new BulletinDistributorCodec.RemoveBulletinRequest("PUB-10", "REC-10", "com.chat").encode();
+        assertNull(BulletinActionDecoder.decode(BulletinDistributorCodec.TYPE_REMOVE_BULLETIN, false, pack(removeBytes)));
+        var removeAction = BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_REMOVE_BULLETIN_FROM_WATCH, false, pack(removeBytes));
+        assertNotNull(removeAction);
+        assertEquals(BulletinActionDecoder.Kind.REMOVE_BULLETIN, removeAction.kind());
+        assertEquals("PUB-10", removeAction.publisherId());
+        assertEquals("REC-10", removeAction.recordId());
+        assertEquals("com.chat", removeAction.sectionId());
+        assertNull(BulletinActionDecoder.decode(
+                BulletinDistributorCodec.TYPE_REMOVE_BULLETIN_FROM_WATCH, true, pack(removeBytes)));
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
 }

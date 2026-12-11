@@ -86,7 +86,7 @@ public final class AppleWatchNotificationListenerService
         var listener = active;
         UUID current = listener == null ? null : listener.activeEpoch;
         return listener != null && listener.androidListenerConnected && listener.listenerReady
-                && current != null && current.equals(OperationalWatchService.readyEpoch());
+                && current != null && current.equals(OperationalWatchService.modernReadyEpoch());
     }
 
     static int pendingCount() {
@@ -212,7 +212,7 @@ public final class AppleWatchNotificationListenerService
     }
 
     private void flush() {
-        if (!listenerReady || epoch == null || !initializeQueue() || !epoch.equals(OperationalWatchService.readyEpoch())) return;
+        if (!listenerReady || epoch == null || !initializeQueue() || !epoch.equals(OperationalWatchService.modernReadyEpoch())) return;
         long now = SystemClock.elapsedRealtime();
         var pending = queue.pending();
         Set<UUID> revisions = new HashSet<>();
@@ -470,7 +470,7 @@ public final class AppleWatchNotificationListenerService
         }
 
         if (resetEpochIfUnset && epoch == null) {
-            UUID currentReady = OperationalWatchService.readyEpoch();
+            UUID currentReady = OperationalWatchService.modernReadyEpoch();
             if (currentReady != null) {
                 epoch = currentReady;
                 activeEpoch = currentReady;
@@ -638,7 +638,7 @@ public final class AppleWatchNotificationListenerService
     }
 
     private void ensureSectionInfoSynced(String pkg, String appName, boolean allowsNotifications) {
-        if (epoch == null || !OperationalWatchService.isConnected()) return;
+        if (epoch == null || !epoch.equals(OperationalWatchService.modernReadyEpoch())) return;
         String displayName = (appName == null || appName.isBlank()) ? pkg : appName;
         String stateHash = NotificationTextContent.limitUtf8(displayName, 256) + "\0" + allowsNotifications;
         if (stateHash.equals(syncedSectionHashes.get(pkg))) return;

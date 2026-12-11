@@ -32,6 +32,19 @@ public final class BridgeIpcDispatcher {
         void onReply(String publisherBulletinId, String recordId, String sectionId, String identifier, String replyText);
         void onLightsObserved(String publisherBulletinId, String sectionId, String replyToken, Boolean played);
         default void onSupplementaryAction(String publisherBulletinId, String recordId, String sectionId, String identifier) { }
+        default void onAcknowledge(String publisherBulletinId, String recordId, String sectionId) { }
+        default void onSnooze(String publisherBulletinId, String recordId, String sectionId) { }
+        default void onRemoveBulletin(String publisherBulletinId, String recordId, String sectionId) { }
+    }
+
+    public interface OnNotificationSettingsListener {
+        default void onSetSectionInfoResponse() { }
+        default void onSectionInfoUpdated(BulletinDistributorCodec.SectionInfo sectionInfo) { }
+        default void onSectionRemoved(String sectionId) { }
+        default void onAlertLevelChanged(String sectionId, int level, boolean mirror) { }
+        default void onGroupingChanged(String sectionId, int grouping) { }
+        default void onSoundChanged(String sectionId, int sound) { }
+        default void onCriticalAlertChanged(String sectionId, int criticalAlertSetting) { }
     }
 
     /** Synchronous listeners must copy payloads retained beyond this call. */
@@ -159,18 +172,44 @@ public final class BridgeIpcDispatcher {
             byte[] payload = event.payload();
             try {
                 BulletinActionDecoder.Action action = BulletinActionDecoder.decode(event.protobufType, event.response, payload);
-                if (action != null && action.kind() == BulletinActionDecoder.Kind.DISMISS) {
-                    dispatchNotificationDismiss(action.publisherId(), action.recordId(), action.sectionId());
-                } else if (action != null && action.kind() == BulletinActionDecoder.Kind.REPLY) {
-                    dispatchNotificationReply(action.publisherId(), action.recordId(), action.sectionId(), action.identifier(), action.replyText());
-                } else if (action != null && action.kind() == BulletinActionDecoder.Kind.ACTION) {
-                    dispatchNotificationSupplementaryAction(action.publisherId(), action.recordId(), action.sectionId(), action.identifier());
-                }
-                if (action != null && action.kind() == BulletinActionDecoder.Kind.LIGHTS_OBSERVED && action.played() != null) {
-                    dispatchLightsObserved(action.publisherId(), action.sectionId(), action.replyToken(), action.played());
+                if (action != null) {
+                    switch (action.kind()) {
+                        case DISMISS -> dispatchNotificationDismiss(action.publisherId(), action.recordId(), action.sectionId());
+                        case REPLY -> dispatchNotificationReply(action.publisherId(), action.recordId(), action.sectionId(), action.identifier(), action.replyText());
+                        case ACTION -> dispatchNotificationSupplementaryAction(action.publisherId(), action.recordId(), action.sectionId(), action.identifier());
+                        case ACKNOWLEDGE -> dispatchNotificationAcknowledge(action.publisherId(), action.recordId(), action.sectionId());
+                        case SNOOZE -> dispatchNotificationSnooze(action.publisherId(), action.recordId(), action.sectionId());
+                        case REMOVE_BULLETIN -> dispatchNotificationRemoveBulletin(action.publisherId(), action.recordId(), action.sectionId());
+                        case LIGHTS_OBSERVED -> {
+                            if (action.played() != null) {
+                                dispatchLightsObserved(action.publisherId(), action.sectionId(), action.replyToken(), action.played());
+                            }
+                        }
+                    }
                 }
             } catch (IllegalArgumentException invalid) {
                 // Never execute an Android effect from malformed or unrecognized native data.
+            } finally { java.util.Arrays.fill(payload, (byte) 0); }
+        }
+        if (IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic)) {
+            byte[] payload = event.payload();
+            try {
+                BulletinSettingsDecoder.SettingEvent setting = BulletinSettingsDecoder.decode(
+                        event.protobufType, event.response, payload);
+                if (setting != null) {
+                    switch (setting.kind()) {
+                        case SET_SECTION_INFO_RESPONSE -> dispatchSectionInfoResponse();
+                        case SET_SECTION_INFO -> dispatchSectionInfoUpdated(setting.sectionInfo());
+                        case REMOVE_SECTION -> dispatchSectionRemoved(setting.sectionId());
+                        case SET_ALERT_LEVEL -> dispatchAlertLevelChanged(
+                                setting.sectionId(), setting.value(), Boolean.TRUE.equals(setting.mirror()));
+                        case SET_GROUPING -> dispatchGroupingChanged(setting.sectionId(), setting.value());
+                        case SET_SOUND -> dispatchSoundChanged(setting.sectionId(), setting.value());
+                        case SET_CRITICAL_ALERT -> dispatchCriticalAlertChanged(setting.sectionId(), setting.value());
+                    }
+                }
+            } catch (IllegalArgumentException invalid) {
+                // Never apply Android settings changes from malformed or unrecognized native data.
             } finally { java.util.Arrays.fill(payload, (byte) 0); }
         }
         for (OnApplicationMessageListener listener : applicationListeners) {
@@ -194,6 +233,7 @@ public final class BridgeIpcDispatcher {
     }
 
     private final List<OnNotificationActionListener> notificationListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<OnNotificationSettingsListener> notificationSettingsListeners = new CopyOnWriteArrayList<>();
     private final List<OnFindMyPhoneListener> findMyPhoneListeners = new CopyOnWriteArrayList<>();
     private final List<OnCallActionListener> callActionListeners = new CopyOnWriteArrayList<>();
     private final List<OnDeviceStateListener> stateListeners = new CopyOnWriteArrayList<>();
@@ -345,6 +385,14 @@ public final class BridgeIpcDispatcher {
         notificationListeners.remove(listener);
     }
 
+    public void addNotificationSettingsListener(OnNotificationSettingsListener listener) {
+        if (listener != null) notificationSettingsListeners.addIfAbsent(listener);
+    }
+
+    public void removeNotificationSettingsListener(OnNotificationSettingsListener listener) {
+        notificationSettingsListeners.remove(listener);
+    }
+
     public void addFindMyPhoneListener(OnFindMyPhoneListener listener) {
         if (listener != null) findMyPhoneListeners.add(listener);
     }
@@ -401,11 +449,77 @@ public final class BridgeIpcDispatcher {
         }
     }
 
+    public void dispatchNotificationAcknowledge(String publisherBulletinId, String recordId, String sectionId) {
+        for (OnNotificationActionListener l : notificationListeners) {
+            try {
+                l.onAcknowledge(publisherBulletinId, recordId, sectionId);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public void dispatchNotificationSnooze(String publisherBulletinId, String recordId, String sectionId) {
+        for (OnNotificationActionListener l : notificationListeners) {
+            try {
+                l.onSnooze(publisherBulletinId, recordId, sectionId);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public void dispatchNotificationRemoveBulletin(String publisherBulletinId, String recordId, String sectionId) {
+        for (OnNotificationActionListener l : notificationListeners) {
+            try {
+                l.onRemoveBulletin(publisherBulletinId, recordId, sectionId);
+            } catch (Exception ignored) {}
+        }
+    }
+
     public void dispatchLightsObserved(String publisherBulletinId, String sectionId, String replyToken, Boolean played) {
         for (OnNotificationActionListener l : notificationListeners) {
             try {
                 l.onLightsObserved(publisherBulletinId, sectionId, replyToken, played);
             } catch (Exception ignored) {}
+        }
+    }
+
+    private void dispatchSectionInfoResponse() {
+        for (OnNotificationSettingsListener l : notificationSettingsListeners) {
+            try { l.onSetSectionInfoResponse(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void dispatchSectionInfoUpdated(BulletinDistributorCodec.SectionInfo sectionInfo) {
+        for (OnNotificationSettingsListener l : notificationSettingsListeners) {
+            try { l.onSectionInfoUpdated(sectionInfo); } catch (Exception ignored) {}
+        }
+    }
+
+    private void dispatchSectionRemoved(String sectionId) {
+        for (OnNotificationSettingsListener l : notificationSettingsListeners) {
+            try { l.onSectionRemoved(sectionId); } catch (Exception ignored) {}
+        }
+    }
+
+    private void dispatchAlertLevelChanged(String sectionId, int level, boolean mirror) {
+        for (OnNotificationSettingsListener l : notificationSettingsListeners) {
+            try { l.onAlertLevelChanged(sectionId, level, mirror); } catch (Exception ignored) {}
+        }
+    }
+
+    private void dispatchGroupingChanged(String sectionId, int grouping) {
+        for (OnNotificationSettingsListener l : notificationSettingsListeners) {
+            try { l.onGroupingChanged(sectionId, grouping); } catch (Exception ignored) {}
+        }
+    }
+
+    private void dispatchSoundChanged(String sectionId, int sound) {
+        for (OnNotificationSettingsListener l : notificationSettingsListeners) {
+            try { l.onSoundChanged(sectionId, sound); } catch (Exception ignored) {}
+        }
+    }
+
+    private void dispatchCriticalAlertChanged(String sectionId, int criticalAlertSetting) {
+        for (OnNotificationSettingsListener l : notificationSettingsListeners) {
+            try { l.onCriticalAlertChanged(sectionId, criticalAlertSetting); } catch (Exception ignored) {}
         }
     }
 

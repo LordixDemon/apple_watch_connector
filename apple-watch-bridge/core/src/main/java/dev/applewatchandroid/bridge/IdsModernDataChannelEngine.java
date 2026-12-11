@@ -824,11 +824,13 @@ final class IdsModernDataChannelEngine {
         }
 
         // watchOS 10 may echo an aliased stream ID on an AppAck. The exact
-        // locally issued UUID binds the receipt to its bulletin regardless.
-        IdsServiceMapState.IncomingRoute mapped = message instanceof IdsSocketPairCodec.AppAckMessage receipt
+        // locally issued UUID binds the receipt to its original bulletin or settings topic.
+        String recoveredBulletinTopic = message instanceof IdsSocketPairCodec.AppAckMessage receipt
                 && receipt.peerResponseIdentifier != null
-                && coord.bulletinAppAckIds.remove(receipt.peerResponseIdentifier)
-                ? new IdsServiceMapState.IncomingRoute(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE, null)
+                ? coord.bulletinAppAckTopics.remove(receipt.peerResponseIdentifier)
+                : null;
+        IdsServiceMapState.IncomingRoute mapped = recoveredBulletinTopic != null
+                ? new IdsServiceMapState.IncomingRoute(recoveredBulletinTopic, null)
                 : resolveIncomingRoute(state, message, output);
         acknowledgeCommonMessage(state, message, output, mapped.serviceName);
         try {

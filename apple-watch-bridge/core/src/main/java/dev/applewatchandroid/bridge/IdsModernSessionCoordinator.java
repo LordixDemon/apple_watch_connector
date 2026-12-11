@@ -127,15 +127,18 @@ final class IdsModernSessionCoordinator
     long controlConnectionId;
     boolean controlOpenRequested;
     int controlTransientRetries;
-    /** Locally issued bulletin message UUIDs that asked for an AppAck. */
-    final java.util.LinkedHashSet<String> bulletinAppAckIds = new java.util.LinkedHashSet<>();
+    /** Locally issued bulletin and bulletin-settings message UUIDs that asked for an AppAck, mapped to their topic. */
+    final java.util.LinkedHashMap<String, String> bulletinAppAckTopics = new java.util.LinkedHashMap<>();
 
     void rememberBulletinReceipt(String topic, MessageMetadata metadata) {
-        if (!IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(topic)
+        if ((!IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(topic)
+                && !IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(topic))
                 || (metadata.flagsWithoutTopic & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) == 0
                 || metadata.messageUuid == null) return;
-        if (bulletinAppAckIds.size() >= 256) bulletinAppAckIds.remove(bulletinAppAckIds.iterator().next());
-        bulletinAppAckIds.add(metadata.messageUuid);
+        if (bulletinAppAckTopics.size() >= 256) {
+            bulletinAppAckTopics.remove(bulletinAppAckTopics.keySet().iterator().next());
+        }
+        bulletinAppAckTopics.put(metadata.messageUuid, topic);
     }
     boolean closing;
     private boolean poisoned;
@@ -1201,7 +1204,7 @@ final class IdsModernSessionCoordinator
 
     @Override
     public synchronized void close() {
-        bulletinAppAckIds.clear();
+        bulletinAppAckTopics.clear();
         if (closed) {
             return;
         }

@@ -98,6 +98,7 @@ final class ModernIdsSessionRunner {
         initialWifiSync.close();
         findMyPhone.reset(null);
         pendingPhoneReplies.clear();
+        session.clearPriorityOutboundAppMessages();
         String finalProbeStatus =
                 nanoRegistryProbe.status() != NanoRegistryReachabilityProbe.Status.NOT_STARTED
                         ? nanoRegistryProbe.status().name()
@@ -205,6 +206,7 @@ final class ModernIdsSessionRunner {
         appSyncDefaultAppsSent = false;
         bulletinTransport.reset();
         bulletinSettingsTransport.reset();
+        session.clearPriorityOutboundAppMessages();
         session.postCommit.earlyInitialEvents.forEach(IdsModernSessionCoordinator.SessionEvent::close);
         session.postCommit.earlyInitialEvents.clear();
         session.postCommit.pendingPostCommitSends.close();
@@ -824,7 +826,7 @@ final class ModernIdsSessionRunner {
                             ? 80L
                             : (activeIdsBridge != null && activeIdsBridge.hasActiveInternetRelayFlows()
                             ? 25L
-                            : (!session.outboundAppMessages.isEmpty() ? 50L : 500L));
+                            : (!session.priorityOutboundAppMessages.isEmpty() || !session.outboundAppMessages.isEmpty() ? 50L : 500L));
             long sliceDeadline = Math.min(deadline, BridgeClock.elapsedRealtime() + sliceMs);
             HciCodec.L2capPdu l2cap = null;
             try {
@@ -1156,7 +1158,8 @@ final class ModernIdsSessionRunner {
     void maybeUpdateLeLinkParameters() {
         if (activeIdsBridge == null || session.connectionHandle < 0) return;
         WatchLinkPowerPolicy.LeScheduler scheduler = session.leLinkScheduler;
-        boolean forceActive = !operationalLink() || !session.outboundAppMessages.isEmpty()
+        boolean forceActive = !operationalLink() || !session.priorityOutboundAppMessages.isEmpty()
+                || !session.outboundAppMessages.isEmpty()
                 || activeIdsBridge.hasPendingApplicationFrames()
                 || activeIdsBridge.hasActiveInternetRelayFlows();
         byte[] update = scheduler.poll(BridgeClock.elapsedRealtime(), session.connectionHandle, forceActive);

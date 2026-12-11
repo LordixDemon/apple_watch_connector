@@ -264,4 +264,158 @@ public class BulletinDistributorCodecTest {
         assertArrayEquals(new byte[]{1, 2, 3, 4}, parsed.sectionInfo().icon().variants().get(0).imageData());
         assertThrows(IllegalArgumentException.class, () -> BulletinDistributorCodec.SetSectionInfoRequest.decodeExact(new byte[0]));
     }
+
+    @Test
+    public void verifiedBulletinExtendedFieldsRoundTripAndSurviveImageTransforms() {
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZV0sAAAAASUVORK5CYII=");
+        var avatar = new BulletinDistributorCodec.SectionIcon(List.of(
+                new BulletinDistributorCodec.SectionIconVariant(19, png, false)));
+        var sender = new BulletinDistributorCodec.Contact(
+                "+15551234567", 2, "WhatsApp", "Alice", "cn-alice", "Alice Smith",
+                true, Boolean.FALSE, "custom-alice");
+        var recipient = new BulletinDistributorCodec.Contact(
+                "bob@example.com", 1, "WhatsApp", "Bob", null, null,
+                false, Boolean.TRUE, null);
+        var context = new BulletinDistributorCodec.CommunicationContext(
+                "chat-thread-1",
+                "com.whatsapp",
+                "whatsapp://chat/42".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "Family Chat",
+                sender,
+                List.of(recipient),
+                "https://example.invalid/media/1".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                Boolean.TRUE,
+                Boolean.FALSE,
+                Boolean.TRUE,
+                2,
+                "person.2.fill",
+                Boolean.TRUE,
+                1,
+                List.of(0, 1));
+
+        var bulletin = new BulletinDistributorCodec.Bulletin(
+                "b-ext", "com.whatsapp", "WhatsApp", "Alice", "Family Chat", "See photo",
+                "pub-ext", "rec-ext", "tok-ext", true, 2, 1_735_000_000_000L)
+                .withImage(png)
+                .withPublicationDate(1_735_000_000.5)
+                .withDismissalId("dismiss-42")
+                .withThreadId("thread-42")
+                .withSuppressDelayForForwardedBulletins(true)
+                .withIcon(avatar)
+                .withInterruptionLevel(BulletinDistributorCodec.INTERRUPTION_LEVEL_TIME_SENSITIVE)
+                .withCommunicationContext(context)
+                .withHasSubordinateIcon(true);
+
+        byte[] reqBytes = new BulletinDistributorCodec.BulletinRequest(bulletin, true, 1_735_000_000_000L, 0).encode();
+        BulletinDistributorCodec.Bulletin decoded = BulletinDistributorCodec.BulletinRequest.decode(reqBytes).bulletin;
+        assertExtendedBulletinFields(decoded, png);
+        assertArrayEquals(png, decoded.image());
+
+        // withoutImage() must preserve EVERY extended field faithfully.
+        byte[] stripped = BulletinDistributorCodec.withoutImage(reqBytes);
+        BulletinDistributorCodec.Bulletin withoutImg = BulletinDistributorCodec.BulletinRequest.decode(stripped).bulletin;
+        assertNull(withoutImg.image());
+        assertExtendedBulletinFields(withoutImg, png);
+
+        // prepareImageTransfer() (both resumable modes) must preserve EVERY extended field faithfully.
+        for (boolean resumable : new boolean[]{true, false}) {
+            try (var transfer = BulletinDistributorCodec.prepareImageTransfer(
+                    reqBytes, new BulletinTransportSession(), resumable)) {
+                assertNotNull(transfer);
+                BulletinDistributorCodec.Bulletin transferred =
+                        BulletinDistributorCodec.BulletinRequest.decode(transfer.request()).bulletin;
+                assertNull(transferred.image());
+                assertExtendedBulletinFields(transferred, png);
+            }
+        }
+
+        // Validation guards fail closed.
+        assertThrows(IllegalArgumentException.class, () -> bulletin.withPublicationDate(Double.NaN));
+        assertThrows(IllegalArgumentException.class, () -> bulletin.withPublicationDate(Double.POSITIVE_INFINITY));
+        assertThrows(IllegalArgumentException.class, () -> bulletin.withInterruptionLevel(-1));
+        assertThrows(IllegalArgumentException.class, () -> bulletin.withInterruptionLevel(4));
+        assertThrows(IllegalArgumentException.class, () -> new BulletinDistributorCodec.Contact(
+                null, -1, null, null, null, null, false, null, null));
+        assertThrows(IllegalArgumentException.class, () -> new BulletinDistributorCodec.CommunicationContext(
+                null, " ", null, null, null, List.of(), null, null, null, null, null, null, null, null, List.of()));
+    }
+
+    private static void assertExtendedBulletinFields(BulletinDistributorCodec.Bulletin b, byte[] png) {
+        assertEquals(Double.valueOf(1_735_000_000.5), b.publicationDate());
+        assertEquals("dismiss-42", b.dismissalId());
+        assertEquals("thread-42", b.threadId());
+        assertTrue(b.suppressDelayForForwardedBulletins());
+        assertNotNull(b.icon());
+        assertEquals(1, b.icon().variants().size());
+        assertEquals(19, b.icon().variants().get(0).format());
+        assertFalse(b.icon().variants().get(0).precomposed());
+        assertArrayEquals(png, b.icon().variants().get(0).imageData());
+        assertEquals(Integer.valueOf(BulletinDistributorCodec.INTERRUPTION_LEVEL_TIME_SENSITIVE), b.interruptionLevel());
+        assertTrue(b.hasSubordinateIcon());
+        var ctx = b.communicationContext();
+        assertNotNull(ctx);
+        assertEquals("chat-thread-1", ctx.identifier());
+        assertEquals("com.whatsapp", ctx.bundleIdentifier());
+        assertArrayEquals("whatsapp://chat/42".getBytes(java.nio.charset.StandardCharsets.UTF_8), ctx.associatedObjectUriData());
+        assertEquals("Family Chat", ctx.displayName());
+        assertNotNull(ctx.sender());
+        assertEquals("+15551234567", ctx.sender().handle());
+        assertEquals(2, ctx.sender().handleType());
+        assertEquals("WhatsApp", ctx.sender().serviceName());
+        assertEquals("Alice", ctx.sender().displayName());
+        assertEquals("cn-alice", ctx.sender().cnContactIdentifier());
+        assertEquals("Alice Smith", ctx.sender().cnContactFullname());
+        assertTrue(ctx.sender().cnContactIdentifierSuggested());
+        assertEquals(Boolean.FALSE, ctx.sender().displayNameSuggested());
+        assertEquals("custom-alice", ctx.sender().customIdentifier());
+        assertEquals(1, ctx.recipients().size());
+        assertEquals("bob@example.com", ctx.recipients().get(0).handle());
+        assertEquals(Boolean.TRUE, ctx.recipients().get(0).displayNameSuggested());
+        assertArrayEquals("https://example.invalid/media/1".getBytes(java.nio.charset.StandardCharsets.UTF_8), ctx.contentUrlData());
+        assertEquals(Boolean.TRUE, ctx.mentionsCurrentUser());
+        assertEquals(Boolean.FALSE, ctx.notifyRecipientAnyway());
+        assertEquals(Boolean.TRUE, ctx.replyToCurrentUser());
+        assertEquals(Integer.valueOf(2), ctx.recipientCount());
+        assertEquals("person.2.fill", ctx.imageName());
+        assertEquals(Boolean.TRUE, ctx.systemImage());
+        assertEquals(Integer.valueOf(1), ctx.capability());
+        assertEquals(List.of(0, 1), ctx.capabilities());
+    }
+
+    @Test
+    public void raisedSectionIconAndSectionInfoBoundsSupportMultiVariantWatchPngs() {
+        assertEquals(65_536, BulletinDistributorCodec.SectionIconVariant.MAX_IMAGE_BYTES);
+        assertEquals(131_072, BulletinDistributorCodec.SetSectionInfoRequest.MAX_BYTES);
+
+        byte[] largeVariant = new byte[65_536];
+        largeVariant[0] = (byte) 0x89;
+        largeVariant[1] = 'P';
+        largeVariant[2] = 'N';
+        largeVariant[3] = 'G';
+        byte[] smallVariant = new byte[40_000];
+        smallVariant[0] = (byte) 0x89;
+
+        var multiIcon = new BulletinDistributorCodec.SectionIcon(List.of(
+                new BulletinDistributorCodec.SectionIconVariant(30, largeVariant, false),
+                new BulletinDistributorCodec.SectionIconVariant(28, smallVariant, false)));
+        var req = new BulletinDistributorCodec.SetSectionInfoRequest(
+                new BulletinDistributorCodec.SectionInfo("com.whatsapp", "WhatsApp", true, multiIcon));
+        byte[] encoded = req.encode();
+        assertTrue(encoded.length > 105_000 && encoded.length <= BulletinDistributorCodec.SetSectionInfoRequest.MAX_BYTES);
+        var decoded = BulletinDistributorCodec.SetSectionInfoRequest.decodeExact(encoded);
+        assertEquals(2, decoded.sectionInfo().icon().variants().size());
+        assertEquals(30, decoded.sectionInfo().icon().variants().get(0).format());
+        assertFalse(decoded.sectionInfo().icon().variants().get(0).precomposed());
+        assertEquals(65_536, decoded.sectionInfo().icon().variants().get(0).imageData().length);
+
+        assertThrows(IllegalArgumentException.class, () ->
+                new BulletinDistributorCodec.SectionIconVariant(30, new byte[65_537], false).encode());
+        var oversizedIcon = new BulletinDistributorCodec.SectionIcon(List.of(
+                new BulletinDistributorCodec.SectionIconVariant(30, largeVariant, false),
+                new BulletinDistributorCodec.SectionIconVariant(28, largeVariant, false)));
+        assertThrows(IllegalArgumentException.class, () ->
+                new BulletinDistributorCodec.SetSectionInfoRequest(
+                        new BulletinDistributorCodec.SectionInfo("com.whatsapp", "WhatsApp", true, oversizedIcon)).encode());
+    }
 }

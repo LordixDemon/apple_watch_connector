@@ -242,4 +242,51 @@ public final class OperationalRequestTrackerTest {
         tracker.appAck(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE, "m-a", 5);
         assertTrue(tracker.accept(new BridgeCommandCodec.Request(UUID.randomUUID(), freshEpoch, 2000, "SEND_BULLETIN:Z2hp"), 1000, () -> true));
     }
+
+    @Test public void terminalNotificationBurstWithin60sEvictsOldestTerminalEntriesWithoutRejecting() {
+        List<BridgeCommandCodec.Status> burstReceipts = new ArrayList<>();
+        var burstTracker = new OperationalRequestTracker(256, burstReceipts::add);
+        UUID epoch = burstTracker.newEpoch();
+
+        // Keep one pending two-way command and verify it is NEVER evicted by a 320-request terminal burst.
+        var pinnedPending = request(epoch, 60_000);
+        assertTrue(burstTracker.accept(pinnedPending, 0, () -> true));
+        burstTracker.idsQueued(pinnedPending, "registry", "pinned-msg", 2);
+        burstTracker.appAck("registry", "pinned-msg", 1); // still pending waiting for responseType=2
+
+        for (int i = 0; i < 320; i++) {
+            String cmd = (i % 2 == 0 ? "SEND_BULLETIN:YWJj" : "SEND_SECTION_INFO:YWJj");
+            String topic = i % 2 == 0
+                    ? IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE
+                    : IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE;
+            var req = new BridgeCommandCodec.Request(UUID.randomUUID(), epoch, 60_000, cmd);
+            assertTrue("Burst request #" + i + " must not be rejected",
+                    burstTracker.accept(req, 100 + i, () -> true));
+            burstTracker.idsQueued(req, topic, "burst-" + i, OperationalRequestTracker.TERMINAL_AT_APP_ACK);
+            burstTracker.appAck(topic, "burst-" + i, 100 + i);
+            assertEquals(BridgeCommandCodec.Stage.APP_ACK_RECEIVED,
+                    burstReceipts.get(burstReceipts.size() - 1).stage());
+        }
+
+        // Pinned pending request must still be intact and accept its response!
+        assertTrue(burstTracker.expectsResponse("registry", "pinned-msg", 2, 1_000));
+        burstTracker.appResponse("registry", "pinned-msg", 2, true, 1_000);
+        assertEquals(BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED,
+                burstReceipts.get(burstReceipts.size() - 1).stage());
+
+        // When all slots are held by still-pending entries, new requests are still rejected.
+        UUID fullEpoch = tracker.newEpoch();
+        var p1 = request(fullEpoch, 60_000);
+        var p2 = request(fullEpoch, 60_000);
+        assertTrue(tracker.accept(p1, 0, () -> true));
+        assertTrue(tracker.accept(p2, 0, () -> true));
+        assertFalse(tracker.accept(request(fullEpoch, 60_000), 1, () -> { fail("must reject when all pending"); return true; }));
+        assertEquals(BridgeCommandCodec.Stage.REJECTED, last());
+
+        // Once one entry reaches terminal FAILED or APP_ACK_RECEIVED(TERMINAL_AT_APP_ACK), a new request succeeds before deadline!
+        tracker.failed(p1);
+        assertEquals(BridgeCommandCodec.Stage.FAILED, last());
+        assertTrue(tracker.accept(request(fullEpoch, 60_000), 2, () -> true));
+        assertTrue(tracker.canSend(p2, 2));
+    }
 }

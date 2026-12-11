@@ -35,6 +35,9 @@ final class OperationalRequestTracker {
                     || stage == IDS_QUEUED
                     || (stage == APP_ACK_RECEIVED && responseType != TERMINAL_AT_APP_ACK);
         }
+        boolean isTerminal() {
+            return !pending();
+        }
     }
     OperationalRequestTracker(int capacity, Consumer<BridgeCommandCodec.Status> output) {
         if (capacity < 1 || output == null) throw new IllegalArgumentException();
@@ -75,7 +78,14 @@ final class OperationalRequestTracker {
             Iterator<Entry> iterator = entries.values().iterator();
             while (iterator.hasNext() && entries.size() >= capacity) {
                 Entry entry = iterator.next();
-                if (!entry.pending() && entry.mediaRequest) iterator.remove();
+                if (entry.isTerminal() && entry.mediaRequest) iterator.remove();
+            }
+        }
+        if (entries.size() >= capacity) {
+            Iterator<Entry> iterator = entries.values().iterator();
+            while (iterator.hasNext() && entries.size() >= capacity) {
+                Entry entry = iterator.next();
+                if (entry.isTerminal()) iterator.remove();
             }
         }
         if (entries.size() >= capacity || !enqueue.getAsBoolean()) {
