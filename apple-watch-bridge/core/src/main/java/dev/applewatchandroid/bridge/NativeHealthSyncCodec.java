@@ -7,8 +7,8 @@ import java.util.UUID;
 
 /** Read-only decoded A-over-C plaintext. HealthDaemon23S303; never a sample decoder. */
 final class NativeHealthSyncCodec {
-    static final int MAX_BYTES = 512 * 1024;
-    private static final int MAX_FIELDS = 8192;
+    static final int MAX_BYTES = 2 * 1024 * 1024;
+    static final int MAX_FIELDS = 65_536;
     private NativeHealthSyncCodec() { }
 
     record Identity(int version, UUID persistent, UUID health) { }

@@ -74,6 +74,21 @@ public final class IdsControlChannelWireCodec {
             System.arraycopy(direct.info, 0, payload, 1, direct.info.length);
             return payload;
         }
+        if (message instanceof IdsControlChannelCodec.CloseChannelMessage close) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            output.write(IdsControlChannelCodec.TYPE_CLOSE_CHANNEL);
+            String[] fields = {close.remoteConnectionGuid, close.forLocalGuid,
+                    close.account, close.service, close.name};
+            byte[][] encoded = new byte[fields.length][];
+            try {
+                for (int i = 0; i < fields.length; i++) encoded[i] = encodeString(fields[i], true);
+                for (byte[] field : encoded) writeU16(output, field.length);
+                for (byte[] field : encoded) output.writeBytes(field);
+            } finally {
+                for (byte[] field : encoded) wipe(field);
+            }
+            return checkedPayload(output);
+        }
         throw new IllegalArgumentException(
                 "Unsupported IDS control message class");
     }
@@ -130,10 +145,34 @@ public final class IdsControlChannelWireCodec {
             case IdsControlChannelCodec.TYPE_DIRECT_MSG_INFO ->
                     parseDirectMsgInfo(
                             payload);
+            case IdsControlChannelCodec.TYPE_CLOSE_CHANNEL -> {
+                try {
+                    yield parseCloseChannel(payload);
+                } catch (IllegalArgumentException unrecognizedLayout) {
+                    yield new IdsControlChannelCodec.GenericControlMessage(
+                            IdsControlChannelCodec.TYPE_CLOSE_CHANNEL, payload);
+                }
+            }
             default -> new IdsControlChannelCodec.GenericControlMessage(
                     payload[0] & 0xff,
                     payload);
         };
+    }
+
+    /**
+     * 21S71 IDSUTunController receiveControlChannelMessage: type byte, five
+     * uint16 lengths, then remote GUID, for-local GUID, account, service and
+     * name strings.
+     */
+    static IdsControlChannelCodec.CloseChannelMessage parseCloseChannel(byte[] payload) {
+        Cursor cursor = new Cursor(payload);
+        cursor.readU8();
+        int[] lengths = new int[5];
+        for (int i = 0; i < lengths.length; i++) lengths[i] = cursor.readU16();
+        String[] fields = new String[5];
+        for (int i = 0; i < fields.length; i++) fields[i] = cursor.readString(lengths[i], true);
+        cursor.requireEnd();
+        return new IdsControlChannelCodec.CloseChannelMessage(fields[0], fields[1], fields[2], fields[3], fields[4]);
     }
 
     /**

@@ -48,8 +48,15 @@ final class AppleBinaryPropertyList {
 
     static byte[] encode(
             Object root) {
-        return new Encoder().encode(
+        return new Encoder(MAX_LENGTH).encode(
                 root);
+    }
+
+    /** Explicit larger data-object budget; ordinary callers retain the default limit. */
+    static byte[] encodeBounded(Object root, int maximumLength) {
+        if (maximumLength <= 0 || maximumLength > 8 * 1024 * 1024)
+            throw new IllegalArgumentException("Invalid binary plist caller bound");
+        return new Encoder(maximumLength).encode(root);
     }
 
     /** Intent metadata contains unsigned 64-bit hashes encoded as 128-bit plist integers. */
@@ -182,6 +189,9 @@ final class AppleBinaryPropertyList {
     }
 
     private static final class Encoder {
+        private final int maximumLength;
+
+        private Encoder(int maximumLength) { this.maximumLength = maximumLength; }
         private final List<Node> nodes =
                 new ArrayList<>();
         private final IdentityHashMap<Object, Boolean> active =
@@ -212,7 +222,7 @@ final class AppleBinaryPropertyList {
                                 index).encode(
                                 referenceSize));
                 requireEncodedLength(
-                        output.size());
+                        output.size(), maximumLength);
             }
 
             int offsetTableStart =
@@ -252,7 +262,7 @@ final class AppleBinaryPropertyList {
             byte[] result =
                     output.toByteArray();
             requireEncodedLength(
-                    result.length);
+                    result.length, maximumLength);
             return result;
         }
 
@@ -309,7 +319,7 @@ final class AppleBinaryPropertyList {
                 node =
                         new ScalarNode(
                                 encodeData(
-                                        dataValue));
+                                        dataValue, maximumLength));
             } else if (value instanceof Uid uid) {
                 node =
                         new ScalarNode(
@@ -993,13 +1003,13 @@ final class AppleBinaryPropertyList {
     }
 
     private static byte[] encodeData(
-            byte[] value) {
+            byte[] value, int maximumLength) {
         ByteArrayOutputStream output =
                 new ByteArrayOutputStream();
         writeCountMarker(
                 output,
                 0x40,
-                value.length);
+                value.length, maximumLength);
         output.writeBytes(
                 value);
         return output.toByteArray();
@@ -1051,8 +1061,13 @@ final class AppleBinaryPropertyList {
             ByteArrayOutputStream output,
             int family,
             int count) {
+        writeCountMarker(output, family, count, MAX_LENGTH);
+    }
+
+    private static void writeCountMarker(
+            ByteArrayOutputStream output, int family, int count, int maximumCount) {
         if (count < 0
-                || count > MAX_LENGTH) {
+                || count > maximumCount) {
             throw new IllegalArgumentException(
                     "Binary plist object count is invalid");
         }
@@ -1101,8 +1116,8 @@ final class AppleBinaryPropertyList {
     }
 
     private static void requireEncodedLength(
-            int length) {
-        if (length > MAX_LENGTH) {
+            int length, int maximumLength) {
+        if (length > maximumLength) {
             throw new IllegalArgumentException(
                     "Binary plist is too large");
         }

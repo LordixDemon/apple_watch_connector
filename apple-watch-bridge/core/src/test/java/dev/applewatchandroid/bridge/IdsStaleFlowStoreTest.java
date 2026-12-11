@@ -11,7 +11,25 @@ import org.junit.Test;
 
 public final class IdsStaleFlowStoreTest {
     @Test
-    public void staleFlowsMustMatchBothAddressesOfTheirOwnDataClass() {
+    public void transportAndAddressClassesRemainIndependentForTheSamePairedEndpoints() {
+        byte[] localD = new byte[16], remoteD = new byte[16];
+        localD[9] = remoteD[9] = AppleNetworkRelayInnerAddresses.CLASS_D_MARKER;
+        localD[15] = 1; remoteD[15] = 2;
+        byte[] localC = localD.clone(), remoteC = remoteD.clone();
+        localC[9] = remoteC[9] = AppleNetworkRelayInnerAddresses.CLASS_C_MARKER;
+        var record = new IdsStaleFlowRecord(OrdinaryIkeAuth.DataClass.CLASS_C,
+                localD, remoteD, 61315, 49155, 10, -1, 1);
+        assertTrue(record.matchesAddresses(localD, remoteD, localC, remoteC));
+        var otherClass = new IdsStaleFlowRecord(OrdinaryIkeAuth.DataClass.CLASS_D,
+                localC, remoteC, 61315, 49156, 10, -1, 1);
+        assertTrue(otherClass.matchesAddresses(localD, remoteD, localC, remoteC));
+        org.junit.Assert.assertFalse(record.matchesAddresses(remoteD, localD, remoteC, localC));
+        byte[] otherWatch = remoteD.clone(); otherWatch[14] = 1;
+        org.junit.Assert.assertFalse(record.matchesAddresses(localD, otherWatch, localC, remoteC));
+    }
+
+    @Test
+    public void staleFlowsMustMatchBothAddressesOfOneAuthenticatedPair() {
         byte[] localD = new byte[16], remoteD = new byte[16];
         byte[] localC = new byte[16], remoteC = new byte[16];
         localD[15] = 1; remoteD[15] = 2; localC[15] = 3; remoteC[15] = 4;
@@ -19,7 +37,7 @@ public final class IdsStaleFlowStoreTest {
                 OrdinaryIkeAuth.DataClass.CLASS_C, localC, remoteC,
                 61314, 49154, 10, -1, 1);
         assertTrue(record.matchesAddresses(localD, remoteD, localC, remoteC));
-        org.junit.Assert.assertFalse(record.matchesAddresses(localC, remoteC, localD, remoteD));
+        assertTrue(record.matchesAddresses(localC, remoteC, localD, remoteD));
         byte[] otherWatch = remoteC.clone(); otherWatch[14] = 1;
         org.junit.Assert.assertFalse(record.matchesAddresses(localD, remoteD, localC, otherWatch));
         org.junit.Assert.assertFalse(record.matchesAddresses(localD, remoteD, null, null));

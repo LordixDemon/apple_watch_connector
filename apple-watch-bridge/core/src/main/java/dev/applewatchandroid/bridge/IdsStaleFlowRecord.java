@@ -86,12 +86,13 @@ final class IdsStaleFlowRecord {
                 nowEpochMs);
     }
 
-    /** Allows only the current or separately authenticated stored quartet. */
     boolean matchesAddresses(byte[] localD, byte[] remoteD, byte[] localC, byte[] remoteC) {
-        byte[] local = dataClass == OrdinaryIkeAuth.DataClass.CLASS_D ? localD : localC;
-        byte[] remote = dataClass == OrdinaryIkeAuth.DataClass.CLASS_D ? remoteD : remoteC;
-        return java.util.Arrays.equals(localAddress, local)
-                && java.util.Arrays.equals(remoteAddress, remote);
+        // Both endpoints must match one authenticated pair, independently of
+        // the SA class: watchOS 10 carries flows of either class over either SA.
+        return java.util.Arrays.equals(localAddress, localD)
+                        && java.util.Arrays.equals(remoteAddress, remoteD)
+                || java.util.Arrays.equals(localAddress, localC)
+                        && java.util.Arrays.equals(remoteAddress, remoteC);
     }
 
     /** Identity of the flow across sessions: class + ports. */

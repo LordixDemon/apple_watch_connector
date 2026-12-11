@@ -234,13 +234,7 @@ final class IdsModernControlExchange {
         if (active != 0 && coord.transport.isServiceActive(active)) {
             if (coord.control == null || !coord.control.localHelloSent()) {
                 if (coord.control == null) {
-                    coord.control =
-                            IdsControlChannelSession.createDefaultPaired(
-                                    coord.random,
-                                    coord.localIdsDeviceUuid,
-                                    coord.directMessagingSupported,
-                                    IdsServiceMapState.APPLE_FIRST_STREAM_ID)
-                                    .useProfile(coord.profile);
+                    coord.control = coord.newControlSession();
                     coord.controlConnectionId = active;
                 }
                 if (!coord.control.localHelloSent()) {
@@ -277,28 +271,27 @@ final class IdsModernControlExchange {
             throw new IllegalArgumentException(
                     "IDS control service arrived on the wrong route");
         }
-        if (coord.control != null && coord.controlConnectionId != event.connectionId) {
+        if (coord.control != null) {
+            if (coord.controlConnectionId
+                    == event.connectionId) {
+                // 21S71: an early data Setup may create the peer session
+                // before our outgoing control connector is accepted. That
+                // reserved id does not mean Hello was sent; the peer still
+                // needs our instance and service map.
+                coord.controlOpenRequested = false;
+                ensureControlHello(output);
+                return;
+            }
             if (coord.controlConnectionId != 0
                     && coord.transport.isServiceActive(coord.controlConnectionId)) {
                 return;
             }
             coord.resetControlState();
         }
-        if (coord.control != null) {
-            if (coord.controlConnectionId
-                    == event.connectionId) {
-                return;
-            }
-            coord.resetControlState();
-        }
 
-        coord.control =
-                IdsControlChannelSession.createDefaultPaired(
-                        coord.random,
-                        coord.localIdsDeviceUuid,
-                        coord.directMessagingSupported,
-                        IdsServiceMapState.APPLE_FIRST_STREAM_ID)
-                        .useProfile(coord.profile);
+        if (coord.control == null) {
+            coord.control = coord.newControlSession();
+        }
         coord.controlConnectionId =
                 event.connectionId;
         coord.controlOpenRequested = false;
@@ -373,6 +366,7 @@ final class IdsModernControlExchange {
                         throw new IllegalArgumentException(
                                 "Peer IDS Hello has no compatible version");
                     }
+                    coord.controlTransientRetries = 0;
                     if (coord.directMessagingSupported) {
                         IdsControlChannelCodec.DirectMsgInfoMessage info =
                                 IdsControlChannelCodec.DirectMsgInfoMessage.basicVersionOne();
@@ -412,10 +406,12 @@ final class IdsModernControlExchange {
                         .DirectMsgInfoMessage) {
                     // Each side sends its own announcement after Hello; this
                     // is not a request/reply exchange and must not be echoed.
+                } else if (message instanceof IdsControlChannelCodec.CloseChannelMessage close) {
+                    acceptCloseChannel(close);
                 } else if (message
                         instanceof IdsControlChannelCodec
                         .GenericControlMessage) {
-                    // Close/Compression/Fairplay/OTR: log via CONTROL_MESSAGE.
+                    // Compression/Fairplay/OTR: log via CONTROL_MESSAGE.
                 } else {
                     throw new IllegalArgumentException(
                             "Unsupported production IDS control message");
@@ -425,6 +421,28 @@ final class IdsModernControlExchange {
             IdsModernSessionCoordinator.destroyControlMessages(
                     messages);
         }
+    }
+
+    /**
+     * 21S71 IDSUTunController closes a data channel with CloseChannel.
+     * Only a Close that names the current Setup's GUID pair retires that lane;
+     * a late Close for a superseded attempt must not tear down its successor.
+     */
+    void acceptCloseChannel(IdsControlChannelCodec.CloseChannelMessage message) {
+        IdsServiceConnectorName key;
+        try {
+            key = IdsServiceConnectorName.of(message.account, message.service, message.name);
+        } catch (IllegalArgumentException unknownService) {
+            return;
+        }
+        IdsModernSessionCoordinator.DataState state = coord.dataByService.get(key.encode());
+        boolean matched = state != null && !state.stateClosed && state.setup.matchesClose(message);
+        if (IdsModernSessionCoordinator.diagnosticLogger != null) IdsModernSessionCoordinator.diagnosticLogger.accept(
+                "IDS DATA CLOSE: matchedCurrentSetup=" + matched + "; identifiers logged=false.");
+        if (!matched) return;
+        coord.dataByService.remove(key.encode());
+        coord.dataJoins.forgetSetup(key);
+        state.close();
     }
 
     void acceptDirectSetup(
@@ -447,7 +465,7 @@ final class IdsModernControlExchange {
         }
         if (!isReply
                 && !state.setup.established()) {
-            state.setup.markPlaintextEstablished();
+            state.setup.markPlaintextEstablished(incoming.remoteConnectionGuid);
             state.awaitIncomingConnector =
                     true;
             sendPlainSetupReply(
@@ -494,7 +512,7 @@ final class IdsModernControlExchange {
                         service);
         if (existing != null) {
             if (!existing.setup.established()) {
-                existing.setup.markPlaintextEstablished();
+                existing.setup.markPlaintextEstablished(incoming.remoteConnectionGuid);
                 existing.awaitIncomingConnector =
                         true;
                 sendPlainSetupReply(

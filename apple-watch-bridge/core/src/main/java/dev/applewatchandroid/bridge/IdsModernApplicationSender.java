@@ -576,6 +576,7 @@ final class IdsModernApplicationSender {
             output.events.add(IdsModernSessionCoordinator.SessionEvent.data(IdsModernSessionCoordinator.EventType.DATA_SENT,
                     state.connection != null ? state.connection.connectionId : 0,
                     state.service, topic, envelope));
+            coord.rememberBulletinReceipt(topic, metadata);
             coord.drainDeferredPackets(output);
             return output.build();
         } catch (RuntimeException failure) {
@@ -643,6 +644,7 @@ final class IdsModernApplicationSender {
                             state.service,
                             topic,
                             envelope));
+            coord.rememberBulletinReceipt(topic, metadata);
             coord.drainDeferredPackets(
                     output);
             return output.build();

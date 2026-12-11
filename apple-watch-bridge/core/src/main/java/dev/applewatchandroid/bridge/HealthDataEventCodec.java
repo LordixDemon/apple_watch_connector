@@ -8,7 +8,7 @@ import java.util.UUID;
 /** Private HAL→APK encrypted Health DataMessage event; never an IDS Protobuf/sample. */
 final class HealthDataEventCodec {
     static final String PREFIX = "BRIDGE_HEALTH_DATA_V1:";
-    static final int MAX_PAYLOAD = 512 * 1024;
+    static final int MAX_PAYLOAD = NativeHealthSyncCodec.MAX_BYTES + 8192;
     static final int MAX_FRAME = MAX_PAYLOAD + 8192;
     private HealthDataEventCodec() { }
 
@@ -40,7 +40,7 @@ final class HealthDataEventCodec {
         if (payload == null || payload.length < 8 || payload.length > MAX_PAYLOAD) {
             throw new IllegalArgumentException("Invalid encrypted Health size");
         }
-        Object decoded = AppleBinaryPropertyList.decode(payload);
+        Object decoded = AppleBinaryPropertyList.decodeBounded(payload, MAX_PAYLOAD);
         try {
             if (!(decoded instanceof Map<?, ?> map) || !(map.get("ekd") instanceof byte[] ekd)
                     || !(map.get("sed") instanceof byte[] sed) || ekd.length < 4 || ekd.length > 4096
@@ -59,13 +59,13 @@ final class HealthDataEventCodec {
         map.put("stream", (long)event.streamId); map.put("flags", (long)event.flags);
         if (event.peerKey != null) map.put("peerA", event.peerKey);
         map.put("encrypted", event.encrypted);
-        byte[] bytes = AppleBinaryPropertyList.encode(map);
+        byte[] bytes = AppleBinaryPropertyList.encodeBounded(map, MAX_FRAME);
         if (bytes.length > MAX_FRAME) { wipe(bytes); throw new IllegalArgumentException("Health IPC frame limit"); }
         return bytes;
     }
     static Event decode(byte[] bytes) {
         if (bytes == null || bytes.length > MAX_FRAME) throw new IllegalArgumentException("Health IPC frame limit");
-        Object decoded = AppleBinaryPropertyList.decode(bytes);
+        Object decoded = AppleBinaryPropertyList.decodeBounded(bytes, MAX_FRAME);
         try {
             if (!(decoded instanceof Map<?, ?> map)
                     || !(Long.valueOf(1).equals(map.get("v")) || Long.valueOf(2).equals(map.get("v")))

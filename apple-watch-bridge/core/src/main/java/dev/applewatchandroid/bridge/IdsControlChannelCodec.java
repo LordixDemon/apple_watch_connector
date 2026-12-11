@@ -478,6 +478,25 @@ public final class IdsControlChannelCodec {
         }
     }
 
+    /** CloseChannel naming one data channel by its Setup GUID pair. */
+    static final class CloseChannelMessage extends Message {
+        final String remoteConnectionGuid;
+        final String forLocalGuid;
+        final String account;
+        final String service;
+        final String name;
+
+        CloseChannelMessage(String remoteConnectionGuid, String forLocalGuid,
+                String account, String service, String name) {
+            super(TYPE_CLOSE_CHANNEL);
+            this.remoteConnectionGuid = remoteConnectionGuid;
+            this.forLocalGuid = forLocalGuid;
+            this.account = account;
+            this.service = service;
+            this.name = name;
+        }
+    }
+
     static final class GenericControlMessage extends Message {
         final byte[] rawPayload;
 

@@ -76,13 +76,19 @@ public final class NativeHealthChangesCodecTest {
     }
     @Test public void aggregateNestedBudgetAndRepeatedItemLimitAreIndependent() {
         ByteArrayOutputStream wire=new ByteArrayOutputStream();
-        // 4096 outer + 4096 inner tags exactly exhaust the shared budget.
-        for(int i=0;i<4096;i++) wire.writeBytes(hex("0a020801"));
+        // Independent per-list and shared nested limits: 4096 * (1 outer + 15 inner).
+        for(int i=0;i<4096;i++) {
+            wire.writeBytes(hex("0a2d"));
+            for(int j=0;j<15;j++)wire.writeBytes(hex("a00101"));
+        }
         try(var node=NativeHealthChangesCodec.decode(NativeHealthChangesCodec.Schema.CHANGE_SET,wire.toByteArray())) {
             assertEquals(4096,node.children(1).size());
         }
-        wire.reset(); wire.writeBytes(hex("0a0408013000"));
-        for(int i=1;i<4096;i++) wire.writeBytes(hex("0a020801"));
+        wire.reset();
+        for(int i=0;i<4096;i++) {
+            wire.writeBytes(hex("0a30"));
+            for(int j=0;j<16;j++)wire.writeBytes(hex("a00101"));
+        }
         assertThrows(IllegalArgumentException.class,() -> NativeHealthChangesCodec.decode(
                 NativeHealthChangesCodec.Schema.CHANGE_SET,wire.toByteArray()));
         wire.reset(); for(int i=0;i<4097;i++) wire.writeBytes(hex("0a00"));

@@ -552,11 +552,7 @@ final class IdsModernDataChannelEngine {
             byte[] bytes,
             IdsModernSessionCoordinator.OutputBuilder output) {
         if (coord.control == null) {
-            coord.control = IdsControlChannelSession.createDefaultPaired(
-                    coord.random,
-                    coord.localIdsDeviceUuid,
-                    coord.directMessagingSupported,
-                    IdsServiceMapState.APPLE_FIRST_STREAM_ID);
+            coord.control = coord.newControlSession();
         }
         IdsModernSessionCoordinator.DataState state =
                 coord.dataByConnection.get(
@@ -827,7 +823,13 @@ final class IdsModernDataChannelEngine {
                     "Unsupported IDS socket-pair application command");
         }
 
-        IdsServiceMapState.IncomingRoute mapped = resolveIncomingRoute(state, message, output);
+        // watchOS 10 may echo an aliased stream ID on an AppAck. The exact
+        // locally issued UUID binds the receipt to its bulletin regardless.
+        IdsServiceMapState.IncomingRoute mapped = message instanceof IdsSocketPairCodec.AppAckMessage receipt
+                && receipt.peerResponseIdentifier != null
+                && coord.bulletinAppAckIds.remove(receipt.peerResponseIdentifier)
+                ? new IdsServiceMapState.IncomingRoute(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE, null)
+                : resolveIncomingRoute(state, message, output);
         acknowledgeCommonMessage(state, message, output, mapped.serviceName);
         try {
             validateApplicationTopicRoute(
