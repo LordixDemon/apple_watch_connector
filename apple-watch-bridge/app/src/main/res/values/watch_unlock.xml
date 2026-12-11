@@ -12,4 +12,7 @@
     <string name="unlock_failed">Watch check failed. Keep your Watch worn, unlocked and nearby, then retry.</string>
     <string name="unlock_enabled">Watch unlock is enabled.</string>
     <string name="unlock_verified">Watch verified. The phone stayed in its current lock state.</string>
+    <string name="unlock_unsupported_android">Watch unlock requires Android 14 or newer.</string>
+    <string name="unlock_reset">Reset Watch unlock enrollment</string>
+    <string name="unlock_reset_done">Watch unlock enrollment cleared. You can enroll again without unpairing.</string>
 </resources>

@@ -163,6 +163,25 @@ public final class OperationalWatchService extends Service implements Operationa
         var service=active;
         if(service!=null)service.main.post(()-> { if(service.bluetoothUnlock!=null)service.bluetoothUnlock.cancelCheck(); });
     }
+    static boolean resetWatchUnlockEnrollment(Context context) {
+        if(context==null)return false;
+        AndroidWatchUnlockAgent.enabled(context,false);
+        String pair=currentPairing();
+        if(pair==null) {
+            pair=context.getSharedPreferences("watch_operating_mode",Context.MODE_PRIVATE)
+                    .getString("owner_confirmed_pairing",null);
+        }
+        boolean cleared=false;
+        if(pair!=null) {
+            try {
+                WatchUnlockKeyStore.forget(context,java.util.UUID.fromString(pair));
+                cleared=true;
+            } catch(Exception ignored) { }
+        }
+        var service=active;
+        if(service!=null)service.main.post(service::updateUnlockAuthenticator);
+        return cleared;
+    }
     static void enrollWatch(java.util.function.Consumer<android.os.Bundle> callback) {
         var service = active;
         if (service == null || !service.connected || service.stopping) {

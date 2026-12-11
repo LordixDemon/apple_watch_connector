@@ -14,6 +14,7 @@ public class BluetoothUnlockProximityTest {
         policy.receive(sample(-55,1300),1300);assertTrue(policy.verified(1350));
         assertFalse(policy.verified(2050));
         policy.receive(sample(-85,1500),1500);assertFalse(policy.verified(1500));
+        policy.receive(sample(-60,1650),1650);assertFalse(policy.verified(1650));
         policy.receive(sample(-45,1750),1750);assertFalse(policy.verified(1750));
         policy.receive(sample(-45,2000),2000);assertTrue(policy.verified(2000));
     }

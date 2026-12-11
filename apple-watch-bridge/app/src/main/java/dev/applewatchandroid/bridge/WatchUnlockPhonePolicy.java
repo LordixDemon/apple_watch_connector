@@ -20,9 +20,8 @@ final class WatchUnlockPhonePolicy {
     static boolean recoverCredential(Context context) {
         if(android.os.Build.VERSION.SDK_INT<35)return false;
         try {
-            var manager=context.getSystemService(android.hardware.biometrics.BiometricManager.class);
-            if(manager==null)return false;
-            long at=manager.getLastAuthenticationTime(android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+            long at=WatchUnlockPhonePolicyApi35.lastDeviceCredentialAuthTime(context);
+            if(at<0)return false;
             var prefs=context.getSharedPreferences("watch-unlock",Context.MODE_PRIVATE);
             int boot=Settings.Global.getInt(context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
             var proof=WatchUnlockCredentialHistory.verify(at,SystemClock.elapsedRealtime(),System.currentTimeMillis(),boot,

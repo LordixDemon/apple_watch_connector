@@ -175,4 +175,9 @@ public class AndroidWatchUnlockAgentTest {
             verify(source,never()).authorize(any(),any());
         }
     }
+    @Test public void android13RefusesEnablingWatchUnlockWithoutTouchingApi34Classes() {
+        identity.when(AndroidWatchUnlockAgent::supported).thenReturn(false);
+        assertFalse(AndroidWatchUnlockAgent.enabled(agent, true));
+        verify(prefs, never()).edit();
+    }
 }

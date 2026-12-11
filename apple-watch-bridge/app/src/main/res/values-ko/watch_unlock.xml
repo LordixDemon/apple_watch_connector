@@ -13,4 +13,7 @@
     <string name="unlock_failed">인증에 실패했습니다. 잠금 해제된 시계를 착용하고 휴대전화 가까이에서 다시 시도하세요.</string>
     <string name="unlock_enabled">시계 잠금 해제가 켜졌습니다.</string>
     <string name="unlock_verified">시계 인증을 완료했습니다. 휴대전화 잠금 상태는 그대로입니다.</string>
+    <string name="unlock_unsupported_android">시계 잠금 해제에는 Android 14 이상이 필요합니다.</string>
+    <string name="unlock_reset">시계 잠금 해제 등록 재설정</string>
+    <string name="unlock_reset_done">시계 잠금 해제 등록이 초기화되었습니다. 페어링을 해제하지 않고 다시 등록할 수 있습니다.</string>
 </resources>

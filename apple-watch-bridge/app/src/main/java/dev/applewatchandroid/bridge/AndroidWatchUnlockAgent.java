@@ -4,19 +4,21 @@ import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserHandle;
-import android.service.trust.GrantTrustResult;
 import android.service.trust.TrustAgentService;
 import java.util.UUID;
 
 /** Android's active-unlock adapter. Grants are bound to one fresh native Watch proof. */
 public final class AndroidWatchUnlockAgent extends TrustAgentService {
     private static final String PROVIDE = "android.permission.PROVIDE_TRUST_AGENT";
+    private static final long MIN_GRANT_BUDGET_MS = 500L;
+    private static final long GRANT_CALLBACK_GRACE_MS = 1_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static AndroidWatchUnlockAgent active;
     private static WatchUnlockAuthenticator authenticator;
@@ -44,18 +46,24 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
         MAIN.post(() -> { if (active != null) { active.cancelTransportAttempt(); active.refresh(); } });
     }
 
+    static boolean supported() {
+        return Build.VERSION.SDK_INT >= 34;
+    }
+
     static Bundle status(Context context) {
         var result = new Bundle();
-        boolean privileged = context.checkSelfPermission(PROVIDE) == PackageManager.PERMISSION_GRANTED;
+        boolean apiSupported = supported();
+        boolean privileged = apiSupported && context.checkSelfPermission(PROVIDE) == PackageManager.PERMISSION_GRANTED;
         // Authenticator access is confined to the main thread, including Companion IPC dispatch.
         var connection = authenticator == null ? null : authenticator.connection();
         boolean enrolled = connection != null;
+        result.putBoolean("watchUnlockSupported", apiSupported);
         result.putBoolean("androidUnlockPrivilege", privileged);
         result.putBoolean("watchUnlockEnrolled", enrolled);
         String enabledPair = settings(context).getString("enabledPair", null);
         boolean pairMatches = enabledPair != null && (!enrolled
                 || enabledPair.equals(connection.pair().toString()));
-        result.putBoolean("watchUnlockEnabled", settings(context).getBoolean("enabled", false) && pairMatches);
+        result.putBoolean("watchUnlockEnabled", apiSupported && settings(context).getBoolean("enabled", false) && pairMatches);
         result.putBoolean("canEnableWatchUnlock", privileged && enrolled);
         result.putBoolean("androidTrustAgentActive",active!=null);
         result.putBoolean("androidUnlockEligibilityArmed",active!=null && active.platformArmed);
@@ -71,7 +79,7 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
         return true;
     }
     static boolean enabled(Context context,boolean value) {
-        if(value && (!status(context).getBoolean("canEnableWatchUnlock") || WatchUnlockPhonePolicy.credentialTime(context)==0))return false;
+        if(value && (!supported() || !status(context).getBoolean("canEnableWatchUnlock") || WatchUnlockPhonePolicy.credentialTime(context)==0))return false;
         var connection = value && authenticator != null ? authenticator.connection() : null;
         if (value && connection == null) return false;
         String pair = value ? connection.pair().toString() : null;
@@ -143,13 +151,16 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
                 if(duration<=0)return;
                 var keyguard=getSystemService(KeyguardManager.class);
                 if(attempt==null && keyguard!=null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked()) {
+                    if(!supported())return;
                     // Clear prior eligibility first. If locking races this call, Android must see
                     // UNTRUSTED and cannot treat this bootstrap grant as a locked-phone renewal.
                     revokeTrust();platformArmed=true;
-                    grantTrust("Apple Watch unlock ready",duration,FLAG_GRANT_TRUST_TEMPORARY_AND_RENEWABLE,
-                            result->MAIN.post(()-> {
-                                if(active==AndroidWatchUnlockAgent.this && result!=null
-                                        && result.getStatus()==GrantTrustResult.STATUS_UNLOCKED_BY_GRANT) {
+                    AndroidWatchUnlockAgentApi34.grantTrust(AndroidWatchUnlockAgent.this,
+                            "Apple Watch unlock ready",duration,
+                            AndroidWatchUnlockAgentApi34.FLAG_GRANT_TRUST_TEMPORARY_AND_RENEWABLE,
+                            status->MAIN.post(()-> {
+                                if(active==AndroidWatchUnlockAgent.this
+                                        && status==AndroidWatchUnlockAgentApi34.STATUS_UNLOCKED_BY_GRANT) {
                                     session.requireCredential();WatchUnlockPhonePolicy.requireCredential(AndroidWatchUnlockAgent.this);cancel();lockUser();
                                     OperationalWatchService.logUnlockAndroid("eligibility unexpectedly unlocked; primary credential required");
                                 }
@@ -191,7 +202,14 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
         source.cancelAuthorization(); source.clearPhoneUnlocked();
         OperationalWatchService.logUnlockAndroid("fresh unlock attempt started");
         MAIN.postDelayed(()-> {
-            if(active==this && attempt==request) { if(grantPending)cancel();else cancelAttempt(); }
+            if(active==this && attempt==request) {
+                if(grantPending) {
+                    // Allow an in-flight Binder GrantTrustResult callback to deliver Watch confirmation.
+                    MAIN.postDelayed(()-> { if(active==this && attempt==request)cancel(); }, GRANT_CALLBACK_GRACE_MS);
+                } else {
+                    cancelAttempt();
+                }
+            }
         },WatchUnlockSession.AUTHORIZATION_TIMEOUT_MS);
         if(!interactive) {
             long deadline=SystemClock.elapsedRealtime()+WatchUnlockSession.WAKE_TIMEOUT_MS;
@@ -221,22 +239,38 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
                     cancelAttempt();return;
                 }
                 long now = SystemClock.elapsedRealtime();
+                long remainingBudget = WatchUnlockSession.AUTHORIZATION_TIMEOUT_MS - (now - request.startedAt());
+                if (!supported() || remainingBudget < MIN_GRANT_BUDGET_MS) { cancelAttempt();return; }
                 if (!session.authorize(proof, source.connection(), now)) { cancelAttempt();return; }
-                long remaining = Math.min(WatchUnlockSession.MAX_GRANT_MS,
-                        WatchUnlockSession.AUTHORIZATION_TIMEOUT_MS - (now - request.startedAt()));
+                long remaining = Math.min(WatchUnlockSession.MAX_GRANT_MS, remainingBudget);
                 platformArmed=false;grantPending=true;
-                grantTrust("Unlocked with Apple Watch", remaining,
+                AndroidWatchUnlockAgentApi34.grantTrust(this, "Unlocked with Apple Watch", remaining,
                         FLAG_GRANT_TRUST_INITIATED_BY_USER | FLAG_GRANT_TRUST_DISMISS_KEYGUARD
-                                | FLAG_GRANT_TRUST_TEMPORARY_AND_RENEWABLE,
-                        result -> MAIN.post(() -> {
-                            if (active != this || attempt != request || !ready(source)) return;
-                            OperationalWatchService.logUnlockAndroid("grant result="+(result==null?-1:result.getStatus()));
-                            var token = session.grantResult(request.challenge(), result != null
-                                    && result.getStatus() == GrantTrustResult.STATUS_UNLOCKED_BY_GRANT,
+                                | AndroidWatchUnlockAgentApi34.FLAG_GRANT_TRUST_TEMPORARY_AND_RENEWABLE,
+                        status -> MAIN.post(() -> {
+                            boolean unlockedByGrant = status == AndroidWatchUnlockAgentApi34.STATUS_UNLOCKED_BY_GRANT;
+                            if (active != this || attempt != request || !ready(source)) {
+                                if (active == this && unlockedByGrant) {
+                                    // Fail closed if Android unlocked after our local attempt expired.
+                                    session.requireCredential(); WatchUnlockPhonePolicy.requireCredential(this);
+                                    cancel(); lockUser();
+                                }
+                                return;
+                            }
+                            OperationalWatchService.logUnlockAndroid("grant result="+status);
+                            var token = session.grantResult(request.challenge(), unlockedByGrant,
                                     source.connection(), SystemClock.elapsedRealtime());
                             attempt = null;
                             grantPending=false;
-                            if (token == null) { cancel();return; }
+                            if (token == null) {
+                                if (unlockedByGrant) {
+                                    session.requireCredential(); WatchUnlockPhonePolicy.requireCredential(this);
+                                    cancel(); lockUser();
+                                } else {
+                                    cancel();
+                                }
+                                return;
+                            }
                             card = token;
                             scheduleArming();
                             MAIN.postDelayed(() -> {

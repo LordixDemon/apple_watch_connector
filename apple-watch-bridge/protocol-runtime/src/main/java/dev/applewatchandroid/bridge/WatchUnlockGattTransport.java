@@ -128,15 +128,23 @@ final class WatchUnlockGattTransport {
         }finally { next.close(); }
         if(nativeNearbyProbe==null)return;
         long sampleAt=BridgeClock.elapsedRealtime();
+        if(nativeNearbyRssiRequest!=null && sampleAt-nativeNearbyRssiAt>=2_000L) {
+            nativeNearbyRssiRequest=null;
+        }
         // Keep samples fresh through the bounded (at most 15s) GATT exchange. Stopping
         // after four seconds leaves a slow discovery with only expired proximity evidence.
-        if(nativeNearbyProbeRequest.proximity && nativeNearbyRssiRequest==null && nativeNearbyRssiCount<60 && sampleAt-nativeNearbyRssiAt>=250
+        // Serialize READ_RSSI behind any pending LE connection parameter update command.
+        if(nativeNearbyProbeRequest.proximity && nativeNearbyRssiRequest==null
+                && !session.leLinkScheduler.hasPendingUpdate(sampleAt)
+                && nativeNearbyRssiCount<60 && sampleAt-nativeNearbyRssiAt>=250
                 && session.connectionHandle>=0 && sampleAt<nativeNearbyProbeRequest.deadline) {
             nativeNearbyRssiRequest=nativeNearbyProbeRequest;nativeNearbyRssiAt=sampleAt;
             nativeNearbyRssiHandle=session.connectionHandle;nativeNearbyRssiCount++;
             byte[] command=HciCodec.buildCommand(BluetoothUnlockProximity.READ_RSSI,
                     new byte[]{(byte)session.connectionHandle,(byte)(session.connectionHandle>>>8)});
-            try { session.hci.sendHciCommand(command); }finally { wipe(command); }
+            try { session.hci.sendHciCommand(command); }
+            catch(Exception failed) { nativeNearbyRssiRequest=null; }
+            finally { wipe(command); }
         }
         sendNativeNearbyDiscoveryRequest(nativeNearbyProbe.poll(BridgeClock.elapsedRealtime()));
         byte[] message;

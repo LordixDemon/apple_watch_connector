@@ -4,7 +4,7 @@ import java.nio.ByteBuffer;
 
 /** Signal-strength compatibility policy. This is not distance measurement or relay protection. */
 final class BluetoothUnlockProximity {
-    static final int READ_RSSI=0x1405,MIN_RSSI=-65;
+    static final int READ_RSSI=0x1405,MIN_RSSI=-55;
     private final long startedAt;
     private long previousAt=-1,lastAt=-1;
     private int previousRssi=-127,lastRssi=-127;

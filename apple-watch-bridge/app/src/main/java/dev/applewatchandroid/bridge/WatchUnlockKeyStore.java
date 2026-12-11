@@ -47,13 +47,15 @@ final class WatchUnlockKeyStore {
         }
     }
     NativeAutoUnlockLocalKey load() throws Exception {
-        byte[] sealed=null,plain=null;
-        try {
-            try(var input=file.openRead()){sealed=input.readNBytes(135);}
-            if(sealed.length!=134)throw new GeneralSecurityException("Invalid unlock-key container");
-            var cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(128,sealed,0,12));
-            cipher.updateAAD(scope);plain=cipher.doFinal(sealed,12,sealed.length-12);return NativeAutoUnlockLocalKey.decode(plain);
-        } finally { wipe(sealed);wipe(plain); }
+        synchronized(LOCK) {
+            byte[] sealed=null,plain=null;
+            try {
+                try(var input=file.openRead()){sealed=input.readNBytes(135);}
+                if(sealed.length!=134)throw new GeneralSecurityException("Invalid unlock-key container");
+                var cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(128,sealed,0,12));
+                cipher.updateAAD(scope);plain=cipher.doFinal(sealed,12,sealed.length-12);return NativeAutoUnlockLocalKey.decode(plain);
+            } finally { wipe(sealed);wipe(plain); }
+        }
     }
     /** Never creates a signing/sealing key or promotes an unfinished enrollment. */
     NativeAutoUnlockCredentials loadEnrollment() throws Exception {

@@ -13,4 +13,7 @@
     <string name="unlock_failed">Проверка не удалась. Наденьте и разблокируйте часы, поднесите их к телефону и повторите попытку.</string>
     <string name="unlock_enabled">Разблокировка с часами включена.</string>
     <string name="unlock_verified">Часы проверены. Состояние блокировки телефона не изменилось.</string>
+    <string name="unlock_unsupported_android">Разблокировка с часами требует Android 14 или новее.</string>
+    <string name="unlock_reset">Сбросить регистрацию разблокировки</string>
+    <string name="unlock_reset_done">Регистрация разблокировки очищена. Можно зарегистрировать часы повторно без пересопряжения.</string>
 </resources>

@@ -100,7 +100,9 @@
             android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice" />
 
-        <service android:name=".AndroidWatchUnlockAgent" android:exported="true"
+        <service android:name=".AndroidWatchUnlockAgent"
+            android:enabled="@bool/watch_unlock_supported"
+            android:exported="true"
             android:label="@string/unlock_title" android:permission="android.permission.BIND_TRUST_AGENT">
             <intent-filter><action android:name="android.service.trust.TrustAgentService" /></intent-filter>
             <meta-data android:name="android.service.trust.trustagent" android:resource="@xml/watch_unlock_agent" />

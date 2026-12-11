@@ -1,13 +1,12 @@
 package dev.applewatchandroid.bridge;
 
 import java.util.Arrays;
-import java.util.HexFormat;
 
 /** Read-only WPNearby discovery on the existing encrypted link. Never subscribes or writes. */
 final class NativeNearbyGattDiscovery implements AutoCloseable {
     // Watch 21S71 WPNearby.populateClientGATT: / connectedDevice:withError:shouldDiscover:.
-    private static final byte[] SERVICE = HexFormat.of().parseHex("ae045ddc43d3909342456749e080a49f");
-    private static final byte[] CHARACTERISTIC = HexFormat.of().parseHex("cce349c57ba77a91cd43995bb1ad0baf");
+    private static final byte[] SERVICE = parseHex("ae045ddc43d3909342456749e080a49f");
+    private static final byte[] CHARACTERISTIC = parseHex("cce349c57ba77a91cd43995bb1ad0baf");
     private final long deadline;
     private String status = "NEW";
     private int start, end, expectedRequest, pages, valueHandle;
@@ -90,4 +89,12 @@ final class NativeNearbyGattDiscovery implements AutoCloseable {
     @Override public void close() { status = "CLOSED"; }
     record Result(byte[] request) { }
     private static int u16(byte[] pdu, int offset) { return (pdu[offset] & 255) | ((pdu[offset + 1] & 255) << 8); }
+
+    private static byte[] parseHex(String hex) {
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
 }

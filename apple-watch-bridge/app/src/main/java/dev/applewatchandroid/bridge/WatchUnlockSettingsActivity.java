@@ -16,6 +16,7 @@ import android.widget.TextView;
 public final class WatchUnlockSettingsActivity extends Activity {
     private TextView status;
     private Button check;
+    private Button reset;
     private Switch enabled;
     private CancellationSignal cancellation;
     private boolean busy, destroyed, rendering;
@@ -48,6 +49,10 @@ public final class WatchUnlockSettingsActivity extends Activity {
         check.setText(R.string.unlock_check);
         layout.addView(check);
         check.setOnClickListener(v -> verify(false));
+        reset = new Button(this);
+        reset.setText(R.string.unlock_reset);
+        layout.addView(reset);
+        reset.setOnClickListener(v -> verifyReset());
         var scroll = new ScrollView(this);
         scroll.addView(layout);
         setContentView(scroll);
@@ -60,15 +65,18 @@ public final class WatchUnlockSettingsActivity extends Activity {
 
     private void refresh() {
         var state = AndroidWatchUnlockAgent.status(this);
+        boolean apiSupported = state.getBoolean("watchUnlockSupported", true);
         rendering = true;
         enabled.setChecked(state.getBoolean("watchUnlockEnabled"));
         rendering = false;
-        boolean privileged = state.getBoolean("androidUnlockPrivilege")
+        boolean privileged = apiSupported && state.getBoolean("androidUnlockPrivilege")
                 && checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS")
                         == android.content.pm.PackageManager.PERMISSION_GRANTED;
         enabled.setEnabled(!busy && (privileged || enabled.isChecked()));
-        check.setEnabled(!busy && state.getBoolean("watchUnlockEnrolled"));
-        int hint = !privileged ? R.string.unlock_privilege
+        check.setEnabled(!busy && apiSupported && state.getBoolean("watchUnlockEnrolled"));
+        reset.setEnabled(!busy && apiSupported);
+        int hint = !apiSupported ? R.string.unlock_unsupported_android
+                : !privileged ? R.string.unlock_privilege
                 : !OperationalWatchService.nativeUnlockProbeReady() ? R.string.unlock_connect
                 : !state.getBoolean("watchUnlockEnrolled") ? R.string.unlock_enroll_hint
                 : enabled.isChecked() && state.getBoolean("phoneCredentialRequired") ? R.string.unlock_credential
@@ -90,6 +98,7 @@ public final class WatchUnlockSettingsActivity extends Activity {
         busy = true;
         enabled.setEnabled(false);
         check.setEnabled(false);
+        reset.setEnabled(false);
         cancellation = new CancellationSignal();
         try {
             new BiometricPrompt.Builder(this).setTitle(getString(R.string.unlock_credential))
@@ -112,6 +121,32 @@ public final class WatchUnlockSettingsActivity extends Activity {
                                     else finishCheck(R.string.unlock_failed);
                                 });
                             } else checkWatch(turnOn);
+                        }
+                        @Override public void onAuthenticationError(int code, CharSequence message) {
+                            finishCheck(R.string.unlock_credential);
+                        }
+                    });
+        } catch (RuntimeException unavailable) { finishCheck(R.string.unlock_credential); }
+    }
+
+    private void verifyReset() {
+        if (busy) return;
+        busy = true;
+        enabled.setEnabled(false);
+        check.setEnabled(false);
+        reset.setEnabled(false);
+        cancellation = new CancellationSignal();
+        try {
+            new BiometricPrompt.Builder(this).setTitle(getString(R.string.unlock_credential))
+                    .setAllowedAuthenticators(BiometricManager.Authenticators.DEVICE_CREDENTIAL).build()
+                    .authenticate(cancellation, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                        @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                            if (destroyed) return;
+                            if (result.getAuthenticationType() != BiometricPrompt.AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL) {
+                                finishCheck(R.string.unlock_credential); return;
+                            }
+                            OperationalWatchService.resetWatchUnlockEnrollment(WatchUnlockSettingsActivity.this);
+                            finishCheck(R.string.unlock_reset_done);
                         }
                         @Override public void onAuthenticationError(int code, CharSequence message) {
                             finishCheck(R.string.unlock_credential);
