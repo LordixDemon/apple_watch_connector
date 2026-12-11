@@ -13,9 +13,9 @@ final class ModernIdsAppServiceBridge {
     private final HalTransportSession session;
     private final ModernIdsSessionRunner runner;
 
-    /** The companion protocol profile capped at 21 uses resumable transfers and may alias session replies. */
+    /** Strategy 3 / watchOS 10 peers use resumable image transfers and may alias session replies. */
     private boolean usesCompatibility21Bulletins() {
-        return session.companionProfile().maximum == 21;
+        return session.companionProfile().usesCompatibility21Bulletins();
     }
 
     ModernIdsAppServiceBridge(HalTransportSession session, ModernIdsSessionRunner runner) {

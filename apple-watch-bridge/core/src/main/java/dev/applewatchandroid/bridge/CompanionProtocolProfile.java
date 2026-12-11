@@ -31,6 +31,8 @@ enum CompanionProtocolProfile {
         throw new IllegalArgumentException("No verified companion protocol profile for the observed Watch version");
     }
     boolean accepts(int peer) { return peer >= minimum && peer <= maximum; }
+    /** WatchOS 10 / Strategy 3 peers (max 17..21) use resumable bulletin image transfers and may alias acks. */
+    boolean usesCompatibility21Bulletins() { return this == IOS_LEGACY_S3; }
     IdsControlChannelCodec.HelloMessage hello(UUID instance, UUID device, boolean direct) {
         var legacy = IosCompanionProfile26_6.hello(instance, device, false, direct, true);
         try {

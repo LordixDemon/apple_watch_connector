@@ -362,4 +362,21 @@ public class NowPlayingSessionTest {
         assertArrayEquals(new int[]{0,0},NowPlayingCodec.jpegDimensions(state().artwork()));
         assertArrayEquals(new int[]{0,0},NowPlayingCodec.jpegDimensions(new byte[]{(byte)255,(byte)216,(byte)255,(byte)192,0,17,8,0,1}));
     }
+    @Test public void malformedEnvelopePreservesExistingPendingControlsOnLiveSession() {
+        var s=connected();
+        byte[] pause=NowPlayingCodec.frame(NowPlayingCodec.protocol(1,6,new NowPlayingCodec.Pb().integer(1,2).data(),"pause"));
+        var out=s.receive(envelope("RemoteControl",pause),100);
+        assertEquals(1,out.controls().size());
+        var control=NowPlayingCodec.dictionary(out.controls().get(0));
+        // A later malformed packet must not wipe already-dispatched pending requests.
+        assertThrows(IllegalArgumentException.class,()->s.receive(new byte[]{1,2,3},150));
+        byte[] result=AppleBinaryPropertyList.encode(Map.of("epoch",EPOCH.toString(),
+                "request",control.get("request"),"success",true,"volume",false));
+        var answer=s.result(result,200);
+        assertEquals(1,answer.dictionaries().size());
+        assertEquals("pause",protocol(answer.dictionaries().get(0)).text(2,""));
+        assertTrue(CompanionProtocolProfile.IOS_LEGACY_S3.usesCompatibility21Bulletins());
+        assertFalse(CompanionProtocolProfile.IOS_26_6.usesCompatibility21Bulletins());
+        assertFalse(CompanionProtocolProfile.IOS_27_0_1.usesCompatibility21Bulletins());
+    }
 }

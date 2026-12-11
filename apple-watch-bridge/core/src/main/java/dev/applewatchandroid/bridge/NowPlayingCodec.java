@@ -53,8 +53,12 @@ final class NowPlayingCodec {
         }
         static State decode(byte[] data) {
             Map<?, ?> map = dictionary(data);
-            if (!(map.get("commands") instanceof List<?> list) || list.stream().anyMatch(c -> !(c instanceof Long))) throw malformed();
-            List<Long> commands = list.stream().map(c -> (Long) c).toList();
+            if (!(map.get("commands") instanceof List<?> list)) throw malformed();
+            List<Long> commands = new ArrayList<>(list.size());
+            for (Object item : list) {
+                if (!(item instanceof Long c)) throw malformed();
+                commands.add(c);
+            }
             return new State(string(map,"player"), string(map,"bundle"), string(map,"app"), string(map,"title"),
                     string(map,"artist"), string(map,"album"), integer(map,"duration"), integer(map,"position"),
                     number(map,"rate"), number(map,"timestamp"), commands, Math.toIntExact(integer(map,"repeat")),

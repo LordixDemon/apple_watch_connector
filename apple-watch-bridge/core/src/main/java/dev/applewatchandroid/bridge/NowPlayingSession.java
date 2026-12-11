@@ -68,9 +68,11 @@ final class NowPlayingSession {
     }
     String describeLastMessage() { return lastMessageSummary; }
     Output receive(byte[] payload, long now) {
+        java.util.Set<UUID> existingPending = new java.util.HashSet<>(pending.keySet());
         try { return receiveValidated(payload, now); }
         catch (RuntimeException malformed) {
-            outgoing.clear(); controls.clear(); receivedTypes.clear(); pending.clear();
+            outgoing.clear(); controls.clear(); receivedTypes.clear();
+            pending.keySet().retainAll(existingPending);
             throw malformed;
         }
     }

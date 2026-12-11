@@ -70,7 +70,7 @@ final class AndroidNowPlaying implements AutoCloseable {
         else stopListening();
     } }); }
     private void refresh() {
-        if(closed || epoch == null)return;
+        if(closed || epoch == null || manager == null)return;
         try {
             if(!listening) { manager.addOnActiveSessionsChangedListener(sessions,listener,main);listening=true; }
             sessionsChanged(manager.getActiveSessions(listener));
@@ -106,9 +106,8 @@ final class AndroidNowPlaying implements AutoCloseable {
         if(selected!=null) {
             var c=selected.controller;var playback=c.getPlaybackState();var metadata=c.getMetadata();
             long duration=metadata==null?0:Math.max(0,metadata.getLong(MediaMetadataCompat.METADATA_KEY_DURATION));
-            long position=playback==null?0:Math.max(0,playback.getPosition());
-            double rate=playing(playback)?playback.getPlaybackSpeed():0;
-            if(rate!=0 && playback.getLastPositionUpdateTime()>0)position=Math.max(0,position+(long)((SystemClock.elapsedRealtime()-playback.getLastPositionUpdateTime())*rate));
+            double rate=sanitizedRate(playback);
+            long position=currentPositionMs(playback,SystemClock.elapsedRealtime());
             if(duration>0)position=Math.min(duration,position);
             long actions=playback==null?0:playback.getActions();List<Long> commands=new ArrayList<>();
             add(commands,actions,PlaybackStateCompat.ACTION_PLAY,1);add(commands,actions,PlaybackStateCompat.ACTION_PAUSE,2);
@@ -130,7 +129,7 @@ final class AndroidNowPlaying implements AutoCloseable {
             catch(android.content.pm.PackageManager.NameNotFoundException ignored) { }
             state=new NowPlayingCodec.State(selected.id,cut(c.getPackageName()),cut(app),text(metadata,MediaMetadataCompat.METADATA_KEY_TITLE),
                     text(metadata,MediaMetadataCompat.METADATA_KEY_ARTIST),text(metadata,MediaMetadataCompat.METADATA_KEY_ALBUM),
-                    duration,position,rate,System.currentTimeMillis()/1000.0-978307200.0,commands,repeat,shuffle,volume,artwork(metadata));
+                    duration,position,rate,Math.max(0.0,System.currentTimeMillis()/1000.0-978307200.0),commands,repeat,shuffle,volume,artwork(metadata));
         }
         enqueueRetries = 0;
         snapshots.update(state,SystemClock.elapsedRealtime());flush();
@@ -197,7 +196,8 @@ final class AndroidNowPlaying implements AutoCloseable {
             case 6 -> { if((actions&PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS)==0)return false;controls.skipToPrevious(); }
             case 18,19,45 -> {
                 if((actions&PlaybackStateCompat.ACTION_SEEK_TO)==0 || argument>Long.MAX_VALUE/1000.0)return false;
-                long position=command==45?(long)(argument*1000):Math.max(0,state.getPosition()+(command==18?1:-1)*(long)(argument*1000));
+                long basePosition=currentPositionMs(state,SystemClock.elapsedRealtime());
+                long position=command==45?(long)(argument*1000):Math.max(0,basePosition+(command==18?1:-1)*(long)(argument*1000));
                 var metadata=c.getMetadata();long duration=metadata==null?0:metadata.getLong(MediaMetadataCompat.METADATA_KEY_DURATION);
                 if(duration>0)position=Math.min(position,duration);controls.seekTo(position);
             }
@@ -230,21 +230,41 @@ final class AndroidNowPlaying implements AutoCloseable {
     private static int shuffle(int value) { return value==0?1:value==1?3:value==2?2:0; }
     private static String text(MediaMetadataCompat metadata,String key) { return metadata==null?"":cut(metadata.getString(key)); }
     private static String cut(String text) { return text==null?"":text.replace("\0","").substring(0,Math.min(512,text.replace("\0","").length())); }
+    private static double sanitizedRate(PlaybackStateCompat state) {
+        if(!playing(state))return 0;
+        double raw=state.getPlaybackSpeed();
+        if(!Double.isFinite(raw))return 1.0;
+        return Math.max(-32.0,Math.min(32.0,raw));
+    }
+    static long currentPositionMs(PlaybackStateCompat state,long nowElapsedMs) {
+        if(state==null)return 0;
+        long position=Math.max(0,state.getPosition());
+        double rate=sanitizedRate(state);
+        long updatedAt=state.getLastPositionUpdateTime();
+        if(rate!=0 && updatedAt>0 && nowElapsedMs>=updatedAt) {
+            position=Math.max(0,position+(long)((nowElapsedMs-updatedAt)*rate));
+        }
+        return position;
+    }
     static byte[] artwork(MediaMetadataCompat metadata) {
         if(metadata==null)return new byte[0];
-        Bitmap source=metadata.getBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART);
-        if(source==null)source=metadata.getBitmap(MediaMetadataCompat.METADATA_KEY_ART);
-        if(source==null)source=metadata.getBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON);
-        if(source==null || source.isRecycled())return new byte[0];
-        float scale=Math.min(1f,256f/Math.max(source.getWidth(),source.getHeight()));
-        Bitmap image=Bitmap.createScaledBitmap(source,Math.max(1,Math.round(source.getWidth()*scale)),Math.max(1,Math.round(source.getHeight()*scale)),true);
         try {
-            for(int quality:new int[]{85,65,45}) {
-                var output=new ByteArrayOutputStream();image.compress(Bitmap.CompressFormat.JPEG,quality,output);
-                byte[] bytes=output.toByteArray();if(bytes.length<=NowPlayingCodec.MAX_ARTWORK)return bytes;Arrays.fill(bytes,(byte)0);
-            }
+            Bitmap source=metadata.getBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART);
+            if(source==null)source=metadata.getBitmap(MediaMetadataCompat.METADATA_KEY_ART);
+            if(source==null)source=metadata.getBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON);
+            if(source==null || source.isRecycled() || source.getWidth()<1 || source.getHeight()<1)return new byte[0];
+            float scale=Math.min(1f,256f/Math.max(source.getWidth(),source.getHeight()));
+            Bitmap image=Bitmap.createScaledBitmap(source,Math.max(1,Math.round(source.getWidth()*scale)),Math.max(1,Math.round(source.getHeight()*scale)),true);
+            try {
+                for(int quality:new int[]{85,65,45}) {
+                    var output=new ByteArrayOutputStream();image.compress(Bitmap.CompressFormat.JPEG,quality,output);
+                    byte[] bytes=output.toByteArray();if(bytes.length<=NowPlayingCodec.MAX_ARTWORK)return bytes;Arrays.fill(bytes,(byte)0);
+                }
+                return new byte[0];
+            } finally { if(image!=source)image.recycle(); }
+        } catch(RuntimeException | OutOfMemoryError unavailable) {
             return new byte[0];
-        } finally { if(image!=source)image.recycle(); }
+        }
     }
     @Override public void close() {
         closed=true;main.removeCallbacks(publish);main.removeCallbacks(flush);snapshots.reset();
@@ -252,7 +272,7 @@ final class AndroidNowPlaying implements AutoCloseable {
     }
     private void stopListening() {
         main.removeCallbacks(publish);
-        if(listening)manager.removeOnActiveSessionsChangedListener(sessions);
+        if(listening && manager!=null)manager.removeOnActiveSessionsChangedListener(sessions);
         listening = false;
         for(Player player:players.values())player.close();players.clear();selected=null;epoch=null;
     }
