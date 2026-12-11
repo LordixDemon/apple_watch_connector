@@ -5,6 +5,7 @@ import static dev.applewatchandroid.bridge.HalTransportSession.StopRequested;
 import android.hardware.bluetooth.IBluetoothHci;
 import android.hardware.bluetooth.Status;
 import android.os.Build;
+import android.os.FileObserver;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.SystemClock;
@@ -52,6 +53,24 @@ public final class RootBluetoothHalHost extends ProtocolHost {
         }
     }
 
+    // DeskClock suppresses its running-timer notification while its activity is visible.
+    // Watch the parent so a preferences-file replacement does not detach the observer.
+    private static FileObserver observeClockPreferences() {
+        var files = ProtocolPaths.files();
+        var source = RootWorldClockSource.source(files);
+        if (!source.getParent().toFile().isDirectory()) source = RootWorldClockSource.mirroredSource(files);
+        if (!source.getParent().toFile().isDirectory()) return null;
+        String filename = source.getFileName().toString();
+        var observer = new FileObserver(source.getParent().toFile(),
+                FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
+            @Override public void onEvent(int event, String path) {
+                if (filename.equals(path)) System.out.println(WorldClockSourceIpc.PREFERENCES_CHANGED);
+            }
+        };
+        observer.startWatching();
+        return observer;
+    }
+
     static int runForCoordinator(String[] args) {
         return runForCoordinator(args, null);
     }
@@ -78,6 +97,7 @@ public final class RootBluetoothHalHost extends ProtocolHost {
         BlockingQueue<OutboundAppMessage> outboundAppMessages =
                 new LinkedBlockingQueue<>(32);
         HalTransportSession session = null;
+        FileObserver clockObserver = null;
         Thread cleanupHook = null;
         java.io.RandomAccessFile ownershipFile = null;
         java.nio.channels.FileLock ownershipLock = null;
@@ -152,6 +172,10 @@ public final class RootBluetoothHalHost extends ProtocolHost {
                     "apple-watch-hal-shutdown");
             Runtime.getRuntime().addShutdownHook(cleanupHook);
 
+            if (operationalMode) {
+                try { clockObserver = observeClockPreferences(); }
+                catch (RuntimeException unavailable) { log("Clock preferences observer unavailable."); }
+            }
             session.initialize();
             session.runTransportHandshake(recoveryOnly);
             if (recoveryOnly) {
@@ -209,6 +233,7 @@ public final class RootBluetoothHalHost extends ProtocolHost {
                     + ": "
                     + safeMessage(error));
         } finally {
+            if (clockObserver != null) clockObserver.stopWatching();
             if (session != null) {
                 session.cleanup();
             }

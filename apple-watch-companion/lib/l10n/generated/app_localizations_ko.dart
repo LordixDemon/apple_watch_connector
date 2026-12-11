@@ -2545,4 +2545,87 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get openUnlockSettings => '잠금 해제 설정 열기';
+
+  @override
+  String get clockSyncTitle => '시계 동기화';
+
+  @override
+  String get clockAlarms => '알람';
+
+  @override
+  String get clockTimers => '타이머';
+
+  @override
+  String get clockCities => '세계 시계';
+
+  @override
+  String get clockShareWithAndroid => 'Android 시계와 공유';
+
+  @override
+  String get clockSendCities => 'Android 도시 목록을 시계로 보내기';
+
+  @override
+  String get clockSendNow => '지금 도시 보내기';
+
+  @override
+  String get clockBridgeUnavailable => 'Bridge를 사용할 수 없습니다.';
+
+  @override
+  String get clockAppUnavailable => '휴대전화와 공유하려면 AOSP 시계가 필요합니다.';
+
+  @override
+  String get clockRootRequired => '휴대전화와 공유하려면 루트 권한이 있는 Bridge 연결이 필요합니다.';
+
+  @override
+  String get clockAlarmAppUnsupported => '이 AOSP 시계 빌드는 알람 공유를 지원하지 않습니다.';
+
+  @override
+  String get clockWatchUnavailable => 'Apple Watch를 기다리는 중입니다.';
+
+  @override
+  String get clockSyncing => '동기화 중…';
+
+  @override
+  String get clockConfirming => '시계에서 변경 사항을 확인하는 중입니다.';
+
+  @override
+  String get clockRequestFailed => '시계 동기화를 다시 시도하세요.';
+
+  @override
+  String get clockShortPaused => '짧은 타이머를 공유하려면 다시 시작하세요.';
+
+  @override
+  String get clockNoCities => '시계로 보내려면 Android 시계에서 도시를 추가하세요.';
+
+  @override
+  String get clockSynced => '동기화됨';
+
+  @override
+  String clockCitiesSent(int count) {
+    return '도시 $count개 전송됨';
+  }
+
+  @override
+  String get clockNewTimer => '새 시계 타이머';
+
+  @override
+  String get clockTimerLabel => '이름(선택 사항)';
+
+  @override
+  String get clockPause => '일시 정지';
+
+  @override
+  String get clockResume => '재개';
+
+  @override
+  String get clockStop => '중지';
+
+  @override
+  String get clockStart => '시작';
+
+  @override
+  String get clockOn => '켜짐';
+
+  @override
+  String get clockOff => '꺼짐';
 }

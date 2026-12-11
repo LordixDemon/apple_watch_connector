@@ -25,6 +25,21 @@ final class OperationalCommandPolicy {
             catch(IllegalArgumentException invalid) { return false; }
             finally { if(payload!=null)java.util.Arrays.fill(payload,(byte)0); }
         }
+        if (WorldClockSourceIpc.COMMAND.equals(line)) return true;
+        if (line.startsWith(AndroidAlarmCodec.COMMAND)
+                || line.startsWith(AndroidTimerControlCodec.COMMAND)
+                || line.startsWith(NativeAlarmIntentCodec.COMMAND)
+                || line.startsWith(NativeTimerIntentCodec.COMMAND)
+                || line.startsWith(NativeWorldClockCodec.COMMAND)) {
+            try {
+                if (line.startsWith(AndroidAlarmCodec.COMMAND)) AndroidAlarmCodec.parseCommand(line);
+                else if (line.startsWith(AndroidTimerControlCodec.COMMAND)) AndroidTimerControlCodec.parse(line);
+                else if (line.startsWith(NativeAlarmIntentCodec.COMMAND)) NativeAlarmIntentCodec.parseCommand(line);
+                else if (line.startsWith(NativeTimerIntentCodec.COMMAND)) NativeTimerIntentCodec.parseCommand(line);
+                else java.util.Arrays.fill(NativeWorldClockCodec.commandPayload(line, System.currentTimeMillis()), (byte) 0);
+                return true;
+            } catch (IllegalArgumentException invalid) { return false; }
+        }
         if (SoftwareUpdateSession.allows(line)) return true;
         if (WeatherCompanionCatalog.COMMAND.equals(line) || WeatherCompanionCatalog.DISABLE.equals(line)) return true;
         if (line.equals("PING_WATCH")) return true;

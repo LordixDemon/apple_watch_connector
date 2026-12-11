@@ -327,12 +327,14 @@ final class ModernIdsAppServiceBridge {
                                     : msg.request.command().equals("PING_WATCH")
                                     ? FindMyLocalDeviceCodec.TYPE_PLAY_SOUND
                                     : NativeAddressBookSyncCodec.TOPIC.equals(msg.topic) ? 0
+                                    : NativeTimerIntentCodec.TOPIC.equals(msg.topic) ? NativeTimerIntentCodec.RESPONSE_TYPE
                                     : faceRequest ? ClockFaceSyncHeaderCodec.FULL_REQUEST
                                     : (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)
                                             || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic)
                                             || NativeCallHistorySyncCodec.TOPIC.equals(msg.topic)
                                             || IdsApplicationRoute.isSmsTopic(msg.topic)
-                                            || NativeAutoUnlockWire.terminalAtAppAck(msg.topic, msg.protobufType))
+                                            || NativeAutoUnlockWire.terminalAtAppAck(msg.topic, msg.protobufType)
+                                            || msg.request.command().startsWith(NativeWorldClockCodec.COMMAND))
                                     ? OperationalRequestTracker.TERMINAL_AT_APP_ACK : -1);
                 }
                 runner.outputProcessor.processModernIdsOutput(
@@ -752,7 +754,12 @@ final class ModernIdsAppServiceBridge {
             } finally { HalTransportSession.wipe(payload); HalTransportSession.wipe(acknowledgement); }
         }
         if (!bulletinTopic.equals(event.topic)) return; // A recovered handshake carries no application action.
+        boolean clockResponse = NativeTimerIntentCodec.TOPIC.equals(event.topic)
+                && event.payloadLength() <= NativeTimerIntentCodec.MAX_BYTES
+                && OPERATIONAL_REQUESTS.isClockResponse(event.topic, event.peerResponseIdentifier,
+                        event.protobufType, event.response, BridgeClock.elapsedRealtime());
         if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)
+                || clockResponse
                 || IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(event.topic)
                 || (NativeAutoUnlockWire.topic(event.topic) && runner.operationalSnapshotPublished
                         && session.watchUnlock.encrypted())

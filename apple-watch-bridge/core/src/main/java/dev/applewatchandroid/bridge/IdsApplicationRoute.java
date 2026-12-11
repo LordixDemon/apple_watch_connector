@@ -38,6 +38,8 @@ final class IdsApplicationRoute {
 
     final String topic;
     final int idsPriority;
+    static final String SIRI_DEVICE_SERVICE = "com.apple.private.alloy.siri.device";
+
     final int idsProtectionClass;
     final String utunConnectionName;
     final IdsServiceConnectorName serviceConnectorName;
@@ -128,6 +130,7 @@ final class IdsApplicationRoute {
                 || CALL_HISTORY_SYNC_SERVICE.equals(topic)
                 || NativeAutoUnlockEnvelope.TOPIC.equals(topic)
                 || WifiNetworkSyncCodec.TOPIC.equals(topic)
+                || SIRI_DEVICE_SERVICE.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)
                 || APP_SYNC_CONDUIT_SERVICE.equals(topic)
                 || TELEPHONY_SERVICE.equals(

@@ -148,6 +148,7 @@
     </application>
 
     <queries>
+        <package android:name="com.android.deskclock" />
         <package android:name="dev.applewatchandroid.companion.apple_watch_companion" />
         <provider
             android:authorities="io.catplay.android.bluetooth-handoff" />

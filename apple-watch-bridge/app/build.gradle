@@ -112,10 +112,24 @@ if (new File(prebuiltQuicJni, "arm64-v8a/libwatch_replicator_quic.so").isFile())
     tasks.named("preBuild").configure { dependsOn("buildReplicatorQuic") }
 }
 
+// ContentResolver's abstract provider types are hidden from the public SDK.
+def clockStubs = tasks.register("compileClockStubs", JavaCompile) {
+    source fileTree("clock-stubs/src") { include "**/*.java" }
+    classpath = files(android.bootClasspath)
+    destinationDirectory = layout.buildDirectory.dir("clock-stubs/classes")
+    options.release = 17
+}
+def clockStubsJar = tasks.register("clockStubsJar", Jar) {
+    from clockStubs
+    archiveFileName = "clock-stubs.jar"
+    destinationDirectory = layout.buildDirectory.dir("clock-stubs")
+}
+
 dependencies {
     testImplementation "org.mockito:mockito-core:5.14.2"
     compileOnly files(layout.buildDirectory.file("trust-stubs/android-trust-stubs.jar").map { it.asFile }).builtBy("buildTrustStubs")
     testImplementation files(layout.buildDirectory.file("trust-stubs/android-trust-stubs.jar").map { it.asFile }).builtBy("buildTrustStubs")
+    compileOnly files(clockStubsJar)
     implementation project(":core")
     implementation "androidx.media:media:1.8.0"
     implementation project(":hal")

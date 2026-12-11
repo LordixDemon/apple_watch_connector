@@ -2616,4 +2616,91 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get openUnlockSettings => 'Открыть настройки разблокировки';
+
+  @override
+  String get clockSyncTitle => 'Синхронизация часов';
+
+  @override
+  String get clockAlarms => 'Будильники';
+
+  @override
+  String get clockTimers => 'Таймеры';
+
+  @override
+  String get clockCities => 'Мировое время';
+
+  @override
+  String get clockShareWithAndroid => 'Синхронизация с часами Android';
+
+  @override
+  String get clockSendCities => 'Отправлять города с Android на часы';
+
+  @override
+  String get clockSendNow => 'Отправить города сейчас';
+
+  @override
+  String get clockBridgeUnavailable => 'Bridge недоступен.';
+
+  @override
+  String get clockAppUnavailable => 'Для синхронизации нужен AOSP Clock.';
+
+  @override
+  String get clockRootRequired =>
+      'Для синхронизации нужен Bridge с root-доступом.';
+
+  @override
+  String get clockAlarmAppUnsupported =>
+      'Эта сборка AOSP Clock не поддерживает синхронизацию будильников.';
+
+  @override
+  String get clockWatchUnavailable => 'Ожидание Apple Watch.';
+
+  @override
+  String get clockSyncing => 'Синхронизация…';
+
+  @override
+  String get clockConfirming => 'Ожидание подтверждения изменения от часов.';
+
+  @override
+  String get clockRequestFailed => 'Повторите синхронизацию часов.';
+
+  @override
+  String get clockShortPaused =>
+      'Возобновите короткий таймер, чтобы синхронизировать его.';
+
+  @override
+  String get clockNoCities =>
+      'Добавьте город в часы Android, чтобы отправить его на Apple Watch.';
+
+  @override
+  String get clockSynced => 'Синхронизировано';
+
+  @override
+  String clockCitiesSent(int count) {
+    return 'Отправлено городов: $count';
+  }
+
+  @override
+  String get clockNewTimer => 'Новый таймер на часах';
+
+  @override
+  String get clockTimerLabel => 'Название (необязательно)';
+
+  @override
+  String get clockPause => 'Пауза';
+
+  @override
+  String get clockResume => 'Возобновить';
+
+  @override
+  String get clockStop => 'Остановить';
+
+  @override
+  String get clockStart => 'Запустить';
+
+  @override
+  String get clockOn => 'Вкл.';
+
+  @override
+  String get clockOff => 'Выкл.';
 }

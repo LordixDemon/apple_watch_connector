@@ -9,6 +9,7 @@ import '../../widgets/ios_list_tile.dart';
 import '../../widgets/liquid_glass/liquid_glass_surface.dart';
 import '../connection/watch_diagnostics_screen.dart';
 import 'about_device_screen.dart';
+import 'clock_sync_screen.dart';
 import 'general_settings_screen.dart';
 import 'health_activity_screen.dart';
 import 'notifications_screen.dart';
@@ -76,6 +77,13 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.activityRed,
                   title: s.activityHealth,
                   onTap: () => onPushScreen(const HealthActivityScreen()),
+                ),
+              if (defaultTargetPlatform == TargetPlatform.android)
+                IosListTile(
+                  icon: CupertinoIcons.clock_fill,
+                  iconBackgroundColor: IosColors.systemOrange,
+                  title: s.clockSyncTitle,
+                  onTap: () => onPushScreen(const ClockSyncScreen()),
                 ),
             ],
           ),
@@ -206,6 +214,14 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               icon: CupertinoIcons.heart_fill,
               color: IosColors.activityRed,
               onTap: () => onPushScreen(const HealthActivityScreen()),
+            ),
+          if (defaultTargetPlatform == TargetPlatform.android)
+            (
+              title: s.clockSyncTitle,
+              keywords: '${s.clockAlarms} ${s.clockTimers} ${s.clockCities}',
+              icon: CupertinoIcons.clock_fill,
+              color: IosColors.systemOrange,
+              onTap: () => onPushScreen(const ClockSyncScreen()),
             ),
           if (connection.features.watchSettings ||
               connection.features.telemetry ||

@@ -405,8 +405,10 @@ final class IdsModernApplicationSender {
                 && protobufType == NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST)
                 || (NanoRegistryPropertyCodec.CLASS_D_SERVICE.equals(topic)
                 && protobufType == NanoRegistryClassDCodec.TYPE_PING);
+        boolean clockIntent = NativeTimerIntentCodec.TOPIC.equals(topic)
+                && protobufType == NativeTimerIntentCodec.REQUEST_TYPE;
         IdsModernSessionCoordinator.MessageMetadata metadata =
-                nanoRegistryRequest || nssRequest || findMyRequest ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
+                nanoRegistryRequest || nssRequest || findMyRequest || clockIntent ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
                         : coord.applicationMessages.nextOneWayRequestingAppAck();
         return sendApplicationProtobuf(
                 topic,

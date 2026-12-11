@@ -186,6 +186,19 @@ class ProtocolHost {
                 else if(OPERATIONAL_REQUESTS.accept(request,now,()->true))RootPhoneDisplayWake.submit(request);
                 return;
             }
+            if (command.startsWith(AndroidAlarmCodec.COMMAND)) {
+                if (OPERATIONAL_REQUESTS.accept(request, BridgeClock.elapsedRealtime(), () -> true)) RootAndroidAlarmControl.submit(request);
+                return;
+            } else if (command.startsWith(AndroidTimerControlCodec.COMMAND)) {
+                if (OPERATIONAL_REQUESTS.accept(request, BridgeClock.elapsedRealtime(), () -> true)) RootAndroidTimerControl.submit(request);
+                return;
+            } else if (WorldClockSourceIpc.COMMAND.equals(command)) {
+                if (OPERATIONAL_REQUESTS.accept(request, BridgeClock.elapsedRealtime(), () -> true)) {
+                    try { RootWorldClockSource.publish(request); }
+                    finally { OPERATIONAL_REQUESTS.clockLocalConsumed(request); }
+                }
+                return;
+            }
             if (command.startsWith(NativeAutoUnlockWire.SEALED_PREFLIGHT)) {
                 topic = NativeAutoUnlockEnvelope.TOPIC;
                 type = NativeAutoUnlockEnvelope.PROTOBUF_TYPE;
@@ -202,6 +215,18 @@ class ProtocolHost {
                 topic = NativePairedUnlockStatus.TOPIC;
                 type = NativePairedUnlockStatus.REQUEST;
                 payload = NativePairedUnlockStatus.request();
+            } else if (command.startsWith(NativeAlarmIntentCodec.COMMAND)) {
+                topic = NativeAlarmIntentCodec.TOPIC;
+                type = NativeTimerIntentCodec.REQUEST_TYPE;
+                payload = NativeAlarmIntentCodec.commandPayload(request.id(), command);
+            } else if (command.startsWith(NativeTimerIntentCodec.COMMAND)) {
+                topic = NativeTimerIntentCodec.TOPIC;
+                type = NativeTimerIntentCodec.REQUEST_TYPE;
+                payload = NativeTimerIntentCodec.commandPayload(request.id(), command);
+            } else if (command.startsWith(NativeWorldClockCodec.COMMAND)) {
+                topic = IdsApplicationRoute.PREFERENCE_SYNC_SERVICE;
+                type = 0;
+                payload = NativeWorldClockCodec.commandPayload(command, System.currentTimeMillis());
             } else if (command.equals("REQUEST_REGISTRY")) {
                 topic = NanoRegistryPropertyCodec.CLASS_C_SERVICE;
                 type = NanoRegistryPropertyCodec.TYPE_PROPERTY_REQUEST;
