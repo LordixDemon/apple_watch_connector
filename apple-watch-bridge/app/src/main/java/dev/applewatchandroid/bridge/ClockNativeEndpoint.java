@@ -121,6 +121,7 @@ public final class ClockNativeEndpoint {
             var prefs =
                     owner.createDeviceProtectedStorageContext()
                             .getSharedPreferences(clockPackage + "_preferences", 0);
+            skipContentObservers();
             initializeDataModel(loader, owner, prefs);
             result = ClockNativeAlarms.execute(owner, loader, prefs, clockPackage, request);
         } catch (Throwable unavailable) {
@@ -137,6 +138,39 @@ public final class ClockNativeEndpoint {
             java.util.Arrays.fill(bytes, (byte) 0);
         }
         System.exit(result.success() ? 0 : 1);
+    }
+
+    /**
+     * DeskClock's AlarmModel constructor registers content observers. system_server rejects that
+     * from this helper ("Failed to find PID") because it is not an ActivityManager-tracked app
+     * process. The helper performs one operation and exits, so observers are never needed:
+     * route ContentResolver's IContentService through a proxy that skips observer registration
+     * and forwards every other call unchanged.
+     */
+    private static void skipContentObservers() throws Exception {
+        Class<?> service = Class.forName("android.content.IContentService");
+        java.lang.reflect.Method current =
+                android.content.ContentResolver.class.getDeclaredMethod("getContentService");
+        current.setAccessible(true);
+        Object real = current.invoke(null);
+        if (real == null) return;
+        Object proxy =
+                java.lang.reflect.Proxy.newProxyInstance(
+                        service.getClassLoader(),
+                        new Class<?>[] {service},
+                        (self, method, args) -> {
+                            String name = method.getName();
+                            if (name.equals("registerContentObserver")
+                                    || name.equals("unregisterContentObserver")) return null;
+                            try {
+                                return method.invoke(real, args);
+                            } catch (java.lang.reflect.InvocationTargetException failed) {
+                                throw failed.getCause();
+                            }
+                        });
+        Field cached = android.content.ContentResolver.class.getDeclaredField("sContentService");
+        cached.setAccessible(true);
+        cached.set(null, proxy);
     }
 
     private static void initializeDataModel(

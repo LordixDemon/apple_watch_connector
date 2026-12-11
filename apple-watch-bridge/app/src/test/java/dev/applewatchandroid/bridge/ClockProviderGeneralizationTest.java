@@ -66,4 +66,12 @@ public final class ClockProviderGeneralizationTest {
         assertEquals(0, row11[9]);
         assertEquals(0, row11[10]);
     }
+
+    @Test
+    public void allowedAuthorityAcceptsDeskClockWithoutDuplicateSetFailure() {
+        assertTrue(ClockProviderBroker.isAllowedAuthority("com.android.deskclock", "com.android.deskclock"));
+        assertTrue(ClockProviderBroker.isAllowedAuthority("com.android.deskclock", "settings"));
+        assertFalse(ClockProviderBroker.isAllowedAuthority("com.android.deskclock", "contacts"));
+        assertFalse(ClockProviderBroker.isAllowedAuthority("com.android.deskclock", null));
+    }
 }
