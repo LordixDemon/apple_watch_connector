@@ -68,6 +68,7 @@ final class WatchFeatures {
     'retryPendingNotifications' ||
     'requestNotificationAccess' => 'notificationRelay',
     'getCallsStatus' ||
+    'setCallsEnabled' ||
     'getContactsStatus' ||
     'setContactsEnabled' ||
     'syncContacts' ||

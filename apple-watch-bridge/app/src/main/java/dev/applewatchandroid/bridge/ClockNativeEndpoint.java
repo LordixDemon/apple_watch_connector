@@ -165,7 +165,8 @@ public final class ClockNativeEndpoint {
                             try {
                                 return method.invoke(real, args);
                             } catch (java.lang.reflect.InvocationTargetException failed) {
-                                throw failed.getCause();
+                                Throwable cause = failed.getCause();
+                                throw cause != null ? cause : failed;
                             }
                         });
         Field cached = android.content.ContentResolver.class.getDeclaredField("sContentService");
