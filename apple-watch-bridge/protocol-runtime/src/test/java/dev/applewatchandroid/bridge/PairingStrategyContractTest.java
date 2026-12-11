@@ -651,19 +651,15 @@ public final class PairingStrategyContractTest {
             }
             assertNotNull("Epoch must be decoded from BRIDGE_HEALTH_PEER_V1", epoch);
 
-            // 1. Poll initial UPDATE_QUERY, then UPDATE_ADD_CLIENT
+            // 1. Poll initial UPDATE_QUERY only (no unsolicited AddClient over IDS)
             try (var queryEnv = port.pollOperationalOutboundMessage()) {
                 assertNotNull(queryEnv);
                 assertEquals(SoftwareUpdateCodec.TOPIC, queryEnv.topic());
                 assertTrue(queryEnv.expectsPeerResponse());
                 assertEquals("QueryManagerState", SoftwareUpdateCodec.message(queryEnv.copyPayload()).get("MessageType"));
             }
-            try (var addClientEnv = port.pollOperationalOutboundMessage()) {
-                assertNotNull("AddClient registration must be queued after UPDATE_QUERY", addClientEnv);
-                assertEquals(SoftwareUpdateCodec.TOPIC, addClientEnv.topic());
-                assertFalse("AddClient is one-way", addClientEnv.expectsPeerResponse());
-                assertEquals("AddClient", SoftwareUpdateCodec.message(addClientEnv.copyPayload()).get("MessageType"));
-            }
+            assertNull("Must not queue unsolicited AddClient over legacy IDS",
+                    port.pollOperationalOutboundMessage());
 
             // 2. Queue UPDATE_SCAN, verify TX log, deliver AppAck, deliver correlated empty scan reply
             outbound.offer(new ProtocolHost.OutboundAppMessage(
@@ -722,6 +718,48 @@ public final class PairingStrategyContractTest {
                     4,
                     IdsSocketPairCodec.FLAG_HAS_TOPIC,
                     encryptedReply);
+
+            // 4. Queue manual Watch setting (preferencessync) and About (systemsettings) -> both routed on Legacy S2
+            byte[] settingPayload = WatchSettingsCodec.encode(
+                    new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.RIGHT_WRIST, true),
+                    System.currentTimeMillis());
+            outbound.offer(new ProtocolHost.OutboundAppMessage(
+                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, settingPayload, false));
+            String settingUuid;
+            try (var settingEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("Manual preferencessync setting must be routed on legacy S2", settingEnv);
+                assertEquals(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, settingEnv.topic());
+                assertFalse(settingEnv.isDataMessage());
+                assertEquals(0, settingEnv.protobufType());
+                assertFalse(settingEnv.expectsPeerResponse());
+                assertArrayEquals(settingPayload, settingEnv.copyPayload());
+                settingUuid = settingEnv.messageUuid();
+            }
+            port.deliverOperationalAppAck(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, settingUuid);
+            port.deliverOperationalInboundMessage(
+                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                    false,
+                    0,
+                    false,
+                    null,
+                    UUID.randomUUID().toString(),
+                    5,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    settingPayload);
+
+            outbound.offer(new ProtocolHost.OutboundAppMessage(
+                    NanoSystemSettingsDiagnostics.TOPIC,
+                    NanoSystemSettingsDiagnostics.ABOUT_REQUEST,
+                    new byte[0],
+                    false));
+            String aboutUuid;
+            try (var aboutEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("Device About request must be routed on legacy S2", aboutEnv);
+                assertEquals(NanoSystemSettingsDiagnostics.TOPIC, aboutEnv.topic());
+                assertEquals(NanoSystemSettingsDiagnostics.ABOUT_REQUEST, aboutEnv.protobufType());
+                aboutUuid = aboutEnv.messageUuid();
+            }
+            port.deliverOperationalAppAck(NanoSystemSettingsDiagnostics.TOPIC, aboutUuid);
             port.publishOperationalIdsDown();
 
             String allLogs;
@@ -738,6 +776,16 @@ public final class PairingStrategyContractTest {
                     allLogs.contains("HEALTH SEND IDS queued (legacy S2):"));
             assertTrue("Health outbound must emit status IPC receipt",
                     allLogs.contains(HealthOutboundIpcCodec.STATUS_PREFIX));
+            assertTrue("Watch setting outbound must log WATCH SETTINGS TX (legacy S2)",
+                    allLogs.contains("WATCH SETTINGS TX (legacy S2):"));
+            assertTrue("Watch setting AppAck must log WATCH SETTINGS APP ACK RX (legacy S2)",
+                    allLogs.contains("WATCH SETTINGS APP ACK RX (legacy S2):"));
+            assertTrue("Inbound Watch setting must emit BRIDGE_APPLICATION_V1",
+                    allLogs.contains(BridgeApplicationEventCodec.PREFIX));
+            assertTrue("About outbound must log NSS ABOUT TX (legacy S2)",
+                    allLogs.contains("NSS ABOUT TX (legacy S2):"));
+            assertTrue("About AppAck must log NSS APP ACK RX (legacy S2)",
+                    allLogs.contains("NSS APP ACK RX (legacy S2):"));
             assertTrue("Health AppAck must emit HEALTH SEND APP ACK RX (legacy S2)",
                     allLogs.contains("HEALTH SEND APP ACK RX (legacy S2):"));
             assertTrue("Inbound Health frame must emit BRIDGE_HEALTH_DATA_V1",

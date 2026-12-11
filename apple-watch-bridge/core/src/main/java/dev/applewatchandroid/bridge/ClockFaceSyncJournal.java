@@ -70,7 +70,7 @@ final class ClockFaceSyncJournal {
                 output.getFD().sync();
             }
             // Require atomic replacement; a weaker move must not receive an ACK.
-            Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE);
+            DurableFileIo.atomicMove(temporary, destination, false);
             syncDirectory();
             return new Receipt(false, changes, request.length);
         } finally { Files.deleteIfExists(temporary); }
@@ -88,9 +88,7 @@ final class ClockFaceSyncJournal {
     }
 
     private void syncDirectory() throws IOException {
-        try (FileChannel parent = FileChannel.open(directory, StandardOpenOption.READ)) {
-            parent.force(true);
-        }
+        DurableFileIo.syncDirectory(directory);
     }
 
     Path recordPath(String digest) {
@@ -126,8 +124,8 @@ final class ClockFaceSyncJournal {
                 output.write(bytes);
                 output.getFD().sync();
             }
-            Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            try (FileChannel channel = FileChannel.open(parent, StandardOpenOption.READ)) { channel.force(true); }
+            DurableFileIo.atomicMove(temporary, destination, true);
+            DurableFileIo.syncDirectory(parent);
         } finally { Files.deleteIfExists(temporary); }
     }
 

@@ -7,7 +7,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Locale;
 import java.util.Set;
 
@@ -31,8 +30,7 @@ final class NrOutgoingWireCapture {
         }
         this.maxFrames = maxFrames;
         this.maxBytes = maxBytes;
-        directory = Files.createTempDirectory(parent, "apple-watch-bridge-nr-",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        directory = DurableFileIo.createPrivateTempDirectory(parent, "apple-watch-bridge-nr-");
         createFile(directory.resolve("manifest.tsv"),
                 "index\tkind\ttopic\ttype\tresponse\tbytes\tfile\tunixMillis\n".getBytes(StandardCharsets.UTF_8));
     }
@@ -72,9 +70,8 @@ final class NrOutgoingWireCapture {
     }
 
     private static void createFile(Path path, byte[] content) throws IOException {
-        try (SeekableByteChannel channel = Files.newByteChannel(path,
-                Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
+        try (SeekableByteChannel channel = DurableFileIo.newPrivateByteChannel(
+                path, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
             ByteBuffer data = ByteBuffer.wrap(content);
             while (data.hasRemaining()) channel.write(data);
         }

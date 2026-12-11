@@ -24,9 +24,8 @@ final class HealthPeerIdentityStore {
                 while(buffer.hasRemaining()) out.write(buffer);
                 out.force(true);
             }
-            Files.move(temporary,directory.resolve(pair+".public"),StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING); temporary=null;
-            try(var parent=FileChannel.open(directory,StandardOpenOption.READ)) { parent.force(true); }
+            DurableFileIo.atomicMove(temporary,directory.resolve(pair+".public"),true); temporary=null;
+            DurableFileIo.syncDirectory(directory);
         } finally { if(temporary!=null) Files.deleteIfExists(temporary); Arrays.fill(bytes,(byte)0); }
     }
     synchronized byte[] read(UUID pair, UUID local, UUID peer) throws IOException {

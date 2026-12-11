@@ -3324,6 +3324,154 @@ public final class IdsUtunSessionTest {
             assertNotNull(rxAddClient);
             assertTrue((rxAddClient.flags & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) != 0);
             assertEquals(0, rxAddClient.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE);
+
+            // 5. Send systemsettings About request (pbType=5) -> Watch plaintext OTR AckMessage logs seq and emits ALLOY_TRANSPORT_ACK_RX
+            String aboutUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            List<byte[]> aboutTxWire;
+            try (IdsUtunSession.StepResult tx = session.sendApplicationProtobuf(
+                    NanoSystemSettingsDiagnostics.TOPIC,
+                    NanoSystemSettingsDiagnostics.ABOUT_REQUEST,
+                    false,
+                    new byte[0],
+                    aboutUuid,
+                    true,
+                    1320L)) {
+                aboutTxWire = tx.outboundPayloads();
+                assertTrue(tx.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                        && e.summary().contains("topic=" + NanoSystemSettingsDiagnostics.TOPIC)
+                        && e.summary().contains("corr=" + aboutUuid.substring(0, 8))));
+            }
+            List<IdsSocketPairCodec.Message> watchRxAbout = decodeSocketPairFromWire(watchUrgent, watchDataDec, aboutTxWire);
+            IdsSocketPairCodec.ProtobufMessage rxAbout = watchRxAbout.stream()
+                    .filter(m -> m instanceof IdsSocketPairCodec.ProtobufMessage)
+                    .map(m -> (IdsSocketPairCodec.ProtobufMessage) m)
+                    .filter(p -> aboutUuid.equals(p.messageUuid))
+                    .findFirst()
+                    .orElse(null);
+            assertNotNull(rxAbout);
+            byte[] ackInner = IdsSocketPairCodec.encodeAck(rxAbout.sequence, false);
+            byte[] otrAck = new byte[5 + 8 + ackInner.length];
+            int otrBodyLen = 8 + ackInner.length;
+            otrAck[0] = 0x18;
+            otrAck[1] = (byte) ((otrBodyLen >>> 24) & 0xFF);
+            otrAck[2] = (byte) ((otrBodyLen >>> 16) & 0xFF);
+            otrAck[3] = (byte) ((otrBodyLen >>> 8) & 0xFF);
+            otrAck[4] = (byte) (otrBodyLen & 0xFF);
+            otrAck[5] = 0x01; // version=1, enc=false
+            otrAck[6] = (byte) (0x00 | (3 << 6)); // Class A, prio=300
+            System.arraycopy(ackInner, 0, otrAck, 13, ackInner.length);
+            List<IdsUtunSession.Event> transportAckEvents = new ArrayList<>();
+            for (byte[] seg : watchUrgent.send(otrAck)) {
+                try (IdsUtunSession.StepResult rxStep = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1340L)) {
+                    transportAckEvents.addAll(rxStep.events());
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, rxStep.outboundPayloads());
+                }
+            }
+            assertTrue("SOCKETPAIR_OTR_RX must include acknowledged sequence number",
+                    transportAckEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.SOCKETPAIR_OTR_RX
+                            && e.summary().contains("SocketPair(0x01/AckMessage seq=" + rxAbout.sequence + ")")));
+            assertTrue("Operational AckMessage must emit correlated ALLOY_TRANSPORT_ACK_RX",
+                    transportAckEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_TRANSPORT_ACK_RX
+                            && e.summary().contains("seq=" + rxAbout.sequence)
+                            && e.summary().contains("topic=" + NanoSystemSettingsDiagnostics.TOPIC)
+                            && e.summary().contains("corr=" + aboutUuid.substring(0, 8))));
+
+            // 6. Send one-way preferencessync Watch setting -> requests AppAck, correlates AppAck cleanly, and forwards inbound preferencessync
+            byte[] settingsPayload = WatchSettingsCodec.encode(
+                    new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.RIGHT_WRIST, true),
+                    1_760_000_000_000L);
+            String settingsUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            List<byte[]> settingsTxWire;
+            try (IdsUtunSession.StepResult tx = session.sendApplicationProtobuf(
+                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                    0,
+                    false,
+                    settingsPayload,
+                    settingsUuid,
+                    false,
+                    1360L)) {
+                settingsTxWire = tx.outboundPayloads();
+                assertTrue(tx.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                        && e.summary().contains("topic=" + IdsApplicationRoute.PREFERENCE_SYNC_SERVICE)
+                        && e.summary().contains("protClass=D")));
+            }
+            List<IdsSocketPairCodec.Message> watchRxSettings = decodeSocketPairFromWire(watchUrgent, watchDataDec, settingsTxWire);
+            IdsSocketPairCodec.ProtobufMessage rxSettings = null;
+            for (IdsSocketPairCodec.Message m : watchRxSettings) {
+                if (m instanceof IdsSocketPairCodec.ProtobufMessage pb && settingsUuid.equals(pb.messageUuid)) {
+                    rxSettings = pb;
+                    break;
+                }
+                if (m instanceof IdsSocketPairCodec.UnknownMessage unk && unk.command == 0x18) {
+                    byte[] body = unk.copyBody();
+                    if (body.length > 8) {
+                        assertEquals("preferencessync OTR envelope must carry protClass=D(2)", 2, body[1] & 0x03);
+                        IdsSocketPairCodec.Message inner = IdsSocketPairCodec.decode(
+                                Arrays.copyOfRange(body, 8, body.length));
+                        if (inner instanceof IdsSocketPairCodec.ProtobufMessage pb
+                                && settingsUuid.equals(pb.messageUuid)) {
+                            rxSettings = pb;
+                            break;
+                        }
+                    }
+                }
+            }
+            assertNotNull(rxSettings);
+            assertTrue("One-way preferencessync must set FLAG_WANTS_APP_ACK",
+                    (rxSettings.flags & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) != 0);
+            assertEquals(0, rxSettings.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE);
+
+            IdsSocketPairCodec.AppAckMessage settingsAck = new IdsSocketPairCodec.AppAckMessage(
+                    85L, rxSettings.streamId, settingsUuid, IdsApplicationRoute.PREFERENCE_SYNC_SERVICE);
+            byte[] settingsAckWire = IdsSocketPairCodec.encodeAppAck(settingsAck);
+            settingsAck.destroy();
+            List<IdsUtunSession.Event> settingsAckEvents = new ArrayList<>();
+            for (byte[] seg : watchUrgent.send(settingsAckWire)) {
+                try (IdsUtunSession.StepResult rxStep = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1380L)) {
+                    settingsAckEvents.addAll(rxStep.events());
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, rxStep.outboundPayloads());
+                }
+            }
+            assertTrue("preferencessync AppAck must emit ALLOY_APP_ACK_RX",
+                    settingsAckEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_APP_ACK_RX
+                            && e.summary().contains(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE)
+                            && e.summary().contains("corr=" + settingsUuid.substring(0, 8))));
+            assertFalse("Operational preferencessync AppAck must not emit spurious STAGE3_PAIRED_SYNC_RX",
+                    settingsAckEvents.stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.STAGE3_PAIRED_SYNC_RX));
+            IdsUtunSession.InboundAppAck polledSettingsAck = session.pollInboundAppAck();
+            assertNotNull(polledSettingsAck);
+            assertEquals(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, polledSettingsAck.topic());
+            assertEquals(settingsUuid, polledSettingsAck.peerResponseIdentifier());
+
+            IdsSocketPairCodec.ProtobufMessage watchSettingsReport = new IdsSocketPairCodec.ProtobufMessage(
+                    86L,
+                    rxSettings.streamId,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                    0,
+                    false,
+                    settingsPayload,
+                    null);
+            byte[] watchSettingsWire = IdsSocketPairCodec.encodeProtobuf(watchSettingsReport);
+            watchSettingsReport.destroy();
+            for (byte[] seg : watchUrgent.send(watchSettingsWire)) {
+                try (IdsUtunSession.StepResult rxStep = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1400L)) {
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, rxStep.outboundPayloads());
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage inSettings = session.pollInboundAppMessage()) {
+                assertNotNull("Inbound preferencessync report must be forwarded to operational host", inSettings);
+                assertFalse(inSettings.isDataMessage());
+                assertEquals(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, inSettings.topic());
+                assertEquals(0, inSettings.protobufType());
+                assertFalse(inSettings.isResponse());
+                assertArrayEquals(settingsPayload, inSettings.copyPayload());
+            }
         }
     }
 

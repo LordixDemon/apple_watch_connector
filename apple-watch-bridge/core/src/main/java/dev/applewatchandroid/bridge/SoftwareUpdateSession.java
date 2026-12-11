@@ -197,13 +197,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
             if (parent != null) Files.createDirectories(parent);
             if (Files.isSymbolicLink(target) || Files.isSymbolicLink(temp)) return;
             Files.write(temp, descriptor.licenseTerms().getBytes(StandardCharsets.UTF_8));
-            try {
-                Files.move(temp, target,
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            } catch (java.nio.file.AtomicMoveNotSupportedException fallback) {
-                Files.move(temp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            }
+            DurableFileIo.atomicMove(temp, target, true);
         } catch (IOException unavailable) {
             try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
             /* Without the text the app offers no Agree button. */
@@ -256,7 +250,8 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 while (bytes.hasRemaining()) channel.write(bytes);
                 channel.force(true);
             }
-            Files.move(temporary, checkpoint, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            DurableFileIo.atomicMove(temporary, checkpoint, true);
+            DurableFileIo.syncDirectory(checkpoint.getParent());
         } finally { Files.deleteIfExists(temporary); }
     }
     @Override public void close() {

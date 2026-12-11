@@ -123,8 +123,8 @@ final class HealthChangesSessionStore {
                 for(byte[] part:new byte[][]{body,digest}) { var buffer=ByteBuffer.wrap(part);while(buffer.hasRemaining())channel.write(buffer); }
                 channel.force(true);
             }
-            Files.move(temporary,directory.resolve(state.pair+".changes"),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-            temporary=null;try(var parent=FileChannel.open(directory,StandardOpenOption.READ)) { parent.force(true); }
+            DurableFileIo.atomicMove(temporary,directory.resolve(state.pair+".changes"),true);
+            temporary=null;DurableFileIo.syncDirectory(directory);
         } finally { if(temporary!=null)Files.deleteIfExists(temporary);wipe(body);wipe(digest); }
     }
     private static byte[] sha(byte[] bytes) throws IOException {

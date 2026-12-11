@@ -57,8 +57,8 @@ final class HealthInboundJournal {
                 while (bytes.hasRemaining()) out.write(bytes);
                 out.force(true);
             }
-            Files.move(temporary,target,StandardCopyOption.ATOMIC_MOVE); temporary = null;
-            try (FileChannel parent = FileChannel.open(directory,StandardOpenOption.READ)) { parent.force(true); }
+            DurableFileIo.atomicMove(temporary, target, false); temporary = null;
+            DurableFileIo.syncDirectory(directory);
             return Outcome.STAGED_ENCRYPTED;
         } finally { if (temporary != null) Files.deleteIfExists(temporary); wipe(record); }
     }

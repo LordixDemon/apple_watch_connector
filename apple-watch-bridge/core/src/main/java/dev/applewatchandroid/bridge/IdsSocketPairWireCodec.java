@@ -581,13 +581,10 @@ final class IdsSocketPairWireCodec {
         try {
             java.nio.file.Path dir = PairedSyncResourceStore.directory.toPath().resolve("wire-samples");
             java.nio.file.Files.createDirectories(PairedSyncResourceStore.directory.toPath());
-            if (!java.nio.file.Files.exists(dir)) java.nio.file.Files.createDirectory(dir,
-                    java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
-                            java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+            if (!java.nio.file.Files.exists(dir)) DurableFileIo.createPrivateDirectory(dir);
             java.nio.file.Path file = dir.resolve(uuid + "-first-unusual.frame");
             if (java.nio.file.Files.exists(file)) return;
-            java.nio.file.Files.createFile(file, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
-                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+            DurableFileIo.createPrivateFile(file);
             byte[] frame = ByteBuffer.allocate(IdsSocketPairCodec.HEADER_LENGTH + body.length)
                     .put((byte) command).putInt(body.length).put(body).array();
             try { java.nio.file.Files.write(file, frame); } finally { wipe(frame); }

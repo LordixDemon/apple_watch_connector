@@ -4,10 +4,8 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -72,12 +70,10 @@ final class SysdiagnoseArchiveInventory {
             boolean empty = items.size() == 1 && first instanceof Map<?, ?> object
                     && "NSNull".equals(className(objects, object));
             if (!empty && (correlation == null || !pending.contains(correlation))) return null;
-            Path directory = Files.createTempDirectory(parent, "apple-watch-bridge-sysdiagnose-",
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            Path directory = DurableFileIo.createPrivateTempDirectory(parent, "apple-watch-bridge-sysdiagnose-");
             Path file = directory.resolve("inventory.bplist");
-            try (SeekableByteChannel channel = Files.newByteChannel(file,
-                    Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))) {
+            try (SeekableByteChannel channel = DurableFileIo.newPrivateByteChannel(
+                    file, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE))) {
                 ByteBuffer data = ByteBuffer.wrap(payload);
                 while (data.hasRemaining()) channel.write(data);
             }

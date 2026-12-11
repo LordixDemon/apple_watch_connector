@@ -193,15 +193,9 @@ final class HealthSyncAnchorStore {
                 while (buf.hasRemaining()) ch.write(buf);
                 ch.force(true);
             }
-            try {
-                Files.move(tmp, dst, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException fallback) {
-                Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING);
-            }
+            DurableFileIo.atomicMove(tmp, dst, true);
             tmp = null;
-            try (FileChannel parent = FileChannel.open(directory, StandardOpenOption.READ)) {
-                parent.force(true);
-            } catch (IOException ignored) { }
+            DurableFileIo.syncDirectory(directory);
         } finally {
             if (tmp != null) {
                 try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }

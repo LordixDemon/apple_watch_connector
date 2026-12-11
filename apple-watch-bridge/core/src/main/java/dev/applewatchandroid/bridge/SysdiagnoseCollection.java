@@ -3,7 +3,6 @@ package dev.applewatchandroid.bridge;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 
 /** Watch7,5 23S303 SDStart sets requestSource=4, idsCase=5 and creates a tarball.
  * Only an explicit caller can start collection. No stop/reset/erase requests. */
@@ -42,10 +41,8 @@ final class SysdiagnoseCollection {
         if (payload == null || payload.length > SysdiagnoseArchiveInventory.MAX_BYTES) {
             throw new IllegalArgumentException("Sysdiagnose status exceeds limit");
         }
-        Path dir = Files.createTempDirectory(parent, "apple-watch-bridge-sysdiagnose-status-",
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
-        Path file = Files.createFile(dir.resolve("type-" + type + ".bin"),
-                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        Path dir = DurableFileIo.createPrivateTempDirectory(parent, "apple-watch-bridge-sysdiagnose-status-");
+        Path file = DurableFileIo.createPrivateFile(dir.resolve("type-" + type + ".bin"));
         Files.write(file, payload);
         return file;
     }

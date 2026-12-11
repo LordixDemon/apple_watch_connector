@@ -335,13 +335,6 @@ final class HalHciTransportAdapter implements HciTransport {
                                     0,
                                     SoftwareUpdateSession.QUERY_COMMAND.getBytes(StandardCharsets.US_ASCII),
                                     true));
-                    ProtocolHost.offerOutbound(
-                            session.outboundAppMessages,
-                            new ProtocolHost.OutboundAppMessage(
-                                    SoftwareUpdateCodec.TOPIC,
-                                    0,
-                                    SoftwareUpdateSession.ADD_CLIENT_COMMAND.getBytes(StandardCharsets.US_ASCII),
-                                    true));
                 } catch (IOException | IllegalArgumentException unavailable) {
                     ProtocolHost.log("SOFTWARE UPDATE unavailable: authenticated system version/checkpoint required.");
                 }
@@ -552,11 +545,43 @@ final class HalHciTransportAdapter implements HciTransport {
                                         messageUuid,
                                         NanoSystemSettingsDiagnostics.ABOUT_RESPONSE);
                             }
+                            ProtocolHost.log(String.format(
+                                    Locale.US,
+                                    "NSS ABOUT TX (legacy S2): pbType=%d bytes=%d corr=%s; values logged=false.",
+                                    msg.protobufType,
+                                    msg.payload == null ? 0 : msg.payload.length,
+                                    messageUuid.substring(0, 8)));
                             return new OperationalAppEnvelope(
                                     NanoSystemSettingsDiagnostics.TOPIC,
                                     false,
                                     msg.protobufType,
                                     true,
+                                    messageUuid,
+                                    msg.payload);
+                        }
+                        if (!msg.dataFrame
+                                && IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(msg.topic)
+                                && msg.payload != null
+                                && msg.payload.length > 0) {
+                            String messageUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+                            if (msg.request != null) {
+                                ProtocolHost.OPERATIONAL_REQUESTS.idsQueued(
+                                        msg.request,
+                                        IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                                        messageUuid,
+                                        OperationalRequestTracker.TERMINAL_AT_APP_ACK);
+                            }
+                            ProtocolHost.log(String.format(
+                                    Locale.US,
+                                    "WATCH SETTINGS TX (legacy S2): pbType=%d bytes=%d corr=%s; values logged=false.",
+                                    msg.protobufType,
+                                    msg.payload.length,
+                                    messageUuid.substring(0, 8)));
+                            return new OperationalAppEnvelope(
+                                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                                    false,
+                                    msg.protobufType,
+                                    false,
                                     messageUuid,
                                     msg.payload);
                         }
@@ -717,6 +742,22 @@ final class HalHciTransportAdapter implements HciTransport {
                     }
                     return;
                 }
+                if (!isDataMessage && IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic)
+                        && protobufType == 0 && !response) {
+                    byte[] appFrame = null;
+                    try (var appEvent = new BridgeApplicationEventCodec.Event(
+                            topic, protobufType, false, payload)) {
+                        appFrame = BridgeApplicationEventCodec.encode(appEvent);
+                        System.out.println(BridgeApplicationEventCodec.PREFIX
+                                + BridgeBase64.encodeToString(appFrame, BridgeBase64.NO_WRAP));
+                        System.out.flush();
+                    } catch (IllegalArgumentException ignored) {
+                        ProtocolHost.log("[EXPERIMENTAL LEGACY] Watch settings event rejected; payload logged=false.");
+                    } finally {
+                        HalTransportSession.wipe(appFrame);
+                    }
+                    return;
+                }
                 if (!isDataMessage && IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)) {
                     ProtocolHost.OPERATIONAL_REQUESTS.appResponse(
                             topic,
@@ -738,6 +779,16 @@ final class HalHciTransportAdapter implements HciTransport {
                 if (SoftwareUpdateCodec.TOPIC.equals(topic)) {
                     String corr = normalized.length() >= 8 ? normalized.substring(0, 8) : normalized;
                     ProtocolHost.log("SOFTWARE UPDATE APP ACK RX (legacy S2): corr=" + corr + ".");
+                    return;
+                }
+                if (NanoSystemSettingsDiagnostics.TOPIC.equals(topic)) {
+                    String corr = normalized.length() >= 8 ? normalized.substring(0, 8) : normalized;
+                    ProtocolHost.log("NSS APP ACK RX (legacy S2): corr=" + corr + ".");
+                    return;
+                }
+                if (IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic)) {
+                    String corr = normalized.length() >= 8 ? normalized.substring(0, 8) : normalized;
+                    ProtocolHost.log("WATCH SETTINGS APP ACK RX (legacy S2): corr=" + corr + ".");
                     return;
                 }
                 if (topic.startsWith("com.apple.private.alloy.health.sync")) {

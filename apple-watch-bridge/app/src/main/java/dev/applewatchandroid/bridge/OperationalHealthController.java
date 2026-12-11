@@ -416,12 +416,9 @@ final class OperationalHealthController implements AutoCloseable {
                 while (buffer.hasRemaining()) channel.write(buffer);
                 channel.force(true);
             }
-            java.nio.file.Files.move(temporary, directory.resolve(owner.pair + ".public"),
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            DurableFileIo.atomicMove(temporary, directory.resolve(owner.pair + ".public"), true);
             temporary = null;
-            try (var channel = java.nio.channels.FileChannel.open(directory, java.nio.file.StandardOpenOption.READ)) {
-                channel.force(true);
-            }
+            DurableFileIo.syncDirectory(directory);
             log("HEALTH registry observation retained: product=" + observation.product() + " build=" + observation.build()
                     + " nativePairingPresent=" + (observation.nativePairing() != null) + "; no Health identity adopted.");
             healthRegistryObservation = observation;

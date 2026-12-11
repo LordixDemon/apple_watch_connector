@@ -10,7 +10,6 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
@@ -94,8 +93,7 @@ final class IdsResourceTransferStore {
                 throw new IllegalArgumentException("Resource chunk exceeds declared file");
             }
             Files.createDirectories(parent);
-            if (!Files.exists(directory)) Files.createDirectory(directory,
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            if (!Files.exists(directory)) DurableFileIo.createPrivateDirectory(directory);
             if (initial) {
                 if (Files.exists(metadata)) {
                     try (DataInputStream input = new DataInputStream(Files.newInputStream(metadata))) {
@@ -105,8 +103,7 @@ final class IdsResourceTransferStore {
                     }
                 } else {
                     if (offset != 0) throw new IllegalArgumentException("Initial resource offset is not zero");
-                    Files.createFile(metadata, PosixFilePermissions.asFileAttribute(
-                            PosixFilePermissions.fromString("rw-------")));
+                    DurableFileIo.createPrivateFile(metadata);
                     try (DataOutputStream output = new DataOutputStream(Files.newOutputStream(metadata))) {
                         output.writeLong(total);
                         output.writeUTF(name);
@@ -115,8 +112,7 @@ final class IdsResourceTransferStore {
                 }
             }
             Path target = Files.exists(complete) ? complete : partial;
-            if (!Files.exists(target)) Files.createFile(target, PosixFilePermissions.asFileAttribute(
-                    PosixFilePermissions.fromString("rw-------")));
+            if (!Files.exists(target)) DurableFileIo.createPrivateFile(target);
             int written = 0;
             long received;
             try (RandomAccessFile file = new RandomAccessFile(target.toFile(), "rw")) {
