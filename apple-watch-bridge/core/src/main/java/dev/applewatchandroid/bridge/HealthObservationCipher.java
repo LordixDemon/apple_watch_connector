@@ -26,10 +26,24 @@ final class HealthObservationCipher {
             return out.toString();
         } finally { Arrays.fill(hash,(byte)0); }
     }
+    private static final java.util.Set<String> KINDS=java.util.Set.of("SOURCE","DEVICE","DEFAULTS","PROTECTED_DEFAULTS",
+            "CATEGORY","QUANTITY","WORKOUT","ACTIVITY_CACHE","ROUTE","ECG","DELETED");
+    /**
+     * Exactly 64 lowercase hex characters, equivalent to {@code token.matches("[0-9a-f]{64}")}.
+     * Hot path: called for every row sealed, opened or read, so it must not compile a regex per call.
+     */
+    static boolean isIndexToken(String token) {
+        if(token==null || token.length()!=64)return false;
+        for(int i=0;i<64;i++) {
+            char c=token.charAt(i);
+            if((c<'0' || c>'9') && (c<'a' || c>'f'))return false;
+        }
+        return true;
+    }
     static byte[] aad(String scope,String kind,String object,String variant) {
-        for(String token:new String[]{scope,object,variant})
-            if(token==null || !token.matches("[0-9a-f]{64}"))throw new IllegalArgumentException("Invalid Health observation index");
-        if(kind==null || !kind.matches("SOURCE|DEVICE|DEFAULTS|PROTECTED_DEFAULTS|CATEGORY|QUANTITY|WORKOUT|ACTIVITY_CACHE|ROUTE|ECG|DELETED"))
+        if(!isIndexToken(scope) || !isIndexToken(object) || !isIndexToken(variant))
+            throw new IllegalArgumentException("Invalid Health observation index");
+        if(kind==null || !KINDS.contains(kind))
             throw new IllegalArgumentException("Invalid Health observation kind");
         return ("AWHealthObserved1\n"+scope+"\n"+kind+"\n"+object+"\n"+variant).getBytes(StandardCharsets.US_ASCII);
     }
