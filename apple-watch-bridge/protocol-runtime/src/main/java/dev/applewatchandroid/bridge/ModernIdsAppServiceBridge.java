@@ -121,7 +121,8 @@ final class ModernIdsAppServiceBridge {
                 }
                 if (msg.request != null && !OPERATIONAL_REQUESTS.canSend(msg.request, BridgeClock.elapsedRealtime())) continue;
                 if (msg.request != null && NowPlayingCodec.TOPIC.equals(msg.topic)) {
-                    if (!runner.operationalSnapshotPublished || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
+                    if (!runner.operationalSnapshotPublished || session.activePairingSessionRecord == null
+                            || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
                         throw new IllegalArgumentException("Media outside active transport");
                     if (runner.nowPlaying == null) {
                         runner.nowPlaying = new NowPlayingSession(UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
@@ -136,7 +137,8 @@ final class ModernIdsAppServiceBridge {
                     continue;
                 }
                 if (msg.request != null && AppSyncConduitCodec.TOPIC.equals(msg.topic)) {
-                    if (!runner.operationalSnapshotPublished || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
+                    if (!runner.operationalSnapshotPublished || session.operationalPairingId == null
+                            || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
                         throw new IllegalArgumentException("Counterpart catalog outside active transport");
                     if (WeatherCompanionCatalog.COMMAND.equals(msg.request.command())) {
                         runner.counterpartCatalog = new WeatherCompanionCatalog(UUID.fromString(session.operationalPairingId));

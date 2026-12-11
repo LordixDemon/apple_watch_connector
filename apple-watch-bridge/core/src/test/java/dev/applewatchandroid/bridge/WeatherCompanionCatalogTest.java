@@ -47,7 +47,7 @@ public final class WeatherCompanionCatalogTest {
         assertEquals(List.of("com.apple.shortcuts.watch"), shortcuts.get("counterpartIdentifiers"));
         var events = receive(catalog, Map.of("T", 25L));
         Map<?, ?> history = (Map<?, ?>) AppleBinaryPropertyList.decode(events.reply());
-        assertEquals(26L, history.get("T"));assertEquals(3L, history.get("DBS"));
+        assertEquals(26L, history.get("T"));assertEquals(2L, history.get("DBS"));
         assertEquals(List.of(Map.of("R", 0L, "B", "com.apple.compass", "S", 2L),
                 Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L)), history.get("AE"));
         assertFalse(events.confirmed());
@@ -90,7 +90,9 @@ public final class WeatherCompanionCatalogTest {
         var expected = List.of(Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L));
         byte[] first = receive(catalog, Map.of("T", 25L)).reply();
         assertArrayEquals(first, receive(catalog, Map.of("T", 25L)).reply());
-        assertEquals(expected, ((Map<?, ?>) AppleBinaryPropertyList.decode(first)).get("AE"));
+        var shortcutsOnly = (Map<?, ?>) AppleBinaryPropertyList.decode(first);
+        assertEquals(3L, shortcutsOnly.get("DBS"));
+        assertEquals(expected, shortcutsOnly.get("AE"));
         assertTrue(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 3L)).confirmed());
         assertTrue(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 2L)).confirmed());
         var caughtUp = (Map<?, ?>) AppleBinaryPropertyList.decode(receive(catalog, Map.of("T", 25L)).reply());

@@ -53,8 +53,11 @@ final class WeatherCompanionCatalog {
                     throw new IllegalArgumentException("Unsupported counterpart app-info request");
                 }
                 responseType = 24;
-                reply = Map.of("T", 24L, "DBU", database, "DBS", SEQUENCE, "IL",
-                        bundles.stream().map(id -> counterpart((String) id)).toList());
+                var infoList = new java.util.ArrayList<Map<String, Object>>(bundles.size());
+                for (Object id : bundles) {
+                    infoList.add(counterpart((String) id));
+                }
+                reply = Map.of("T", 24L, "DBU", database, "DBS", SEQUENCE, "IL", infoList);
             } else if (type == 25) {
                 responseType = 26;
                 // 21S71 ACXAppEventRecord: R=0 install, B=bundle ID, S=sequence.
@@ -62,7 +65,9 @@ final class WeatherCompanionCatalog {
                 var events = new java.util.ArrayList<Map<String, Object>>();
                 if (acknowledgedSequence < 2) events.add(Map.of("R", 0L, "B", COMPASS_PHONE_APP, "S", 2L));
                 if (acknowledgedSequence < 3) events.add(Map.of("R", 0L, "B", SHORTCUTS_PHONE_APP, "S", 3L));
-                reply = Map.of("T", 26L, "DBU", database, "DBS", events.isEmpty() ? SEQUENCE + 1 : SEQUENCE,
+                // appconduitd checks DBS (startingSequenceNumber) <= lastSequenceNumber + 1.
+                long startingSequence = events.isEmpty() ? SEQUENCE + 1 : (Long) events.get(0).get("S");
+                reply = Map.of("T", 26L, "DBU", database, "DBS", startingSequence,
                         "AE", events);
             } else if (type == 27) {
                 if (!(message.get("DBU") instanceof String peerDatabase)
