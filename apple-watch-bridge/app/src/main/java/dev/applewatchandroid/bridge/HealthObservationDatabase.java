@@ -261,12 +261,28 @@ final class HealthObservationDatabase {
 
     void clearExportPending(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity,
                             long watermark) throws Exception {
-        if (watermark == 0) return;
+        clearExportPending(pair, local, peer, identity, watermark,
+                java.util.Set.of("QUANTITY", "CATEGORY", "WORKOUT", "ROUTE", "DELETED"));
+    }
+
+    void clearExportPending(UUID pair, UUID local, UUID peer, NativeHealthSyncCodec.Identity identity,
+                            long watermark, java.util.Set<String> allowedKinds) throws Exception {
+        if (watermark == 0 || allowedKinds == null || allowedKinds.isEmpty()) return;
         synchronized (LOCK) {
             byte[] scopeBytes = scope(pair, local, peer, identity);
             try (var db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READWRITE)) {
                 String scope = keys(true).token("scope-v1".getBytes(StandardCharsets.US_ASCII), scopeBytes);
-                db.delete("export_pending", "scope=? AND seq<=?", new String[]{scope, Long.toString(watermark)});
+                var placeholders = new StringBuilder();
+                var args = new String[2 + allowedKinds.size()];
+                args[0] = scope;
+                args[1] = Long.toString(watermark);
+                int idx = 0;
+                for (String kind : allowedKinds) {
+                    if (idx > 0) placeholders.append(',');
+                    placeholders.append('?');
+                    args[2 + idx++] = kind;
+                }
+                db.delete("export_pending", "scope=? AND seq<=? AND kind IN (" + placeholders + ")", args);
             } finally { wipe(scopeBytes); }
         }
     }

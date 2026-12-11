@@ -42,6 +42,15 @@ public final class HealthHistoryBackfillTest {
         assertFalse(history.active(new UUID(0, 5), LOCAL, PEER));
     }
 
+    @Test public void statusOnlyCompletionClearsActiveReplayWithoutAdvancingLiveAnchors() throws Exception {
+        var history = new HealthHistoryBackfill(directory.getRoot().toPath());
+        assertFalse(history.complete(PAIR, LOCAL, PEER));
+        assertTrue(history.start(PAIR, LOCAL, PEER, Map.of(4L, 40L)));
+        assertTrue(history.active(PAIR, LOCAL, PEER));
+        assertTrue(history.complete(PAIR, LOCAL, PEER));
+        assertFalse(history.active(PAIR, LOCAL, PEER));
+    }
+
     private static HealthHistoryBackfill.Progress advance(HealthHistoryBackfill backfill, String wire) throws Exception {
         try (var page = NativeHealthChangesCodec.decode(NativeHealthChangesCodec.Schema.CHANGE_SET,
                 HexFormat.of().parseHex(wire))) {

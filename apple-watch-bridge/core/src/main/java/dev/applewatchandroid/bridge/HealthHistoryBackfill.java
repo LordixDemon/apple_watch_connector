@@ -60,4 +60,11 @@ final class HealthHistoryBackfill {
         }
         return Progress.ADVANCED;
     }
+
+    /** Completes an active backfill when the Watch responds STATUS_ONLY with no further retained history. */
+    synchronized boolean complete(UUID pair, UUID local, UUID peer) throws IOException {
+        if (!active(pair, local, peer)) return false;
+        target.write(pair, local, peer, Map.of());
+        return true;
+    }
 }

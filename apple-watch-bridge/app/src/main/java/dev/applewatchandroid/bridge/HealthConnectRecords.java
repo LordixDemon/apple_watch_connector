@@ -52,15 +52,18 @@ final class HealthConnectRecords {
     }
 
     static Record sleep(String id, long version, HealthSessionProjection.Sleep sleep) {
-        var stages = sleep.stages().stream().map(stage -> new SleepSessionRecord.Stage(at(stage.start()), at(stage.end()),
-                switch (stage.value()) {
-                    case 1 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING;
-                    case 2 -> SleepSessionRecord.StageType.STAGE_TYPE_AWAKE;
-                    case 3 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING_LIGHT;
-                    case 4 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING_DEEP;
-                    case 5 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING_REM;
-                    default -> throw new IllegalArgumentException("Unmapped sleep stage");
-                })).toList();
+        var stages = new java.util.ArrayList<SleepSessionRecord.Stage>(sleep.stages().size());
+        for (var stage : sleep.stages()) {
+            stages.add(new SleepSessionRecord.Stage(at(stage.start()), at(stage.end()),
+                    switch (stage.value()) {
+                        case 1 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING;
+                        case 2 -> SleepSessionRecord.StageType.STAGE_TYPE_AWAKE;
+                        case 3 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING_LIGHT;
+                        case 4 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING_DEEP;
+                        case 5 -> SleepSessionRecord.StageType.STAGE_TYPE_SLEEPING_REM;
+                        default -> throw new IllegalArgumentException("Unmapped sleep stage");
+                    }));
+        }
         return new SleepSessionRecord.Builder(metadata(id, version, false), at(sleep.start()), at(sleep.end()))
                 .clearStartZoneOffset().clearEndZoneOffset().setStages(stages).build();
     }
@@ -71,11 +74,12 @@ final class HealthConnectRecords {
                 at(workout.end()), exerciseType(workout.activity()))
                 .clearStartZoneOffset().clearEndZoneOffset();
         if (!points.isEmpty()) {
-            var locations = points.stream().map(point -> {
+            var locations = new java.util.ArrayList<ExerciseRoute.Location>(points.size());
+            for (var point : points) {
                 var location = new ExerciseRoute.Location.Builder(at(point.timestampMs()), point.latitude(), point.longitude());
                 if (point.altitudeMeters() != null) location.setAltitude(Length.fromMeters(point.altitudeMeters()));
-                return location.build();
-            }).toList();
+                locations.add(location.build());
+            }
             builder.setRoute(new ExerciseRoute(locations));
         }
         return builder.build();

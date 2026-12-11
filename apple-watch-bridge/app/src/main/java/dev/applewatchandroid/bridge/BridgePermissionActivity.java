@@ -7,6 +7,10 @@ import android.os.Bundle;
 
 /** Only Android's system permission dialog; all application screens live in Flutter. */
 public final class BridgePermissionActivity extends Activity {
+    private static final String ACTION_MANAGE_HEALTH_PERMISSIONS =
+            "android.health.connect.action.MANAGE_HEALTH_PERMISSIONS";
+    private long healthConnectRequestedAtMs;
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         if ("healthConnect".equals(getIntent().getStringExtra("scope"))) {
@@ -14,7 +18,10 @@ public final class BridgePermissionActivity extends Activity {
                 String[] missing = java.util.Arrays.stream(HealthConnectExport.PERMISSIONS)
                         .filter(permission -> !HealthConnectExport.granted(this, permission)).toArray(String[]::new);
                 if (missing.length > 0) {
-                    if (state == null) requestPermissions(missing, 353);
+                    if (state == null) {
+                        healthConnectRequestedAtMs = android.os.SystemClock.elapsedRealtime();
+                        requestPermissions(missing, 353);
+                    }
                     return;
                 }
             }
@@ -52,6 +59,9 @@ public final class BridgePermissionActivity extends Activity {
             }
             CompanionSessionState.notificationRelayChanged();
             finish();
+        } else if (request == 354) {
+            HealthConnectExport.permissionsChanged(this);
+            finish();
         }
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
@@ -59,6 +69,24 @@ public final class BridgePermissionActivity extends Activity {
         if (code == 351) { BridgeIpcDispatcher.getInstance().refreshPhoneFindState(); finish(); }
         if (code == 353) {
             HealthConnectExport.permissionsChanged(this);
+            boolean anyGranted = false;
+            if (results != null) {
+                for (int r : results) {
+                    if (r == PackageManager.PERMISSION_GRANTED) { anyGranted = true; break; }
+                }
+            }
+            long elapsed = android.os.SystemClock.elapsedRealtime() - healthConnectRequestedAtMs;
+            if (!anyGranted && healthConnectRequestedAtMs > 0 && elapsed < 500L) {
+                // System silently auto-denied (e.g. permanently denied); open Health Connect management screen.
+                var manage = new android.content.Intent(ACTION_MANAGE_HEALTH_PERMISSIONS)
+                        .putExtra(android.content.Intent.EXTRA_PACKAGE_NAME, getPackageName());
+                try {
+                    startActivityForResult(manage, 354);
+                    return;
+                } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                    // Fall through and finish cleanly.
+                }
+            }
             finish();
         }
     }

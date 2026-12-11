@@ -789,6 +789,14 @@ final class OperationalHealthController implements AutoCloseable {
                                         envelopeSummary += " initialChanges=" + (observed == null ? "NONE" : observed.phase());
                                     }
                                     if (replayKey == null) {
+                                        if (event.epoch.equals(historyEpoch)
+                                                && BridgeClock.elapsedRealtime() < historyWindowEnd
+                                                && historyBackfill.complete(context.pair, context.local, context.peer)) {
+                                            historyEpoch = null;
+                                            host.handler().removeCallbacks(historyContinuationTask);
+                                            host.handler().removeCallbacks(historyPullTask);
+                                            historyStatus("COMPLETE");
+                                        }
                                         BridgeIpcDispatcher.getInstance().markHealthSyncCompleted();
                                         healthObservationQueue.submit(new byte[0],
                                                 ignored -> HealthConnectExport.syncCompleted(host.context()));

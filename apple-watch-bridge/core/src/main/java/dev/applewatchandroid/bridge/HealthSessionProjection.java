@@ -63,11 +63,14 @@ final class HealthSessionProjection {
     }
 
     List<Workout> workouts() {
-        return workouts.values().stream().sorted(Comparator.comparingLong(Workout::end).thenComparing(Workout::id)).toList();
+        var ordered = new ArrayList<>(workouts.values());
+        ordered.sort(Comparator.comparingLong(Workout::end).thenComparing(Workout::id));
+        return List.copyOf(ordered);
     }
 
     List<Sleep> sleep() {
-        var ordered = stages.values().stream().sorted(Comparator.comparingLong(Stage::start).thenComparing(Stage::id)).toList();
+        var ordered = new ArrayList<>(stages.values());
+        ordered.sort(Comparator.comparingLong(Stage::start).thenComparing(Stage::id));
         var result = new ArrayList<Sleep>();
         var group = new ArrayList<Stage>();
         long end = 0;
@@ -113,8 +116,9 @@ final class HealthSessionProjection {
         }
         if (mapped.stream().noneMatch(stage -> stage.value == 1 || stage.value >= 3)) return;
         UUID id = UUID.nameUUIDFromBytes(("AppleWatchSleepV1/" + firstSleeping).getBytes(StandardCharsets.US_ASCII));
-        result.add(new Sleep(id, boundaries.firstKey(), boundaries.lastKey(), List.copyOf(mapped),
-                group.stream().map(Stage::id).toList()));
+        var sourceIds = new ArrayList<UUID>(group.size());
+        for (var stage : group) sourceIds.add(stage.id);
+        result.add(new Sleep(id, boundaries.firstKey(), boundaries.lastKey(), List.copyOf(mapped), List.copyOf(sourceIds)));
     }
 
     private static int unambiguousStage(int[] active) {

@@ -72,7 +72,9 @@ final class HealthSampleProjection {
     }
 
     List<Sample> samples() {
-        return samples.values().stream().sorted(Comparator.comparingLong(Sample::end).thenComparing(Sample::id)).toList();
+        var ordered = new java.util.ArrayList<>(samples.values());
+        ordered.sort(Comparator.comparingLong(Sample::end).thenComparing(Sample::id));
+        return List.copyOf(ordered);
     }
 
     Set<UUID> excluded() { return Set.copyOf(excluded); }
