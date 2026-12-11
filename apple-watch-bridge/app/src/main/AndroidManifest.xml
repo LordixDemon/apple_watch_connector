@@ -4,6 +4,7 @@
     <permission android:name="dev.applewatchandroid.bridge.permission.COMPANION_IPC"
         android:protectionLevel="signature" />
 
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -60,6 +61,13 @@
             android:name=".UsbHciHostService"
             android:exported="false"
             android:process=":hci" />
+
+        <receiver android:name=".OperationalBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".OperationalWatchService"
