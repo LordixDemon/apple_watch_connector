@@ -36,6 +36,17 @@ public final class ClockProviderBroker {
         return systemApp || info.sourceDir.startsWith("/data/app/");
     }
 
+    /**
+     * Providers the Clock helper may reach. Set.of rejects duplicate elements and contains(null),
+     * and clockPackage is usually com.android.deskclock itself, so compare it separately.
+     */
+    static boolean isAllowedAuthority(String clockPackage, String authority) {
+        return authority != null
+                && (authority.equals(clockPackage)
+                        || Set.of("com.android.deskclock", "settings", "media", "media_legacy")
+                                .contains(authority));
+    }
+
     static boolean isTrustedApkClasspath(String cp) {
         return cp != null
                 && !cp.contains("..")
@@ -171,6 +182,7 @@ public final class ClockProviderBroker {
                             String action = intent.getAction();
                             boolean qtiPowerOff =
                                     "com.qualcomm.qti.poweroffalarm".equals(intent.getPackage())
+                                            && action != null
                                             && Set.of(
                                                             "org.codeaurora.poweroffalarm.action.SET_ALARM",
                                                             "org.codeaurora.poweroffalarm.action.CANCEL_ALARM")
@@ -227,8 +239,7 @@ public final class ClockProviderBroker {
                             }
                         }
                         String authority = data.readString();
-                        if (!Set.of(clockPackage, "com.android.deskclock", "settings", "media", "media_legacy")
-                                .contains(authority))
+                        if (!isAllowedAuthority(clockPackage, authority))
                             throw new SecurityException("Unsupported provider");
                         try {
                             IBinder provider = providers.get(authority);
