@@ -33,6 +33,7 @@ final class HealthSampleDeduplicator {
                               double endReferenceSeconds, Long activityType, String activityLabel,
                               Double durationSeconds, Double totalEnergyBurnedKcal,
                               Double totalDistanceMeters, Double totalBasalEnergyBurnedKcal,
+                              Double totalSwimmingStrokeCount, Double totalFlightsClimbed,
                               int arrivalIndex) {
         @Override public String toString() { return "Health workout observation (values withheld)"; }
     }
@@ -152,6 +153,16 @@ final class HealthSampleDeduplicator {
                     Long activityType, String activityLabel, Double durationSeconds,
                     Double totalEnergyBurnedKcal, Double totalDistanceMeters,
                     Double totalBasalEnergyBurnedKcal) {
+        addWorkout(uuid, dataType, startRefSec, endRefSec, activityType, activityLabel,
+                durationSeconds, totalEnergyBurnedKcal, totalDistanceMeters,
+                totalBasalEnergyBurnedKcal, null, null);
+    }
+
+    void addWorkout(UUID uuid, long dataType, double startRefSec, double endRefSec,
+                    Long activityType, String activityLabel, Double durationSeconds,
+                    Double totalEnergyBurnedKcal, Double totalDistanceMeters,
+                    Double totalBasalEnergyBurnedKcal, Double totalSwimmingStrokeCount,
+                    Double totalFlightsClimbed) {
         if (uuid == null || !Double.isFinite(startRefSec) || !Double.isFinite(endRefSec) || startRefSec > endRefSec) {
             return;
         }
@@ -160,7 +171,7 @@ final class HealthSampleDeduplicator {
             storedRowDuplicates++;
             if (isWorkoutDistinct(existing, dataType, startRefSec, endRefSec, activityType,
                     activityLabel, durationSeconds, totalEnergyBurnedKcal, totalDistanceMeters,
-                    totalBasalEnergyBurnedKcal)) {
+                    totalBasalEnergyBurnedKcal, totalSwimmingStrokeCount, totalFlightsClimbed)) {
                 storedVersionedSamples++;
             }
             return;
@@ -168,7 +179,8 @@ final class HealthSampleDeduplicator {
         workouts.put(uuid, new WorkoutObservation(
                 uuid, dataType, startRefSec, endRefSec, activityType, activityLabel,
                 durationSeconds, totalEnergyBurnedKcal, totalDistanceMeters,
-                totalBasalEnergyBurnedKcal, arrivalCounter++));
+                totalBasalEnergyBurnedKcal, totalSwimmingStrokeCount, totalFlightsClimbed,
+                arrivalCounter++));
     }
 
     void addActivityCache(UUID uuid, long dataType, double startRefSec, double endRefSec, String dateIso,
@@ -356,7 +368,8 @@ final class HealthSampleDeduplicator {
                                              double startRefSec, double endRefSec,
                                              Long activityType, String activityLabel,
                                              Double durationSeconds, Double totalEnergyBurnedKcal,
-                                             Double totalDistanceMeters, Double totalBasalEnergyBurnedKcal) {
+                                             Double totalDistanceMeters, Double totalBasalEnergyBurnedKcal,
+                                             Double totalSwimmingStrokeCount, Double totalFlightsClimbed) {
         return existing.dataType() != dataType
                 || Double.compare(existing.startReferenceSeconds(), startRefSec) != 0
                 || Double.compare(existing.endReferenceSeconds(), endRefSec) != 0
@@ -365,7 +378,9 @@ final class HealthSampleDeduplicator {
                 || !doubleEquals(existing.durationSeconds(), durationSeconds)
                 || !doubleEquals(existing.totalEnergyBurnedKcal(), totalEnergyBurnedKcal)
                 || !doubleEquals(existing.totalDistanceMeters(), totalDistanceMeters)
-                || !doubleEquals(existing.totalBasalEnergyBurnedKcal(), totalBasalEnergyBurnedKcal);
+                || !doubleEquals(existing.totalBasalEnergyBurnedKcal(), totalBasalEnergyBurnedKcal)
+                || !doubleEquals(existing.totalSwimmingStrokeCount(), totalSwimmingStrokeCount)
+                || !doubleEquals(existing.totalFlightsClimbed(), totalFlightsClimbed);
     }
 
     private static boolean doubleEquals(Double a, Double b) {

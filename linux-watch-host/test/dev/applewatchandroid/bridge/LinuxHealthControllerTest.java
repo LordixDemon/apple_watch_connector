@@ -53,7 +53,7 @@ public final class LinuxHealthControllerTest {
                     encodeQuantityInCollection(runningPowerUuid, NativeHealthTypeCatalog.CODE_RUNNING_POWER, nowRef - 1500, nowRef - 1495, 295.0),
                     encodeCategoryInCollection(sleepCoreUuid, 63L, nowRef - 7200, nowRef - 5400, 3L),
                     encodeCategoryInCollection(sleepRemUuid, 63L, nowRef - 5400, nowRef - 4200, 5L),
-                    encodeWorkoutInCollection(workoutUuid, 52L, nowRef - 2000, nowRef - 1000, 1000.0, 185.0, 1900.0, true),
+                    encodeWorkoutInCollection(workoutUuid, 52L, nowRef - 2000, nowRef - 1000, 1000.0, 185.0, 1900.0, true, 320.0, 14.0),
                     encodeActivityCacheInCollection(cacheUuid, todayCacheIndex, nowRef - 3600, nowRef - 60, 540.0, 650.0, 42.0, 30.0, 11.0, 12.0),
                     encodeRouteInCollection(routeUuid, nowRef - 2000, nowRef - 1000),
                     encodeEcgInCollection(ecgUuid, nowRef - 900, nowRef - 870, 3, 68.0),
@@ -87,6 +87,8 @@ public final class LinuxHealthControllerTest {
             assertContains(snapJson, "\"live\":false");
             assertContains(snapJson, "\"dashboard\":{");
             assertContains(snapJson, "\"activityLabel\":\"Indoor Walk\"");
+            assertContains(snapJson, "\"totalSwimmingStrokeCount\":320");
+            assertContains(snapJson, "\"totalFlightsClimbed\":14");
             assertContains(snapJson, "\"avgHeartRateBpm\":81");
             assertContains(snapJson, "\"segments\":[");
             assertContains(snapJson, "\"activeEnergyGoalKcal\":650");
@@ -108,12 +110,17 @@ public final class LinuxHealthControllerTest {
             if (loaded == null || loaded.quantities().size() != 3 || loaded.workouts().size() != 1
                     || loaded.categories().size() != 2 || loaded.activityCaches().size() != 1
                     || loaded.ecgSamples().size() != 1 || loaded.routes().size() != 1
-                    || loaded.tombstones().size() != 1) {
+                    || loaded.tombstones().size() != 1
+                    || !Double.valueOf(320.0).equals(loaded.workouts().get(0).totalSwimmingStrokeCount())
+                    || !Double.valueOf(14.0).equals(loaded.workouts().get(0).totalFlightsClimbed())) {
                 throw new AssertionError("Cached state mismatch: " + (loaded == null ? "null" : loaded.quantities().size()));
             }
             if (HealthDesktopSampleCache.load(cacheFile, otherPairId) != null) {
                 throw new AssertionError("Cross-pair cache load must fail");
             }
+
+            // 2b. Verify FORMAT_VERSION=1 backward compatibility (seamlessly reads v1 without new workout fields)
+            verifyCacheFormatV1BackwardCompatibility(root, pairId, workoutUuid, nowRef);
 
             // 3. Verify reconnect/restart without pairing.sealed does NOT wipe existing health-latest.json
             try (var restarted = new LinuxHealthController(root, secrets, idStore, outbound, stop)) {
@@ -137,6 +144,12 @@ public final class LinuxHealthControllerTest {
 
             // 6. Verify Restore 60s deadline expiry transitions state to EXPIRED and unblocks manual Sync retry
             verifyRestoreDeadlineExpiryAndManualRetry();
+
+            // 7. Verify speculative msgId=7 never advances durable anchors and onTransportDown transitions pending Restore
+            verifySpeculativeAnchorGuardAndTransportDownDisconnect();
+
+            // 8. Verify onTransportDown with null epoch or missing pairing.sealed completes cleanly without throwing
+            verifyTransportDownWithNullEpochAndMissingPairing();
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
@@ -467,6 +480,274 @@ public final class LinuxHealthControllerTest {
         }
     }
 
+    private static void verifyCacheFormatV1BackwardCompatibility(Path root, String pairId,
+                                                               UUID workoutUuid, double nowRef) throws Exception {
+        Path v1File = root.resolve("health/sample-cache-v1.bin");
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(baos)) {
+            out.writeInt(0x41574843); // MAGIC "AWHC"
+            out.writeInt(1);          // FORMAT_VERSION = 1
+            writeUtf(out, pairId);
+            writeUtf(out, "Watch7,5");
+            writeUtf(out, "23S620");
+            writeUtf(out, "REMOTE_FINISHED");
+            writeUtf(out, "NONE");
+            out.writeLong(System.currentTimeMillis());
+            out.writeBoolean(false); // batteryPercentage
+            out.writeBoolean(false); // batteryCharging
+            out.writeLong(0L);       // batteryUpdatedAtMs
+            out.writeInt(1); // inboundFrames
+            out.writeInt(1); // decodedObjects
+            out.writeInt(0); // quantitySamples
+            out.writeInt(0); // categorySamples
+            out.writeInt(1); // workoutSamples
+            out.writeInt(0); // deletedSamples
+            out.writeInt(0); // unknownFields
+            out.writeInt(0); // quantities count
+            out.writeInt(0); // categories count
+            out.writeInt(1); // workouts count (v1 layout: no swimmingStrokes/flightsClimbed)
+            out.writeLong(workoutUuid.getMostSignificantBits());
+            out.writeLong(workoutUuid.getLeastSignificantBits());
+            out.writeLong(NativeHealthTypeCatalog.CODE_WORKOUT);
+            out.writeDouble(nowRef - 2000);
+            out.writeDouble(nowRef - 1000);
+            out.writeBoolean(true); out.writeLong(37L);
+            writeUtf(out, "Running");
+            out.writeBoolean(true); out.writeDouble(1000.0);
+            out.writeBoolean(true); out.writeDouble(220.0);
+            out.writeBoolean(true); out.writeDouble(3000.0);
+            out.writeBoolean(false); // basal
+            out.writeInt(0); // tombstones count
+            out.writeInt(0); // activityCacheSamples
+            out.writeInt(0); // ecgSamplesCount
+            out.writeInt(0); // routeSamplesCount
+            out.writeInt(0); // activityCaches count
+            out.writeInt(0); // ecgSamples count
+            out.writeInt(0); // routes count
+            out.flush();
+        }
+        byte[] body = baos.toByteArray();
+        byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(body);
+        byte[] full = Arrays.copyOf(body, body.length + hash.length);
+        System.arraycopy(hash, 0, full, body.length, hash.length);
+        Files.write(v1File, full);
+
+        HealthDesktopSampleCache.State loaded = HealthDesktopSampleCache.load(v1File, pairId);
+        if (loaded == null || loaded.workouts().size() != 1) {
+            throw new AssertionError("FORMAT_VERSION=1 cache must load seamlessly");
+        }
+        var w = loaded.workouts().get(0);
+        if (!"Running".equals(w.activityLabel())
+                || w.totalSwimmingStrokeCount() != null
+                || w.totalFlightsClimbed() != null) {
+            throw new AssertionError("v1 cached workout must default swimmingStrokes & flightsClimbed to null");
+        }
+    }
+
+    private static void writeUtf(java.io.DataOutputStream out, String value) throws Exception {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    private static void verifySpeculativeAnchorGuardAndTransportDownDisconnect() throws Exception {
+        Path root = Files.createTempDirectory("watch-health-phase1-");
+        SecureRandom rng = new SecureRandom();
+        try (IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng)) {
+            LinuxSecretStore secrets = new LinuxSecretStore(root.resolve("identity"));
+            LinuxIdentityStore idStore = new LinuxIdentityStore(secrets, rng);
+            byte[] localBundle = idStore.idsPublicBundle();
+            String localIdsUuid = IdsMessageProtectionIdentity.publicBundleIdentifier(localBundle);
+            byte[] localClassAKey = IdsMessageProtectionIdentity.parsePublicBundle(localBundle).get("A");
+            UUID peerIdsUuid = UUID.randomUUID();
+            UUID nrUuid = UUID.randomUUID();
+            UUID epoch = UUID.randomUUID();
+            byte[] localAddr = new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC1};
+            byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC9};
+            byte[] ltk = new byte[16], irk = new byte[16], csrk = new byte[16], genUuid = new byte[16];
+            rng.nextBytes(ltk); rng.nextBytes(irk); rng.nextBytes(csrk); rng.nextBytes(genUuid);
+            byte[] bond = BluetoothBondSecretRecord.encode(1, localAddr, 1, peerAddr, 1, peerAddr, ltk, irk, csrk, 16);
+            byte[] ext = LegacyIdsPeerKeysCodec.encode(
+                    watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(), peerIdsUuid.toString());
+            PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                    genUuid, PairingStrategyId.SEQUENTIAL_S2, IdsLinkKind.IDS_BT_LINK, bond, true, 0, new byte[8],
+                    "Apple Watch", "16U569", "Watch3,4", UUID.randomUUID().toString(), nrUuid.toString(), localIdsUuid, ext);
+            PairingSessionRecord rec = base.withLegacyProgress(
+                    PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED, IdsLinkKind.IDS_BT_LINK, "Watch3,4", "16U569", ext);
+            UUID pairUuid = UUID.fromString(OperationalSessionPolicy.pairingId(rec));
+            try {
+                secrets.store("pairing.sealed", rec.serialize());
+            } finally {
+                base.destroy(); rec.destroy();
+            }
+
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(16);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(root, secrets, idStore, outbound, stop)) {
+                byte[] peerFrame;
+                try (var peerIdent = new HealthPeerIdentityCodec.Identity(
+                        pairUuid, epoch, UUID.fromString(localIdsUuid), peerIdsUuid, watchId.publicClassA())) {
+                    peerFrame = HealthPeerIdentityCodec.encode(peerIdent);
+                }
+                byte[] regFrame = HealthRegistryObservationCodec.encode(new HealthRegistryObservationCodec.Observation(
+                        pairUuid, epoch, UUID.fromString(localIdsUuid), peerIdsUuid, "Watch3,4", "16U569", null));
+                controller.handleLine(HealthPeerIdentityCodec.PREFIX
+                        + BridgeBase64.encodeToString(peerFrame, BridgeBase64.NO_WRAP));
+                controller.handleLine(HealthRegistryObservationCodec.PREFIX
+                        + BridgeBase64.encodeToString(regFrame, BridgeBase64.NO_WRAP));
+                controller.awaitIdleForTest();
+
+                // Pull Restore outbound to learn persistent/health UUIDs while Restore is still PREPARED
+                ProtocolHost.OutboundAppMessage restoreOut = null;
+                ProtocolHost.OutboundAppMessage polled;
+                while ((polled = outbound.poll()) != null) {
+                    if (polled.health != null) restoreOut = polled;
+                }
+                if (restoreOut == null) throw new AssertionError("Expected initial Restore request");
+                byte[] restorePlain = watchId.decryptClassA(restoreOut.payload, localClassAKey);
+                NativeHealthSyncCodec.Identity restoreIdentity;
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(restorePlain, false);
+                     var env = frame.envelope()) {
+                    restoreIdentity = env.requireIdentity();
+                }
+
+                // 1. Send speculative frame (messageId=7) carrying a change WITHOUT bool(6) speculative flag -> anchors MUST NOT advance!
+                double nowRef = Instant.now().getEpochSecond() - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+                byte[] hrCollection = encodeQuantityInCollection(UUID.randomUUID(), 5L, nowRef - 100, nowRef - 95, 1.25);
+                byte[] changeWithoutSpecFlag = concat(
+                        encodeVarintField(1, 2L), // QuantitySamples (entity 4)
+                        encodeVarintField(2, 0L),
+                        encodeVarintField(3, 777L),
+                        encodeBytesField(4, hrCollection),
+                        encodeVarintField(8, 1L));
+                byte[] changeSet = concat(
+                        encodeBytesField(1, changeWithoutSpecFlag),
+                        encodeBytesField(2, uuidBytes(UUID.randomUUID())),
+                        encodeVarintField(5, 2L));
+                byte[] specPlain = concat(
+                        new byte[]{7, 0, 2}, // messageId = 7 (speculative push, non-response 3-byte header)
+                        encodeVarintField(2, 10L),
+                        encodeBytesField(3, uuidBytes(restoreIdentity.persistent())),
+                        encodeBytesField(4, uuidBytes(restoreIdentity.health())),
+                        encodeBytesField(7, changeSet));
+                byte[] specEnc = watchId.encryptClassA(specPlain, localClassAKey, rng);
+                byte[] specEventFrame;
+                try (var ev = new HealthDataEventCodec.Event(
+                        pairUuid, epoch, UUID.randomUUID(), null, 4, 0,
+                        watchId.publicClassA(), specEnc)) {
+                    specEventFrame = HealthDataEventCodec.encode(ev);
+                }
+                controller.handleLine(HealthDataEventCodec.PREFIX
+                        + BridgeBase64.encodeToString(specEventFrame, BridgeBase64.NO_WRAP));
+                controller.awaitIdleForTest();
+
+                String afterSpecJson = Files.readString(root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(afterSpecJson, "\"quantitySamples\":1");
+                assertContains(afterSpecJson, ",\"v\":75}");
+                var anchorStore = new HealthSyncAnchorStore(root.resolve("health/sync-anchors"));
+                if (!anchorStore.read(pairUuid, UUID.fromString(localIdsUuid), peerIdsUuid).isEmpty()) {
+                    throw new AssertionError("Speculative frame (messageId=7) MUST NEVER advance durable anchors");
+                }
+
+                // 2. Drop transport while Restore is still PREPARED -> syncStore.disconnected must transition phase to UNKNOWN
+                controller.onTransportDown();
+                controller.awaitIdleForTest();
+
+                var syncStore = new HealthSyncStateStore(root.resolve("health/sync-state"));
+                var stored = syncStore.read(pairUuid, UUID.fromString(localIdsUuid), peerIdsUuid);
+                if (stored == null || stored.phase() != HealthSyncStateStore.Phase.UNKNOWN) {
+                    throw new AssertionError("onTransportDown must transition pending Restore to UNKNOWN, got "
+                            + (stored == null ? "null" : stored.phase()));
+                }
+                String snapJson = Files.readString(root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(snapJson, "\"restorePhase\":\"UNKNOWN\"");
+            }
+        } finally {
+            try (var paths = Files.walk(root)) {
+                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
+    }
+
+    private static void verifyTransportDownWithNullEpochAndMissingPairing() throws Exception {
+        // Case A: null epoch and missing pairing.sealed on a fresh controller
+        Path rootNull = Files.createTempDirectory("watch-health-down-null-");
+        try {
+            LinuxSecretStore secrets = new LinuxSecretStore(rootNull.resolve("identity"));
+            LinuxIdentityStore idStore = new LinuxIdentityStore(secrets, new SecureRandom());
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(8);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(rootNull, secrets, idStore, outbound, stop)) {
+                controller.onTransportDown();
+                controller.awaitIdleForTest();
+            }
+            String snapJson = Files.readString(rootNull.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+            assertContains(snapJson, "\"lastEvent\":\"TRANSPORT_DOWN\"");
+            assertContains(snapJson, "\"restorePhase\":\"NONE\"");
+            assertContains(snapJson, "\"live\":false");
+        } finally {
+            try (var paths = Files.walk(rootNull)) {
+                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
+
+        // Case B: active epoch present, then pairing.sealed deleted before onTransportDown()
+        Path rootMissing = Files.createTempDirectory("watch-health-down-missing-pair-");
+        SecureRandom rng = new SecureRandom();
+        try (IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng)) {
+            LinuxSecretStore secrets = new LinuxSecretStore(rootMissing.resolve("identity"));
+            LinuxIdentityStore idStore = new LinuxIdentityStore(secrets, rng);
+            byte[] localBundle = idStore.idsPublicBundle();
+            String localIdsUuid = IdsMessageProtectionIdentity.publicBundleIdentifier(localBundle);
+            UUID peerIdsUuid = UUID.randomUUID();
+            UUID nrUuid = UUID.randomUUID();
+            UUID epoch = UUID.randomUUID();
+            byte[] localAddr = new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC1};
+            byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC9};
+            byte[] ltk = new byte[16], irk = new byte[16], csrk = new byte[16], genUuid = new byte[16];
+            rng.nextBytes(ltk); rng.nextBytes(irk); rng.nextBytes(csrk); rng.nextBytes(genUuid);
+            byte[] bond = BluetoothBondSecretRecord.encode(1, localAddr, 1, peerAddr, 1, peerAddr, ltk, irk, csrk, 16);
+            byte[] ext = LegacyIdsPeerKeysCodec.encode(
+                    watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(), peerIdsUuid.toString());
+            PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                    genUuid, PairingStrategyId.SEQUENTIAL_S2, IdsLinkKind.IDS_BT_LINK, bond, true, 0, new byte[8],
+                    "Apple Watch", "16U569", "Watch3,4", UUID.randomUUID().toString(), nrUuid.toString(), localIdsUuid, ext);
+            PairingSessionRecord rec = base.withLegacyProgress(
+                    PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED, IdsLinkKind.IDS_BT_LINK, "Watch3,4", "16U569", ext);
+            UUID pairUuid = UUID.fromString(OperationalSessionPolicy.pairingId(rec));
+            try {
+                secrets.store("pairing.sealed", rec.serialize());
+            } finally {
+                base.destroy(); rec.destroy();
+            }
+
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(8);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(rootMissing, secrets, idStore, outbound, stop)) {
+                byte[] peerFrame;
+                try (var peerIdent = new HealthPeerIdentityCodec.Identity(
+                        pairUuid, epoch, UUID.fromString(localIdsUuid), peerIdsUuid, watchId.publicClassA())) {
+                    peerFrame = HealthPeerIdentityCodec.encode(peerIdent);
+                }
+                controller.handleLine(HealthPeerIdentityCodec.PREFIX
+                        + BridgeBase64.encodeToString(peerFrame, BridgeBase64.NO_WRAP));
+                controller.awaitIdleForTest();
+
+                // Delete pairing.sealed so readContext() fails inside onTransportDown()
+                Files.deleteIfExists(rootMissing.resolve("identity/pairing.sealed"));
+                controller.onTransportDown();
+                controller.awaitIdleForTest();
+            }
+            String snapJson = Files.readString(rootMissing.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+            assertContains(snapJson, "\"lastEvent\":\"TRANSPORT_DOWN\"");
+            assertContains(snapJson, "\"live\":false");
+        } finally {
+            try (var paths = Files.walk(rootMissing)) {
+                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
+    }
+
     private static void assertContains(String haystack, String needle) {
         if (!haystack.contains(needle)) {
             throw new AssertionError("Expected JSON to contain: " + needle);
@@ -492,7 +773,8 @@ public final class LinuxHealthControllerTest {
     }
 
     private static byte[] encodeWorkoutInCollection(UUID uuid, long activityType, double startRef, double endRef,
-                                                    double durSec, double kcal, double distM, boolean indoor) {
+                                                    double durSec, double kcal, double distM, boolean indoor,
+                                                    Double swimStrokes, Double flightsClimbed) {
         byte[] pair = concat(
                 encodeBytesField(1, "HKIndoorWorkout".getBytes(StandardCharsets.UTF_8)),
                 encodeVarintField(4, indoor ? 1L : 0L)
@@ -506,6 +788,8 @@ public final class LinuxHealthControllerTest {
                 encodeDoubleField(5, kcal),
                 encodeDoubleField(6, distM)
         );
+        if (swimStrokes != null) workout = concat(workout, encodeDoubleField(10, swimStrokes));
+        if (flightsClimbed != null) workout = concat(workout, encodeDoubleField(11, flightsClimbed));
         return encodeBytesField(5, workout);
     }
 

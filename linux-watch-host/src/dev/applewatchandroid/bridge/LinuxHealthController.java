@@ -172,7 +172,8 @@ final class LinuxHealthController implements AutoCloseable {
             sampleDeduplicator.addWorkout(
                     w.uuid(), w.dataType(), w.startReferenceSeconds(), w.endReferenceSeconds(),
                     w.activityType(), w.activityLabel(), w.durationSeconds(),
-                    w.totalEnergyBurnedKcal(), w.totalDistanceMeters(), w.totalBasalEnergyBurnedKcal());
+                    w.totalEnergyBurnedKcal(), w.totalDistanceMeters(), w.totalBasalEnergyBurnedKcal(),
+                    w.totalSwimmingStrokeCount(), w.totalFlightsClimbed());
         }
         for (HealthSampleDeduplicator.ActivityCacheObservation ac : cached.activityCaches()) {
             sampleDeduplicator.addActivityCache(
@@ -226,6 +227,22 @@ final class LinuxHealthController implements AutoCloseable {
                 restoreDeadlineTask = null;
             }
             continuationHopsRemaining = 0;
+            UUID oldEpoch = currentEpoch;
+            if (oldEpoch != null) {
+                try {
+                    var ctx = readContext();
+                    var state = syncStore.disconnected(ctx.pair, ctx.local, ctx.peer, oldEpoch);
+                    if (state != null) {
+                        String nextPhase = state.phase().name();
+                        if (!nextPhase.equals(restorePhase)) {
+                            restorePhase = nextPhase;
+                            cacheDirty = true;
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // Pairing or sync state unavailable; never fail shutdown/disconnect.
+                }
+            }
             currentEpoch = null;
             peerEpoch = null;
             registryObservation = null;
@@ -676,8 +693,9 @@ final class LinuxHealthController implements AutoCloseable {
                             try (var changes = envelope.changeSet(); var status = envelope.status()) {
                                 if (changes != null) {
                                     extractChanges(changes, build != null ? build : ctx.peerBuild);
-                                    boolean anchorsAdvanced = anchorStore.advanceFromChangeSet(
-                                            ctx.pair, ctx.local, ctx.peer, changes);
+                                    boolean anchorsAdvanced = nativeFrame.messageId != 7
+                                            && anchorStore.advanceFromChangeSet(
+                                                    ctx.pair, ctx.local, ctx.peer, changes);
                                     if (anchorsAdvanced && continuationHopsRemaining > 0) {
                                         scheduleContinuationPull();
                                     }
@@ -879,7 +897,8 @@ final class LinuxHealthController implements AutoCloseable {
                     header.startReferenceSeconds(), header.endReferenceSeconds(),
                     summary.activityType(), summary.activityLabel(),
                     summary.durationSeconds(), summary.totalEnergyBurnedKcal(),
-                    summary.totalDistanceMeters(), summary.totalBasalEnergyBurnedKcal());
+                    summary.totalDistanceMeters(), summary.totalBasalEnergyBurnedKcal(),
+                    summary.totalSwimmingStrokeCount(), summary.totalFlightsClimbed());
         } catch (IllegalArgumentException ignored) {
             // Invalid workout payload; skip safely.
         }

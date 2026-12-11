@@ -36,6 +36,7 @@ final class HealthConnectExportApi34 {
     private static final String ROUTE = HealthConnectExport.ROUTE;
     private static final int BATCH_SIZE = 64;
     private static final long QUIET_SECONDS = 4;
+    private static final long ROUTE_MATCH_PADDING_MS = 60_000L;
     private static final byte[] DOMAIN = "health-connect-receipt-v1".getBytes(StandardCharsets.US_ASCII);
 
     private record Item(String id, String kind, HealthExportReceipt receipt, Record record,
@@ -87,8 +88,11 @@ final class HealthConnectExportApi34 {
 
     static boolean canExport(Context context) {
         if (!settings(context).getBoolean("enabled", false)) return false;
-        for (int i = 0; i < HealthConnectExport.PERMISSIONS.length - 1; i++) {
-            if (HealthConnectExport.granted(context, HealthConnectExport.PERMISSIONS[i])) return true;
+        for (String permission : HealthConnectExport.PERMISSIONS) {
+            if (!HealthConnectExport.ROUTE.equals(permission)
+                    && HealthConnectExport.granted(context, permission)) {
+                return true;
+            }
         }
         return false;
     }
@@ -181,9 +185,7 @@ final class HealthConnectExportApi34 {
                 if ("QUANTITY".equals(row.kind())) quantityDigests.put(row.header().uuid(), variant);
                 if ("DELETED".equals(row.kind())) ambiguousRoutes.add(row.header().uuid());
                 if ("ROUTE".equals(row.kind()) && row.definition(scope.build()) != null) {
-                    var route = row.locationSeries();
-                    var previous = routes.put(route.sample().uuid(), route);
-                    if (previous != null) ambiguousRoutes.add(route.sample().uuid());
+                    collectRoute(row.locationSeries(), routes, ambiguousRoutes);
                 }
             });
             routes.keySet().removeAll(ambiguousRoutes);
@@ -215,6 +217,10 @@ final class HealthConnectExportApi34 {
                         var points = matchedRoutes.getOrDefault(workout.id(), List.of());
                         var fingerprint = new StringBuilder().append(workout.start()).append('/').append(workout.end())
                                 .append('/').append(workout.activity());
+                        if (Boolean.TRUE.equals(workout.indoor())) fingerprint.append("/indoor");
+                        if (workout.swimmingLocationType() != null) {
+                            fingerprint.append("/swim=").append(workout.swimmingLocationType());
+                        }
                         for (var point : points) {
                             fingerprint.append('/').append(point.timestampMs()).append('/').append(point.latitude())
                                     .append('/').append(point.longitude()).append('/').append(point.altitudeMeters());
@@ -272,24 +278,45 @@ final class HealthConnectExportApi34 {
         };
     }
 
-    private static Map<UUID, List<NativeHealthLocationSeriesCodec.RoutePoint>> matchRoutes(
+    static void collectRoute(NativeHealthLocationSeriesCodec.LocationSeries route,
+                             Map<UUID, NativeHealthLocationSeriesCodec.LocationSeries> routes,
+                             Set<UUID> ambiguousRoutes) {
+        if (route == null || (!route.isFinal() && !route.frozen())) return;
+        UUID routeId = route.sample().uuid();
+        var previous = routes.put(routeId, route);
+        if (previous != null) ambiguousRoutes.add(routeId);
+    }
+
+    static Map<UUID, List<NativeHealthLocationSeriesCodec.RoutePoint>> matchRoutes(
             java.util.Collection<NativeHealthLocationSeriesCodec.LocationSeries> routes,
             List<HealthSessionProjection.Workout> workouts) {
         var matched = new HashMap<UUID, List<NativeHealthLocationSeriesCodec.RoutePoint>>();
         var ambiguous = new HashSet<UUID>();
         for (var route : routes) {
-            if ((!route.isFinal() && !route.frozen()) || route.points().size() < 2) continue;
+            if (route == null || (!route.isFinal() && !route.frozen()) || route.points().size() < 2) continue;
             var points = new ArrayList<>(route.points());
             points.sort(Comparator.comparingLong(NativeHealthLocationSeriesCodec.RoutePoint::timestampMs));
             long start = points.get(0).timestampMs(), end = points.get(points.size() - 1).timestampMs();
-            if (start == end) continue;
+            if (start >= end) continue;
             HealthSessionProjection.Workout owner = null;
             for (var workout : workouts) {
-                if (start < workout.start() || end >= workout.end()) continue;
+                long paddedStart = workout.start() - ROUTE_MATCH_PADDING_MS;
+                long paddedEnd = workout.end() + ROUTE_MATCH_PADDING_MS;
+                if (end < paddedStart || start > paddedEnd) continue;
                 if (owner != null) { owner = null; break; }
                 owner = workout;
             }
-            if (owner != null && matched.putIfAbsent(owner.id(), List.copyOf(points)) != null) ambiguous.add(owner.id());
+            if (owner == null) continue;
+            var inWindow = new ArrayList<NativeHealthLocationSeriesCodec.RoutePoint>(points.size());
+            for (var point : points) {
+                long ts = point.timestampMs();
+                if (ts >= owner.start() && ts <= owner.end()) {
+                    inWindow.add(point);
+                }
+            }
+            if (inWindow.size() < 2) continue;
+            if (inWindow.get(0).timestampMs() >= inWindow.get(inWindow.size() - 1).timestampMs()) continue;
+            if (matched.putIfAbsent(owner.id(), List.copyOf(inWindow)) != null) ambiguous.add(owner.id());
         }
         matched.keySet().removeAll(ambiguous);
         return matched;

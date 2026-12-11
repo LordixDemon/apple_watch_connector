@@ -13,7 +13,11 @@ import java.util.UUID;
 
 /** Recorded workouts and sleep sessions, using the fork's stable sleep identifier. */
 final class HealthSessionProjection {
-    record Workout(UUID id, long start, long end, long activity) {
+    record Workout(UUID id, long start, long end, long activity, Boolean indoor, Integer swimmingLocationType) {
+        Workout(UUID id, long start, long end, long activity) {
+            this(id, start, end, activity, null, null);
+        }
+
         @Override public String toString() { return "Watch workout (values withheld)"; }
     }
 
@@ -55,7 +59,9 @@ final class HealthSessionProjection {
             var workout = record.workoutSummary();
             if (workout == null || workout.activityType() == null) return;
             long type = workout.activityType();
-            if (type > 0 && type <= 3000) workouts.put(id, new Workout(id, start, end, type));
+            if (type > 0 && type <= 3000) {
+                workouts.put(id, new Workout(id, start, end, type, workout.indoor(), workout.swimmingLocationType()));
+            }
         } else if ("HKCategoryTypeIdentifierSleepAnalysis".equals(definition.identifier())) {
             Long stage = record.categoryValue();
             if (stage != null && stage >= 0 && stage <= 5) stages.put(id, new Stage(id, start, end, stage.intValue()));

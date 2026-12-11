@@ -175,9 +175,25 @@ final class HealthObservationRecord implements AutoCloseable {
         };
     }
 
+    record SeriesDatum(Double startReferenceSeconds, Double endReferenceSeconds, Double value) {
+        @Override public String toString() { return "Health quantity series datum (values withheld)"; }
+    }
+
     Double canonicalValue() { requireOpen(); return kind.equals("QUANTITY") ? selected.doubleValue(2) : null; }
     Double originalValue() { requireOpen(); return kind.equals("QUANTITY") ? selected.doubleValue(3) : null; }
     String originalUnit() { requireOpen(); return kind.equals("QUANTITY") ? selected.string(4) : null; }
+
+    List<SeriesDatum> quantitySeriesData() {
+        requireOpen();
+        if (!kind.equals("QUANTITY")) return List.of();
+        var series = selected.children(12);
+        if (series.isEmpty()) return List.of();
+        var datums = new java.util.ArrayList<SeriesDatum>(series.size());
+        for (var datum : series) {
+            datums.add(new SeriesDatum(datum.doubleValue(3), datum.doubleValue(1), datum.doubleValue(2)));
+        }
+        return List.copyOf(datums);
+    }
 
     Double seriesLastValue() {
         requireOpen();

@@ -16,6 +16,9 @@ import java.util.Map;
 final class NativeHealthWorkoutCatalog {
     static final long ACTIVITY_WALKING = 52L;
     private static final String KEY_INDOOR_WORKOUT = "HKIndoorWorkout";
+    private static final String KEY_SWIMMING_LOCATION_TYPE = "HKSwimmingLocationType";
+    static final int SWIMMING_LOCATION_POOL = 1;
+    static final int SWIMMING_LOCATION_OPEN_WATER = 2;
 
     private static final Map<Long, String> ACTIVITIES;
 
@@ -121,7 +124,9 @@ final class NativeHealthWorkoutCatalog {
             Double totalBasalEnergyBurnedKcal,
             Double totalSwimmingStrokeCount,
             Double totalFlightsClimbed,
-            int eventCount) {
+            int eventCount,
+            Boolean indoor,
+            Integer swimmingLocationType) {
         @Override
         public String toString() {
             return "Health workout summary (values withheld)";
@@ -133,9 +138,20 @@ final class NativeHealthWorkoutCatalog {
             return "Not reported";
         }
         String base = ACTIVITIES.getOrDefault(activityType, "Type " + activityType);
-        if (activityType != ACTIVITY_WALKING || metadataDictionary == null
-                || metadataDictionary.schema != NativeHealthChangesCodec.Schema.METADATA_DICTIONARY) {
+        if (activityType != ACTIVITY_WALKING) {
             return base;
+        }
+        Boolean indoor = extractIndoor(metadataDictionary);
+        if (indoor == null) {
+            return base;
+        }
+        return indoor ? "Indoor Walk" : "Outdoor Walk";
+    }
+
+    private static Boolean extractIndoor(NativeHealthChangesCodec.Node metadataDictionary) {
+        if (metadataDictionary == null
+                || metadataDictionary.schema != NativeHealthChangesCodec.Schema.METADATA_DICTIONARY) {
+            return null;
         }
         Boolean indoor = null;
         for (NativeHealthChangesCodec.Node pair : metadataDictionary.children(1)) {
@@ -144,30 +160,65 @@ final class NativeHealthWorkoutCatalog {
             }
             if (pair.string(2) != null || pair.doubleValue(3) != null
                     || !pair.children(6).isEmpty() || pair.bytes(7) != null) {
-                return base;
+                return null;
             }
             Long intVal = pair.int64(4);
             Double dblVal = pair.doubleValue(5);
             if ((intVal == null) == (dblVal == null)) {
-                return base;
+                return null;
             }
             boolean flag;
             if (intVal != null) {
-                if (intVal != 0L && intVal != 1L) return base;
+                if (intVal != 0L && intVal != 1L) return null;
                 flag = intVal == 1L;
             } else {
-                if (!Double.isFinite(dblVal) || (dblVal != 0.0 && dblVal != 1.0)) return base;
+                if (!Double.isFinite(dblVal) || (dblVal != 0.0 && dblVal != 1.0)) return null;
                 flag = dblVal == 1.0;
             }
             if (indoor != null) {
-                return base;
+                return null;
             }
             indoor = flag;
         }
-        if (indoor == null) {
-            return base;
+        return indoor;
+    }
+
+    private static Integer extractSwimmingLocationType(NativeHealthChangesCodec.Node metadataDictionary) {
+        if (metadataDictionary == null
+                || metadataDictionary.schema != NativeHealthChangesCodec.Schema.METADATA_DICTIONARY) {
+            return null;
         }
-        return indoor ? "Indoor Walk" : "Outdoor Walk";
+        Integer locationType = null;
+        for (NativeHealthChangesCodec.Node pair : metadataDictionary.children(1)) {
+            if (!KEY_SWIMMING_LOCATION_TYPE.equals(pair.string(1))) {
+                continue;
+            }
+            if (pair.string(2) != null || pair.doubleValue(3) != null
+                    || !pair.children(6).isEmpty() || pair.bytes(7) != null) {
+                return null;
+            }
+            Long intVal = pair.int64(4);
+            Double dblVal = pair.doubleValue(5);
+            if ((intVal == null) == (dblVal == null)) {
+                return null;
+            }
+            int parsed;
+            if (intVal != null) {
+                if (intVal != SWIMMING_LOCATION_POOL && intVal != SWIMMING_LOCATION_OPEN_WATER) return null;
+                parsed = intVal.intValue();
+            } else {
+                if (!Double.isFinite(dblVal)
+                        || (dblVal != (double) SWIMMING_LOCATION_POOL && dblVal != (double) SWIMMING_LOCATION_OPEN_WATER)) {
+                    return null;
+                }
+                parsed = (int) dblVal.doubleValue();
+            }
+            if (locationType != null) {
+                return null;
+            }
+            locationType = parsed;
+        }
+        return locationType;
     }
 
     static Summary summarize(NativeHealthChangesCodec.Node workout) {
@@ -199,6 +250,8 @@ final class NativeHealthWorkoutCatalog {
         Double swimmingStrokes = requireNonNegativeFinite(workout.doubleValue(10), "swimming strokes");
         Double flightsClimbed = requireNonNegativeFinite(workout.doubleValue(11), "flights climbed");
         int eventCount = workout.byteCount(3);
+        Boolean indoor = extractIndoor(metadata);
+        Integer swimmingLocationType = extractSwimmingLocationType(metadata);
         return new Summary(
                 header,
                 activityType,
@@ -209,7 +262,9 @@ final class NativeHealthWorkoutCatalog {
                 basalEnergy,
                 swimmingStrokes,
                 flightsClimbed,
-                eventCount);
+                eventCount,
+                indoor,
+                swimmingLocationType);
     }
 
     private static Double requireNonNegativeFinite(Double value, String name) {

@@ -37,7 +37,56 @@ public final class HealthSessionProjectionTest {
             var workout = projection.workouts().get(0);
             assertEquals(52, workout.activity());
             assertEquals(1800000, workout.end() - workout.start());
+            assertNull(workout.indoor());
+            assertNull(workout.swimmingLocationType());
         }
+    }
+    @Test public void workoutProjectionCarriesIndoorAndSwimmingLocationMetadata() {
+        byte[] id1 = new byte[16]; id1[15] = 2;
+        byte[] indoorPair = join(blob(1, "HKIndoorWorkout".getBytes(java.nio.charset.StandardCharsets.UTF_8)), number(4, 1));
+        byte[] runSample = join(blob(1, join(blob(1, id1), blob(2, blob(1, indoorPair)))),
+                number(2, NativeHealthTypeCatalog.CODE_WORKOUT), real(3, 700000000), real(4, 700001800));
+        byte[] runWire = blob(5, join(blob(1, runSample), number(2, 37), real(4, 1800)));
+
+        byte[] id2 = new byte[16]; id2[15] = 3;
+        byte[] swimPair = join(blob(1, "HKSwimmingLocationType".getBytes(java.nio.charset.StandardCharsets.UTF_8)), number(4, 2));
+        byte[] swimSample = join(blob(1, join(blob(1, id2), blob(2, blob(1, swimPair)))),
+                number(2, NativeHealthTypeCatalog.CODE_WORKOUT), real(3, 700002000), real(4, 700003800));
+        byte[] swimWire = blob(5, join(blob(1, swimSample), number(2, 46), real(4, 1800), real(10, 520), real(11, 3)));
+
+        byte[] id3 = new byte[16]; id3[15] = 4;
+        byte[] badSwimPair = join(blob(1, "HKSwimmingLocationType".getBytes(java.nio.charset.StandardCharsets.UTF_8)), number(4, 9));
+        byte[] badSwimSample = join(blob(1, join(blob(1, id3), blob(2, blob(1, badSwimPair)))),
+                number(2, NativeHealthTypeCatalog.CODE_WORKOUT), real(3, 700004000), real(4, 700005800));
+        byte[] badSwimWire = blob(5, join(blob(1, badSwimSample), number(2, 46), real(4, 1800)));
+
+        var projection = new HealthSessionProjection("23S620", NOW);
+        try (var r1 = HealthObservationRecord.decode("WORKOUT",
+                ByteBuffer.allocate(runWire.length + 8).putInt(5).putInt(0).put(runWire).array());
+             var r2 = HealthObservationRecord.decode("WORKOUT",
+                ByteBuffer.allocate(swimWire.length + 8).putInt(5).putInt(0).put(swimWire).array());
+             var r3 = HealthObservationRecord.decode("WORKOUT",
+                ByteBuffer.allocate(badSwimWire.length + 8).putInt(5).putInt(0).put(badSwimWire).array())) {
+            assertEquals(Boolean.TRUE, r1.workoutSummary().indoor());
+            assertNull(r1.workoutSummary().swimmingLocationType());
+            assertEquals(Integer.valueOf(2), r2.workoutSummary().swimmingLocationType());
+            assertEquals(Double.valueOf(520.0), r2.workoutSummary().totalSwimmingStrokeCount());
+            assertEquals(Double.valueOf(3.0), r2.workoutSummary().totalFlightsClimbed());
+            assertNull(r3.workoutSummary().swimmingLocationType());
+            projection.add(r1);
+            projection.add(r2);
+            projection.add(r3);
+        }
+        var workouts = projection.workouts();
+        assertEquals(3, workouts.size());
+        assertEquals(37, workouts.get(0).activity());
+        assertEquals(Boolean.TRUE, workouts.get(0).indoor());
+        assertNull(workouts.get(0).swimmingLocationType());
+        assertEquals(46, workouts.get(1).activity());
+        assertNull(workouts.get(1).indoor());
+        assertEquals(Integer.valueOf(2), workouts.get(1).swimmingLocationType());
+        assertEquals(46, workouts.get(2).activity());
+        assertNull(workouts.get(2).swimmingLocationType());
     }
     @Test public void inBedDoesNotImplySleepAndConnectedStagesUseRecordedBoundaries() {
         var projection=new HealthSessionProjection("21S71",NOW);

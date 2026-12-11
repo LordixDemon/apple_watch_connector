@@ -240,6 +240,8 @@ final class HealthDashboardProjector {
             Double totalEnergyBurnedKcal,
             Double totalBasalEnergyBurnedKcal,
             Double totalDistanceMeters,
+            Double totalSwimmingStrokeCount,
+            Double totalFlightsClimbed,
             Double avgHeartRateBpm,
             Double maxHeartRateBpm,
             WorkoutRoute route
@@ -370,7 +372,8 @@ final class HealthDashboardProjector {
                                 header.startReferenceSeconds(), header.endReferenceSeconds(),
                                 summary.activityType(), summary.activityLabel(),
                                 summary.durationSeconds(), summary.totalEnergyBurnedKcal(),
-                                summary.totalDistanceMeters(), summary.totalBasalEnergyBurnedKcal());
+                                summary.totalDistanceMeters(), summary.totalBasalEnergyBurnedKcal(),
+                                summary.totalSwimmingStrokeCount(), summary.totalFlightsClimbed());
                     }
                 }
                 case "ACTIVITY_CACHE" -> {
@@ -432,11 +435,22 @@ final class HealthDashboardProjector {
                         Long activityType, String activityLabel, Double durationSeconds,
                         Double totalEnergyBurnedKcal, Double totalDistanceMeters,
                         Double totalBasalEnergyBurnedKcal) {
+            addWorkout(uuid, dataType, startRefSec, endRefSec, activityType, activityLabel,
+                    durationSeconds, totalEnergyBurnedKcal, totalDistanceMeters,
+                    totalBasalEnergyBurnedKcal, null, null);
+        }
+
+        void addWorkout(UUID uuid, long dataType, double startRefSec, double endRefSec,
+                        Long activityType, String activityLabel, Double durationSeconds,
+                        Double totalEnergyBurnedKcal, Double totalDistanceMeters,
+                        Double totalBasalEnergyBurnedKcal, Double totalSwimmingStrokeCount,
+                        Double totalFlightsClimbed) {
             NativeHealthTypeCatalog.Definition def = NativeHealthTypeCatalog.lookup(build, dataType);
             if (def == null || !def.workout()) { unrecognizedSamples++; return; }
             deduplicator.addWorkout(uuid, dataType, startRefSec, endRefSec,
                     activityType, activityLabel, durationSeconds,
-                    totalEnergyBurnedKcal, totalDistanceMeters, totalBasalEnergyBurnedKcal);
+                    totalEnergyBurnedKcal, totalDistanceMeters, totalBasalEnergyBurnedKcal,
+                    totalSwimmingStrokeCount, totalFlightsClimbed);
         }
 
         void addActivityCache(NativeHealthActivityCacheCodec.ActivityCache ac) {
@@ -497,7 +511,9 @@ final class HealthDashboardProjector {
         }
     }
 
-    private record NormalizedValue(double value, String unit) { }
+    record NormalizedValue(double value, String unit) {
+        @Override public String toString() { return "Normalized Health quantity (values withheld)"; }
+    }
 
     private static final class DayAccumulator {
         double activeEnergyKcal = 0.0;
@@ -957,6 +973,8 @@ final class HealthDashboardProjector {
                     w.totalEnergyBurnedKcal(),
                     w.totalBasalEnergyBurnedKcal(),
                     w.totalDistanceMeters(),
+                    w.totalSwimmingStrokeCount(),
+                    w.totalFlightsClimbed(),
                     hrStats != null ? hrStats[0] : null,
                     hrStats != null ? hrStats[1] : null,
                     route
@@ -1042,6 +1060,7 @@ final class HealthDashboardProjector {
         double value = rawValue;
         String unit = rawUnit != null ? rawUnit : "";
         long code = def.code();
+        String canonicalUnit = def.canonicalUnit();
 
         if ("count/s".equals(unit)) {
             value = rawValue * 60.0;
@@ -1059,22 +1078,52 @@ final class HealthDashboardProjector {
             if (rawValue >= 0.0 && rawValue <= 1.0) value = rawValue * 100.0;
         } else if (code == NativeHealthTypeCatalog.CODE_SLEEP_DURATION_GOAL && "s".equals(unit)) {
             value = rawValue / 60.0; unit = "min";
-        } else if ("km".equals(unit)) {
-            value = rawValue * 1000.0; unit = "m";
+        } else if (code == NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION) {
+            if ("m".equals(unit)) {
+                value = rawValue * 100.0; unit = "cm";
+            } else if ("mm".equals(unit)) {
+                value = rawValue / 10.0; unit = "cm";
+            } else if ("in".equals(unit)) {
+                value = rawValue * 2.54; unit = "cm";
+            } else if ("ft".equals(unit)) {
+                value = rawValue * 30.48; unit = "cm";
+            } else if ("yd".equals(unit)) {
+                value = rawValue * 91.44; unit = "cm";
+            }
+        } else if ("m".equals(canonicalUnit)) {
+            if ("km".equals(unit)) {
+                value = rawValue * 1000.0; unit = "m";
+            } else if ("mi".equals(unit)) {
+                value = rawValue * 1609.344; unit = "m";
+            } else if ("yd".equals(unit)) {
+                value = rawValue * 0.9144; unit = "m";
+            } else if ("ft".equals(unit)) {
+                value = rawValue * 0.3048; unit = "m";
+            } else if ("in".equals(unit)) {
+                value = rawValue * 0.0254; unit = "m";
+            } else if ("cm".equals(unit)) {
+                value = rawValue / 100.0; unit = "m";
+            }
         } else if ("cal".equals(unit)) {
             value = rawValue / 1000.0; unit = "kcal";
+        } else if ("kJ".equals(unit)) {
+            value = rawValue / 4.184; unit = "kcal";
         } else if ("degF".equals(unit)) {
             value = (rawValue - 32.0) * 5.0 / 9.0; unit = "degC";
         } else if ("lb".equals(unit)) {
             value = rawValue * 0.45359237; unit = "kg";
-        } else if ("cm".equals(unit) && code == NativeHealthTypeCatalog.CODE_HEIGHT) {
-            value = rawValue / 100.0; unit = "m";
-        } else if ("L".equals(unit) && code == NativeHealthTypeCatalog.CODE_DIETARY_WATER) {
+        } else if ("L".equals(unit) && "mL".equals(canonicalUnit)) {
             value = rawValue * 1000.0; unit = "mL";
+        } else if ("fl_oz_us".equals(unit) && "mL".equals(canonicalUnit)) {
+            value = rawValue * 29.5735295625; unit = "mL";
         } else if ("hr".equals(unit) && isDurationMinuteCode(code)) {
             value = rawValue * 60.0; unit = "min";
         } else if ("s".equals(unit) && isDurationMinuteCode(code)) {
             value = rawValue / 60.0; unit = "min";
+        } else if ("s".equals(unit) && isDurationMillisCode(code)) {
+            value = rawValue * 1000.0; unit = "ms";
+        } else if (code == 15L && ("mmol<180.15588000005408>/L".equals(unit) || "mmol/L".equals(unit))) {
+            value = rawValue * 18.015588; unit = "mg/dL";
         }
 
         if (!Double.isFinite(value)) return null;
@@ -1103,6 +1152,11 @@ final class HealthDashboardProjector {
                 || code == NativeHealthTypeCatalog.CODE_EXERCISE_GOAL
                 || code == NativeHealthTypeCatalog.CODE_MOVE_TIME_GOAL
                 || code == NativeHealthTypeCatalog.CODE_SLEEP_DURATION_GOAL;
+    }
+
+    private static boolean isDurationMillisCode(long code) {
+        return code == NativeHealthTypeCatalog.CODE_HRV_SDNN
+                || code == NativeHealthTypeCatalog.CODE_RUNNING_GROUND_CONTACT_TIME;
     }
 
     private static boolean isTemperatureCode(long code) {

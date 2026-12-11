@@ -58,7 +58,8 @@ import java.util.UUID;
  */
 final class HealthDesktopSampleCache {
     private static final int MAGIC = 0x41574843; // "AWHC"
-    private static final int FORMAT_VERSION = 1;
+    private static final int FORMAT_VERSION = 2;
+    private static final int MIN_SUPPORTED_FORMAT_VERSION = 1;
     static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
     static final int MAX_RECORDS = 12_000;
     private static final int MAX_WORKOUTS = 100;
@@ -179,7 +180,8 @@ final class HealthDesktopSampleCache {
             }
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw, 0, bodyLen))) {
                 if (in.readInt() != MAGIC) return null;
-                if (in.readInt() != FORMAT_VERSION) return null;
+                int formatVersion = in.readInt();
+                if (formatVersion < MIN_SUPPORTED_FORMAT_VERSION || formatVersion > FORMAT_VERSION) return null;
 
                 String pairId = readNullableUtf(in, 128);
                 if (!expectedPairId.equals(pairId)) {
@@ -243,8 +245,11 @@ final class HealthDesktopSampleCache {
                     Double energy = readNullableDouble(in);
                     Double dist = readNullableDouble(in);
                     Double basal = readNullableDouble(in);
+                    Double swimStrokes = formatVersion >= 2 ? readNullableDouble(in) : null;
+                    Double flights = formatVersion >= 2 ? readNullableDouble(in) : null;
                     workouts.add(new HealthSampleDeduplicator.WorkoutObservation(
-                            uuid, dataType, startRef, endRef, actType, label, dur, energy, dist, basal, i));
+                            uuid, dataType, startRef, endRef, actType, label, dur, energy, dist, basal,
+                            swimStrokes, flights, i));
                 }
 
                 int tombCount = in.readInt();
@@ -528,6 +533,8 @@ final class HealthDesktopSampleCache {
                 writeNullableDouble(out, w.totalEnergyBurnedKcal());
                 writeNullableDouble(out, w.totalDistanceMeters());
                 writeNullableDouble(out, w.totalBasalEnergyBurnedKcal());
+                writeNullableDouble(out, w.totalSwimmingStrokeCount());
+                writeNullableDouble(out, w.totalFlightsClimbed());
             }
 
             out.writeInt(tombstones.size());

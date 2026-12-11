@@ -334,6 +334,14 @@ final class HealthDashboardJsonCodec {
             appendNullableDouble(sb, ",\"totalEnergyBurnedKcal\":", w.totalEnergyBurnedKcal());
             appendNullableDouble(sb, ",\"totalBasalEnergyBurnedKcal\":", w.totalBasalEnergyBurnedKcal());
             appendNullableDouble(sb, ",\"totalDistanceMeters\":", w.totalDistanceMeters());
+            if (w.totalSwimmingStrokeCount() != null && Double.isFinite(w.totalSwimmingStrokeCount())) {
+                sb.append(",\"totalSwimmingStrokeCount\":");
+                appendDouble(sb, w.totalSwimmingStrokeCount());
+            }
+            if (w.totalFlightsClimbed() != null && Double.isFinite(w.totalFlightsClimbed())) {
+                sb.append(",\"totalFlightsClimbed\":");
+                appendDouble(sb, w.totalFlightsClimbed());
+            }
             appendNullableDouble(sb, ",\"avgHeartRateBpm\":", w.avgHeartRateBpm());
             appendNullableDouble(sb, ",\"maxHeartRateBpm\":", w.maxHeartRateBpm());
             sb.append(",\"route\":");

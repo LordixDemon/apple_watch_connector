@@ -215,9 +215,149 @@ public final class HealthDashboardProjectorTest {
         assertTrue(json.contains("\"avgHeartRateBpm\":135"));
         assertTrue(json.contains("\"segments\":["));
         assertFalse(json.contains(workoutUuid.toString()));
+        assertFalse(json.contains("totalSwimmingStrokeCount"));
+        assertFalse(json.contains("totalFlightsClimbed"));
         assertFalse(snap.toString().contains("Indoor Walk"));
         assertFalse(snap.toLogLine().contains("210.5"));
         assertTrue(snap.toLogLine().contains("values/UUIDs logged=false"));
+    }
+
+    @Test
+    public void normalizesAllAddedOriginalUnitsAndPropagatesSwimStrokesAndFlightsClimbed() {
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+
+        // Energy: kJ -> kcal (/ 4.184)
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_ACTIVE_ENERGY,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 418.4, "kJ");
+        // Distance: mi, yd, ft, in -> m
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_WALKING_RUNNING,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 1.0, "mi");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_CYCLING,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 100.0, "yd");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_SIX_MINUTE_WALK,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 1000.0, "ft");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_HEIGHT,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 70.0, "in");
+        // Water: fl_oz_us -> mL
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DIETARY_WATER,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 10.0, "fl_oz_us");
+        // HRV & Ground Contact Time: s -> ms (* 1000)
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_HRV_SDNN,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 0.065, "s");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_GROUND_CONTACT_TIME,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 0.245, "s");
+        // Vertical oscillation: m -> cm and mm -> cm
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 0.085, "m");
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION,
+                TODAY_START_REF + 200, TODAY_START_REF + 200, null, 92.0, "mm");
+        // Blood glucose (code 15): mmol<180.15588000005408>/L and mmol/L -> mg/dL
+        builder.addQuantity(UUID.randomUUID(), 15L,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 5.5, "mmol<180.15588000005408>/L");
+        builder.addQuantity(UUID.randomUUID(), 15L,
+                TODAY_START_REF + 200, TODAY_START_REF + 200, null, 6.0, "mmol/L");
+
+        // Workout decoded via HealthObservationRecord carrying totalSwimmingStrokeCount (field 10) & totalFlightsClimbed (field 11)
+        UUID swimUuid = UUID.randomUUID();
+        double wStart = TODAY_START_REF + 3600;
+        double wEnd = wStart + 1800;
+        byte[] swimCollection = encodeWorkoutCollection(swimUuid, 46L, wStart, wEnd, 1800.0, 350.0, 1500.0, false, 420.0, 18.0);
+        byte[] cell = ByteBuffer.allocate(8 + swimCollection.length).putInt(5).putInt(0).put(swimCollection).array();
+        try (HealthObservationRecord record = HealthObservationRecord.decode("WORKOUT", cell)) {
+            builder.accept(record);
+        }
+
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        assertEquals(100.0, snap.activity().activeEnergyKcal(), 1e-6);
+        assertEquals(1609.344, snap.activity().distanceWalkingRunningMeters(), 1e-6);
+        assertEquals(91.44, snap.activity().distanceCyclingMeters(), 1e-6);
+        assertEquals(304.8, snap.performance().sixMinuteWalkDistanceM().value(), 1e-6);
+        assertEquals(1.778, snap.vitals().heightM().value(), 1e-6);
+        assertEquals(295.735295625, snap.activity().dietaryWaterMl(), 1e-6);
+        assertEquals(65.0, snap.vitals().hrvSdnnMs().value(), 1e-6);
+        assertEquals(245.0, snap.performance().runningGroundContactTimeMs().value(), 1e-6);
+        assertEquals(9.2, snap.performance().runningVerticalOscillationCm().value(), 1e-6);
+        assertEquals(6.0 * 18.015588, snap.meta().latestMetrics().get("HKQuantityTypeIdentifierBloodGlucose").value(), 1e-6);
+        assertEquals("mg/dL", snap.meta().latestMetrics().get("HKQuantityTypeIdentifierBloodGlucose").unit());
+
+        // Separate builder check for mmol<180.15588000005408>/L and "m" -> "cm" vertical oscillation
+        HealthDashboardProjector.Builder altBuilder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+        altBuilder.addQuantity(UUID.randomUUID(), 15L,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 5.5, "mmol<180.15588000005408>/L");
+        altBuilder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 0.085, "m");
+        HealthDashboardProjector.Snapshot altSnap = altBuilder.build();
+        assertEquals(5.5 * 18.015588, altSnap.meta().latestMetrics().get("HKQuantityTypeIdentifierBloodGlucose").value(), 1e-6);
+        assertEquals("mg/dL", altSnap.meta().latestMetrics().get("HKQuantityTypeIdentifierBloodGlucose").unit());
+        assertEquals(8.5, altSnap.performance().runningVerticalOscillationCm().value(), 1e-6);
+        assertEquals("cm", altSnap.meta().latestMetrics().get("HKQuantityTypeIdentifierRunningVerticalOscillation").unit());
+
+        assertEquals(1, snap.workouts().size());
+        HealthDashboardProjector.WorkoutItem w = snap.workouts().get(0);
+        assertEquals(Double.valueOf(420.0), w.totalSwimmingStrokeCount());
+        assertEquals(Double.valueOf(18.0), w.totalFlightsClimbed());
+        String json = HealthDashboardJsonCodec.encode(snap);
+        assertTrue(json.contains("\"totalSwimmingStrokeCount\":420"));
+        assertTrue(json.contains("\"totalFlightsClimbed\":18"));
+    }
+
+    @Test
+    public void normalizeQuantityGuardsVerticalOscillationDistanceSleepGoalAndVolumeUnits() {
+        // CODE_RUNNING_VERTICAL_OSCILLATION: imperial "in", "ft", "yd" must convert to "cm" (NOT "m"!)
+        NativeHealthTypeCatalog.Definition vertOscDef =
+                NativeHealthTypeCatalog.lookup("23S620", NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION);
+        var vertOscIn = new HealthSampleDeduplicator.QuantityObservation(
+                UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 3.5, "in", 0);
+        var normVertOscIn = HealthDashboardProjector.normalizeQuantity(vertOscIn, vertOscDef);
+        assertNotNull(normVertOscIn);
+        assertEquals(8.89, normVertOscIn.value(), 1e-6);
+        assertEquals("cm", normVertOscIn.unit());
+
+        var vertOscFt = new HealthSampleDeduplicator.QuantityObservation(
+                UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 0.25, "ft", 1);
+        var normVertOscFt = HealthDashboardProjector.normalizeQuantity(vertOscFt, vertOscDef);
+        assertEquals(7.62, normVertOscFt.value(), 1e-6);
+        assertEquals("cm", normVertOscFt.unit());
+
+        var vertOscYd = new HealthSampleDeduplicator.QuantityObservation(
+                UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 0.1, "yd", 2);
+        var normVertOscYd = HealthDashboardProjector.normalizeQuantity(vertOscYd, vertOscDef);
+        assertEquals(9.144, normVertOscYd.value(), 1e-6);
+        assertEquals("cm", normVertOscYd.unit());
+
+        // End-to-end projection check for imperial vertical oscillation ("in" -> "cm")
+        HealthDashboardProjector.Builder builder = new HealthDashboardProjector.Builder("23S620", UTC, NOW);
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_RUNNING_VERTICAL_OSCILLATION,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 3.5, "in");
+        // Distance in "m" must stay "m"
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DISTANCE_WALKING_RUNNING,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 1500.0, "m");
+        // Sleep duration goal in "s" must become "min" (never "ms")
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_SLEEP_DURATION_GOAL,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 28800.0, "s");
+        // Dietary water ("mL") converts "fl_oz_us" -> "mL"
+        builder.addQuantity(UUID.randomUUID(), NativeHealthTypeCatalog.CODE_DIETARY_WATER,
+                TODAY_START_REF + 100, TODAY_START_REF + 200, null, 8.0, "fl_oz_us");
+        // ForcedVitalCapacity (code 71, canonicalUnit "L") must NOT have "fl_oz_us" converted to "mL"
+        builder.addQuantity(UUID.randomUUID(), 71L,
+                TODAY_START_REF + 100, TODAY_START_REF + 100, null, 10.0, "fl_oz_us");
+
+        HealthDashboardProjector.Snapshot snap = builder.build();
+        assertEquals(8.89, snap.performance().runningVerticalOscillationCm().value(), 1e-6);
+        assertEquals("cm", snap.meta().latestMetrics().get("HKQuantityTypeIdentifierRunningVerticalOscillation").unit());
+        assertEquals(1500.0, snap.activity().distanceWalkingRunningMeters(), 1e-6);
+        assertEquals("m", snap.meta().latestMetrics().get("HKQuantityTypeIdentifierDistanceWalkingRunning").unit());
+        assertEquals(480.0, snap.activity().sleepDurationGoalMinutes(), 1e-6);
+        assertEquals("min", snap.meta().latestMetrics().get("HKDataTypeSleepDurationGoal").unit());
+        assertEquals(8.0 * 29.5735295625, snap.activity().dietaryWaterMl(), 1e-6);
+        assertEquals("mL", snap.meta().latestMetrics().get("HKQuantityTypeIdentifierDietaryWater").unit());
+        var fvc = snap.meta().latestMetrics().get("HKQuantityTypeIdentifierForcedVitalCapacity");
+        assertNotNull(fvc);
+        assertEquals(10.0, fvc.value(), 1e-6);
+        assertEquals("fl_oz_us", fvc.unit());
     }
 
     @Test
@@ -242,6 +382,13 @@ public final class HealthDashboardProjectorTest {
                                                   double startRef, double endRef,
                                                   double durationSec, double kcal, double distanceM,
                                                   boolean indoor) {
+        return encodeWorkoutCollection(uuid, activityType, startRef, endRef, durationSec, kcal, distanceM, indoor, null, null);
+    }
+
+    private static byte[] encodeWorkoutCollection(UUID uuid, long activityType,
+                                                  double startRef, double endRef,
+                                                  double durationSec, double kcal, double distanceM,
+                                                  boolean indoor, Double swimmingStrokes, Double flightsClimbed) {
         byte[] uuidBytes = ByteBuffer.allocate(16)
                 .putLong(uuid.getMostSignificantBits())
                 .putLong(uuid.getLeastSignificantBits())
@@ -268,6 +415,12 @@ public final class HealthDashboardProjectorTest {
                 encodeDoubleField(5, kcal),
                 encodeDoubleField(6, distanceM)
         );
+        if (swimmingStrokes != null) {
+            workout = concat(workout, encodeDoubleField(10, swimmingStrokes));
+        }
+        if (flightsClimbed != null) {
+            workout = concat(workout, encodeDoubleField(11, flightsClimbed));
+        }
         return encodeBytesField(5, workout);
     }
 

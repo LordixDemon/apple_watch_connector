@@ -36,11 +36,22 @@ final class HealthConnectRecords {
         var metadata = metadata(id, version, false);
         Instant start = at(sample.start()), end = at(sample.end());
         return switch (sample.kind()) {
-            case HEART_RATE -> new HeartRateRecord.Builder(metadata, start, end,
-                    List.of(new HeartRateRecord.HeartRateSample(Math.round(sample.value()), end)))
-                    .clearStartZoneOffset().clearEndZoneOffset().build();
-            case RESTING_HEART_RATE -> new RestingHeartRateRecord.Builder(metadata, end, Math.round(sample.value()))
-                    .clearZoneOffset().build();
+            case HEART_RATE -> {
+                var resolved = resolveHeartRatePoints(sample);
+                if (resolved.isEmpty()) throw new IllegalArgumentException("Heart rate outside supported range");
+                var hrSamples = new java.util.ArrayList<HeartRateRecord.HeartRateSample>(resolved.size());
+                for (var pt : resolved) {
+                    hrSamples.add(new HeartRateRecord.HeartRateSample(Math.round(pt.value()), at(pt.timestampMs())));
+                }
+                yield new HeartRateRecord.Builder(metadata, start, end, hrSamples)
+                        .clearStartZoneOffset().clearEndZoneOffset().build();
+            }
+            case RESTING_HEART_RATE -> {
+                long bpm = roundValidBpm(sample.value());
+                if (bpm < 0L) throw new IllegalArgumentException("Resting heart rate outside supported range");
+                yield new RestingHeartRateRecord.Builder(metadata, end, bpm)
+                        .clearZoneOffset().build();
+            }
             case STEPS -> new StepsRecord.Builder(metadata, start, end, (long) sample.value())
                     .clearStartZoneOffset().clearEndZoneOffset().build();
             case WALKING_DISTANCE -> new DistanceRecord.Builder(metadata, start, end, Length.fromMeters(sample.value()))
@@ -49,6 +60,37 @@ final class HealthConnectRecords {
                     Energy.fromCalories(sample.value() * 1000))
                     .clearStartZoneOffset().clearEndZoneOffset().build();
         };
+    }
+
+    private static long roundValidBpm(double raw) {
+        if (!Double.isFinite(raw) || raw <= 0.0 || raw > 300.0) return -1L;
+        long bpm = Math.round(raw);
+        return bpm >= 1L && bpm <= 300L ? bpm : -1L;
+    }
+
+    static List<HealthSampleProjection.SeriesPoint> resolveHeartRatePoints(HealthSampleProjection.Sample sample) {
+        if (!sample.points().isEmpty()) {
+            var ordered = new java.util.ArrayList<>(sample.points());
+            ordered.sort(java.util.Comparator.comparingLong(HealthSampleProjection.SeriesPoint::timestampMs));
+            var valid = new java.util.ArrayList<HealthSampleProjection.SeriesPoint>(ordered.size());
+            for (var pt : ordered) {
+                long ts = pt.timestampMs();
+                if (ts < sample.start() || ts > sample.end()) continue;
+                long bpm = roundValidBpm(pt.value());
+                if (bpm >= 1L) {
+                    var normalized = new HealthSampleProjection.SeriesPoint(ts, bpm);
+                    if (!valid.isEmpty() && valid.get(valid.size() - 1).timestampMs() == ts) {
+                        valid.set(valid.size() - 1, normalized);
+                    } else {
+                        valid.add(normalized);
+                    }
+                }
+            }
+            if (!valid.isEmpty()) return List.copyOf(valid);
+        }
+        long fallbackBpm = roundValidBpm(sample.value());
+        if (fallbackBpm < 1L) return List.of();
+        return List.of(new HealthSampleProjection.SeriesPoint(sample.end(), fallbackBpm));
     }
 
     static Record sleep(String id, long version, HealthSessionProjection.Sleep sleep) {
@@ -71,7 +113,7 @@ final class HealthConnectRecords {
     static Record workout(String id, long version, HealthSessionProjection.Workout workout,
                           List<NativeHealthLocationSeriesCodec.RoutePoint> points) {
         var builder = new ExerciseSessionRecord.Builder(metadata(id, version, true), at(workout.start()),
-                at(workout.end()), exerciseType(workout.activity()))
+                at(workout.end()), exerciseType(workout))
                 .clearStartZoneOffset().clearEndZoneOffset();
         if (!points.isEmpty()) {
             var locations = new java.util.ArrayList<ExerciseRoute.Location>(points.size());
@@ -87,8 +129,9 @@ final class HealthConnectRecords {
 
     private static Instant at(long millis) { return Instant.ofEpochMilli(millis); }
 
-    private static int exerciseType(long code) {
-        return switch ((int) code) {
+    static int exerciseType(HealthSessionProjection.Workout workout) {
+        boolean indoor = Boolean.TRUE.equals(workout.indoor());
+        return switch ((int) workout.activity()) {
             case 1 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_FOOTBALL_AMERICAN;
             case 3 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_FOOTBALL_AUSTRALIAN;
             case 4 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_BADMINTON;
@@ -97,7 +140,9 @@ final class HealthConnectRecords {
             case 8 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_BOXING;
             case 9 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_ROCK_CLIMBING;
             case 10 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_CRICKET;
-            case 13 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_BIKING;
+            case 13 -> indoor
+                    ? ExerciseSessionType.EXERCISE_SESSION_TYPE_BIKING_STATIONARY
+                    : ExerciseSessionType.EXERCISE_SESSION_TYPE_BIKING;
             case 14, 15, 77, 78 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_DANCING;
             case 16 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_ELLIPTICAL;
             case 18 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_FENCING;
@@ -109,14 +154,26 @@ final class HealthConnectRecords {
             case 28 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_MARTIAL_ARTS;
             case 31 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_PADDLING;
             case 34 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_RACQUETBALL;
-            case 35 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_ROWING;
+            case 35 -> indoor
+                    ? ExerciseSessionType.EXERCISE_SESSION_TYPE_ROWING_MACHINE
+                    : ExerciseSessionType.EXERCISE_SESSION_TYPE_ROWING;
             case 36 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_RUGBY;
-            case 37 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_RUNNING;
+            case 37 -> indoor
+                    ? ExerciseSessionType.EXERCISE_SESSION_TYPE_RUNNING_TREADMILL
+                    : ExerciseSessionType.EXERCISE_SESSION_TYPE_RUNNING;
+            case 38 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SAILING;
             case 39 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SKATING;
             case 41 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SOCCER;
             case 42 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SOFTBALL;
             case 43 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SQUASH;
-            case 44, 68 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_STAIR_CLIMBING;
+            case 44, 68 -> indoor
+                    ? ExerciseSessionType.EXERCISE_SESSION_TYPE_STAIR_CLIMBING_MACHINE
+                    : ExerciseSessionType.EXERCISE_SESSION_TYPE_STAIR_CLIMBING;
+            case 45 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SURFING;
+            case 46 -> Integer.valueOf(NativeHealthWorkoutCatalog.SWIMMING_LOCATION_OPEN_WATER)
+                    .equals(workout.swimmingLocationType())
+                    ? ExerciseSessionType.EXERCISE_SESSION_TYPE_SWIMMING_OPEN_WATER
+                    : ExerciseSessionType.EXERCISE_SESSION_TYPE_SWIMMING_POOL;
             case 47 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_TABLE_TENNIS;
             case 48 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_TENNIS;
             case 51 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_VOLLEYBALL;
@@ -130,6 +187,7 @@ final class HealthConnectRecords {
             case 67 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SNOWBOARDING;
             case 70, 71 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_WHEELCHAIR;
             case 75 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_FRISBEE_DISC;
+            case 84 -> ExerciseSessionType.EXERCISE_SESSION_TYPE_SCUBA_DIVING;
             default -> ExerciseSessionType.EXERCISE_SESSION_TYPE_OTHER_WORKOUT;
         };
     }
