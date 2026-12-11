@@ -499,7 +499,7 @@ class ProtocolHost {
         PENDING_REDRIVE_ACTIVATION.set(false);
         PENDING_FORCE_SETUP_OBSERVED.set(false);
         PENDING_RETRY_ACTIVATION.set(false);
-        healthPullHandler = null;
+        healthCommandHandler = null;
         controlChannelCrypto = null;
     }
 
@@ -593,17 +593,68 @@ class ProtocolHost {
         return output.append(']').toString();
     }
 
-    private static volatile Runnable healthPullHandler;
+    /** Dispatches stdin health commands from {@link HalCommandReader} to the desktop health controller. */
+    interface HealthCommandHandler {
+        void pullHealth();
+        void backfillHealthHistory();
+        void startLiveHeartRate();
+        void stopLiveHeartRate();
+        void triggerHeartRateMeasurement();
+    }
+
+    private static volatile HealthCommandHandler healthCommandHandler;
     private static volatile IdsControlChannelCrypto controlChannelCrypto;
 
+    static void setHealthCommandHandler(HealthCommandHandler handler) {
+        healthCommandHandler = handler;
+    }
+
     static void setHealthPullHandler(Runnable handler) {
-        healthPullHandler = handler;
+        if (handler == null) {
+            healthCommandHandler = null;
+            return;
+        }
+        healthCommandHandler = new HealthCommandHandler() {
+            @Override public void pullHealth() { handler.run(); }
+            @Override public void backfillHealthHistory() { }
+            @Override public void startLiveHeartRate() { }
+            @Override public void stopLiveHeartRate() { }
+            @Override public void triggerHeartRateMeasurement() { }
+        };
     }
 
     static void triggerHealthPull() {
-        Runnable handler = healthPullHandler;
+        HealthCommandHandler handler = healthCommandHandler;
         if (handler != null) {
-            handler.run();
+            handler.pullHealth();
+        }
+    }
+
+    static void triggerHealthHistoryBackfill() {
+        HealthCommandHandler handler = healthCommandHandler;
+        if (handler != null) {
+            handler.backfillHealthHistory();
+        }
+    }
+
+    static void triggerStartLiveHeartRate() {
+        HealthCommandHandler handler = healthCommandHandler;
+        if (handler != null) {
+            handler.startLiveHeartRate();
+        }
+    }
+
+    static void triggerStopLiveHeartRate() {
+        HealthCommandHandler handler = healthCommandHandler;
+        if (handler != null) {
+            handler.stopLiveHeartRate();
+        }
+    }
+
+    static void triggerHeartRateMeasurement() {
+        HealthCommandHandler handler = healthCommandHandler;
+        if (handler != null) {
+            handler.triggerHeartRateMeasurement();
         }
     }
 

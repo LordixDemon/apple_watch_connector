@@ -392,8 +392,25 @@ final class HalCommandReader {
                         } finally { if (settingPayload != null) Arrays.fill(settingPayload, (byte) 0); }
                         continue;
                     }
-                    if ("PULL_HEALTH".equals(line.trim())) {
+                    String trimmedHealthCmd = line.trim();
+                    if ("PULL_HEALTH".equals(trimmedHealthCmd)) {
                         ProtocolHost.triggerHealthPull();
+                        continue;
+                    }
+                    if ("BACKFILL_HEALTH_HISTORY".equals(trimmedHealthCmd)) {
+                        ProtocolHost.triggerHealthHistoryBackfill();
+                        continue;
+                    }
+                    if ("START_LIVE_HEART_RATE".equals(trimmedHealthCmd)) {
+                        ProtocolHost.triggerStartLiveHeartRate();
+                        continue;
+                    }
+                    if ("STOP_LIVE_HEART_RATE".equals(trimmedHealthCmd)) {
+                        ProtocolHost.triggerStopLiveHeartRate();
+                        continue;
+                    }
+                    if ("TRIGGER_HEART_RATE_MEASUREMENT".equals(trimmedHealthCmd)) {
+                        ProtocolHost.triggerHeartRateMeasurement();
                         continue;
                     }
                     if (line.startsWith("SEND_BULLETIN:")) {

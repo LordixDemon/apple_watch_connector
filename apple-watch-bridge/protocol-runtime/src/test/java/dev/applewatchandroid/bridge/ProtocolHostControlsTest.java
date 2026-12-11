@@ -58,4 +58,42 @@ public final class ProtocolHostControlsTest {
         assertFalse(ProtocolHost.PENDING_FORCE_SETUP_OBSERVED.get());
         assertFalse(ProtocolHost.PENDING_RETRY_ACTIVATION.get());
     }
+
+    @Test
+    public void healthCommandHandlerDispatchesAllCommandsAndClearsOnReset() {
+        int[] counts = new int[5];
+        ProtocolHost.setHealthCommandHandler(new ProtocolHost.HealthCommandHandler() {
+            @Override public void pullHealth() { counts[0]++; }
+            @Override public void backfillHealthHistory() { counts[1]++; }
+            @Override public void startLiveHeartRate() { counts[2]++; }
+            @Override public void stopLiveHeartRate() { counts[3]++; }
+            @Override public void triggerHeartRateMeasurement() { counts[4]++; }
+        });
+
+        ProtocolHost.triggerHealthPull();
+        ProtocolHost.triggerHealthHistoryBackfill();
+        ProtocolHost.triggerStartLiveHeartRate();
+        ProtocolHost.triggerStopLiveHeartRate();
+        ProtocolHost.triggerHeartRateMeasurement();
+
+        assertArrayEquals(new int[]{1, 1, 1, 1, 1}, counts);
+
+        ProtocolHost.resetSessionControls();
+
+        ProtocolHost.triggerHealthPull();
+        ProtocolHost.triggerHealthHistoryBackfill();
+        ProtocolHost.triggerStartLiveHeartRate();
+        ProtocolHost.triggerStopLiveHeartRate();
+        ProtocolHost.triggerHeartRateMeasurement();
+
+        assertArrayEquals(new int[]{1, 1, 1, 1, 1}, counts);
+
+        int[] legacyPull = new int[1];
+        ProtocolHost.setHealthPullHandler(() -> legacyPull[0]++);
+        ProtocolHost.triggerHealthPull();
+        assertEquals(1, legacyPull[0]);
+        ProtocolHost.resetSessionControls();
+        ProtocolHost.triggerHealthPull();
+        assertEquals(1, legacyPull[0]);
+    }
 }

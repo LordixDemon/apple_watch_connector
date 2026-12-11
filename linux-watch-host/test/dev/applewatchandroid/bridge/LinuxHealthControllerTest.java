@@ -99,7 +99,7 @@ public final class LinuxHealthControllerTest {
             assertContains(snapJson, "\"activityCacheSamples\":1");
             assertContains(snapJson, "\"ecgSamples\":1");
             assertContains(snapJson, "\"routeSamples\":1");
-            assertNotContains(snapJson, "192");
+            assertNotContains(snapJson, ":192");
             assertNotContains(snapJson, liveHrUuid.toString());
             assertNotContains(snapJson, workoutUuid.toString());
             assertNotContains(snapJson, ecgUuid.toString());
@@ -150,6 +150,27 @@ public final class LinuxHealthControllerTest {
 
             // 8. Verify onTransportDown with null epoch or missing pairing.sealed completes cleanly without throwing
             verifyTransportDownWithNullEpochAndMissingPairing();
+
+            // 9. Verify historical anchor backfill (PENDING -> history Changes without corrupting live anchors -> STATUS_ONLY -> COMPLETE)
+            verifyHistoryBackfillFlow();
+
+            // 10. Verify Live Heart Rate mode (urgent pulls, speculative msgId=7 without advancing anchors, stop & transport down)
+            verifyLiveHeartRateMode();
+
+            // 11. Verify remote Watch PPG workout wakeup (msgId=8 StartWorkoutApp -> SENT -> STARTED / FAILED -> IDLE)
+            verifyRemoteWatchWorkoutWakeup();
+
+            // 12. Verify future-timestamped (+10 min) and non-positive HR samples are rejected and never freeze liveHeartRateTimestampMs
+            verifyFutureAndNonPositiveHeartRateRejected();
+
+            // 13. Verify stale/mismatched msgId=8 responses (wrong responseTo/requestIdentifier/epoch/pair/post-disconnect) are ignored
+            verifyWorkoutWakeupCorrelationAndEpochPairGuards();
+
+            // 14. Verify rapid triggerHeartRateMeasurement() calls are rate-limited within cooldown
+            verifyWorkoutWakeupRateLimit();
+
+            // 15. Verify history STATUS_ONLY preserves active live continuation and post-close entry points never throw RejectedExecutionException
+            verifyHistoryStatusOnlyPreservesLiveContinuationAndShutdownSafety();
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
@@ -746,6 +767,789 @@ public final class LinuxHealthControllerTest {
                 for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
             }
         }
+    }
+
+    private record PairedTestFixture(
+            Path root,
+            SecureRandom rng,
+            IdsMessageProtectionIdentity watchId,
+            LinuxSecretStore secrets,
+            LinuxIdentityStore idStore,
+            byte[] localClassAKey,
+            UUID pairUuid,
+            UUID localIdsUuid,
+            UUID peerIdsUuid,
+            UUID epoch) implements AutoCloseable {
+        @Override public void close() throws Exception {
+            watchId.close();
+            try (var paths = Files.walk(root)) {
+                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
+    }
+
+    private static PairedTestFixture createPairedFixture(String prefix) throws Exception {
+        Path root = Files.createTempDirectory(prefix);
+        SecureRandom rng = new SecureRandom();
+        IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+        LinuxSecretStore secrets = new LinuxSecretStore(root.resolve("identity"));
+        LinuxIdentityStore idStore = new LinuxIdentityStore(secrets, rng);
+        byte[] localBundle = idStore.idsPublicBundle();
+        String localIdsUuidStr = IdsMessageProtectionIdentity.publicBundleIdentifier(localBundle);
+        byte[] localClassAKey = IdsMessageProtectionIdentity.parsePublicBundle(localBundle).get("A");
+        UUID peerIdsUuid = UUID.randomUUID();
+        UUID nrUuid = UUID.randomUUID();
+        UUID epoch = UUID.randomUUID();
+        byte[] localAddr = new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC1};
+        byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC9};
+        byte[] ltk = new byte[16], irk = new byte[16], csrk = new byte[16], genUuid = new byte[16];
+        rng.nextBytes(ltk); rng.nextBytes(irk); rng.nextBytes(csrk); rng.nextBytes(genUuid);
+        byte[] bond = BluetoothBondSecretRecord.encode(1, localAddr, 1, peerAddr, 1, peerAddr, ltk, irk, csrk, 16);
+        byte[] ext = LegacyIdsPeerKeysCodec.encode(
+                watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(), peerIdsUuid.toString());
+        PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                genUuid, PairingStrategyId.SEQUENTIAL_S2, IdsLinkKind.IDS_BT_LINK, bond, true, 0, new byte[8],
+                "Apple Watch", "23S620", "Watch7,5", UUID.randomUUID().toString(), nrUuid.toString(), localIdsUuidStr, ext);
+        PairingSessionRecord rec = base.withLegacyProgress(
+                PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED, IdsLinkKind.IDS_BT_LINK, "Watch7,5", "23S620", ext);
+        UUID pairUuid = UUID.fromString(OperationalSessionPolicy.pairingId(rec));
+        try {
+            secrets.store("pairing.sealed", rec.serialize());
+        } finally {
+            base.destroy(); rec.destroy();
+            Arrays.fill(ltk, (byte) 0); Arrays.fill(irk, (byte) 0); Arrays.fill(csrk, (byte) 0);
+            Arrays.fill(bond, (byte) 0); Arrays.fill(ext, (byte) 0);
+        }
+        return new PairedTestFixture(
+                root, rng, watchId, secrets, idStore, localClassAKey,
+                pairUuid, UUID.fromString(localIdsUuidStr), peerIdsUuid, epoch);
+    }
+
+    private static NativeHealthSyncCodec.Identity bindAndCompleteRestore(
+            PairedTestFixture fx,
+            LinuxHealthController controller,
+            LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound) throws Exception {
+        byte[] peerFrame;
+        try (var peerIdent = new HealthPeerIdentityCodec.Identity(
+                fx.pairUuid, fx.epoch, fx.localIdsUuid, fx.peerIdsUuid, fx.watchId.publicClassA())) {
+            peerFrame = HealthPeerIdentityCodec.encode(peerIdent);
+        }
+        byte[] regFrame = HealthRegistryObservationCodec.encode(new HealthRegistryObservationCodec.Observation(
+                fx.pairUuid, fx.epoch, fx.localIdsUuid, fx.peerIdsUuid, "Watch7,5", "23S620", null));
+        controller.handleLine(HealthPeerIdentityCodec.PREFIX
+                + BridgeBase64.encodeToString(peerFrame, BridgeBase64.NO_WRAP));
+        controller.handleLine(HealthRegistryObservationCodec.PREFIX
+                + BridgeBase64.encodeToString(regFrame, BridgeBase64.NO_WRAP));
+        controller.awaitIdleForTest();
+
+        ProtocolHost.OutboundAppMessage restoreOut = drainLastHealthOutbound(outbound);
+        if (restoreOut == null) throw new AssertionError("Expected initial Restore outbound message");
+        byte[] restorePlain = fx.watchId.decryptClassA(restoreOut.payload, fx.localClassAKey);
+        NativeHealthSyncCodec.Identity identity;
+        UUID restoreSessionId;
+        try (var frame = NativeHealthSyncCodec.decodePlaintext(restorePlain, false);
+             var env = frame.envelope();
+             var restore = env.restore()) {
+            identity = env.requireIdentity();
+            restoreSessionId = NativeHealthRestoreCodec.requireHeader(restore).identifier();
+        }
+        byte[] restoreRespNode = concat(
+                encodeBytesField(1, uuidBytes(restoreSessionId)),
+                encodeVarintField(2, 1L),
+                encodeVarintField(3, 2L));
+        byte[] restoreRespPlain = concat(
+                new byte[]{1, 0},
+                encodeVarintField(2, identity.version()),
+                encodeBytesField(3, uuidBytes(identity.persistent())),
+                encodeBytesField(4, uuidBytes(identity.health())),
+                encodeBytesField(9, restoreRespNode));
+        deliverWatchHealthFrame(fx, controller, restoreOut.health.message(), restoreRespPlain);
+        return identity;
+    }
+
+    private static void deliverWatchHealthFrame(
+            PairedTestFixture fx,
+            LinuxHealthController controller,
+            UUID responseTo,
+            byte[] plaintext) throws Exception {
+        deliverWatchHealthFrameWithContext(fx, controller, fx.pairUuid, fx.epoch, responseTo, plaintext);
+    }
+
+    private static void deliverWatchHealthFrameWithContext(
+            PairedTestFixture fx,
+            LinuxHealthController controller,
+            UUID pairUuid,
+            UUID epoch,
+            UUID responseTo,
+            byte[] plaintext) throws Exception {
+        byte[] enc = fx.watchId.encryptClassA(plaintext, fx.localClassAKey, fx.rng);
+        byte[] eventFrame;
+        try (var ev = new HealthDataEventCodec.Event(
+                pairUuid, epoch, UUID.randomUUID(), responseTo, 4, 0,
+                fx.watchId.publicClassA(), enc)) {
+            eventFrame = HealthDataEventCodec.encode(ev);
+        }
+        controller.handleLine(HealthDataEventCodec.PREFIX
+                + BridgeBase64.encodeToString(eventFrame, BridgeBase64.NO_WRAP));
+        controller.awaitIdleForTest();
+    }
+
+    private static ProtocolHost.OutboundAppMessage drainLastHealthOutbound(
+            LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound) {
+        ProtocolHost.OutboundAppMessage last = null;
+        ProtocolHost.OutboundAppMessage polled;
+        while ((polled = outbound.poll()) != null) {
+            if (polled.health != null) last = polled;
+        }
+        return last;
+    }
+
+    private static void verifyHistoryBackfillFlow() throws Exception {
+        try (var fx = createPairedFixture("watch-health-backfill-")) {
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(32);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(fx.root, fx.secrets, fx.idStore, outbound, stop)) {
+                controller.setHistoryContinuationDelayMsForTest(30L);
+                NativeHealthSyncCodec.Identity identity = bindAndCompleteRestore(fx, controller, outbound);
+
+                // Initial Changes pull after Restore finishes
+                ProtocolHost.OutboundAppMessage initialChanges = drainLastHealthOutbound(outbound);
+                if (initialChanges == null) throw new AssertionError("Expected initial Changes pull");
+
+                // Backfill with empty live anchors falls back cleanly without entering PENDING
+                ProtocolHost.triggerHealthHistoryBackfill();
+                controller.awaitIdleForTest();
+                String fallbackSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(fallbackSnap, "\"healthHistoryStatus\":\"IDLE\"");
+                drainLastHealthOutbound(outbound);
+
+                // Seed live anchors to {4: 100} by delivering a live Changes response
+                double nowRef = Instant.now().getEpochSecond() - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+                byte[] liveCollection = encodeQuantityInCollection(UUID.randomUUID(), 5L, nowRef - 300, nowRef - 295, 1.20); // 72 bpm
+                byte[] liveChange = concat(
+                        encodeVarintField(1, 2L), // Quantity -> entity 4
+                        encodeVarintField(2, 0L),
+                        encodeVarintField(3, 100L),
+                        encodeBytesField(4, liveCollection),
+                        encodeVarintField(8, 1L));
+                byte[] liveChangeSet = concat(
+                        encodeBytesField(1, liveChange),
+                        encodeBytesField(2, uuidBytes(UUID.randomUUID())),
+                        encodeVarintField(5, 2L));
+                byte[] liveRespPlain = concat(
+                        new byte[]{2, 0},
+                        encodeVarintField(2, identity.version()),
+                        encodeBytesField(3, uuidBytes(identity.persistent())),
+                        encodeBytesField(4, uuidBytes(identity.health())),
+                        encodeBytesField(7, liveChangeSet));
+                deliverWatchHealthFrame(fx, controller, initialChanges.health.message(), liveRespPlain);
+                drainLastHealthOutbound(outbound);
+
+                var anchorStore = new HealthSyncAnchorStore(fx.root.resolve("health/sync-anchors"));
+                var liveBefore = anchorStore.read(fx.pairUuid, fx.localIdsUuid, fx.peerIdsUuid);
+                if (!java.util.Map.of(4L, 100L).equals(liveBefore)) {
+                    throw new AssertionError("Expected live anchors {4=100}, got " + liveBefore);
+                }
+
+                // Trigger History Backfill -> PENDING and queues history Changes pull with anchor 0
+                ProtocolHost.triggerHealthHistoryBackfill();
+                controller.awaitIdleForTest();
+                String pendingSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(pendingSnap, "\"healthHistoryStatus\":\"PENDING\"");
+
+                ProtocolHost.OutboundAppMessage histOut = drainLastHealthOutbound(outbound);
+                if (histOut == null) throw new AssertionError("Expected history backfill Changes pull");
+                byte[] histReqPlain = fx.watchId.decryptClassA(histOut.payload, fx.localClassAKey);
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(histReqPlain, false);
+                     var env = frame.envelope();
+                     var status = env.status()) {
+                    if (frame.messageId != 2 || Integer.valueOf(NativeHealthInitialChangesCodec.PRIORITY_DEFAULT).equals(frame.priority) == false) {
+                        throw new AssertionError("Expected msgId=2 PRIORITY_DEFAULT history pull");
+                    }
+                    if (status == null || status.children(2).size() != 1 || !Long.valueOf(0L).equals(status.children(2).get(0).int64(2))) {
+                        throw new AssertionError("Expected history anchor reset to 0");
+                    }
+                }
+
+                // Deliver partial history batch (0..50 for entity 4 + extra entity 5 with anchor 999 to verify live anchor isolation!)
+                byte[] histQtyCol = encodeQuantityInCollection(UUID.randomUUID(), 7L, nowRef - 86400, nowRef - 86300, 1200.0);
+                byte[] histChange4 = concat(
+                        encodeVarintField(1, 2L),
+                        encodeVarintField(2, 0L),
+                        encodeVarintField(3, 50L),
+                        encodeBytesField(4, histQtyCol),
+                        encodeVarintField(8, 1L));
+                byte[] histChange5 = concat(
+                        encodeVarintField(1, 3L), // Workout -> entity 5
+                        encodeVarintField(2, 0L),
+                        encodeVarintField(3, 999L),
+                        encodeVarintField(8, 1L));
+                byte[] histChangeSet = concat(
+                        encodeBytesField(1, histChange4),
+                        encodeBytesField(1, histChange5),
+                        encodeBytesField(2, uuidBytes(UUID.randomUUID())),
+                        encodeVarintField(5, 2L));
+                byte[] histBatchPlain = concat(
+                        new byte[]{2, 0},
+                        encodeVarintField(2, identity.version()),
+                        encodeBytesField(3, uuidBytes(identity.persistent())),
+                        encodeBytesField(4, uuidBytes(identity.health())),
+                        encodeBytesField(7, histChangeSet));
+                deliverWatchHealthFrame(fx, controller, histOut.health.message(), histBatchPlain);
+
+                // Live anchors MUST remain untouched ({4=100}, NO entity 5 leak)!
+                var liveDuring = anchorStore.read(fx.pairUuid, fx.localIdsUuid, fx.peerIdsUuid);
+                if (!java.util.Map.of(4L, 100L).equals(liveDuring)) {
+                    throw new AssertionError("History backfill MUST NOT corrupt live anchors; got " + liveDuring);
+                }
+
+                // Wait for history continuation pull (anchor 50, STATUS_CONTINUE)
+                ProtocolHost.OutboundAppMessage histContOut = null;
+                long waitStart = System.nanoTime();
+                while ((System.nanoTime() - waitStart) < 2_000_000_000L) {
+                    controller.awaitIdleForTest();
+                    histContOut = drainLastHealthOutbound(outbound);
+                    if (histContOut != null) break;
+                    Thread.sleep(15L);
+                }
+                if (histContOut == null) throw new AssertionError("Expected history continuation pull");
+                byte[] contReqPlain = fx.watchId.decryptClassA(histContOut.payload, fx.localClassAKey);
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(contReqPlain, false);
+                     var env = frame.envelope();
+                     var status = env.status()) {
+                    if (status == null || !Integer.valueOf(NativeHealthInitialChangesCodec.STATUS_CONTINUE).equals(status.int32(1))
+                            || !Long.valueOf(50L).equals(status.children(2).get(0).int64(2))) {
+                        throw new AssertionError("Expected STATUS_CONTINUE at history anchor 50");
+                    }
+                }
+
+                // Watch answers STATUS_ONLY -> history backfill completes -> COMPLETE in health-latest.json!
+                byte[] statusOnlyNode = encodeVarintField(1, 2L);
+                byte[] statusOnlyPlain = concat(
+                        new byte[]{2, 0},
+                        encodeVarintField(2, identity.version()),
+                        encodeBytesField(3, uuidBytes(identity.persistent())),
+                        encodeBytesField(4, uuidBytes(identity.health())),
+                        encodeBytesField(8, statusOnlyNode));
+                deliverWatchHealthFrame(fx, controller, histContOut.health.message(), statusOnlyPlain);
+
+                String completeSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(completeSnap, "\"healthHistoryStatus\":\"COMPLETE\"");
+                assertNotContains(completeSnap, "\"healthSyncCompletedAtMs\":0");
+                var liveAfter = anchorStore.read(fx.pairUuid, fx.localIdsUuid, fx.peerIdsUuid);
+                if (!java.util.Map.of(4L, 100L).equals(liveAfter)) {
+                    throw new AssertionError("Live anchors changed after backfill completion: " + liveAfter);
+                }
+            }
+        }
+    }
+
+    private static void verifyLiveHeartRateMode() throws Exception {
+        try (var fx = createPairedFixture("watch-health-live-hr-")) {
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(32);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(fx.root, fx.secrets, fx.idStore, outbound, stop)) {
+                controller.setLiveHeartRateTimingsForTest(80L, 60_000L);
+                NativeHealthSyncCodec.Identity identity = bindAndCompleteRestore(fx, controller, outbound);
+                drainLastHealthOutbound(outbound);
+
+                // Start Live HR via ProtocolHost -> immediate urgent Changes pull + liveHeartRateActive=true
+                ProtocolHost.triggerStartLiveHeartRate();
+                controller.awaitIdleForTest();
+
+                ProtocolHost.OutboundAppMessage urgentOut = drainLastHealthOutbound(outbound);
+                if (urgentOut == null) throw new AssertionError("startLiveHeartRate must queue urgent Changes pull");
+                byte[] urgentPlain = fx.watchId.decryptClassA(urgentOut.payload, fx.localClassAKey);
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(urgentPlain, false)) {
+                    if (frame.messageId != 2
+                            || !Integer.valueOf(NativeHealthInitialChangesCodec.PRIORITY_URGENT).equals(frame.priority)) {
+                        throw new AssertionError("Expected msgId=2 PRIORITY_URGENT, got id=" + frame.messageId + " prio=" + frame.priority);
+                    }
+                }
+                String activeSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(activeSnap, "\"liveHeartRateActive\":true");
+
+                // Deliver speculative msgId=7 HR (89 bpm) -> updates liveHeartRateBpm & speculative=true WITHOUT advancing anchors
+                double nowRef = Instant.now().getEpochSecond() - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+                byte[] specHrCol = encodeQuantityInCollection(UUID.randomUUID(), 5L, nowRef - 10, nowRef - 5, 89.0 / 60.0);
+                byte[] specChange = concat(
+                        encodeVarintField(1, 2L),
+                        encodeVarintField(2, 0L),
+                        encodeVarintField(3, 55L),
+                        encodeBytesField(4, specHrCol),
+                        encodeVarintField(8, 1L));
+                byte[] specChangeSet = concat(
+                        encodeBytesField(1, specChange),
+                        encodeBytesField(2, uuidBytes(UUID.randomUUID())),
+                        encodeVarintField(5, 2L));
+                byte[] specPlain = concat(
+                        new byte[]{7, 0, 2},
+                        encodeVarintField(2, identity.version()),
+                        encodeBytesField(3, uuidBytes(identity.persistent())),
+                        encodeBytesField(4, uuidBytes(identity.health())),
+                        encodeBytesField(7, specChangeSet));
+                deliverWatchHealthFrame(fx, controller, null, specPlain);
+
+                String specSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(specSnap, "\"liveHeartRateActive\":true");
+                assertContains(specSnap, "\"liveHeartRateBpm\":89");
+                assertContains(specSnap, "\"liveHeartRateSpeculative\":true");
+                assertNotContains(specSnap, "\"liveHeartRateTimestampMs\":null");
+                assertNotContains(specSnap, "\"liveHeartRateReceivedAtMs\":null");
+                var anchorStore = new HealthSyncAnchorStore(fx.root.resolve("health/sync-anchors"));
+                if (!anchorStore.read(fx.pairUuid, fx.localIdsUuid, fx.peerIdsUuid).isEmpty()) {
+                    throw new AssertionError("Speculative msgId=7 MUST NOT advance live anchors");
+                }
+
+                // Deliver regular msgId=2 fresher HR (94 bpm) -> updates liveHeartRateBpm=94 & speculative=false
+                byte[] regHrCol = encodeQuantityInCollection(UUID.randomUUID(), 5L, nowRef - 3, nowRef - 1, 94.0 / 60.0);
+                byte[] regChange = concat(
+                        encodeVarintField(1, 2L),
+                        encodeVarintField(2, 0L),
+                        encodeVarintField(3, 60L),
+                        encodeBytesField(4, regHrCol),
+                        encodeVarintField(8, 1L));
+                byte[] regChangeSet = concat(
+                        encodeBytesField(1, regChange),
+                        encodeBytesField(2, uuidBytes(UUID.randomUUID())),
+                        encodeVarintField(5, 2L));
+                byte[] regPlain = concat(
+                        new byte[]{2, 0},
+                        encodeVarintField(2, identity.version()),
+                        encodeBytesField(3, uuidBytes(identity.persistent())),
+                        encodeBytesField(4, uuidBytes(identity.health())),
+                        encodeBytesField(7, regChangeSet));
+                deliverWatchHealthFrame(fx, controller, urgentOut.health.message(), regPlain);
+
+                String regSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(regSnap, "\"liveHeartRateBpm\":94");
+                assertContains(regSnap, "\"liveHeartRateSpeculative\":false");
+
+                // While liveHeartRateActive=true, history backfill marks PENDING and yields without sending a history pull
+                drainLastHealthOutbound(outbound);
+                ProtocolHost.triggerHealthHistoryBackfill();
+                controller.awaitIdleForTest();
+                String yieldingSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(yieldingSnap, "\"healthHistoryStatus\":\"PENDING\"");
+                ProtocolHost.OutboundAppMessage maybeHist;
+                while ((maybeHist = outbound.poll()) != null) {
+                    if (maybeHist.health != null) {
+                        byte[] p = fx.watchId.decryptClassA(maybeHist.payload, fx.localClassAKey);
+                        try (var f = NativeHealthSyncCodec.decodePlaintext(p, false)) {
+                            if (Integer.valueOf(NativeHealthInitialChangesCodec.PRIORITY_DEFAULT).equals(f.priority)) {
+                                throw new AssertionError("History backfill must yield while liveHeartRateActive=true");
+                            }
+                        }
+                    }
+                }
+
+                // Stop Live HR -> liveHeartRateActive=false
+                ProtocolHost.triggerStopLiveHeartRate();
+                controller.awaitIdleForTest();
+                String stoppedSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(stoppedSnap, "\"liveHeartRateActive\":false");
+
+                // Verify live HR auto-stops cleanly when max duration window expires
+                controller.setLiveHeartRateTimingsForTest(30L, 90L);
+                ProtocolHost.triggerStartLiveHeartRate();
+                controller.awaitIdleForTest();
+                long expWaitStart = System.nanoTime();
+                String expiredLiveSnap = "";
+                while ((System.nanoTime() - expWaitStart) < 2_000_000_000L) {
+                    controller.awaitIdleForTest();
+                    expiredLiveSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                    if (expiredLiveSnap.contains("\"liveHeartRateActive\":false")) break;
+                    Thread.sleep(20L);
+                }
+                assertContains(expiredLiveSnap, "\"liveHeartRateActive\":false");
+
+                // Restart Live HR then drop transport -> resets live HR cleanly
+                controller.setLiveHeartRateTimingsForTest(80L, 60_000L);
+                ProtocolHost.triggerStartLiveHeartRate();
+                controller.awaitIdleForTest();
+                controller.onTransportDown();
+                controller.awaitIdleForTest();
+                String downSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(downSnap, "\"liveHeartRateActive\":false");
+                assertContains(downSnap, "\"liveHeartRateBpm\":null");
+                assertContains(downSnap, "\"liveHeartRateTimestampMs\":null");
+                assertContains(downSnap, "\"liveHeartRateReceivedAtMs\":null");
+                assertContains(downSnap, "\"liveHeartRateSpeculative\":false");
+                assertContains(downSnap, "\"watchWorkoutTriggerStatus\":\"IDLE\"");
+            }
+        }
+    }
+
+    private static void verifyRemoteWatchWorkoutWakeup() throws Exception {
+        try (var fx = createPairedFixture("watch-health-wakeup-")) {
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(16);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(fx.root, fx.secrets, fx.idStore, outbound, stop)) {
+                bindAndCompleteRestore(fx, controller, outbound);
+                drainLastHealthOutbound(outbound);
+
+                // Trigger remote Watch PPG wakeup -> encrypted msgId=8 StartWorkoutApp + status SENT
+                ProtocolHost.triggerHeartRateMeasurement();
+                controller.awaitIdleForTest();
+
+                String sentSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(sentSnap, "\"watchWorkoutTriggerStatus\":\"SENT\"");
+
+                ProtocolHost.OutboundAppMessage wakeupOut = drainLastHealthOutbound(outbound);
+                if (wakeupOut == null) throw new AssertionError("Expected StartWorkoutApp msgId=8 outbound frame");
+                if (!IdsApplicationRoute.HEALTH_SYNC_SERVICE.equals(wakeupOut.topic)) {
+                    throw new AssertionError("Expected HEALTH_SYNC_SERVICE topic, got " + wakeupOut.topic);
+                }
+                UUID requestId = wakeupOut.health.message();
+                byte[] wakeupPlain = fx.watchId.decryptClassA(wakeupOut.payload, fx.localClassAKey);
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(wakeupPlain, false)) {
+                    if (frame.messageId != NativeHealthStartWorkoutCodec.MESSAGE_ID_START_WORKOUT_APP
+                            || frame.response
+                            || !Integer.valueOf(NativeHealthStartWorkoutCodec.PRIORITY_DEFAULT).equals(frame.priority)) {
+                        throw new AssertionError("Expected msgId=8 non-response prio=1 frame");
+                    }
+                    String reqText = new String(frame.protobuf(), StandardCharsets.ISO_8859_1);
+                    if (!reqText.contains(requestId.toString().toUpperCase(java.util.Locale.ROOT))) {
+                        throw new AssertionError("StartWorkoutApp protobuf missing requestIdentifier");
+                    }
+                }
+                assertNotContains(sentSnap, requestId.toString());
+
+                // Watch responds msgId=8 response=true success=true -> watchWorkoutTriggerStatus == STARTED
+                byte[] okRespPb = concat(
+                        encodeBytesField(1, requestId.toString().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8)),
+                        encodeVarintField(2, 1L));
+                byte[] okRespPlain = concat(new byte[]{8, 0}, okRespPb);
+                deliverWatchHealthFrame(fx, controller, requestId, okRespPlain);
+
+                String startedSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(startedSnap, "\"watchWorkoutTriggerStatus\":\"STARTED\"");
+                assertNotContains(startedSnap, requestId.toString());
+
+                // Watch error response -> watchWorkoutTriggerStatus == FAILED:550
+                byte[] errSub = concat(
+                        encodeBytesField(1, "com.apple.healthkit".getBytes(StandardCharsets.UTF_8)),
+                        encodeVarintField(2, 550L));
+                byte[] errRespPb = concat(
+                        encodeBytesField(1, requestId.toString().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8)),
+                        encodeVarintField(2, 0L),
+                        encodeBytesField(3, errSub));
+                byte[] errRespPlain = concat(new byte[]{8, 0}, errRespPb);
+                deliverWatchHealthFrame(fx, controller, requestId, errRespPlain);
+
+                String failedSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(failedSnap, "\"watchWorkoutTriggerStatus\":\"FAILED:550\"");
+
+                // Transport down resets status cleanly back to IDLE
+                controller.onTransportDown();
+                controller.awaitIdleForTest();
+                String downSnap = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(downSnap, "\"watchWorkoutTriggerStatus\":\"IDLE\"");
+            }
+        }
+    }
+
+    private static void verifyFutureAndNonPositiveHeartRateRejected() throws Exception {
+        try (var fx = createPairedFixture("watch-health-hr-bounds-")) {
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(32);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(fx.root, fx.secrets, fx.idStore, outbound, stop)) {
+                controller.setLiveHeartRateTimingsForTest(60_000L, 60_000L);
+                NativeHealthSyncCodec.Identity identity = bindAndCompleteRestore(fx, controller, outbound);
+                ProtocolHost.OutboundAppMessage changesOut = drainLastHealthOutbound(outbound);
+                if (changesOut == null) throw new AssertionError("Expected initial Changes pull");
+                ProtocolHost.triggerStartLiveHeartRate();
+                controller.awaitIdleForTest();
+                ProtocolHost.OutboundAppMessage liveOut = drainLastHealthOutbound(outbound);
+                UUID replyTo = liveOut != null ? liveOut.health.message() : changesOut.health.message();
+
+                double nowRef = Instant.now().getEpochSecond() - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+                Path snapPath = fx.root.resolve("health/health-latest.json");
+
+                // 1. Future (+10 min) HR sample must be rejected
+                byte[] futureCol = encodeQuantityInCollection(
+                        UUID.randomUUID(), 5L, nowRef + 595.0, nowRef + 600.0, 145.0 / 60.0);
+                deliverWatchHealthFrame(fx, controller, replyTo, encodeChangesResponse(identity, 10L, futureCol));
+                String afterFuture = Files.readString(snapPath, StandardCharsets.UTF_8);
+                assertContains(afterFuture, "\"liveHeartRateBpm\":null");
+                assertContains(afterFuture, "\"liveHeartRateTimestampMs\":null");
+
+                // 2. Non-positive (negative and zero unix ms) HR samples must be rejected
+                double zeroUnixRef = -NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+                byte[] nonPosCol = concat(
+                        encodeQuantityInCollection(UUID.randomUUID(), 5L, zeroUnixRef - 15.0, zeroUnixRef - 10.0, 132.0 / 60.0),
+                        encodeQuantityInCollection(UUID.randomUUID(), 5L, zeroUnixRef - 5.0, zeroUnixRef, 128.0 / 60.0));
+                deliverWatchHealthFrame(fx, controller, replyTo, encodeChangesResponse(identity, 20L, nonPosCol));
+                String afterNonPos = Files.readString(snapPath, StandardCharsets.UTF_8);
+                assertContains(afterNonPos, "\"liveHeartRateBpm\":null");
+                assertContains(afterNonPos, "\"liveHeartRateTimestampMs\":null");
+
+                // 3. Series quantity sample with a valid datum + a future (+10 min) datum must ignore the future datum
+                byte[] seriesSample = encodeSample(UUID.randomUUID(), 5L, nowRef - 40.0, nowRef + 600.0, null);
+                byte[] validDatum = concat(encodeDoubleField(1, nowRef - 30.0), encodeDoubleField(2, 76.0 / 60.0));
+                byte[] futureDatum = concat(encodeDoubleField(1, nowRef + 600.0), encodeDoubleField(2, 165.0 / 60.0));
+                byte[] seriesQty = concat(
+                        encodeBytesField(1, seriesSample),
+                        encodeBytesField(12, validDatum),
+                        encodeBytesField(12, futureDatum));
+                deliverWatchHealthFrame(fx, controller, replyTo, encodeChangesResponse(identity, 30L, encodeBytesField(4, seriesQty)));
+                String afterSeries = Files.readString(snapPath, StandardCharsets.UTF_8);
+                assertContains(afterSeries, "\"liveHeartRateBpm\":76");
+                assertNotContains(afterSeries, "\"liveHeartRateBpm\":165");
+                assertNotContains(afterSeries, "\"liveHeartRateTimestampMs\":null");
+
+                // 4. Subsequent valid HR sample updates cleanly (never frozen by earlier future samples)
+                byte[] validCol = encodeQuantityInCollection(
+                        UUID.randomUUID(), 5L, nowRef - 10.0, nowRef - 5.0, 84.0 / 60.0);
+                deliverWatchHealthFrame(fx, controller, replyTo, encodeChangesResponse(identity, 40L, validCol));
+                String afterValid = Files.readString(snapPath, StandardCharsets.UTF_8);
+                assertContains(afterValid, "\"liveHeartRateBpm\":84");
+
+                // 5. Future sample arriving AFTER a valid sample must not overwrite or freeze subsequent valid HR
+                byte[] futureAfterCol = encodeQuantityInCollection(
+                        UUID.randomUUID(), 5L, nowRef + 595.0, nowRef + 600.0, 155.0 / 60.0);
+                deliverWatchHealthFrame(fx, controller, replyTo, encodeChangesResponse(identity, 50L, futureAfterCol));
+                String stillValid = Files.readString(snapPath, StandardCharsets.UTF_8);
+                assertContains(stillValid, "\"liveHeartRateBpm\":84");
+
+                byte[] newerValidCol = encodeQuantityInCollection(
+                        UUID.randomUUID(), 5L, nowRef - 3.0, nowRef - 1.0, 88.0 / 60.0);
+                deliverWatchHealthFrame(fx, controller, replyTo, encodeChangesResponse(identity, 60L, newerValidCol));
+                String afterNewerValid = Files.readString(snapPath, StandardCharsets.UTF_8);
+                assertContains(afterNewerValid, "\"liveHeartRateBpm\":88");
+            }
+        }
+    }
+
+    private static void verifyWorkoutWakeupCorrelationAndEpochPairGuards() throws Exception {
+        try (var fx = createPairedFixture("watch-health-wakeup-guard-")) {
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(16);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(fx.root, fx.secrets, fx.idStore, outbound, stop)) {
+                bindAndCompleteRestore(fx, controller, outbound);
+                drainLastHealthOutbound(outbound);
+
+                ProtocolHost.triggerHeartRateMeasurement();
+                controller.awaitIdleForTest();
+                ProtocolHost.OutboundAppMessage wakeupOut = drainLastHealthOutbound(outbound);
+                if (wakeupOut == null) throw new AssertionError("Expected StartWorkoutApp msgId=8 outbound frame");
+                UUID requestId = wakeupOut.health.message();
+                Path snapPath = fx.root.resolve("health/health-latest.json");
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"SENT\"");
+
+                byte[] matchingOkResp = concat(
+                        new byte[]{8, 0},
+                        encodeBytesField(1, requestId.toString().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8)),
+                        encodeVarintField(2, 1L));
+
+                // 1. Wrong responseTo must be ignored
+                deliverWatchHealthFrameWithContext(fx, controller, fx.pairUuid, fx.epoch, UUID.randomUUID(), matchingOkResp);
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"SENT\"");
+
+                // 2. Matching responseTo but wrong protobuf requestIdentifier must be ignored
+                byte[] wrongPbReqIdResp = concat(
+                        new byte[]{8, 0},
+                        encodeBytesField(1, UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT).getBytes(StandardCharsets.UTF_8)),
+                        encodeVarintField(2, 1L));
+                deliverWatchHealthFrameWithContext(fx, controller, fx.pairUuid, fx.epoch, requestId, wrongPbReqIdResp);
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"SENT\"");
+
+                // 3. Wrong epoch must be ignored
+                deliverWatchHealthFrameWithContext(fx, controller, fx.pairUuid, UUID.randomUUID(), requestId, matchingOkResp);
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"SENT\"");
+
+                // 4. Wrong pair UUID must be ignored
+                deliverWatchHealthFrameWithContext(fx, controller, UUID.randomUUID(), fx.epoch, requestId, matchingOkResp);
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"SENT\"");
+
+                // 5. Valid correlated same-epoch response transitions SENT -> STARTED
+                deliverWatchHealthFrameWithContext(fx, controller, fx.pairUuid, fx.epoch, requestId, matchingOkResp);
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"STARTED\"");
+
+                // 6. Post-disconnect stale msgId=8 response must be ignored and leave status IDLE
+                controller.onTransportDown();
+                controller.awaitIdleForTest();
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"IDLE\"");
+                deliverWatchHealthFrameWithContext(fx, controller, fx.pairUuid, fx.epoch, requestId, matchingOkResp);
+                assertContains(Files.readString(snapPath, StandardCharsets.UTF_8), "\"watchWorkoutTriggerStatus\":\"IDLE\"");
+            }
+        }
+    }
+
+    private static void verifyWorkoutWakeupRateLimit() throws Exception {
+        try (var fx = createPairedFixture("watch-health-wakeup-ratelimit-")) {
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(16);
+            var stop = new AtomicBoolean(false);
+            try (var controller = new LinuxHealthController(fx.root, fx.secrets, fx.idStore, outbound, stop)) {
+                bindAndCompleteRestore(fx, controller, outbound);
+                drainLastHealthOutbound(outbound);
+
+                // Rapid back-to-back triggers within default 5s cooldown must queue only 1 msgId=8 request
+                ProtocolHost.triggerHeartRateMeasurement();
+                ProtocolHost.triggerHeartRateMeasurement();
+                ProtocolHost.triggerHeartRateMeasurement();
+                controller.awaitIdleForTest();
+
+                List<ProtocolHost.OutboundAppMessage> firstBurst = drainAllHealthOutbound(outbound);
+                if (firstBurst.size() != 1) {
+                    throw new AssertionError("Expected exactly 1 msgId=8 frame during cooldown, got " + firstBurst.size());
+                }
+                UUID firstId = firstBurst.get(0).health.message();
+
+                // After cooldown elapses, a subsequent trigger queues cleanly with a new requestId
+                controller.setWorkoutWakeupGapMsForTest(40L);
+                Thread.sleep(60L);
+                ProtocolHost.triggerHeartRateMeasurement();
+                controller.awaitIdleForTest();
+                List<ProtocolHost.OutboundAppMessage> afterCooldown = drainAllHealthOutbound(outbound);
+                if (afterCooldown.size() != 1 || firstId.equals(afterCooldown.get(0).health.message())) {
+                    throw new AssertionError("Expected 1 fresh msgId=8 frame after cooldown elapsed");
+                }
+
+                // onTransportDown resets cooldown so reconnecting immediately permits a new wakeup
+                controller.setWorkoutWakeupGapMsForTest(60_000L);
+                controller.onTransportDown();
+                controller.awaitIdleForTest();
+                UUID newEpoch = UUID.randomUUID();
+                byte[] peerFrame;
+                try (var peerIdent = new HealthPeerIdentityCodec.Identity(
+                        fx.pairUuid, newEpoch, fx.localIdsUuid, fx.peerIdsUuid, fx.watchId.publicClassA())) {
+                    peerFrame = HealthPeerIdentityCodec.encode(peerIdent);
+                }
+                controller.handleLine(HealthPeerIdentityCodec.PREFIX
+                        + BridgeBase64.encodeToString(peerFrame, BridgeBase64.NO_WRAP));
+                controller.awaitIdleForTest();
+                drainAllHealthOutbound(outbound);
+
+                ProtocolHost.triggerHeartRateMeasurement();
+                controller.awaitIdleForTest();
+                List<ProtocolHost.OutboundAppMessage> afterReconnect = drainAllHealthOutbound(outbound);
+                if (afterReconnect.size() != 1) {
+                    throw new AssertionError("Expected cooldown reset after onTransportDown, got " + afterReconnect.size());
+                }
+            }
+        }
+    }
+
+    private static void verifyHistoryStatusOnlyPreservesLiveContinuationAndShutdownSafety() throws Exception {
+        try (var fx = createPairedFixture("watch-health-cont-shutdown-")) {
+            var outbound = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(32);
+            var stop = new AtomicBoolean(false);
+            var controller = new LinuxHealthController(fx.root, fx.secrets, fx.idStore, outbound, stop);
+            try {
+                controller.setLiveHeartRateTimingsForTest(60_000L, 60_000L);
+                NativeHealthSyncCodec.Identity identity = bindAndCompleteRestore(fx, controller, outbound);
+                ProtocolHost.OutboundAppMessage initialChanges = drainLastHealthOutbound(outbound);
+                if (initialChanges == null) throw new AssertionError("Expected initial Changes pull");
+
+                // Seed live anchor {4=100}
+                double nowRef = Instant.now().getEpochSecond() - NativeHealthSleepCatalog.APPLE_REFERENCE_EPOCH_SECONDS;
+                byte[] seedCol = encodeQuantityInCollection(UUID.randomUUID(), 5L, nowRef - 120.0, nowRef - 115.0, 72.0 / 60.0);
+                deliverWatchHealthFrame(fx, controller, initialChanges.health.message(), encodeChangesResponse(identity, 100L, seedCol));
+                drainAllHealthOutbound(outbound);
+
+                // Start history backfill so histOut is tracked in inFlightHistoryMessages
+                ProtocolHost.triggerHealthHistoryBackfill();
+                controller.awaitIdleForTest();
+                ProtocolHost.OutboundAppMessage histOut = drainLastHealthOutbound(outbound);
+                if (histOut == null) throw new AssertionError("Expected history backfill outbound pull");
+
+                // Start live HR (urgent live pull with continuation hops active; historyEpoch cleared while histOut stays in-flight)
+                ProtocolHost.triggerStartLiveHeartRate();
+                controller.awaitIdleForTest();
+                ProtocolHost.OutboundAppMessage liveOut = drainLastHealthOutbound(outbound);
+                if (liveOut == null) throw new AssertionError("Expected live HR urgent Changes pull");
+
+                // Deliver live Changes advancing anchor 100 -> 150 -> schedules live continuationTask (500ms)
+                byte[] liveCol = encodeQuantityInCollection(UUID.randomUUID(), 5L, nowRef - 20.0, nowRef - 15.0, 82.0 / 60.0);
+                deliverWatchHealthFrame(fx, controller, liveOut.health.message(), encodeChangesResponse(identity, 150L, liveCol));
+                drainAllHealthOutbound(outbound);
+
+                // Immediately deliver STATUS_ONLY for the earlier history pull -> must complete history WITHOUT cancelling live continuation
+                byte[] statusOnlyPlain = concat(
+                        new byte[]{2, 0},
+                        encodeVarintField(2, identity.version()),
+                        encodeBytesField(3, uuidBytes(identity.persistent())),
+                        encodeBytesField(4, uuidBytes(identity.health())),
+                        encodeBytesField(8, encodeVarintField(1, 2L)));
+                deliverWatchHealthFrame(fx, controller, histOut.health.message(), statusOnlyPlain);
+                String afterHistStatus = Files.readString(fx.root.resolve("health/health-latest.json"), StandardCharsets.UTF_8);
+                assertContains(afterHistStatus, "\"healthHistoryStatus\":\"COMPLETE\"");
+
+                // Wait for the live continuationTask to fire and verify STATUS_CONTINUE at anchor 150
+                ProtocolHost.OutboundAppMessage liveContOut = null;
+                long waitStart = System.nanoTime();
+                while ((System.nanoTime() - waitStart) < 2_500_000_000L) {
+                    controller.awaitIdleForTest();
+                    liveContOut = drainLastHealthOutbound(outbound);
+                    if (liveContOut != null) break;
+                    Thread.sleep(20L);
+                }
+                if (liveContOut == null) {
+                    throw new AssertionError("History STATUS_ONLY must NOT abort active live continuationTask");
+                }
+                byte[] contPlain = fx.watchId.decryptClassA(liveContOut.payload, fx.localClassAKey);
+                try (var frame = NativeHealthSyncCodec.decodePlaintext(contPlain, false);
+                     var env = frame.envelope();
+                     var status = env.status()) {
+                    if (frame.messageId != 2
+                            || status == null
+                            || !Integer.valueOf(NativeHealthInitialChangesCodec.STATUS_CONTINUE).equals(status.int32(1))
+                            || status.children(2).isEmpty()
+                            || !Long.valueOf(150L).equals(status.children(2).get(0).int64(2))) {
+                        throw new AssertionError("Expected live STATUS_CONTINUE continuation at anchor 150");
+                    }
+                }
+            } finally {
+                controller.close();
+            }
+
+            // Post-close calls to ALL external entry points must NEVER throw RejectedExecutionException
+            controller.triggerPull();
+            controller.triggerHistoryBackfill();
+            controller.startLiveHeartRate();
+            controller.stopLiveHeartRate();
+            controller.triggerHeartRateMeasurement();
+            controller.onTransportDown();
+            controller.handleLine(HealthPeerIdentityCodec.PREFIX + "AAAA");
+            controller.handleLine(HealthRegistryObservationCodec.PREFIX + "AAAA");
+            controller.handleLine(HealthDataEventCodec.PREFIX + "AAAA");
+            controller.handleLine(HealthOutboundIpcCodec.STATUS_PREFIX + "AAAA");
+            controller.handleLine(BridgeApplicationEventCodec.PREFIX + "AAAA");
+            controller.close();
+        }
+    }
+
+    private static List<ProtocolHost.OutboundAppMessage> drainAllHealthOutbound(
+            LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound) {
+        List<ProtocolHost.OutboundAppMessage> list = new java.util.ArrayList<>();
+        ProtocolHost.OutboundAppMessage polled;
+        while ((polled = outbound.poll()) != null) {
+            if (polled.health != null) list.add(polled);
+        }
+        return list;
+    }
+
+    private static byte[] encodeChangesResponse(
+            NativeHealthSyncCodec.Identity identity,
+            long endAnchor,
+            byte[] objectCollection) {
+        byte[] change = concat(
+                encodeVarintField(1, 2L), // Quantity -> entity 4
+                encodeVarintField(2, 0L),
+                encodeVarintField(3, endAnchor),
+                encodeBytesField(4, objectCollection),
+                encodeVarintField(8, 1L));
+        byte[] changeSet = concat(
+                encodeBytesField(1, change),
+                encodeBytesField(2, uuidBytes(UUID.randomUUID())),
+                encodeVarintField(5, 2L));
+        return concat(
+                new byte[]{2, 0},
+                encodeVarintField(2, identity.version()),
+                encodeBytesField(3, uuidBytes(identity.persistent())),
+                encodeBytesField(4, uuidBytes(identity.health())),
+                encodeBytesField(7, changeSet));
     }
 
     private static void assertContains(String haystack, String needle) {

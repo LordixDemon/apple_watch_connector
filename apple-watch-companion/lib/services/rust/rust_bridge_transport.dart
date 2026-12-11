@@ -151,6 +151,19 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       final desktopHealth = snapshot['health'] is Map
           ? snapshot['health'] as Map
           : null;
+      final healthFeatureEnabled =
+          (capabilities['features'] as Map?)?['health'] == true;
+      final desktopHistoryStatus =
+          desktopHealth != null && desktopHealth['healthHistoryStatus'] is String
+          ? desktopHealth['healthHistoryStatus'] as String
+          : (ready && healthFeatureEnabled ? 'IDLE' : null);
+      final desktopSyncCompletedAtMs =
+          ready &&
+              desktopHealth != null &&
+              desktopHealth['healthSyncCompletedAtMs'] is num &&
+              (desktopHealth['healthSyncCompletedAtMs'] as num) > 0
+          ? (desktopHealth['healthSyncCompletedAtMs'] as num).toInt()
+          : null;
       final desktopSleep =
           ready &&
               desktopHealth != null &&
@@ -167,6 +180,24 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             ? capabilities['features'] as Map
             : <String, bool>{},
         'health': ?desktopHealth,
+        'healthHistoryStatus': ?desktopHistoryStatus,
+        if (ready && desktopHealth != null) ...{
+          'liveHeartRateActive': desktopHealth['liveHeartRateActive'] == true,
+          if (desktopHealth['liveHeartRateBpm'] is num)
+            'liveHeartRateBpm': desktopHealth['liveHeartRateBpm'],
+          if (desktopHealth['liveHeartRateTimestampMs'] is num)
+            'liveHeartRateTimestampMs':
+                desktopHealth['liveHeartRateTimestampMs'],
+          if (desktopHealth['liveHeartRateReceivedAtMs'] is num)
+            'liveHeartRateReceivedAtMs':
+                desktopHealth['liveHeartRateReceivedAtMs'],
+          'liveHeartRateSpeculative':
+              desktopHealth['liveHeartRateSpeculative'] == true,
+          if (desktopHealth['watchWorkoutTriggerStatus'] is String)
+            'watchWorkoutTriggerStatus':
+                desktopHealth['watchWorkoutTriggerStatus'],
+          'healthSyncCompletedAtMs': ?desktopSyncCompletedAtMs,
+        },
         if (desktopSleep != null) ...{
           'sleepPresent': true,
           'sleepObservedAt': desktopHealth!['updatedAtMs'] ?? 0,
@@ -473,11 +504,15 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         }
         request = {'method': 'refreshWatchState'};
       case 'pullHealth':
+      case 'backfillHealthHistory':
+      case 'startLiveHeartRate':
+      case 'stopLiveHeartRate':
+      case 'triggerHeartRateMeasurement':
         if (_connection['connected'] != true ||
             (_connection['features'] as Map?)?['health'] != true) {
           return {'status': 'UNAVAILABLE'};
         }
-        request = {'method': 'pullHealth'};
+        request = {'method': method};
       case 'setWatchSetting':
         if (_connection['connected'] != true ||
             (_connection['features'] as Map?)?['watchSettings'] != true) {

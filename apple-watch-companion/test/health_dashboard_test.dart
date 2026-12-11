@@ -193,9 +193,14 @@ final class _FakeCoreApi implements CoreApi {
   @override
   Map<String, dynamic> command(Map<String, dynamic> request) {
     commands.add(Map<String, dynamic>.from(request));
-    if (request['method'] == 'snapshot') return snapshot;
-    if (request['method'] == 'pullHealth') return const {'status': 'QUEUED'};
-    return {'status': 'OK'};
+    return switch (request['method']) {
+      'snapshot' => snapshot,
+      'pullHealth' || 'backfillHealthHistory' => const {'status': 'QUEUED'},
+      'startLiveHeartRate' => const {'status': 'STARTED'},
+      'stopLiveHeartRate' => const {'status': 'STOPPED'},
+      'triggerHeartRateMeasurement' => const {'status': 'SENT'},
+      _ => const {'status': 'OK'},
+    };
   }
 }
 
@@ -374,6 +379,160 @@ void main() {
 
     await sub.cancel();
     transport.dispose();
+  });
+
+  test('RustBridgeTransport projects Phase 4 desktop live HR, workout wakeup, sync timestamp, and history backfill', () async {
+    final payload = _sampleDashboardPayload();
+    final api = _FakeCoreApi({
+      'apiVersion': 1,
+      'phase': 'OPERATIONAL',
+      'adapterState': 'POWERED_ON',
+      'epoch': 1,
+      'pairId': '11111111-1111-4111-8111-111111111111',
+      'watchReady': true,
+      'operationalEligible': true,
+      'activationConfirmed': true,
+      'productType': 'Watch7,5',
+      'capabilities': {
+        'platform': 'windows',
+        'operationalIds': true,
+        'pairing': true,
+        'features': {
+          'health': true,
+          'telemetry': true,
+          'watchSettings': true,
+          'softwareUpdates': true,
+        },
+      },
+      'health': {
+        'schemaVersion': 2,
+        'pairId': '11111111-1111-4111-8111-111111111111',
+        'live': true,
+        'updatedAtMs': 1796137200000,
+        'product': 'Watch7,5',
+        'healthHistoryStatus': 'PENDING',
+        'liveHeartRateActive': true,
+        'liveHeartRateBpm': 88.5,
+        'liveHeartRateTimestampMs': 1796137195000,
+        'liveHeartRateReceivedAtMs': 1796137199000,
+        'liveHeartRateSpeculative': true,
+        'watchWorkoutTriggerStatus': 'STARTED',
+        'healthSyncCompletedAtMs': 1796137199500,
+        'dashboard': payload,
+      },
+    });
+
+    final transport = RustBridgeTransport(api, pollInterval: null);
+    final events = <Map<String, dynamic>>[];
+    final sub = transport.events.listen((e) {
+      if (e is Map && e['data'] is Map) {
+        events.add(Map<String, dynamic>.from(e['data'] as Map));
+      }
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    final obs = BridgeObservation.decode(events.last);
+    expect(obs.healthSharing.connectAvailable, false);
+    expect(obs.healthSharing.historyStatus, 'PENDING');
+    expect(obs.liveHeartRate.monitorActive, true);
+    expect(obs.liveHeartRate.bpm, 88.5);
+    expect(obs.liveHeartRate.sampleTimestampMs, 1796137195000);
+    expect(obs.liveHeartRate.receivedAtMs, 1796137199000);
+    expect(obs.liveHeartRate.speculative, true);
+    expect(obs.liveHeartRate.workoutTriggerStatus, 'STARTED');
+    expect(obs.liveHeartRate.healthSyncCompletedAtMs, 1796137199500);
+
+    expect((await transport.invoke('backfillHealthHistory'))['status'], 'QUEUED');
+    expect((await transport.invoke('startLiveHeartRate'))['status'], 'STARTED');
+    expect((await transport.invoke('triggerHeartRateMeasurement'))['status'], 'SENT');
+    expect((await transport.invoke('stopLiveHeartRate'))['status'], 'STOPPED');
+    expect(
+      api.commands.map((c) => c['method']).toList(),
+      containsAll([
+        'backfillHealthHistory',
+        'startLiveHeartRate',
+        'triggerHeartRateMeasurement',
+        'stopLiveHeartRate',
+      ]),
+    );
+
+    // When disconnected, all 4 desktop health commands fail closed as UNAVAILABLE and LiveHeartRateState resets
+    api.snapshot = {
+      ...api.snapshot,
+      'phase': 'IDLE',
+      'watchReady': false,
+      'health': {
+        ...(api.snapshot['health'] as Map),
+        'live': false,
+        'healthHistoryStatus': 'COMPLETE',
+      },
+    };
+    transport.refresh();
+    await Future<void>.delayed(Duration.zero);
+    final offlineObs = BridgeObservation.decode(events.last);
+    expect(offlineObs.liveHeartRate.monitorActive, false);
+    expect(offlineObs.liveHeartRate.hasReading, false);
+    expect(offlineObs.liveHeartRate.workoutTriggerStatus, 'IDLE');
+    expect(offlineObs.healthSharing.historyStatus, 'COMPLETE');
+    for (final method in const [
+      'backfillHealthHistory',
+      'startLiveHeartRate',
+      'stopLiveHeartRate',
+      'triggerHeartRateMeasurement',
+    ]) {
+      expect((await transport.invoke(method))['status'], 'UNAVAILABLE');
+    }
+
+    await sub.cancel();
+    transport.dispose();
+  });
+
+  testWidgets('Desktop HealthSharingScreen exposes Watch history backfill without Android Health Connect', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final transport = _FakeTransport();
+    final bridge = WatchBridgeService(transport: transport);
+    final provider = WatchProvider(
+      storage: SettingsStorage(prefs),
+      bridge: bridge,
+      apiService: _NoNetworkFaces(),
+    );
+    addTearDown(() async {
+      provider.dispose();
+      bridge.dispose();
+      await transport.controller.close();
+    });
+    await tester.pumpWidget(
+      ChangeNotifierProvider<WatchProvider>.value(
+        value: provider,
+        child: const CupertinoApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: Locale('en'),
+          home: HealthActivityScreen(),
+        ),
+      ),
+    );
+    transport.controller.add({
+      'type': 'connection',
+      'data': {
+        'connected': true,
+        'hasPair': true,
+        'features': {'health': true},
+        'healthHistoryStatus': 'IDLE',
+      },
+    });
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(CupertinoIcons.gear));
+    await tester.pumpAndSettle();
+    expect(find.byType(Ios26Switch), findsNothing);
+    expect(find.text('Fetch Watch history'), findsOneWidget);
+    await tester.tap(find.text('Fetch Watch history'));
+    await tester.pumpAndSettle();
+    expect(transport.invoked, contains('backfillHealthHistory'));
   });
 
   test('HealthExportService generates clean JSON and RFC-4180 CSV without UUIDs', () {

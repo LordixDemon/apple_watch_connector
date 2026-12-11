@@ -193,6 +193,7 @@ final class DesktopProtocolHost {
              LinuxHealthController health = new LinuxHealthController(
                      BridgePaths.files(), secrets, installation, outbound, stop)) {
             output.attachHealth(health);
+            ProtocolHost.setHealthCommandHandler(health.commandHandler());
             log("DESKTOP PROTOCOL RUNTIME: platform=" + platform.platformTag()
                     + " jarSha12=" + currentProtocolFingerprint()
                     + " gitRev=" + currentProtocolGitRevision()

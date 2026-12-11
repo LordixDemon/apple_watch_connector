@@ -469,6 +469,14 @@ impl LinuxBackend {
         {
             if let Some(hobj) = health.as_object_mut() {
                 hobj.insert("live".into(), json!(live_connected));
+                if !live_connected {
+                    hobj.insert("liveHeartRateActive".into(), json!(false));
+                    hobj.insert("liveHeartRateBpm".into(), Value::Null);
+                    hobj.insert("liveHeartRateTimestampMs".into(), Value::Null);
+                    hobj.insert("liveHeartRateReceivedAtMs".into(), Value::Null);
+                    hobj.insert("liveHeartRateSpeculative".into(), Value::Bool(false));
+                    hobj.insert("watchWorkoutTriggerStatus".into(), json!("IDLE"));
+                }
             }
             if let Some(obj) = snapshot.as_object_mut() {
                 obj.insert("health".into(), health);
@@ -737,11 +745,30 @@ impl LinuxBackend {
                     "watchReady":self.child.is_some() && ready,
                     "health":health})
             }
-            Some("pullHealth") => {
+            Some(
+                method @ ("pullHealth"
+                | "backfillHealthHistory"
+                | "startLiveHeartRate"
+                | "stopLiveHeartRate"
+                | "triggerHeartRateMeasurement"),
+            ) => {
                 if self.child.is_none() || !self.state.lock().unwrap().ready {
                     return json!({"status":"WATCH_NOT_READY"});
                 }
-                self.send("PULL_HEALTH")
+                let (wire_cmd, ok_status) = match method {
+                    "pullHealth" => ("PULL_HEALTH", "QUEUED"),
+                    "backfillHealthHistory" => ("BACKFILL_HEALTH_HISTORY", "QUEUED"),
+                    "startLiveHeartRate" => ("START_LIVE_HEART_RATE", "STARTED"),
+                    "stopLiveHeartRate" => ("STOP_LIVE_HEART_RATE", "STOPPED"),
+                    "triggerHeartRateMeasurement" => ("TRIGGER_HEART_RATE_MEASUREMENT", "SENT"),
+                    _ => unreachable!(),
+                };
+                let result = self.send(wire_cmd);
+                if result["status"] == "QUEUED" {
+                    json!({"status": ok_status})
+                } else {
+                    result
+                }
             }
             Some("unpairWatch") => {
                 if self.child.is_some() {
@@ -1288,6 +1315,168 @@ mod tests {
         }
         let switched = backend.command(json!({"method":"snapshot"}));
         assert!(switched.get("health").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase4_health_commands_gate_readiness_and_emit_wire_commands() {
+        let mut idle = LinuxBackend::new();
+        for method in [
+            "backfillHealthHistory",
+            "startLiveHeartRate",
+            "stopLiveHeartRate",
+            "triggerHeartRateMeasurement",
+        ] {
+            assert_eq!(
+                idle.command(json!({"method": method}))["status"],
+                "WATCH_NOT_READY",
+                "{method} must fail closed while watch is not ready"
+            );
+        }
+
+        let mut backend = with_child(Command::new("/bin/sh").args([
+            "-c",
+            "read -r a; read -r b; read -r c; read -r d; \
+             test \"$a\" = BACKFILL_HEALTH_HISTORY && \
+             test \"$b\" = START_LIVE_HEART_RATE && \
+             test \"$c\" = TRIGGER_HEART_RATE_MEASUREMENT && \
+             test \"$d\" = STOP_LIVE_HEART_RATE",
+        ]));
+        assert_eq!(
+            backend.command(json!({"method": "backfillHealthHistory"}))["status"],
+            "QUEUED"
+        );
+        assert_eq!(
+            backend.command(json!({"method": "startLiveHeartRate"}))["status"],
+            "STARTED"
+        );
+        assert_eq!(
+            backend.command(json!({"method": "triggerHeartRateMeasurement"}))["status"],
+            "SENT"
+        );
+        assert_eq!(
+            backend.command(json!({"method": "stopLiveHeartRate"}))["status"],
+            "STOPPED"
+        );
+        let status = backend.child.as_mut().unwrap().wait().expect("child exits");
+        assert!(status.success());
+        backend.child = None;
+        backend.input = None;
+
+        // Offline snapshot must override stale live-HR & workout telemetry cleanly while retaining cached metrics/dashboard.
+        let dir = std::env::temp_dir().join(format!(
+            "watch-backend-phase4-offline-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("health")).unwrap();
+        let mut offline = LinuxBackend::new();
+        offline.state_dir = dir.clone();
+        offline.state.lock().unwrap().pair_id =
+            Some("11111111-1111-4111-8111-111111111111".into());
+        std::fs::write(
+            dir.join("health/health-latest.json"),
+            json!({
+                "schemaVersion": 2,
+                "pairId": "11111111-1111-4111-8111-111111111111",
+                "live": true,
+                "healthHistoryStatus": "PENDING",
+                "liveHeartRateActive": true,
+                "liveHeartRateBpm": 92.5,
+                "liveHeartRateTimestampMs": 1750000001000_i64,
+                "liveHeartRateReceivedAtMs": 1750000002000_i64,
+                "liveHeartRateSpeculative": true,
+                "watchWorkoutTriggerStatus": "STARTED",
+                "metrics": {
+                    "HKQuantityTypeIdentifierHeartRate": {
+                        "value": 92.5,
+                        "unit": "bpm",
+                        "timestampMs": 1750000001000_i64
+                    }
+                },
+                "dashboard": {
+                    "schemaVersion": 2,
+                    "vitals": {
+                        "heartRate": {"tsMs": 1750000001000_i64, "v": 92.5}
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let snap = offline.command(json!({"method": "snapshot"}));
+        assert_eq!(snap["health"]["live"], false);
+        assert_eq!(snap["health"]["liveHeartRateActive"], false);
+        assert!(snap["health"]["liveHeartRateBpm"].is_null());
+        assert!(snap["health"]["liveHeartRateTimestampMs"].is_null());
+        assert!(snap["health"]["liveHeartRateReceivedAtMs"].is_null());
+        assert_eq!(snap["health"]["liveHeartRateSpeculative"], false);
+        assert_eq!(snap["health"]["watchWorkoutTriggerStatus"], "IDLE");
+        assert_eq!(snap["health"]["healthHistoryStatus"], "PENDING");
+        assert_eq!(
+            snap["health"]["metrics"]["HKQuantityTypeIdentifierHeartRate"]["value"],
+            92.5
+        );
+        assert_eq!(snap["health"]["dashboard"]["vitals"]["heartRate"]["v"], 92.5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_snapshot_resets_stale_live_hr_telemetry_while_retaining_cached_dashboard() {
+        let dir = std::env::temp_dir().join(format!(
+            "watch-backend-offline-live-hr-hygiene-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("health")).unwrap();
+        let mut backend = LinuxBackend::new();
+        backend.state_dir = dir.clone();
+        backend.state.lock().unwrap().pair_id =
+            Some("11111111-1111-4111-8111-111111111111".into());
+        std::fs::write(
+            dir.join("health/health-latest.json"),
+            json!({
+                "schemaVersion": 2,
+                "pairId": "11111111-1111-4111-8111-111111111111",
+                "live": true,
+                "liveHeartRateActive": true,
+                "liveHeartRateBpm": 104.0,
+                "liveHeartRateTimestampMs": 1750000100000_i64,
+                "liveHeartRateReceivedAtMs": 1750000101000_i64,
+                "liveHeartRateSpeculative": true,
+                "watchWorkoutTriggerStatus": "STARTED",
+                "metrics": {
+                    "HKQuantityTypeIdentifierHeartRate": {
+                        "value": 74.0,
+                        "unit": "bpm",
+                        "timestampMs": 1750000000000_i64
+                    }
+                },
+                "dashboard": {
+                    "schemaVersion": 2,
+                    "vitals": {
+                        "heartRate": {"tsMs": 1750000000000_i64, "v": 74}
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let snap = backend.command(json!({"method": "snapshot"}));
+        assert_eq!(snap["health"]["live"], false);
+        assert_eq!(snap["health"]["liveHeartRateActive"], false);
+        assert!(snap["health"]["liveHeartRateBpm"].is_null());
+        assert!(snap["health"]["liveHeartRateTimestampMs"].is_null());
+        assert!(snap["health"]["liveHeartRateReceivedAtMs"].is_null());
+        assert_eq!(snap["health"]["liveHeartRateSpeculative"], false);
+        assert_eq!(snap["health"]["watchWorkoutTriggerStatus"], "IDLE");
+        assert_eq!(
+            snap["health"]["metrics"]["HKQuantityTypeIdentifierHeartRate"]["value"],
+            74.0
+        );
+        assert_eq!(snap["health"]["dashboard"]["vitals"]["heartRate"]["v"], 74);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

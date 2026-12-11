@@ -157,14 +157,18 @@ mod tests {
     use super::*;
     #[test]
     fn control_socket_rejects_non_bulletin_methods_before_backend() {
+        assert_eq!(control::dispatch("{")["status"], "INVALID_REQUEST");
         for line in [
-            "{",
             "{\"method\":\"pair\"}",
             "{\"method\":\"submitPin\",\"pin\":\"123456\"}",
             "{\"method\":\"installSoftwareUpdate\"}",
             "{\"method\":\"stop\"}",
+            "{\"method\":\"backfillHealthHistory\"}",
+            "{\"method\":\"startLiveHeartRate\"}",
+            "{\"method\":\"stopLiveHeartRate\"}",
+            "{\"method\":\"triggerHeartRateMeasurement\"}",
         ] {
-            assert_ne!(control::dispatch(line)["status"], "QUEUED");
+            assert_eq!(control::dispatch(line)["status"], "UNSUPPORTED_OPERATION");
         }
         assert!(BACKEND.get().is_none());
     }
