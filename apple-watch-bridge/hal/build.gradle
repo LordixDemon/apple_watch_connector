@@ -1,18 +1,32 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     id "com.android.library"
 }
 
+interface ExecOps {
+    @Inject ExecOperations getExecOperations()
+}
+
 android {
-    namespace "dev.applewatchandroid.bridge.hal"
-    compileSdk 36
-    buildToolsVersion "36.1.0"
+    namespace = "dev.applewatchandroid.bridge.hal"
+    compileSdk 37
+    buildToolsVersion "37.0.0"
+    enableKotlin = false
     defaultConfig { minSdk 33 }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    buildFeatures { aidl false; buildConfig false }
-    lint { abortOnError true; warningsAsErrors false }
+    buildFeatures {
+        aidl = false
+        buildConfig = false
+    }
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+    }
     testOptions { unitTests.returnDefaultValues = true }
 }
 
@@ -27,6 +41,8 @@ dependencies {
 
 def halAidlRoot = file("src/main/hal_aidl")
 def halAidlOutput = layout.buildDirectory.dir("generated/source/bluetoothHalAidl")
+def halAidlExecutable = androidComponents.sdkComponents.aidl.flatMap { it.executable }
+def execOps = objects.newInstance(ExecOps).execOperations
 
 tasks.register("generateBluetoothHalAidl") {
     inputs.files(fileTree(halAidlRoot) { include "**/*.aidl" })
@@ -35,10 +51,9 @@ tasks.register("generateBluetoothHalAidl") {
         def outputDir = halAidlOutput.get().asFile
         delete outputDir
         outputDir.mkdirs()
-        def aidlExecutable = new File(android.sdkDirectory,
-                "build-tools/${android.buildToolsVersion}/aidl")
+        def aidlExecutable = halAidlExecutable.get().asFile
         def aidlFiles = fileTree(halAidlRoot) { include "**/*.aidl" }.files.sort()
-        exec {
+        execOps.exec {
             commandLine(aidlExecutable, "--lang=java", "--structured", "--stability=vintf",
                     "--min_sdk_version=33", "-I", halAidlRoot, "-o", outputDir)
             args aidlFiles

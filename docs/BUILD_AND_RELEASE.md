@@ -110,8 +110,10 @@ preference exists; UI selection takes precedence afterward.
 ## Build and verify from source
 
 Use the checked-in Cargo/pub/Gradle dependency versions. Current validation:
-Rust 1.98.1, Flutter 3.47.4/Dart 3.13.3, JDK 17; Android SDK 36,
-build tools 36.1.0 and NDK 28.2.13676358. Platform builds run on their host OS.
+Rust 1.98.1, Flutter 3.47.4/Dart 3.13.3, JDK 17; Android Bridge uses AGP
+9.1.1 / Gradle 9.3.1, Android SDK 37 (`platforms;android-37.0`), build tools
+37.0.0 (`build-tools;37.0.0`, `targetSdk 37`, `minSdk 33`), and NDK
+28.2.13676358. Platform builds run on their host OS.
 Linux protocol dependencies are staged by `:core:desktopRuntime` (Gradle Sync);
 the Linux builder does not resolve unpinned jars from the network. The shared
 Java modules use strict Gradle lockfiles, including transitive dependencies.
@@ -157,7 +159,9 @@ notification/diagnostic/reboot probes exist only in the debug source set.
 
 ### Experimental Magisk module
 
-> **Built-in HAL vs. USB-OTG coexistence:** The root Magisk/HAL path claims exclusive ownership of the built-in `IBluetoothHci` controller, so stock Android Bluetooth must remain OFF during a Watch session ([HCI exclusivity notes](ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md)). For unrooted phones or simultaneous use of stock Bluetooth (earbuds, car kits), use the external USB-OTG adapter mode documented in [NO_ROOT_USB.md](NO_ROOT_USB.md), which builds standard matching-key Bridge + Companion APKs without the Magisk module.
+> **Built-in HAL vs. USB-OTG coexistence:** The root Magisk/HAL path claims exclusive ownership of the built-in `IBluetoothHci` controller, so stock Android Bluetooth must remain OFF during a Watch session ([HCI exclusivity notes](ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md)). For unrooted phones or simultaneous use of stock Bluetooth (earbuds, car kits), use the external USB-OTG adapter mode documented in [NO_ROOT_USB.md](NO_ROOT_USB.md), which builds standard matching-key Bridge + Companion APKs without the Magisk module. On Android 17 in no-root USB-OTG mode (where Bridge is not installed as a `priv_app`), the platform's 3-hour SMS OTP read restriction applies to relayed SMS one-time passcodes.
+
+> **Android 17 + Magisk 31.1 (`priv_app`):** Targeting SDK 37 (`targetSdk 37`) keeps the Magisk-installed Bridge APK in the `priv_app` SELinux domain on Android 17 (including Magisk 31.1) without weakening `sepolicy.rule` or breaking KernelSU / Android 13–16 installs.
 
 > **Rooted shared HCI (HIDL 1.1 vendor HALs):** On rooted phones whose vendor image registers `android.hardware.bluetooth@1.1::IBluetoothHci/default` and declares no AIDL Bluetooth HAL (for example SM8650 / OnePlus 12), operational reconnect with phone Bluetooth ON uses a root shared-HCI proxy instead of the exclusive lease, so stock Bluetooth stays usable. Other HALs keep the exclusive path. Owners can pin exclusive mode with `echo exclusive > /data/adb/apple_watch_bridge/hci-backend` and override the vendor HAL init service used for crash recovery with `/data/adb/apple_watch_bridge/vendor-hal-service`.
 

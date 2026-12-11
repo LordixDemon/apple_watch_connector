@@ -123,18 +123,11 @@ def main():
         run(gradlew, ":app:assembleRelease", cwd=ROOT / "apple-watch-bridge", env=env)
         run("flutter", "build", "apk", "--release", "-t", "lib/main.dart", cwd=ROOT / "apple-watch-companion", env=env)
         if args.distribution:
-            from build_magisk_module import build_tool
+            from build_magisk_module import android_tools
             from release import audit_android
-            sdk = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
-            if sdk is None:
-                properties = (ROOT / "apple-watch-bridge/local.properties").read_text(encoding="utf-8")
-                sdk = next((line.removeprefix("sdk.dir=") for line in properties.splitlines()
-                            if line.startswith("sdk.dir=")), None)
-            if sdk is None:
-                raise SystemExit("Set ANDROID_HOME to verify distribution APK signatures")
             audit_android(ROOT / "apple-watch-bridge/app/build/outputs/apk/release/app-release.apk",
                           ROOT / "apple-watch-companion/build/app/outputs/flutter-apk/app-release.apk",
-                          build_tool(pathlib.Path(sdk) / "build-tools/36.1.0", "apksigner"))
+                          android_tools()[1])
     elif args.target == "macos":
         if platform.system() != "Darwin":
             raise SystemExit("Build macOS on macOS with Xcode installed")

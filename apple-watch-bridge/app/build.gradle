@@ -1,17 +1,25 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 plugins {
     id "com.android.application"
 }
 
+interface ExecOps {
+    @Inject ExecOperations getExecOperations()
+}
+
 android {
-    namespace "dev.applewatchandroid.bridge"
-    compileSdk 36
-    buildToolsVersion "36.1.0"
-    ndkVersion "28.2.13676358"
+    namespace = "dev.applewatchandroid.bridge"
+    compileSdk 37
+    buildToolsVersion "37.0.0"
+    ndkVersion = "28.2.13676358"
+    enableKotlin = false
 
     defaultConfig {
         applicationId "dev.applewatchandroid.bridge"
         minSdk 33
-        targetSdk 36
+        targetSdk 37
         versionCode 631
         versionName "0.2.431"
 
@@ -24,7 +32,7 @@ android {
         }
         release {
             // Local test artifact. Shared signing policy gates distribution builds.
-            signingConfig signingConfigs.debug
+            signingConfig = signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt")
         }
@@ -38,8 +46,8 @@ android {
     testOptions { unitTests.returnDefaultValues = true }
 
     buildFeatures {
-        aidl false
-        buildConfig false
+        aidl = false
+        buildConfig = false
     }
 
     // Direct, aligned APK loading from the root HAL process; no mutable .so copy.
@@ -49,8 +57,8 @@ android {
     }
 
     lint {
-        abortOnError true
-        warningsAsErrors false
+        abortOnError = true
+        warningsAsErrors = false
     }
 }
 
@@ -58,6 +66,8 @@ apply from: rootProject.file("gradle/android-signing.gradle")
 
 def rustWorkspace = rootProject.projectDir.parentFile
 def quicJniOutput = layout.buildDirectory.dir("generated/quicJni")
+def ndkDirProvider = androidComponents.sdkComponents.ndkDirectory
+def execOps = objects.newInstance(ExecOps).execOperations
 tasks.register("buildReplicatorQuic") {
     inputs.property("rustFlags", providers.environmentVariable("RUSTFLAGS").getOrElse(""))
     inputs.property("encodedRustFlags", providers.environmentVariable("CARGO_ENCODED_RUSTFLAGS").getOrElse(""))
@@ -70,8 +80,8 @@ tasks.register("buildReplicatorQuic") {
         def hostTag = osName.contains("mac")
             ? "darwin-x86_64"
             : (isWindows ? "windows-x86_64" : "linux-x86_64")
-        def compilerBin = new File(android.sdkDirectory,
-            "ndk/${android.ndkVersion}/toolchains/llvm/prebuilt/${hostTag}/bin")
+        def compilerBin = new File(ndkDirProvider.get().asFile,
+            "toolchains/llvm/prebuilt/${hostTag}/bin")
         def compiler = new File(compilerBin,
             isWindows ? "aarch64-linux-android33-clang.cmd" : "aarch64-linux-android33-clang")
         def archiver = new File(compilerBin, isWindows ? "llvm-ar.exe" : "llvm-ar")
@@ -80,7 +90,7 @@ tasks.register("buildReplicatorQuic") {
         def defaultCargo = new File(System.getProperty("user.home"),
             isWindows ? ".cargo/bin/cargo.exe" : ".cargo/bin/cargo").absolutePath
         def cargo = providers.gradleProperty("cargoExecutable").getOrElse(defaultCargo)
-        exec {
+        execOps.exec {
             workingDir rustWorkspace
             environment "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", compiler.absolutePath
             environment "CC_aarch64_linux_android", compiler.absolutePath
@@ -115,7 +125,7 @@ if (new File(prebuiltQuicJni, "arm64-v8a/libwatch_replicator_quic.so").isFile())
 // ContentResolver's abstract provider types are hidden from the public SDK.
 def clockStubs = tasks.register("compileClockStubs", JavaCompile) {
     source fileTree("clock-stubs/src") { include "**/*.java" }
-    classpath = files(android.bootClasspath)
+    classpath = files(androidComponents.sdkComponents.bootClasspath)
     destinationDirectory = layout.buildDirectory.dir("clock-stubs/classes")
     options.release = 17
 }
@@ -125,36 +135,28 @@ def clockStubsJar = tasks.register("clockStubsJar", Jar) {
     destinationDirectory = layout.buildDirectory.dir("clock-stubs")
 }
 
+// System API TrustAgent declarations hidden from the public SDK.
+def trustStubs = tasks.register("compileTrustStubs", JavaCompile) {
+    source fileTree("trust-stubs/src") { include "**/*.java" }
+    classpath = files(androidComponents.sdkComponents.bootClasspath)
+    destinationDirectory = layout.buildDirectory.dir("trust-stubs/classes")
+    options.release = 17
+}
+def trustStubsJar = tasks.register("buildTrustStubs", Jar) {
+    from trustStubs
+    archiveFileName = "android-trust-stubs.jar"
+    destinationDirectory = layout.buildDirectory.dir("trust-stubs")
+}
+
 dependencies {
     testImplementation "org.mockito:mockito-core:5.14.2"
-    compileOnly files(layout.buildDirectory.file("trust-stubs/android-trust-stubs.jar").map { it.asFile }).builtBy("buildTrustStubs")
-    testImplementation files(layout.buildDirectory.file("trust-stubs/android-trust-stubs.jar").map { it.asFile }).builtBy("buildTrustStubs")
+    compileOnly files(trustStubsJar)
+    testImplementation files(trustStubsJar)
     compileOnly files(clockStubsJar)
     implementation project(":core")
     implementation "androidx.media:media:1.8.0"
     implementation project(":hal")
     testImplementation "junit:junit:4.13.2"
-}
-
-tasks.register("buildTrustStubs") {
-    def sources = fileTree("trust-stubs/src") { include "**/*.java" }
-    def output = layout.buildDirectory.dir("trust-stubs")
-    inputs.files(sources)
-    inputs.file(new File(android.sdkDirectory, "platforms/android-${android.compileSdk}/android.jar"))
-    outputs.file(output.map { new File(it.asFile, "android-trust-stubs.jar") })
-    doLast {
-        def directory = output.get().asFile
-        delete directory
-        def classes = new File(directory, "classes")
-        classes.mkdirs()
-        exec {
-            commandLine "javac", "--release", "17", "-classpath",
-                    new File(android.sdkDirectory, "platforms/android-${android.compileSdk}/android.jar"),
-                    "-d", classes
-            args sources.files.sort()
-        }
-        exec { commandLine "jar", "cf", new File(directory, "android-trust-stubs.jar"), "-C", classes, "." }
-    }
 }
 
 tasks.configureEach { task ->

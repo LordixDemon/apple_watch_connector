@@ -16,7 +16,7 @@
 
 ## Start from a clean machine
 
-Run each block on its stated host and stop if a command fails. Shell blocks use Bash/zsh; Windows blocks use PowerShell. Build desktop targets on their own OS. Android Bridge builds work on macOS/Linux (and Windows for `app`/Rust NDK targets via `tools/build.py` and `tools/build_magisk_module.py`, though `hal/build.gradle` currently resolves `aidl` using the POSIX filename). The tested SDK combination is Flutter **3.47.4 / Dart 3.13.3**, Rust **1.98.1**, JDK **17**. The commands below install tools; they do not upgrade the project's lockfiles.
+Run each block on its stated host and stop if a command fails. Shell blocks use Bash/zsh; Windows blocks use PowerShell. Build desktop targets on their own OS. Android Bridge builds work on macOS/Linux and Windows via `tools/build.py`, `tools/build_magisk_module.py`, and Gradle (`hal/build.gradle` resolves `aidl` through AGP's `sdkComponents`). The tested SDK combination is Flutter **3.47.4 / Dart 3.13.3**, Rust **1.98.1**, JDK **17**. The commands below install tools; they do not upgrade the project's lockfiles.
 
 ### 1. Prepare your host
 
@@ -133,8 +133,8 @@ Successful setup requires a visible Watch face, owner confirmation when requeste
 
 | Target | Current project requirements |
 | --- | --- |
-| Java core tests | JDK **17**, existing Gradle wrapper |
-| Android Bridge | SDK **36**, Build Tools **36.1.0**, minSdk **33**, targetSdk **36** |
+| Java core tests | JDK **17**, existing Gradle wrapper (**9.3.1**) |
+| Android Bridge | AGP **9.1.1** / Gradle **9.3.1**, SDK **37** (`platforms;android-37.0`), Build Tools **37.0.0**, minSdk **33**, targetSdk **37** |
 | Native Android QUIC | NDK **28.2.13676358**, Rust target `aarch64-linux-android`; API 33 clang in Gradle |
 | Companion | Flutter compatible with Dart **`^3.10.3`**, existing `pubspec.lock`; reports used Flutter 3.47.4 / Dart 3.13.3 |
 | Rust | Edition **2024**, `Cargo.lock`; workspace compiler checked as **1.98.1** |
@@ -159,7 +159,7 @@ fi
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
-  "platform-tools" "platforms;android-36" "build-tools;36.1.0" \
+  "platform-tools" "platforms;android-37.0" "build-tools;37.0.0" \
   "ndk;28.2.13676358" "cmake;3.22.1"
 flutter config --android-sdk "$ANDROID_HOME" --jdk-dir "$JAVA_HOME"
 rustup target add aarch64-linux-android
@@ -251,8 +251,8 @@ Native captures/builders have `tools/test_native_*.py` checks and documented fix
 
 Android supports **two Bluetooth transport paths** — choose before setting up:
 
-- **No-root USB-OTG mode (Bluetooth coexistence path):** Drives an external USB Bluetooth adapter (e.g. Realtek RTL8761B/BU) via Android USB Host API. Requires **no root/Magisk/KernelSU** and leaves the phone's built-in Bluetooth untouched so earbuds, car kits, and other wearables keep working simultaneously. See **[docs/NO_ROOT_USB.md](NO_ROOT_USB.md)**.
-- **Root built-in HAL mode (below):** Claims **exclusive ownership** of the phone's built-in `IBluetoothHci` controller (AIDL or HIDL 1.0/1.1 fallback; supports Magisk and KernelSU `ksu` SELinux rules, plus BT 5 Extended LE fallback for controllers like Pixel 9 Pro that return `0x0C` on legacy scan setup). Android's `IBluetoothHci` interface has no controller-sharing API, so **stock Bluetooth must remain OFF** while a Watch session is active (see [docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md](ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md)). Root mode adds camera pairing, initial Wi-Fi credential sync, and stock-bond tools.
+- **No-root USB-OTG mode (Bluetooth coexistence path):** Drives an external USB Bluetooth adapter (e.g. Realtek RTL8761B/BU) via Android USB Host API. Requires **no root/Magisk/KernelSU** and leaves the phone's built-in Bluetooth untouched so earbuds, car kits, and other wearables keep working simultaneously. On Android 17 (where Bridge is not installed as a `priv_app`), the platform's 3-hour SMS OTP read delay applies to relayed SMS one-time passcodes. See **[docs/NO_ROOT_USB.md](NO_ROOT_USB.md)**.
+- **Root built-in HAL mode (below):** Claims **exclusive ownership** of the phone's built-in `IBluetoothHci` controller (AIDL or HIDL 1.0/1.1 fallback; supports Magisk — including Android 17 + Magisk 31.1 `priv_app` via `targetSdk 37` — and KernelSU `ksu` SELinux rules, plus BT 5 Extended LE fallback for controllers like Pixel 9 Pro that return `0x0C` on legacy scan setup). Android's `IBluetoothHci` interface has no controller-sharing API, so **stock Bluetooth must remain OFF** while a Watch session is active (see [docs/ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md](ANDROID_HCI_EXCLUSIVITY_PIXEL10PRO.md)). Root mode adds camera pairing, initial Wi-Fi credential sync, and stock-bond tools.
 
 Enable USB debugging on your rooted phone, unlock it, and approve the computer's ADB key. From the project root, select the phone using its serial from `adb devices`:
 
@@ -280,8 +280,8 @@ In **Magisk / KernelSU → Modules → Install from storage**, choose that ZIP a
 Once both APKs are built or supplied as a matching signed pair, verify their signatures, then install them:
 
 ```sh
-"$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs apple-watch-bridge/app/build/outputs/apk/release/app-release.apk
-"$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --print-certs apple-watch-companion/build/app/outputs/flutter-apk/app-release.apk
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs apple-watch-bridge/app/build/outputs/apk/release/app-release.apk
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs apple-watch-companion/build/app/outputs/flutter-apk/app-release.apk
 adb -s "$WATCH_ADB_SERIAL" install -r apple-watch-bridge/app/build/outputs/apk/release/app-release.apk
 adb -s "$WATCH_ADB_SERIAL" install -r apple-watch-companion/build/app/outputs/flutter-apk/app-release.apk
 adb -s "$WATCH_ADB_SERIAL" shell am start -n dev.applewatchandroid.companion.apple_watch_companion/.MainActivity

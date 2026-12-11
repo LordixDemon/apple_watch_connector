@@ -22,8 +22,10 @@ def resolveAndroidSdkDir = {
 def androidSdkDir = resolveAndroidSdkDir()
 def androidJar = null
 if (androidSdkDir != null) {
-    def preferred = new File(androidSdkDir, "platforms/android-36/android.jar")
-    if (preferred.isFile()) {
+    def preferred = ["android-37.0", "android-37", "android-36"]
+            .collect { new File(androidSdkDir, "platforms/${it}/android.jar") }
+            .find { it.isFile() }
+    if (preferred != null) {
         androidJar = preferred
     } else {
         def platformsDir = new File(androidSdkDir, "platforms")
