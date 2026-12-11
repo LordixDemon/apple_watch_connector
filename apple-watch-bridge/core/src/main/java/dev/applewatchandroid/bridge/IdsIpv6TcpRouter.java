@@ -547,6 +547,21 @@ final class IdsIpv6TcpRouter
         return total;
     }
 
+    /**
+     * Changes whenever any stream's SND.UNA advances (or a stream is added/removed); a retransmission
+     * timer restarts on it so data sent after an acknowledgement is not treated as old.
+     */
+    synchronized long acknowledgementProgress() {
+        if (closed) {
+            return 0L;
+        }
+        long token = byId.size();
+        for (Endpoint endpoint : byId.values()) {
+            token = token * 31L + endpoint.stream.sendUnacknowledged();
+        }
+        return token;
+    }
+
     synchronized String unacknowledgedSendSummary() {
         if (closed) {
             return "closed";

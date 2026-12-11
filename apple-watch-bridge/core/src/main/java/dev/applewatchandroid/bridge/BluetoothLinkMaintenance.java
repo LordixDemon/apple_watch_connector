@@ -114,6 +114,17 @@ public final class BluetoothLinkMaintenance {
 
     /** Reject unsupported LE procedures explicitly, without changing working link parameters. */
     public static List<byte[]> leSignalingReplies(byte[] pdu) {
+        return leSignalingReplies(pdu, null);
+    }
+
+    /**
+     * Like {@link #leSignalingReplies(byte[])}, but a Connection Parameter Update Request that iOS
+     * would accept ({@link WatchLinkPowerPolicy#iosAcceptsPeerRequest}) is answered "accepted" and
+     * handed to {@code accepted}, which must apply it with HCI LE Connection Update (we are central).
+     * A null consumer rejects all.
+     */
+    static List<byte[]> leSignalingReplies(byte[] pdu,
+            java.util.function.Consumer<WatchLinkPowerPolicy.LeParameters> accepted) {
         List<byte[]> replies = new ArrayList<>();
         if (pdu == null || pdu.length > 1024) return replies;
         for (int offset = 0, count = 0; offset + 4 <= pdu.length && count < 32; count++) {
@@ -124,7 +135,13 @@ public final class BluetoothLinkMaintenance {
             // These are replies or one-way flow credits; never create a reject loop.
             if (id != 0 && code != 1 && code != 7 && code != 0x13 && code != 0x15
                     && code != 0x16 && code != 0x18 && code != 0x1a) {
-                if (code == 0x12 && size == 8) replies.add(new byte[]{0x13, (byte)id, 2, 0, 1, 0});
+                if (code == 0x12 && size == 8) {
+                    WatchLinkPowerPolicy.LeParameters requested = new WatchLinkPowerPolicy.LeParameters(
+                            u16(pdu, offset + 4), u16(pdu, offset + 6), u16(pdu, offset + 8), u16(pdu, offset + 10));
+                    boolean accept = accepted != null && WatchLinkPowerPolicy.iosAcceptsPeerRequest(requested);
+                    replies.add(new byte[]{0x13, (byte)id, 2, 0, (byte)(accept ? 0 : 1), 0});
+                    if (accept) accepted.accept(requested);
+                }
                 else replies.add(new byte[]{1, (byte)id, 2, 0, 0, 0});
             }
             offset += 4 + size;

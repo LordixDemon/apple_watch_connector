@@ -268,6 +268,8 @@ class ProtocolHost {
     private static volatile long lastLogTimeMs = HOST_START_TIME_MS;
 
     static void log(String message) {
+        // Release default drops per-packet traffic here, before it is formatted onto the helper pipe.
+        if (!DiagnosticLogPolicy.shouldLog(message)) return;
         long now = BridgeClock.elapsedRealtime();
         long totalElapsed = now - HOST_START_TIME_MS;
         long delta = now - lastLogTimeMs;

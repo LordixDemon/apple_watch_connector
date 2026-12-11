@@ -15,8 +15,6 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
  * over the authenticated normal-link ERTM pipe.
  */
 final class ModernIdsSessionRunner {
-    static final boolean WIRE_VERBOSE =
-            "true".equalsIgnoreCase(System.getProperty("watch.wire.verbose"));
     private static final int MAX_STALE_FLOW_SEEDS = 16;
 
     static boolean isInternetRelayEnabled() {
@@ -67,6 +65,11 @@ final class ModernIdsSessionRunner {
     long lastPendingStallLogMs = -1L;
     long lastKeepalivePollMs = 0L;
     long lastTcpRetransmitMs;
+    /** Effective link-power mode of the attached link; set on attach from the owning strategy. */
+    WatchLinkPowerPolicy.Mode linkPowerMode = WatchLinkPowerPolicy.Mode.LEGACY;
+    WatchLinkPowerPolicy.ErtmKeepalive ertmKeepalive =
+            new WatchLinkPowerPolicy.ErtmKeepalive(WatchLinkPowerPolicy.Mode.LEGACY);
+    final TcpRetransmitTimer operationalTcpTimer = new TcpRetransmitTimer();
     long sessionAttachEpochMs;
     int ertmStallTxSeq = -1;
     int ertmStallSends;
@@ -208,6 +211,18 @@ final class ModernIdsSessionRunner {
         initialWifiUnavailableLogged = false;
         session.postCommit.readyToCommitIsPaired = false;
         session.postCommit.initialPropertiesReceived = false;
+        linkPowerMode = session.linkPowerMode();
+        ertmKeepalive = new WatchLinkPowerPolicy.ErtmKeepalive(linkPowerMode);
+        session.leLinkScheduler = new WatchLinkPowerPolicy.LeScheduler(linkPowerMode);
+        operationalTcpTimer.reset();
+        lastKeepalivePollMs = 0L;
+        log("LINK POWER: mode=" + linkPowerMode
+                + " (configured=" + (session.configuredLinkPowerMode == null ? "default" : session.configuredLinkPowerMode)
+                + "; operational idle ERTM keepalive "
+                + (linkPowerMode.silentIdle() ? "off" : "RR every quiet slice / 3 s Poll")
+                + ", peer LE updates " + (linkPowerMode.acceptsPeerUpdates() ? "accepted within iOS rules" : "rejected")
+                + ", idle LE parameters " + (linkPowerMode.relaxesWhenIdle() ? WatchLinkPowerPolicy.IDLE : "off")
+                + ").");
         // Both readiness flags describe the IDS session being replaced, so a
         // stale true would let post-commit send before the new control Hello.
         idsBootstrapBarrierPassed = false;
@@ -430,7 +445,7 @@ final class ModernIdsSessionRunner {
             }
             activeIdsBridge =
                     bridge;
-            if (WIRE_VERBOSE) {
+            if (DiagnosticLogPolicy.verbose()) {
                 L2capErtmSession.diagnosticLogger =
                         ProtocolHost::log;
                 NormalLinkPipeSession.diagnosticLogger =
@@ -773,6 +788,7 @@ final class ModernIdsSessionRunner {
                     session.postCommit.completePendingPostCommitSends(remoteCid);
                 }
             }
+            maybeUpdateLeLinkParameters();
             long sliceMs =
                     pendingNanoSetup
                             ? 80L
@@ -786,6 +802,9 @@ final class ModernIdsSessionRunner {
                         localCid,
                         sliceDeadline,
                         label);
+                if (WatchLinkPowerPolicy.isInformationFrame(l2cap.payload)) {
+                    session.leLinkScheduler.frame(BridgeClock.elapsedRealtime());
+                }
             } catch (HostException timeout) {
                 if (timeout.getMessage() != null && timeout.getMessage().contains("Timed out awaiting")
                         && BridgeClock.elapsedRealtime() < deadline) {
@@ -801,15 +820,27 @@ final class ModernIdsSessionRunner {
                     if (activeIdsBridge != null) {
                         try {
                             long keepaliveNow = BridgeClock.elapsedRealtime();
-                            byte[] rr;
-                            if (keepaliveNow - lastKeepalivePollMs >= 3_000L) {
+                            // Setup and legacy links keep the RR-every-slice / 3 s Poll cadence; an
+                            // operational silent-idle link follows the ERTM timers only.
+                            boolean silentIdle = operationalLink() && linkPowerMode.silentIdle();
+                            WatchLinkPowerPolicy.Keepalive keepalive = silentIdle
+                                    ? ertmKeepalive.onQuietSlice(keepaliveNow,
+                                            activeIdsBridge.ertmOutstandingCount(),
+                                            activeIdsBridge.ertmOldestTxSequence(),
+                                            activeIdsBridge.ertmTransmitBlocked())
+                                    : (keepaliveNow - lastKeepalivePollMs >= 3_000L
+                                            ? WatchLinkPowerPolicy.Keepalive.POLL
+                                            : WatchLinkPowerPolicy.Keepalive.RECEIVER_READY);
+                            byte[] rr = null;
+                            if (keepalive == WatchLinkPowerPolicy.Keepalive.POLL) {
                                 lastKeepalivePollMs = keepaliveNow;
                                 rr = activeIdsBridge.buildReceiverReadyPoll();
-                            } else {
+                            } else if (keepalive == WatchLinkPowerPolicy.Keepalive.RECEIVER_READY) {
                                 rr = activeIdsBridge.buildReceiverReady();
                             }
                             if (rr != null && rr.length > 0) {
-                                session.sendL2cap(remoteCid, rr, "NORMAL ERTM KEEPALIVE RR");
+                                session.sendL2cap(remoteCid, rr, silentIdle
+                                        ? "NORMAL ERTM RETRANSMISSION POLL" : "NORMAL ERTM KEEPALIVE RR");
                             }
                                                 if (pendingNanoSetup) {
                                 // Live 0.2.124: pollRetransmissions while the
@@ -883,7 +914,7 @@ final class ModernIdsSessionRunner {
                             if (oldestTx != ertmStallTxSeq) {
                                 ertmStallTxSeq = oldestTx;
                                 ertmStallSends = 0;
-                                ertmStallNextMs = 0L;
+                                ertmStallNextMs = nowMs + firstErtmRetransmitDelayMs(0L);
                             }
                             if (!pendingErtm.isEmpty() && nowMs >= ertmStallNextMs) {
                                 ertmStallSends++;
@@ -986,7 +1017,7 @@ final class ModernIdsSessionRunner {
     private void consumeInboundIdsPayload(int remoteCid, byte[] payload, String label) throws Exception {
         NormalLinkIdsSessionBridge.Output output =
                 activeIdsBridge.acceptErtmFrame(payload);
-        if (WIRE_VERBOSE || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
+        if (DiagnosticLogPolicy.verbose() || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
             log(String.format(
                     java.util.Locale.US,
                     "[LiveIds] acceptFrame: rxPayload=%d -> ertmFrames=%d idsEvents=%d passthroughIp=%d",
@@ -1007,15 +1038,28 @@ final class ModernIdsSessionRunner {
 
     /** Incoming traffic must not suppress TCP recovery after ERTM has drained. */
     void retryPendingTcpOnTimer(int remoteCid) throws Exception {
-        if (activeIdsBridge == null
-                || activeIdsBridge.hasDeferredIpv6()
-                || !IdsNanoSetupPacer.isErtmQuiet(activeIdsBridge.ertmOutstandingCount())
-                || activeIdsBridge.tcpUnacknowledgedSendBytes() == 0L) {
+        if (activeIdsBridge == null) {
+            operationalTcpTimer.reset();
             return;
         }
+        boolean operational = operationalLink();
+        long unacknowledged = activeIdsBridge.tcpUnacknowledgedSendBytes();
         long nowMs = BridgeClock.elapsedRealtime();
-        if (nowMs - lastTcpRetransmitMs < 1_000L) return;
+        // Operational streams wait one RTO from the oldest unacknowledged byte (with backoff) instead of
+        // re-sending a request that left milliseconds ago; setup keeps its tuned 1 s pacing.
+        if (operational) {
+            operationalTcpTimer.observe(nowMs, unacknowledged, activeIdsBridge.tcpAcknowledgementProgress());
+        } else {
+            operationalTcpTimer.reset();
+        }
+        if (activeIdsBridge.hasDeferredIpv6()
+                || !IdsNanoSetupPacer.isErtmQuiet(activeIdsBridge.ertmOutstandingCount())
+                || unacknowledged == 0L) {
+            return;
+        }
+        if (operational ? !operationalTcpTimer.due(nowMs) : nowMs - lastTcpRetransmitMs < 1_000L) return;
         lastTcpRetransmitMs = nowMs;
+        if (operational) operationalTcpTimer.retransmitted(nowMs);
         log("[TCP TX RETRANSMIT] timer streams="
                 + activeIdsBridge.tcpUnacknowledgedSendSummary());
         processModernIdsOutput(activeIdsBridge.retransmitTcpOutstanding(),
@@ -1031,7 +1075,7 @@ final class ModernIdsSessionRunner {
         if (oldestTx != ertmStallTxSeq) {
             ertmStallTxSeq = oldestTx;
             ertmStallSends = 0;
-            ertmStallNextMs = nowMs + 600L;
+            ertmStallNextMs = nowMs + firstErtmRetransmitDelayMs(600L);
         }
         if (nowMs < ertmStallNextMs) return;
         List<byte[]> frames = activeIdsBridge.copyUnacknowledgedErtmFrames(4);
@@ -1045,6 +1089,39 @@ final class ModernIdsSessionRunner {
                 session.sendL2cap(remoteCid, frame, "NORMAL ERTM TIMER RETRANSMIT");
             }
         } finally { for (byte[] frame : frames) HalTransportSession.wipe(frame); }
+    }
+
+    /** Saved-pair operation after the initial snapshot; Nano setup holds keep their own pacing. */
+    boolean operationalLink() {
+        return session.operationalPairingId != null && operationalSnapshotPublished && !pendingNanoSetup;
+    }
+
+    /**
+     * Delay before the first ERTM retransmission of a newly oldest unacknowledged I-frame. On an operational
+     * silent-idle link the LE link layer already delivers every PDU, and idle parameters (60 ms, latency 4)
+     * need about 1.3 s to drain a 4-frame burst, so an immediate/600 ms copy only duplicates frames still in
+     * flight. Wait the ERTM retransmission time-out instead, the same 2 s after which the idle policy polls.
+     */
+    long firstErtmRetransmitDelayMs(long setupDelayMs) {
+        return WatchLinkPowerPolicy.firstErtmRetransmitDelayMs(linkPowerMode, operationalLink(), setupDelayMs);
+    }
+
+    /** iOS-like link requirements: fast LE parameters under load, relaxed when idle. */
+    void maybeUpdateLeLinkParameters() {
+        if (activeIdsBridge == null || session.connectionHandle < 0) return;
+        WatchLinkPowerPolicy.LeScheduler scheduler = session.leLinkScheduler;
+        boolean forceActive = !operationalLink() || !session.outboundAppMessages.isEmpty()
+                || activeIdsBridge.hasPendingApplicationFrames()
+                || activeIdsBridge.hasActiveInternetRelayFlows();
+        byte[] update = scheduler.poll(BridgeClock.elapsedRealtime(), session.connectionHandle, forceActive);
+        if (update == null) return;
+        try {
+            session.hci.sendHciCommand(update);
+            log("LE PARAMETERS: requesting " + scheduler.pending()
+                    + (WatchLinkPowerPolicy.ACTIVE.equals(scheduler.pending()) ? " (active)" : " (idle)") + ".");
+        } catch (Exception failed) {
+            log("LE PARAMETERS: update command not sent: " + safeMessage(failed));
+        } finally { HalTransportSession.wipe(update); }
     }
 
     void maybeStartPairedClassDSetup(int remoteCid) throws Exception {

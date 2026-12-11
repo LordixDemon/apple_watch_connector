@@ -805,6 +805,12 @@ final class NormalLinkPipeSession implements AutoCloseable {
         return transport.oldestOutstandingSequence();
     }
 
+    /** A Poll awaits its Final, or the Watch sent RNR: new I-frames are held. */
+    boolean ertmTransmitBlocked() {
+        requireUsable();
+        return transport.transmitBlocked();
+    }
+
     byte[] copyOldestUnacknowledgedErtmFrame() {
         requireUsable();
         return transport.copyOldestUnacknowledged();
