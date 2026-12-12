@@ -80,7 +80,7 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
     final s = Strings.of(context);
     setState(() {
       _busy = false;
-      if (status == 'QUEUED') {
+      if (status == 'QUEUED' || status == 'STORED') {
         _receipt = s.commandSentWaitingForTheWatchResult;
         _pendingTimeout = Timer(const Duration(seconds: 30), () {
           if (mounted && _pendingSetting == setting) {
@@ -117,6 +117,12 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
     await _send(setting, value);
   }
 
+  static const List<NativeWatchSetting> _legacySettings = [
+    NativeWatchSetting.rightWrist,
+    NativeWatchSetting.invertScreen,
+    NativeWatchSetting.time24Hour,
+  ];
+
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
@@ -128,12 +134,13 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
               ? s.valuesComeFromWatchMessagesNotReceivedMeansThe
               : s.connectYourWatchToChangeSettings),
       children: [
-        for (final setting in NativeWatchSetting.values)
+        for (final setting in _legacySettings)
           Builder(
             builder: (context) {
               final obs = widget.settings.values[setting];
+              final boolValue = obs?.boolValue;
               final isRowBusy = _busy && _pendingSetting == setting;
-              if (obs != null) {
+              if (boolValue != null) {
                 return IosListTile(
                   title: setting.localizedTitle(s),
                   trailing: isRowBusy
@@ -141,7 +148,7 @@ class _NativeWatchSettingsPanelState extends State<NativeWatchSettingsPanel> {
                           color: IosColors.systemOrange,
                         )
                       : CupertinoSwitch(
-                          value: obs.value,
+                          value: boolValue,
                           activeTrackColor: IosColors.systemGreen,
                           onChanged: widget.settings.connected && !_busy
                               ? (next) => _send(setting, next)

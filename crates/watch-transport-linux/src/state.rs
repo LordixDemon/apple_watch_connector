@@ -1,6 +1,14 @@
 //! Observed Linux session facts; no child process or controller ownership.
+use crate::watch_settings::{
+    LEGACY_NOTIFICATION_SETTINGS, MAX_EPOCH_MS, StoredWatchSetting, WATCH_SETTINGS_JSON_MAX_BYTES,
+    WatchSettingOrigin, WatchSettingSpec, WatchSettingValue, find_spec,
+    source_timestamp_to_unix_ms,
+};
 use serde_json::{Value, json};
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::Instant,
+};
 
 const JOURNAL_MAX_LINES: usize = 200;
 const NOTIFICATION_EVENT_MAX_ITEMS: usize = 20;
@@ -17,16 +25,6 @@ const OPERATION_STATUS_ALLOWLIST: [&str; 10] = [
     "UNKNOWN",
     "NATIVE_FACE_APPLIED",
     "HAL_CONSUMED",
-];
-
-pub(crate) const WATCH_SETTINGS: [&str; 7] = [
-    "RIGHT_WRIST",
-    "INVERT_SCREEN",
-    "TIME_24_HOUR",
-    "NOTIFICATION_INDICATOR",
-    "NOTIFICATION_SHOW_PREVIEWS",
-    "NOTIFICATION_PRIVACY",
-    "COVER_TO_MUTE",
 ];
 
 const NOTIFICATION_DIAGNOSTIC_KINDS: [&str; 11] = [
@@ -91,7 +89,7 @@ pub(crate) struct State {
     pub(crate) transport_epoch: Option<String>,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
-    pub(crate) watch_settings: serde_json::Map<String, Value>,
+    pub(crate) watch_settings: BTreeMap<&'static str, StoredWatchSetting>,
     pub(crate) notification_diagnostics: Vec<Value>,
     pub(crate) last_lights_observed_ms: Option<i64>,
     pub(crate) last_lights_played: Option<bool>,
@@ -123,7 +121,7 @@ impl Default for State {
             transport_epoch: None,
             update: None,
             about: None,
-            watch_settings: serde_json::Map::new(),
+            watch_settings: BTreeMap::new(),
             notification_diagnostics: Vec::new(),
             last_lights_observed_ms: None,
             last_lights_played: None,
@@ -309,13 +307,63 @@ impl State {
         self.operation_statuses.clear();
     }
 
+    pub(crate) fn clear_watch_settings(&mut self) {
+        self.watch_settings.clear();
+    }
+
+    pub(crate) fn record_phone_watch_setting(
+        &mut self,
+        spec: &'static WatchSettingSpec,
+        value: WatchSettingValue,
+        now_ms: i64,
+    ) -> StoredWatchSetting {
+        let existing = self.watch_settings.get(spec.name);
+        let stored = StoredWatchSetting {
+            spec,
+            value: Some(value),
+            origin: WatchSettingOrigin::Phone,
+            observed_at_ms: existing.map_or(0, |e| e.observed_at_ms),
+            source_timestamp: existing.and_then(|e| e.source_timestamp),
+            phone_write_ms: now_ms.max(0),
+        };
+        self.watch_settings.insert(spec.name, stored.clone());
+        stored
+    }
+
+    pub(crate) fn append_watch_settings_to_snapshot(
+        &self,
+        obj: &mut serde_json::Map<String, Value>,
+    ) {
+        let mut nested = serde_json::Map::new();
+        for (name, stored) in &self.watch_settings {
+            nested.insert((*name).to_owned(), stored.to_nested_json());
+            if let Some(val) = &stored.value {
+                obj.insert(format!("watchSetting_{name}"), val.to_json());
+                let flat_ts = stored.flat_observed_at_ms();
+                if flat_ts > 0 {
+                    obj.insert(format!("watchSetting_{name}_observedAt"), json!(flat_ts));
+                }
+            }
+        }
+        obj.insert("watchSettings".into(), Value::Object(nested));
+        for (setting_name, legacy_key) in LEGACY_NOTIFICATION_SETTINGS {
+            if let Some(flag) = self
+                .watch_settings
+                .get(setting_name)
+                .and_then(|s| s.value.as_ref())
+                .and_then(WatchSettingValue::as_bool)
+            {
+                obj.insert(legacy_key.to_owned(), json!(flag));
+            }
+        }
+    }
+
     pub(crate) fn fail(&mut self, reason: impl Into<String>) {
         self.phase = "FAILED".into();
         self.error = Some(reason.into());
         self.ready = false;
         self.ids_ready = false;
         self.about = None;
-        self.watch_settings.clear();
         self.clear_notification_state();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
@@ -326,7 +374,6 @@ impl State {
         self.ready = false;
         self.ids_ready = false;
         self.about = None;
-        self.watch_settings.clear();
         self.clear_notification_state();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
@@ -356,6 +403,9 @@ impl State {
         let Some(id) = value["pairId"].as_str().filter(|id| token(id)) else {
             return;
         };
+        if self.pair_id.as_deref().is_some_and(|prev| prev != id) {
+            self.clear_watch_settings();
+        }
         self.pair_id = Some(id.into());
         self.pairing_strategy = match value.get("pairingStrategy") {
             None | Some(Value::Null) => Some(4),
@@ -504,26 +554,84 @@ impl State {
             return;
         }
         if let Some(json) = line.strip_prefix("DESKTOP_WATCH_SETTINGS_V1:") {
-            if json.len() <= 4096
+            if json.len() <= WATCH_SETTINGS_JSON_MAX_BYTES
                 && self.ready
                 && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
             {
-                let mut filtered = serde_json::Map::new();
-                for key in WATCH_SETTINGS {
-                    if let Some(entry) = map.get(key).and_then(Value::as_object)
-                        && let Some(val) = entry.get("value").and_then(Value::as_bool)
-                        && let Some(observed_at) = entry
-                            .get("observedAt")
-                            .and_then(Value::as_i64)
-                            .filter(|&t| t > 0 && t <= 8_640_000_000_000_000)
-                    {
-                        filtered.insert(
-                            key.into(),
-                            json!({"value": val, "observedAt": observed_at}),
-                        );
+                for (key, raw_entry) in map {
+                    let Some(spec) = find_spec(&key) else {
+                        continue;
+                    };
+                    let Some(entry) = raw_entry.as_object() else {
+                        continue;
+                    };
+                    let Some(raw_value) = entry.get("value") else {
+                        continue;
+                    };
+                    let Some(observed_at_ms) = entry
+                        .get("observedAt")
+                        .or_else(|| entry.get("observedAtMs"))
+                        .and_then(Value::as_i64)
+                        .filter(|&t| (1..=MAX_EPOCH_MS).contains(&t))
+                    else {
+                        continue;
+                    };
+                    let (source_timestamp, source_unix_ms) = match entry.get("sourceTimestamp") {
+                        None | Some(Value::Null) => (None, None),
+                        Some(raw_ts) => {
+                            let Some(ts) = raw_ts
+                                .as_f64()
+                                .filter(|t| t.is_finite() && *t > 0.0)
+                            else {
+                                continue;
+                            };
+                            let unix_ms = source_timestamp_to_unix_ms(ts);
+                            if unix_ms <= 0 || unix_ms > MAX_EPOCH_MS {
+                                continue;
+                            }
+                            (Some(ts), Some(unix_ms))
+                        }
+                    };
+                    let parsed_value = if raw_value.is_null() {
+                        None
+                    } else {
+                        let Some(validated) = spec.validate_json(raw_value) else {
+                            continue;
+                        };
+                        Some(validated)
+                    };
+                    let existing = self.watch_settings.get(spec.name);
+                    if let Some(prev) = existing {
+                        if prev.phone_write_ms > 0 {
+                            let effective_ms = source_unix_ms.unwrap_or(observed_at_ms);
+                            if effective_ms < prev.phone_write_ms {
+                                continue;
+                            }
+                        }
+                        if let Some(prev_ts) = prev.source_timestamp {
+                            if !source_timestamp.is_some_and(|new_ts| new_ts > prev_ts) {
+                                continue;
+                            }
+                        } else if source_timestamp.is_none()
+                            && prev.origin == WatchSettingOrigin::Watch
+                            && observed_at_ms < prev.observed_at_ms
+                        {
+                            continue;
+                        }
                     }
+                    let phone_write_ms = existing.map_or(0, |e| e.phone_write_ms);
+                    self.watch_settings.insert(
+                        spec.name,
+                        StoredWatchSetting {
+                            spec,
+                            value: parsed_value,
+                            origin: WatchSettingOrigin::Watch,
+                            observed_at_ms,
+                            source_timestamp,
+                            phone_write_ms,
+                        },
+                    );
                 }
-                self.watch_settings = filtered;
             }
             return;
         }
@@ -719,6 +827,9 @@ impl State {
             }
         }
         if let Some(pair) = line.strip_prefix("LINUX_PAIR_ID_V1:").filter(|p| token(p)) {
+            if self.pair_id.as_deref().is_some_and(|prev| prev != pair) {
+                self.clear_watch_settings();
+            }
             self.pair_id = Some(pair.into());
         }
         if let Some(raw) = find_prefixed_marker(line, "PAIRING_STRATEGY_V1:")
@@ -770,7 +881,6 @@ impl State {
             self.ready = false;
             self.ids_ready = false;
             self.about = None;
-            self.watch_settings.clear();
             self.clear_notification_state();
             self.pending_initial_about_epoch = None;
             self.le_link_summary = None;
@@ -788,7 +898,6 @@ impl State {
             self.transport_epoch = None;
             self.update = None;
             self.about = None;
-            self.watch_settings.clear();
             self.clear_notification_state();
             self.activation_challenge = None;
             self.pending_initial_about_epoch = None;
@@ -1092,7 +1201,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_about_and_settings_require_ready_and_clear_on_link_loss() {
+    fn desktop_about_and_settings_require_ready_and_settings_persist_until_pair_change() {
         let mut state = State::default();
         let about_line = r#"DESKTOP_ABOUT_V1:{"observedAt":1750000000123,"batteryLevel":84,"isCharging":true,"chargingObserved":true,"availableStorageBytes":123456,"numberOfApps":5,"numberOfSongs":2,"numberOfPhotos":10,"purgeableSpaceBytes":100,"userDeletableSpaceBytes":50}"#;
         let settings_line = r#"DESKTOP_WATCH_SETTINGS_V1:{"RIGHT_WRIST":{"value":true,"observedAt":1750000000500}}"#;
@@ -1100,6 +1209,7 @@ mod tests {
         state.observe(settings_line);
         assert!(state.about.is_none() && state.watch_settings.is_empty());
 
+        state.pair_id = Some("11111111-1111-4111-8111-111111111111".into());
         state.ready = true;
         state.observe(about_line);
         state.observe(settings_line);
@@ -1108,12 +1218,28 @@ mod tests {
             Some(84)
         );
         assert_eq!(
-            state.watch_settings.get("RIGHT_WRIST").and_then(|v| v.get("value")).and_then(Value::as_bool),
+            state
+                .watch_settings
+                .get("RIGHT_WRIST")
+                .and_then(|s| s.value.as_ref())
+                .and_then(WatchSettingValue::as_bool),
             Some(true)
         );
 
+        // Transient link loss clears ephemeral About telemetry but preserves Watch settings.
         state.observe("BRIDGE_TRANSPORT_V1:DOWN");
         assert!(state.about.is_none());
+        assert_eq!(
+            state
+                .watch_settings
+                .get("RIGHT_WRIST")
+                .and_then(|s| s.value.as_ref())
+                .and_then(WatchSettingValue::as_bool),
+            Some(true)
+        );
+
+        // Switching to a different pairId clears previous pair's Watch settings.
+        state.observe("LINUX_PAIR_ID_V1:22222222-2222-4222-8222-222222222222");
         assert!(state.watch_settings.is_empty());
     }
 
@@ -1599,13 +1725,21 @@ mod tests {
             "APP_ACK_RECEIVED"
         );
 
-        // LE ACL CONNECTED: must clear all stale watch/notification/operation state while preserving monotonic seq.
+        // LE ACL CONNECTED: clears ephemeral telemetry/notification/operation state while preserving
+        // pair-scoped watch settings and monotonic operation seq.
         state.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
         assert!(!state.ready);
         assert!(!state.ids_ready);
         assert_eq!(state.phase, "PAIRING_SECURITY");
         assert!(state.about.is_none());
-        assert!(state.watch_settings.is_empty());
+        assert_eq!(
+            state
+                .watch_settings
+                .get("NOTIFICATION_INDICATOR")
+                .and_then(|s| s.value.as_ref())
+                .and_then(WatchSettingValue::as_bool),
+            Some(false)
+        );
         assert!(state.pending_initial_about_epoch.is_none());
         assert!(state.notification_diagnostics.is_empty());
         assert!(state.last_lights_observed_ms.is_none());
@@ -1621,5 +1755,200 @@ mod tests {
         assert_eq!(state.operation_statuses.len(), 1);
         assert_eq!(state.operation_statuses[0]["seq"], 71);
         assert_eq!(state.operation_statuses[0]["status"], "FAILED");
+    }
+
+    #[test]
+    fn desktop_watch_settings_v1_accepts_all_71_settings_over_4kib_tombstones_and_precedence() {
+        let mut state = State {
+            ready: true,
+            pair_id: Some("11111111-1111-4111-8111-111111111111".into()),
+            ..State::default()
+        };
+
+        // Build a full 71-setting payload (> 4096 bytes) covering every ValueType.
+        let mut full = serde_json::Map::new();
+        for (idx, spec) in crate::watch_settings::WATCH_SETTINGS.iter().enumerate() {
+            let val = match spec.value_type {
+                crate::watch_settings::WatchSettingValueType::Bool => json!(idx % 2 == 0),
+                crate::watch_settings::WatchSettingValueType::Int(allowed) => json!(allowed[0]),
+                crate::watch_settings::WatchSettingValueType::Float(min, _)
+                | crate::watch_settings::WatchSettingValueType::Double(min, _) => json!(min),
+                crate::watch_settings::WatchSettingValueType::String(allowed) => json!(allowed[0]),
+            };
+            full.insert(
+                spec.name.to_owned(),
+                json!({"value": val, "observedAt": 1_750_000_000_000_i64 + (idx as i64)}),
+            );
+        }
+        let full_json = Value::Object(full).to_string();
+        assert!(
+            full_json.len() > 4096 && full_json.len() <= WATCH_SETTINGS_JSON_MAX_BYTES,
+            "expected full 71-setting payload between 4096 and 32768 bytes, got {}",
+            full_json.len()
+        );
+        let before_journal = state.journal.len();
+        state.observe(&format!("DESKTOP_WATCH_SETTINGS_V1:{full_json}"));
+        assert_eq!(state.watch_settings.len(), 71);
+        assert_eq!(state.journal.len(), before_journal);
+        assert_eq!(
+            state.watch_settings["RETURN_TO_CLOCK"].value,
+            Some(WatchSettingValue::Int(-1))
+        );
+        assert_eq!(
+            state.watch_settings["TEXT_SIZE"].value,
+            Some(WatchSettingValue::String("UICTContentSizeCategoryXS".into()))
+        );
+        assert_eq!(
+            state.watch_settings["TAPTIC_TIME_SPEED"].value,
+            Some(WatchSettingValue::Float(0.5))
+        );
+
+        // Oversized (> 32768 bytes) payload is rejected cleanly without mutating state.
+        let padding = "A".repeat(WATCH_SETTINGS_JSON_MAX_BYTES);
+        state.observe(&format!(
+            "DESKTOP_WATCH_SETTINGS_V1:{{\"RIGHT_WRIST\":{{\"value\":false,\"observedAt\":1750000099999}},\"PAD\":\"{padding}\"}}"
+        ));
+        assert_eq!(
+            state.watch_settings["RIGHT_WRIST"].value,
+            Some(WatchSettingValue::Bool(true))
+        );
+
+        // Corrupt values fail closed per-entry without wiping valid siblings.
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":99,"observedAt":1750000005000},"DOUBLE_TAP_SMART_STACK_ACTION":{"value":0,"observedAt":1750000005000},"TEXT_SIZE":{"value":"UICTContentSizeCategoryM","observedAt":1750000005000},"WAKE_DURATION":{"value":70,"observedAt":1750000005000}}"#,
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].value,
+            Some(WatchSettingValue::Int(0))
+        );
+        assert_eq!(
+            state.watch_settings["DOUBLE_TAP_SMART_STACK_ACTION"].value,
+            Some(WatchSettingValue::Int(1))
+        );
+        assert_eq!(
+            state.watch_settings["TEXT_SIZE"].value,
+            Some(WatchSettingValue::String("UICTContentSizeCategoryXS".into()))
+        );
+        assert_eq!(
+            state.watch_settings["WAKE_DURATION"].value,
+            Some(WatchSettingValue::Int(70))
+        );
+
+        // Phone write precedence: stale watch echo (< phone_write_ms) is ignored, newer wins.
+        let brightness_spec = find_spec("BRIGHTNESS_LEVEL").unwrap();
+        state.record_phone_watch_setting(brightness_spec, WatchSettingValue::Int(2), 1_750_000_010_000);
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":1,"observedAt":1750000009999}}"#,
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].value,
+            Some(WatchSettingValue::Int(2))
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+            WatchSettingOrigin::Phone
+        );
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":1,"observedAt":1750000010500}}"#,
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].value,
+            Some(WatchSettingValue::Int(1))
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+            WatchSettingOrigin::Watch
+        );
+
+        // Tombstone (`"value": null`) clears value while keeping provenance and omits flat/legacy keys.
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"COVER_TO_MUTE":{"value":null,"observedAt":1750000020000}}"#,
+        );
+        let tomb = &state.watch_settings["COVER_TO_MUTE"];
+        assert!(tomb.value.is_none());
+        assert_eq!(tomb.origin, WatchSettingOrigin::Watch);
+        assert_eq!(tomb.observed_at_ms, 1_750_000_020_000);
+
+        let mut snap_obj = serde_json::Map::new();
+        state.append_watch_settings_to_snapshot(&mut snap_obj);
+        let nested = snap_obj["watchSettings"].as_object().unwrap();
+        assert_eq!(nested.len(), 71);
+        let nested_tomb = nested["COVER_TO_MUTE"].as_object().unwrap();
+        assert!(!nested_tomb.contains_key("value"));
+        assert_eq!(nested_tomb["valueType"], "BOOLEAN");
+        assert_eq!(nested_tomb["origin"], "watch");
+        assert_eq!(nested_tomb["observedAtMs"], 1_750_000_020_000_i64);
+        assert!(!snap_obj.contains_key("watchSetting_COVER_TO_MUTE"));
+        assert!(!snap_obj.contains_key("watchSetting_COVER_TO_MUTE_observedAt"));
+        assert!(!snap_obj.contains_key("watchCoverToMute"));
+    }
+
+    #[test]
+    fn desktop_watch_settings_v1_rejects_invalid_and_overflowing_source_timestamps() {
+        let mut state = State {
+            ready: true,
+            pair_id: Some("11111111-1111-4111-8111-111111111111".into()),
+            ..State::default()
+        };
+        let brightness = find_spec("BRIGHTNESS_LEVEL").unwrap();
+        state.record_phone_watch_setting(brightness, WatchSettingValue::Int(2), 1_750_000_010_000);
+
+        // Explicitly present invalid/overflowing/negative/non-numeric sourceTimestamp values must
+        // fail closed: neither overriding phone_write_ms nor poisoning StoredWatchSetting.
+        for bad_ts in ["1e30", "1e15", "-5.0", "0.0", "\"bad\"", "true", "{}"] {
+            state.observe(&format!(
+                r#"DESKTOP_WATCH_SETTINGS_V1:{{"BRIGHTNESS_LEVEL":{{"value":0,"observedAt":1750000099999,"sourceTimestamp":{bad_ts}}},"BOLD_TEXT":{{"value":true,"observedAt":1750000099999,"sourceTimestamp":{bad_ts}}}}}"#
+            ));
+            let stored = &state.watch_settings["BRIGHTNESS_LEVEL"];
+            assert_eq!(stored.value, Some(WatchSettingValue::Int(2)), "bad_ts={bad_ts}");
+            assert_eq!(stored.origin, WatchSettingOrigin::Phone, "bad_ts={bad_ts}");
+            assert_eq!(stored.source_timestamp, None, "bad_ts={bad_ts}");
+            assert!(
+                !state.watch_settings.contains_key("BOLD_TEXT"),
+                "untracked setting must not be poisoned for bad_ts={bad_ts}"
+            );
+        }
+
+        // Stale valid sourceTimestamp (< phone_write_ms) is rejected even when observedAt is newer.
+        // 771_692_805.0 Apple epoch s == 1_750_000_005_000 Unix ms < 1_750_000_010_000.
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":0,"observedAt":1750000099999,"sourceTimestamp":771692805.0}}"#,
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].value,
+            Some(WatchSettingValue::Int(2))
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+            WatchSettingOrigin::Phone
+        );
+
+        // Subsequent valid Watch report with newer sourceTimestamp succeeds (not poisoned).
+        // 771_692_815.0 Apple epoch s == 1_750_000_015_000 Unix ms >= 1_750_000_010_000.
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":1,"observedAt":1750000015500,"sourceTimestamp":771692815.0}}"#,
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].value,
+            Some(WatchSettingValue::Int(1))
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+            WatchSettingOrigin::Watch
+        );
+        assert_eq!(
+            state.watch_settings["BRIGHTNESS_LEVEL"].source_timestamp,
+            Some(771_692_815.0)
+        );
+
+        // Omitted and explicit null sourceTimestamp remain valid (DesktopApplicationEventProjector path).
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"BOLD_TEXT":{"value":true,"observedAt":1750000016000,"sourceTimestamp":null}}"#,
+        );
+        assert_eq!(
+            state.watch_settings["BOLD_TEXT"].value,
+            Some(WatchSettingValue::Bool(true))
+        );
+        assert_eq!(state.watch_settings["BOLD_TEXT"].source_timestamp, None);
     }
 }

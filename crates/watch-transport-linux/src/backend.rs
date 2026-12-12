@@ -1,12 +1,16 @@
 //! Linux command facade and ownership of the portable protocol worker.
-use crate::state::{State, WATCH_SETTINGS, token};
+use crate::{
+    state::{State, token},
+    watch_settings::find_spec,
+};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::Write,
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Same-user UNIX control socket method allowlist shared by watch-core-ffi and watch-linux-daemon.
@@ -225,7 +229,6 @@ impl LinuxBackend {
             state.ready = false;
             state.ids_ready = false;
             state.about = None;
-            state.watch_settings.clear();
             state.clear_notification_state();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
@@ -302,6 +305,29 @@ impl LinuxBackend {
         }
         result
     }
+    fn reset_state_for_start(&self, resume: bool) -> u64 {
+        let mut state = self.state.lock().unwrap();
+        let epoch = state.epoch + 1;
+        let prev_pair_id = state.pair_id.clone();
+        let preserved_settings = if resume && prev_pair_id.is_some() {
+            state.watch_settings.clone()
+        } else {
+            BTreeMap::new()
+        };
+        *state = State {
+            epoch,
+            phase: if resume { "CONNECTING" } else { "DISCOVERING" }.into(),
+            watch_settings: preserved_settings,
+            ..State::default()
+        };
+        if resume {
+            state.restore_public_pair(&self.state_dir);
+            if state.pair_id.is_none() || state.pair_id != prev_pair_id {
+                state.clear_watch_settings();
+            }
+        }
+        epoch
+    }
     fn start(&mut self, resume: bool, strategies: &[u8]) -> Value {
         self.reap();
         if self.child.is_some() {
@@ -320,19 +346,7 @@ impl LinuxBackend {
             Err(status) => return json!({"status":status}),
         };
         self.adapters.freeze();
-        let epoch;
-        {
-            let mut state = self.state.lock().unwrap();
-            epoch = state.epoch + 1;
-            *state = State {
-                epoch,
-                phase: if resume { "CONNECTING" } else { "DISCOVERING" }.into(),
-                ..State::default()
-            };
-            if resume {
-                state.restore_public_pair(&self.state_dir);
-            }
-        }
+        let epoch = self.reset_state_for_start(resume);
         let result = self
             .java_command()
             .arg(format!("-Dwatch.files={}", self.state_dir.display()))
@@ -475,23 +489,17 @@ impl LinuxBackend {
                         }
                     }
                 }
-                for (name, entry) in &state.watch_settings {
-                    if let Some(val) = entry.get("value") {
-                        obj.insert(format!("watchSetting_{name}"), val.clone());
-                    }
-                    if let Some(observed_at) = entry.get("observedAt") {
-                        obj.insert(
-                            format!("watchSetting_{name}_observedAt"),
-                            observed_at.clone(),
-                        );
-                    }
-                }
                 if let Some(ts) = state.last_lights_observed_ms {
                     obj.insert("lastLightsObservedMs".into(), json!(ts));
                 }
                 if let Some(played) = state.last_lights_played {
                     obj.insert("lastLightsPlayed".into(), json!(played));
                 }
+            }
+            if state.pair_id.is_some() || state.ready {
+                state.append_watch_settings_to_snapshot(obj);
+            } else {
+                obj.insert("watchSettings".into(), json!({}));
             }
         }
         drop(state);
@@ -663,26 +671,45 @@ impl LinuxBackend {
                 self.send(&envelope)
             }
             Some("setWatchSetting") => {
-                let Some(setting) = request["setting"]
-                    .as_str()
-                    .filter(|s| WATCH_SETTINGS.contains(s))
-                else {
+                let Some(spec) = request["setting"].as_str().and_then(find_spec) else {
                     return json!({"status":"REJECTED"});
                 };
-                let Some(value) = request["value"].as_bool() else {
+                let Some(validated) = spec.validate_json(&request["value"]) else {
                     return json!({"status":"REJECTED"});
                 };
-                let state = self.state.lock().unwrap();
-                let Some(epoch) = state.transport_epoch.as_deref() else {
-                    return json!({"status":"UNAVAILABLE"});
+                let now_ms = unix_now_ms();
+                let (envelope, response_value) = {
+                    let mut state = self.state.lock().unwrap();
+                    if state.pair_id.is_none() && !state.ready {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    state.record_phone_watch_setting(spec, validated.clone(), now_ms);
+                    let wire_value = validated.format_wire();
+                    let response_value = validated.to_json();
+                    let envelope = if state.ready && self.input.is_some() {
+                        state.transport_epoch.as_deref().map(|epoch| {
+                            format!(
+                                "DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:{}:{wire_value}",
+                                spec.name
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    (envelope, response_value)
                 };
-                if !state.ready {
-                    return json!({"status":"UNAVAILABLE"});
-                }
-                let envelope =
-                    format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:{setting}:{value}");
-                drop(state);
-                self.send(&envelope)
+                let watch_queued = if let Some(line) = envelope {
+                    self.send(&line)["status"] == "QUEUED"
+                } else {
+                    false
+                };
+                json!({
+                    "status": if watch_queued { "QUEUED" } else { "STORED" },
+                    "stored": true,
+                    "watchQueued": watch_queued,
+                    "setting": spec.name,
+                    "value": response_value,
+                })
             }
             Some("activationResponse") => {
                 let envelope = {
@@ -953,7 +980,7 @@ impl LinuxBackend {
                 state.phase = "IDLE".into();
                 state.update = None;
                 state.about = None;
-                state.watch_settings.clear();
+                state.clear_watch_settings();
                 state.clear_notification_state();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
@@ -1102,6 +1129,14 @@ fn optional_notification_text(
         Some(_) => Err(()),
     }
 }
+fn unix_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 fn fill_random_bytes(out: &mut [u8; 16]) {
     #[cfg(unix)]
     {
@@ -1314,9 +1349,8 @@ mod tests {
                 m.insert("batteryLevel".into(), json!(77));
                 m
             });
-            state.watch_settings.insert(
-                "RIGHT_WRIST".into(),
-                json!({"value": true, "observedAt": 1750000000200_i64}),
+            state.observe(
+                r#"DESKTOP_WATCH_SETTINGS_V1:{"RIGHT_WRIST":{"value":true,"observedAt":1750000000200}}"#,
             );
         }
 
@@ -2034,5 +2068,268 @@ mod tests {
             crate::b64::encode(b"Hello Watch"),
         );
         assert!(recorded.contains(&expected_test_line));
+    }
+
+    #[test]
+    fn typed_set_watch_setting_handles_online_queued_offline_stored_validation_and_unpair() {
+        // 1) Unpaired backend rejects offline writes as UNAVAILABLE and bad types as REJECTED.
+        let mut unpaired = LinuxBackend::new();
+        unpaired.state.lock().unwrap().pair_id = None;
+        assert_eq!(
+            unpaired.command(json!({"method":"setWatchSetting","setting":"BRIGHTNESS_LEVEL","value":2}))["status"],
+            "UNAVAILABLE"
+        );
+        assert_eq!(
+            unpaired.command(json!({"method":"setWatchSetting","setting":"BRIGHTNESS_LEVEL","value":9}))["status"],
+            "REJECTED"
+        );
+
+        // 2) Paired offline backend stores typed values and returns STORED + projects watchSettings.
+        let dir = std::env::temp_dir().join(format!(
+            "watch-typed-settings-offline-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut offline = LinuxBackend::new();
+        offline.state_dir = dir.clone();
+        offline.state.lock().unwrap().pair_id =
+            Some("11111111-1111-4111-8111-111111111111".into());
+        let stored_resp = offline.command(json!({
+            "method":"setWatchSetting",
+            "setting":"RETURN_TO_CLOCK",
+            "value":-1
+        }));
+        assert_eq!(stored_resp["status"], "STORED");
+        assert_eq!(stored_resp["stored"], true);
+        assert_eq!(stored_resp["watchQueued"], false);
+        assert_eq!(stored_resp["setting"], "RETURN_TO_CLOCK");
+        assert_eq!(stored_resp["value"], -1);
+
+        let stored_notif = offline.command(json!({
+            "method":"setWatchSetting",
+            "setting":"COVER_TO_MUTE",
+            "value":false
+        }));
+        assert_eq!(stored_notif["status"], "STORED");
+
+        let offline_snap = offline.command(json!({"method":"snapshot"}));
+        assert_eq!(offline_snap["watchSettings"]["RETURN_TO_CLOCK"]["value"], -1);
+        assert_eq!(offline_snap["watchSettings"]["RETURN_TO_CLOCK"]["valueType"], "INTEGER");
+        assert_eq!(offline_snap["watchSettings"]["RETURN_TO_CLOCK"]["origin"], "phone");
+        assert!(offline_snap["watchSettings"]["RETURN_TO_CLOCK"]["phoneWriteMs"].as_i64().unwrap() > 0);
+        assert_eq!(offline_snap["watchSetting_RETURN_TO_CLOCK"], -1);
+        assert_eq!(offline_snap["watchCoverToMute"], false);
+
+        // Unpair clears all persisted watch settings cleanly.
+        assert_eq!(
+            offline.command(json!({"method":"unpairWatch","pairId":"11111111-1111-4111-8111-111111111111"}))["status"],
+            "APPLIED"
+        );
+        let unpaired_snap = offline.command(json!({"method":"snapshot"}));
+        assert_eq!(unpaired_snap["watchSettings"], json!({}));
+        assert!(unpaired_snap.get("watchSetting_RETURN_TO_CLOCK").is_none());
+        assert!(unpaired_snap.get("watchCoverToMute").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 3) Online backend dispatches exact typed wire commands and projects nested + flat state.
+        let out_file = std::env::temp_dir().join(format!(
+            "watch-typed-settings-online-{}.txt",
+            std::process::id()
+        ));
+        let mut online = with_child(Command::new("/bin/sh").args([
+            "-c",
+            &format!("cat > \"{}\"", out_file.display()),
+        ]));
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        online.state.lock().unwrap().transport_epoch = Some(epoch.into());
+
+        for (setting, value) in [
+            ("WAKE_ON_WRIST_RAISE", json!(false)),
+            ("RETURN_TO_CLOCK", json!(-1)),
+            ("BRIGHTNESS_LEVEL", json!(2)),
+            ("TAPTIC_TIME_SPEED", json!(1.25)),
+            ("AUDIO_BALANCE", json!(0.0)),
+            ("TEXT_SIZE", json!("UICTContentSizeCategoryAccessibilityXL")),
+            ("MEASUREMENT_SYSTEM", json!("UK")),
+            ("HIGH_HR_ALERT_BPM", json!(130)),
+            ("LOW_HR_ALERT_BPM", json!(45)),
+        ] {
+            let resp = online.command(json!({
+                "method":"setWatchSetting",
+                "setting": setting,
+                "value": value,
+            }));
+            assert_eq!(resp["status"], "QUEUED", "failed for {setting}");
+            assert_eq!(resp["stored"], true);
+            assert_eq!(resp["watchQueued"], true);
+            assert_eq!(resp["setting"], setting);
+        }
+
+        // Validation rejections fail closed without mutating state or writing stdin.
+        for (setting, bad_value) in [
+            ("DOUBLE_TAP_SMART_STACK_ACTION", json!(0)),
+            ("TEXT_SIZE", json!("UICTContentSizeCategoryM")),
+            ("TAPTIC_TIME_SPEED", json!(0.49)),
+            ("AUDIO_BALANCE", json!(1.01)),
+            ("BRIGHTNESS_LEVEL", json!(true)),
+            ("WAKE_ON_WRIST_RAISE", json!(1)),
+            ("HIGH_HR_ALERT_BPM", json!(105)),
+            ("LOW_HR_ALERT_BPM", json!(35)),
+        ] {
+            let resp = online.command(json!({
+                "method":"setWatchSetting",
+                "setting": setting,
+                "value": bad_value,
+            }));
+            assert_eq!(resp["status"], "REJECTED", "expected REJECTED for {setting}={bad_value}");
+        }
+
+        let snap = online.command(json!({"method":"snapshot"}));
+        assert_eq!(snap["watchSettings"]["TAPTIC_TIME_SPEED"]["valueType"], "FLOAT");
+        assert_eq!(snap["watchSettings"]["TAPTIC_TIME_SPEED"]["value"], 1.25);
+        assert_eq!(snap["watchSettings"]["TEXT_SIZE"]["valueType"], "STRING");
+        assert_eq!(snap["watchSetting_TEXT_SIZE"], "UICTContentSizeCategoryAccessibilityXL");
+        assert_eq!(snap["watchSetting_RETURN_TO_CLOCK"], -1);
+
+        // No raw setting values appear in the journal.
+        let journal = snap["journal"].as_str().unwrap_or("");
+        assert!(!journal.contains("UICTContentSizeCategoryAccessibilityXL"));
+
+        online.input = None;
+        let _ = crate::worker::finish_child(
+            &mut online.child.take().unwrap(),
+            Duration::from_secs(2),
+        );
+        let recorded = std::fs::read_to_string(&out_file).unwrap();
+        let _ = std::fs::remove_file(&out_file);
+        for expected in [
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:WAKE_ON_WRIST_RAISE:false"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:RETURN_TO_CLOCK:-1"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:BRIGHTNESS_LEVEL:2"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:TAPTIC_TIME_SPEED:1.25"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:AUDIO_BALANCE:0.0"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:TEXT_SIZE:UICTContentSizeCategoryAccessibilityXL"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:MEASUREMENT_SYSTEM:UK"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:HIGH_HR_ALERT_BPM:130"),
+            format!("DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:LOW_HR_ALERT_BPM:45"),
+        ] {
+            assert!(recorded.contains(&expected), "missing wire line {expected} in:\n{recorded}");
+        }
+    }
+
+    #[test]
+    fn resume_clears_watch_settings_on_pair_switch_or_missing_pair_and_snapshot_gates_unpaired() {
+        let dir = std::env::temp_dir().join(format!(
+            "watch-resume-pair-isolation-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("identity")).unwrap();
+
+        let pair_a = "11111111-1111-4111-8111-111111111111";
+        let pair_b = "22222222-2222-4222-8222-222222222222";
+        let write_pair = |pair_id: &str| {
+            std::fs::write(
+                dir.join("identity/pair-public.json"),
+                format!(
+                    r#"{{"pairId":"{pair_id}","productType":"Watch7,5","activationConfirmed":true,"protocolVerified":true}}"#
+                ),
+            )
+            .unwrap();
+        };
+
+        let mut backend = LinuxBackend::new();
+        backend.state_dir = dir.clone();
+        backend.state.lock().unwrap().pair_id = Some(pair_a.into());
+        assert_eq!(
+            backend.command(json!({
+                "method": "setWatchSetting",
+                "setting": "BRIGHTNESS_LEVEL",
+                "value": 2
+            }))["status"],
+            "STORED"
+        );
+        assert_eq!(
+            backend.command(json!({
+                "method": "setWatchSetting",
+                "setting": "COVER_TO_MUTE",
+                "value": false
+            }))["status"],
+            "STORED"
+        );
+
+        // 1) Resuming the same pair preserves Pair A's watch settings.
+        write_pair(pair_a);
+        backend.reset_state_for_start(true);
+        let same_pair_snap = backend.command(json!({"method": "snapshot"}));
+        assert_eq!(same_pair_snap["pairId"], pair_a);
+        assert_eq!(same_pair_snap["watchSettings"]["BRIGHTNESS_LEVEL"]["value"], 2);
+        assert_eq!(same_pair_snap["watchSetting_BRIGHTNESS_LEVEL"], 2);
+        assert_eq!(same_pair_snap["watchCoverToMute"], false);
+
+        // 2) Resuming when pair-public.json switched to Pair B clears Pair A's watch settings.
+        write_pair(pair_b);
+        backend.reset_state_for_start(true);
+        let switched_snap = backend.command(json!({"method": "snapshot"}));
+        assert_eq!(switched_snap["pairId"], pair_b);
+        assert_eq!(switched_snap["watchSettings"], json!({}));
+        assert!(switched_snap.get("watchSetting_BRIGHTNESS_LEVEL").is_none());
+        assert!(switched_snap.get("watchCoverToMute").is_none());
+
+        // Seed Pair A settings again, then delete pair-public.json (missing/unreadable).
+        backend.state.lock().unwrap().pair_id = Some(pair_a.into());
+        assert_eq!(
+            backend.command(json!({
+                "method": "setWatchSetting",
+                "setting": "BRIGHTNESS_LEVEL",
+                "value": 1
+            }))["status"],
+            "STORED"
+        );
+        std::fs::remove_file(dir.join("identity/pair-public.json")).unwrap();
+
+        // 3) Resuming with missing pair-public.json clears Pair A's settings, snapshot emits {},
+        // and a subsequent LINUX_PAIR_ID_V1:<pairB> does not inherit Pair A's settings.
+        backend.reset_state_for_start(true);
+        let missing_snap = backend.command(json!({"method": "snapshot"}));
+        assert!(missing_snap["pairId"].is_null());
+        assert_eq!(missing_snap["watchSettings"], json!({}));
+        assert!(missing_snap.get("watchSetting_BRIGHTNESS_LEVEL").is_none());
+        assert!(backend.state.lock().unwrap().watch_settings.is_empty());
+
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .observe(&format!("LINUX_PAIR_ID_V1:{pair_b}"));
+        let pair_b_snap = backend.command(json!({"method": "snapshot"}));
+        assert_eq!(pair_b_snap["pairId"], pair_b);
+        assert_eq!(pair_b_snap["watchSettings"], json!({}));
+        assert!(pair_b_snap.get("watchSetting_BRIGHTNESS_LEVEL").is_none());
+
+        // 4) Unpaired snapshot never leaks residual watch_settings entries.
+        {
+            let mut state = backend.state.lock().unwrap();
+            state.pair_id = None;
+            state.ready = false;
+            state.record_phone_watch_setting(
+                find_spec("BRIGHTNESS_LEVEL").unwrap(),
+                crate::watch_settings::WatchSettingValue::Int(2),
+                1_750_000_000_000,
+            );
+        }
+        let unpaired_snap = backend.command(json!({"method": "snapshot"}));
+        assert_eq!(unpaired_snap["watchSettings"], json!({}));
+        assert!(unpaired_snap.get("watchSetting_BRIGHTNESS_LEVEL").is_none());
+
+        // Resuming from unpaired state never carries stray settings into a restored pair.
+        write_pair(pair_a);
+        backend.reset_state_for_start(true);
+        let restored_snap = backend.command(json!({"method": "snapshot"}));
+        assert_eq!(restored_snap["pairId"], pair_a);
+        assert_eq!(restored_snap["watchSettings"], json!({}));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

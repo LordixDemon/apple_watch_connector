@@ -574,7 +574,7 @@ class WatchProvider extends ChangeNotifier {
   /// Last complete My Faces snapshot persisted locally for instant display on
   /// cold start or transient Watch disconnects (never authorizes mutations).
   NativeFaceCollection? get cachedFaceCollection => _cachedFaceCollection;
-  Future<String> setWatchSetting(NativeWatchSetting setting, bool value) =>
+  Future<String> setWatchSetting(NativeWatchSetting setting, Object value) =>
       _bridge.setWatchSetting(setting, value);
   Future<bool> stopPhonePing() => _bridge.stopPhonePing();
   Future<bool> requestPhoneFlashPermission() =>

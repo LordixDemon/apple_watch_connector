@@ -10,6 +10,7 @@ internal interface KeyValueSource {
     fun getLong(key: String): Long
     fun getDouble(key: String): Double
     fun getString(key: String): String?
+    fun getScalar(key: String): Any?
     fun getByteArray(key: String): ByteArray?
     fun getIntArray(key: String): IntArray?
     fun getStringArray(key: String): Array<String>?
@@ -26,6 +27,8 @@ internal class AndroidBundleSource(private val bundle: Bundle) : KeyValueSource 
     override fun getLong(key: String): Long = bundle.getLong(key)
     override fun getDouble(key: String): Double = bundle.getDouble(key)
     override fun getString(key: String): String? = bundle.getString(key)
+    @Suppress("DEPRECATION")
+    override fun getScalar(key: String): Any? = BridgeStateProjection.sanitizeScalar(bundle.get(key))
     override fun getByteArray(key: String): ByteArray? = bundle.getByteArray(key)
     override fun getIntArray(key: String): IntArray? = bundle.getIntArray(key)
     override fun getStringArray(key: String): Array<String>? = bundle.getStringArray(key)
@@ -42,6 +45,67 @@ internal object BridgeStateProjection {
     internal const val MAX_ICON_BATCH_PACKAGES = 32
     internal const val MAX_COMPANION_ICON_BYTES = 8 * 1024
     internal const val MAX_DIAGNOSTIC_ENTRIES = 200
+    internal const val MAX_WATCH_SETTINGS = 128
+    private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
+    private val WATCH_SETTING_NAME_PATTERN = Regex("^[A-Z][A-Z0-9_]{1,63}$")
+    private val VALID_WATCH_SETTING_VALUE_TYPES = setOf("BOOLEAN", "INTEGER", "FLOAT", "DOUBLE", "STRING")
+    private val VALID_WATCH_SETTING_ORIGINS = setOf("phone", "watch")
+
+    /** Returns a `StandardMessageCodec`-safe scalar (`Boolean`, `Int`, `Long`, finite `Double`, `String`) or `null`. */
+    internal fun sanitizeScalar(raw: Any?): Any? = when (raw) {
+        is Boolean -> raw
+        is Byte -> raw.toInt()
+        is Short -> raw.toInt()
+        is Int -> raw
+        is Long -> raw
+        is Float -> {
+            val d = raw.toDouble()
+            if (d.isFinite()) (if (d == 0.0) 0.0 else d) else null
+        }
+        is Double -> if (raw.isFinite()) (if (raw == 0.0) 0.0 else raw) else null
+        is String -> raw
+        else -> null
+    }
+
+    internal fun projectWatchSettings(source: KeyValueSource): Map<String, Map<String, Any?>> = buildMap {
+        for (settingName in source.keySet()) {
+            if (size >= MAX_WATCH_SETTINGS) break
+            if (!WATCH_SETTING_NAME_PATTERN.matches(settingName)) continue
+            val entry = source.getSource(settingName) ?: continue
+            val projected = buildMap<String, Any?> {
+                if (entry.containsKey("value")) {
+                    entry.getScalar("value")?.let { put("value", it) }
+                }
+                entry.getString("valueType")?.takeIf { it in VALID_WATCH_SETTING_VALUE_TYPES }?.let {
+                    put("valueType", it)
+                }
+                entry.getString("origin")?.takeIf { it in VALID_WATCH_SETTING_ORIGINS }?.let {
+                    put("origin", it)
+                }
+                if (entry.containsKey("observedAtMs")) {
+                    val observedAtMs = entry.getLong("observedAtMs")
+                    if (observedAtMs in 1L..MAX_EPOCH_MS) {
+                        put("observedAtMs", observedAtMs)
+                    }
+                }
+                if (entry.containsKey("sourceTimestamp")) {
+                    val sourceTs = entry.getDouble("sourceTimestamp")
+                    if (sourceTs.isFinite() && sourceTs > 0.0) {
+                        put("sourceTimestamp", sourceTs)
+                    }
+                }
+                if (entry.containsKey("phoneWriteMs")) {
+                    val phoneWriteMs = entry.getLong("phoneWriteMs")
+                    if (phoneWriteMs in 1L..MAX_EPOCH_MS) {
+                        put("phoneWriteMs", phoneWriteMs)
+                    }
+                }
+            }
+            if (projected.isNotEmpty()) {
+                put(settingName, projected)
+            }
+        }
+    }
 
     internal fun getBundleList(data: Bundle, key: String): ArrayList<Bundle>? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -139,11 +203,24 @@ internal object BridgeStateProjection {
         if (data.containsKey("phoneFindBehavior")) put("phoneFindBehavior", data.getInt("phoneFindBehavior"))
         if (data.containsKey("phoneFindObservedAt")) put("phoneFindObservedAt", data.getLong("phoneFindObservedAt"))
         data.getString("phoneFindStopReason")?.let { put("phoneFindStopReason", it) }
-        for (setting in listOf("RIGHT_WRIST", "INVERT_SCREEN", "TIME_24_HOUR")) {
-            val key = "watchSetting_$setting"
-            if (data.containsKey(key) && data.containsKey("${key}_observedAt")) {
-                put(key, data.getBoolean(key))
-                put("${key}_observedAt", data.getLong("${key}_observedAt"))
+        data.getSource("watchSettings")?.let { watchSettings ->
+            put("watchSettings", projectWatchSettings(watchSettings))
+        }
+        var flatWatchSettingCount = 0
+        for (key in data.keySet()) {
+            if (!key.startsWith("watchSetting_") || key.endsWith("_observedAt")) continue
+            if (flatWatchSettingCount >= MAX_WATCH_SETTINGS) break
+            val settingName = key.removePrefix("watchSetting_")
+            if (!WATCH_SETTING_NAME_PATTERN.matches(settingName)) continue
+            val scalar = data.getScalar(key) ?: continue
+            put(key, scalar)
+            flatWatchSettingCount++
+            val obsKey = "${key}_observedAt"
+            if (data.containsKey(obsKey)) {
+                val ts = data.getLong(obsKey)
+                if (ts in 1L..MAX_EPOCH_MS) {
+                    put(obsKey, ts)
+                }
             }
         }
         for (key in listOf("batteryObservedAt", "aboutObservedAt", "availableStorageBytes",
@@ -280,6 +357,9 @@ internal object BridgeStateProjection {
             put("sha256", data.getString("sha256"))
             for (key in listOf("featureStatus", "receivingNumber", "setting", "packageName")) {
                 data.getString(key)?.let { put(key, it) }
+            }
+            if (data.containsKey("value")) {
+                data.getScalar("value")?.let { put("value", it) }
             }
             for (key in listOf(
                 "callsEnabled",

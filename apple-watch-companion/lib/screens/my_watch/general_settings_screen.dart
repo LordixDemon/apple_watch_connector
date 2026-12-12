@@ -23,7 +23,7 @@ class GeneralSettingsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = Strings.of(context);
     final rightWrist = context.select<WatchProvider, bool?>(
-      (p) => p.nativeSettings.values[NativeWatchSetting.rightWrist]?.value,
+      (p) => p.nativeSettings.boolOf(NativeWatchSetting.rightWrist),
     );
     final updateAvailable = context.select<WatchProvider, bool>((p) {
       final phase = p.softwareUpdate.phase;

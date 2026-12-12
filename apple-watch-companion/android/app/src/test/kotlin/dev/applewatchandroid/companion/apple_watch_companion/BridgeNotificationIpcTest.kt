@@ -17,6 +17,7 @@ class BridgeNotificationIpcTest {
         override fun getLong(key: String): Long = (values[key] as? Number)?.toLong() ?: 0L
         override fun getDouble(key: String): Double = (values[key] as? Number)?.toDouble() ?: 0.0
         override fun getString(key: String): String? = values[key] as? String
+        override fun getScalar(key: String): Any? = BridgeStateProjection.sanitizeScalar(values[key])
         override fun getByteArray(key: String): ByteArray? = values[key] as? ByteArray
         override fun getIntArray(key: String): IntArray? = values[key] as? IntArray
         @Suppress("UNCHECKED_CAST")

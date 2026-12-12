@@ -25,7 +25,7 @@ mixin BridgeCommands {
   String _statusFromPlatformException(PlatformException error) =>
       switch (error.code) {
         'TIMEOUT' || 'UNKNOWN' => 'UNKNOWN',
-        'REJECTED' => 'REJECTED',
+        'REJECTED' || 'INVALID_ARGUMENT' => 'REJECTED',
         _ => 'UNAVAILABLE',
       };
 
@@ -475,12 +475,18 @@ mixin BridgeCommands {
     return (status: 'UNAVAILABLE', faceId: null);
   }
 
-  /// Delivery receipt only. Current values arrive as separate Watch observations.
-  Future<String> setWatchSetting(NativeWatchSetting setting, bool value) =>
-      _invokeReceiptStatus('setWatchSetting', {
-        'setting': setting.wireName,
-        'value': value,
-      });
+  /// Delivery receipt only (`QUEUED` online, `STORED` offline, `REJECTED`/`UNAVAILABLE`).
+  /// Current values arrive as separate Watch or Bridge observations.
+  Future<String> setWatchSetting(NativeWatchSetting setting, Object value) {
+    final normalized = setting.normalizeValue(value);
+    if (normalized == null) {
+      return Future.value('REJECTED');
+    }
+    return _invokeReceiptStatus('setWatchSetting', {
+      'setting': setting.wireName,
+      'value': normalized,
+    });
+  }
 
   /// Triggers a test vibration / ping on the watch.
   Future<void> pingWatch() async {

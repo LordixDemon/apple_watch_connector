@@ -1,6 +1,7 @@
 import 'dart:async';
 import '../bridge_transport.dart';
 import '../../l10n/strings.dart';
+import '../../models/native_watch_settings.dart';
 import 'rust_core_api.dart';
 
 /// Projects observed Rust facts into the same contract used by Android Binder.
@@ -207,6 +208,40 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
               (desktopHealth['sleep'] as Map)['present'] == true
           ? desktopHealth['sleep'] as Map
           : null;
+      final desktopWatchSettings = _projectWatchSettingsMap(
+        snapshot['watchSettings'],
+      );
+      final flatWatchSettings = _projectFlatWatchSettings(snapshot);
+      bool? resolveLegacyNotificationBool(
+        String legacyKey,
+        String wireSetting,
+      ) {
+        if (snapshot[legacyKey] is bool) return snapshot[legacyKey] as bool;
+        final flat = snapshot['watchSetting_$wireSetting'];
+        if (flat is bool) return flat;
+        final nested = desktopWatchSettings?[wireSetting];
+        if (nested != null && nested['value'] is bool) {
+          return nested['value'] as bool;
+        }
+        return null;
+      }
+
+      final watchNotificationIndicator = resolveLegacyNotificationBool(
+        'watchNotificationIndicator',
+        'NOTIFICATION_INDICATOR',
+      );
+      final watchShowSummaryWhenLocked = resolveLegacyNotificationBool(
+        'watchShowSummaryWhenLocked',
+        'NOTIFICATION_SHOW_PREVIEWS',
+      );
+      final watchTapToShowFullNotification = resolveLegacyNotificationBool(
+        'watchTapToShowFullNotification',
+        'NOTIFICATION_PRIVACY',
+      );
+      final watchCoverToMute = resolveLegacyNotificationBool(
+        'watchCoverToMute',
+        'COVER_TO_MUTE',
+      );
       _publish({
         'bridgeAvailable': true,
         'identityKnown': true,
@@ -310,34 +345,12 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           'purgeableSpaceBytes': snapshot['purgeableSpaceBytes'],
         if (snapshot.containsKey('userDeletableSpaceBytes'))
           'userDeletableSpaceBytes': snapshot['userDeletableSpaceBytes'],
-        for (final key in const [
-          'watchSetting_RIGHT_WRIST',
-          'watchSetting_RIGHT_WRIST_observedAt',
-          'watchSetting_INVERT_SCREEN',
-          'watchSetting_INVERT_SCREEN_observedAt',
-          'watchSetting_TIME_24_HOUR',
-          'watchSetting_TIME_24_HOUR_observedAt',
-          'watchSetting_NOTIFICATION_INDICATOR',
-          'watchSetting_NOTIFICATION_INDICATOR_observedAt',
-          'watchSetting_NOTIFICATION_SHOW_PREVIEWS',
-          'watchSetting_NOTIFICATION_SHOW_PREVIEWS_observedAt',
-          'watchSetting_NOTIFICATION_PRIVACY',
-          'watchSetting_NOTIFICATION_PRIVACY_observedAt',
-          'watchSetting_COVER_TO_MUTE',
-          'watchSetting_COVER_TO_MUTE_observedAt',
-        ])
-          if (snapshot.containsKey(key)) key: snapshot[key],
-        if (snapshot['watchSetting_NOTIFICATION_INDICATOR'] is bool)
-          'watchNotificationIndicator':
-              snapshot['watchSetting_NOTIFICATION_INDICATOR'],
-        if (snapshot['watchSetting_NOTIFICATION_SHOW_PREVIEWS'] is bool)
-          'watchShowSummaryWhenLocked':
-              snapshot['watchSetting_NOTIFICATION_SHOW_PREVIEWS'],
-        if (snapshot['watchSetting_NOTIFICATION_PRIVACY'] is bool)
-          'watchTapToShowFullNotification':
-              snapshot['watchSetting_NOTIFICATION_PRIVACY'],
-        if (snapshot['watchSetting_COVER_TO_MUTE'] is bool)
-          'watchCoverToMute': snapshot['watchSetting_COVER_TO_MUTE'],
+        'watchSettings': ?desktopWatchSettings,
+        ...flatWatchSettings,
+        'watchNotificationIndicator': ?watchNotificationIndicator,
+        'watchShowSummaryWhenLocked': ?watchShowSummaryWhenLocked,
+        'watchTapToShowFullNotification': ?watchTapToShowFullNotification,
+        'watchCoverToMute': ?watchCoverToMute,
         if (snapshot['lastLightsObservedMs'] is int &&
             (snapshot['lastLightsObservedMs'] as int) > 0)
           'lastLightsObservedMs': snapshot['lastLightsObservedMs'],
@@ -485,6 +498,60 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     _events.add({'type': 'connection', 'data': connection});
   }
 
+  static Map<String, Map<String, dynamic>>? _projectWatchSettingsMap(
+    Object? raw,
+  ) {
+    if (raw is! Map) return null;
+    final projected = <String, Map<String, dynamic>>{};
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key is! String ||
+          value is! Map ||
+          NativeWatchSetting.fromWireName(key) == null) {
+        continue;
+      }
+      final clean = <String, dynamic>{};
+      for (final field in const [
+        'value',
+        'valueType',
+        'origin',
+        'observedAtMs',
+        'observedAt',
+        'sourceTimestamp',
+        'phoneWriteMs',
+      ]) {
+        if (value.containsKey(field) && value[field] != null) {
+          clean[field] = value[field];
+        }
+      }
+      if (clean.isNotEmpty) {
+        projected[key] = clean;
+      }
+    }
+    return projected;
+  }
+
+  static Map<String, dynamic> _projectFlatWatchSettings(
+    Map<String, dynamic> snapshot,
+  ) {
+    final flat = <String, dynamic>{};
+    for (final entry in snapshot.entries) {
+      final key = entry.key;
+      if (!key.startsWith('watchSetting_')) continue;
+      final isObservedAt = key.endsWith('_observedAt');
+      final wireName = isObservedAt
+          ? key.substring(
+              'watchSetting_'.length,
+              key.length - '_observedAt'.length,
+            )
+          : key.substring('watchSetting_'.length);
+      if (NativeWatchSetting.fromWireName(wireName) == null) continue;
+      flat[key] = entry.value;
+    }
+    return flat;
+  }
+
   static List<int>? _parseStrategies(Map<String, dynamic>? arguments) {
     final raw = arguments?['strategies'];
     if (raw is! List) return null;
@@ -618,19 +685,23 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         }
         request = {'method': method};
       case 'setWatchSetting':
-        if (_connection['connected'] != true ||
-            (_connection['features'] as Map?)?['watchSettings'] != true) {
+        if ((_connection['features'] as Map?)?['watchSettings'] != true ||
+            (_connection['connected'] != true &&
+                _connection['hasPair'] != true)) {
           return {'status': 'UNAVAILABLE'};
         }
-        final setting = arguments?['setting'];
-        final settingValue = arguments?['value'];
-        if (setting is! String || settingValue is! bool) {
+        final rawSetting = arguments?['setting'];
+        final setting = rawSetting is String
+            ? NativeWatchSetting.fromWireName(rawSetting)
+            : null;
+        final normalizedValue = setting?.normalizeValue(arguments?['value']);
+        if (setting == null || normalizedValue == null) {
           return {'status': 'REJECTED'};
         }
         request = {
           'method': 'setWatchSetting',
-          'setting': setting,
-          'value': settingValue,
+          'setting': setting.wireName,
+          'value': normalizedValue,
         };
       case 'pingWatch':
         if (_connection['connected'] != true) {
@@ -672,8 +743,9 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           // Android NotificationListenerService forwarding modes are Android-only.
           return {'status': 'UNSUPPORTED_OPERATION'};
         }
-        if (_connection['connected'] != true ||
-            (_connection['features'] as Map?)?['watchSettings'] != true) {
+        if ((_connection['features'] as Map?)?['watchSettings'] != true ||
+            (_connection['connected'] != true &&
+                _connection['hasPair'] != true)) {
           return {'status': 'UNAVAILABLE'};
         }
         final wireSetting =

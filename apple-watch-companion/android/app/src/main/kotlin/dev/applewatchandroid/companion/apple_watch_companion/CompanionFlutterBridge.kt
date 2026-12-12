@@ -33,11 +33,48 @@ internal object CompanionBridgeContract {
         "password", "number", "timerId", "label",
     )
 
-    val booleanArgKeys: List<String> = listOf("value", "clear", "enabled", "soundEnabled")
+    val booleanArgKeys: List<String> = listOf("clear", "enabled", "soundEnabled")
 
     val intArgKeys: List<String> = listOf(
         "offset", "total", "challengeId", "screenOnMode", "alertLevel", "grouping",
     )
+
+    sealed class ScalarValue {
+        data class BoolValue(val value: Boolean) : ScalarValue()
+        data class LongValue(val value: Long) : ScalarValue()
+        data class DoubleValue(val value: Double) : ScalarValue()
+        data class StringValue(val value: String) : ScalarValue()
+    }
+
+    /**
+     * Parses a polymorphic scalar argument (`Boolean`, `Byte`/`Short`/`Int`/`Long`,
+     * finite `Float`/`Double`, `String`) fail-closed without risking `ClassCastException`.
+     */
+    fun parseScalarValue(raw: Any?): ScalarValue? = when (raw) {
+        is Boolean -> ScalarValue.BoolValue(raw)
+        is Byte -> ScalarValue.LongValue(raw.toLong())
+        is Short -> ScalarValue.LongValue(raw.toLong())
+        is Int -> ScalarValue.LongValue(raw.toLong())
+        is Long -> ScalarValue.LongValue(raw)
+        is Float -> {
+            val d = raw.toDouble()
+            if (d.isFinite()) ScalarValue.DoubleValue(if (d == 0.0) 0.0 else d) else null
+        }
+        is Double -> {
+            if (raw.isFinite()) ScalarValue.DoubleValue(if (raw == 0.0) 0.0 else raw) else null
+        }
+        is String -> ScalarValue.StringValue(raw)
+        else -> null
+    }
+
+    fun writeScalarValue(target: Bundle, key: String, scalar: ScalarValue) {
+        when (scalar) {
+            is ScalarValue.BoolValue -> target.putBoolean(key, scalar.value)
+            is ScalarValue.LongValue -> target.putLong(key, scalar.value)
+            is ScalarValue.DoubleValue -> target.putDouble(key, scalar.value)
+            is ScalarValue.StringValue -> target.putString(key, scalar.value)
+        }
+    }
 
     fun parsePackagesArgument(raw: Any?): ArrayList<String>? {
         if (raw !is List<*> || raw.size > BridgeStateProjection.MAX_NOTIFICATION_APPS) return null
@@ -160,14 +197,33 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 return
             }
         }
+        val rawArgs = call.arguments as? Map<*, *>
+        val hasValueArg = rawArgs != null && rawArgs.containsKey("value")
+        val rawValueArg = if (hasValueArg) rawArgs["value"] else null
+        if (call.method == "setWatchSetting") {
+            val settingName = rawArgs?.get("setting") as? String
+            if (settingName.isNullOrEmpty() || !hasValueArg || rawValueArg == null) {
+                result.error("INVALID_ARGUMENT", "Missing watch setting or value", null)
+                return
+            }
+        }
+        val parsedValueArg: CompanionBridgeContract.ScalarValue? = if (hasValueArg && rawValueArg != null) {
+            CompanionBridgeContract.parseScalarValue(rawValueArg) ?: run {
+                result.error("INVALID_ARGUMENT", "Unsupported scalar value", null)
+                return
+            }
+        } else null
         val args = Bundle().apply {
             putString("method", call.method)
             for (key in CompanionBridgeContract.stringArgKeys) {
-                call.argument<String>(key)?.let { putString(key, it) }
+                val raw = if (rawArgs != null) rawArgs[key] as? String else call.argument<String>(key)
+                raw?.let { putString(key, it) }
             }
             for (key in CompanionBridgeContract.booleanArgKeys) {
-                call.argument<Boolean>(key)?.let { putBoolean(key, it) }
+                val raw = if (rawArgs != null) rawArgs[key] as? Boolean else call.argument<Boolean>(key)
+                raw?.let { putBoolean(key, it) }
             }
+            parsedValueArg?.let { CompanionBridgeContract.writeScalarValue(this, "value", it) }
             call.argument<Number>("seconds")?.let { putDouble("seconds", it.toDouble()) }
             call.argument<List<*>>("strategies")?.let { raw ->
                 val ints = raw.mapNotNull { (it as? Number)?.toInt() }

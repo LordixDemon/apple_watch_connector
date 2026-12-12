@@ -892,11 +892,11 @@ void main() {
         {'status': 'UNAVAILABLE'},
       );
 
-      // Linux / Windows operational backend while disconnected returns UNAVAILABLE for Watch commands.
+      // Linux / Windows operational backend while unpaired and disconnected returns UNAVAILABLE.
       api.state.addAll({
         'phase': 'IDLE',
         'watchReady': false,
-        'pairId': _token,
+        'pairId': null,
         'capabilities': {
           'platform': 'linux',
           'operationalIds': true,
@@ -921,6 +921,30 @@ void main() {
         }),
         {'status': 'UNAVAILABLE'},
       );
+
+      // Paired while disconnected still blocks live sendNotification, while persisting
+      // watchNotificationSetting offline identically to Android (STORED).
+      api.state['pairId'] = _token;
+      api.handler = (request) =>
+          request['method'] == 'setWatchSetting' ? {'status': 'STORED'} : null;
+      await observe();
+      expect(await transport.invoke('sendNotification', {'title': 'Hi'}), {
+        'status': 'UNAVAILABLE',
+      });
+      expect(
+        await transport.invoke('setNotificationRelay', {
+          'mode': 'watchNotificationSetting',
+          'setting': 'notificationIndicator',
+          'enabled': false,
+        }),
+        {'status': 'STORED'},
+      );
+      expect(api.commands.last, {
+        'method': 'setWatchSetting',
+        'setting': 'NOTIFICATION_INDICATOR',
+        'value': false,
+      });
+      api.handler = null;
 
       // Connected operational Linux backend forwards all 4 Watch notification settings,
       // test notifications, and notificationDiagnostics, while rejecting Android-only relay methods.
