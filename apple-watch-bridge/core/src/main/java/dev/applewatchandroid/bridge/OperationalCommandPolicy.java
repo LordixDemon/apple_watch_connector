@@ -127,6 +127,14 @@ final class OperationalCommandPolicy {
                 return false;
             }
         }
+        if (line.startsWith(BulletinDistributorCodec.TEST_BULLETIN_COMMAND_PREFIX)) {
+            try {
+                BulletinDistributorCodec.parseTestBulletinCommand(line);
+                return true;
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+        }
         return false;
     }
     static long reconnectDelayMs(int failures) {

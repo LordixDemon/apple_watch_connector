@@ -33,13 +33,6 @@ mod control {
     };
 
     const MAX_REQUEST: u64 = 256 * 1024;
-    const METHODS: [&str; 5] = [
-        "sendBulletin",
-        "removeBulletin",
-        "bulletinStatus",
-        "healthStatus",
-        "pullHealth",
-    ];
 
     pub(super) fn socket_path() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("WATCH_COMPANION_CONTROL_SOCKET") {
@@ -109,7 +102,7 @@ mod control {
         };
         if !request["method"]
             .as_str()
-            .is_some_and(|method| METHODS.contains(&method))
+            .is_some_and(watch_transport_linux::is_control_socket_method)
         {
             return json!({"status":"UNSUPPORTED_OPERATION"});
         }
@@ -167,8 +160,21 @@ mod tests {
             "{\"method\":\"startLiveHeartRate\"}",
             "{\"method\":\"stopLiveHeartRate\"}",
             "{\"method\":\"triggerHeartRateMeasurement\"}",
+            "{\"method\":\"setWatchSetting\",\"setting\":\"COVER_TO_MUTE\",\"value\":false}",
+            "{\"method\":\"sendNotification\",\"title\":\"x\"}",
         ] {
             assert_eq!(control::dispatch(line)["status"], "UNSUPPORTED_OPERATION");
+        }
+        for allowed in [
+            "sendBulletin",
+            "removeBulletin",
+            "sendSectionInfo",
+            "sendBulletinSettings",
+            "bulletinStatus",
+            "healthStatus",
+            "pullHealth",
+        ] {
+            assert!(watch_transport_linux::is_control_socket_method(allowed));
         }
         assert!(BACKEND.get().is_none());
     }

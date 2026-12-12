@@ -109,6 +109,53 @@ public final class LinuxProtocolOutputTest {
             if (!healthJournal.contains("LINUX HEALTH transport down")) {
                 throw new AssertionError("Windows CRLF BRIDGE_TRANSPORT_V1:DOWN did not trigger health.onTransportDown()");
             }
+
+            // Verify BRIDGE_COMMAND_STATUS_V1: interception -> DESKTOP_OPERATION_STATUS_V1: JSON
+            // through ProtocolHost.queueStructuredRequest(SEND_TEST_BULLETIN) without leaking raw base64 or requestId to protocol.log.
+            ByteArrayOutputStream opOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(opOut, true, StandardCharsets.UTF_8));
+            java.util.UUID opEpoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+            java.util.UUID opReqId = java.util.UUID.fromString("33333333-4444-4555-8666-777777777777");
+            var opQueue = new LinkedBlockingQueue<OutboundAppMessage>(4);
+            String secB64 = BridgeBase64.encodeToString("com.example.desktop".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+            String nameB64 = BridgeBase64.encodeToString("Desktop".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+            String titleB64 = BridgeBase64.encodeToString("Private Op Title".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+            String bodyB64 = BridgeBase64.encodeToString("Private Op Body".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+            String testCmd = "SEND_TEST_BULLETIN:" + secB64 + ":" + nameB64 + ":" + titleB64 + ":" + bodyB64;
+            String rawAckStatusB64 = BridgeBase64.encodeToString(
+                    BridgeCommandCodec.encode(new BridgeCommandCodec.Status(
+                            opReqId, opEpoch, BridgeCommandCodec.Stage.APP_ACK_RECEIVED)),
+                    BridgeBase64.NO_WRAP);
+            try (var output = new LinuxProtocolOutput(root.resolve("op-protocol.log"), secrets, bonds, records, stop)) {
+                ProtocolHost.queueStructuredRequest(
+                        new BridgeCommandCodec.Request(opReqId, opEpoch, BridgeClock.elapsedRealtime() + 20_000, testCmd),
+                        opQueue);
+                ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
+                        opReqId, opEpoch, BridgeCommandCodec.Stage.APP_ACK_RECEIVED));
+                System.out.println(BridgeCommandCodec.STATUS_PREFIX + "!!!MALFORMED!!!");
+                ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+            } finally {
+                ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+            }
+            String opVisible = opOut.toString(StandardCharsets.UTF_8);
+            String opJournal = Files.readString(root.resolve("op-protocol.log"), StandardCharsets.UTF_8);
+            if (!opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"status\":\"HAL_ACCEPTED\"}")
+                    || !opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"status\":\"APP_ACK_RECEIVED\"}")
+                    || !opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"status\":\"EXPIRED\"}")) {
+                throw new AssertionError("Missing projected DESKTOP_OPERATION_STATUS_V1 JSON: " + opVisible);
+            }
+            if (opVisible.contains(BridgeCommandCodec.STATUS_PREFIX) || opVisible.contains(rawAckStatusB64)
+                    || opVisible.contains("!!!MALFORMED!!!")) {
+                throw new AssertionError("Raw BRIDGE_COMMAND_STATUS_V1 leaked to stdout: " + opVisible);
+            }
+            if (opJournal.contains(BridgeCommandCodec.STATUS_PREFIX) || opJournal.contains(rawAckStatusB64)
+                    || opJournal.contains(opReqId.toString()) || opJournal.contains("Private Op Title")) {
+                throw new AssertionError("Raw command status or requestId leaked to protocol.log: " + opJournal);
+            }
+            if (!opJournal.contains("DESKTOP OPERATION STATUS: stage=APP_ACK_RECEIVED; requestId logged=false.")
+                    || !opJournal.contains("DESKTOP OPERATION STATUS rejected; payload logged=false.")) {
+                throw new AssertionError("Missing clean operation status summary in protocol.log: " + opJournal);
+            }
         } finally {
             System.setOut(console);
             try (var paths = Files.walk(root)) {

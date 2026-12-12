@@ -94,6 +94,31 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 // Consume raw Health IPC frames inside JVM without exposing key/ciphertext to stdout or journal.
                 return;
             }
+            if (text.startsWith(BridgeCommandCodec.STATUS_PREFIX)) {
+                String encoded = text.substring(BridgeCommandCodec.STATUS_PREFIX.length());
+                byte[] frame = null;
+                try {
+                    if (encoded.isEmpty() || encoded.length() > 128) {
+                        throw new IllegalArgumentException("Invalid command status frame length");
+                    }
+                    frame = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
+                    BridgeCommandCodec.Status status = BridgeCommandCodec.decodeStatus(frame);
+                    String wireJson = "DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\""
+                            + status.id().toString()
+                            + "\",\"status\":\""
+                            + status.stage().name()
+                            + "\"}";
+                    writeUtf8Line(wireJson);
+                    previous.flush();
+                    journal.append("DESKTOP OPERATION STATUS: stage=" + status.stage().name()
+                            + "; requestId logged=false.");
+                } catch (IllegalArgumentException invalid) {
+                    journal.append("DESKTOP OPERATION STATUS rejected; payload logged=false.");
+                } finally {
+                    if (frame != null) Arrays.fill(frame, (byte) 0);
+                }
+                return;
+            }
             if (text.startsWith(BridgeApplicationEventCodec.PREFIX)) {
                 var projected = projector.project(
                         text.substring(BridgeApplicationEventCodec.PREFIX.length()),

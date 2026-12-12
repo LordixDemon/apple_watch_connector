@@ -505,14 +505,31 @@ final class NotificationRelayState {
   );
 
   factory NotificationRelayState.fromBridge(Map data) {
-    if (data['bridgeAvailable'] != true ||
-        const [
-          'notificationAccessGranted',
-          'notificationListenerConnected',
-          'notificationRelayEnabled',
-          'notificationRelayReady',
-        ].any((key) => data[key] is! bool)) {
+    if (data['bridgeAvailable'] != true) {
       return const NotificationRelayState();
+    }
+    final connected = data['connected'] == true;
+    final watchPreferences = WatchNotificationPreferences.fromBridge(data);
+    final rawLightsMs = data['lastLightsObservedMs'];
+    final lastLightsObservedMs = rawLightsMs is int && rawLightsMs > 0
+        ? rawLightsMs
+        : 0;
+    final lastLightsPlayed = data['lastLightsPlayed'] is bool
+        ? data['lastLightsPlayed'] as bool
+        : null;
+    if (const [
+      'notificationAccessGranted',
+      'notificationListenerConnected',
+      'notificationRelayEnabled',
+      'notificationRelayReady',
+    ].any((key) => data[key] is! bool)) {
+      return NotificationRelayState(
+        available: false,
+        watchPreferences: watchPreferences,
+        connected: connected,
+        lastLightsObservedMs: lastLightsObservedMs,
+        lastLightsPlayed: lastLightsPlayed,
+      );
     }
     final access = data['notificationAccessGranted'] == true;
     final listener = data['notificationListenerConnected'] == true;
@@ -525,12 +542,10 @@ final class NotificationRelayState {
       legacyOnlyWhenScreenOff: legacyScreenOff,
     );
     final mirrorDnd = data['notificationMirrorDnd'] == true;
-    final connected = data['connected'] == true;
     final apps = NotificationAppPolicy.parseList(data['notificationApps']);
     final rawRevision = data['notificationCatalogRevision'];
     final rawBlocked = data['notificationBlockedCount'];
     final rawQuiet = data['notificationQuietCount'];
-    final rawLightsMs = data['lastLightsObservedMs'];
     return NotificationRelayState(
       available: true,
       accessGranted: access,
@@ -547,7 +562,7 @@ final class NotificationRelayState {
       weatherMapsCompass: data['weatherMapsCompass'] is bool
           ? data['weatherMapsCompass'] as bool
           : null,
-      watchPreferences: WatchNotificationPreferences.fromBridge(data),
+      watchPreferences: watchPreferences,
       connected: connected,
       ready:
           enabled &&
@@ -569,11 +584,8 @@ final class NotificationRelayState {
       quietCount: rawQuiet is int && rawQuiet >= 0 && rawQuiet <= 1024
           ? rawQuiet
           : apps.where((a) => a.deliversQuietly).length,
-      lastLightsObservedMs:
-          rawLightsMs is int && rawLightsMs > 0 ? rawLightsMs : 0,
-      lastLightsPlayed: data['lastLightsPlayed'] is bool
-          ? data['lastLightsPlayed'] as bool
-          : null,
+      lastLightsObservedMs: lastLightsObservedMs,
+      lastLightsPlayed: lastLightsPlayed,
       apps: apps,
     );
   }

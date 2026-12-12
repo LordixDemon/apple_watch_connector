@@ -5,6 +5,7 @@ import '../controllers/native_monogram_sync_controller.dart';
 import 'package:flutter/foundation.dart';
 import '../models/watch_device.dart';
 import '../models/watch_face.dart';
+import '../models/watch_features.dart';
 import '../controllers/face_library_controller.dart';
 import '../controllers/native_face_controller.dart';
 import '../controllers/native_face_autosave_controller.dart';
@@ -319,6 +320,7 @@ class WatchProvider extends ChangeNotifier {
       _faces.exportWatchFace(face, snapshotBytes: snapshotBytes);
 
   WatchDevice get device => _device;
+  WatchFeatures get features => _observations.features;
   PhoneFindState get phoneFind => _observations.phoneFind;
   NotificationRelayState get notifications {
     final base = _observations.notifications;

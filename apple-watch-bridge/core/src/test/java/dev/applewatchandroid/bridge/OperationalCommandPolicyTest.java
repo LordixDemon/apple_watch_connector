@@ -90,4 +90,29 @@ public class OperationalCommandPolicyTest {
         assertFalse(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:notificationIndicator:true"));
         assertFalse(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:UNKNOWN_NOTIF_KEY:false"));
     }
+
+    @Test public void validatesSendTestBulletinCommandsFailClosed() {
+        var enc = java.util.Base64.getEncoder();
+        String sec = enc.encodeToString("dev.applewatchandroid.companion.apple_watch_companion"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String name = enc.encodeToString("Watch Companion".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String title = enc.encodeToString("Desktop Ping".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String body = enc.encodeToString("Line 1\nLine 2".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String valid = "SEND_TEST_BULLETIN:" + sec + ":" + name + ":" + title + ":" + body;
+
+        assertTrue(OperationalCommandPolicy.isAllowed(valid));
+        assertFalse(OperationalCommandPolicy.isAllowed(valid + "\nSTOP"));
+        assertFalse(OperationalCommandPolicy.isAllowed(valid + "\0"));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_TEST_BULLETIN:" + sec + ":" + name + ":" + title));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_TEST_BULLETIN:" + sec + ":" + name + ":" + title + ":" + body + ":extra"));
+        String badSec = enc.encodeToString("bad section!".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_TEST_BULLETIN:" + badSec + ":" + name + ":" + title + ":" + body));
+        String badCtrlTitle = enc.encodeToString("Bad\nTitle".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_TEST_BULLETIN:" + sec + ":" + name + ":" + badCtrlTitle + ":" + body));
+        String badNullBody = enc.encodeToString("Bad\0Body".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_TEST_BULLETIN:" + sec + ":" + name + ":" + title + ":" + badNullBody));
+        String blankName = enc.encodeToString("   ".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_TEST_BULLETIN:" + sec + ":" + blankName + ":" + title + ":" + body));
+        assertFalse(OperationalCommandPolicy.isAllowed("SEND_TEST_BULLETIN:" + sec + ":" + name + ":!!!:" + body));
+    }
 }

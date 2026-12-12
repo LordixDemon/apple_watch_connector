@@ -75,6 +75,47 @@ void main() {
     expect(await bridge.invokeBridgeMethod('setWatchSetting'), {
       'status': 'UNSUPPORTED_OPERATION',
     });
+
+    // Desktop Watch-only features gate watchNotificationSetting on watchSettings,
+    // sendNotification/notificationDiagnostics on watchNotifications, and keep
+    // Android NotificationListenerService methods gated on notificationRelay.
+    transport.observations.add({
+      'type': 'connection',
+      'data': {
+        'features': {
+          'watchSettings': true,
+          'watchNotifications': true,
+        },
+      },
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      await bridge.invokeBridgeMethod('setNotificationRelay', {
+        'mode': 'watchNotificationSetting',
+        'setting': 'coverToMute',
+        'enabled': false,
+      }),
+      {'status': 'QUEUED'},
+    );
+    expect(await bridge.invokeBridgeMethod('sendNotification', {'title': 'T'}), {
+      'status': 'QUEUED',
+    });
+    expect(await bridge.invokeBridgeMethod('notificationDiagnostics'), {
+      'status': 'QUEUED',
+    });
+    for (final androidOnly in [
+      ('listNotificationApps', null),
+      ('getNotificationAppIcons', {'packages': ['com.whatsapp']}),
+      ('retryPendingNotifications', null),
+      ('requestNotificationAccess', null),
+      ('setNotificationRelay', {'value': true}),
+    ]) {
+      expect(
+        await bridge.invokeBridgeMethod(androidOnly.$1, androidOnly.$2),
+        {'status': 'UNSUPPORTED_OPERATION'},
+      );
+    }
+
     bridge.dispose();
     await transport.observations.close();
   });

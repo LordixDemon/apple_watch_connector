@@ -313,12 +313,21 @@ class ProtocolHost {
             } else if (command.startsWith("REMOVE_BULLETIN:")) {
                 topic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
                 type = BulletinDistributorCodec.TYPE_REMOVE_BULLETIN;
-                payload = BridgeBase64.decode(command.substring("REMOVE_BULLETIN:".length()), BridgeBase64.NO_WRAP);
+                String encoded = command.substring("REMOVE_BULLETIN:".length());
+                if (encoded.isEmpty() || encoded.length() > 8_192) {
+                    throw new IllegalArgumentException("Invalid bulletin removal command size");
+                }
+                payload = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
                 BulletinDistributorCodec.RemoveBulletinRequest.decodeExact(payload);
             } else if (command.startsWith("SEND_SECTION_INFO:")) {
                 topic = IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE;
                 type = BulletinDistributorCodec.TYPE_SET_SECTION_INFO;
-                payload = BridgeBase64.decode(command.substring("SEND_SECTION_INFO:".length()), BridgeBase64.NO_WRAP);
+                String encoded = command.substring("SEND_SECTION_INFO:".length());
+                if (encoded.isEmpty()
+                        || encoded.length() > ((BulletinDistributorCodec.SetSectionInfoRequest.MAX_BYTES + 2) / 3) * 4) {
+                    throw new IllegalArgumentException("Invalid section info command size");
+                }
+                payload = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
                 BulletinDistributorCodec.SetSectionInfoRequest.decodeExact(payload);
             } else if (command.startsWith(BulletinDistributorCodec.SETTINGS_COMMAND_PREFIX)) {
                 try (var parsed = BulletinDistributorCodec.parseSettingsCommand(command)) {
@@ -326,10 +335,34 @@ class ProtocolHost {
                     type = parsed.protobufType();
                     payload = parsed.payload();
                 }
-            } else {
+            } else if (command.startsWith(BulletinDistributorCodec.TEST_BULLETIN_COMMAND_PREFIX)) {
+                var parsed = BulletinDistributorCodec.parseTestBulletinCommand(command);
                 topic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
                 type = BulletinDistributorCodec.TYPE_ADD_BULLETIN;
-                payload = BridgeBase64.decode(command.substring("SEND_BULLETIN:".length()), BridgeBase64.NO_WRAP);
+                payload = BridgeIpcDispatcher.getInstance().createBulletinPayload(
+                        parsed.title(),
+                        parsed.body(),
+                        parsed.sectionId(),
+                        parsed.sectionDisplayName(),
+                        true);
+            } else if (command.startsWith("SEND_BULLETIN:")) {
+                topic = IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE;
+                type = BulletinDistributorCodec.TYPE_ADD_BULLETIN;
+                String encoded = command.substring("SEND_BULLETIN:".length());
+                if (encoded.isEmpty() || encoded.length() > 180_000) {
+                    throw new IllegalArgumentException("Invalid bulletin command size");
+                }
+                payload = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
+                if (payload.length == 0 || payload.length > 135_000) {
+                    throw new IllegalArgumentException("Invalid bulletin payload size");
+                }
+                BulletinDistributorCodec.BulletinRequest decoded =
+                        BulletinDistributorCodec.BulletinRequest.decode(payload);
+                if (decoded.bulletin == null) {
+                    throw new IllegalArgumentException("Missing bulletin payload");
+                }
+            } else {
+                throw new IllegalArgumentException("Unsupported operational command");
             }
             message = new OutboundAppMessage(topic, type, payload, command.equals("REQUEST_FACE_COLLECTION")
                     || command.startsWith(CallRelayCodec.SNAPSHOT)

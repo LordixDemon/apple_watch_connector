@@ -19,5 +19,5 @@ mod worker;
 #[cfg(target_os = "windows")]
 pub mod usb;
 
-pub use backend::LinuxBackend;
+pub use backend::{CONTROL_SOCKET_METHODS, LinuxBackend, is_control_socket_method};
 pub use backend::LinuxBackend as DesktopProtocolBackend;

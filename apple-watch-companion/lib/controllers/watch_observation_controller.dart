@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/watch_device.dart';
+import '../models/watch_features.dart';
 import '../models/health_metrics.dart';
 import '../models/health_dashboard.dart';
 import '../models/sleep_summary.dart';
@@ -39,6 +40,7 @@ class WatchObservationController extends ChangeNotifier {
   NativeFaceCollection _faceCollection = const NativeFaceCollection();
   NativePigmentMirror? _pigmentMirror;
   NativeMonogramMirror? _monogramMirror;
+  WatchFeatures _features = const WatchFeatures.unknown();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   WatchObservationController({required WatchBridgeService bridge})
@@ -58,6 +60,7 @@ class WatchObservationController extends ChangeNotifier {
     _pigmentMirror = bridge.pigmentMirror;
     _monogramMirror = bridge.monogramMirror;
     _faceCollection = bridge.faceCollection;
+    _features = bridge.connectionState.features;
     _initBridgeListeners();
   }
   WatchDevice get device => _device;
@@ -79,6 +82,7 @@ class WatchObservationController extends ChangeNotifier {
   NativePigmentPreferences get pigmentPreferences => _pigmentPreferences;
   NativePigmentMirror? get pigmentMirror => _pigmentMirror;
   NativeFaceCollection get faceCollection => _faceCollection;
+  WatchFeatures get features => _features;
   void _changed() {
     if (!_disposed) notifyListeners();
   }
@@ -127,7 +131,8 @@ class WatchObservationController extends ChangeNotifier {
             _healthDashboard != state.healthDashboard ||
             _liveHeartRate != state.liveHeartRate ||
             _rawHealthDashboardJson != state.rawHealthDashboardJson ||
-            _healthSharing != state.healthSharing;
+            _healthSharing != state.healthSharing ||
+            _features != state.features;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -149,6 +154,7 @@ class WatchObservationController extends ChangeNotifier {
         _liveHeartRate = state.liveHeartRate;
         _rawHealthDashboardJson = state.rawHealthDashboardJson;
         _healthSharing = state.healthSharing;
+        _features = state.features;
         _changed();
       }),
     );

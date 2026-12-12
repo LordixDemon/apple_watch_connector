@@ -480,6 +480,291 @@ public final class NotificationProtocolRuntimeTest {
         }
     }
 
+    @Test
+    public void halCommandReaderHandlesSendSectionInfoAndFailsClosedWithoutLoggingSecrets() {
+        var queue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(8);
+        byte[] pngIcon = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
+        var icon = new BulletinDistributorCodec.SectionIcon(List.of(
+                new BulletinDistributorCodec.SectionIconVariant(30, pngIcon, false)));
+        var sectionInfo = new BulletinDistributorCodec.SectionInfo(
+                "com.example.secretapp", "Secret Display Name 9999", true, icon);
+        byte[] sectionBytes = new BulletinDistributorCodec.SetSectionInfoRequest(sectionInfo).encode();
+        String sectionB64 = BridgeBase64.encodeToString(sectionBytes, BridgeBase64.NO_WRAP);
+
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            assertTrue(HalCommandReader.handleBulletinCommand("SEND_SECTION_INFO:" + sectionB64, queue));
+            assertEquals(1, queue.size());
+            var queued = queue.poll();
+            assertNotNull(queued);
+            assertEquals(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE, queued.topic);
+            assertEquals(BulletinDistributorCodec.TYPE_SET_SECTION_INFO, queued.protobufType);
+            assertFalse(queued.dataFrame);
+            var decoded = BulletinDistributorCodec.SetSectionInfoRequest.decodeExact(queued.payload);
+            assertEquals("com.example.secretapp", decoded.sectionInfo().sectionId());
+            assertEquals("Secret Display Name 9999", decoded.sectionInfo().displayName());
+            assertNotNull(decoded.sectionInfo().icon());
+            assertFalse(decoded.sectionInfo().icon().variants().get(0).precomposed());
+            Arrays.fill(queued.payload, (byte) 0);
+
+            // Malformed, empty, non-base64, wrong protobuf, oversized, and line-injected commands must fail closed.
+            String badProtoB64 = BridgeBase64.encodeToString(new byte[]{0x08, 0x01}, BridgeBase64.NO_WRAP);
+            String oversizedB64 = "A".repeat(((BulletinDistributorCodec.SetSectionInfoRequest.MAX_BYTES + 2) / 3) * 4 + 4);
+            for (String invalid : List.of(
+                    "SEND_SECTION_INFO:",
+                    "SEND_SECTION_INFO:   ",
+                    "SEND_SECTION_INFO:not!base64",
+                    "SEND_SECTION_INFO:" + badProtoB64,
+                    "SEND_SECTION_INFO:" + oversizedB64,
+                    "SEND_SECTION_INFO:" + sectionB64 + "\nSTOP",
+                    "SEND_SECTION_INFO:" + sectionB64 + "\rSTOP",
+                    "SEND_SECTION_INFO:YWJj ZGVm")) {
+                assertTrue(HalCommandReader.handleBulletinCommand(invalid, queue));
+            }
+            assertTrue("Malformed SEND_SECTION_INFO must never enqueue", queue.isEmpty());
+        } finally {
+            System.setOut(originalOut);
+            Arrays.fill(sectionBytes, (byte) 0);
+        }
+
+        String logs = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(logs.contains("COMMAND INPUT: SEND_SECTION_INFO queued=true"));
+        assertTrue(logs.contains("COMMAND INPUT: invalid SEND_SECTION_INFO; identifiers/content logged=false."));
+        assertFalse("Section displayName leaked into logs", logs.contains("Secret Display Name 9999"));
+        assertFalse("Section ID leaked into logs", logs.contains("com.example.secretapp"));
+        assertFalse("Raw base64 leaked into logs", logs.contains(sectionB64));
+    }
+
+    @Test
+    public void halCommandReaderValidatesBulletinsRemovalsTestBulletinsAndStructuredRequests() {
+        var queue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(8);
+        byte[] validBulletin = BridgeIpcDispatcher.getInstance().createBulletinPayload(
+                "Private Title 77", "Private Body 88", "com.example.chat", "Chat App", true);
+        String validBulletinB64 = BridgeBase64.encodeToString(validBulletin, BridgeBase64.NO_WRAP);
+        byte[] validRemove = new BulletinDistributorCodec.RemoveBulletinRequest(
+                "pub-uuid-secret-1", "rec-uuid-secret-2", "com.example.chat").encode();
+        String validRemoveB64 = BridgeBase64.encodeToString(validRemove, BridgeBase64.NO_WRAP);
+        String notABulletinB64 = BridgeBase64.encodeToString(new byte[]{0x10, 0x01}, BridgeBase64.NO_WRAP);
+
+        String testSectionB64 = BridgeBase64.encodeToString(
+                "dev.applewatchandroid.companion.apple_watch_companion".getBytes(StandardCharsets.UTF_8),
+                BridgeBase64.NO_WRAP);
+        String testNameB64 = BridgeBase64.encodeToString("Watch Companion".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+        String testTitleB64 = BridgeBase64.encodeToString("Secret Test Title 123".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+        String testBodyB64 = BridgeBase64.encodeToString("Secret Test Body 456".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            assertTrue(HalCommandReader.handleBulletinCommand("SEND_BULLETIN:" + validBulletinB64, queue));
+            assertEquals(1, queue.size());
+            var queuedBulletin = queue.poll();
+            assertNotNull(queuedBulletin);
+            assertEquals(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE, queuedBulletin.topic);
+            assertEquals(BulletinDistributorCodec.TYPE_ADD_BULLETIN, queuedBulletin.protobufType);
+            Arrays.fill(queuedBulletin.payload, (byte) 0);
+
+            assertTrue(HalCommandReader.handleBulletinCommand("REMOVE_BULLETIN:" + validRemoveB64, queue));
+            assertEquals(1, queue.size());
+            var queuedRemove = queue.poll();
+            assertNotNull(queuedRemove);
+            assertEquals(BulletinDistributorCodec.TYPE_REMOVE_BULLETIN, queuedRemove.protobufType);
+            Arrays.fill(queuedRemove.payload, (byte) 0);
+
+            assertTrue(HalCommandReader.handleBulletinCommand(
+                    "SEND_TEST_BULLETIN:" + testSectionB64 + ":" + testNameB64 + ":" + testTitleB64 + ":" + testBodyB64,
+                    queue));
+            assertEquals(1, queue.size());
+            var queuedTest = queue.poll();
+            assertNotNull(queuedTest);
+            assertEquals(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE, queuedTest.topic);
+            assertEquals(BulletinDistributorCodec.TYPE_ADD_BULLETIN, queuedTest.protobufType);
+            var decodedTest = BulletinDistributorCodec.BulletinRequest.decode(queuedTest.payload);
+            assertNotNull(decodedTest.bulletin);
+            assertEquals("Secret Test Title 123", decodedTest.bulletin.title);
+            assertEquals("Secret Test Body 456", decodedTest.bulletin.messageTitle);
+            assertEquals("dev.applewatchandroid.companion.apple_watch_companion", decodedTest.bulletin.sectionId);
+            Arrays.fill(queuedTest.payload, (byte) 0);
+
+            // Reject invalid bulletins, removals, and test bulletins fail-closed.
+            for (String bad : List.of(
+                    "SEND_BULLETIN:",
+                    "SEND_BULLETIN:!!!",
+                    "SEND_BULLETIN:" + notABulletinB64,
+                    "SEND_BULLETIN:" + "A".repeat(180_004),
+                    "SEND_BULLETIN:" + validBulletinB64 + "\nSTOP",
+                    "REMOVE_BULLETIN:",
+                    "REMOVE_BULLETIN:" + notABulletinB64,
+                    "REMOVE_BULLETIN:" + "A".repeat(9_000),
+                    "SEND_TEST_BULLETIN:only:two",
+                    "SEND_TEST_BULLETIN:" + BridgeBase64.encodeToString("bad section!".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP)
+                            + ":" + testNameB64 + ":" + testTitleB64 + ":" + testBodyB64,
+                    "SEND_TEST_BULLETIN:" + testSectionB64 + ":" + testNameB64 + ":!!!:" + testBodyB64)) {
+                assertTrue(HalCommandReader.handleBulletinCommand(bad, queue));
+            }
+            assertTrue("Invalid bulletin commands must not enqueue", queue.isEmpty());
+            assertFalse(HalCommandReader.handleBulletinCommand("PING_WATCH", queue));
+
+            // Structured ProtocolHost.queueStructuredRequest also rejects malformed SEND_BULLETIN: fail-closed.
+            UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+            try {
+                long deadline = BridgeClock.elapsedRealtime() + 30_000L;
+                ProtocolHost.queueStructuredRequest(
+                        new BridgeCommandCodec.Request(UUID.randomUUID(), epoch, deadline, "SEND_BULLETIN:" + notABulletinB64),
+                        queue);
+                assertTrue("Malformed structured SEND_BULLETIN must not enqueue", queue.isEmpty());
+            } finally {
+                ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+            }
+        } finally {
+            System.setOut(originalOut);
+            Arrays.fill(validBulletin, (byte) 0);
+            Arrays.fill(validRemove, (byte) 0);
+        }
+
+        String logs = captured.toString(StandardCharsets.UTF_8);
+        for (String secret : List.of(
+                "Private Title 77",
+                "Private Body 88",
+                "pub-uuid-secret-1",
+                "rec-uuid-secret-2",
+                "Secret Test Title 123",
+                "Secret Test Body 456",
+                validBulletinB64,
+                validRemoveB64)) {
+            assertFalse("Sensitive data leaked to logs: " + secret, logs.contains(secret));
+        }
+    }
+
+    @Test
+    public void sendBulletinSettingsRejectsTrailingNullAndControlBytes() {
+        var queue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(4);
+        String valid = BulletinDistributorCodec.formatSettingsCommand(
+                BulletinDistributorCodec.TYPE_REMOVE_SECTION,
+                new BulletinDistributorCodec.RemoveSectionRequest("com.whatsapp").encode());
+        assertTrue(HalCommandReader.handleBulletinCommand(valid + "\0", queue));
+        assertTrue(HalCommandReader.handleBulletinCommand(valid + "\u0001", queue));
+        assertTrue(HalCommandReader.handleBulletinCommand(valid + "\nSTOP", queue));
+        assertTrue(HalCommandReader.handleBulletinCommand(valid + "\rSTOP", queue));
+        assertTrue("Trailing control bytes must fail closed on SEND_BULLETIN_SETTINGS", queue.isEmpty());
+
+        assertTrue(HalCommandReader.handleBulletinCommand(valid, queue));
+        assertEquals(1, queue.size());
+        var queued = queue.poll();
+        assertNotNull(queued);
+        assertEquals(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE, queued.topic);
+        assertEquals(BulletinDistributorCodec.TYPE_REMOVE_SECTION, queued.protobufType);
+        Arrays.fill(queued.payload, (byte) 0);
+    }
+
+    @Test
+    public void structuredSendTestBulletinTracksRequestIdThroughAppAckAndRejectsStaleOrMalformed() throws Exception {
+        var regularQueue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(16);
+        HalTransportSession session = newSession(regularQueue);
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        UUID requestId = UUID.fromString("12345678-1234-4123-8123-123456789abc");
+        UUID staleRequestId = UUID.fromString("87654321-4321-4321-8321-cba987654321");
+        UUID badRequestId = UUID.fromString("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        String secB64 = BridgeBase64.encodeToString(
+                "com.example.desktop".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+        String nameB64 = BridgeBase64.encodeToString(
+                "Desktop App".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+        String titleB64 = BridgeBase64.encodeToString(
+                "Secret Structured Title".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+        String bodyB64 = BridgeBase64.encodeToString(
+                "Secret Structured Body".getBytes(StandardCharsets.UTF_8), BridgeBase64.NO_WRAP);
+        String cmd = "SEND_TEST_BULLETIN:" + secB64 + ":" + nameB64 + ":" + titleB64 + ":" + bodyB64;
+
+        assertTrue(OperationalCommandPolicy.isAllowed(cmd));
+
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+            session.idsSession.activeIdsBridge = pair.phoneBridge;
+            List<String> sentMessageUuids = new ArrayList<>();
+            pair.phoneBridge.ids().setOutgoingFrameObserver((kind, topic, type, response, frame) -> {
+                if ("protobuf".equals(kind)) {
+                    var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
+                    try {
+                        assertEquals(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE, topic);
+                        assertEquals(BulletinDistributorCodec.TYPE_ADD_BULLETIN, type);
+                        sentMessageUuids.add(decoded.messageUuid);
+                    } finally {
+                        decoded.destroy();
+                    }
+                }
+            });
+
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+
+            // 1) Valid structured DESKTOP_COMMAND_V1 with explicit requestId -> HAL_ACCEPTED -> IDS_QUEUED -> APP_ACK_RECEIVED
+            assertTrue(HalCommandReader.handleDesktopCommand(
+                    "DESKTOP_COMMAND_V1:" + epoch + ":" + requestId + ":" + cmd, regularQueue));
+            assertEquals(1, regularQueue.size());
+            var queuedMsg = regularQueue.peek();
+            assertNotNull(queuedMsg);
+            assertNotNull(queuedMsg.request);
+            assertEquals(requestId, queuedMsg.request.id());
+            assertEquals(epoch, queuedMsg.request.epoch());
+
+            session.idsSession.appServices.drainOutboundAppMessages(0x41);
+            assertEquals(0, regularQueue.size());
+            assertEquals(1, sentMessageUuids.size());
+
+            ProtocolHost.OPERATIONAL_REQUESTS.appAck(
+                    IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                    sentMessageUuids.get(0),
+                    BridgeClock.elapsedRealtime());
+
+            // 2) Stale epoch -> EXPIRED status for staleRequestId
+            UUID staleEpoch = UUID.fromString("99999999-9999-4999-8999-999999999999");
+            assertTrue(HalCommandReader.handleDesktopCommand(
+                    "DESKTOP_COMMAND_V1:" + staleEpoch + ":" + staleRequestId + ":" + cmd, regularQueue));
+            assertTrue(regularQueue.isEmpty());
+
+            // 3) Malformed SEND_TEST_BULLETIN with explicit requestId -> REJECTED status for badRequestId
+            assertTrue(HalCommandReader.handleDesktopCommand(
+                    "DESKTOP_COMMAND_V1:" + epoch + ":" + badRequestId + ":SEND_TEST_BULLETIN:bad", regularQueue));
+            assertTrue(regularQueue.isEmpty());
+        } finally {
+            System.setOut(originalOut);
+            ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+            session.cleanup();
+        }
+
+        String rawOut = captured.toString(StandardCharsets.UTF_8);
+        assertFalse("Title leaked to stdout", rawOut.contains("Secret Structured Title"));
+        assertFalse("Body leaked to stdout", rawOut.contains("Secret Structured Body"));
+
+        List<BridgeCommandCodec.Status> statuses = new ArrayList<>();
+        for (String line : rawOut.split("\\R")) {
+            if (line.startsWith(BridgeCommandCodec.STATUS_PREFIX)) {
+                byte[] frame = BridgeBase64.decode(
+                        line.substring(BridgeCommandCodec.STATUS_PREFIX.length()), BridgeBase64.NO_WRAP);
+                statuses.add(BridgeCommandCodec.decodeStatus(frame));
+            }
+        }
+        List<BridgeCommandCodec.Stage> stagesForMain = statuses.stream()
+                .filter(s -> requestId.equals(s.id()))
+                .map(BridgeCommandCodec.Status::stage)
+                .toList();
+        assertEquals(List.of(
+                BridgeCommandCodec.Stage.HAL_ACCEPTED,
+                BridgeCommandCodec.Stage.IDS_QUEUED,
+                BridgeCommandCodec.Stage.APP_ACK_RECEIVED), stagesForMain);
+        assertTrue(statuses.stream().anyMatch(
+                s -> staleRequestId.equals(s.id()) && s.stage() == BridgeCommandCodec.Stage.EXPIRED));
+        assertTrue(statuses.stream().anyMatch(
+                s -> badRequestId.equals(s.id()) && s.stage() == BridgeCommandCodec.Stage.REJECTED));
+    }
+
     private static BulletinDistributorCodec.InitialSequenceAck decodeSequenceAckFromIdsFrame(byte[] frame) {
         var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
         try {

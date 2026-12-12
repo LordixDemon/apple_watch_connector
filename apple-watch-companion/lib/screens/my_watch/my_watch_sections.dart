@@ -39,6 +39,7 @@ class MyWatchSettingsGroups extends StatelessWidget {
       children: [
         // Group 1: Watch interactive surfaces (Notifications, Health)
         if (connection.features.notifications ||
+            connection.features.watchNotifications ||
             connection.features.health ||
             connection.features.phoneServices ||
             defaultTargetPlatform == TargetPlatform.android)
@@ -50,7 +51,8 @@ class MyWatchSettingsGroups extends StatelessWidget {
               8,
             ),
             children: [
-              if (connection.features.notifications)
+              if (connection.features.notifications ||
+                  connection.features.watchNotifications)
                 IosListTile(
                   icon: CupertinoIcons.bell_fill,
                   iconBackgroundColor: IosColors.systemRed,
@@ -190,7 +192,8 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               color: IosColors.systemIndigo,
               onTap: () => onPushScreen(const WatchUnlockScreen()),
             ),
-          if (connection.features.notifications)
+          if (connection.features.notifications ||
+              connection.features.watchNotifications)
             (
               title: s.notifications,
               keywords: 'notifications mirror alerts sms уведомления',

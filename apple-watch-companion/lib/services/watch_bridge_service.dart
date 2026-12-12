@@ -20,7 +20,6 @@ import '../models/native_pigment_preferences.dart';
 import '../models/native_pigment_mirror.dart';
 import '../models/native_face_collection.dart';
 import 'native_face_observation_cache.dart';
-import '../models/watch_features.dart';
 
 /// Shared UI client; Android Binder and desktop Rust implement its transport.
 class WatchBridgeService with BridgeCommands {
@@ -201,10 +200,7 @@ class WatchBridgeService with BridgeCommands {
     Map<String, dynamic>? args,
   ]) {
     if (_disposed) throw PlatformException(code: 'UNAVAILABLE');
-    final feature = WatchFeatures.featureForCommand(method);
-    if (feature != null &&
-        _connectionState.features.known &&
-        !_connectionState.features.supports(feature)) {
+    if (!_connectionState.features.supportsCommand(method, args)) {
       return Future.value({'status': 'UNSUPPORTED_OPERATION'});
     }
     return _transport.invoke(method, args);

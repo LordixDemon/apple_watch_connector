@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/notification_relay_state.dart';
+import '../../models/watch_features.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_nav_bar.dart';
@@ -12,6 +13,7 @@ import '../../widgets/notification_relay_panel.dart';
 
 typedef _NotificationsScreenSlice = ({
   NotificationRelayState notifications,
+  WatchFeatures features,
   Map<String, Uint8List> appIcons,
   bool catalogLoading,
   int cacheGeneration,
@@ -73,6 +75,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     final slice = context.select<WatchProvider, _NotificationsScreenSlice>(
       (p) => (
         notifications: p.notifications,
+        features: p.features,
         appIcons: p.notificationAppIcons,
         catalogLoading: p.notificationCatalogLoading,
         cacheGeneration: p.notificationCacheGeneration,
@@ -80,6 +83,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     );
     final provider = context.read<WatchProvider>();
     _ensureCatalogLoaded(provider, slice.notifications, slice.cacheGeneration);
+    final watchOnlyDesktop =
+        !slice.notifications.available &&
+        slice.features.known &&
+        !slice.features.notifications &&
+        (slice.features.watchNotifications || slice.features.watchSettings);
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
@@ -95,6 +103,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         child: NotificationRelayPanel(
           state: slice.notifications,
           lazyScrollView: true,
+          showForwardingSection: !watchOnlyDesktop,
+          watchSettingsAvailable:
+              watchOnlyDesktop && slice.features.watchSettings,
+          watchDiagnosticsAvailable:
+              watchOnlyDesktop && slice.features.watchNotifications,
           requestAccess: provider.requestNotificationAccess,
           setPolicy: provider.setNotificationRelay,
           setScreenOnMode: provider.setNotificationScreenOnMode,

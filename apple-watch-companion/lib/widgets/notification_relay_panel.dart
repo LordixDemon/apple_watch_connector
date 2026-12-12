@@ -52,6 +52,15 @@ class NotificationRelayPanel extends StatefulWidget {
   /// for the mirrored app list (smooth even with 300–1 024 installed apps).
   final bool lazyScrollView;
 
+  /// Android phone notification forwarding controls; hidden on desktop Watch-only backends.
+  final bool showForwardingSection;
+
+  /// Allows Watch-native notification settings even when Android phone relay is absent.
+  final bool watchSettingsAvailable;
+
+  /// Allows content-free Watch delivery diagnostics when Android phone relay is absent.
+  final bool watchDiagnosticsAvailable;
+
   const NotificationRelayPanel({
     super.key,
     required this.state,
@@ -74,6 +83,9 @@ class NotificationRelayPanel extends StatefulWidget {
     this.operationStream,
     this.testAckTimeout = const Duration(seconds: 15),
     this.lazyScrollView = false,
+    this.showForwardingSection = true,
+    this.watchSettingsAvailable = false,
+    this.watchDiagnosticsAvailable = false,
   }) : assert(sendTest != null || sendCustomTest != null);
 
   @override
@@ -585,13 +597,15 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
       required bool value,
     }) {
       final busyKey = '_watch_$settingKey';
+      final canToggle =
+          (state.available || state.connected) && !_busyKeys.contains(busyKey);
       return IosListTile(
         title: title,
         subtitle: subtitle,
         trailing: CupertinoSwitch(
           value: value,
           activeTrackColor: IosColors.systemGreen,
-          onChanged: !_busyKeys.contains(busyKey)
+          onChanged: canToggle
               ? (next) => _saveWatchSetting(settingKey, next)
               : null,
         ),
@@ -1031,7 +1045,8 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
               ],
             ),
           ),
-        if (state.available && widget.loadDiagnostics != null)
+        if ((state.available || widget.watchDiagnosticsAvailable) &&
+            widget.loadDiagnostics != null)
           IosListTile(
             title: s.notificationDeliveryDiagnostics,
             subtitle: _lastLightsSubtitle(s, state),
@@ -1063,7 +1078,9 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
     final canSendTest =
         (state.connected || state.ready) && !_busyKeys.contains('_test');
     final showWatchSettings =
-        state.available && widget.setWatchNotificationSetting != null;
+        (state.available || widget.watchSettingsAvailable) &&
+        widget.setWatchNotificationSetting != null;
+    final showForwarding = state.available || widget.showForwardingSection;
 
     if (widget.lazyScrollView) {
       return CustomScrollView(
@@ -1071,7 +1088,22 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
           const SliverToBoxAdapter(child: SizedBox(height: 8)),
           if (showWatchSettings)
             SliverToBoxAdapter(child: _buildWatchSettingsSection(s, state)),
-          SliverToBoxAdapter(child: _buildGlobalSection(s, state)),
+          if (showForwarding)
+            SliverToBoxAdapter(child: _buildGlobalSection(s, state))
+          else if (_error != null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(32, 0, 32, 10),
+                child: Text(
+                  _error!,
+                  style: const TextStyle(
+                    color: IosColors.systemRed,
+                    fontSize: 13,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ),
           if (state.available) ...[
             SliverToBoxAdapter(
               child: _buildAppsHeader(s, state, visibleApps, isFiltered),
@@ -1162,7 +1194,20 @@ class _NotificationRelayPanelState extends State<NotificationRelayPanel> {
     return Column(
       children: [
         if (showWatchSettings) _buildWatchSettingsSection(s, state),
-        _buildGlobalSection(s, state),
+        if (showForwarding)
+          _buildGlobalSection(s, state)
+        else if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(32, 0, 32, 10),
+            child: Text(
+              _error!,
+              style: const TextStyle(
+                color: IosColors.systemRed,
+                fontSize: 13,
+                height: 1.35,
+              ),
+            ),
+          ),
         if (state.available) ...[
           _buildAppsHeader(s, state, visibleApps, isFiltered),
           IosListSection(

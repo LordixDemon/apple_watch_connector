@@ -6,6 +6,7 @@ import '../models/native_monogram_mirror.dart';
 import '../models/native_pigment_mirror.dart';
 import '../models/phone_find_state.dart';
 import '../models/watch_device.dart';
+import '../models/watch_features.dart';
 import '../models/watch_telemetry.dart';
 import '../models/watch_connection_state.dart';
 import '../models/watch_model_catalog.dart';
@@ -59,6 +60,7 @@ final class BridgeObservation {
   final LiveHeartRateState liveHeartRate;
   final String? rawHealthDashboardJson;
   final HealthSharingState healthSharing;
+  final WatchFeatures features;
 
   const BridgeObservation(
     this.device,
@@ -76,6 +78,7 @@ final class BridgeObservation {
     this.liveHeartRate = const LiveHeartRateState(),
     this.rawHealthDashboardJson,
     this.healthSharing = unavailableHealthSharing,
+    this.features = const WatchFeatures.unknown(),
   ]);
 
   factory BridgeObservation.decode(
@@ -152,6 +155,9 @@ final class BridgeObservation {
         totalPermissions: _nonNegativeInt(data['healthConnectTotalCount']),
         connectStatus: data['healthConnectStatus'] as String? ?? '',
         historyStatus: data['healthHistoryStatus'] as String?,
+      ),
+      WatchFeatures.fromMap(
+        data['features'] is Map ? data['features'] as Map : null,
       ),
     );
   }

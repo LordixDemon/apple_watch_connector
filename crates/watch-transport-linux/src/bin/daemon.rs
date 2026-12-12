@@ -24,16 +24,9 @@ fn main() {
         },
         time::{Duration, Instant},
     };
-    use watch_transport_linux::LinuxBackend;
+    use watch_transport_linux::{LinuxBackend, is_control_socket_method};
 
     const MAX_REQUEST: u64 = 256 * 1024;
-    const METHODS: [&str; 5] = [
-        "sendBulletin",
-        "removeBulletin",
-        "bulletinStatus",
-        "healthStatus",
-        "pullHealth",
-    ];
 
     static STOP: AtomicBool = AtomicBool::new(false);
     extern "C" fn handle_signal(_sig: libc::c_int) {
@@ -85,7 +78,7 @@ fn main() {
             Ok(request)
                 if request["method"]
                     .as_str()
-                    .is_some_and(|m| METHODS.contains(&m)) =>
+                    .is_some_and(is_control_socket_method) =>
             {
                 backend
                     .lock()

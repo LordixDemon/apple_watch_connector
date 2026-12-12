@@ -1,7 +1,9 @@
 package dev.applewatchandroid.bridge;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -12,13 +14,35 @@ final class DesktopApplicationEventProjector {
     private static final int MAX_ENCODED_LENGTH = ((BridgeApplicationEventCodec.MAX_FRAME + 2) / 3) * 4;
     static final String ABOUT_PREFIX = "DESKTOP_ABOUT_V1:";
     static final String WATCH_SETTINGS_PREFIX = "DESKTOP_WATCH_SETTINGS_V1:";
+    static final String BULLETIN_ACTION_PREFIX = "DESKTOP_BULLETIN_ACTION_V1:";
+    static final String BULLETIN_SETTINGS_PREFIX = "DESKTOP_BULLETIN_SETTINGS_V1:";
+    static final String NOTIFICATION_DIAGNOSTICS_PREFIX = "DESKTOP_NOTIFICATION_DIAGNOSTICS_V1:";
 
     private final WatchSettingsObservation watchSettings = new WatchSettingsObservation();
+    private final NotificationDeliveryDiagnostics notificationDiagnostics =
+            new NotificationDeliveryDiagnostics();
+    private long lastLightsObservedMs;
+    private Boolean lastLightsPlayed;
 
     record Result(List<String> wireLines, String logSummary) {}
 
     synchronized void reset() {
         watchSettings.clear();
+        notificationDiagnostics.clear();
+        lastLightsObservedMs = 0L;
+        lastLightsPlayed = null;
+    }
+
+    synchronized List<NotificationDeliveryDiagnostics.Entry> notificationDiagnosticsSnapshot() {
+        return notificationDiagnostics.snapshot();
+    }
+
+    synchronized long lastLightsObservedMs() {
+        return lastLightsObservedMs;
+    }
+
+    synchronized Boolean lastLightsPlayed() {
+        return lastLightsPlayed;
     }
 
     synchronized Result project(String encodedBase64, long nowMillis) {
@@ -82,6 +106,20 @@ final class DesktopApplicationEventProjector {
                     json.append('}');
                     return new Result(List.of(WATCH_SETTINGS_PREFIX + json), summary);
                 }
+                if (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(event.topic)) {
+                    BulletinActionDecoder.Action action =
+                            BulletinActionDecoder.decode(event.protobufType, event.response, payload);
+                    if (action != null) {
+                        return projectBulletinAction(action, nowMillis);
+                    }
+                }
+                if (IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(event.topic)) {
+                    BulletinSettingsDecoder.SettingEvent setting =
+                            BulletinSettingsDecoder.decode(event.protobufType, event.response, payload);
+                    if (setting != null) {
+                        return projectBulletinSettings(setting, nowMillis);
+                    }
+                }
                 return new Result(
                         List.of(),
                         "DESKTOP APP EVENT RX: topic=" + event.topic
@@ -94,5 +132,154 @@ final class DesktopApplicationEventProjector {
             if (payload != null) Arrays.fill(payload, (byte) 0);
             if (frame != null) Arrays.fill(frame, (byte) 0);
         }
+    }
+
+    private Result projectBulletinAction(BulletinActionDecoder.Action action, long nowMillis) {
+        long timestampMs = Math.max(0L, nowMillis);
+        boolean recordedDiagnostic = true;
+        switch (action.kind()) {
+            case DISMISS -> notificationDiagnostics.record(
+                    timestampMs, action.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.DISMISSED_FROM_WATCH, "watch_dismiss");
+            case REPLY -> notificationDiagnostics.record(
+                    timestampMs, action.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.REPLIED_FROM_WATCH, "watch_reply");
+            case ACTION -> notificationDiagnostics.record(
+                    timestampMs, action.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.ACTION_FROM_WATCH, "watch_action");
+            case ACKNOWLEDGE -> notificationDiagnostics.record(
+                    timestampMs, action.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.ACTION_FROM_WATCH, "watch_acknowledge");
+            case SNOOZE -> notificationDiagnostics.record(
+                    timestampMs, action.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.SNOOZED_FROM_WATCH, "watch_snooze");
+            case REMOVE_BULLETIN -> notificationDiagnostics.record(
+                    timestampMs, action.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.DISMISSED_FROM_WATCH, "watch_remove");
+            case LIGHTS_OBSERVED -> {
+                if (action.played() != null) {
+                    lastLightsObservedMs = timestampMs;
+                    lastLightsPlayed = action.played();
+                    notificationDiagnostics.record(
+                            timestampMs, action.sectionId(),
+                            action.played()
+                                    ? NotificationDeliveryDiagnostics.EventKind.LIGHTS_PLAYED
+                                    : NotificationDeliveryDiagnostics.EventKind.LIGHTS_SUPPRESSED,
+                            action.played() ? "lights_played" : "lights_suppressed");
+                } else {
+                    recordedDiagnostic = false;
+                }
+            }
+        }
+
+        String safeSection = NotificationDeliveryDiagnostics.sanitizeSectionId(action.sectionId());
+        StringBuilder actionJson = new StringBuilder("{");
+        actionJson.append("\"kind\":");
+        appendJsonString(actionJson, action.kind().name());
+        actionJson.append(",\"sectionId\":");
+        appendJsonString(actionJson, safeSection);
+        if (action.kind() == BulletinActionDecoder.Kind.REPLY) {
+            // Never include typed reply text in desktop wire events, diagnostics, or logs.
+            actionJson.append(",\"hasReplyText\":true");
+        }
+        if (action.played() != null) {
+            actionJson.append(",\"didPlay\":").append(action.played());
+        }
+        actionJson.append(",\"timestampMs\":").append(timestampMs).append('}');
+
+        List<String> wireLines = new ArrayList<>(recordedDiagnostic ? 2 : 1);
+        wireLines.add(BULLETIN_ACTION_PREFIX + actionJson);
+        if (recordedDiagnostic) {
+            wireLines.add(NOTIFICATION_DIAGNOSTICS_PREFIX + encodeDiagnosticsJson());
+        }
+        String summary = "DESKTOP BULLETIN ACTION RX: kind=" + action.kind().name()
+                + " section=" + safeSection
+                + (action.played() != null ? " didPlay=" + action.played() : "")
+                + "; content/identifiers logged=false.";
+        return new Result(List.copyOf(wireLines), summary);
+    }
+
+    private Result projectBulletinSettings(BulletinSettingsDecoder.SettingEvent setting, long nowMillis) {
+        long timestampMs = Math.max(0L, nowMillis);
+        String safeSection = NotificationDeliveryDiagnostics.sanitizeSectionId(setting.sectionId());
+        StringBuilder json = new StringBuilder("{");
+        json.append("\"kind\":");
+        appendJsonString(json, setting.kind().name());
+        if (setting.sectionId() != null) {
+            json.append(",\"sectionId\":");
+            appendJsonString(json, safeSection);
+        }
+        switch (setting.kind()) {
+            case SET_ALERT_LEVEL -> {
+                json.append(",\"alertLevel\":").append(setting.value());
+                json.append(",\"mirror\":").append(Boolean.TRUE.equals(setting.mirror()));
+            }
+            case SET_GROUPING -> json.append(",\"grouping\":").append(setting.value());
+            case SET_SOUND -> json.append(",\"sound\":").append(setting.value());
+            case SET_CRITICAL_ALERT -> json.append(",\"criticalAlert\":").append(setting.value());
+            case SET_SECTION_INFO -> {
+                if (setting.sectionInfo() != null) {
+                    json.append(",\"allowsNotifications\":").append(setting.sectionInfo().allowsNotifications());
+                    if (setting.sectionInfo().groupingSetting() != null) {
+                        json.append(",\"grouping\":").append(setting.sectionInfo().groupingSetting());
+                    }
+                }
+            }
+            case SET_SECTION_INFO_RESPONSE, REMOVE_SECTION -> { }
+        }
+        json.append(",\"timestampMs\":").append(timestampMs).append('}');
+
+        String summary = "DESKTOP BULLETIN SETTINGS RX: kind=" + setting.kind().name()
+                + " section=" + safeSection
+                + "; content/identifiers logged=false.";
+        return new Result(List.of(BULLETIN_SETTINGS_PREFIX + json), summary);
+    }
+
+    private String encodeDiagnosticsJson() {
+        List<NotificationDeliveryDiagnostics.Entry> entries = notificationDiagnostics.snapshot();
+        StringBuilder json = new StringBuilder("{");
+        json.append("\"lastLightsObservedMs\":").append(lastLightsObservedMs);
+        json.append(",\"lastLightsPlayed\":").append(lastLightsPlayed);
+        json.append(",\"entries\":[");
+        for (int i = 0; i < entries.size(); i++) {
+            if (i > 0) json.append(',');
+            NotificationDeliveryDiagnostics.Entry entry = entries.get(i);
+            json.append("{\"timestampMs\":").append(entry.timestampMs())
+                    .append(",\"sectionId\":");
+            appendJsonString(json, entry.sectionId());
+            json.append(",\"kind\":");
+            appendJsonString(json, entry.kind().name());
+            json.append(",\"detailCode\":");
+            appendJsonString(json, entry.detailCode());
+            json.append('}');
+        }
+        json.append("]}");
+        return json.toString();
+    }
+
+    private static void appendJsonString(StringBuilder out, String value) {
+        out.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\b' -> out.append("\\b");
+                case '\f' -> out.append("\\f");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                case '\u2028' -> out.append("\\u2028");
+                case '\u2029' -> out.append("\\u2029");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        out.append('"');
     }
 }

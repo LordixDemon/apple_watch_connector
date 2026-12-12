@@ -1,5 +1,5 @@
 //! Linux command facade and ownership of the portable protocol worker.
-use crate::state::{State, token};
+use crate::state::{State, WATCH_SETTINGS, token};
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -8,6 +8,30 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// Same-user UNIX control socket method allowlist shared by watch-core-ffi and watch-linux-daemon.
+pub const CONTROL_SOCKET_METHODS: [&str; 7] = [
+    "sendBulletin",
+    "removeBulletin",
+    "sendSectionInfo",
+    "sendBulletinSettings",
+    "bulletinStatus",
+    "healthStatus",
+    "pullHealth",
+];
+
+pub fn is_control_socket_method(method: &str) -> bool {
+    CONTROL_SOCKET_METHODS.contains(&method)
+}
+
+const SET_SECTION_INFO_MAX_BYTES: usize = 131_072;
+const SET_SECTION_INFO_MAX_B64: usize = SET_SECTION_INFO_MAX_BYTES.div_ceil(3) * 4;
+const BULLETIN_SETTINGS_MAX_BYTES: usize = 4_096;
+const BULLETIN_SETTINGS_MAX_B64: usize = 8_192;
+const DEFAULT_TEST_SECTION_ID: &str = "dev.applewatchandroid.companion.apple_watch_companion";
+const DEFAULT_TEST_SECTION_NAME: &str = "Watch Companion";
+const DEFAULT_TEST_TITLE: &str = "Test Notification";
+const DEFAULT_TEST_MESSAGE: &str = "Apple Watch Companion test alert";
 
 pub struct LinuxBackend {
     state: Arc<Mutex<State>>,
@@ -202,6 +226,7 @@ impl LinuxBackend {
             state.ids_ready = false;
             state.about = None;
             state.watch_settings.clear();
+            state.clear_notification_state();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.adapter = "UNKNOWN".into();
@@ -414,10 +439,11 @@ impl LinuxBackend {
             "watchReady":state.ready,"operationalEligible":state.verified,"pinRequired":state.phase=="PIN_REQUIRED",
             "pairingStreamOpen":self.child.is_some() && !["IDLE","DISCOVERING","CONNECTING","DISCONNECTING","FAILED"].contains(&state.phase.as_str()),
             "pairingStage":state.phase,"error":state.error,"journal":state.journal.iter().cloned().collect::<Vec<_>>().join("\n"),
+            "operationStatuses":state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities":{"platform":if cfg!(target_os="windows") {"windows"} else {"linux"},"backend":if cfg!(target_os="windows") {"usb_hci_shared_protocol"} else {"hci_user_channel_shared_protocol"},
                 "adapterSelection":true,"discovery":available,"bluetoothLink":available,"fixedL2cap":available,"pairing":available,
                 "strategies":strategy_capabilities(),
-                "features":{"health":available,"softwareUpdates":available,"telemetry":available,"watchSettings":available},
+                "features":{"health":available,"softwareUpdates":available,"telemetry":available,"watchSettings":available,"watchNotifications":available},
                 "operationalIds":available,"ownerConfirmation":true,"wifi":false,"pairingUnavailableReason":if available {None} else {Some(if cfg!(target_os="windows") {"WINDOWS_RAW_HCI_REQUIRED"} else {"LINUX_BACKEND_NOT_INSTALLED"})}}});
         let pair_id_for_health = state.pair_id.clone();
         let live_connected = self.child.is_some() && state.ready;
@@ -459,6 +485,12 @@ impl LinuxBackend {
                             observed_at.clone(),
                         );
                     }
+                }
+                if let Some(ts) = state.last_lights_observed_ms {
+                    obj.insert("lastLightsObservedMs".into(), json!(ts));
+                }
+                if let Some(played) = state.last_lights_played {
+                    obj.insert("lastLightsPlayed".into(), json!(played));
                 }
             }
         }
@@ -633,7 +665,7 @@ impl LinuxBackend {
             Some("setWatchSetting") => {
                 let Some(setting) = request["setting"]
                     .as_str()
-                    .filter(|s| ["RIGHT_WRIST", "INVERT_SCREEN", "TIME_24_HOUR"].contains(s))
+                    .filter(|s| WATCH_SETTINGS.contains(s))
                 else {
                     return json!({"status":"REJECTED"});
                 };
@@ -713,7 +745,7 @@ impl LinuxBackend {
                 // Local bulletin relay: payload is an already-encoded
                 // BulletinDistributorCodec request; the JVM decodes and
                 // validates it. QUEUED is a local queue receipt only.
-                let Some(payload) = request["payload"].as_str().filter(|p| bulletin_payload(p))
+                let Some(payload) = request_payload(&request).filter(|p| bulletin_payload(p))
                 else {
                     return json!({"status":"INVALID_REQUEST"});
                 };
@@ -727,10 +759,126 @@ impl LinuxBackend {
                 };
                 self.send(&format!("{prefix}:{payload}"))
             }
+            Some("sendSectionInfo") => {
+                let Some(payload) = request_payload(&request).filter(|p| {
+                    validated_base64_payload(
+                        p,
+                        SET_SECTION_INFO_MAX_B64,
+                        SET_SECTION_INFO_MAX_BYTES,
+                    )
+                }) else {
+                    return json!({"status":"INVALID_REQUEST"});
+                };
+                if self.child.is_none() || !self.state.lock().unwrap().ready {
+                    return json!({"status":"WATCH_NOT_READY"});
+                }
+                self.send(&format!("SEND_SECTION_INFO:{payload}"))
+            }
+            Some("sendBulletinSettings") => {
+                let Some(proto_type) = request["type"]
+                    .as_u64()
+                    .and_then(|n| u16::try_from(n).ok())
+                    .filter(|t| (19..=23).contains(t))
+                else {
+                    return json!({"status":"INVALID_REQUEST"});
+                };
+                let Some(payload) = request_payload(&request).filter(|p| {
+                    validated_base64_payload(
+                        p,
+                        BULLETIN_SETTINGS_MAX_B64,
+                        BULLETIN_SETTINGS_MAX_BYTES,
+                    )
+                }) else {
+                    return json!({"status":"INVALID_REQUEST"});
+                };
+                if self.child.is_none() || !self.state.lock().unwrap().ready {
+                    return json!({"status":"WATCH_NOT_READY"});
+                }
+                self.send(&format!("SEND_BULLETIN_SETTINGS:{proto_type}:{payload}"))
+            }
+            Some("sendNotification") => {
+                let Ok(section_id) =
+                    optional_notification_text(request.get("sectionId"), DEFAULT_TEST_SECTION_ID, 256, 256, false)
+                else {
+                    return json!({"status":"REJECTED"});
+                };
+                if !section_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                {
+                    return json!({"status":"REJECTED"});
+                }
+                let Ok(section_name) = optional_notification_text(
+                    request.get("sectionDisplayName"),
+                    DEFAULT_TEST_SECTION_NAME,
+                    256,
+                    512,
+                    false,
+                ) else {
+                    return json!({"status":"REJECTED"});
+                };
+                let Ok(title) =
+                    optional_notification_text(request.get("title"), DEFAULT_TEST_TITLE, 512, 1024, false)
+                else {
+                    return json!({"status":"REJECTED"});
+                };
+                let Ok(message) =
+                    optional_notification_text(request.get("message"), DEFAULT_TEST_MESSAGE, 2048, 4096, true)
+                else {
+                    return json!({"status":"REJECTED"});
+                };
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    if self.child.is_none() || !state.ready {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    epoch.to_owned()
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:SEND_TEST_BULLETIN:{}:{}:{}:{}",
+                    crate::b64::encode(section_id.as_bytes()),
+                    crate::b64::encode(section_name.as_bytes()),
+                    crate::b64::encode(title.as_bytes()),
+                    crate::b64::encode(message.as_bytes()),
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
             Some("bulletinStatus") => {
                 let state = self.state.lock().unwrap();
-                json!({"status":"OK","phase":state.phase,
-                    "watchReady":self.child.is_some() && state.ready})
+                let mut res = json!({
+                    "status":"OK",
+                    "phase":state.phase,
+                    "watchReady":self.child.is_some() && state.ready,
+                    "lastLightsObservedMs":state.last_lights_observed_ms.unwrap_or(0),
+                    "diagnostics":state.notification_diagnostics,
+                    "recentActions":state.recent_bulletin_actions.iter().cloned().collect::<Vec<_>>(),
+                    "recentSettings":state.recent_bulletin_settings.iter().cloned().collect::<Vec<_>>(),
+                });
+                if let Some(played) = state.last_lights_played {
+                    res["lastLightsPlayed"] = json!(played);
+                }
+                res
+            }
+            Some("notificationDiagnostics") => {
+                let state = self.state.lock().unwrap();
+                let mut res = json!({
+                    "status":"OK",
+                    "entries":state.notification_diagnostics,
+                    "lastLightsObservedMs":state.last_lights_observed_ms.unwrap_or(0),
+                });
+                if let Some(played) = state.last_lights_played {
+                    res["lastLightsPlayed"] = json!(played);
+                }
+                res
             }
             Some("healthStatus") => {
                 let (phase, ready, pair_id) = {
@@ -806,6 +954,7 @@ impl LinuxBackend {
                 state.update = None;
                 state.about = None;
                 state.watch_settings.clear();
+                state.clear_notification_state();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
                 state.pending_initial_about_epoch = None;
@@ -900,6 +1049,114 @@ fn bulletin_payload(payload: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
+
+fn request_payload<'a>(request: &'a Value) -> Option<&'a str> {
+    match (request.get("payloadBase64"), request.get("payload")) {
+        (Some(v), None) | (None, Some(v)) => v.as_str(),
+        (Some(a), Some(b)) => {
+            let a = a.as_str()?;
+            let b = b.as_str()?;
+            (a == b).then_some(a)
+        }
+        (None, None) => None,
+    }
+}
+
+fn validated_base64_payload(payload: &str, max_b64_len: usize, max_decoded_bytes: usize) -> bool {
+    if payload.is_empty() || payload.len() > max_b64_len {
+        return false;
+    }
+    let Some(mut decoded) = crate::b64::decode(payload) else {
+        return false;
+    };
+    let valid = !decoded.is_empty() && decoded.len() <= max_decoded_bytes;
+    decoded.fill(0);
+    valid
+}
+
+fn optional_notification_text(
+    raw: Option<&Value>,
+    default_value: &str,
+    max_chars: usize,
+    max_bytes: usize,
+    allow_newlines: bool,
+) -> Result<String, ()> {
+    match raw {
+        None | Some(Value::Null) => Ok(default_value.to_owned()),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(default_value.to_owned());
+            }
+            if trimmed.len() > max_bytes || trimmed.chars().count() > max_chars {
+                return Err(());
+            }
+            if trimmed
+                .chars()
+                .any(|c| c == '\0' || (c.is_control() && !(allow_newlines && c == '\n')))
+            {
+                return Err(());
+            }
+            Ok(trimmed.to_owned())
+        }
+        Some(_) => Err(()),
+    }
+}
+fn fill_random_bytes(out: &mut [u8; 16]) {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut urandom) = std::fs::File::open("/dev/urandom")
+            && urandom.read_exact(out).is_ok()
+        {
+            return;
+        }
+    }
+    use std::{
+        collections::hash_map::RandomState,
+        hash::BuildHasher,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let seq = FALLBACK_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let hi = RandomState::new().hash_one((seq, nanos, 1u8));
+    let lo = RandomState::new().hash_one((seq, nanos, 2u8));
+    out[..8].copy_from_slice(&hi.to_be_bytes());
+    out[8..].copy_from_slice(&lo.to_be_bytes());
+}
+
+fn generate_uuid_v4() -> String {
+    let mut b = [0u8; 16];
+    fill_random_bytes(&mut b);
+    // RFC 4122 version 4, variant 1.
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
 impl Drop for LinuxBackend {
     fn drop(&mut self) {
         let _ = self.send("STOP");
@@ -1503,5 +1760,279 @@ mod tests {
                 "missing JVM UTF-8 flag {required} in {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn control_socket_allowlist_covers_section_info_and_bulletin_settings_only() {
+        for allowed in [
+            "sendBulletin",
+            "removeBulletin",
+            "sendSectionInfo",
+            "sendBulletinSettings",
+            "bulletinStatus",
+            "healthStatus",
+            "pullHealth",
+        ] {
+            assert!(
+                is_control_socket_method(allowed),
+                "{allowed} must be allowed on control socket"
+            );
+        }
+        for rejected in [
+            "pair",
+            "scan",
+            "submitPin",
+            "stop",
+            "unpairWatch",
+            "setWatchSetting",
+            "sendNotification",
+            "installSoftwareUpdate",
+            "backfillHealthHistory",
+        ] {
+            assert!(
+                !is_control_socket_method(rejected),
+                "{rejected} must stay FFI-only"
+            );
+        }
+    }
+
+    #[test]
+    fn send_section_info_and_bulletin_settings_validate_and_dispatch_stdin() {
+        let mut idle = LinuxBackend::new();
+        assert_eq!(
+            idle.command(json!({"method":"sendSectionInfo","payloadBase64":"AAEC"}))["status"],
+            "WATCH_NOT_READY"
+        );
+        assert_eq!(
+            idle.command(json!({"method":"sendBulletinSettings","type":20,"payloadBase64":"AAEC"}))["status"],
+            "WATCH_NOT_READY"
+        );
+
+        let out_file = std::env::temp_dir().join(format!(
+            "watch-phase6-bulletin-cmd-{}.txt",
+            std::process::id()
+        ));
+        let mut backend = with_child(Command::new("/bin/sh").args([
+            "-c",
+            &format!("cat > \"{}\"", out_file.display()),
+        ]));
+
+        let oversized_section = crate::b64::encode(&vec![0xAB; SET_SECTION_INFO_MAX_BYTES + 1]);
+        let oversized_settings = crate::b64::encode(&vec![0xCD; BULLETIN_SETTINGS_MAX_BYTES + 1]);
+
+        for bad_section in [
+            json!({"method":"sendSectionInfo"}),
+            json!({"method":"sendSectionInfo","payloadBase64":""}),
+            json!({"method":"sendSectionInfo","payloadBase64":"not-valid-b64!"}),
+            json!({"method":"sendSectionInfo","payloadBase64":"AA\nSTOP"}),
+            json!({"method":"sendSectionInfo","payloadBase64":oversized_section}),
+            json!({"method":"sendSectionInfo","payloadBase64":"AAEC","payload":"AQID"}),
+        ] {
+            assert_eq!(
+                backend.command(bad_section)["status"],
+                "INVALID_REQUEST"
+            );
+        }
+
+        for bad_settings in [
+            json!({"method":"sendBulletinSettings","payloadBase64":"AAEC"}),
+            json!({"method":"sendBulletinSettings","type":13,"payloadBase64":"AAEC"}),
+            json!({"method":"sendBulletinSettings","type":18,"payloadBase64":"AAEC"}),
+            json!({"method":"sendBulletinSettings","type":24,"payloadBase64":"AAEC"}),
+            json!({"method":"sendBulletinSettings","type":"20","payloadBase64":"AAEC"}),
+            json!({"method":"sendBulletinSettings","type":-1,"payloadBase64":"AAEC"}),
+            json!({"method":"sendBulletinSettings","type":20,"payloadBase64":""}),
+            json!({"method":"sendBulletinSettings","type":20,"payloadBase64":"!!!="}),
+            json!({"method":"sendBulletinSettings","type":20,"payloadBase64":oversized_settings}),
+        ] {
+            assert_eq!(
+                backend.command(bad_settings)["status"],
+                "INVALID_REQUEST"
+            );
+        }
+
+        assert_eq!(
+            backend.command(json!({"method":"sendSectionInfo","payloadBase64":"AAEC"}))["status"],
+            "QUEUED"
+        );
+        assert_eq!(
+            backend.command(json!({"method":"sendSectionInfo","payload":"AQID"}))["status"],
+            "QUEUED"
+        );
+        for proto_type in 19..=23 {
+            assert_eq!(
+                backend.command(json!({
+                    "method":"sendBulletinSettings",
+                    "type": proto_type,
+                    "payloadBase64":"AAEC"
+                }))["status"],
+                "QUEUED"
+            );
+        }
+
+        backend.input = None;
+        let _ = crate::worker::finish_child(
+            &mut backend.child.take().unwrap(),
+            Duration::from_secs(2),
+        );
+        let recorded = std::fs::read_to_string(&out_file).unwrap();
+        let _ = std::fs::remove_file(&out_file);
+        assert!(recorded.contains("SEND_SECTION_INFO:AAEC\n"));
+        assert!(recorded.contains("SEND_SECTION_INFO:AQID\n"));
+        for proto_type in 19..=23 {
+            assert!(recorded.contains(&format!("SEND_BULLETIN_SETTINGS:{proto_type}:AAEC\n")));
+        }
+    }
+
+    #[test]
+    fn desktop_watch_notification_settings_test_notification_and_diagnostics_roundtrip() {
+        let out_file = std::env::temp_dir().join(format!(
+            "watch-phase6-notif-ui-{}.txt",
+            std::process::id()
+        ));
+        let mut backend = with_child(Command::new("/bin/sh").args([
+            "-c",
+            &format!("cat > \"{}\"", out_file.display()),
+        ]));
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        {
+            let mut state = backend.state.lock().unwrap();
+            state.transport_epoch = Some(epoch.into());
+            state.observe(
+                r#"DESKTOP_WATCH_SETTINGS_V1:{"NOTIFICATION_INDICATOR":{"value":false,"observedAt":1750000001000},"NOTIFICATION_SHOW_PREVIEWS":{"value":true,"observedAt":1750000001001},"NOTIFICATION_PRIVACY":{"value":true,"observedAt":1750000001002},"COVER_TO_MUTE":{"value":false,"observedAt":1750000001003}}"#,
+            );
+            state.observe(
+                r#"DESKTOP_BULLETIN_ACTION_V1:{"kind":"LIGHTS_OBSERVED","sectionId":"com.whatsapp","publisherId":"11111111-2222-4333-8444-555555555555","didPlay":true,"timestampMs":1750000002000}"#,
+            );
+            state.observe(
+                r#"DESKTOP_NOTIFICATION_DIAGNOSTICS_V1:{"lastLightsObservedMs":1750000002000,"lastLightsPlayed":true,"entries":[{"timestampMs":1750000002000,"sectionId":"com.whatsapp","kind":"LIGHTS_PLAYED","detailCode":"lights_played"}]}"#,
+            );
+            state.observe(
+                r#"DESKTOP_BULLETIN_SETTINGS_V1:{"kind":"SET_ALERT_LEVEL","sectionId":"com.whatsapp","alertLevel":1,"mirror":false,"timestampMs":1750000003000}"#,
+            );
+        }
+
+        let snap = backend.command(json!({"method":"snapshot"}));
+        assert!(snap["capabilities"]["features"]["watchNotifications"].is_boolean());
+        assert_eq!(snap["watchSetting_NOTIFICATION_INDICATOR"], false);
+        assert_eq!(snap["watchSetting_NOTIFICATION_SHOW_PREVIEWS"], true);
+        assert_eq!(snap["watchSetting_NOTIFICATION_PRIVACY"], true);
+        assert_eq!(snap["watchSetting_COVER_TO_MUTE"], false);
+        assert_eq!(snap["lastLightsObservedMs"], 1750000002000_i64);
+        assert_eq!(snap["lastLightsPlayed"], true);
+
+        let status = backend.command(json!({"method":"bulletinStatus"}));
+        assert_eq!(status["status"], "OK");
+        assert_eq!(status["watchReady"], true);
+        assert_eq!(status["lastLightsObservedMs"], 1750000002000_i64);
+        assert_eq!(status["lastLightsPlayed"], true);
+        assert_eq!(status["diagnostics"][0]["kind"], "LIGHTS_PLAYED");
+        assert_eq!(status["recentActions"][0]["kind"], "LIGHTS_OBSERVED");
+        assert!(status["recentActions"][0].get("publisherId").is_none());
+        assert_eq!(status["recentSettings"][0]["kind"], "SET_ALERT_LEVEL");
+
+        let diag = backend.command(json!({"method":"notificationDiagnostics"}));
+        assert_eq!(diag["status"], "OK");
+        assert_eq!(diag["lastLightsObservedMs"], 1750000002000_i64);
+        assert_eq!(diag["lastLightsPlayed"], true);
+        assert_eq!(diag["entries"][0]["sectionId"], "com.whatsapp");
+
+        for setting in [
+            "NOTIFICATION_INDICATOR",
+            "NOTIFICATION_SHOW_PREVIEWS",
+            "NOTIFICATION_PRIVACY",
+            "COVER_TO_MUTE",
+        ] {
+            assert_eq!(
+                backend.command(json!({
+                    "method":"setWatchSetting",
+                    "setting": setting,
+                    "value": false
+                }))["status"],
+                "QUEUED"
+            );
+        }
+
+        // sendNotification must require an active transport_epoch even when ready is true.
+        {
+            backend.state.lock().unwrap().transport_epoch = None;
+        }
+        assert_eq!(
+            backend.command(json!({
+                "method":"sendNotification",
+                "title":"No Epoch",
+                "message":"Must fail closed"
+            }))["status"],
+            "UNAVAILABLE"
+        );
+        {
+            backend.state.lock().unwrap().transport_epoch = Some(epoch.into());
+        }
+
+        // Reject malformed sendNotification arguments.
+        assert_eq!(
+            backend.command(json!({"method":"sendNotification","sectionId":"bad section!"}))["status"],
+            "REJECTED"
+        );
+        assert_eq!(
+            backend.command(json!({"method":"sendNotification","title":123}))["status"],
+            "REJECTED"
+        );
+        let send_receipt = backend.command(json!({
+            "method":"sendNotification",
+            "title":"Desktop Ping",
+            "message":"Hello Watch",
+            "sectionId":"com.example.desktop",
+            "sectionDisplayName":"Desktop"
+        }));
+        assert_eq!(send_receipt["status"], "QUEUED");
+        let req_id = send_receipt["requestId"]
+            .as_str()
+            .expect("sendNotification must return a UUID v4 requestId")
+            .to_owned();
+        assert!(token(&req_id), "requestId must be a valid UUID: {req_id}");
+        assert_eq!(req_id, req_id.to_ascii_lowercase());
+        assert_eq!(&req_id[14..15], "4");
+        assert!(matches!(req_id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+
+        // Simulate projected DESKTOP_OPERATION_STATUS_V1 and verify snapshot() exposes it.
+        {
+            let mut state = backend.state.lock().unwrap();
+            state.observe(&format!(
+                r#"DESKTOP_OPERATION_STATUS_V1:{{"requestId":"{req_id}","status":"APP_ACK_RECEIVED"}}"#
+            ));
+        }
+        let op_snap = backend.command(json!({"method":"snapshot"}));
+        let ops = op_snap["operationStatuses"].as_array().unwrap();
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0]["seq"], 1);
+        assert_eq!(ops[0]["requestId"], req_id);
+        assert_eq!(ops[0]["status"], "APP_ACK_RECEIVED");
+
+        backend.input = None;
+        let _ = crate::worker::finish_child(
+            &mut backend.child.take().unwrap(),
+            Duration::from_secs(2),
+        );
+        let recorded = std::fs::read_to_string(&out_file).unwrap();
+        let _ = std::fs::remove_file(&out_file);
+        for setting in [
+            "NOTIFICATION_INDICATOR",
+            "NOTIFICATION_SHOW_PREVIEWS",
+            "NOTIFICATION_PRIVACY",
+            "COVER_TO_MUTE",
+        ] {
+            assert!(recorded.contains(&format!(
+                "DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:{setting}:false"
+            )));
+        }
+        let expected_test_line = format!(
+            "DESKTOP_COMMAND_V1:{epoch}:{req_id}:SEND_TEST_BULLETIN:{}:{}:{}:{}",
+            crate::b64::encode(b"com.example.desktop"),
+            crate::b64::encode(b"Desktop"),
+            crate::b64::encode(b"Desktop Ping"),
+            crate::b64::encode(b"Hello Watch"),
+        );
+        assert!(recorded.contains(&expected_test_line));
     }
 }

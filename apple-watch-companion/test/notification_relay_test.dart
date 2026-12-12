@@ -154,6 +154,28 @@ void main() {
     'Missing permission or Watch connection cannot manufacture ready state',
     () {
       expect(NotificationRelayState.fromBridge({}).available, isFalse);
+      // Desktop observation without Android listener booleans keeps available=false
+      // while preserving Watch notification preferences, connected, and lights telemetry.
+      final desktopOnly = NotificationRelayState.fromBridge({
+        'bridgeAvailable': true,
+        'connected': true,
+        'watchNotificationIndicator': false,
+        'watchShowSummaryWhenLocked': false,
+        'watchTapToShowFullNotification': true,
+        'watchCoverToMute': false,
+        'lastLightsObservedMs': 1791253000999,
+        'lastLightsPlayed': false,
+      });
+      expect(desktopOnly.available, isFalse);
+      expect(desktopOnly.ready, isFalse);
+      expect(desktopOnly.connected, isTrue);
+      expect(desktopOnly.watchPreferences.known, isTrue);
+      expect(desktopOnly.watchPreferences.indicator, isFalse);
+      expect(desktopOnly.watchPreferences.showSummaryWhenLocked, isFalse);
+      expect(desktopOnly.watchPreferences.tapToShowFullNotification, isTrue);
+      expect(desktopOnly.watchPreferences.coverToMute, isFalse);
+      expect(desktopOnly.lastLightsObservedMs, 1791253000999);
+      expect(desktopOnly.lastLightsPlayed, isFalse);
       expect(
         NotificationRelayState.fromBridge(snapshot(access: false)).ready,
         isFalse,

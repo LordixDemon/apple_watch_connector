@@ -20,6 +20,7 @@ final class WatchFeatures {
   bool get telemetry => supports('telemetry');
   bool get phoneFind => supports('phoneFind');
   bool get notifications => supports('notificationRelay');
+  bool get watchNotifications => supports('watchNotifications');
   bool get softwareUpdates => supports('softwareUpdates');
   bool get health => supports('health');
   bool get appManagement => supports('appManagement');
@@ -34,6 +35,19 @@ final class WatchFeatures {
 
   @override
   int get hashCode => Object.hash(known, Object.hashAllUnordered(_available));
+
+  bool supportsCommand(String method, [Map<String, dynamic>? arguments]) {
+    if (!known) return true;
+    if (method == 'setNotificationRelay' &&
+        arguments?['mode'] == 'watchNotificationSetting') {
+      return supports('notificationRelay') || supports('watchSettings');
+    }
+    if (method == 'sendNotification' || method == 'notificationDiagnostics') {
+      return supports('notificationRelay') || supports('watchNotifications');
+    }
+    final feature = featureForCommand(method);
+    return feature == null || supports(feature);
+  }
 
   static String? featureForCommand(String method) => switch (method) {
     'setActiveFace' ||

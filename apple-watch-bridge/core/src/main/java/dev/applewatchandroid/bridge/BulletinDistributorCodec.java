@@ -69,7 +69,13 @@ public final class BulletinDistributorCodec {
     public static final int CRITICAL_ALERT_ON = 2;
 
     public static final String SETTINGS_COMMAND_PREFIX = "SEND_BULLETIN_SETTINGS:";
+    public static final String TEST_BULLETIN_COMMAND_PREFIX = "SEND_TEST_BULLETIN:";
     private static final int MAX_SETTINGS_COMMAND_BASE64_CHARS = 8_192;
+    private static final int MAX_TEST_BULLETIN_COMMAND_CHARS = 8_192;
+    private static final java.util.regex.Pattern STRICT_BASE64 =
+            java.util.regex.Pattern.compile("[A-Za-z0-9+/]+={0,2}");
+    private static final java.util.regex.Pattern SAFE_TEST_SECTION_ID =
+            java.util.regex.Pattern.compile("[A-Za-z0-9._-]{1,256}");
 
     private static final int WIRE_VARINT = 0;
     private static final int WIRE_FIXED64 = 1;
@@ -2164,6 +2170,77 @@ public final class BulletinDistributorCodec {
             return new ParsedSettingsCommand(type, decoded);
         } finally {
             if (decoded != null) Arrays.fill(decoded, (byte) 0);
+        }
+    }
+
+    /**
+     * Validated fields decoded from a {@code SEND_TEST_BULLETIN:<b64>:<b64>:<b64>:<b64>} command.
+     */
+    public record ParsedTestBulletinCommand(
+            String sectionId,
+            String sectionDisplayName,
+            String title,
+            String body) {}
+
+    /**
+     * Parses and fail-closed validates a {@code SEND_TEST_BULLETIN:<b64>:<b64>:<b64>:<b64>} command.
+     */
+    public static ParsedTestBulletinCommand parseTestBulletinCommand(String command) {
+        if (command == null || !command.startsWith(TEST_BULLETIN_COMMAND_PREFIX)
+                || command.length() > MAX_TEST_BULLETIN_COMMAND_CHARS
+                || command.indexOf('\n') >= 0 || command.indexOf('\r') >= 0 || command.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Invalid test bulletin command");
+        }
+        String rest = command.substring(TEST_BULLETIN_COMMAND_PREFIX.length());
+        String[] parts = rest.split(":", -1);
+        if (parts.length != 4) {
+            throw new IllegalArgumentException("Malformed test bulletin command");
+        }
+        String sectionId = decodeStrictBase64Utf8(parts[0], 256, 256, false);
+        if (!SAFE_TEST_SECTION_ID.matcher(sectionId).matches()) {
+            throw new IllegalArgumentException("Invalid test bulletin sectionId");
+        }
+        String sectionDisplayName = decodeStrictBase64Utf8(parts[1], 512, 256, false);
+        String title = decodeStrictBase64Utf8(parts[2], 1_024, 512, false);
+        String body = decodeStrictBase64Utf8(parts[3], 4_096, 2_048, true);
+        if (sectionDisplayName.isBlank() || title.isBlank() || body.isBlank()) {
+            throw new IllegalArgumentException("Empty test bulletin field");
+        }
+        return new ParsedTestBulletinCommand(sectionId, sectionDisplayName, title, body);
+    }
+
+    private static String decodeStrictBase64Utf8(
+            String encoded, int maxBytes, int maxChars, boolean allowNewlines) {
+        int maxB64 = ((maxBytes + 2) / 3) * 4;
+        if (encoded == null || encoded.isEmpty() || encoded.length() > maxB64
+                || (encoded.length() % 4) != 0
+                || !STRICT_BASE64.matcher(encoded).matches()) {
+            throw new IllegalArgumentException("Malformed base64 command field");
+        }
+        byte[] bytes = java.util.Base64.getDecoder().decode(encoded);
+        try {
+            if (bytes.length == 0 || bytes.length > maxBytes) {
+                throw new IllegalArgumentException("Decoded field size out of bounds");
+            }
+            String value = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+            if (value.length() > maxChars) {
+                throw new IllegalArgumentException("Field exceeds character limit");
+            }
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (c == '\0' || (Character.isISOControl(c) && !(allowNewlines && c == '\n'))) {
+                    throw new IllegalArgumentException("Invalid control character in field");
+                }
+            }
+            return value;
+        } catch (CharacterCodingException invalid) {
+            throw new IllegalArgumentException("Invalid UTF-8", invalid);
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
         }
     }
 

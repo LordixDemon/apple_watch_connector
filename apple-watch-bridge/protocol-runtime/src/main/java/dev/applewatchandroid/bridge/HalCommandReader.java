@@ -9,10 +9,20 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import static dev.applewatchandroid.bridge.ProtocolHost.*;
 
 /** Root stdin framing and command dispatch; never owns the HCI HAL. */
 final class HalCommandReader {
+    private static final String SEND_BULLETIN_PREFIX = "SEND_BULLETIN:";
+    private static final String REMOVE_BULLETIN_PREFIX = "REMOVE_BULLETIN:";
+    private static final String SEND_SECTION_INFO_PREFIX = "SEND_SECTION_INFO:";
+    private static final int MAX_BULLETIN_BASE64_CHARS = 180_000;
+    private static final int MAX_BULLETIN_PAYLOAD_BYTES = 135_000;
+    private static final int MAX_REMOVE_BULLETIN_BASE64_CHARS = 8_192;
+    private static final int MAX_SECTION_INFO_BASE64_CHARS =
+            ((BulletinDistributorCodec.SetSectionInfoRequest.MAX_BYTES + 2) / 3) * 4;
+    private static final Pattern STRICT_BASE64 = Pattern.compile("[A-Za-z0-9+/]+={0,2}");
     static void start(
             AtomicBoolean stopRequested,
             BlockingQueue<char[]> pinInputs,
@@ -152,25 +162,7 @@ final class HalCommandReader {
                         }
                         continue;
                     }
-                    if (line.startsWith("DESKTOP_COMMAND_V1:")) {
-                        try {
-                            String[] fields = line.substring("DESKTOP_COMMAND_V1:".length()).split(":", 2);
-                            if (fields.length != 2) throw new IllegalArgumentException();
-                            java.util.UUID epoch = java.util.UUID.fromString(fields[0]);
-                            if (!epoch.toString().equals(fields[0])) throw new IllegalArgumentException();
-                            String command = fields[1];
-                            boolean allowed = "REQUEST_DEVICE_ABOUT".equals(command)
-                                    || "PING_WATCH".equals(command);
-                            if (!allowed && command.startsWith(WatchSettingsCodec.COMMAND_PREFIX)) {
-                                WatchSettingsCodec.parseCommand(command);
-                                allowed = true;
-                            }
-                            if (!allowed) throw new IllegalArgumentException();
-                            queueStructuredRequest(new BridgeCommandCodec.Request(java.util.UUID.randomUUID(), epoch,
-                                    BridgeClock.elapsedRealtime() + 20_000, command), outboundAppMessages);
-                        } catch (IllegalArgumentException invalid) {
-                            log("DESKTOP command rejected: invalid session envelope.");
-                        }
+                    if (handleDesktopCommand(line, outboundAppMessages)) {
                         continue;
                     }
                     if (line.startsWith(BridgeCommandCodec.REQUEST_PREFIX)) {
@@ -413,55 +405,7 @@ final class HalCommandReader {
                         ProtocolHost.triggerHeartRateMeasurement();
                         continue;
                     }
-                    if (line.startsWith("SEND_BULLETIN:")) {
-                        byte[] payload = null;
-                        try {
-                            if (line.length() > 180_000) throw new IllegalArgumentException("Bulletin exceeds limit");
-                            payload = BridgeBase64.decode(
-                                    line.substring("SEND_BULLETIN:".length()).trim(),
-                                    BridgeBase64.NO_WRAP);
-                            boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
-                                    IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
-                                    BulletinDistributorCodec.TYPE_ADD_BULLETIN,
-                                    payload));
-                            log("COMMAND INPUT: SEND_BULLETIN queued=" + queued + " payloadLen=" + payload.length);
-                        } catch (Exception e) {
-                            log("COMMAND INPUT: invalid SEND_BULLETIN: " + e.getMessage());
-                        } finally { if (payload != null) Arrays.fill(payload, (byte) 0); }
-                        continue;
-                    }
-                    if (line.startsWith("REMOVE_BULLETIN:")) {
-                        byte[] payload = null;
-                        try {
-                            if (line.length() > 180_000) throw new IllegalArgumentException("Bulletin removal exceeds limit");
-                            payload = BridgeBase64.decode(
-                                    line.substring("REMOVE_BULLETIN:".length()).trim(),
-                                    BridgeBase64.NO_WRAP);
-                            BulletinDistributorCodec.RemoveBulletinRequest.decodeExact(payload);
-                            boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
-                                    IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
-                                    BulletinDistributorCodec.TYPE_REMOVE_BULLETIN,
-                                    payload));
-                            log("COMMAND INPUT: REMOVE_BULLETIN queued=" + queued + " payloadLen=" + payload.length);
-                        } catch (Exception e) {
-                            log("COMMAND INPUT: invalid REMOVE_BULLETIN: " + e.getMessage());
-                        } finally { if (payload != null) Arrays.fill(payload, (byte) 0); }
-                        continue;
-                    }
-                    if (line.startsWith(BulletinDistributorCodec.SETTINGS_COMMAND_PREFIX)) {
-                        byte[] payload = null;
-                        try (var parsed = BulletinDistributorCodec.parseSettingsCommand(line.trim())) {
-                            payload = parsed.payload();
-                            boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
-                                    IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
-                                    parsed.protobufType(),
-                                    payload));
-                            log("COMMAND INPUT: SEND_BULLETIN_SETTINGS queued=" + queued
-                                    + " type=" + parsed.protobufType() + " payloadLen=" + payload.length
-                                    + "; identifiers/content logged=false.");
-                        } catch (Exception e) {
-                            log("COMMAND INPUT: invalid SEND_BULLETIN_SETTINGS; identifiers/content logged=false.");
-                        } finally { if (payload != null) Arrays.fill(payload, (byte) 0); }
+                    if (handleBulletinCommand(line, outboundAppMessages)) {
                         continue;
                     }
                     if (line.startsWith("SEND_APP_DATA:")) {
@@ -603,5 +547,213 @@ final class HalCommandReader {
         }, "apple-watch-stop-reader");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /**
+     * Parses and enqueues structured {@code DESKTOP_COMMAND_V1:<epoch>:[<requestId>:]<command>}
+     * requests onto {@link ProtocolHost#queueStructuredRequest} so operational tracking and
+     * {@code BRIDGE_COMMAND_STATUS_V1:} receipts apply identically to Android Binder commands.
+     */
+    static boolean handleDesktopCommand(
+            String line,
+            BlockingQueue<OutboundAppMessage> outboundAppMessages) {
+        if (line == null || !line.startsWith("DESKTOP_COMMAND_V1:")) {
+            return false;
+        }
+        java.util.UUID epoch = null;
+        java.util.UUID explicitRequestId = null;
+        try {
+            if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException();
+            }
+            String[] fields = line.substring("DESKTOP_COMMAND_V1:".length()).split(":", 2);
+            if (fields.length != 2) throw new IllegalArgumentException();
+            epoch = java.util.UUID.fromString(fields[0]);
+            if (!epoch.toString().equals(fields[0])) {
+                epoch = null;
+                throw new IllegalArgumentException();
+            }
+            String rest = fields[1];
+            java.util.UUID requestId;
+            String command;
+            if (rest.length() > 37 && rest.charAt(36) == ':') {
+                String idText = rest.substring(0, 36);
+                requestId = java.util.UUID.fromString(idText);
+                if (!requestId.toString().equals(idText)) throw new IllegalArgumentException();
+                explicitRequestId = requestId;
+                command = rest.substring(37);
+            } else {
+                requestId = java.util.UUID.randomUUID();
+                command = rest;
+            }
+            boolean allowed = "REQUEST_DEVICE_ABOUT".equals(command)
+                    || "PING_WATCH".equals(command);
+            if (!allowed && command.startsWith(WatchSettingsCodec.COMMAND_PREFIX)) {
+                WatchSettingsCodec.parseCommand(command);
+                allowed = true;
+            }
+            if (!allowed && command.startsWith(BulletinDistributorCodec.TEST_BULLETIN_COMMAND_PREFIX)) {
+                BulletinDistributorCodec.parseTestBulletinCommand(command);
+                allowed = true;
+            }
+            if (!allowed) throw new IllegalArgumentException();
+            queueStructuredRequest(new BridgeCommandCodec.Request(requestId, epoch,
+                    BridgeClock.elapsedRealtime() + 20_000, command), outboundAppMessages);
+        } catch (IllegalArgumentException invalid) {
+            if (explicitRequestId != null && epoch != null) {
+                publishCommandStatus(new BridgeCommandCodec.Status(
+                        explicitRequestId, epoch, BridgeCommandCodec.Stage.REJECTED));
+            }
+            log("DESKTOP command rejected: invalid session envelope.");
+        }
+        return true;
+    }
+
+    /**
+     * Parses and enqueues raw stdin bulletin, removal, section-info, settings, and desktop
+     * test-bulletin commands. Fails closed on malformed/oversized input, wipes decoded bytes,
+     * and never logs notification text, display names, or raw identifiers.
+     */
+    static boolean handleBulletinCommand(
+            String line,
+            BlockingQueue<OutboundAppMessage> outboundAppMessages) {
+        if (line == null) {
+            return false;
+        }
+        if (line.startsWith(SEND_BULLETIN_PREFIX)) {
+            byte[] payload = null;
+            try {
+                payload = decodeStrictBase64(
+                        stripCommandPrefix(line, SEND_BULLETIN_PREFIX),
+                        MAX_BULLETIN_BASE64_CHARS,
+                        MAX_BULLETIN_PAYLOAD_BYTES);
+                BulletinDistributorCodec.BulletinRequest decoded =
+                        BulletinDistributorCodec.BulletinRequest.decode(payload);
+                if (decoded.bulletin == null) {
+                    throw new IllegalArgumentException("Missing bulletin payload");
+                }
+                boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
+                        IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_ADD_BULLETIN,
+                        payload));
+                log("COMMAND INPUT: SEND_BULLETIN queued=" + queued
+                        + " payloadLen=" + payload.length
+                        + "; identifiers/content logged=false.");
+            } catch (Exception e) {
+                log("COMMAND INPUT: invalid SEND_BULLETIN; identifiers/content logged=false.");
+            } finally {
+                if (payload != null) Arrays.fill(payload, (byte) 0);
+            }
+            return true;
+        }
+        if (line.startsWith(REMOVE_BULLETIN_PREFIX)) {
+            byte[] payload = null;
+            try {
+                payload = decodeStrictBase64(
+                        stripCommandPrefix(line, REMOVE_BULLETIN_PREFIX),
+                        MAX_REMOVE_BULLETIN_BASE64_CHARS,
+                        4_096);
+                BulletinDistributorCodec.RemoveBulletinRequest.decodeExact(payload);
+                boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
+                        IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_REMOVE_BULLETIN,
+                        payload));
+                log("COMMAND INPUT: REMOVE_BULLETIN queued=" + queued
+                        + " payloadLen=" + payload.length
+                        + "; identifiers/content logged=false.");
+            } catch (Exception e) {
+                log("COMMAND INPUT: invalid REMOVE_BULLETIN; identifiers/content logged=false.");
+            } finally {
+                if (payload != null) Arrays.fill(payload, (byte) 0);
+            }
+            return true;
+        }
+        if (line.startsWith(SEND_SECTION_INFO_PREFIX)) {
+            byte[] payload = null;
+            try {
+                payload = decodeStrictBase64(
+                        stripCommandPrefix(line, SEND_SECTION_INFO_PREFIX),
+                        MAX_SECTION_INFO_BASE64_CHARS,
+                        BulletinDistributorCodec.SetSectionInfoRequest.MAX_BYTES);
+                BulletinDistributorCodec.SetSectionInfoRequest.decodeExact(payload);
+                boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
+                        IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_SECTION_INFO,
+                        payload));
+                log("COMMAND INPUT: SEND_SECTION_INFO queued=" + queued
+                        + " payloadLen=" + payload.length
+                        + "; identifiers/content logged=false.");
+            } catch (Exception e) {
+                log("COMMAND INPUT: invalid SEND_SECTION_INFO; identifiers/content logged=false.");
+            } finally {
+                if (payload != null) Arrays.fill(payload, (byte) 0);
+            }
+            return true;
+        }
+        if (line.startsWith(BulletinDistributorCodec.SETTINGS_COMMAND_PREFIX)) {
+            byte[] payload = null;
+            try {
+                String rest = stripCommandPrefix(line, BulletinDistributorCodec.SETTINGS_COMMAND_PREFIX);
+                try (var parsed = BulletinDistributorCodec.parseSettingsCommand(
+                        BulletinDistributorCodec.SETTINGS_COMMAND_PREFIX + rest)) {
+                    payload = parsed.payload();
+                    boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
+                            IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                            parsed.protobufType(),
+                            payload));
+                    log("COMMAND INPUT: SEND_BULLETIN_SETTINGS queued=" + queued
+                            + " type=" + parsed.protobufType() + " payloadLen=" + payload.length
+                            + "; identifiers/content logged=false.");
+                }
+            } catch (Exception e) {
+                log("COMMAND INPUT: invalid SEND_BULLETIN_SETTINGS; identifiers/content logged=false.");
+            } finally {
+                if (payload != null) Arrays.fill(payload, (byte) 0);
+            }
+            return true;
+        }
+        if (line.startsWith(BulletinDistributorCodec.TEST_BULLETIN_COMMAND_PREFIX)) {
+            byte[] payload = null;
+            try {
+                String rest = stripCommandPrefix(line, BulletinDistributorCodec.TEST_BULLETIN_COMMAND_PREFIX);
+                var parsed = BulletinDistributorCodec.parseTestBulletinCommand(
+                        BulletinDistributorCodec.TEST_BULLETIN_COMMAND_PREFIX + rest);
+                payload = BridgeIpcDispatcher.getInstance().createBulletinPayload(
+                        parsed.title(), parsed.body(), parsed.sectionId(), parsed.sectionDisplayName(), true);
+                boolean queued = offerOutbound(outboundAppMessages, new OutboundAppMessage(
+                        IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_ADD_BULLETIN,
+                        payload));
+                log("COMMAND INPUT: SEND_TEST_BULLETIN queued=" + queued
+                        + " payloadLen=" + payload.length
+                        + "; identifiers/content logged=false.");
+            } catch (Exception e) {
+                log("COMMAND INPUT: invalid SEND_TEST_BULLETIN; identifiers/content logged=false.");
+            } finally {
+                if (payload != null) Arrays.fill(payload, (byte) 0);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static String stripCommandPrefix(String line, String prefix) {
+        if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException("Control character in command line");
+        }
+        return line.substring(prefix.length()).stripTrailing();
+    }
+
+    private static byte[] decodeStrictBase64(String encoded, int maxBase64Chars, int maxDecodedBytes) {
+        if (encoded == null || encoded.isEmpty() || encoded.length() > maxBase64Chars
+                || !STRICT_BASE64.matcher(encoded).matches()) {
+            throw new IllegalArgumentException("Malformed base64 command payload");
+        }
+        byte[] decoded = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
+        if (decoded.length == 0 || decoded.length > maxDecodedBytes) {
+            Arrays.fill(decoded, (byte) 0);
+            throw new IllegalArgumentException("Decoded payload size out of bounds");
+        }
+        return decoded;
     }
 }

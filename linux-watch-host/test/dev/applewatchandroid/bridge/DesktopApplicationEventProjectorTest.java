@@ -2,12 +2,16 @@ package dev.applewatchandroid.bridge;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
 
 /** Standalone regression tests for desktop application event projection. */
 public final class DesktopApplicationEventProjectorTest {
     public static void main(String[] args) throws Exception {
         testAboutProjectionAndSentinel();
-        testWatchSettingsProjection();
+        testWatchSettingsProjectionIncludingNotificationSettings();
+        testInboundBulletinActionProjectionsAndZeroPiiLeakage();
+        testInboundBulletinSettingsProjections();
         testUnrelatedAndMalformedPayloads();
         System.out.println("Desktop application event projector: PASS");
     }
@@ -51,7 +55,7 @@ public final class DesktopApplicationEventProjectorTest {
         }
     }
 
-    private static void testWatchSettingsProjection() {
+    private static void testWatchSettingsProjectionIncludingNotificationSettings() {
         DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
         long now = 1_750_000_000_000L;
         byte[] payload = WatchSettingsCodec.encode(
@@ -72,11 +76,378 @@ public final class DesktopApplicationEventProjectorTest {
         if (!duplicate.wireLines().isEmpty()) {
             throw new AssertionError("Expected duplicate setting observation to emit no wire lines");
         }
+        // All 4 Watch notification settings must project cleanly too.
+        for (WatchSettingsCodec.Setting setting : new WatchSettingsCodec.Setting[]{
+                WatchSettingsCodec.Setting.NOTIFICATION_INDICATOR,
+                WatchSettingsCodec.Setting.NOTIFICATION_SHOW_PREVIEWS,
+                WatchSettingsCodec.Setting.NOTIFICATION_PRIVACY,
+                WatchSettingsCodec.Setting.COVER_TO_MUTE}) {
+            byte[] notifPayload = WatchSettingsCodec.encode(new WatchSettingsCodec.Change(setting, false), now + 500L);
+            String notifEncoded = encodeFrame(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, false, notifPayload);
+            DesktopApplicationEventProjector.Result notifResult = projector.project(notifEncoded, now + 500L);
+            if (notifResult.wireLines().size() != 1
+                    || !notifResult.wireLines().get(0).contains("\"" + setting.name() + "\":{\"value\":false")) {
+                throw new AssertionError("Watch notification setting did not project: " + setting);
+            }
+        }
         projector.reset();
         DesktopApplicationEventProjector.Result afterReset = projector.project(encoded, now + 1000L);
         if (afterReset.wireLines().size() != 1) {
             throw new AssertionError("Expected setting observation after reset to emit wire line");
         }
+    }
+
+    private static void testInboundBulletinActionProjectionsAndZeroPiiLeakage() {
+        DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
+        UUID sessionId = UUID.fromString("aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa");
+        String pubUuid = "11111111-2222-4333-8444-555555555555";
+        String recUuid = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+        String replyTokenUuid = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+        String secretReplyText = "My top secret reply 987654";
+        long t0 = 1_750_000_010_000L;
+
+        // 1) DISMISS
+        byte[] dismissWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.DismissActionRequest(pubUuid, recUuid, "com.whatsapp").encode(),
+                sessionId, 1, true, 1);
+        var dismissRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_DISMISS_ACTION, false, dismissWire),
+                t0);
+        assertActionResult(dismissRes, "DISMISS", "com.whatsapp",
+                "DISMISSED_FROM_WATCH", "watch_dismiss", List.of(pubUuid, recUuid));
+
+        // 2) REPLY — reply text and raw IDs MUST NEVER appear in wireLines, diagnostics, or logSummary!
+        byte[] replyWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SupplementaryActionRequest(
+                        "com.whatsapp.reply.0", pubUuid, recUuid, "com.whatsapp", secretReplyText).encode(),
+                sessionId, 2, false, 0);
+        var replyRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, replyWire),
+                t0 + 1000L);
+        assertActionResult(replyRes, "REPLY", "com.whatsapp",
+                "REPLIED_FROM_WATCH", "watch_reply", List.of(secretReplyText, pubUuid, recUuid, "com.whatsapp.reply.0"));
+        if (!replyRes.wireLines().get(0).contains("\"hasReplyText\":true")
+                || replyRes.wireLines().get(0).contains(secretReplyText)) {
+            throw new AssertionError("REPLY wire event leaked reply text or omitted hasReplyText: "
+                    + replyRes.wireLines().get(0));
+        }
+
+        // 3) ACTION (supplementary non-reply button)
+        byte[] actionWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SupplementaryActionRequest(
+                        "com.whatsapp.act.mark_read", pubUuid, recUuid, "com.whatsapp", null).encode(),
+                sessionId, 3, false, 0);
+        var actionRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_SUPPLEMENTARY_ACTION, false, actionWire),
+                t0 + 2000L);
+        assertActionResult(actionRes, "ACTION", "com.whatsapp",
+                "ACTION_FROM_WATCH", "watch_action", List.of(pubUuid, recUuid, "com.whatsapp.act.mark_read"));
+
+        // 4) ACKNOWLEDGE
+        byte[] ackWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.AcknowledgeActionRequest(pubUuid, recUuid, "com.example.mail").encode(),
+                sessionId, 4, false, 0);
+        var ackRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_ACKNOWLEDGE_ACTION, false, ackWire),
+                t0 + 3000L);
+        assertActionResult(ackRes, "ACKNOWLEDGE", "com.example.mail",
+                "ACTION_FROM_WATCH", "watch_acknowledge", List.of(pubUuid, recUuid));
+
+        // 5) SNOOZE
+        byte[] snoozeWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SnoozeActionRequest(pubUuid, recUuid, "com.example.cal").encode(),
+                sessionId, 5, false, 0);
+        var snoozeRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_SNOOZE_ACTION, false, snoozeWire),
+                t0 + 4000L);
+        assertActionResult(snoozeRes, "SNOOZE", "com.example.cal",
+                "SNOOZED_FROM_WATCH", "watch_snooze", List.of(pubUuid, recUuid));
+
+        // 6) REMOVE_BULLETIN (Watch -> Phone type 10)
+        byte[] removeWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.RemoveBulletinRequest(pubUuid, recUuid, "com.whatsapp").encode(),
+                sessionId, 6, false, 0);
+        var removeRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_REMOVE_BULLETIN_FROM_WATCH, false, removeWire),
+                t0 + 5000L);
+        assertActionResult(removeRes, "REMOVE_BULLETIN", "com.whatsapp",
+                "DISMISSED_FROM_WATCH", "watch_remove", List.of(pubUuid, recUuid));
+
+        // 7) LIGHTS_OBSERVED (didPlay = true, then didPlay = false)
+        byte[] lightsPlayedWire = BulletinDistributorCodec.packWithTrailer(
+                encodeDidPlayLights(true, pubUuid, "com.whatsapp", replyTokenUuid),
+                sessionId, 7, false, 0);
+        var lightsPlayedRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_DID_PLAY_LIGHTS_AND_SIRENS, false, lightsPlayedWire),
+                t0 + 6000L);
+        assertActionResult(lightsPlayedRes, "LIGHTS_OBSERVED", "com.whatsapp",
+                "LIGHTS_PLAYED", "lights_played", List.of(pubUuid, replyTokenUuid));
+        if (!lightsPlayedRes.wireLines().get(0).contains("\"didPlay\":true")
+                || lightsPlayedRes.wireLines().get(0).contains(replyTokenUuid)
+                || projector.lastLightsObservedMs() != t0 + 6000L
+                || !Boolean.TRUE.equals(projector.lastLightsPlayed())) {
+            throw new AssertionError("LIGHTS_OBSERVED(true) state mismatch");
+        }
+
+        byte[] lightsSuppressedWire = BulletinDistributorCodec.packWithTrailer(
+                encodeDidPlayLights(false, pubUuid, "com.whatsapp", replyTokenUuid),
+                sessionId, 8, false, 0);
+        var lightsSuppressedRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_DID_PLAY_LIGHTS_AND_SIRENS, false, lightsSuppressedWire),
+                t0 + 7000L);
+        assertActionResult(lightsSuppressedRes, "LIGHTS_OBSERVED", "com.whatsapp",
+                "LIGHTS_SUPPRESSED", "lights_suppressed", List.of(pubUuid, replyTokenUuid));
+        if (!lightsSuppressedRes.wireLines().get(0).contains("\"didPlay\":false")
+                || projector.lastLightsObservedMs() != t0 + 7000L
+                || !Boolean.FALSE.equals(projector.lastLightsPlayed())) {
+            throw new AssertionError("LIGHTS_OBSERVED(false) state mismatch");
+        }
+
+        // 8) Non-package / UUID sectionId must be sanitized to "unknown" everywhere!
+        String rawUuidSection = "99999999-8888-4777-8666-555555555555";
+        byte[] unsafeSectionWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.DismissActionRequest(pubUuid, recUuid, rawUuidSection).encode(),
+                sessionId, 9, false, 0);
+        var unsafeSectionRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_DISMISS_ACTION, false, unsafeSectionWire),
+                t0 + 7500L);
+        assertActionResult(unsafeSectionRes, "DISMISS", "unknown",
+                "DISMISSED_FROM_WATCH", "watch_dismiss", List.of(pubUuid, recUuid, rawUuidSection));
+
+        if (projector.notificationDiagnosticsSnapshot().size() != 9) {
+            throw new AssertionError("Expected 9 diagnostic entries, got "
+                    + projector.notificationDiagnosticsSnapshot().size());
+        }
+
+        // Missing trailer must fail closed without adding diagnostics.
+        byte[] missingTrailer = new BulletinDistributorCodec.DismissActionRequest(pubUuid, recUuid, "com.whatsapp").encode();
+        var badRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_DISMISS_ACTION, false, missingTrailer),
+                t0 + 8000L);
+        if (!badRes.wireLines().isEmpty() || !badRes.logSummary().contains("rejected")) {
+            throw new AssertionError("Missing trailer action should have been rejected");
+        }
+        if (projector.notificationDiagnosticsSnapshot().size() != 9) {
+            throw new AssertionError("Rejected action mutated diagnostics");
+        }
+
+        // Reset clears diagnostics and lights telemetry.
+        projector.reset();
+        if (!projector.notificationDiagnosticsSnapshot().isEmpty()
+                || projector.lastLightsObservedMs() != 0L
+                || projector.lastLightsPlayed() != null) {
+            throw new AssertionError("reset() did not clear notification diagnostics state");
+        }
+    }
+
+    private static void testInboundBulletinSettingsProjections() {
+        DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
+        UUID sessionId = UUID.fromString("cccccccc-1111-4111-8111-cccccccccccc");
+        long t0 = 1_750_000_020_000L;
+
+        // 1) SET_SECTION_INFO_RESPONSE
+        byte[] respWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SetSectionInfoResponse().encode(), sessionId, 1, true, 1);
+        var respRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_SECTION_INFO, true, respWire),
+                t0);
+        assertSettingsWire(respRes, "SET_SECTION_INFO_RESPONSE", "\"timestampMs\":" + t0);
+
+        // 2) SET_SECTION_INFO (must not leak displayName)
+        byte[] infoWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SetSectionInfoRequest(
+                        new BulletinDistributorCodec.SectionInfo("com.whatsapp", "Private App Name", false, null)).encode(),
+                sessionId, 2, false, 0);
+        var infoRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_SECTION_INFO, false, infoWire),
+                t0 + 100L);
+        assertSettingsWire(infoRes, "SET_SECTION_INFO", "\"allowsNotifications\":false");
+        if (infoRes.wireLines().get(0).contains("Private App Name")
+                || infoRes.logSummary().contains("Private App Name")) {
+            throw new AssertionError("SET_SECTION_INFO leaked displayName");
+        }
+
+        // 3) REMOVE_SECTION
+        byte[] remWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.RemoveSectionRequest("com.legacy.app").encode(), sessionId, 3, false, 0);
+        var remRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_REMOVE_SECTION, false, remWire),
+                t0 + 200L);
+        assertSettingsWire(remRes, "REMOVE_SECTION", "\"sectionId\":\"com.legacy.app\"");
+
+        // 4) SET_ALERT_LEVEL
+        byte[] alertWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SetNotificationsAlertLevelRequest(
+                        BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER, "com.whatsapp", true).encode(),
+                sessionId, 4, false, 0);
+        var alertRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_ALERT_LEVEL, false, alertWire),
+                t0 + 300L);
+        assertSettingsWire(alertRes, "SET_ALERT_LEVEL", "\"alertLevel\":1,\"mirror\":true");
+
+        // 5) SET_GROUPING
+        byte[] groupWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SetNotificationsGroupingRequest(
+                        BulletinDistributorCodec.GROUPING_BY_APP, "com.whatsapp").encode(),
+                sessionId, 5, false, 0);
+        var groupRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_GROUPING, false, groupWire),
+                t0 + 400L);
+        assertSettingsWire(groupRes, "SET_GROUPING", "\"grouping\":1");
+
+        // 6) SET_SOUND
+        byte[] soundWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SetNotificationsSoundRequest(
+                        BulletinDistributorCodec.SOUND_OFF, "com.whatsapp").encode(),
+                sessionId, 6, false, 0);
+        var soundRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_SOUND, false, soundWire),
+                t0 + 500L);
+        assertSettingsWire(soundRes, "SET_SOUND", "\"sound\":0");
+
+        // 7) SET_CRITICAL_ALERT
+        byte[] criticalWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SetNotificationsCriticalAlertRequest(
+                        BulletinDistributorCodec.CRITICAL_ALERT_ON, "com.med.alert").encode(),
+                sessionId, 7, false, 0);
+        var criticalRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_CRITICAL_ALERT, false, criticalWire),
+                t0 + 600L);
+        assertSettingsWire(criticalRes, "SET_CRITICAL_ALERT", "\"criticalAlert\":2");
+
+        // 8) Non-package / UUID sectionId in settings MUST sanitize to "unknown" and never leak raw value.
+        String unsafeSettingsSection = "77777777-6666-4555-8444-333333333333";
+        byte[] unsafeSettingsWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.SetNotificationsGroupingRequest(
+                        BulletinDistributorCodec.GROUPING_OFF, unsafeSettingsSection).encode(),
+                sessionId, 8, false, 0);
+        var unsafeSettingsRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_GROUPING, false, unsafeSettingsWire),
+                t0 + 650L);
+        assertSettingsWire(unsafeSettingsRes, "SET_GROUPING", "\"sectionId\":\"unknown\"");
+        if (unsafeSettingsRes.wireLines().get(0).contains(unsafeSettingsSection)
+                || unsafeSettingsRes.logSummary().contains(unsafeSettingsSection)) {
+            throw new AssertionError("Raw UUID sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
+        }
+
+        String contactSection = "Alice Private Contact";
+        byte[] contactSettingsWire = BulletinDistributorCodec.packWithTrailer(
+                new BulletinDistributorCodec.RemoveSectionRequest(contactSection).encode(),
+                sessionId, 9, false, 0);
+        var contactSettingsRes = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_REMOVE_SECTION, false, contactSettingsWire),
+                t0 + 675L);
+        assertSettingsWire(contactSettingsRes, "REMOVE_SECTION", "\"sectionId\":\"unknown\"");
+        if (contactSettingsRes.wireLines().get(0).contains(contactSection)
+                || contactSettingsRes.logSummary().contains(contactSection)) {
+            throw new AssertionError("Unsanitized non-package sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
+        }
+
+        // Missing trailer must fail closed.
+        byte[] noTrailer = new BulletinDistributorCodec.RemoveSectionRequest("com.bad").encode();
+        var bad = projector.project(
+                encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
+                        BulletinDistributorCodec.TYPE_REMOVE_SECTION, false, noTrailer),
+                t0 + 700L);
+        if (!bad.wireLines().isEmpty() || !bad.logSummary().contains("rejected")) {
+            throw new AssertionError("Settings event without trailer was not rejected");
+        }
+    }
+
+    private static void assertActionResult(
+            DesktopApplicationEventProjector.Result res,
+            String expectedKind,
+            String expectedSection,
+            String expectedDiagKind,
+            String expectedDetailCode,
+            List<String> forbiddenEverywhere) {
+        if (res.wireLines().size() != 2) {
+            throw new AssertionError("Expected 2 wire lines for " + expectedKind + ", got " + res.wireLines());
+        }
+        String actionWire = res.wireLines().get(0);
+        String diagWire = res.wireLines().get(1);
+        if (!actionWire.startsWith(DesktopApplicationEventProjector.BULLETIN_ACTION_PREFIX + "{")
+                || !actionWire.contains("\"kind\":\"" + expectedKind + "\"")
+                || !actionWire.contains("\"sectionId\":\"" + expectedSection + "\"")) {
+            throw new AssertionError("Unexpected action wire JSON: " + actionWire);
+        }
+        for (String forbiddenKey : new String[]{"\"publisherId\"", "\"recordId\"", "\"actionId\""}) {
+            if (actionWire.contains(forbiddenKey)) {
+                throw new AssertionError("Forbidden identifier key " + forbiddenKey + " in action wire JSON: " + actionWire);
+            }
+        }
+        if (!diagWire.startsWith(DesktopApplicationEventProjector.NOTIFICATION_DIAGNOSTICS_PREFIX + "{")
+                || !diagWire.contains("\"kind\":\"" + expectedDiagKind + "\"")
+                || !diagWire.contains("\"detailCode\":\"" + expectedDetailCode + "\"")) {
+            throw new AssertionError("Unexpected diagnostics wire JSON: " + diagWire);
+        }
+        for (String forbidden : forbiddenEverywhere) {
+            if (actionWire.contains(forbidden)) {
+                throw new AssertionError("Forbidden value leaked into action wire line: " + forbidden);
+            }
+            if (res.logSummary().contains(forbidden)) {
+                throw new AssertionError("Forbidden value leaked into logSummary: " + forbidden);
+            }
+            if (diagWire.contains(forbidden)) {
+                throw new AssertionError("Forbidden value leaked into diagnostics wire line: " + forbidden);
+            }
+        }
+    }
+
+    private static void assertSettingsWire(
+            DesktopApplicationEventProjector.Result res,
+            String expectedKind,
+            String expectedFragment) {
+        if (res.wireLines().size() != 1) {
+            throw new AssertionError("Expected 1 wire line for " + expectedKind + ", got " + res.wireLines());
+        }
+        String wire = res.wireLines().get(0);
+        if (!wire.startsWith(DesktopApplicationEventProjector.BULLETIN_SETTINGS_PREFIX + "{")
+                || !wire.contains("\"kind\":\"" + expectedKind + "\"")
+                || !wire.contains(expectedFragment)) {
+            throw new AssertionError("Unexpected settings wire JSON: " + wire);
+        }
+        if (!res.logSummary().contains("DESKTOP BULLETIN SETTINGS RX: kind=" + expectedKind)
+                || !res.logSummary().contains("content/identifiers logged=false.")) {
+            throw new AssertionError("Unexpected settings log summary: " + res.logSummary());
+        }
+    }
+
+    private static byte[] encodeDidPlayLights(boolean didPlay, String pubMatchId, String sectionId, String replyToken) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVarint(out, 1 << 3);
+        writeVarint(out, didPlay ? 1L : 0L);
+        writeStringField(out, 2, pubMatchId);
+        writeStringField(out, 3, sectionId);
+        writeStringField(out, 5, replyToken);
+        return out.toByteArray();
+    }
+
+    private static void writeStringField(ByteArrayOutputStream out, int field, String value) {
+        if (value == null) return;
+        byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        writeVarint(out, (field << 3) | 2);
+        writeVarint(out, bytes.length);
+        out.write(bytes, 0, bytes.length);
     }
 
     private static void testUnrelatedAndMalformedPayloads() {

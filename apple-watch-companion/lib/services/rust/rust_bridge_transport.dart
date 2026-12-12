@@ -6,13 +6,47 @@ import 'rust_core_api.dart';
 /// Projects observed Rust facts into the same contract used by Android Binder.
 /// No native device UUID is a persisted pairing, and no BLE callback is IDS.
 final class RustBridgeTransport implements OwnedBridgeTransport {
+  static const Map<String, String> _watchNotificationSettingWireNames = {
+    'notificationIndicator': 'NOTIFICATION_INDICATOR',
+    'showSummaryWhenLocked': 'NOTIFICATION_SHOW_PREVIEWS',
+    'tapToShowFullNotification': 'NOTIFICATION_PRIVACY',
+    'coverToMute': 'COVER_TO_MUTE',
+  };
+  static final RegExp _sectionIdPattern = RegExp(r'^[A-Za-z0-9._-]{1,256}$');
+  static final RegExp _uuidPattern = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
+  static const Set<String> _validOperationStatuses = {
+    'HAL_ACCEPTED',
+    'IDS_QUEUED',
+    'APP_ACK_RECEIVED',
+    'APP_RESPONSE_RECEIVED',
+    'REJECTED',
+    'EXPIRED',
+    'FAILED',
+    'UNKNOWN',
+    'NATIVE_FACE_APPLIED',
+    'HAL_CONSUMED',
+  };
+  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
+  static final RegExp _multilineControlCharsPattern = RegExp(
+    r'[\x00-\x09\x0b-\x1f\x7f-\x9f]',
+  );
+  static const String _defaultTestSectionId =
+      'dev.applewatchandroid.companion.apple_watch_companion';
+  static const String _defaultTestSectionName = 'Watch Companion';
+  static const String _defaultTestTitle = 'Test Notification';
+  static const String _defaultTestMessage = 'Apple Watch Companion test alert';
+
   final CoreApi _api;
   late final StreamController<dynamic> _events;
   Timer? _poll;
   bool _closed = false;
   bool _hasPublished = false;
   bool _initialConnectionChecked = false;
+  bool _operationalIdsAvailable = false;
   int _epoch = -1;
+  int _lastOperationSeq = 0;
   final Map<String, String> _discoveredIds = {};
   Map<String, dynamic> _connection = const {};
   final Duration? pollInterval;
@@ -52,6 +86,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       final epoch = snapshot['epoch'] as int? ?? 0;
       if (epoch != _epoch) {
         _epoch = epoch;
+        _lastOperationSeq = 0;
       }
       final watches = <Map<String, dynamic>>[];
       Map? selected;
@@ -106,6 +141,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       final bluetoothLink =
           phase == 'BLUETOOTH_LINK' || snapshot['pairingStreamOpen'] == true;
       final pairing = capabilities['pairing'] == true;
+      _operationalIdsAvailable = capabilities['operationalIds'] == true;
       final pairId = snapshot['pairId'] as String? ?? '';
       if (!_initialConnectionChecked &&
           (capabilities['adapterSelection'] != true ||
@@ -281,8 +317,32 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           'watchSetting_INVERT_SCREEN_observedAt',
           'watchSetting_TIME_24_HOUR',
           'watchSetting_TIME_24_HOUR_observedAt',
+          'watchSetting_NOTIFICATION_INDICATOR',
+          'watchSetting_NOTIFICATION_INDICATOR_observedAt',
+          'watchSetting_NOTIFICATION_SHOW_PREVIEWS',
+          'watchSetting_NOTIFICATION_SHOW_PREVIEWS_observedAt',
+          'watchSetting_NOTIFICATION_PRIVACY',
+          'watchSetting_NOTIFICATION_PRIVACY_observedAt',
+          'watchSetting_COVER_TO_MUTE',
+          'watchSetting_COVER_TO_MUTE_observedAt',
         ])
           if (snapshot.containsKey(key)) key: snapshot[key],
+        if (snapshot['watchSetting_NOTIFICATION_INDICATOR'] is bool)
+          'watchNotificationIndicator':
+              snapshot['watchSetting_NOTIFICATION_INDICATOR'],
+        if (snapshot['watchSetting_NOTIFICATION_SHOW_PREVIEWS'] is bool)
+          'watchShowSummaryWhenLocked':
+              snapshot['watchSetting_NOTIFICATION_SHOW_PREVIEWS'],
+        if (snapshot['watchSetting_NOTIFICATION_PRIVACY'] is bool)
+          'watchTapToShowFullNotification':
+              snapshot['watchSetting_NOTIFICATION_PRIVACY'],
+        if (snapshot['watchSetting_COVER_TO_MUTE'] is bool)
+          'watchCoverToMute': snapshot['watchSetting_COVER_TO_MUTE'],
+        if (snapshot['lastLightsObservedMs'] is int &&
+            (snapshot['lastLightsObservedMs'] as int) > 0)
+          'lastLightsObservedMs': snapshot['lastLightsObservedMs'],
+        if (snapshot['lastLightsPlayed'] is bool)
+          'lastLightsPlayed': snapshot['lastLightsPlayed'],
         'operationalEligible':
             snapshot['operationalEligible'] == true && pairId.isNotEmpty,
         'activationConfirmed':
@@ -355,8 +415,34 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             '${snapshot['error'] as String? ?? ''}\n'
             '${snapshot['journal'] as String? ?? ''}',
       });
+      final rawOperations = snapshot['operationStatuses'];
+      if (rawOperations is List) {
+        for (final entry in rawOperations.take(64)) {
+          if (entry is! Map) continue;
+          final seq = entry['seq'];
+          final requestId = entry['requestId'];
+          final status = entry['status'];
+          if (seq is! int ||
+              seq <= _lastOperationSeq ||
+              requestId is! String ||
+              !_uuidPattern.hasMatch(requestId) ||
+              status is! String ||
+              !_validOperationStatuses.contains(status)) {
+            continue;
+          }
+          _lastOperationSeq = seq;
+          if (!_closed) {
+            _events.add({
+              'type': 'operation',
+              'data': {'requestId': requestId, 'status': status},
+            });
+          }
+        }
+      }
     } catch (error) {
       _discoveredIds.clear();
+      _operationalIdsAvailable = false;
+      _lastOperationSeq = 0;
       _publish({
         'bridgeAvailable': false,
         'identityKnown': false,
@@ -409,6 +495,24 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       }
     }
     return ids.isEmpty ? null : ids;
+  }
+
+  static String? _validatedNotificationField(
+    Object? raw, {
+    required String defaultValue,
+    required int maxChars,
+    bool allowNewlines = false,
+  }) {
+    if (raw == null) return defaultValue;
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return defaultValue;
+    if (trimmed.length > maxChars) return null;
+    final forbidden = allowNewlines
+        ? _multilineControlCharsPattern
+        : _controlCharsPattern;
+    if (forbidden.hasMatch(trimmed)) return null;
+    return trimmed;
   }
 
   @override
@@ -564,12 +668,77 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         }
         request = {'method': 'confirmSetup'};
       case 'setNotificationRelay':
+        if (arguments?['mode'] != 'watchNotificationSetting') {
+          // Android NotificationListenerService forwarding modes are Android-only.
+          return {'status': 'UNSUPPORTED_OPERATION'};
+        }
+        if (_connection['connected'] != true ||
+            (_connection['features'] as Map?)?['watchSettings'] != true) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        final wireSetting =
+            _watchNotificationSettingWireNames[arguments?['setting']];
+        final rawEnabled = arguments?['enabled'] ?? arguments?['value'];
+        if (wireSetting == null || rawEnabled is! bool) {
+          return {'status': 'REJECTED'};
+        }
+        request = {
+          'method': 'setWatchSetting',
+          'setting': wireSetting,
+          'value': rawEnabled,
+        };
+      case 'notificationDiagnostics':
+        if (!_watchNotificationsAvailable) {
+          return {'status': 'UNSUPPORTED_OPERATION'};
+        }
+        request = {'method': 'notificationDiagnostics'};
+      case 'sendNotification':
+        if (!_watchNotificationsAvailable) {
+          return {'status': 'UNSUPPORTED_OPERATION'};
+        }
+        if (_connection['connected'] != true) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        final sectionId = _validatedNotificationField(
+          arguments?['sectionId'],
+          defaultValue: _defaultTestSectionId,
+          maxChars: 256,
+        );
+        final sectionDisplayName = _validatedNotificationField(
+          arguments?['sectionDisplayName'],
+          defaultValue: _defaultTestSectionName,
+          maxChars: 256,
+        );
+        final title = _validatedNotificationField(
+          arguments?['title'],
+          defaultValue: _defaultTestTitle,
+          maxChars: 512,
+        );
+        final message = _validatedNotificationField(
+          arguments?['message'],
+          defaultValue: _defaultTestMessage,
+          maxChars: 2048,
+          allowNewlines: true,
+        );
+        if (sectionId == null ||
+            !_sectionIdPattern.hasMatch(sectionId) ||
+            sectionDisplayName == null ||
+            title == null ||
+            message == null) {
+          return {'status': 'REJECTED'};
+        }
+        request = {
+          'method': 'sendNotification',
+          'title': title,
+          'message': message,
+          'sectionId': sectionId,
+          'sectionDisplayName': sectionDisplayName,
+        };
       case 'listNotificationApps':
       case 'getNotificationAppIcons':
-      case 'notificationDiagnostics':
       case 'retryPendingNotifications':
-      case 'sendNotification':
-        // Desktop notification relay is implemented in a dedicated desktop phase.
+      case 'requestNotificationAccess':
+        // Android NotificationListenerService & app-icon catalog are Android-only.
         return {'status': 'UNSUPPORTED_OPERATION'};
       default:
         return {'status': 'UNSUPPORTED_OPERATION'};
@@ -580,6 +749,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       return result;
     } catch (error) {
       _discoveredIds.clear();
+      _operationalIdsAvailable = false;
+      _lastOperationSeq = 0;
       _publish({
         'bridgeAvailable': false,
         'identityKnown': false,
@@ -593,12 +764,18 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     }
   }
 
+  bool get _watchNotificationsAvailable =>
+      _operationalIdsAvailable &&
+      (_connection['features'] as Map?)?['watchNotifications'] == true;
+
   @override
   void dispose() {
     if (_closed) return;
     _closed = true;
     _poll?.cancel();
     _discoveredIds.clear();
+    _operationalIdsAvailable = false;
+    _lastOperationSeq = 0;
     _connection = const {};
     try {
       _api.command({'method': 'stop'});

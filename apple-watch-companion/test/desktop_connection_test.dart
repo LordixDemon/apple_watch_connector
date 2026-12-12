@@ -2,6 +2,8 @@ import 'package:apple_watch_companion/app/companion_app.dart';
 import 'package:apple_watch_companion/app/companion_scope.dart';
 import 'package:apple_watch_companion/models/watch_face.dart';
 import 'package:apple_watch_companion/providers/watch_connection_provider.dart';
+import 'package:apple_watch_companion/providers/watch_provider.dart';
+import 'package:apple_watch_companion/screens/my_watch/notifications_screen.dart';
 import 'package:apple_watch_companion/services/companion_backend.dart';
 import 'package:apple_watch_companion/services/companion_platform.dart';
 import 'package:apple_watch_companion/services/rust/rust_bridge_transport.dart';
@@ -36,10 +38,15 @@ class _Api implements CoreApi {
   };
   final calls = <Map<String, dynamic>>[];
   String? throwOn;
+  Map<String, dynamic>? Function(Map<String, dynamic> request)? handler;
   @override
   Map<String, dynamic> command(Map<String, dynamic> request) {
     calls.add(Map.of(request));
     if (request['method'] == throwOn) throw StateError('Native call failed');
+    if (handler != null) {
+      final handled = handler!(request);
+      if (handled != null) return handled;
+    }
     if (request['method'] == 'selectAdapter') {
       state['selectedAdapterId'] = request['id'];
       state['adapterSelectionStatus'] = 'READY';
@@ -857,6 +864,443 @@ void main() {
         ),
       );
       expect(button.onPressed, isNull);
+    },
+  );
+
+  test(
+    'Desktop RustBridgeTransport wires Watch notification settings, test notifications, and diagnostics while keeping Android-only relay unsupported',
+    () async {
+      // macOS / non-operational backend rejects sendNotification and notificationDiagnostics cleanly.
+      api.state['capabilities'] = {
+        'platform': 'macos',
+        'operationalIds': false,
+        'features': <String, bool>{},
+      };
+      await observe();
+      expect(await transport.invoke('sendNotification', {'title': 'Hi'}), {
+        'status': 'UNSUPPORTED_OPERATION',
+      });
+      expect(await transport.invoke('notificationDiagnostics'), {
+        'status': 'UNSUPPORTED_OPERATION',
+      });
+      expect(
+        await transport.invoke('setNotificationRelay', {
+          'mode': 'watchNotificationSetting',
+          'setting': 'coverToMute',
+          'enabled': false,
+        }),
+        {'status': 'UNAVAILABLE'},
+      );
+
+      // Linux / Windows operational backend while disconnected returns UNAVAILABLE for Watch commands.
+      api.state.addAll({
+        'phase': 'IDLE',
+        'watchReady': false,
+        'pairId': _token,
+        'capabilities': {
+          'platform': 'linux',
+          'operationalIds': true,
+          'features': {
+            'health': true,
+            'softwareUpdates': true,
+            'telemetry': true,
+            'watchSettings': true,
+            'watchNotifications': true,
+          },
+        },
+      });
+      await observe();
+      expect(await transport.invoke('sendNotification', {'title': 'Hi'}), {
+        'status': 'UNAVAILABLE',
+      });
+      expect(
+        await transport.invoke('setNotificationRelay', {
+          'mode': 'watchNotificationSetting',
+          'setting': 'notificationIndicator',
+          'enabled': false,
+        }),
+        {'status': 'UNAVAILABLE'},
+      );
+
+      // Connected operational Linux backend forwards all 4 Watch notification settings,
+      // test notifications, and notificationDiagnostics, while rejecting Android-only relay methods.
+      final observedEvents = <Map<String, dynamic>>[];
+      final sub = transport.events.listen((event) {
+        if (event is Map && event['type'] == 'connection') {
+          observedEvents.add(Map<String, dynamic>.from(event['data'] as Map));
+        }
+      });
+      addTearDown(sub.cancel);
+
+      api.state.addAll({
+        'phase': 'OPERATIONAL',
+        'watchReady': true,
+        'watchSetting_NOTIFICATION_INDICATOR': false,
+        'watchSetting_NOTIFICATION_INDICATOR_observedAt': 1750000001000,
+        'watchSetting_NOTIFICATION_SHOW_PREVIEWS': true,
+        'watchSetting_NOTIFICATION_SHOW_PREVIEWS_observedAt': 1750000001001,
+        'watchSetting_NOTIFICATION_PRIVACY': true,
+        'watchSetting_NOTIFICATION_PRIVACY_observedAt': 1750000001002,
+        'watchSetting_COVER_TO_MUTE': false,
+        'watchSetting_COVER_TO_MUTE_observedAt': 1750000001003,
+        'lastLightsObservedMs': 1750000002000,
+        'lastLightsPlayed': true,
+      });
+      await observe();
+      expect(observedEvents.last['watchNotificationIndicator'], isFalse);
+      expect(observedEvents.last['watchShowSummaryWhenLocked'], isTrue);
+      expect(observedEvents.last['watchTapToShowFullNotification'], isTrue);
+      expect(observedEvents.last['watchCoverToMute'], isFalse);
+      expect(observedEvents.last['lastLightsObservedMs'], 1750000002000);
+      expect(observedEvents.last['lastLightsPlayed'], isTrue);
+
+      const settingMap = {
+        'notificationIndicator': 'NOTIFICATION_INDICATOR',
+        'showSummaryWhenLocked': 'NOTIFICATION_SHOW_PREVIEWS',
+        'tapToShowFullNotification': 'NOTIFICATION_PRIVACY',
+        'coverToMute': 'COVER_TO_MUTE',
+      };
+      for (final entry in settingMap.entries) {
+        expect(
+          await transport.invoke('setNotificationRelay', {
+            'mode': 'watchNotificationSetting',
+            'setting': entry.key,
+            'enabled': false,
+          }),
+          {'status': 'QUEUED'},
+        );
+        expect(api.commands.last, {
+          'method': 'setWatchSetting',
+          'setting': entry.value,
+          'value': false,
+        });
+      }
+
+      // Reject unknown Watch notification setting or non-bool values.
+      expect(
+        await transport.invoke('setNotificationRelay', {
+          'mode': 'watchNotificationSetting',
+          'setting': 'unknownSetting',
+          'enabled': true,
+        }),
+        {'status': 'REJECTED'},
+      );
+      expect(
+        await transport.invoke('setNotificationRelay', {
+          'mode': 'watchNotificationSetting',
+          'setting': 'coverToMute',
+          'enabled': 'yes',
+        }),
+        {'status': 'REJECTED'},
+      );
+
+      // sendNotification forwards validated payload and rejects invalid fields.
+      expect(
+        await transport.invoke('sendNotification', {
+          'title': 'Desktop Test',
+          'message': 'Line 1\nLine 2',
+          'sectionId': 'com.example.desktop',
+          'sectionDisplayName': 'Desktop App',
+        }),
+        {'status': 'QUEUED'},
+      );
+      expect(api.commands.last, {
+        'method': 'sendNotification',
+        'title': 'Desktop Test',
+        'message': 'Line 1\nLine 2',
+        'sectionId': 'com.example.desktop',
+        'sectionDisplayName': 'Desktop App',
+      });
+      expect(
+        await transport.invoke('sendNotification', {
+          'sectionId': 'bad section!',
+        }),
+        {'status': 'REJECTED'},
+      );
+      expect(
+        await transport.invoke('sendNotification', {
+          'title': 'Bad\x00Title',
+        }),
+        {'status': 'REJECTED'},
+      );
+
+      // notificationDiagnostics reaches Rust backend cleanly.
+      expect(await transport.invoke('notificationDiagnostics'), {
+        'status': 'QUEUED',
+      });
+      expect(api.commands.last, {'method': 'notificationDiagnostics'});
+
+      // Android-only phone forwarding APIs stay UNSUPPORTED_OPERATION.
+      for (final androidOnly in const [
+        ('listNotificationApps', null),
+        ('getNotificationAppIcons', {'packages': ['com.whatsapp']}),
+        ('retryPendingNotifications', null),
+        ('requestNotificationAccess', null),
+        ('setNotificationRelay', {'value': true}),
+        ('setNotificationRelay', {'mode': 'screenOnMode', 'screenOnMode': 1}),
+        ('setNotificationRelay', {'mode': 'mirrorDnd', 'enabled': true}),
+        (
+          'setNotificationRelay',
+          {'mode': 'appConfig', 'packageName': 'com.whatsapp', 'alertLevel': 1},
+        ),
+      ]) {
+        expect(
+          await transport.invoke(androidOnly.$1, androidOnly.$2),
+          {'status': 'UNSUPPORTED_OPERATION'},
+          reason: '${androidOnly.$1} ${androidOnly.$2} must stay unsupported on desktop',
+        );
+      }
+    },
+  );
+
+  test(
+    'WatchBridgeService + BridgeCommands execute desktop Watch notifications, settings, diagnostics, and deduplicated live operationStream',
+    () async {
+      const reqId1 = '11111111-2222-4333-8444-555555555555';
+      const reqId2 = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      var nextReq = reqId1;
+
+      api.handler = (request) {
+        if (request['method'] == 'sendNotification') {
+          return {'status': 'QUEUED', 'requestId': nextReq};
+        }
+        if (request['method'] == 'notificationDiagnostics') {
+          return {
+            'status': 'OK',
+            'lastLightsObservedMs': 1750000002000,
+            'lastLightsPlayed': true,
+            'entries': [
+              {
+                'timestampMs': 1750000002000,
+                'sectionId': 'com.whatsapp',
+                'kind': 'LIGHTS_PLAYED',
+                'detailCode': 'lights_played',
+              },
+            ],
+          };
+        }
+        return null;
+      };
+
+      api.state.addAll({
+        'epoch': 1,
+        'phase': 'OPERATIONAL',
+        'watchReady': true,
+        'pairId': _token,
+        'capabilities': {
+          'platform': 'linux',
+          'operationalIds': true,
+          'features': {
+            'health': true,
+            'softwareUpdates': true,
+            'telemetry': true,
+            'watchSettings': true,
+            'watchNotifications': true,
+          },
+        },
+        'watchSetting_NOTIFICATION_INDICATOR': false,
+        'watchSetting_NOTIFICATION_INDICATOR_observedAt': 1750000001000,
+        'watchSetting_NOTIFICATION_SHOW_PREVIEWS': true,
+        'watchSetting_NOTIFICATION_SHOW_PREVIEWS_observedAt': 1750000001001,
+        'watchSetting_NOTIFICATION_PRIVACY': true,
+        'watchSetting_NOTIFICATION_PRIVACY_observedAt': 1750000001002,
+        'watchSetting_COVER_TO_MUTE': false,
+        'watchSetting_COVER_TO_MUTE_observedAt': 1750000001003,
+        'lastLightsObservedMs': 1750000002000,
+        'lastLightsPlayed': true,
+        'operationStatuses': <Map<String, dynamic>>[],
+      });
+      await observe();
+
+      // 1) bridge.notifications preserves Watch preferences & lights telemetry on Desktop while available == false.
+      expect(bridge.connectionState.features.watchNotifications, isTrue);
+      expect(bridge.connectionState.features.notifications, isFalse);
+      expect(bridge.notifications.available, isFalse);
+      expect(bridge.notifications.ready, isFalse);
+      expect(bridge.notifications.connected, isTrue);
+      expect(bridge.notifications.watchPreferences.known, isTrue);
+      expect(bridge.notifications.watchPreferences.indicator, isFalse);
+      expect(bridge.notifications.watchPreferences.showSummaryWhenLocked, isTrue);
+      expect(
+        bridge.notifications.watchPreferences.tapToShowFullNotification,
+        isTrue,
+      );
+      expect(bridge.notifications.watchPreferences.coverToMute, isFalse);
+      expect(bridge.notifications.lastLightsObservedMs, 1750000002000);
+      expect(bridge.notifications.lastLightsPlayed, isTrue);
+
+      // 2) Watch notification settings pass WatchBridgeService feature gate via watchSettings.
+      expect(
+        await bridge.setWatchNotificationSetting('coverToMute', true),
+        'QUEUED',
+      );
+      expect(api.commands.last, {
+        'method': 'setWatchSetting',
+        'setting': 'COVER_TO_MUTE',
+        'value': true,
+      });
+
+      // 3) Diagnostics pass WatchBridgeService feature gate via watchNotifications.
+      final diag = await bridge.loadNotificationDiagnostics();
+      expect(diag, isNotNull);
+      expect(diag!.lastLightsObservedMs, 1750000002000);
+      expect(diag.lastLightsPlayed, isTrue);
+      expect(diag.entries.single.sectionId, 'com.whatsapp');
+      expect(diag.entries.single.kind, 'LIGHTS_PLAYED');
+
+      // 4) queueNotificationTest + sendNotificationTest + live deduplicated operationStatusStream.
+      final ops = <Map<String, dynamic>>[];
+      final opSub = bridge.operationStatusStream.listen(ops.add);
+      addTearDown(opSub.cancel);
+
+      final receipt = await bridge.queueNotificationTest(
+        'Desktop Alert',
+        'Body from Desktop',
+      );
+      expect(receipt.status, 'QUEUED');
+      expect(receipt.requestId, reqId1);
+
+      api.state['operationStatuses'] = [
+        {'seq': 1, 'requestId': reqId1, 'status': 'HAL_ACCEPTED'},
+        {'seq': 2, 'requestId': reqId1, 'status': 'IDS_QUEUED'},
+        {'seq': 3, 'requestId': reqId1, 'status': 'APP_ACK_RECEIVED'},
+        // Malformed entries must be ignored fail-closed.
+        {'seq': 4, 'requestId': 'not-a-uuid', 'status': 'APP_ACK_RECEIVED'},
+        {'seq': 5, 'requestId': reqId1, 'status': 'BOGUS_STAGE'},
+      ];
+      await observe();
+      // Repeated snapshot poll must deduplicate seq <= 3 (no duplicate emissions).
+      await observe();
+
+      expect(ops, [
+        {'requestId': reqId1, 'status': 'HAL_ACCEPTED'},
+        {'requestId': reqId1, 'status': 'IDS_QUEUED'},
+        {'requestId': reqId1, 'status': 'APP_ACK_RECEIVED'},
+      ]);
+
+      nextReq = reqId2;
+      expect(
+        await bridge.sendNotificationTest('Second Alert', 'Hello again'),
+        isTrue,
+      );
+
+      // 5) Android-only NotificationListener commands are blocked at WatchBridgeService before hitting CoreApi.
+      final commandsBeforeAndroidOnly = api.commands.length;
+      expect(await bridge.listNotificationApps(), isNull);
+      expect((await bridge.getNotificationAppIcons(['com.whatsapp'])).ok, isFalse);
+      expect(await bridge.retryPendingNotifications(), 'UNSUPPORTED_OPERATION');
+      expect(await bridge.requestNotificationAccess(), isFalse);
+      expect(await bridge.setNotificationRelay(true), 'UNSUPPORTED_OPERATION');
+      expect(api.commands.length, commandsBeforeAndroidOnly);
+    },
+  );
+
+  testWidgets(
+    'Desktop NotificationsScreen hides Android forwarding controls, renders Watch settings & diagnostics, and updates LiveTestStatusDialog on APP_ACK_RECEIVED',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = SettingsStorage(await SharedPreferences.getInstance());
+      const reqId = '22222222-3333-4444-8555-666666666666';
+
+      api.handler = (request) {
+        if (request['method'] == 'sendNotification') {
+          return {'status': 'QUEUED', 'requestId': reqId};
+        }
+        if (request['method'] == 'notificationDiagnostics') {
+          return {
+            'status': 'OK',
+            'lastLightsObservedMs': 1750000002000,
+            'lastLightsPlayed': true,
+            'entries': [
+              {
+                'timestampMs': 1750000002000,
+                'sectionId': 'com.whatsapp',
+                'kind': 'LIGHTS_PLAYED',
+                'detailCode': 'lights_played',
+              },
+            ],
+          };
+        }
+        return null;
+      };
+
+      api.state.addAll({
+        'epoch': 1,
+        'phase': 'OPERATIONAL',
+        'watchReady': true,
+        'pairId': _token,
+        'capabilities': {
+          'platform': 'linux',
+          'operationalIds': true,
+          'features': {
+            'watchSettings': true,
+            'watchNotifications': true,
+          },
+        },
+        'watchSetting_NOTIFICATION_INDICATOR': false,
+        'watchSetting_NOTIFICATION_INDICATOR_observedAt': 1750000001000,
+        'watchSetting_NOTIFICATION_SHOW_PREVIEWS': true,
+        'watchSetting_NOTIFICATION_SHOW_PREVIEWS_observedAt': 1750000001001,
+        'watchSetting_NOTIFICATION_PRIVACY': true,
+        'watchSetting_NOTIFICATION_PRIVACY_observedAt': 1750000001002,
+        'watchSetting_COVER_TO_MUTE': false,
+        'watchSetting_COVER_TO_MUTE_observedAt': 1750000001003,
+        'lastLightsObservedMs': 1750000002000,
+        'lastLightsPlayed': true,
+      });
+
+      final provider = WatchProvider(storage: storage, bridge: bridge);
+      addTearDown(provider.dispose);
+
+      await tester.runAsync(observe);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<WatchProvider>.value(
+          value: provider,
+          child: const CupertinoApp(home: NotificationsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Android-only NotificationListener forwarding UI & catalog fetch must stay absent on Desktop.
+      expect(
+        api.commands.any((c) => c['method'] == 'listNotificationApps'),
+        isFalse,
+      );
+      expect(
+        find.text('Connect to an updated Android Bridge to configure forwarding.'),
+        findsNothing,
+      );
+      expect(find.text('Allow Notification Access'), findsNothing);
+      expect(find.text('Forward Phone Notifications'), findsNothing);
+
+      // Watch-native notification settings, test notification, and diagnostics are visible.
+      expect(find.text('Notification Indicator'), findsOneWidget);
+      expect(find.text('Cover to Mute'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Recent Delivery Diagnostics'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Send Test Notification'), findsOneWidget);
+      expect(find.text('Recent Delivery Diagnostics'), findsOneWidget);
+
+      // Tap Send Test Notification -> opens LiveTestStatusDialog in QUEUED -> transitions to APP_ACK_RECEIVED!
+      await tester.ensureVisible(find.text('Send Test Notification'));
+      await tester.tap(find.text('Send Test Notification'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('Notification Queued'), findsOneWidget);
+
+      api.state['operationStatuses'] = [
+        {'seq': 1, 'requestId': reqId, 'status': 'APP_ACK_RECEIVED'},
+      ];
+      await tester.runAsync(observe);
+      await tester.pumpAndSettle();
+      expect(find.text('Delivered to Apple Watch'), findsOneWidget);
+      expect(find.byType(CupertinoActivityIndicator), findsNothing);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
     },
   );
 }

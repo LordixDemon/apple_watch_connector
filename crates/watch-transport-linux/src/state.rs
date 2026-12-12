@@ -3,6 +3,65 @@ use serde_json::{Value, json};
 use std::{collections::VecDeque, time::Instant};
 
 const JOURNAL_MAX_LINES: usize = 200;
+const NOTIFICATION_EVENT_MAX_ITEMS: usize = 20;
+const OPERATION_STATUS_MAX_ITEMS: usize = 64;
+
+const OPERATION_STATUS_ALLOWLIST: [&str; 10] = [
+    "HAL_ACCEPTED",
+    "IDS_QUEUED",
+    "APP_ACK_RECEIVED",
+    "APP_RESPONSE_RECEIVED",
+    "REJECTED",
+    "EXPIRED",
+    "FAILED",
+    "UNKNOWN",
+    "NATIVE_FACE_APPLIED",
+    "HAL_CONSUMED",
+];
+
+pub(crate) const WATCH_SETTINGS: [&str; 7] = [
+    "RIGHT_WRIST",
+    "INVERT_SCREEN",
+    "TIME_24_HOUR",
+    "NOTIFICATION_INDICATOR",
+    "NOTIFICATION_SHOW_PREVIEWS",
+    "NOTIFICATION_PRIVACY",
+    "COVER_TO_MUTE",
+];
+
+const NOTIFICATION_DIAGNOSTIC_KINDS: [&str; 11] = [
+    "QUEUED",
+    "APP_ACK",
+    "LIGHTS_PLAYED",
+    "LIGHTS_SUPPRESSED",
+    "FAILED",
+    "EXPIRED",
+    "REJECTED",
+    "DISMISSED_FROM_WATCH",
+    "REPLIED_FROM_WATCH",
+    "ACTION_FROM_WATCH",
+    "SNOOZED_FROM_WATCH",
+];
+
+const BULLETIN_ACTION_KINDS: [&str; 7] = [
+    "DISMISS",
+    "REPLY",
+    "ACTION",
+    "ACKNOWLEDGE",
+    "SNOOZE",
+    "REMOVE_BULLETIN",
+    "LIGHTS_OBSERVED",
+];
+
+const BULLETIN_SETTINGS_KINDS: [&str; 7] = [
+    "SET_SECTION_INFO_RESPONSE",
+    "SET_SECTION_INFO",
+    "REMOVE_SECTION",
+    "SET_ALERT_LEVEL",
+    "SET_GROUPING",
+    "SET_SOUND",
+    "SET_CRITICAL_ALERT",
+];
 
 pub(crate) struct Device {
     pub(crate) value: Value,
@@ -33,6 +92,13 @@ pub(crate) struct State {
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) watch_settings: serde_json::Map<String, Value>,
+    pub(crate) notification_diagnostics: Vec<Value>,
+    pub(crate) last_lights_observed_ms: Option<i64>,
+    pub(crate) last_lights_played: Option<bool>,
+    pub(crate) recent_bulletin_actions: VecDeque<Value>,
+    pub(crate) recent_bulletin_settings: VecDeque<Value>,
+    pub(crate) next_operation_seq: u64,
+    pub(crate) operation_statuses: VecDeque<Value>,
     pub(crate) activation_challenge: Option<ActivationChallenge>,
     pub(crate) pending_initial_about_epoch: Option<String>,
     pub(crate) le_link_summary: Option<String>,
@@ -58,6 +124,13 @@ impl Default for State {
             update: None,
             about: None,
             watch_settings: serde_json::Map::new(),
+            notification_diagnostics: Vec::new(),
+            last_lights_observed_ms: None,
+            last_lights_played: None,
+            recent_bulletin_actions: VecDeque::new(),
+            recent_bulletin_settings: VecDeque::new(),
+            next_operation_seq: 1,
+            operation_statuses: VecDeque::new(),
             activation_challenge: None,
             pending_initial_about_epoch: None,
             le_link_summary: None,
@@ -176,7 +249,66 @@ fn discovered_v1_value(id: &str, name: &str, watch_os: &str, rssi: i16) -> Value
     })
 }
 
+fn sanitize_safe_section_id(raw: Option<&str>) -> String {
+    let Some(value) = raw else {
+        return "unknown".into();
+    };
+    if value == "unknown" {
+        return "unknown".into();
+    }
+    if value.is_empty() || value.len() > 256 || !value.contains('.') {
+        return "unknown".into();
+    }
+    if value.split('.').all(|segment| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }) {
+        value.to_owned()
+    } else {
+        "unknown".into()
+    }
+}
+
+fn sanitize_diagnostic_entry(row: &Value) -> Option<Value> {
+    let obj = row.as_object()?;
+    let timestamp_ms = obj
+        .get("timestampMs")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=8_640_000_000_000_000).contains(&v))?;
+    let kind = obj
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|k| NOTIFICATION_DIAGNOSTIC_KINDS.contains(k))?;
+    let detail_code = obj
+        .get("detailCode")
+        .and_then(Value::as_str)
+        .filter(|d| {
+            !d.is_empty()
+                && d.len() <= 32
+                && d.bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
+        })?;
+    let section_id = sanitize_safe_section_id(obj.get("sectionId").and_then(Value::as_str));
+    Some(json!({
+        "timestampMs": timestamp_ms,
+        "sectionId": section_id,
+        "kind": kind,
+        "detailCode": detail_code,
+    }))
+}
+
 impl State {
+    pub(crate) fn clear_notification_state(&mut self) {
+        self.notification_diagnostics.clear();
+        self.last_lights_observed_ms = None;
+        self.last_lights_played = None;
+        self.recent_bulletin_actions.clear();
+        self.recent_bulletin_settings.clear();
+        self.operation_statuses.clear();
+    }
+
     pub(crate) fn fail(&mut self, reason: impl Into<String>) {
         self.phase = "FAILED".into();
         self.error = Some(reason.into());
@@ -184,6 +316,7 @@ impl State {
         self.ids_ready = false;
         self.about = None;
         self.watch_settings.clear();
+        self.clear_notification_state();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
     }
@@ -194,6 +327,7 @@ impl State {
         self.ids_ready = false;
         self.about = None;
         self.watch_settings.clear();
+        self.clear_notification_state();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
     }
@@ -375,7 +509,7 @@ impl State {
                 && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
             {
                 let mut filtered = serde_json::Map::new();
-                for key in ["RIGHT_WRIST", "INVERT_SCREEN", "TIME_24_HOUR"] {
+                for key in WATCH_SETTINGS {
                     if let Some(entry) = map.get(key).and_then(Value::as_object)
                         && let Some(val) = entry.get("value").and_then(Value::as_bool)
                         && let Some(observed_at) = entry
@@ -390,6 +524,142 @@ impl State {
                     }
                 }
                 self.watch_settings = filtered;
+            }
+            return;
+        }
+        if let Some(json) = line.strip_prefix("DESKTOP_NOTIFICATION_DIAGNOSTICS_V1:") {
+            if json.len() <= 8192
+                && self.ready
+                && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
+            {
+                if let Some(ts) = map
+                    .get("lastLightsObservedMs")
+                    .and_then(Value::as_i64)
+                    .filter(|&v| v > 0 && v <= 8_640_000_000_000_000)
+                {
+                    self.last_lights_observed_ms = Some(ts);
+                }
+                if let Some(played) = map.get("lastLightsPlayed").and_then(Value::as_bool) {
+                    self.last_lights_played = Some(played);
+                }
+                if let Some(entries) = map.get("entries").and_then(Value::as_array) {
+                    let mut filtered = Vec::with_capacity(entries.len().min(NOTIFICATION_EVENT_MAX_ITEMS));
+                    for row in entries.iter().take(NOTIFICATION_EVENT_MAX_ITEMS) {
+                        if let Some(clean) = sanitize_diagnostic_entry(row) {
+                            filtered.push(clean);
+                        }
+                    }
+                    self.notification_diagnostics = filtered;
+                }
+            }
+            return;
+        }
+        if let Some(json) = line.strip_prefix("DESKTOP_BULLETIN_ACTION_V1:") {
+            if json.len() <= 2048
+                && self.ready
+                && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
+                && let Some(kind) = map
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .filter(|k| BULLETIN_ACTION_KINDS.contains(k))
+                && let Some(timestamp_ms) = map
+                    .get("timestampMs")
+                    .and_then(Value::as_i64)
+                    .filter(|&v| (0..=8_640_000_000_000_000).contains(&v))
+            {
+                let safe_section = sanitize_safe_section_id(map.get("sectionId").and_then(Value::as_str));
+                let did_play = map.get("didPlay").and_then(Value::as_bool);
+                if kind == "LIGHTS_OBSERVED"
+                    && let Some(played) = did_play
+                {
+                    if timestamp_ms > 0 {
+                        self.last_lights_observed_ms = Some(timestamp_ms);
+                    }
+                    self.last_lights_played = Some(played);
+                }
+                let mut clean = serde_json::Map::new();
+                clean.insert("kind".into(), json!(kind));
+                clean.insert("sectionId".into(), json!(safe_section));
+                if let Some(played) = did_play {
+                    clean.insert("didPlay".into(), json!(played));
+                }
+                if kind == "REPLY" {
+                    clean.insert("hasReplyText".into(), json!(true));
+                }
+                clean.insert("timestampMs".into(), json!(timestamp_ms));
+                self.recent_bulletin_actions.push_back(Value::Object(clean));
+                while self.recent_bulletin_actions.len() > NOTIFICATION_EVENT_MAX_ITEMS {
+                    self.recent_bulletin_actions.pop_front();
+                }
+            }
+            return;
+        }
+        if let Some(json) = line.strip_prefix("DESKTOP_BULLETIN_SETTINGS_V1:") {
+            if json.len() <= 2048
+                && self.ready
+                && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
+                && let Some(kind) = map
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .filter(|k| BULLETIN_SETTINGS_KINDS.contains(k))
+                && let Some(timestamp_ms) = map
+                    .get("timestampMs")
+                    .and_then(Value::as_i64)
+                    .filter(|&v| (0..=8_640_000_000_000_000).contains(&v))
+            {
+                let mut clean = serde_json::Map::new();
+                clean.insert("kind".into(), json!(kind));
+                if let Some(raw_section) = map.get("sectionId").and_then(Value::as_str) {
+                    clean.insert("sectionId".into(), json!(sanitize_safe_section_id(Some(raw_section))));
+                }
+                if let Some(v) = map.get("alertLevel").and_then(Value::as_i64).filter(|&n| (0..=3).contains(&n)) {
+                    clean.insert("alertLevel".into(), json!(v));
+                }
+                if let Some(v) = map.get("mirror").and_then(Value::as_bool) {
+                    clean.insert("mirror".into(), json!(v));
+                }
+                if let Some(v) = map.get("grouping").and_then(Value::as_i64).filter(|&n| (0..=2).contains(&n)) {
+                    clean.insert("grouping".into(), json!(v));
+                }
+                if let Some(v) = map.get("sound").and_then(Value::as_i64).filter(|&n| (0..=1).contains(&n)) {
+                    clean.insert("sound".into(), json!(v));
+                }
+                if let Some(v) = map.get("criticalAlert").and_then(Value::as_i64).filter(|&n| (0..=2).contains(&n)) {
+                    clean.insert("criticalAlert".into(), json!(v));
+                }
+                if let Some(v) = map.get("allowsNotifications").and_then(Value::as_bool) {
+                    clean.insert("allowsNotifications".into(), json!(v));
+                }
+                clean.insert("timestampMs".into(), json!(timestamp_ms));
+                self.recent_bulletin_settings.push_back(Value::Object(clean));
+                while self.recent_bulletin_settings.len() > NOTIFICATION_EVENT_MAX_ITEMS {
+                    self.recent_bulletin_settings.pop_front();
+                }
+            }
+            return;
+        }
+        if let Some(json) = line.strip_prefix("DESKTOP_OPERATION_STATUS_V1:") {
+            if json.len() <= 512
+                && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
+                && let Some(request_id) = map
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .filter(|id| token(id) && id.bytes().all(|b| !b.is_ascii_uppercase()))
+                && let Some(status) = map
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .filter(|s| OPERATION_STATUS_ALLOWLIST.contains(s))
+            {
+                let seq = self.next_operation_seq;
+                self.next_operation_seq = self.next_operation_seq.saturating_add(1);
+                self.operation_statuses.push_back(json!({
+                    "seq": seq,
+                    "requestId": request_id,
+                    "status": status,
+                }));
+                while self.operation_statuses.len() > OPERATION_STATUS_MAX_ITEMS {
+                    self.operation_statuses.pop_front();
+                }
             }
             return;
         }
@@ -499,6 +769,10 @@ impl State {
         if line.contains("LE ACL CONNECTED:") {
             self.ready = false;
             self.ids_ready = false;
+            self.about = None;
+            self.watch_settings.clear();
+            self.clear_notification_state();
+            self.pending_initial_about_epoch = None;
             self.le_link_summary = None;
             self.phase = "PAIRING_SECURITY".into();
         }
@@ -515,6 +789,7 @@ impl State {
             self.update = None;
             self.about = None;
             self.watch_settings.clear();
+            self.clear_notification_state();
             self.activation_challenge = None;
             self.pending_initial_about_epoch = None;
             self.le_link_summary = None;
@@ -1227,5 +1502,124 @@ mod tests {
         assert!(state.transport_epoch.is_none());
         assert!(state.update.is_none());
         assert_eq!(state.phase, "RECONNECTING");
+    }
+
+    #[test]
+    fn desktop_notification_events_enforce_readiness_privacy_and_clear_on_disconnect() {
+        let mut state = State::default();
+        let diag_line = r#"DESKTOP_NOTIFICATION_DIAGNOSTICS_V1:{"lastLightsObservedMs":1750000010000,"lastLightsPlayed":true,"entries":[{"timestampMs":1750000010000,"sectionId":"11111111-2222-4333-8444-555555555555","kind":"REPLIED_FROM_WATCH","detailCode":"watch_reply"}]}"#;
+        let action_line = r#"DESKTOP_BULLETIN_ACTION_V1:{"kind":"REPLY","sectionId":"com.whatsapp","publisherId":"11111111-2222-4333-8444-555555555555","replyText":"SUPER SECRET","hasReplyText":true,"timestampMs":1750000010000}"#;
+        let settings_line = r#"DESKTOP_BULLETIN_SETTINGS_V1:{"kind":"SET_GROUPING","sectionId":"com.whatsapp","grouping":1,"timestampMs":1750000010000}"#;
+
+        // Must ignore while not ready.
+        state.observe(diag_line);
+        state.observe(action_line);
+        state.observe(settings_line);
+        assert!(state.notification_diagnostics.is_empty());
+        assert!(state.last_lights_observed_ms.is_none());
+        assert!(state.recent_bulletin_actions.is_empty());
+        assert!(state.recent_bulletin_settings.is_empty());
+
+        state.ready = true;
+        let before_journal = state.journal.len();
+        state.observe(diag_line);
+        state.observe(action_line);
+        state.observe(settings_line);
+        assert_eq!(state.journal.len(), before_journal);
+        assert_eq!(state.last_lights_observed_ms, Some(1750000010000));
+        assert_eq!(state.last_lights_played, Some(true));
+        // UUID sectionId must be sanitized to "unknown".
+        assert_eq!(state.notification_diagnostics[0]["sectionId"], "unknown");
+        assert_eq!(state.notification_diagnostics[0]["kind"], "REPLIED_FROM_WATCH");
+        // Action summary must strip replyText and publisherId UUID.
+        let action_json = state.recent_bulletin_actions[0].to_string();
+        assert!(!action_json.contains("SUPER SECRET"));
+        assert!(!action_json.contains("11111111-2222"));
+        assert_eq!(state.recent_bulletin_actions[0]["hasReplyText"], true);
+        assert_eq!(state.recent_bulletin_settings[0]["grouping"], 1);
+
+        state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+        assert!(state.notification_diagnostics.is_empty());
+        assert!(state.last_lights_observed_ms.is_none());
+        assert!(state.last_lights_played.is_none());
+        assert!(state.recent_bulletin_actions.is_empty());
+        assert!(state.recent_bulletin_settings.is_empty());
+    }
+
+    #[test]
+    fn operation_statuses_validate_bound_ring_buffer_and_clear_on_le_acl_connected() {
+        let mut state = State {
+            ready: true,
+            ids_ready: true,
+            pending_initial_about_epoch: Some("22222222-2222-4222-8222-222222222222".into()),
+            ..State::default()
+        };
+        state.observe(
+            r#"DESKTOP_ABOUT_V1:{"observedAt":1750000000123,"batteryLevel":80}"#,
+        );
+        state.observe(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{"NOTIFICATION_INDICATOR":{"value":false,"observedAt":1750000000200}}"#,
+        );
+        state.observe(
+            r#"DESKTOP_NOTIFICATION_DIAGNOSTICS_V1:{"lastLightsObservedMs":1750000010000,"lastLightsPlayed":true,"entries":[{"timestampMs":1750000010000,"sectionId":"com.whatsapp","kind":"LIGHTS_PLAYED","detailCode":"lights_played"}]}"#,
+        );
+        state.observe(
+            r#"DESKTOP_BULLETIN_ACTION_V1:{"kind":"DISMISS","sectionId":"com.whatsapp","timestampMs":1750000010000}"#,
+        );
+        state.observe(
+            r#"DESKTOP_BULLETIN_SETTINGS_V1:{"kind":"SET_SOUND","sectionId":"com.whatsapp","sound":0,"timestampMs":1750000010000}"#,
+        );
+
+        let before_journal = state.journal.len();
+        // Reject malformed, uppercase UUID, unknown status, and oversized lines without polluting journal.
+        for bad in [
+            r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"BAD-UUID","status":"APP_ACK_RECEIVED"}"#,
+            r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"11111111-2222-4333-8444-55555555555A","status":"APP_ACK_RECEIVED"}"#,
+            r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"11111111-2222-4333-8444-555555555555","status":"BOGUS"}"#,
+            "DESKTOP_OPERATION_STATUS_V1:not-json",
+        ] {
+            state.observe(bad);
+        }
+        assert!(state.operation_statuses.is_empty());
+        assert_eq!(state.journal.len(), before_journal);
+
+        // Fill beyond 64-entry ring cap and verify oldest entries roll off with monotonic seq.
+        for i in 0..70u64 {
+            let id = format!("11111111-2222-4333-8444-{i:012x}");
+            state.observe(&format!(
+                r#"DESKTOP_OPERATION_STATUS_V1:{{"requestId":"{id}","status":"APP_ACK_RECEIVED"}}"#
+            ));
+        }
+        assert_eq!(state.journal.len(), before_journal);
+        assert_eq!(state.operation_statuses.len(), OPERATION_STATUS_MAX_ITEMS);
+        assert_eq!(state.operation_statuses.front().unwrap()["seq"], 7);
+        assert_eq!(state.operation_statuses.back().unwrap()["seq"], 70);
+        assert_eq!(
+            state.operation_statuses.back().unwrap()["status"],
+            "APP_ACK_RECEIVED"
+        );
+
+        // LE ACL CONNECTED: must clear all stale watch/notification/operation state while preserving monotonic seq.
+        state.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+        assert!(!state.ready);
+        assert!(!state.ids_ready);
+        assert_eq!(state.phase, "PAIRING_SECURITY");
+        assert!(state.about.is_none());
+        assert!(state.watch_settings.is_empty());
+        assert!(state.pending_initial_about_epoch.is_none());
+        assert!(state.notification_diagnostics.is_empty());
+        assert!(state.last_lights_observed_ms.is_none());
+        assert!(state.last_lights_played.is_none());
+        assert!(state.recent_bulletin_actions.is_empty());
+        assert!(state.recent_bulletin_settings.is_empty());
+        assert!(state.operation_statuses.is_empty());
+
+        // Subsequent operation status gets seq 71 (monotonic, never colliding with pre-reconnect seqs).
+        state.observe(
+            r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","status":"FAILED"}"#,
+        );
+        assert_eq!(state.operation_statuses.len(), 1);
+        assert_eq!(state.operation_statuses[0]["seq"], 71);
+        assert_eq!(state.operation_statuses[0]["status"], "FAILED");
     }
 }
