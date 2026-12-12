@@ -210,9 +210,11 @@ final class AppleBinaryPropertyList {
                     addObject(
                             root,
                             0);
+            // Apple CoreFoundation CFBinaryPList requires referenceSize strictly
+            // wide enough for nodes.size() (e.g. 256 objects must use 2-byte refs).
             int referenceSize =
                     bytesRequired(
-                            nodes.size() - 1L);
+                            nodes.size());
             ByteArrayOutputStream output =
                     new ByteArrayOutputStream();
             output.writeBytes(
@@ -1096,18 +1098,19 @@ final class AppleBinaryPropertyList {
                         count));
     }
 
-    private static int bytesRequired(
+    static int bytesRequired(
             long value) {
-        if (value < 0) {
+        if (value < 0
+                || value >= 0x1_0000_0000L) {
             return 8;
         }
-        int bytes =
-                1;
-        while (bytes < 8
-                && (value >>> (bytes * 8)) != 0) {
-            bytes++;
+        if (value < 0x100L) {
+            return 1;
         }
-        return bytes;
+        if (value < 0x1_0000L) {
+            return 2;
+        }
+        return 4;
     }
 
     private static void writeUnsigned(
