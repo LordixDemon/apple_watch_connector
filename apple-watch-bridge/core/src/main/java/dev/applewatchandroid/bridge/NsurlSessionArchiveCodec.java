@@ -64,10 +64,11 @@ public final class NsurlSessionArchiveCodec {
     private static final int REQUEST_TIMEOUT_INDEX = 2;
     private static final int REQUEST_CACHE_POLICY_INDEX = 3;
 
-    // NSHTTPURLResponse CFNetwork archive layout (URLResponse v8 / HTTP v1, NSHTTPURLResponse v9)
+    // NSHTTPURLResponse CFNetwork archive layout (URLResponse v8 / HTTP v1, NSHTTPURLResponse v8
+    // without $4 — accepted identically by watchOS 5.3 / iOS 12 through macOS 15 / iOS 18.6 / watchOS 26.2)
     private static final long URL_RESPONSE_SUPER_VERSION = 8L;
     private static final long URL_RESPONSE_HTTP_ARCHIVE_VERSION = 1L;
-    private static final long HTTP_URL_RESPONSE_SUBCLASS_VERSION = 9L;
+    private static final long HTTP_URL_RESPONSE_SUBCLASS_VERSION = 8L;
 
     private static final Set<String> ALLOWED_HTTP_METHODS = Set.of(
             "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS");
@@ -75,10 +76,6 @@ public final class NsurlSessionArchiveCodec {
             "HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3", "HTTP/3.0");
     private static final Set<String> URL_REQUEST_CLASSES = Set.of(
             "NSURLRequest", "NSMutableURLRequest");
-    private static final Set<String> SESSION_CONFIG_CLASSES = Set.of(
-            "NSURLSessionConfiguration",
-            "__NSCFURLSessionConfiguration",
-            "__NSCFURLLocalSessionConfiguration");
     private static final Set<String> HTTP_RESPONSE_CLASSES = Set.of(
             "NSHTTPURLResponse");
     private static final Set<String> DICTIONARY_CLASSES = Set.of(
@@ -207,6 +204,10 @@ public final class NsurlSessionArchiveCodec {
         private final double timeoutIntervalForRequest;
         private final double timeoutIntervalForResource;
         private final Map<String, String> httpAdditionalHeaders;
+        private final boolean allowsRetryForBackgroundDataTasks;
+        private final boolean prefersInfraWiFi;
+        private final boolean shouldPreserveBackgroundSessionDisposition;
+        private final String archivedClassName;
 
         public ArchivedSessionConfiguration(
                 String identifier,
@@ -217,6 +218,34 @@ public final class NsurlSessionArchiveCodec {
                 double timeoutIntervalForRequest,
                 double timeoutIntervalForResource,
                 Map<String, String> httpAdditionalHeaders) {
+            this(
+                    identifier,
+                    discretionary,
+                    requiresSustainedDataDelivery,
+                    ignoreDidReceiveResponseDisposition,
+                    idsMessageTimeout,
+                    timeoutIntervalForRequest,
+                    timeoutIntervalForResource,
+                    httpAdditionalHeaders,
+                    false,
+                    false,
+                    false,
+                    "NSURLSessionConfiguration");
+        }
+
+        public ArchivedSessionConfiguration(
+                String identifier,
+                boolean discretionary,
+                boolean requiresSustainedDataDelivery,
+                boolean ignoreDidReceiveResponseDisposition,
+                long idsMessageTimeout,
+                double timeoutIntervalForRequest,
+                double timeoutIntervalForResource,
+                Map<String, String> httpAdditionalHeaders,
+                boolean allowsRetryForBackgroundDataTasks,
+                boolean prefersInfraWiFi,
+                boolean shouldPreserveBackgroundSessionDisposition,
+                String archivedClassName) {
             if (identifier != null) {
                 validateSafeString(identifier, MAX_TEXT_LENGTH, "session identifier");
             }
@@ -233,6 +262,10 @@ public final class NsurlSessionArchiveCodec {
                     || timeoutIntervalForResource > MAX_TIMEOUT_SECONDS) {
                 throw new IllegalArgumentException("Session resource timeout is invalid");
             }
+            String effectiveClassName = archivedClassName == null || archivedClassName.isEmpty()
+                    ? "NSURLSessionConfiguration"
+                    : archivedClassName;
+            validateSafeObjcClassName(effectiveClassName);
             this.identifier = identifier;
             this.discretionary = discretionary;
             this.requiresSustainedDataDelivery = requiresSustainedDataDelivery;
@@ -242,6 +275,10 @@ public final class NsurlSessionArchiveCodec {
             this.timeoutIntervalForResource = timeoutIntervalForResource;
             this.httpAdditionalHeaders = validatedHeaderMap(
                     httpAdditionalHeaders == null ? Map.of() : httpAdditionalHeaders, false);
+            this.allowsRetryForBackgroundDataTasks = allowsRetryForBackgroundDataTasks;
+            this.prefersInfraWiFi = prefersInfraWiFi;
+            this.shouldPreserveBackgroundSessionDisposition = shouldPreserveBackgroundSessionDisposition;
+            this.archivedClassName = effectiveClassName;
         }
 
         public String identifier() {
@@ -250,6 +287,34 @@ public final class NsurlSessionArchiveCodec {
 
         public boolean discretionary() {
             return discretionary;
+        }
+
+        public boolean allowsRetryForBackgroundDataTasks() {
+            return allowsRetryForBackgroundDataTasks;
+        }
+
+        public boolean prefersInfraWiFi() {
+            return prefersInfraWiFi;
+        }
+
+        public boolean shouldPreserveBackgroundSessionDisposition() {
+            return shouldPreserveBackgroundSessionDisposition;
+        }
+
+        public String archivedClassName() {
+            return archivedClassName;
+        }
+
+        /**
+         * Matches Apple {@code nsurlsessiond}'s
+         * {@code -[NSURLSessionConfiguration _nsurlsessionproxy_requiresBackgroundSession]}:
+         * returns {@code true} iff any of the four background-session proxy flags is enabled.
+         */
+        public boolean requiresBackgroundSession() {
+            return discretionary
+                    || allowsRetryForBackgroundDataTasks
+                    || prefersInfraWiFi
+                    || shouldPreserveBackgroundSessionDisposition;
         }
 
         public boolean requiresSustainedDataDelivery() {
@@ -286,7 +351,11 @@ public final class NsurlSessionArchiveCodec {
                     && idsMessageTimeout == that.idsMessageTimeout
                     && Double.compare(timeoutIntervalForRequest, that.timeoutIntervalForRequest) == 0
                     && Double.compare(timeoutIntervalForResource, that.timeoutIntervalForResource) == 0
-                    && Objects.equals(httpAdditionalHeaders, that.httpAdditionalHeaders);
+                    && Objects.equals(httpAdditionalHeaders, that.httpAdditionalHeaders)
+                    && allowsRetryForBackgroundDataTasks == that.allowsRetryForBackgroundDataTasks
+                    && prefersInfraWiFi == that.prefersInfraWiFi
+                    && shouldPreserveBackgroundSessionDisposition == that.shouldPreserveBackgroundSessionDisposition
+                    && Objects.equals(archivedClassName, that.archivedClassName);
         }
 
         @Override
@@ -299,13 +368,22 @@ public final class NsurlSessionArchiveCodec {
                     idsMessageTimeout,
                     timeoutIntervalForRequest,
                     timeoutIntervalForResource,
-                    httpAdditionalHeaders);
+                    httpAdditionalHeaders,
+                    allowsRetryForBackgroundDataTasks,
+                    prefersInfraWiFi,
+                    shouldPreserveBackgroundSessionDisposition,
+                    archivedClassName);
         }
 
         @Override
         public String toString() {
-            return "ArchivedSessionConfiguration[hasIdentifier=" + (identifier != null)
+            return "ArchivedSessionConfiguration[class=" + archivedClassName
+                    + ", hasIdentifier=" + (identifier != null)
                     + ", discretionary=" + discretionary
+                    + ", allowsRetryBgData=" + allowsRetryForBackgroundDataTasks
+                    + ", prefersInfraWiFi=" + prefersInfraWiFi
+                    + ", preserveBgDisp=" + shouldPreserveBackgroundSessionDisposition
+                    + ", requiresBackgroundSession=" + requiresBackgroundSession()
                     + ", requiresSustainedDataDelivery=" + requiresSustainedDataDelivery
                     + ", ignoreDidReceiveResponseDisposition=" + ignoreDidReceiveResponseDisposition
                     + ", idsMessageTimeout=" + idsMessageTimeout
@@ -752,8 +830,11 @@ public final class NsurlSessionArchiveCodec {
 
     /**
      * Decodes a CFNetwork {@code NSKeyedArchiver}
-     * {@code NSURLSessionConfiguration} archive, tolerating absent keys with
-     * Apple's documented defaults.
+     * {@code NSURLSessionConfiguration} archive (including watchOS 5.x through
+     * iOS/macOS 26.x private subclasses), tolerating absent or out-of-range
+     * non-critical fields so proxy-critical flags such as
+     * {@code _ignoreDidReceiveResponseDisposition}, {@code _IDSMessageTimeout},
+     * and background-session disposition flags are preserved.
      */
     public static ArchivedSessionConfiguration decodeSessionConfiguration(byte[] configuration) {
         Archive archive = decodeArchive(configuration);
@@ -764,34 +845,39 @@ public final class NsurlSessionArchiveCodec {
         try {
             Map<String, Object> root = requireObjectDictionary(
                     archive.objects, archive.topReference, "session configuration");
-            requireClass(
-                    archive.objects,
-                    root.get("$class"),
-                    SESSION_CONFIG_CLASSES,
-                    "NSURLSessionConfiguration");
+            String className = requireSessionConfigClass(archive.objects, root.get("$class"));
 
-            String identifier = optionalStringField(
-                    archive.objects, root, "identifier", "session identifier", budget);
-            boolean discretionary = optionalBoolField(root, "discretionary", false, "discretionary");
-            boolean requiresSustainedDataDelivery = optionalBoolField(
-                    root, "_requiresSustainedDataDelivery", false, "requiresSustainedDataDelivery");
-            boolean ignoreDidReceiveResponseDisposition = optionalBoolField(
+            String identifier = optionalSafeStringFieldDefensively(
+                    archive.objects, root, "identifier", MAX_TEXT_LENGTH, "session identifier", budget);
+            boolean discretionary = optionalBoolFieldDefensively(root, "discretionary", null, false);
+            boolean allowsRetryForBackgroundDataTasks = optionalBoolFieldDefensively(
+                    root, "_allowsRetryForBackgroundDataTasks", "allowsRetryForBackgroundDataTasks", false);
+            boolean prefersInfraWiFi = optionalBoolFieldDefensively(
+                    root, "_prefersInfraWiFi", "prefersInfraWiFi", false);
+            boolean shouldPreserveBackgroundSessionDisposition = optionalBoolFieldDefensively(
+                    root,
+                    "_shouldPreserveBackgroundSessionDisposition",
+                    "shouldPreserveBackgroundSessionDisposition",
+                    false);
+            boolean requiresSustainedDataDelivery = optionalBoolFieldDefensively(
+                    root, "_requiresSustainedDataDelivery", "requiresSustainedDataDelivery", false);
+            boolean ignoreDidReceiveResponseDisposition = optionalBoolFieldDefensively(
                     root,
                     "_ignoreDidReceiveResponseDisposition",
-                    false,
-                    "ignoreDidReceiveResponseDisposition");
-            long idsMessageTimeout = optionalNonNegativeLongField(
-                    root, "_IDSMessageTimeout", DEFAULT_IDS_MESSAGE_TIMEOUT, "IDSMessageTimeout");
-            double timeoutForRequest = optionalPositiveDoubleField(
-                    root, "timeoutIntervalForRequest", DEFAULT_TIMEOUT_FOR_REQUEST, "timeoutIntervalForRequest");
-            double timeoutForResource = optionalPositiveDoubleField(
-                    root, "timeoutIntervalForResource", DEFAULT_TIMEOUT_FOR_RESOURCE, "timeoutIntervalForResource");
+                    "ignoreDidReceiveResponseDisposition",
+                    false);
+            long idsMessageTimeout = optionalNonNegativeLongFieldDefensively(
+                    root, "_IDSMessageTimeout", DEFAULT_IDS_MESSAGE_TIMEOUT);
+            double timeoutForRequest = optionalClampedTimeoutDoubleField(
+                    root, "timeoutIntervalForRequest", DEFAULT_TIMEOUT_FOR_REQUEST);
+            double timeoutForResource = optionalClampedTimeoutDoubleField(
+                    root, "timeoutIntervalForResource", DEFAULT_TIMEOUT_FOR_RESOURCE);
 
             Map<String, String> additionalHeaders = Map.of();
             Object headersRef = root.get("HTTPAdditionalHeaders");
             if (headersRef != null && !isNullReference(archive.objects, headersRef)) {
-                additionalHeaders = decodeHeaderDictionary(
-                        archive.objects, headersRef, DICTIONARY_CLASSES, true, budget);
+                additionalHeaders = decodeSessionHeaderDictionaryDefensively(
+                        archive.objects, headersRef, budget);
             }
 
             return new ArchivedSessionConfiguration(
@@ -802,7 +888,11 @@ public final class NsurlSessionArchiveCodec {
                     idsMessageTimeout,
                     timeoutForRequest,
                     timeoutForResource,
-                    additionalHeaders);
+                    additionalHeaders,
+                    allowsRetryForBackgroundDataTasks,
+                    prefersInfraWiFi,
+                    shouldPreserveBackgroundSessionDisposition,
+                    className);
         } finally {
             budget.exitUid(rootUid);
         }
@@ -1535,7 +1625,6 @@ public final class NsurlSessionArchiveCodec {
             map.put("$1", Long.valueOf(URL_RESPONSE_HTTP_ARCHIVE_VERSION));
             map.put("$2", Long.valueOf(hasExtra ? 7L : 5L));
             map.put("$3", Long.valueOf(HTTP_URL_RESPONSE_SUBCLASS_VERSION));
-            map.put("$4", Boolean.FALSE);
             map.put(protoPropKey(0), urlUid);
             map.put(protoPropKey(1), creationTimeUid);
             map.put(protoPropKey(2), storagePolicyUid);
@@ -1597,6 +1686,9 @@ public final class NsurlSessionArchiveCodec {
             AppleBinaryPropertyList.Uid uuidUid = info.uniqueIdentifierUUID() == null
                     ? nullUid
                     : addUuid(info.uniqueIdentifierUUID());
+            AppleBinaryPropertyList.Uid legacyUuidStrUid = info.uniqueIdentifierUUID() == null
+                    ? nullUid
+                    : add(info.uniqueIdentifierUUID().toString().toUpperCase(Locale.ROOT));
             AppleBinaryPropertyList.Uid classUid = addClass(
                     "__NSCFURLSessionTaskInfo",
                     List.of("__NSCFURLSessionTaskInfo", "NSObject"));
@@ -1614,6 +1706,7 @@ public final class NsurlSessionArchiveCodec {
             map.put("error", errUid);
             map.put("bundleID", bundleUid);
             map.put("sessionID", sessionUid);
+            map.put("uniqueIdentifier", legacyUuidStrUid);
             map.put("uniqueIdentifierUUID", uuidUid);
             map.put("countOfBytesReceived", Long.valueOf(info.countOfBytesReceived()));
             map.put("countOfBytesSent", Long.valueOf(info.countOfBytesSent()));
@@ -1727,21 +1820,122 @@ public final class NsurlSessionArchiveCodec {
         }
     }
 
-    private static String optionalStringField(
-            List<Object> objects, Map<String, Object> root, String key, String label, DecodeBudget budget) {
-        Object ref = root.get(key);
-        if (ref == null || isNullReference(objects, ref)) {
-            return null;
+    private static String requireSessionConfigClass(List<Object> objects, Object reference) {
+        Map<String, Object> descriptor = requireObjectDictionary(objects, reference, "class descriptor");
+        if (descriptor.size() != 2
+                || !(descriptor.get("$classname") instanceof String className)) {
+            throw new IllegalArgumentException("NSKeyedArchiver class descriptor is invalid");
         }
-        if (ref instanceof String s) {
-            return s;
+        validateSafeObjcClassName(className);
+        List<Object> classes = requireList(descriptor.get("$classes"), "class hierarchy");
+        for (Object item : classes) {
+            if (!(item instanceof String)) {
+                throw new IllegalArgumentException("NSKeyedArchiver class hierarchy is malformed");
+            }
         }
-        return requireStringObject(objects, ref, label, budget);
+        boolean inheritsSessionConfig = classes.contains("NSURLSessionConfiguration");
+        if (!inheritsSessionConfig
+                || classes.isEmpty()
+                || !className.equals(classes.get(0))
+                || !classes.contains("NSObject")) {
+            throw new IllegalArgumentException("NSKeyedArchiver class hierarchy is invalid");
+        }
+        return className;
     }
 
-    private static boolean optionalBoolField(
-            Map<String, Object> root, String key, boolean defaultValue, String label) {
-        Object raw = root.get(key);
+    private static Map<String, String> decodeSessionHeaderDictionaryDefensively(
+            List<Object> objects, Object reference, DecodeBudget budget) {
+        AppleBinaryPropertyList.Uid uid;
+        try {
+            uid = requireUid(reference, "header dictionary");
+        } catch (IllegalArgumentException ignored) {
+            return Map.of();
+        }
+        budget.consumeNode();
+        budget.enterUid(uid.value());
+        try {
+            Map<String, Object> dict;
+            List<Object> keys;
+            List<Object> values;
+            try {
+                dict = requireObjectDictionary(objects, uid, "header dictionary");
+                requireClass(objects, dict.get("$class"), DICTIONARY_CLASSES, "NSDictionary");
+                keys = requireList(dict.get("NS.keys"), "header dictionary keys");
+                values = requireList(dict.get("NS.objects"), "header dictionary values");
+            } catch (IllegalArgumentException ignored) {
+                return Map.of();
+            }
+            if (keys.size() != values.size()) {
+                return Map.of();
+            }
+            int limit = Math.min(keys.size(), MAX_HEADERS);
+            LinkedHashMap<String, String> result = new LinkedHashMap<>();
+            Set<String> caseFolded = new HashSet<>();
+            int totalLength = 0;
+            for (int index = 0; index < limit; index++) {
+                budget.consumeNode();
+                try {
+                    Object keyRef = keys.get(index);
+                    Object valRef = values.get(index);
+                    if (isNullReference(objects, keyRef) || isNullReference(objects, valRef)) {
+                        continue;
+                    }
+                    String key = requireStringObject(objects, keyRef, "header name", budget);
+                    if (SHADOWED_HEADER_ARRAYS.equals(key)) {
+                        continue;
+                    }
+                    String value = requireHeaderStringOrNumber(objects, valRef, budget);
+                    validateHeaderComponent(key, true, "header name");
+                    validateHeaderComponent(value, false, "header value");
+                    String folded = key.toLowerCase(Locale.ROOT);
+                    if (!caseFolded.add(folded)) {
+                        continue;
+                    }
+                    int nextTotal = Math.addExact(totalLength, Math.addExact(key.length(), value.length()));
+                    if (nextTotal > MAX_TOTAL_HEADER_LENGTH) {
+                        continue;
+                    }
+                    totalLength = nextTotal;
+                    result.put(key, value);
+                } catch (ArchiveBudgetException budgetFailure) {
+                    throw budgetFailure;
+                } catch (RuntimeException ignoredBadEntry) {
+                    // Skip single invalid/non-string header entry without discarding the whole configuration.
+                }
+            }
+            return Collections.unmodifiableMap(result);
+        } finally {
+            budget.exitUid(uid.value());
+        }
+    }
+
+    private static String optionalSafeStringFieldDefensively(
+            List<Object> objects,
+            Map<String, Object> root,
+            String key,
+            int maxLength,
+            String label,
+            DecodeBudget budget) {
+        try {
+            String value = optionalStringField(objects, root, key, label, budget);
+            if (value == null) {
+                return null;
+            }
+            validateSafeString(value, maxLength, label);
+            return value;
+        } catch (ArchiveBudgetException budgetFailure) {
+            throw budgetFailure;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean optionalBoolFieldDefensively(
+            Map<String, Object> root, String primaryKey, String fallbackKey, boolean defaultValue) {
+        Object raw = root.get(primaryKey);
+        if (raw == null && fallbackKey != null) {
+            raw = root.get(fallbackKey);
+        }
         if (raw == null) {
             return defaultValue;
         }
@@ -1756,44 +1950,69 @@ public final class NsurlSessionArchiveCodec {
                 return true;
             }
         }
-        throw new IllegalArgumentException(label + " is not a valid boolean");
+        return defaultValue;
     }
 
-    private static long optionalNonNegativeLongField(
-            Map<String, Object> root, String key, long defaultValue, String label) {
+    private static long optionalNonNegativeLongFieldDefensively(
+            Map<String, Object> root, String key, long defaultValue) {
         Object raw = root.get(key);
         if (raw == null) {
             return defaultValue;
         }
         if (raw instanceof Long l) {
-            if (l < 0L) {
-                throw new IllegalArgumentException(label + " is negative");
-            }
-            return l;
+            return l >= 0L ? l : defaultValue;
         }
         if (raw instanceof Double d) {
-            if (!Double.isFinite(d) || d < 0.0 || d > Long.MAX_VALUE) {
-                throw new IllegalArgumentException(label + " is invalid");
+            if (Double.isFinite(d) && d >= 0.0 && d <= Long.MAX_VALUE) {
+                return Math.round(d);
             }
-            return Math.round(d);
+            return defaultValue;
         }
-        throw new IllegalArgumentException(label + " is not numeric");
+        return defaultValue;
     }
 
-    private static double optionalPositiveDoubleField(
-            Map<String, Object> root, String key, double defaultValue, String label) {
+    private static double optionalClampedTimeoutDoubleField(
+            Map<String, Object> root, String key, double defaultValue) {
         Object raw = root.get(key);
         if (raw == null) {
             return defaultValue;
         }
         if (raw instanceof Number n) {
             double val = n.doubleValue();
-            if (!Double.isFinite(val) || val <= 0.0 || val > MAX_TIMEOUT_SECONDS) {
-                throw new IllegalArgumentException(label + " is invalid");
+            if (!Double.isFinite(val) || val <= 0.0) {
+                return defaultValue;
             }
-            return val;
+            return Math.min(val, MAX_TIMEOUT_SECONDS);
         }
-        throw new IllegalArgumentException(label + " is not numeric");
+        return defaultValue;
+    }
+
+    private static void validateSafeObjcClassName(String className) {
+        if (className == null || className.isEmpty() || className.length() > 128) {
+            throw new IllegalArgumentException("NSKeyedArchiver class name is invalid");
+        }
+        for (int i = 0; i < className.length(); i++) {
+            char ch = className.charAt(i);
+            boolean ok = (ch >= 'A' && ch <= 'Z')
+                    || (ch >= 'a' && ch <= 'z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == '_';
+            if (!ok) {
+                throw new IllegalArgumentException("NSKeyedArchiver class name contains forbidden characters");
+            }
+        }
+    }
+
+    private static String optionalStringField(
+            List<Object> objects, Map<String, Object> root, String key, String label, DecodeBudget budget) {
+        Object ref = root.get(key);
+        if (ref == null || isNullReference(objects, ref)) {
+            return null;
+        }
+        if (ref instanceof String s) {
+            return s;
+        }
+        return requireStringObject(objects, ref, label, budget);
     }
 
     private static String requireHeaderStringOrNumber(
@@ -2186,6 +2405,12 @@ public final class NsurlSessionArchiveCodec {
     private record Archive(List<Object> objects, AppleBinaryPropertyList.Uid topReference) {
     }
 
+    private static final class ArchiveBudgetException extends IllegalArgumentException {
+        ArchiveBudgetException(String message) {
+            super(message);
+        }
+    }
+
     private static final class DecodeBudget {
         private final Set<Integer> activeUids = new HashSet<>();
         private int remainingNodes = MAX_DECODE_NODES;
@@ -2193,7 +2418,7 @@ public final class NsurlSessionArchiveCodec {
 
         void enterUid(int uid) {
             if (!activeUids.add(uid)) {
-                throw new IllegalArgumentException("Archived object graph contains a UID cycle");
+                throw new ArchiveBudgetException("Archived object graph contains a UID cycle");
             }
         }
 
@@ -2203,13 +2428,13 @@ public final class NsurlSessionArchiveCodec {
 
         void consumeNode() {
             if (--remainingNodes < 0) {
-                throw new IllegalArgumentException("Archived object graph exceeds node budget");
+                throw new ArchiveBudgetException("Archived object graph exceeds node budget");
             }
         }
 
         void consumeBytes(int byteCount) {
             if (byteCount < 0 || byteCount > remainingBytes) {
-                throw new IllegalArgumentException("Archived object graph exceeds byte budget");
+                throw new ArchiveBudgetException("Archived object graph exceeds byte budget");
             }
             remainingBytes -= byteCount;
         }

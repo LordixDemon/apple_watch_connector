@@ -5184,6 +5184,317 @@ public final class IdsUtunSessionTest {
         };
     }
 
+    @Test
+    public void serviceMapIsolationUuidCorrelatedTopiclessReplyAndPriorityMatchedLaneSelection() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng),
+                     watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(),
+                     true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 15100L);
+             Ipv6TcpStream watchUrgent = Ipv6TcpStream.active(zero, zero, 4800, 1025, 15200L);
+             Ipv6TcpStream watchDefault = Ipv6TcpStream.active(zero, zero, 4801, 1026, 15300L);
+             IdsControlChannelCodec.StreamDecoder watchCtrlRawDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchUrgentDec = new IdsSocketPairCodec.StreamDecoder();
+             IdsSocketPairCodec.StreamDecoder watchDefaultDec = new IdsSocketPairCodec.StreamDecoder();
+             IdsSecOtrSession watchOtrDefaultD = createWatchOtrSession(
+                     rng, watchId, phoneId.publicClassD(), IdsControlChannelCrypto.PROTECTION_CLASS_D);
+             IdsSecOtrSession watchOtrUrgentD = createWatchOtrSession(
+                     rng, watchId, phoneId.publicClassD(), IdsControlChannelCrypto.PROTECTION_CLASS_D)) {
+
+            establishEncryptedWatchOs53Lanes(
+                    session, watchControl, watchCtrlRawDec, watchId, phoneId, rng,
+                    new String[]{"UTunDelivery-Default-Urgent", "UTunDelivery-Default-Default"},
+                    new int[]{4800, 4801},
+                    1050L);
+            decodeSocketPairFromWire(watchUrgent, watchUrgentDec,
+                    establishDataTcpAndSendWatchHandshake(session, watchUrgent, 1150L));
+            decodeSocketPairFromWire(watchDefault, watchDefaultDec,
+                    establishDataTcpAndSendWatchHandshake(session, watchDefault, 1170L));
+            completeWatchInitiatedOtrAke(
+                    session, watchControl, watchCtrlRawDec, watchId, phoneId, rng,
+                    watchOtrDefaultD, "idsotr-200-2-UTunDelivery_Default_Default", 1L, 1200L);
+            completeWatchInitiatedOtrAke(
+                    session, watchControl, watchCtrlRawDec, watchId, phoneId, rng,
+                    watchOtrUrgentD, "idsotr-300-2-UTunDelivery_Default_Urgent", 1L, 1250L);
+
+            // 1. Watch sends inbound nsurlsessionproxy with FLAG_HAS_TOPIC on streamId=10.
+            //    This MUST NOT suppress FLAG_HAS_TOPIC on Phone's outbound nsurlsessionproxy frames!
+            IdsSocketPairCodec.ProtobufMessage watchIn = new IdsSocketPairCodec.ProtobufMessage(
+                    300L, 10, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, 1, false, new byte[]{0x0A, 0x01, 0x01}, null);
+            byte[] encWatchIn = watchOtrDefaultD.signAndProtectMessage(IdsSocketPairCodec.encodeProtobuf(watchIn));
+            watchIn.destroy();
+            for (byte[] seg : watchDefault.send(wrapEncryptedOtr0x18(1, 2, 2, 10, 300L, encWatchIn))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1300L)) {
+                    decodeSocketPairFromWire(watchDefault, watchDefaultDec, s.outboundPayloads());
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage m = session.pollInboundAppMessage()) {
+                assertNotNull(m);
+                assertEquals(IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, m.topic());
+            }
+
+            // 2. Outbound nsurlsessionproxy with preferredLaneName=null and preferredPriority=200:
+            //    - MUST select UTunDelivery-Default-Default (prio 200), NOT blindly Urgent-300!
+            //    - MUST still include FLAG_HAS_TOPIC because Watch has NOT sent 0x27 ServiceMap yet!
+            String callbackUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            List<byte[]> callbackWire;
+            try (IdsUtunSession.StepResult tx = session.sendApplicationProtobuf(
+                    IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
+                    1003,
+                    false,
+                    "did-receive-resp".getBytes(StandardCharsets.UTF_8),
+                    callbackUuid,
+                    null,
+                    false,
+                    true,
+                    null,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    IdsUtunConnectionName.PRIORITY_DEFAULT,
+                    1320L)) {
+                callbackWire = tx.outboundPayloads();
+                assertTrue("preferredPriority=200 must pick Default lane",
+                        tx.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                                && e.summary().contains("lane=UTunDelivery-Default-Default")
+                                && e.summary().contains("prio=200")));
+            }
+            assertTrue("preferredPriority=200 must not hit Urgent lane",
+                    decodeSocketPairFromWire(watchUrgent, watchUrgentDec, callbackWire).isEmpty());
+            List<IdsSocketPairCodec.Message> cbFrames =
+                    decodeSocketPairFromWire(watchDefault, watchDefaultDec, callbackWire);
+            assertEquals(1, cbFrames.size());
+            byte[] cbOtrBody = ((IdsSocketPairCodec.UnknownMessage) cbFrames.get(0)).copyBody();
+            assertEquals("0x18 header must carry prio=200 (2<<6) | Class D (2) == 0x82", 0x82, cbOtrBody[1] & 0xFF);
+            IdsSocketPairCodec.ProtobufMessage cbPb = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(
+                    watchOtrDefaultD.verifyAndExposeMessage(Arrays.copyOfRange(cbOtrBody, 8, cbOtrBody.length)));
+            assertTrue("Outbound MUST retain FLAG_HAS_TOPIC until 0x27 ServiceMap RX",
+                    (cbPb.flags & IdsSocketPairCodec.FLAG_HAS_TOPIC) != 0);
+            assertEquals(IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, cbPb.topic);
+            cbPb.destroy();
+            cbFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // 3. Outbound with preferredLaneName=null and preferredPriority=300 picks Urgent lane & 0x18 prio=300.
+            List<byte[]> urgentWire;
+            try (IdsUtunSession.StepResult txUrg = session.sendApplicationProtobuf(
+                    IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
+                    1006,
+                    false,
+                    "urgent-chunk".getBytes(StandardCharsets.UTF_8),
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    null,
+                    false,
+                    true,
+                    null,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    IdsUtunConnectionName.PRIORITY_URGENT,
+                    1330L)) {
+                urgentWire = txUrg.outboundPayloads();
+                assertTrue("preferredPriority=300 must pick Urgent lane",
+                        txUrg.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                                && e.summary().contains("lane=UTunDelivery-Default-Urgent")
+                                && e.summary().contains("prio=300")));
+            }
+            List<IdsSocketPairCodec.Message> urgFrames =
+                    decodeSocketPairFromWire(watchUrgent, watchUrgentDec, urgentWire);
+            assertEquals(1, urgFrames.size());
+            byte[] urgOtrBody = ((IdsSocketPairCodec.UnknownMessage) urgFrames.get(0)).copyBody();
+            assertEquals("0x18 header must carry prio=300 (3<<6) | Class D (2) == 0xC2", 0xC2, urgOtrBody[1] & 0xFF);
+            urgFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // 4. Send 80 more operational messages (> old 64 cap) to verify callbackUuid is NOT evicted (cap=512).
+            for (int i = 0; i < 80; i++) {
+                try (IdsUtunSession.StepResult filler = session.sendApplicationProtobuf(
+                        IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, 1006, false, new byte[]{1},
+                        UUID.randomUUID().toString().toUpperCase(Locale.ROOT), null, false, true,
+                        "UTunDelivery-Default-Default", IdsControlChannelCrypto.PROTECTION_CLASS_D, 200, 1340L + i)) {
+                    decodeSocketPairFromWire(watchDefault, watchDefaultDec, filler.outboundPayloads())
+                            .forEach(IdsSocketPairCodec.Message::destroy);
+                }
+            }
+
+            // 5. Watch advertises 0x27 ServiceMap(streamId=10, service=otaupdate) (Watch's INCOMING map!).
+            //    This MUST NOT pollute observedPeerStreamTopics (Watch's OUTGOING map) AND MUST cause
+            //    a topic-less Watch frame on streamId=10 to keep resolving to nsurlsessionproxy!
+            byte[] smFrame = buildOtrMessageFrame(1, false, false, 0, 2, 0, 0L,
+                    IdsSocketPairCodec.encodeServiceMap(
+                            new IdsSocketPairCodec.ServiceMapMessage(1, 10, SoftwareUpdateCodec.TOPIC)));
+            for (byte[] seg : watchDefault.send(smFrame)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1450L)) {
+                    assertTrue(s.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.SERVICE_MAP_RX
+                            && e.summary().contains("service=" + SoftwareUpdateCodec.TOPIC)));
+                }
+            }
+            // Also map local incoming streamId=2 to otaupdate via an inbound inline otaupdate frame,
+            // then send a topic-less nsurlsessionproxy REPLY (isResponse=true, peerResponseIdentifier=callbackUuid)
+            // on streamId=2 -> MUST still resolve to nsurlsessionproxy via outboundOperationalTopicByUuid!
+            IdsSocketPairCodec.DataMessage otaInline = new IdsSocketPairCodec.DataMessage(
+                    301L, 2, IdsSocketPairCodec.FLAG_HAS_TOPIC, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    SoftwareUpdateCodec.TOPIC, new byte[]{1, 2}, null);
+            byte[] encOta = watchOtrDefaultD.signAndProtectMessage(IdsSocketPairCodec.encodeData(otaInline));
+            otaInline.destroy();
+            for (byte[] seg : watchDefault.send(wrapEncryptedOtr0x18(1, 2, 2, 2, 301L, encOta))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1460L)) {
+                    decodeSocketPairFromWire(watchDefault, watchDefaultDec, s.outboundPayloads())
+                            .forEach(IdsSocketPairCodec.Message::destroy);
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage otaIn = session.pollInboundAppMessage()) {
+                assertNotNull(otaIn);
+                assertEquals(SoftwareUpdateCodec.TOPIC, otaIn.topic());
+            }
+
+            // Now Watch sends topic-less isResponse=true reply for callbackUuid on streamId=2 (mapped to otaupdate!):
+            IdsSocketPairCodec.ProtobufMessage topiclessReply = new IdsSocketPairCodec.ProtobufMessage(
+                    302L, 2, 0, callbackUuid,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    null, 1003, true, "disp-allow".getBytes(StandardCharsets.UTF_8), null);
+            byte[] encReply = watchOtrDefaultD.signAndProtectMessage(
+                    IdsSocketPairCodec.encodeProtobuf(topiclessReply));
+            topiclessReply.destroy();
+            for (byte[] seg : watchDefault.send(wrapEncryptedOtr0x18(1, 2, 2, 2, 302L, encReply))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1470L)) {
+                    decodeSocketPairFromWire(watchDefault, watchDefaultDec, s.outboundPayloads())
+                            .forEach(IdsSocketPairCodec.Message::destroy);
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage routedReply = session.pollInboundAppMessage()) {
+                assertNotNull("Topic-less reply must be delivered", routedReply);
+                assertEquals("UUID-correlated reply must route to nsurlsessionproxy despite streamId collision with otaupdate",
+                        IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, routedReply.topic());
+                assertTrue(routedReply.isResponse());
+                assertEquals(callbackUuid, routedReply.peerResponseIdentifier());
+                assertEquals(1003, routedReply.protobufType());
+            }
+
+            // 6. Verify 0x27 ServiceMap(10, otaupdate) did NOT overwrite observedPeerStreamTopics[10] (still nsurlsessionproxy!):
+            IdsSocketPairCodec.ProtobufMessage topiclessStream10 = new IdsSocketPairCodec.ProtobufMessage(
+                    303L, 10, 0, null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    null, 5, false, new byte[]{0x08, 0x01}, null);
+            byte[] encStream10 = watchOtrDefaultD.signAndProtectMessage(
+                    IdsSocketPairCodec.encodeProtobuf(topiclessStream10));
+            topiclessStream10.destroy();
+            for (byte[] seg : watchDefault.send(wrapEncryptedOtr0x18(1, 2, 2, 10, 303L, encStream10))) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1480L)) {
+                    decodeSocketPairFromWire(watchDefault, watchDefaultDec, s.outboundPayloads())
+                            .forEach(IdsSocketPairCodec.Message::destroy);
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage routed10 = session.pollInboundAppMessage()) {
+                assertNotNull(routed10);
+                assertEquals("0x27 ServiceMap RX must not pollute observedPeerStreamTopics for streamId=10",
+                        IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, routed10.topic());
+            }
+        }
+    }
+
+    @Test
+    public void sendApplicationProtobufFallbackToUrgentBindsHeaderAndOtrTokenToSelectedLane() throws Exception {
+        SecureRandom rng = new SecureRandom();
+        byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(rng);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(rng);
+             IdsUtunSession session = IdsUtunSession.create(
+                     rng, UUID.randomUUID(), null, phoneId.publicBundle(), true, false, false, "16U569", 2,
+                     controlCryptoFor(phoneId, rng),
+                     watchId.publicClassD(), watchId.publicClassC(), watchId.publicClassA(),
+                     true, 1000L);
+             Ipv6TcpStream watchControl = Ipv6TcpStream.active(zero, zero, 1024, 1024, 16100L);
+             Ipv6TcpStream watchUrgent = Ipv6TcpStream.active(zero, zero, 4900, 1025, 16200L);
+             IdsControlChannelCodec.StreamDecoder watchCtrlRawDec = IdsControlChannelCodec.StreamDecoder.legacyLenient();
+             IdsSocketPairCodec.StreamDecoder watchUrgentDec = new IdsSocketPairCodec.StreamDecoder();
+             IdsSecOtrSession watchOtrUrgentD = createWatchOtrSession(
+                     rng, watchId, phoneId.publicClassD(), IdsControlChannelCrypto.PROTECTION_CLASS_D)) {
+
+            // Open ONLY UTunDelivery-Default-Urgent (Default lane not yet open).
+            establishEncryptedWatchOs53Lanes(
+                    session, watchControl, watchCtrlRawDec, watchId, phoneId, rng,
+                    new String[]{"UTunDelivery-Default-Urgent"},
+                    new int[]{4900},
+                    1050L);
+            decodeSocketPairFromWire(watchUrgent, watchUrgentDec,
+                    establishDataTcpAndSendWatchHandshake(session, watchUrgent, 1150L));
+            completeWatchInitiatedOtrAke(
+                    session, watchControl, watchCtrlRawDec, watchId, phoneId, rng,
+                    watchOtrUrgentD, "idsotr-300-2-UTunDelivery_Default_Urgent", 1L, 1200L);
+
+            // Request sendApplicationProtobuf with preferredLaneName=null and preferredPriority=200 (Default):
+            // Must fall back to UTunDelivery-Default-Urgent with 0x18 prio=300 (0xC2) and encrypt directly
+            // under idsotr-300-2-UTunDelivery_Default_Urgent (NEVER initiating AKE for bogus cross-priority token!).
+            byte[] payload = "fallback-to-urgent".getBytes(StandardCharsets.UTF_8);
+            String msgUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+            List<byte[]> fallbackWire;
+            try (IdsUtunSession.StepResult tx = session.sendApplicationProtobuf(
+                    IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
+                    1003,
+                    false,
+                    payload,
+                    msgUuid,
+                    null,
+                    false,
+                    true,
+                    null,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    IdsUtunConnectionName.PRIORITY_DEFAULT,
+                    1300L)) {
+                fallbackWire = tx.outboundPayloads();
+                assertTrue("Fallback must log selected Urgent lane with prio=300 and not otrQueued",
+                        tx.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.ALLOY_MESSAGE_TX
+                                && e.summary().contains("lane=UTunDelivery-Default-Urgent")
+                                && e.summary().contains("prio=300")
+                                && !e.summary().contains("otrQueued=true")));
+                assertFalse("Fallback must NEVER initiate SecOTR AKE on control channel",
+                        tx.events().stream().anyMatch(e -> e.kind() == IdsUtunSession.EventKind.OTR_NEGOTIATION_TX));
+                assertFalse("Must NEVER synthesize cross-priority token idsotr-200-2-UTunDelivery_Default_Urgent",
+                        tx.events().stream().anyMatch(e -> e.summary().contains("idsotr-200-2-UTunDelivery_Default_Urgent")));
+            }
+            List<IdsSocketPairCodec.Message> urgentFrames =
+                    decodeSocketPairFromWire(watchUrgent, watchUrgentDec, fallbackWire);
+            assertEquals("Expected 1 encrypted 0x18 frame on Urgent lane", 1, urgentFrames.size());
+            byte[] otrBody = ((IdsSocketPairCodec.UnknownMessage) urgentFrames.get(0)).copyBody();
+            assertEquals("0x18 header must bind to selected Urgent lane prio=300 (3<<6) | Class D (2) == 0xC2",
+                    0xC2, otrBody[1] & 0xFF);
+            IdsSocketPairCodec.ProtobufMessage decrypted = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(
+                    watchOtrUrgentD.verifyAndExposeMessage(Arrays.copyOfRange(otrBody, 8, otrBody.length)));
+            assertEquals(IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, decrypted.topic);
+            assertEquals(1003, decrypted.protobufType);
+            assertEquals(msgUuid, decrypted.messageUuid);
+            assertArrayEquals(payload, decrypted.payload);
+            decrypted.destroy();
+            urgentFrames.forEach(IdsSocketPairCodec.Message::destroy);
+
+            // Defense-in-depth: even if an inbound encrypted 0x18 frame claims prio=200 on Urgent lane
+            // with no ready prio=200 session, canonicalOtrToken must derive UTunDelivery_Default_Default
+            // (NEVER idsotr-200-2-UTunDelivery_Default_Urgent).
+            byte[] bogusCrossPrioFrame = wrapEncryptedOtr0x18(1, 2, 2, 10, 777L, new byte[]{1, 2, 3, 4});
+            List<String> rxEventSummaries = new ArrayList<>();
+            for (byte[] seg : watchUrgent.send(bogusCrossPrioFrame)) {
+                try (IdsUtunSession.StepResult s = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1400L)) {
+                    for (IdsUtunSession.Event e : s.events()) {
+                        rxEventSummaries.add(e.summary());
+                    }
+                }
+            }
+            assertTrue("Defense-in-depth canonicalOtrToken must derive idsotr-200-2-UTunDelivery_Default_Default",
+                    rxEventSummaries.stream().anyMatch(s -> s.contains("idsotr-200-2-UTunDelivery_Default_Default")));
+            assertFalse("canonicalOtrToken must NEVER synthesize idsotr-200-2-UTunDelivery_Default_Urgent",
+                    rxEventSummaries.stream().anyMatch(s -> s.contains("idsotr-200-2-UTunDelivery_Default_Urgent")));
+        }
+    }
+
     private static void writeU16String(ByteArrayOutputStream out, String s) {
         byte[] b = s.getBytes(StandardCharsets.UTF_8);
         out.write((b.length >> 8) & 0xFF);

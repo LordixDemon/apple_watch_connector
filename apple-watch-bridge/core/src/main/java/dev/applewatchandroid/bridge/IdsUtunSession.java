@@ -46,6 +46,7 @@ public final class IdsUtunSession implements AutoCloseable {
     private static final long PROACTIVE_HELLO_DELAY_MS = 1_000L;
     private static final long CONTROL_HELLO_STALL_DIAG_MS = 3_000L;
     private static final int MAX_QUEUED_INBOUND_APP_MESSAGES = 64;
+    private static final int MAX_OUTBOUND_OPERATIONAL_UUID_CORRELATIONS = 512;
     private static final long PROACTIVE_SETUP_CHANNELS_DELAY_MS = 800L;
     private static final long DATA_ACTIVE_SYN_DELAY_MS = 300L;
     private static final int MAX_DATA_SYN_RETRANSMITS = 6;
@@ -1359,6 +1360,40 @@ public final class IdsUtunSession implements AutoCloseable {
             String preferredLaneName,
             Integer preferredProtectionClass,
             long nowMs) {
+        return sendApplicationProtobuf(
+                topic,
+                protobufType,
+                isResponse,
+                payload,
+                messageUuid,
+                peerResponseIdentifier,
+                wantsAppAck,
+                expectsPeerResponse,
+                preferredLaneName,
+                preferredProtectionClass,
+                -1,
+                nowMs);
+    }
+
+    /**
+     * Full-featured overload for operational Alloy {@code ProtobufMessage} sends supporting explicit
+     * response correlation, optional {@code AppAck}, preferred UTun data lane, explicit SecOTR
+     * protection class override ({@code 0=C}, {@code 1=A}, {@code 2=D}), and explicit IDS priority
+     * ({@code 100=Sync}, {@code 200=Default}, {@code 300=Urgent}, or {@code -1} for lane default).
+     */
+    public synchronized StepResult sendApplicationProtobuf(
+            String topic,
+            int protobufType,
+            boolean isResponse,
+            byte[] payload,
+            String messageUuid,
+            String peerResponseIdentifier,
+            boolean wantsAppAck,
+            boolean expectsPeerResponse,
+            String preferredLaneName,
+            Integer preferredProtectionClass,
+            int preferredPriority,
+            long nowMs) {
         requireOpen();
         if (preferredProtectionClass != null && !isValidProtectionClass(preferredProtectionClass)) {
             throw new IllegalArgumentException(
@@ -1372,7 +1407,8 @@ public final class IdsUtunSession implements AutoCloseable {
         int effectiveProtClass = preferredProtectionClass != null
                 ? preferredProtectionClass
                 : protectionClassForTopic(topic);
-        DataLane lane = selectLaneForOperationalSend(topic, preferredLaneName, effectiveProtClass);
+        DataLane lane = selectLaneForOperationalSend(
+                topic, preferredLaneName, effectiveProtClass, preferredPriority);
         if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_TX,
@@ -1400,11 +1436,16 @@ public final class IdsUtunSession implements AutoCloseable {
                 : null;
         String protClass = protectionClassName(effectiveProtClass);
         String corr = correlationPrefix(msgUuid);
+        int selectedLanePriority = lanePriority(lane);
+        int priorityCode = selectedLanePriority > 0
+                ? lane.otrPriorityCode()
+                : priorityCodeFromPriority(preferredPriority, lane.otrPriorityCode());
         recordOutboundOperational(seq, msgUuid, topic, "protobuf(" + protobufType + ")", protClass, corr);
         boolean otrQueued = sendAlloyProtobufOperational(
                 lane,
                 topic,
                 effectiveProtClass,
+                priorityCode,
                 seq,
                 flags,
                 normalizedPeerRespId,
@@ -1419,11 +1460,12 @@ public final class IdsUtunSession implements AutoCloseable {
                 EventKind.ALLOY_MESSAGE_TX,
                 String.format(
                         Locale.US,
-                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s seq=%d corr=%s flags=0x%02X resp=%s bytes=%d utunPkts=%d otr=%s%s",
+                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s prio=%d seq=%d corr=%s flags=0x%02X resp=%s bytes=%d utunPkts=%d otr=%s%s",
                         topic,
                         protobufType,
                         lane.name,
                         protClass,
+                        priorityCode * 100,
                         seq,
                         corr,
                         flags,
@@ -3130,9 +3172,6 @@ public final class IdsUtunSession implements AutoCloseable {
             events.add(new Event(
                     EventKind.SERVICE_MAP_RX,
                     String.format(Locale.US, "lane=%s service=%s streamId=%d", lane.name, sm.serviceName, sm.streamId)));
-            if (sm.streamId > 0 && sm.serviceName != null && !sm.serviceName.isBlank()) {
-                observedPeerStreamTopics.put(sm.streamId, sm.serviceName);
-            }
             return;
         }
         if (message instanceof IdsSocketPairCodec.AckMessage ack) {
@@ -3228,7 +3267,19 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.AppAckMessage appAck) {
-            String topic = resolveIncomingTopic(lane, appAck, topicFallbackProtectionClass, outbound);
+            String respId = appAck.peerResponseIdentifier;
+            String correlatedTopic = (respId != null && !respId.isBlank())
+                    ? outboundOperationalTopicByUuid.get(respId.toUpperCase(Locale.ROOT))
+                    : null;
+            String topic;
+            if (correlatedTopic != null && (appAck.topic == null || appAck.topic.isBlank())) {
+                topic = correlatedTopic;
+            } else {
+                topic = resolveIncomingTopic(lane, appAck, topicFallbackProtectionClass, outbound);
+                if (correlatedTopic != null && !isOperationalAppTopic(topic)) {
+                    topic = correlatedTopic;
+                }
+            }
             if (appAck.sequence != alreadyAckedSequence) {
                 sendSocketPairAck(lane, appAck.sequence, outbound);
             }
@@ -3236,13 +3287,6 @@ public final class IdsUtunSession implements AutoCloseable {
                 events.add(new Event(
                         EventKind.NANOREGISTRY_PROBE_UPDATED,
                         "status=" + reachabilityProbe.status() + " topic=" + topic));
-            }
-            String respId = appAck.peerResponseIdentifier;
-            if (!isOperationalAppTopic(topic) && respId != null && !respId.isBlank()) {
-                String correlatedTopic = outboundOperationalTopicByUuid.get(respId.toUpperCase(Locale.ROOT));
-                if (correlatedTopic != null) {
-                    topic = correlatedTopic;
-                }
             }
             boolean matchedPairedSync = false;
             if (respId != null && pairedSyncStartedUuid != null && pairedSyncStartedUuid.equalsIgnoreCase(respId)) {
@@ -3316,13 +3360,20 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.ProtobufMessage pb) {
-            String topic = resolveIncomingTopic(lane, pb, topicFallbackProtectionClass, outbound);
-            if (!isOperationalAppTopic(topic)
-                    && pb.peerResponseIdentifier != null
-                    && !pb.peerResponseIdentifier.isBlank()) {
-                String correlatedTopic = outboundOperationalTopicByUuid.get(
-                        pb.peerResponseIdentifier.toUpperCase(Locale.ROOT));
-                if (correlatedTopic != null) {
+            String correlatedTopic = (pb.peerResponseIdentifier != null && !pb.peerResponseIdentifier.isBlank())
+                    ? outboundOperationalTopicByUuid.get(pb.peerResponseIdentifier.toUpperCase(Locale.ROOT))
+                    : null;
+            String topic;
+            if (correlatedTopic != null && (pb.response || pb.topic == null || pb.topic.isBlank())) {
+                // Trust exact UUID correlation for replies / topic-less correlated frames before
+                // a possibly-colliding stream-ID lookup; still feed inline-topic frames to serviceMap.
+                if (pb.topic != null && !pb.topic.isBlank()) {
+                    resolveIncomingTopic(lane, pb, topicFallbackProtectionClass, outbound);
+                }
+                topic = correlatedTopic;
+            } else {
+                topic = resolveIncomingTopic(lane, pb, topicFallbackProtectionClass, outbound);
+                if (correlatedTopic != null && !isOperationalAppTopic(topic)) {
                     topic = correlatedTopic;
                 }
             }
@@ -3344,13 +3395,15 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.DataMessage data) {
-            String topic = resolveIncomingTopic(lane, data, topicFallbackProtectionClass, outbound);
-            if (!isOperationalAppTopic(topic)
-                    && data.peerResponseIdentifier != null
-                    && !data.peerResponseIdentifier.isBlank()) {
-                String correlatedTopic = outboundOperationalTopicByUuid.get(
-                        data.peerResponseIdentifier.toUpperCase(Locale.ROOT));
-                if (correlatedTopic != null) {
+            String correlatedTopic = (data.peerResponseIdentifier != null && !data.peerResponseIdentifier.isBlank())
+                    ? outboundOperationalTopicByUuid.get(data.peerResponseIdentifier.toUpperCase(Locale.ROOT))
+                    : null;
+            String topic;
+            if (correlatedTopic != null && (data.topic == null || data.topic.isBlank())) {
+                topic = correlatedTopic;
+            } else {
+                topic = resolveIncomingTopic(lane, data, topicFallbackProtectionClass, outbound);
+                if (correlatedTopic != null && !isOperationalAppTopic(topic)) {
                     topic = correlatedTopic;
                 }
             }
@@ -3819,13 +3872,13 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (msgUuid != null && !msgUuid.isBlank()) {
-            if (outboundOperationalTopicByUuid.size() >= MAX_QUEUED_INBOUND_APP_MESSAGES) {
+            if (outboundOperationalTopicByUuid.size() >= MAX_OUTBOUND_OPERATIONAL_UUID_CORRELATIONS) {
                 String oldest = outboundOperationalTopicByUuid.keySet().iterator().next();
                 outboundOperationalTopicByUuid.remove(oldest);
             }
             outboundOperationalTopicByUuid.put(msgUuid.toUpperCase(Locale.ROOT), topic);
         }
-        if (outboundOperationalBySeq.size() >= MAX_QUEUED_INBOUND_APP_MESSAGES) {
+        if (outboundOperationalBySeq.size() >= MAX_OUTBOUND_OPERATIONAL_UUID_CORRELATIONS) {
             Long oldestSeq = outboundOperationalBySeq.keySet().iterator().next();
             outboundOperationalBySeq.remove(oldestSeq);
         }
@@ -5325,6 +5378,7 @@ public final class IdsUtunSession implements AutoCloseable {
             DataLane lane,
             String topic,
             int protectionClass,
+            int priorityCode,
             long sequence,
             int flags,
             String peerResponseIdentifier,
@@ -5355,7 +5409,7 @@ public final class IdsUtunSession implements AutoCloseable {
         try {
             encoded = IdsSocketPairCodec.encodeProtobuf(pb);
             return sendAlloySocketPairFrame(
-                    lane, topic, protectionClass, lane.otrPriorityCode(), route.streamId, sequence, encoded,
+                    lane, topic, protectionClass, priorityCode, route.streamId, sequence, encoded,
                     true, nowMs, outbound, events) < 0;
         } finally {
             if (encoded != null) {
@@ -6442,13 +6496,27 @@ public final class IdsUtunSession implements AutoCloseable {
         if (useNamed) {
             String suffix = observedOtrTokenSuffixByPriority.get(priority);
             if (suffix == null || suffix.isBlank()) {
-                suffix = (lane != null && lane.name != null && !lane.name.isBlank())
-                        ? lane.name.replace('-', '_')
-                        : "UTunDelivery_Default_Urgent";
+                int lanePrio = lanePriority(lane);
+                if (lane != null
+                        && lane.name != null
+                        && !lane.name.isBlank()
+                        && (lanePrio <= 0 || lanePrio == priority)) {
+                    suffix = lane.name.replace('-', '_');
+                } else {
+                    suffix = defaultOtrTokenSuffixForPriority(priority);
+                }
             }
             return "idsotr-" + priority + "-" + protectionClass + "-" + suffix;
         }
         return "idsotr-" + priority + "-" + protectionClass;
+    }
+
+    private static String defaultOtrTokenSuffixForPriority(int priority) {
+        return switch (priority) {
+            case IdsUtunConnectionName.PRIORITY_SYNC -> "UTunDelivery_Default_Sync";
+            case IdsUtunConnectionName.PRIORITY_DEFAULT -> "UTunDelivery_Default_Default";
+            default -> "UTunDelivery_Default_Urgent";
+        };
     }
 
     private void rememberOtrTokenSuffix(String token, int priority) {
@@ -6740,10 +6808,26 @@ public final class IdsUtunSession implements AutoCloseable {
     private DataLane selectLaneForOperationalSend(
             String topic,
             String preferredLaneName,
-            int effectiveProtectionClass) {
+            int effectiveProtectionClass,
+            int preferredPriority) {
         DataLane preferred = findReadyLaneByName(preferredLaneName);
         if (preferred != null) {
             return preferred;
+        }
+        if (preferredPriority == IdsUtunConnectionName.PRIORITY_SYNC
+                || preferredPriority == IdsUtunConnectionName.PRIORITY_DEFAULT
+                || preferredPriority == IdsUtunConnectionName.PRIORITY_URGENT) {
+            DataLane priorityMatched = findReadyLaneByPriority(effectiveProtectionClass, preferredPriority);
+            if (priorityMatched != null) {
+                return priorityMatched;
+            }
+            if (preferredPriority == IdsUtunConnectionName.PRIORITY_SYNC) {
+                DataLane defaultFallback = findReadyLaneByPriority(
+                        effectiveProtectionClass, IdsUtunConnectionName.PRIORITY_DEFAULT);
+                if (defaultFallback != null) {
+                    return defaultFallback;
+                }
+            }
         }
         DataLane classCLane = findReadyClassCLane();
         DataLane classDLane = findReadyClassDLane();
@@ -6751,6 +6835,43 @@ public final class IdsUtunSession implements AutoCloseable {
             return classCLane != null ? classCLane : classDLane;
         }
         return classDLane != null ? classDLane : classCLane;
+    }
+
+    private DataLane findReadyLaneByPriority(int effectiveProtectionClass, int preferredPriority) {
+        DataLane exactClassMatch = null;
+        DataLane unifiedMatch = null;
+        DataLane anyPriorityMatch = null;
+        for (DataLane lane : dataLanes) {
+            if (!lane.tcpEstablished
+                    || !lane.handshakeReceived
+                    || lane.tcp == null
+                    || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
+                continue;
+            }
+            if (lanePriority(lane) != preferredPriority) {
+                continue;
+            }
+            if (anyPriorityMatch == null) {
+                anyPriorityMatch = lane;
+            }
+            if (effectiveProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_C) {
+                if (lane.isClassC() && exactClassMatch == null) {
+                    exactClassMatch = lane;
+                } else if (lane.isUnifiedNonIpsec() && unifiedMatch == null) {
+                    unifiedMatch = lane;
+                }
+            } else {
+                if (lane.isClassD() && exactClassMatch == null) {
+                    exactClassMatch = lane;
+                } else if (lane.isUnifiedNonIpsec() && unifiedMatch == null) {
+                    unifiedMatch = lane;
+                }
+            }
+        }
+        if (exactClassMatch != null) {
+            return exactClassMatch;
+        }
+        return unifiedMatch != null ? unifiedMatch : anyPriorityMatch;
     }
 
     private DataLane findReadyClassDLane() {

@@ -934,6 +934,7 @@ public final class LegacyPairingSupport {
                                 env.expectsPeerResponse(),
                                 env.laneName(),
                                 env.protectionClass(),
+                                env.idsPriority(),
                                 nowMs)) {
                     eventLogger.accept(appStep.events());
                     enqueueUtunOutbound(pendingOutbound, appStep.outboundPayloads());

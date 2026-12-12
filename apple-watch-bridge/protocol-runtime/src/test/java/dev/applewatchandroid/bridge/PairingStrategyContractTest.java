@@ -668,6 +668,7 @@ public final class PairingStrategyContractTest {
                 assertFalse(startedUpEnv.expectsPeerResponse());
                 assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
                         startedUpEnv.protectionClass());
+                assertEquals(200, startedUpEnv.idsPriority());
             }
             assertNull("Must not queue unsolicited AddClient over legacy IDS",
                     port.pollOperationalOutboundMessage());
@@ -871,7 +872,7 @@ public final class PairingStrategyContractTest {
             assertTrue("Inbound Health frame must log HEALTH DATA RX (legacy S2)",
                     allLogs.contains("HEALTH DATA RX (legacy S2):"));
             assertTrue("Inbound nsurlsessionproxy must log content-free metadata",
-                    allLogs.contains("[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=1 resp=false lane=UTunDelivery-Default-Default prio=200 protClass=2 bytes=23; payload logged=false."));
+                    allLogs.contains("[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=1 resp=false lane=UTunDelivery-Default-Default prio=200 protClass=2 corr=11223344 peerResp=none bytes=23; payload logged=false."));
             assertFalse("Inbound nsurlsessionproxy must never log raw UUID",
                     allLogs.contains(proxyMsgUuid));
             assertFalse("Inbound nsurlsessionproxy must never log payload content",
@@ -968,6 +969,7 @@ public final class PairingStrategyContractTest {
                 assertFalse(startedUpEnv.expectsPeerResponse());
                 assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
                         startedUpEnv.protectionClass());
+                assertEquals(200, startedUpEnv.idsPriority());
                 NsurlSessionProxyCodec.StartedUp su =
                         NsurlSessionProxyCodec.decodeStartedUp(startedUpEnv.copyPayload());
                 assertNotNull(su.launchUUID());
@@ -1020,6 +1022,7 @@ public final class PairingStrategyContractTest {
                 assertEquals("UTunDelivery-Default-Default", echoEnv.laneName());
                 assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
                         echoEnv.protectionClass());
+                assertEquals(200, echoEnv.idsPriority());
                 assertArrayEquals(createPayload, echoEnv.copyPayload());
             }
 
@@ -1045,6 +1048,12 @@ public final class PairingStrategyContractTest {
             synchronized (captured) {
                 logs = captured.toString();
             }
+            assertTrue("NSURLSESSIONPROXY TX must include prio= and 8-char corr=/peerResp=",
+                    logs.contains("NSURLSESSIONPROXY TX: pbType=1 resp=true expectReply=false lane=UTunDelivery-Default-Default prio=200 protClass=2")
+                            && logs.contains("peerResp=ABCDEF01"));
+            assertEquals("AAFAKE", HalHciTransportAdapter.corrPrefix("AA\nFAKE"));
+            assertEquals("ABCD-123", HalHciTransportAdapter.corrPrefix("ab\r\ncd-123456"));
+            assertEquals("none", HalHciTransportAdapter.corrPrefix("\r\n\t"));
             assertFalse("Local launchUUID must never appear in logs", logs.contains(localLaunchUuid));
             assertFalse("Peer launchUUID must never appear in logs", logs.contains(watchLaunch));
             assertFalse("Inbound UUID must never appear in logs", logs.contains(incomingUuid));

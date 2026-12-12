@@ -64,8 +64,8 @@ import okhttp3.ResponseBody;
  * {@code sequenceNumber} tracking, watchOS 5 default delegate flags, bounded
  * asynchronous HTTP execution over {@code OkHttpClient 4.12.0} with custom
  * public-IP DNS pinning, explicit redirect validation and cross-origin header
- * stripping, stop-and-wait 16 KiB {@code DidReceiveData} streaming, and
- * guaranteed exactly-once {@code TaskCompleted} delivery.</p>
+ * stripping, stop-and-wait 6 KiB single-frame {@code DidReceiveData} streaming,
+ * and guaranteed exactly-once {@code TaskCompleted} delivery.</p>
  *
  * <p>Security &amp; privacy invariants: zero raw URL queries, headers, cookies,
  * auth tokens, bodies, or UUIDs are logged or embedded in error descriptions;
@@ -78,11 +78,11 @@ public final class NsurlSessionProxySession implements AutoCloseable {
 
     public static final int MAX_SESSIONS = 64;
     public static final int MAX_CONCURRENT_TASKS = 16;
-    public static final int CHUNK_SIZE_BYTES = 16_384;
+    public static final int CHUNK_SIZE_BYTES = 6_144;
     public static final long MAX_RESPONSE_BYTES = 64L * 1024L * 1024L;
     public static final int MAX_UPLOAD_BODY_BYTES = 1024 * 1024;
     public static final int MAX_REDIRECTS = 10;
-    public static final long DEFAULT_REPLY_TIMEOUT_MS = 50_000L;
+    public static final long DEFAULT_REPLY_TIMEOUT_MS = 105_000L;
     public static final long DEFAULT_IDS_PRIORITY = 200L;
 
     public static final String NSURL_ERROR_DOMAIN = "NSURLErrorDomain";
@@ -108,8 +108,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     private static final int MAX_STALE_LAUNCH_UUIDS = 64;
     private static final int MAX_OUTBOUND_QUEUE_SIZE = 512;
     private static final int MAX_EXECUTOR_QUEUE_SIZE = 128;
-    private static final long MIN_PRODUCTION_REPLY_TIMEOUT_MS = 5_000L;
-    private static final long MAX_PRODUCTION_REPLY_TIMEOUT_MS = 120_000L;
+    private static final long MIN_PRODUCTION_REPLY_TIMEOUT_MS = 15_000L;
+    private static final long MAX_PRODUCTION_REPLY_TIMEOUT_MS = 180_000L;
     private static final int MAX_RESPONSE_HEADERS = 256;
     private static final int MAX_TOTAL_RESPONSE_HEADER_CHARS = 256 * 1024;
     private static final int MAX_RESPONSE_HEADER_COMPONENT_CHARS = 64 * 1024;
@@ -161,9 +161,10 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     private final ExecutorService executor;
 
     private final Object stateLock = new Object();
-    private final LinkedHashMap<String, ProxySessionState> sessionsById = new LinkedHashMap<>();
+    private final LinkedHashMap<SessionKey, ProxySessionState> sessionsById = new LinkedHashMap<>();
     private final LinkedHashSet<String> staleRemoteLaunchUuids = new LinkedHashSet<>();
     private final Map<Long, Long> incomingSeqByPriority = new HashMap<>();
+    private final AtomicInteger nextSessionTag = new AtomicInteger(1);
     private String currentRemoteLaunchUuid;
 
     private final Object outboundLock = new Object();
@@ -184,6 +185,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         private final boolean expectsPeerResponse;
         private final String laneName;
         private final Integer protectionClass;
+        private final int idsPriority;
         private byte[] payload;
         private boolean closed;
 
@@ -197,6 +199,30 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 String laneName,
                 Integer protectionClass,
                 byte[] payload) {
+            this(
+                    pbType,
+                    response,
+                    messageUuid,
+                    peerResponseIdentifier,
+                    wantsAppAck,
+                    expectsPeerResponse,
+                    laneName,
+                    protectionClass,
+                    -1,
+                    payload);
+        }
+
+        OutboundMessage(
+                int pbType,
+                boolean response,
+                String messageUuid,
+                String peerResponseIdentifier,
+                boolean wantsAppAck,
+                boolean expectsPeerResponse,
+                String laneName,
+                Integer protectionClass,
+                int idsPriority,
+                byte[] payload) {
             this.pbType = pbType;
             this.response = response;
             this.messageUuid = messageUuid;
@@ -205,6 +231,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             this.expectsPeerResponse = expectsPeerResponse;
             this.laneName = laneName;
             this.protectionClass = protectionClass;
+            this.idsPriority = idsPriority;
             this.payload = payload == null ? new byte[0] : payload.clone();
         }
 
@@ -240,6 +267,10 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             return protectionClass;
         }
 
+        public int idsPriority() {
+            return idsPriority;
+        }
+
         public byte[] copyPayload() {
             if (closed || payload == null) {
                 return new byte[0];
@@ -267,6 +298,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     + ", expectsPeerResponse=" + expectsPeerResponse
                     + ", hasLane=" + (laneName != null)
                     + ", protectionClass=" + protectionClass
+                    + ", idsPriority=" + idsPriority
                     + ", payloadBytes=" + (closed || payload == null ? 0 : payload.length) + "]";
         }
     }
@@ -280,12 +312,18 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         final long errorCode;
         final String safeDescription;
         final String sanitizedOrigin;
+        final String stage;
 
         ProxyTaskException(long errorCode, String safeDescription, String sanitizedOrigin) {
+            this(errorCode, safeDescription, sanitizedOrigin, null);
+        }
+
+        ProxyTaskException(long errorCode, String safeDescription, String sanitizedOrigin, String stage) {
             super(safeDescription);
             this.errorCode = errorCode;
             this.safeDescription = safeDescription;
             this.sanitizedOrigin = sanitizedOrigin;
+            this.stage = stage;
         }
     }
 
@@ -301,7 +339,15 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             CompletableFuture<CallbackReply> future) {
     }
 
+    private record SessionKey(String sessionIdentifier, String uuidString) {
+    }
+
+    private record SessionRoute(String laneName, long idsPriority, int protectionClass) {
+    }
+
     private static final class ProxySessionState {
+        final SessionKey key;
+        final String sessionTag;
         final String sessionIdentifier;
         final String uuidString;
         final NsurlSessionArchiveCodec.ArchivedSessionConfiguration config;
@@ -309,9 +355,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         final boolean delegateImplementsWillSendRequest;
         final boolean delegateImplementsWillPerformRedirection;
         final boolean delegateImplementsDidReceiveResponse;
-        volatile String laneName;
-        volatile int protectionClass;
-        volatile long idsPriority;
+        volatile SessionRoute route;
         boolean finishing;
         boolean invalidated;
         final AtomicBoolean invalidEmitted = new AtomicBoolean(false);
@@ -324,6 +368,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         };
 
         ProxySessionState(
+                SessionKey key,
+                String sessionTag,
                 String sessionIdentifier,
                 String uuidString,
                 NsurlSessionArchiveCodec.ArchivedSessionConfiguration config,
@@ -331,9 +377,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 boolean delegateImplementsWillSendRequest,
                 boolean delegateImplementsWillPerformRedirection,
                 boolean delegateImplementsDidReceiveResponse,
-                String laneName,
-                int protectionClass,
-                long idsPriority) {
+                SessionRoute route) {
+            this.key = key;
+            this.sessionTag = sessionTag;
             this.sessionIdentifier = sessionIdentifier;
             this.uuidString = uuidString;
             this.config = config;
@@ -341,9 +387,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             this.delegateImplementsWillSendRequest = delegateImplementsWillSendRequest;
             this.delegateImplementsWillPerformRedirection = delegateImplementsWillPerformRedirection;
             this.delegateImplementsDidReceiveResponse = delegateImplementsDidReceiveResponse;
-            this.laneName = laneName;
-            this.protectionClass = protectionClass;
-            this.idsPriority = idsPriority;
+            this.route = route;
         }
     }
 
@@ -552,8 +596,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 false,
                 null,
                 IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                (int) DEFAULT_IDS_PRIORITY,
                 payload));
-        log("NSURLSESSIONPROXY StartedUp queued (protClass=D)");
+        log("NSURLSESSIONPROXY StartedUp queued (prio=" + DEFAULT_IDS_PRIORITY + " protClass=D)");
     }
 
     public String localLaunchUuid() {
@@ -695,9 +740,16 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         String key = peerResponseIdentifier.trim().toUpperCase(Locale.ROOT);
         PendingCallback pending = pendingCallbacks.remove(key);
         if (pending == null) {
+            log("NSURLSESSIONPROXY unmatched callback reply pbType=" + pbType
+                    + " corr=" + corrPrefix(key));
             return;
         }
         if (pending.expectedPbType() != pbType) {
+            log("NSURLSESSIONPROXY mismatched callback reply " + pending.task().session.sessionTag
+                    + " taskId=" + pending.task().taskId
+                    + " expectedPbType=" + pending.expectedPbType()
+                    + " actualPbType=" + pbType
+                    + " corr=" + corrPrefix(key));
             pending.future().completeExceptionally(
                     new IllegalArgumentException("Unexpected callback reply pbType"));
             return;
@@ -743,57 +795,85 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             log("NSURLSESSIONPROXY dropped CreateSession missing/invalid sessionIdentifier");
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+
+        SessionKey key = sessionKey(sm.sessionIdentifier(), sm.uuidString());
+        SessionRoute observedRoute = resolveSessionRoute(
+                laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass));
+        String msgLaunch = normalizeLaunchUuid(sm.launchUUID());
+        long seq = sm.sequenceNumber() != null ? sm.sequenceNumber() : 0L;
+
+        // Deduplicate identical live (sessionIdentifier, uuidString) BEFORE sequenceNumber rejection
+        // so retransmitted CreateSession frames (e.g. if Watch missed our CreateSessionReply) are
+        // safely re-echoed without destroying active tasks or failing on duplicate seq.
+        ProxySessionState dedupedExisting = null;
+        synchronized (stateLock) {
+            if (msgLaunch != null && staleRemoteLaunchUuids.contains(msgLaunch)) {
+                log("NSURLSESSIONPROXY dropped stale launchUUID message");
+                return;
+            }
+            boolean sameLaunchEpoch = msgLaunch == null
+                    || (currentRemoteLaunchUuid != null && currentRemoteLaunchUuid.equals(msgLaunch));
+            if (sameLaunchEpoch) {
+                ProxySessionState candidate = sessionsById.get(key);
+                if (candidate != null && !candidate.invalidated) {
+                    if (seq != 0L) {
+                        Long last = incomingSeqByPriority.get(observedRoute.idsPriority());
+                        if (last == null || Long.compareUnsigned(seq, last) > 0) {
+                            incomingSeqByPriority.put(observedRoute.idsPriority(), seq);
+                        }
+                    }
+                    dedupedExisting = candidate;
+                }
+            }
+        }
+        if (dedupedExisting != null) {
+            SessionRoute replyRoute = updateObservedRoute(
+                    dedupedExisting, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
+            enqueueOutbound(new OutboundMessage(
+                    NsurlSessionProxyCodec.TYPE_CREATE_SESSION,
+                    true,
+                    newMessageUuid(),
+                    normalizeResponseId(messageUuid),
+                    false,
+                    false,
+                    replyRoute.laneName(),
+                    replyRoute.protectionClass(),
+                    (int) replyRoute.idsPriority(),
+                    rawPayload));
+            log("NSURLSESSIONPROXY CreateSession " + dedupedExisting.sessionTag
+                    + " dedup=true cfgClass=" + dedupedExisting.config.archivedClassName()
+                    + " bgReq=" + dedupedExisting.config.requiresBackgroundSession()
+                    + " ignoreRespDisp=" + dedupedExisting.config.ignoreDidReceiveResponseDisposition()
+                    + " idsTimeoutSec=" + dedupedExisting.config.idsMessageTimeout()
+                    + " lane=" + replyRoute.laneName()
+                    + " prio=" + replyRoute.idsPriority()
+                    + " protClass=" + protectionClassLabel(replyRoute.protectionClass()));
+            return;
+        }
+
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
 
         NsurlSessionArchiveCodec.ArchivedSessionConfiguration config = defaultSessionConfig(sm.sessionIdentifier());
+        boolean cfgFallback = false;
+        String cfgFallbackReason = null;
         byte[] rawConfig = msg.configuration();
         if (rawConfig != null && rawConfig.length > 0) {
             try {
                 config = NsurlSessionArchiveCodec.decodeSessionConfiguration(rawConfig);
             } catch (RuntimeException fallback) {
-                log("NSURLSESSIONPROXY CreateSession config fallback to defaults ("
-                        + fallback.getClass().getSimpleName() + ")");
+                cfgFallback = true;
+                cfgFallbackReason = sanitizeShortReason(fallback);
             }
         }
 
-        String effectiveLane = normalizeLaneName(laneName);
-        int effectiveProtClass = effectiveProtectionClass(otrProtectionClass);
-        long effectivePriority = effectiveIdsPriority(sm.idsPriority(), inboundPriority);
-
-        List<ProxyTaskState> replacedTasks = Collections.emptyList();
+        ProxySessionState session = null;
         boolean rejectedOverCapacity = false;
         synchronized (stateLock) {
-            ProxySessionState existing = sessionsById.get(sm.sessionIdentifier());
-            if (existing != null) {
-                if (Objects.equals(existing.uuidString, sm.uuidString())) {
-                    if (effectiveLane != null) {
-                        existing.laneName = effectiveLane;
-                    }
-                    if (isValidProtectionClass(otrProtectionClass)) {
-                        existing.protectionClass = otrProtectionClass;
-                    }
-                    existing.idsPriority = effectivePriority;
-                    effectiveLane = existing.laneName;
-                    effectiveProtClass = existing.protectionClass;
-                } else {
-                    existing.invalidated = true;
-                    replacedTasks = new ArrayList<>(existing.tasksById.values());
-                    existing.tasksById.clear();
-                    ProxySessionState created = new ProxySessionState(
-                            sm.sessionIdentifier(),
-                            sm.uuidString(),
-                            config,
-                            msg.supportsRedirects(),
-                            msg.delegateImplementsWillSendRequest(),
-                            msg.delegateImplementsWillPerformRedirection(),
-                            msg.delegateImplementsDidReceiveResponse(),
-                            effectiveLane,
-                            effectiveProtClass,
-                            effectivePriority);
-                    sessionsById.put(sm.sessionIdentifier(), created);
-                }
+            ProxySessionState existing = sessionsById.get(key);
+            if (existing != null && !existing.invalidated) {
+                session = existing;
             } else {
                 if (sessionsById.size() >= MAX_SESSIONS) {
                     evictOneIdleSessionLocked();
@@ -801,25 +881,26 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 if (sessionsById.size() >= MAX_SESSIONS) {
                     rejectedOverCapacity = true;
                 } else {
-                    ProxySessionState created = new ProxySessionState(
+                    String tag = "s" + nextSessionTag.getAndIncrement();
+                    session = new ProxySessionState(
+                            key,
+                            tag,
                             sm.sessionIdentifier(),
-                            sm.uuidString(),
+                            normalizeSessionUuid(sm.uuidString()),
                             config,
                             msg.supportsRedirects(),
                             msg.delegateImplementsWillSendRequest(),
                             msg.delegateImplementsWillPerformRedirection(),
                             msg.delegateImplementsDidReceiveResponse(),
-                            effectiveLane,
-                            effectiveProtClass,
-                            effectivePriority);
-                    sessionsById.put(sm.sessionIdentifier(), created);
+                            observedRoute);
+                    sessionsById.put(key, session);
                 }
             }
         }
 
-        for (ProxyTaskState oldTask : replacedTasks) {
-            cancelTaskAndEmitOnce(oldTask);
-        }
+        SessionRoute replyRoute = session != null
+                ? updateObservedRoute(session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass)
+                : observedRoute;
 
         // Always enqueue echoed CreateSession reply with exact incoming raw bytes.
         enqueueOutbound(new OutboundMessage(
@@ -829,16 +910,30 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 normalizeResponseId(messageUuid),
                 false,
                 false,
-                effectiveLane,
-                effectiveProtClass,
+                replyRoute.laneName(),
+                replyRoute.protectionClass(),
+                (int) replyRoute.idsPriority(),
                 rawPayload));
 
         if (rejectedOverCapacity) {
             log("NSURLSESSIONPROXY CreateSession rejected: MAX_SESSIONS reached");
-            emitSessionBecameInvalidForUnknown(sm, effectiveLane, effectivePriority, effectiveProtClass);
+            emitSessionBecameInvalidForUnknown(sm, replyRoute);
         } else {
-            log("NSURLSESSIONPROXY CreateSession ready (activeSessions=" + activeSessionCount()
-                    + ", redirects=" + msg.supportsRedirects() + ")");
+            log("NSURLSESSIONPROXY CreateSession " + session.sessionTag
+                    + " cfgClass=" + session.config.archivedClassName()
+                    + " cfgFallback=" + cfgFallback
+                    + (cfgFallbackReason != null ? "(" + cfgFallbackReason + ")" : "")
+                    + " bgReq=" + session.config.requiresBackgroundSession()
+                    + " ignoreRespDisp=" + session.config.ignoreDidReceiveResponseDisposition()
+                    + " idsTimeoutSec=" + session.config.idsMessageTimeout()
+                    + " willSend=" + session.delegateImplementsWillSendRequest
+                    + " willRedir=" + session.delegateImplementsWillPerformRedirection
+                    + " didRecvResp=" + session.delegateImplementsDidReceiveResponse
+                    + " redirects=" + session.supportsRedirects
+                    + " lane=" + replyRoute.laneName()
+                    + " prio=" + replyRoute.idsPriority()
+                    + " protClass=" + protectionClassLabel(replyRoute.protectionClass())
+                    + " activeSessions=" + activeSessionCount());
         }
     }
 
@@ -857,7 +952,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             log("NSURLSESSIONPROXY dropped DataTaskWithRequest missing session/taskId");
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
 
@@ -865,12 +960,12 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        SessionRoute activeRoute = updateObservedRoute(
+                session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
 
         byte[] currentRaw = extractArchiveList(msg.currentRequest());
         byte[] originalRaw = extractArchiveList(msg.originalRequest());
@@ -912,30 +1007,38 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         ProxyTaskState priorTaskToCancel = null;
         ProxyTaskState newTask = null;
         boolean rejectSessionInvalid = false;
-        String rejectLane = null;
-        long rejectPriority = 0L;
-        int rejectProtClass = 0;
+        SessionRoute rejectRoute = null;
         synchronized (stateLock) {
             if (session.invalidated || session.finishing) {
                 rejectSessionInvalid = true;
-                rejectLane = session.laneName;
-                rejectPriority = session.idsPriority;
-                rejectProtClass = session.protectionClass;
+                rejectRoute = session.route;
             } else {
                 Long prevTaskSeq = session.lastTaskSeqByTaskId.get(taskId);
-                long incomingTaskSeq = msg.taskSequenceNumber() != null ? msg.taskSequenceNumber() : 0L;
-                if (prevTaskSeq != null) {
-                    if (Long.compareUnsigned(incomingTaskSeq, prevTaskSeq) <= 0) {
-                        log("NSURLSESSIONPROXY dropped stale DataTaskWithRequest taskId=" + taskId);
+                Long rawTaskSeq = msg.taskSequenceNumber();
+                boolean activeTaskExists = session.tasksById.containsKey(taskId);
+                if (rawTaskSeq != null) {
+                    long incomingTaskSeq = rawTaskSeq;
+                    if (prevTaskSeq != null && Long.compareUnsigned(incomingTaskSeq, prevTaskSeq) <= 0) {
+                        log("NSURLSESSIONPROXY dropped stale DataTaskWithRequest "
+                                + session.sessionTag + " taskId=" + taskId
+                                + " taskSeq=" + incomingTaskSeq + " prevTaskSeq=" + prevTaskSeq);
                         return;
                     }
                     priorTaskToCancel = session.tasksById.remove(taskId);
+                    session.lastTaskSeqByTaskId.put(taskId, incomingTaskSeq);
+                } else {
+                    if (activeTaskExists) {
+                        log("NSURLSESSIONPROXY dropped duplicate active DataTaskWithRequest "
+                                + session.sessionTag + " taskId=" + taskId + " taskSeq=absent");
+                        return;
+                    }
+                    session.lastTaskSeqByTaskId.remove(taskId);
                 }
                 if (session.tasksById.size() >= MAX_TASKS_PER_SESSION) {
-                    log("NSURLSESSIONPROXY rejected DataTaskWithRequest: session task limit reached");
+                    log("NSURLSESSIONPROXY rejected DataTaskWithRequest "
+                            + session.sessionTag + ": session task limit reached");
                     return;
                 }
-                session.lastTaskSeqByTaskId.put(taskId, incomingTaskSeq);
                 newTask = new ProxyTaskState(
                         session,
                         taskId,
@@ -947,7 +1050,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             }
         }
         if (rejectSessionInvalid) {
-            emitSessionBecameInvalidForUnknown(sm, rejectLane, rejectPriority, rejectProtClass);
+            emitSessionBecameInvalidForUnknown(sm, rejectRoute);
             return;
         }
 
@@ -956,13 +1059,14 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         }
 
         byte[] taskInfoBytes = encodeTaskInfoSnapshot(newTask, null);
+        // Apple nsurlsessiond omits sequenceNumber, idsPriority, and launchUUID on isResponse=true replies.
         NsurlSessionProxyCodec.TaskMessage replyTaskMsg = new NsurlSessionProxyCodec.TaskMessage(
                 new NsurlSessionProxyCodec.SessionMessage(
                         session.sessionIdentifier,
                         session.uuidString,
                         null,
-                        session.idsPriority,
-                        localLaunchUuid),
+                        null,
+                        null),
                 taskId);
         byte[] replyPayload = NsurlSessionProxyCodec.encodeDataTaskWithRequestReply(
                 new NsurlSessionProxyCodec.DataTaskWithRequestReply(replyTaskMsg, taskInfoBytes));
@@ -973,10 +1077,18 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 normalizeResponseId(messageUuid),
                 false,
                 false,
-                session.laneName,
-                session.protectionClass,
+                activeRoute.laneName(),
+                activeRoute.protectionClass(),
+                (int) activeRoute.idsPriority(),
                 replyPayload));
-        log("NSURLSESSIONPROXY DataTaskWithRequest created taskId=" + taskId);
+        String method = decodedCurrent != null ? decodedCurrent.method() : "none";
+        String origin = decodedCurrent != null ? sanitizeOrigin(decodedCurrent.url()) : null;
+        log("NSURLSESSIONPROXY DataTaskWithRequest " + session.sessionTag
+                + " taskId=" + taskId
+                + " method=" + method
+                + " origin=" + (origin != null ? origin : "none")
+                + " taskSeq=" + (msg.taskSequenceNumber() != null ? msg.taskSequenceNumber() : "absent")
+                + (decodeErrorCode != 0L ? " decodeError=" + decodeErrorCode : ""));
     }
 
     private void handleResumeTask(
@@ -992,7 +1104,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
 
@@ -1000,20 +1112,20 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        SessionRoute activeRoute = updateObservedRoute(
+                session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
 
         byte[] addProps = msg.additionalProperties();
         if (addProps != null && addProps.length > 0) {
             try {
                 NsurlSessionArchiveCodec.decodeAdditionalProperties(addProps);
             } catch (RuntimeException ignored) {
-                log("NSURLSESSIONPROXY ResumeTask additionalProperties ignored ("
-                        + ignored.getClass().getSimpleName() + ")");
+                log("NSURLSESSIONPROXY ResumeTask " + session.sessionTag
+                        + " additionalProperties ignored (" + ignored.getClass().getSimpleName() + ")");
             }
         }
 
@@ -1025,8 +1137,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 normalizeResponseId(messageUuid),
                 false,
                 false,
-                session.laneName,
-                session.protectionClass,
+                activeRoute.laneName(),
+                activeRoute.protectionClass(),
+                (int) activeRoute.idsPriority(),
                 rawPayload));
 
         ProxyTaskState task;
@@ -1047,6 +1160,11 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 }
             }
         }
+
+        log("NSURLSESSIONPROXY ResumeTask " + session.sessionTag
+                + " taskId=" + taskId
+                + " found=" + (task != null)
+                + " launched=" + shouldLaunch);
 
         if (shouldLaunch && task != null) {
             final ProxySessionState taskSession = session;
@@ -1079,24 +1197,25 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
         ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        updateObservedRoute(session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
 
         ProxyTaskState task;
         synchronized (stateLock) {
             task = session.tasksById.get(taskId);
         }
+        log("NSURLSESSIONPROXY CancelTask " + session.sessionTag
+                + " taskId=" + taskId + " found=" + (task != null));
         if (task != null) {
             cancelTaskAndEmitOnce(task);
         }
@@ -1114,19 +1233,18 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
         ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        updateObservedRoute(session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
 
         synchronized (stateLock) {
             ProxyTaskState task = session.tasksById.get(taskId);
@@ -1155,19 +1273,18 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
         ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        updateObservedRoute(session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
         synchronized (stateLock) {
             ProxyTaskState task = session.tasksById.get(taskId);
             if (task != null) {
@@ -1189,19 +1306,18 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
         ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        updateObservedRoute(session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
         synchronized (stateLock) {
             ProxyTaskState task = session.tasksById.get(taskId);
             if (task != null) {
@@ -1221,7 +1337,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (sm == null || sm.sessionIdentifier() == null) {
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
 
@@ -1229,36 +1345,41 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        updateObservedRoute(session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
 
         if (msg.shouldCancel()) {
             List<ProxyTaskState> toCancel;
             synchronized (stateLock) {
                 session.invalidated = true;
                 session.finishing = true;
-                sessionsById.remove(session.sessionIdentifier, session);
+                sessionsById.remove(session.key, session);
                 toCancel = new ArrayList<>(session.tasksById.values());
                 session.tasksById.clear();
             }
+            log("NSURLSESSIONPROXY InvalidateSession " + session.sessionTag
+                    + " shouldCancel=true cancelTasks=" + toCancel.size());
             for (ProxyTaskState task : toCancel) {
                 cancelTaskAndEmitOnce(task);
             }
             emitSessionBecameInvalidOnce(session);
         } else {
             boolean emptyNow;
+            int remainingTasks;
             synchronized (stateLock) {
                 session.finishing = true;
-                emptyNow = session.tasksById.isEmpty();
+                remainingTasks = session.tasksById.size();
+                emptyNow = remainingTasks == 0;
                 if (emptyNow) {
                     session.invalidated = true;
-                    sessionsById.remove(session.sessionIdentifier, session);
+                    sessionsById.remove(session.key, session);
                 }
             }
+            log("NSURLSESSIONPROXY InvalidateSession " + session.sessionTag
+                    + " shouldCancel=false remainingTasks=" + remainingTasks);
             if (emptyNow) {
                 emitSessionBecameInvalidOnce(session);
             }
@@ -1279,19 +1400,19 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
             return;
         }
-        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+        if (!acceptInboundSessionMessage(sm, laneName, inboundPriority)) {
             return;
         }
         ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
         if (session == null) {
             emitSessionBecameInvalidForUnknown(
                     sm,
-                    normalizeLaneName(laneName),
-                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
-                    effectiveProtectionClass(otrProtectionClass));
+                    resolveSessionRoute(
+                            laneName, sm.idsPriority(), inboundPriority, effectiveProtectionClass(otrProtectionClass)));
             return;
         }
-        updateObservedRoute(session, laneName, otrProtectionClass);
+        SessionRoute activeRoute = updateObservedRoute(
+                session, sm.idsPriority(), laneName, inboundPriority, otrProtectionClass);
 
         ProxyTaskState task;
         synchronized (stateLock) {
@@ -1300,7 +1421,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         if (task != null && !task.cancelled && !task.completedEmitted.get()) {
             byte[] chunk = msg.bodyData();
             if (chunk != null && !task.appendUploadChunk(chunk)) {
-                log("NSURLSESSIONPROXY UploadBodyData exceeded 1 MiB cap taskId=" + taskId);
+                log("NSURLSESSIONPROXY UploadBodyData " + session.sessionTag
+                        + " exceeded 1 MiB cap taskId=" + taskId);
             }
         }
 
@@ -1312,8 +1434,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 normalizeResponseId(messageUuid),
                 false,
                 false,
-                session.laneName,
-                session.protectionClass,
+                activeRoute.laneName(),
+                activeRoute.protectionClass(),
+                (int) activeRoute.idsPriority(),
                 new byte[0]));
     }
 
@@ -1357,8 +1480,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             // Pre-validate before any delegate round-trip or network dial.
             urlPolicy.validate(currentReq.url());
 
-            // 1. Optional WillSendRequest (1002)
-            if (session.delegateImplementsWillSendRequest) {
+            // 1. Optional WillSendRequest (1002) — Apple nsurlsessiond only invokes this
+            //    for background sessions (_nsurlsessionproxy_requiresBackgroundSession).
+            if (session.delegateImplementsWillSendRequest && session.config.requiresBackgroundSession()) {
                 currentReq = performWillSendRequest(session, task, currentReq);
                 task.currentRequest = currentReq;
                 urlPolicy.validate(currentReq.url());
@@ -1467,7 +1591,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 // 3. DidReceiveResponse (1003)
                 task.response = finalArchivedResponse;
                 task.countOfBytesExpectedToReceive = finalArchivedResponse.expectedContentLength();
-                log("NSURLSESSIONPROXY HTTP response taskId=" + task.taskId
+                log("NSURLSESSIONPROXY HTTP response " + session.sessionTag
+                        + " taskId=" + task.taskId
                         + " status=" + finalArchivedResponse.statusCode()
                         + " expectedBytes=" + finalArchivedResponse.expectedContentLength());
 
@@ -1476,7 +1601,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     throw new CancelledTaskException();
                 }
 
-                // 4. DidReceiveData (1006) stop-and-wait streaming in 16 KiB chunks
+                // 4. DidReceiveData (1006) stop-and-wait streaming in 6 KiB single-frame chunks
                 streamResponseBody(session, task, finalResponse);
             } finally {
                 if (finalResponse != null) {
@@ -1499,8 +1624,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                             sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null)));
         } catch (ProxyTaskException proxyErr) {
             completeTaskOnce(session, task, proxyErr);
-        } catch (RuntimeException unexpected) {
-            log("NSURLSESSIONPROXY worker failure taskId=" + task.taskId
+            } catch (RuntimeException unexpected) {
+            log("NSURLSESSIONPROXY worker failure " + session.sessionTag
+                    + " taskId=" + task.taskId
                     + " (" + unexpected.getClass().getSimpleName() + ")");
             completeTaskOnce(
                     session,
@@ -1603,7 +1729,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                             + NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE);
                     enqueued = false;
                 } else {
-                    NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(session, task.taskId);
+                    SessionRoute usedRoute = session.route;
+                    NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
+                            session, usedRoute.idsPriority(), task.taskId);
                     byte[] payload = NsurlSessionProxyCodec.encodeDidReceiveResponse(
                             new NsurlSessionProxyCodec.DidReceiveResponse(
                                     tm, new NsurlSessionProxyCodec.ProxyResponse(encodedResp)));
@@ -1614,8 +1742,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                             null,
                             false,
                             false,
-                            session.laneName,
-                            session.protectionClass,
+                            usedRoute.laneName(),
+                            usedRoute.protectionClass(),
+                            (int) usedRoute.idsPriority(),
                             payload));
                 }
             }
@@ -1692,7 +1821,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 chunkCount++;
                 task.countOfBytesReceived = totalReceived;
             }
-            log("NSURLSESSIONPROXY streamed response taskId=" + task.taskId
+            log("NSURLSESSIONPROXY streamed response " + session.sessionTag
+                    + " taskId=" + task.taskId
                     + " chunks=" + chunkCount + " bytes=" + totalReceived);
         } catch (IOException ioEx) {
             if (closed.get() || task.cancelled) {
@@ -1731,18 +1861,22 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         CompletableFuture<CallbackReply> future = new CompletableFuture<>();
         PendingCallback pending = new PendingCallback(task, pbType, future);
         boolean enqueued;
+        SessionRoute usedRoute;
         synchronized (outboundLock) {
             if (closed.get() || task.cancelled || task.completedEmitted.get()) {
                 throw new CancelledTaskException();
             }
             if (outboundCount.get() >= MAX_OUTBOUND_QUEUE_SIZE) {
-                log("NSURLSESSIONPROXY outbound queue full; dropped pbType=" + pbType);
+                log("NSURLSESSIONPROXY outbound queue full; dropped " + session.sessionTag
+                        + " taskId=" + task.taskId + " pbType=" + pbType);
                 throw new ProxyTaskException(
                         NSURL_ERROR_RESOURCE_UNAVAILABLE,
                         "outbound queue full",
                         sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
             }
-            NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(session, task.taskId);
+            usedRoute = session.route;
+            NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
+                    session, usedRoute.idsPriority(), task.taskId);
             byte[] payload = payloadEncoder.apply(tm);
             OutboundMessage message = new OutboundMessage(
                     pbType,
@@ -1751,8 +1885,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     null,
                     false,
                     true,
-                    session.laneName,
-                    session.protectionClass,
+                    usedRoute.laneName(),
+                    usedRoute.protectionClass(),
+                    (int) usedRoute.idsPriority(),
                     payload);
             pendingCallbacks.put(msgUuid, pending);
             task.setPendingCallback(msgUuid, future);
@@ -1771,14 +1906,25 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     "outbound queue full",
                     sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
         }
+        long timeoutMs = effectiveReplyTimeoutMs(session);
+        String stage = pbTypeStageName(pbType);
         try {
-            long timeoutMs = effectiveReplyTimeoutMs(session);
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException timeout) {
+            log("NSURLSESSIONPROXY callback timeout " + session.sessionTag
+                    + " taskId=" + task.taskId
+                    + " pbType=" + pbType
+                    + " stage=" + stage
+                    + " corr=" + corrPrefix(msgUuid)
+                    + " lane=" + usedRoute.laneName()
+                    + " prio=" + usedRoute.idsPriority()
+                    + " timeoutMs=" + timeoutMs
+                    + " cause=TimeoutException");
             throw new ProxyTaskException(
                     NSURL_ERROR_BACKGROUND_SESSION_WAS_DISCONNECTED,
                     "background session was disconnected",
-                    sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
+                    sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null),
+                    stage);
         } catch (CancellationException cancelled) {
             throw new CancelledTaskException();
         } catch (InterruptedException interrupted) {
@@ -1790,10 +1936,22 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             if (closed.get() || task.cancelled) {
                 throw new CancelledTaskException();
             }
+            Throwable cause = exec.getCause() != null ? exec.getCause() : exec;
+            log("NSURLSESSIONPROXY callback execution failure " + session.sessionTag
+                    + " taskId=" + task.taskId
+                    + " pbType=" + pbType
+                    + " stage=" + stage
+                    + " corr=" + corrPrefix(msgUuid)
+                    + " lane=" + usedRoute.laneName()
+                    + " prio=" + usedRoute.idsPriority()
+                    + " timeoutMs=" + timeoutMs
+                    + " cause=" + cause.getClass().getSimpleName()
+                    + "(" + sanitizeShortReason(cause) + ")");
             throw new ProxyTaskException(
                     NSURL_ERROR_BACKGROUND_SESSION_WAS_DISCONNECTED,
                     "background session was disconnected",
-                    null);
+                    sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null),
+                    stage);
         } finally {
             pendingCallbacks.remove(msgUuid, pending);
             task.clearPendingCallback(msgUuid);
@@ -1867,8 +2025,10 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                         proxyError = new NsurlSessionProxyCodec.ProxyError(
                                 NSURL_ERROR_DOMAIN, error.errorCode, userInfo);
                     }
+                    SessionRoute usedRoute = session.route;
                     byte[] taskInfoBytes = encodeTaskInfoSnapshot(task, archivedError);
-                    NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(session, task.taskId);
+                    NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
+                            session, usedRoute.idsPriority(), task.taskId);
                     byte[] payload = NsurlSessionProxyCodec.encodeTaskCompleted(
                             new NsurlSessionProxyCodec.TaskCompleted(tm, proxyError, taskInfoBytes));
                     emitted = enqueueOutboundLocked(new OutboundMessage(
@@ -1878,8 +2038,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                             null,
                             false,
                             false,
-                            session.laneName,
-                            session.protectionClass,
+                            usedRoute.laneName(),
+                            usedRoute.protectionClass(),
+                            (int) usedRoute.idsPriority(),
                             payload));
                 }
             }
@@ -1891,18 +2052,27 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             session.tasksById.remove(task.taskId, task);
             if (session.finishing && !session.invalidated && session.tasksById.isEmpty()) {
                 session.invalidated = true;
-                sessionsById.remove(session.sessionIdentifier, session);
+                sessionsById.remove(session.key, session);
                 emitInvalidNow = true;
             }
         }
 
         if (emitted) {
+            String origin = task.currentRequest != null
+                    ? sanitizeOrigin(task.currentRequest.url())
+                    : (task.originalRequest != null ? sanitizeOrigin(task.originalRequest.url()) : null);
             if (error == null) {
-                log("NSURLSESSIONPROXY TaskCompleted taskId=" + task.taskId
+                log("NSURLSESSIONPROXY TaskCompleted " + session.sessionTag
+                        + " taskId=" + task.taskId
+                        + " origin=" + (origin != null ? origin : "none")
                         + " ok rxBytes=" + task.countOfBytesReceived);
             } else {
-                log("NSURLSESSIONPROXY TaskCompleted taskId=" + task.taskId
-                        + " domain=" + NSURL_ERROR_DOMAIN + " code=" + error.errorCode);
+                log("NSURLSESSIONPROXY TaskCompleted " + session.sessionTag
+                        + " taskId=" + task.taskId
+                        + " origin=" + (origin != null ? origin : "none")
+                        + " domain=" + NSURL_ERROR_DOMAIN
+                        + " code=" + error.errorCode
+                        + (error.stage != null ? " stage=" + error.stage : ""));
             }
         }
 
@@ -1922,8 +2092,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                         + NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID);
                 return;
             }
+            SessionRoute usedRoute = session.route;
             NsurlSessionProxyCodec.SessionMessage sm = nextOutboundSessionMessageLocked(
-                    session.sessionIdentifier, session.uuidString, session.idsPriority);
+                    session.sessionIdentifier, session.uuidString, usedRoute.idsPriority());
             byte[] payload = NsurlSessionProxyCodec.encodeSessionBecameInvalid(
                     new NsurlSessionProxyCodec.SessionBecameInvalid(sm, null));
             emitted = enqueueOutboundLocked(new OutboundMessage(
@@ -1933,23 +2104,28 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     null,
                     false,
                     false,
-                    session.laneName,
-                    session.protectionClass,
+                    usedRoute.laneName(),
+                    usedRoute.protectionClass(),
+                    (int) usedRoute.idsPriority(),
                     payload));
         }
         if (emitted) {
-            log("NSURLSESSIONPROXY SessionBecameInvalid emitted");
+            log("NSURLSESSIONPROXY SessionBecameInvalid emitted " + session.sessionTag);
         }
     }
 
     private void emitSessionBecameInvalidForUnknown(
             NsurlSessionProxyCodec.SessionMessage incoming,
-            String laneName,
-            long priority,
-            int protectionClass) {
+            SessionRoute route) {
         if (incoming == null || incoming.sessionIdentifier() == null) {
             return;
         }
+        SessionRoute effectiveRoute = route != null
+                ? route
+                : new SessionRoute(
+                        canonicalLaneForPriority(DEFAULT_IDS_PRIORITY),
+                        DEFAULT_IDS_PRIORITY,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D);
         boolean emitted;
         synchronized (outboundLock) {
             if (closed.get()) {
@@ -1961,7 +2137,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 return;
             }
             NsurlSessionProxyCodec.SessionMessage sm = nextOutboundSessionMessageLocked(
-                    incoming.sessionIdentifier(), incoming.uuidString(), priority);
+                    incoming.sessionIdentifier(), incoming.uuidString(), effectiveRoute.idsPriority());
             byte[] payload = NsurlSessionProxyCodec.encodeSessionBecameInvalid(
                     new NsurlSessionProxyCodec.SessionBecameInvalid(sm, null));
             emitted = enqueueOutboundLocked(new OutboundMessage(
@@ -1971,8 +2147,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     null,
                     false,
                     false,
-                    laneName,
-                    protectionClass,
+                    effectiveRoute.laneName(),
+                    effectiveRoute.protectionClass(),
+                    (int) effectiveRoute.idsPriority(),
                     payload));
         }
         if (emitted) {
@@ -1985,9 +2162,11 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     // -------------------------------------------------------------------------
 
     private boolean acceptInboundSessionMessage(
-            NsurlSessionProxyCodec.SessionMessage sm, int inboundPriority) {
+            NsurlSessionProxyCodec.SessionMessage sm, String laneName, int inboundPriority) {
         String msgLaunch = normalizeLaunchUuid(sm.launchUUID());
-        long prio = effectiveIdsPriority(sm.idsPriority(), inboundPriority);
+        long prio = resolveSessionRoute(
+                laneName, sm.idsPriority(), inboundPriority, IdsControlChannelCrypto.PROTECTION_CLASS_D)
+                .idsPriority();
         long seq = sm.sequenceNumber() != null ? sm.sequenceNumber() : 0L;
 
         List<ProxyTaskState> toCancel = Collections.emptyList();
@@ -2072,28 +2251,39 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     }
 
     private NsurlSessionProxyCodec.TaskMessage nextOutboundTaskMessageLocked(
-            ProxySessionState session, long taskId) {
+            ProxySessionState session, long idsPriority, long taskId) {
         return new NsurlSessionProxyCodec.TaskMessage(
                 nextOutboundSessionMessageLocked(
-                        session.sessionIdentifier, session.uuidString, session.idsPriority),
+                        session.sessionIdentifier, session.uuidString, idsPriority),
                 taskId);
     }
 
     private ProxySessionState findSession(String sessionIdentifier, String uuidString) {
+        String normalizedUuid = normalizeSessionUuid(uuidString);
         synchronized (stateLock) {
-            ProxySessionState session = sessionsById.get(sessionIdentifier);
-            if (session == null || session.invalidated) {
-                return null;
+            if (normalizedUuid != null) {
+                ProxySessionState exact = sessionsById.get(new SessionKey(sessionIdentifier, normalizedUuid));
+                return (exact != null && !exact.invalidated) ? exact : null;
             }
-            if (uuidString != null && session.uuidString != null && !uuidString.equals(session.uuidString)) {
-                return null;
+            ProxySessionState exactNull = sessionsById.get(new SessionKey(sessionIdentifier, null));
+            if (exactNull != null && !exactNull.invalidated) {
+                return exactNull;
             }
-            return session;
+            ProxySessionState match = null;
+            for (ProxySessionState candidate : sessionsById.values()) {
+                if (!candidate.invalidated && Objects.equals(candidate.sessionIdentifier, sessionIdentifier)) {
+                    if (match != null) {
+                        return null;
+                    }
+                    match = candidate;
+                }
+            }
+            return match;
         }
     }
 
     private void evictOneIdleSessionLocked() {
-        for (Iterator<Map.Entry<String, ProxySessionState>> it = sessionsById.entrySet().iterator();
+        for (Iterator<Map.Entry<SessionKey, ProxySessionState>> it = sessionsById.entrySet().iterator();
              it.hasNext(); ) {
             ProxySessionState candidate = it.next().getValue();
             if (candidate.tasksById.isEmpty()) {
@@ -2104,14 +2294,30 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         }
     }
 
-    private void updateObservedRoute(ProxySessionState session, String laneName, int otrProtectionClass) {
+    private SessionRoute updateObservedRoute(
+            ProxySessionState session,
+            Long msgPriority,
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass) {
+        SessionRoute current = session.route;
+        int effProt = isValidProtectionClass(otrProtectionClass)
+                ? otrProtectionClass
+                : current.protectionClass();
         String normalizedLane = normalizeLaneName(laneName);
-        if (normalizedLane != null) {
-            session.laneName = normalizedLane;
+        boolean hasExplicitPriority = isWireIdsPriority(msgPriority) || isWireIdsPriority((long) inboundPriority);
+        long laneDerivedPrio = priorityForLaneName(normalizedLane);
+        if (!hasExplicitPriority && laneDerivedPrio <= 0L) {
+            if (effProt != current.protectionClass()) {
+                SessionRoute updated = new SessionRoute(current.laneName(), current.idsPriority(), effProt);
+                session.route = updated;
+                return updated;
+            }
+            return current;
         }
-        if (isValidProtectionClass(otrProtectionClass)) {
-            session.protectionClass = otrProtectionClass;
-        }
+        SessionRoute updated = resolveSessionRoute(normalizedLane, msgPriority, inboundPriority, effProt);
+        session.route = updated;
+        return updated;
     }
 
     private boolean enqueueOutbound(OutboundMessage message) {
@@ -2594,18 +2800,22 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         return NsurlSessionArchiveCodec.encodeTaskInfo(info);
     }
 
+    static long computeReplyTimeoutMs(long configuredIdsTimeoutSec) {
+        long baseSec = configuredIdsTimeoutSec > 0L
+                ? configuredIdsTimeoutSec
+                : NsurlSessionArchiveCodec.DEFAULT_IDS_MESSAGE_TIMEOUT;
+        // Apple nsurlsessiond internal reply timer: 2 * _IDSMessageTimeout + 5 seconds,
+        // clamped to [15_000L, 180_000L].
+        long cappedBaseSec = Math.min(baseSec, MAX_PRODUCTION_REPLY_TIMEOUT_MS / 1000L);
+        long ms = ((cappedBaseSec * 2L) + 5L) * 1000L;
+        return Math.max(MIN_PRODUCTION_REPLY_TIMEOUT_MS, Math.min(MAX_PRODUCTION_REPLY_TIMEOUT_MS, ms));
+    }
+
     private long effectiveReplyTimeoutMs(ProxySessionState session) {
         if (replyTimeoutOverrideMs > 0L) {
             return replyTimeoutOverrideMs;
         }
-        long configuredSec = session.config.idsMessageTimeout();
-        if (configuredSec <= 0L) {
-            return DEFAULT_REPLY_TIMEOUT_MS;
-        }
-        long ms = configuredSec > (MAX_PRODUCTION_REPLY_TIMEOUT_MS / 1000L)
-                ? MAX_PRODUCTION_REPLY_TIMEOUT_MS
-                : configuredSec * 1000L;
-        return Math.max(MIN_PRODUCTION_REPLY_TIMEOUT_MS, Math.min(MAX_PRODUCTION_REPLY_TIMEOUT_MS, ms));
+        return computeReplyTimeoutMs(session.config.idsMessageTimeout());
     }
 
     private static ProxyTaskException mapIoException(IOException ex, String origin) {
@@ -2850,11 +3060,128 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 : IdsControlChannelCrypto.PROTECTION_CLASS_D;
     }
 
-    private static long effectiveIdsPriority(Long msgPriority, int inboundPriority) {
-        if (msgPriority != null && msgPriority > 0L) {
-            return msgPriority;
+    private static SessionKey sessionKey(String sessionIdentifier, String uuidString) {
+        return new SessionKey(sessionIdentifier, normalizeSessionUuid(uuidString));
+    }
+
+    private static String normalizeSessionUuid(String value) {
+        if (value == null) {
+            return null;
         }
-        return inboundPriority > 0 ? inboundPriority : DEFAULT_IDS_PRIORITY;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static boolean isWireIdsPriority(Long value) {
+        return value != null
+                && (value == IdsUtunConnectionName.PRIORITY_SYNC
+                        || value == IdsUtunConnectionName.PRIORITY_DEFAULT
+                        || value == IdsUtunConnectionName.PRIORITY_URGENT);
+    }
+
+    static String canonicalLaneForPriority(long idsPriority) {
+        if (idsPriority == IdsUtunConnectionName.PRIORITY_URGENT) {
+            return "UTunDelivery-Default-Urgent";
+        }
+        if (idsPriority == IdsUtunConnectionName.PRIORITY_SYNC) {
+            return "UTunDelivery-Default-Sync";
+        }
+        return "UTunDelivery-Default-Default";
+    }
+
+    private static long priorityForLaneName(String laneName) {
+        if (laneName == null || laneName.isBlank()) {
+            return -1L;
+        }
+        String lower = laneName.toLowerCase(Locale.ROOT);
+        if (lower.contains("urgent")) {
+            return IdsUtunConnectionName.PRIORITY_URGENT;
+        }
+        if (lower.contains("sync")) {
+            return IdsUtunConnectionName.PRIORITY_SYNC;
+        }
+        if (lower.contains("-default") || lower.equals("default")) {
+            return IdsUtunConnectionName.PRIORITY_DEFAULT;
+        }
+        return -1L;
+    }
+
+    private static SessionRoute resolveSessionRoute(
+            String inboundLane, Long msgPriority, int inboundPriority, int protectionClass) {
+        String normalizedLane = normalizeLaneName(inboundLane);
+        long lanePrio = priorityForLaneName(normalizedLane);
+        long wirePriority;
+        if (isWireIdsPriority(msgPriority)) {
+            wirePriority = msgPriority;
+        } else if (isWireIdsPriority((long) inboundPriority)) {
+            wirePriority = inboundPriority;
+        } else if (lanePrio > 0L) {
+            wirePriority = lanePrio;
+        } else {
+            wirePriority = DEFAULT_IDS_PRIORITY;
+        }
+        String matchedLane = (normalizedLane != null && lanePrio == wirePriority)
+                ? normalizedLane
+                : canonicalLaneForPriority(wirePriority);
+        return new SessionRoute(matchedLane, wirePriority, protectionClass);
+    }
+
+    static String corrPrefix(String uuid) {
+        if (uuid == null || uuid.isBlank()) {
+            return "none";
+        }
+        StringBuilder sb = new StringBuilder(8);
+        for (int i = 0; i < uuid.length() && sb.length() < 8; i++) {
+            char ch = uuid.charAt(i);
+            if (ch >= 'a' && ch <= 'z') {
+                ch = (char) (ch - ('a' - 'A'));
+            }
+            if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || ch == '-') {
+                sb.append(ch);
+            }
+        }
+        return sb.length() == 0 ? "none" : sb.toString();
+    }
+
+    private static String pbTypeStageName(int pbType) {
+        return switch (pbType) {
+            case NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST -> "WillSendRequest";
+            case NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE -> "DidReceiveResponse";
+            case NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA -> "DidReceiveData";
+            case NsurlSessionProxyCodec.TYPE_WILL_PERFORM_REDIRECTION -> "WillPerformRedirection";
+            default -> "pbType" + pbType;
+        };
+    }
+
+    private static String protectionClassLabel(int protClass) {
+        return switch (protClass) {
+            case IdsControlChannelCrypto.PROTECTION_CLASS_C -> "C";
+            case IdsControlChannelCrypto.PROTECTION_CLASS_A -> "A";
+            case IdsControlChannelCrypto.PROTECTION_CLASS_D -> "D";
+            default -> String.valueOf(protClass);
+        };
+    }
+
+    private static String sanitizeShortReason(Throwable error) {
+        if (error == null) {
+            return "unknown";
+        }
+        String msg = error.getMessage();
+        if (msg == null || msg.isBlank()) {
+            return error.getClass().getSimpleName();
+        }
+        StringBuilder safe = new StringBuilder(Math.min(msg.length(), 80));
+        for (int i = 0; i < msg.length() && safe.length() < 80; i++) {
+            char ch = msg.charAt(i);
+            if ((ch >= 'a' && ch <= 'z')
+                    || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9')
+                    || ch == ' ' || ch == '_' || ch == '-' || ch == '.') {
+                safe.append(ch);
+            }
+        }
+        String out = safe.toString().trim();
+        return out.isEmpty() ? error.getClass().getSimpleName() : out;
     }
 
     private static String newMessageUuid() {

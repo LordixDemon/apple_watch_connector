@@ -475,8 +475,17 @@ public final class NsurlSessionArchiveCodecTest {
                 1234L,
                 "utf-8",
                 818767000.25);
-        assertEquals(resp200, NsurlSessionArchiveCodec.decodeHttpResponse(
-                NsurlSessionArchiveCodec.encodeHttpResponse(resp200)));
+        byte[] encodedResp200 = NsurlSessionArchiveCodec.encodeHttpResponse(resp200);
+        assertEquals(resp200, NsurlSessionArchiveCodec.decodeHttpResponse(encodedResp200));
+        // Verify watchOS 5.3 / iOS 12 backward-compatible NSHTTPURLResponse ($3 == 8L, no $4).
+        @SuppressWarnings("unchecked")
+        Map<String, Object> resp200Plist = (Map<String, Object>) AppleBinaryPropertyList.decode(encodedResp200);
+        @SuppressWarnings("unchecked")
+        List<Object> resp200Objs = (List<Object>) resp200Plist.get("$objects");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> resp200Root = (Map<String, Object>) resp200Objs.get(1);
+        assertEquals(Long.valueOf(8L), resp200Root.get("$3"));
+        assertFalse("NSHTTPURLResponse v8 must omit $4 for watchOS 5.3 compatibility", resp200Root.containsKey("$4"));
 
         NsurlSessionArchiveCodec.ArchivedHttpResponse resp404 = new NsurlSessionArchiveCodec.ArchivedHttpResponse(
                 URI.create("http://mesu.apple.com/missing"),
@@ -550,6 +559,8 @@ public final class NsurlSessionArchiveCodecTest {
         assertEquals(Long.valueOf(0L), ti.get("countOfBytesSent"));
         assertEquals(Long.valueOf(0L), ti.get("countOfBytesExpectedToSend"));
         assertEquals(Long.valueOf(1234L), ti.get("countOfBytesExpectedToReceive"));
+        AppleBinaryPropertyList.Uid legacyUuidUid = (AppleBinaryPropertyList.Uid) ti.get("uniqueIdentifier");
+        assertEquals(taskUuid.toString().toUpperCase(Locale.ROOT), objs.get(legacyUuidUid.value()));
         AppleBinaryPropertyList.Uid uuidUid = (AppleBinaryPropertyList.Uid) ti.get("uniqueIdentifierUUID");
         @SuppressWarnings("unchecked")
         Map<String, Object> uuidDict = (Map<String, Object>) objs.get(uuidUid.value());
@@ -1241,6 +1252,169 @@ public final class NsurlSessionArchiveCodecTest {
         assertFalse(respStr.contains("SECRET999"));
         assertFalse(respStr.contains("COOKIE_SECRET"));
         assertFalse(respStr.contains("example.invalid"));
+    }
+
+    @Test
+    public void decodesWatchOs5SessionConfigSubclassesDefensiveFieldsAndBackgroundFlags() {
+        // 1. Accept watchOS 5.3 / iOS 12 private NSURLSessionConfiguration subclasses and arbitrary
+        //    subclasses whose $classes inheritance list contains NSURLSessionConfiguration + NSObject.
+        for (String subClass : List.of(
+                "__NSCFBackgroundSessionConfiguration",
+                "__NSCFLocalSessionConfiguration",
+                "__NSCFURLSessionConfiguration_Immutable",
+                "__NSCFURLSessionConfiguration_Mutable",
+                "__NSCFCustomWatch5SessionConfiguration")) {
+            List<Object> objs = new ArrayList<>();
+            objs.add("$null");
+            LinkedHashMap<String, Object> root = new LinkedHashMap<>();
+            root.put("$class", new AppleBinaryPropertyList.Uid(2));
+            root.put("_ignoreDidReceiveResponseDisposition", Boolean.TRUE);
+            root.put("_IDSMessageTimeout", 90L);
+            objs.add(root);
+            objs.add(classDescriptor(subClass, List.of(subClass, "NSURLSessionConfiguration", "NSObject")));
+
+            NsurlSessionArchiveCodec.ArchivedSessionConfiguration cfg =
+                    NsurlSessionArchiveCodec.decodeSessionConfiguration(wrapKeyedArchive(objs, 1));
+            assertEquals(subClass, cfg.archivedClassName());
+            assertTrue(cfg.ignoreDidReceiveResponseDisposition());
+            assertEquals(90L, cfg.idsMessageTimeout());
+            assertFalse(cfg.requiresBackgroundSession());
+        }
+
+        // 2. Defensive clamping/fallbacks on weird timeouts & bad individual headers must NEVER
+        //    throw and wipe _ignoreDidReceiveResponseDisposition or _IDSMessageTimeout.
+        List<Object> defObjs = new ArrayList<>();
+        defObjs.add("$null");
+        LinkedHashMap<String, Object> defRoot = new LinkedHashMap<>();
+        defObjs.add(defRoot); // idx 1
+        defObjs.add("com.apple.mobileassetd.watch5"); // idx 2
+        // HTTPAdditionalHeaders with: valid header, duplicate case-insensitive header, bad CRLF header,
+        // non-string value (NSNull/object), and another valid header.
+        defObjs.add("User-Agent"); // idx 3
+        defObjs.add("MobileAsset/1.0"); // idx 4
+        defObjs.add("user-agent"); // idx 5 (duplicate case-insensitive -> skipped)
+        defObjs.add("Duplicate/2.0"); // idx 6
+        defObjs.add("X-Bad-Crlf"); // idx 7
+        defObjs.add("bad\r\nInject: 1"); // idx 8 (CRLF -> skipped)
+        defObjs.add("X-Bad-Obj"); // idx 9
+        defObjs.add(Map.of("$class", new AppleBinaryPropertyList.Uid(14))); // idx 10 (NSNull -> skipped)
+        defObjs.add("X-Good-After-Bad"); // idx 11
+        defObjs.add("kept"); // idx 12
+        defObjs.add(classDescriptor("NSDictionary", List.of("NSDictionary", "NSObject"))); // idx 13
+        defObjs.add(classDescriptor("NSNull", List.of("NSNull", "NSObject"))); // idx 14
+        LinkedHashMap<String, Object> headerDict = new LinkedHashMap<>();
+        headerDict.put("NS.keys", List.of(
+                new AppleBinaryPropertyList.Uid(3),
+                new AppleBinaryPropertyList.Uid(5),
+                new AppleBinaryPropertyList.Uid(7),
+                new AppleBinaryPropertyList.Uid(9),
+                new AppleBinaryPropertyList.Uid(11)));
+        headerDict.put("NS.objects", List.of(
+                new AppleBinaryPropertyList.Uid(4),
+                new AppleBinaryPropertyList.Uid(6),
+                new AppleBinaryPropertyList.Uid(8),
+                new AppleBinaryPropertyList.Uid(10),
+                new AppleBinaryPropertyList.Uid(12)));
+        headerDict.put("$class", new AppleBinaryPropertyList.Uid(13));
+        defObjs.add(headerDict); // idx 15
+        defObjs.add(classDescriptor(
+                "__NSCFBackgroundSessionConfiguration",
+                List.of("__NSCFBackgroundSessionConfiguration", "NSURLSessionConfiguration", "NSObject"))); // idx 16
+
+        defRoot.put("identifier", new AppleBinaryPropertyList.Uid(2));
+        defRoot.put("timeoutIntervalForRequest", 0.0); // zero -> fallback to 60.0
+        defRoot.put("timeoutIntervalForResource", Double.MAX_VALUE); // > MAX -> clamped to 365d
+        defRoot.put("_ignoreDidReceiveResponseDisposition", Boolean.TRUE);
+        defRoot.put("_IDSMessageTimeout", 75L);
+        defRoot.put("HTTPAdditionalHeaders", new AppleBinaryPropertyList.Uid(15));
+        defRoot.put("$class", new AppleBinaryPropertyList.Uid(16));
+
+        NsurlSessionArchiveCodec.ArchivedSessionConfiguration defensiveCfg =
+                NsurlSessionArchiveCodec.decodeSessionConfiguration(wrapKeyedArchive(defObjs, 1));
+        assertEquals("com.apple.mobileassetd.watch5", defensiveCfg.identifier());
+        assertEquals("__NSCFBackgroundSessionConfiguration", defensiveCfg.archivedClassName());
+        assertTrue(defensiveCfg.ignoreDidReceiveResponseDisposition());
+        assertEquals(75L, defensiveCfg.idsMessageTimeout());
+        assertEquals(NsurlSessionArchiveCodec.DEFAULT_TIMEOUT_FOR_REQUEST,
+                defensiveCfg.timeoutIntervalForRequest(), 0.0);
+        assertEquals(365.0 * 86400.0, defensiveCfg.timeoutIntervalForResource(), 0.0);
+        assertEquals(Map.of("User-Agent", "MobileAsset/1.0", "X-Good-After-Bad", "kept"),
+                defensiveCfg.httpAdditionalHeaders());
+
+        // Also test timeoutIntervalForResource == 0.0 and negative timeoutIntervalForRequest fall back to defaults
+        defRoot.put("timeoutIntervalForResource", 0.0);
+        defRoot.put("timeoutIntervalForRequest", -5.0);
+        NsurlSessionArchiveCodec.ArchivedSessionConfiguration zeroResCfg =
+                NsurlSessionArchiveCodec.decodeSessionConfiguration(wrapKeyedArchive(defObjs, 1));
+        assertEquals(NsurlSessionArchiveCodec.DEFAULT_TIMEOUT_FOR_RESOURCE,
+                zeroResCfg.timeoutIntervalForResource(), 0.0);
+        assertEquals(NsurlSessionArchiveCodec.DEFAULT_TIMEOUT_FOR_REQUEST,
+                zeroResCfg.timeoutIntervalForRequest(), 0.0);
+        assertTrue(zeroResCfg.ignoreDidReceiveResponseDisposition());
+
+        // 3. Verify all 4 Apple _nsurlsessionproxy_requiresBackgroundSession flags (+ non-underscored fallbacks).
+        for (String flagKey : List.of(
+                "discretionary",
+                "_allowsRetryForBackgroundDataTasks",
+                "allowsRetryForBackgroundDataTasks",
+                "_prefersInfraWiFi",
+                "prefersInfraWiFi",
+                "_shouldPreserveBackgroundSessionDisposition",
+                "shouldPreserveBackgroundSessionDisposition")) {
+            List<Object> flagObjs = new ArrayList<>();
+            flagObjs.add("$null");
+            LinkedHashMap<String, Object> flagRoot = new LinkedHashMap<>();
+            flagRoot.put(flagKey, Boolean.TRUE);
+            flagRoot.put("$class", new AppleBinaryPropertyList.Uid(2));
+            flagObjs.add(flagRoot);
+            flagObjs.add(classDescriptor("NSURLSessionConfiguration", List.of("NSURLSessionConfiguration", "NSObject")));
+
+            NsurlSessionArchiveCodec.ArchivedSessionConfiguration flagCfg =
+                    NsurlSessionArchiveCodec.decodeSessionConfiguration(wrapKeyedArchive(flagObjs, 1));
+            assertTrue("Flag " + flagKey + " must enable requiresBackgroundSession()",
+                    flagCfg.requiresBackgroundSession());
+        }
+
+        // 4. Cyclic UID inside HTTPAdditionalHeaders must still fail closed (never swallowed).
+        List<Object> strCycleCfg = new ArrayList<>();
+        strCycleCfg.add("$null");
+        strCycleCfg.add(Map.of(
+                "HTTPAdditionalHeaders", new AppleBinaryPropertyList.Uid(2),
+                "$class", new AppleBinaryPropertyList.Uid(5)));
+        strCycleCfg.add(Map.of(
+                "NS.keys", List.of(new AppleBinaryPropertyList.Uid(3)),
+                "NS.objects", List.of(new AppleBinaryPropertyList.Uid(4)),
+                "$class", new AppleBinaryPropertyList.Uid(6)));
+        strCycleCfg.add("X-Loop");
+        strCycleCfg.add(Map.of(
+                "NS.string", new AppleBinaryPropertyList.Uid(4),
+                "$class", new AppleBinaryPropertyList.Uid(7)));
+        strCycleCfg.add(classDescriptor("NSURLSessionConfiguration", List.of("NSURLSessionConfiguration", "NSObject")));
+        strCycleCfg.add(classDescriptor("NSDictionary", List.of("NSDictionary", "NSObject")));
+        strCycleCfg.add(classDescriptor("NSMutableString", List.of("NSMutableString", "NSString", "NSObject")));
+        IllegalArgumentException cycleEx = assertThrows(
+                IllegalArgumentException.class,
+                () -> NsurlSessionArchiveCodec.decodeSessionConfiguration(wrapKeyedArchive(strCycleCfg, 1)));
+        assertTrue(cycleEx.getMessage().contains("cycle"));
+
+        // 5. Mismatched $classname != $classes[0] must be rejected even when $classes includes NSURLSessionConfiguration.
+        List<Object> mismatchCfg1 = new ArrayList<>();
+        mismatchCfg1.add("$null");
+        mismatchCfg1.add(Map.of("$class", new AppleBinaryPropertyList.Uid(2)));
+        mismatchCfg1.add(classDescriptor("SpoofedConfig", List.of("NSURLSessionConfiguration", "NSObject")));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> NsurlSessionArchiveCodec.decodeSessionConfiguration(wrapKeyedArchive(mismatchCfg1, 1)));
+
+        List<Object> mismatchCfg2 = new ArrayList<>();
+        mismatchCfg2.add("$null");
+        mismatchCfg2.add(Map.of("$class", new AppleBinaryPropertyList.Uid(2)));
+        mismatchCfg2.add(classDescriptor(
+                "NSURLSessionConfiguration",
+                List.of("OtherSubclass", "NSURLSessionConfiguration", "NSObject")));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> NsurlSessionArchiveCodec.decodeSessionConfiguration(wrapKeyedArchive(mismatchCfg2, 1)));
     }
 
     private static byte[] buildRequestWithCustomHeaderRefs(

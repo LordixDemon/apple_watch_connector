@@ -22,9 +22,10 @@ final class IdsServiceMapState implements AutoCloseable {
     /*
      * identityservicesd owns two independent IDSUTunPeerServiceMap objects.
      * The incoming map is allocated locally and resolves topic-less incoming
-     * frames. The outgoing map is learned from inline topics or ServiceMap
-     * command 0x27 and is used to omit topics on outgoing frames. Numeric IDs
-     * may therefore collide across the two maps without ambiguity.
+     * frames. The outgoing map is learned ONLY from peer ServiceMap command
+     * 0x27 (peer's advertised incoming stream IDs) and is used to omit topics on
+     * outgoing frames. Numeric IDs may therefore collide across the two maps
+     * without ambiguity.
      */
     private final Map<String, Integer> incomingByService =
             new HashMap<>();
@@ -161,9 +162,6 @@ final class IdsServiceMapState implements AutoCloseable {
 
             requireServiceName(
                     inlineTopic);
-            associateOutgoingMapping(
-                    inlineTopic,
-                    streamId);
             int incomingStreamId =
                     ensureIncomingMapping(
                             inlineTopic);

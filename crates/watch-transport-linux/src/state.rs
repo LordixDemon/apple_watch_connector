@@ -987,6 +987,8 @@ impl State {
             "TCP CHECKSUM:",
             "[LiveIds",
             "[NR RX]",
+            "[EXPERIMENTAL LEGACY] IDSBTLink SOCKETPAIR_OTR_RX",
+            "[EXPERIMENTAL LEGACY] IDSBTLink ALLOY_TRANSPORT_ACK_RX",
         ]
         .iter()
         .any(|marker| line.contains(marker));
@@ -1950,5 +1952,24 @@ mod tests {
             Some(WatchSettingValue::Bool(true))
         );
         assert_eq!(state.watch_settings["BOLD_TEXT"].source_timestamp, None);
+    }
+
+    #[test]
+    fn legacy_idsbtlink_per_frame_noise_is_filtered_while_proxy_and_ota_stay_in_journal() {
+        let mut state = State::default();
+        state.observe("[EXPERIMENTAL LEGACY] IDSBTLink SOCKETPAIR_OTR_RX: cmd=0x18(OTRMessage) lane=UTunDelivery-Default-Default ver=1 enc=true");
+        state.observe("[EXPERIMENTAL LEGACY] IDSBTLink ALLOY_TRANSPORT_ACK_RX: lane=UTunDelivery-Default-Default seq=42 expired=false");
+        assert!(
+            state.journal.is_empty(),
+            "Routine per-frame IDSBTLink OTR/ACK lines must not crowd the 200-line UI journal"
+        );
+
+        let proxy_line = "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=1 resp=false lane=UTunDelivery-Default-Default prio=200 protClass=2 corr=11223344 peerResp=none bytes=23; payload logged=false.";
+        let ota_line = "SOFTWARE UPDATE TX (legacy S2): command=UPDATE_SCAN bytes=64 corr=AABBCCDD; payload values logged=false.";
+        state.observe(proxy_line);
+        state.observe(ota_line);
+        assert_eq!(state.journal.len(), 2);
+        assert_eq!(state.journal[0], proxy_line);
+        assert_eq!(state.journal[1], ota_line);
     }
 }

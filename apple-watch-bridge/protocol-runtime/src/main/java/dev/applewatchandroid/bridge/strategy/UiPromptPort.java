@@ -89,6 +89,7 @@ public interface UiPromptPort {
         private final String messageUuid;
         private final String laneName;
         private final Integer protectionClass;
+        private final int idsPriority;
         private byte[] payload;
         private boolean closed;
 
@@ -100,7 +101,7 @@ public interface UiPromptPort {
                 String messageUuid,
                 byte[] payload) {
             this(topic, dataMessage, protobufType, false, null, true, expectsPeerResponse,
-                    messageUuid, null, null, payload);
+                    messageUuid, null, null, -1, payload);
         }
 
         public OperationalAppEnvelope(
@@ -115,11 +116,31 @@ public interface UiPromptPort {
                 String laneName,
                 Integer protectionClass,
                 byte[] payload) {
+            this(topic, dataMessage, protobufType, isResponse, peerResponseIdentifier, wantsAppAck,
+                    expectsPeerResponse, messageUuid, laneName, protectionClass, -1, payload);
+        }
+
+        public OperationalAppEnvelope(
+                String topic,
+                boolean dataMessage,
+                int protobufType,
+                boolean isResponse,
+                String peerResponseIdentifier,
+                boolean wantsAppAck,
+                boolean expectsPeerResponse,
+                String messageUuid,
+                String laneName,
+                Integer protectionClass,
+                int idsPriority,
+                byte[] payload) {
             if (protectionClass != null
                     && protectionClass != IdsControlChannelCrypto.PROTECTION_CLASS_C
                     && protectionClass != IdsControlChannelCrypto.PROTECTION_CLASS_A
                     && protectionClass != IdsControlChannelCrypto.PROTECTION_CLASS_D) {
                 throw new IllegalArgumentException("Invalid IDS protection class: " + protectionClass);
+            }
+            if (idsPriority != -1 && idsPriority != 100 && idsPriority != 200 && idsPriority != 300) {
+                throw new IllegalArgumentException("Invalid IDS priority: " + idsPriority);
             }
             this.topic = topic;
             this.dataMessage = dataMessage;
@@ -131,6 +152,7 @@ public interface UiPromptPort {
             this.messageUuid = messageUuid;
             this.laneName = laneName;
             this.protectionClass = protectionClass;
+            this.idsPriority = idsPriority;
             this.payload = payload == null ? new byte[0] : payload.clone();
         }
 
@@ -172,6 +194,10 @@ public interface UiPromptPort {
 
         public Integer protectionClass() {
             return protectionClass;
+        }
+
+        public int idsPriority() {
+            return idsPriority;
         }
 
         public byte[] copyPayload() {

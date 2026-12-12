@@ -89,7 +89,7 @@ public final class IdsServiceMapStateTest {
     }
 
     @Test
-    public void inlineTopicImmediatelyMapsResponsesToPeerId() {
+    public void inlineTopicDoesNotSuppressOutgoingTopicUntilServiceMapAdvertised() {
         try (IdsServiceMapState state =
                 new IdsServiceMapState(
                         100)) {
@@ -97,20 +97,38 @@ public final class IdsServiceMapStateTest {
                     data(
                             77,
                             SERVICE);
+            IdsSocketPairCodec.ServiceMapMessage peerMap =
+                    serviceMap(
+                            77,
+                            SERVICE);
             try {
                 IdsServiceMapState.IncomingRoute route =
                         state.acceptIncoming(
                                 incoming);
                 assertEquals(SERVICE, route.serviceName);
-                IdsServiceMapState.OutgoingRoute response =
+                // Inbound inline-topic streamId belongs to peer's outgoing namespace, NOT peer's
+                // incoming namespace: outbound frames MUST keep FLAG_HAS_TOPIC until 0x27 ServiceMap RX.
+                IdsServiceMapState.OutgoingRoute beforeAdv =
                         state.routeOutgoing(
                                 SERVICE);
-                assertEquals(77, response.streamId);
-                assertFalse(response.includeTopic);
+                assertEquals(100, beforeAdv.streamId);
+                assertTrue(beforeAdv.includeTopic);
+                assertEquals(SERVICE, beforeAdv.wireTopic());
                 assertEquals(1, state.localMappingCount());
+                assertEquals(0, state.peerMappingCount());
+
+                // Once peer explicitly advertises 0x27 ServiceMap, outbound may omit topic on peer's ID.
+                state.acceptServiceMap(peerMap);
+                IdsServiceMapState.OutgoingRoute afterAdv =
+                        state.routeOutgoing(
+                                SERVICE);
+                assertEquals(77, afterAdv.streamId);
+                assertFalse(afterAdv.includeTopic);
+                assertNull(afterAdv.wireTopic());
                 assertEquals(1, state.peerMappingCount());
             } finally {
                 incoming.destroy();
+                peerMap.destroy();
             }
         }
     }

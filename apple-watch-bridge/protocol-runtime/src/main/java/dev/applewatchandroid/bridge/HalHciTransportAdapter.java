@@ -518,12 +518,15 @@ final class HalHciTransportAdapter implements HciTransport {
                     try {
                         ProtocolHost.log(String.format(
                                 Locale.US,
-                                "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY TX: pbType=%d resp=%s expectReply=%s lane=%s protClass=%s bytes=%d; payload logged=false.",
+                                "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY TX: pbType=%d resp=%s expectReply=%s lane=%s prio=%d protClass=%s corr=%s peerResp=%s bytes=%d; payload logged=false.",
                                 proxyOut.pbType(),
                                 proxyOut.isResponse(),
                                 proxyOut.expectsPeerResponse(),
                                 proxyOut.laneName() != null ? proxyOut.laneName() : "default",
+                                proxyOut.idsPriority(),
                                 proxyOut.protectionClass() != null ? proxyOut.protectionClass().toString() : "default",
+                                corrPrefix(proxyOut.messageUuid()),
+                                corrPrefix(proxyOut.peerResponseIdentifier()),
                                 proxyPayload.length));
                         return new OperationalAppEnvelope(
                                 IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
@@ -536,6 +539,7 @@ final class HalHciTransportAdapter implements HciTransport {
                                 proxyOut.messageUuid(),
                                 proxyOut.laneName(),
                                 proxyOut.protectionClass(),
+                                proxyOut.idsPriority(),
                                 proxyPayload);
                     } finally {
                         HalTransportSession.wipe(proxyPayload);
@@ -763,12 +767,14 @@ final class HalHciTransportAdapter implements HciTransport {
                 if (!isDataMessage && IdsUtunSession.NSURL_SESSION_PROXY_TOPIC.equals(topic)) {
                     ProtocolHost.log(String.format(
                             Locale.US,
-                            "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=%d resp=%s lane=%s prio=%d protClass=%d bytes=%d; payload logged=false.",
+                            "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=%d resp=%s lane=%s prio=%d protClass=%d corr=%s peerResp=%s bytes=%d; payload logged=false.",
                             protobufType,
                             response,
                             laneName != null ? laneName : "unknown",
                             priority,
                             otrProtectionClass,
+                            corrPrefix(messageUuid),
+                            corrPrefix(peerResponseIdentifier),
                             payload.length));
                     NsurlSessionProxySession proxy = legacyNsurlSessionProxy;
                     if (proxy != null) {
@@ -953,6 +959,23 @@ final class HalHciTransportAdapter implements HciTransport {
                 }
             }
         };
+    }
+
+    static String corrPrefix(String uuid) {
+        if (uuid == null || uuid.isBlank()) {
+            return "none";
+        }
+        StringBuilder sb = new StringBuilder(8);
+        for (int i = 0; i < uuid.length() && sb.length() < 8; i++) {
+            char ch = uuid.charAt(i);
+            if (ch >= 'a' && ch <= 'z') {
+                ch = (char) (ch - ('a' - 'A'));
+            }
+            if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || ch == '-') {
+                sb.append(ch);
+            }
+        }
+        return sb.length() == 0 ? "none" : sb.toString();
     }
 
     static StrategyRegistry createSessionRegistry() {
