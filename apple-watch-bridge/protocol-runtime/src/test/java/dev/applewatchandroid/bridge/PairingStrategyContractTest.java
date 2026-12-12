@@ -651,12 +651,23 @@ public final class PairingStrategyContractTest {
             }
             assertNotNull("Epoch must be decoded from BRIDGE_HEALTH_PEER_V1", epoch);
 
-            // 1. Poll initial UPDATE_QUERY only (no unsolicited AddClient over IDS)
+            // 1. Poll initial UPDATE_QUERY and NsurlSessionProxy StartedUp (no unsolicited AddClient over IDS)
             try (var queryEnv = port.pollOperationalOutboundMessage()) {
                 assertNotNull(queryEnv);
                 assertEquals(SoftwareUpdateCodec.TOPIC, queryEnv.topic());
                 assertTrue(queryEnv.expectsPeerResponse());
                 assertEquals("QueryManagerState", SoftwareUpdateCodec.message(queryEnv.copyPayload()).get("MessageType"));
+            }
+            try (var startedUpEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("Operational ready must enqueue NsurlSessionProxy StartedUp", startedUpEnv);
+                assertEquals(IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, startedUpEnv.topic());
+                assertFalse(startedUpEnv.isDataMessage());
+                assertEquals(NsurlSessionProxyCodec.TYPE_STARTED_UP, startedUpEnv.protobufType());
+                assertFalse(startedUpEnv.isResponse());
+                assertFalse(startedUpEnv.wantsAppAck());
+                assertFalse(startedUpEnv.expectsPeerResponse());
+                assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
+                        startedUpEnv.protectionClass());
             }
             assertNull("Must not queue unsolicited AddClient over legacy IDS",
                     port.pollOperationalOutboundMessage());
@@ -821,6 +832,175 @@ public final class PairingStrategyContractTest {
             activated.destroy();
             Arrays.fill(bond, (byte) 0);
             Arrays.fill(peerKeysExt, (byte) 0);
+            if (previousFilesProp == null) {
+                System.clearProperty("watch.files");
+            } else {
+                System.setProperty("watch.files", previousFilesProp);
+            }
+            try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(tempFiles)) {
+                walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
+    }
+
+    @Test
+    public void legacyOperationalUiPortRunsNsurlSessionProxyLifecycleAndClosesOnDown() throws Exception {
+        java.nio.file.Path tempFiles = java.nio.file.Files.createTempDirectory("legacy-s2-proxy-test");
+        String previousFilesProp = System.getProperty("watch.files");
+        System.setProperty("watch.files", tempFiles.toString());
+        byte[] peerAddr = new byte[]{0x12, 0x23, 0x34, 0x45, 0x56, (byte) 0xC9};
+        byte[] bond = BluetoothBondSecretRecord.encode(
+                1, LOCAL_ADDR, 1, peerAddr, 1, peerAddr, randomBytes(16), randomBytes(16), randomBytes(16), 16);
+        byte[] genUuid = randomBytes(16);
+        PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                genUuid,
+                PairingStrategyId.SEQUENTIAL_S2,
+                IdsLinkKind.IDS_BT_LINK,
+                bond,
+                true,
+                0,
+                new byte[8],
+                "Apple Watch",
+                "16U569",
+                "Watch3,4",
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                null);
+        PairingSessionRecord activated = base.withLegacyProgress(
+                PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                IdsLinkKind.IDS_BT_LINK,
+                "Watch3,4",
+                "16U569",
+                null);
+        String pairId = OperationalSessionPolicy.pairingId(activated);
+        FakeBluetoothController controller = new FakeBluetoothController();
+        BlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(32);
+        StringBuilder captured = new StringBuilder();
+        try {
+            HalTransportSession session = new HalTransportSession(
+                    controller,
+                    new AtomicBoolean(),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    outbound,
+                    false,
+                    pairId);
+            System.setOut(new PrintStream(new LineDispatchOutputStream(line -> {
+                synchronized (captured) {
+                    captured.append(line).append('\n');
+                }
+            }), true, StandardCharsets.UTF_8));
+
+            dev.applewatchandroid.bridge.strategy.UiPromptPort port = HalHciTransportAdapter.uiPromptPort(session);
+            assertTrue(port.publishOperationalIdsReady(activated, "Watch3,4", "5.3", "16U569", null));
+
+            // 1. Drain initial UPDATE_QUERY and verify StartedUp (10000) is emitted
+            try (var queryEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull(queryEnv);
+                assertEquals(SoftwareUpdateCodec.TOPIC, queryEnv.topic());
+            }
+            String localLaunchUuid;
+            try (var startedUpEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("publishOperationalIdsReady must emit StartedUp (10000)", startedUpEnv);
+                assertEquals(IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, startedUpEnv.topic());
+                assertFalse(startedUpEnv.isDataMessage());
+                assertEquals(NsurlSessionProxyCodec.TYPE_STARTED_UP, startedUpEnv.protobufType());
+                assertFalse(startedUpEnv.isResponse());
+                assertNull(startedUpEnv.peerResponseIdentifier());
+                assertFalse(startedUpEnv.wantsAppAck());
+                assertFalse(startedUpEnv.expectsPeerResponse());
+                assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
+                        startedUpEnv.protectionClass());
+                NsurlSessionProxyCodec.StartedUp su =
+                        NsurlSessionProxyCodec.decodeStartedUp(startedUpEnv.copyPayload());
+                assertNotNull(su.launchUUID());
+                assertEquals(su.launchUUID().toUpperCase(Locale.ROOT), su.launchUUID());
+                localLaunchUuid = su.launchUUID();
+            }
+
+            // 2. Deliver inbound CreateSession (1) on UTunDelivery-Default-Default Class D
+            String watchLaunch = "CAFEBABE-1111-2222-3333-444455556666";
+            String incomingUuid = "ABCDEF01-2345-6789-ABCD-EF0123456789";
+            byte[] createPayload = NsurlSessionProxyCodec.encodeCreateSession(
+                    new NsurlSessionProxyCodec.CreateSession(
+                            new NsurlSessionProxyCodec.SessionMessage(
+                                    "com.apple.mobileassetd.ota",
+                                    "77777777-8888-9999-AAAA-BBBBBBBBBBBB",
+                                    1L,
+                                    200L,
+                                    watchLaunch),
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null));
+            port.deliverOperationalInboundMessage(
+                    IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
+                    false,
+                    NsurlSessionProxyCodec.TYPE_CREATE_SESSION,
+                    false,
+                    null,
+                    incomingUuid,
+                    10,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC | IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE,
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    createPayload);
+
+            // 3. Poll exact echoed CreateSession reply preserving lane, class, response & peerResponseIdentifier
+            try (var echoEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("CreateSession must enqueue echoed reply", echoEnv);
+                assertEquals(IdsUtunSession.NSURL_SESSION_PROXY_TOPIC, echoEnv.topic());
+                assertFalse(echoEnv.isDataMessage());
+                assertEquals(NsurlSessionProxyCodec.TYPE_CREATE_SESSION, echoEnv.protobufType());
+                assertTrue(echoEnv.isResponse());
+                assertEquals(incomingUuid, echoEnv.peerResponseIdentifier());
+                assertFalse(echoEnv.wantsAppAck());
+                assertFalse(echoEnv.expectsPeerResponse());
+                assertEquals("UTunDelivery-Default-Default", echoEnv.laneName());
+                assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
+                        echoEnv.protectionClass());
+                assertArrayEquals(createPayload, echoEnv.copyPayload());
+            }
+
+            // 4. publishOperationalIdsDown cleanly closes session & rejects further outbound/inbound
+            port.publishOperationalIdsDown();
+            port.deliverOperationalInboundMessage(
+                    IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
+                    false,
+                    NsurlSessionProxyCodec.TYPE_CREATE_SESSION,
+                    false,
+                    null,
+                    "AFTER-DOWN-UUID",
+                    10,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    createPayload);
+            assertNull("Closed proxy must emit no outbound messages after publishOperationalIdsDown",
+                    port.pollOperationalOutboundMessage());
+
+            String logs;
+            synchronized (captured) {
+                logs = captured.toString();
+            }
+            assertFalse("Local launchUUID must never appear in logs", logs.contains(localLaunchUuid));
+            assertFalse("Peer launchUUID must never appear in logs", logs.contains(watchLaunch));
+            assertFalse("Inbound UUID must never appear in logs", logs.contains(incomingUuid));
+        } finally {
+            System.setOut(previousOut);
+            base.destroy();
+            activated.destroy();
+            Arrays.fill(bond, (byte) 0);
             if (previousFilesProp == null) {
                 System.clearProperty("watch.files");
             } else {

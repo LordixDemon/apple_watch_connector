@@ -1,0 +1,2113 @@
+package dev.applewatchandroid.bridge;
+
+import static org.junit.Assert.*;
+
+import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ServerSocket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.GZIPOutputStream;
+import okhttp3.Call;
+import okhttp3.EventListener;
+import okhttp3.OkHttpClient;
+import org.junit.Test;
+
+public final class NsurlSessionProxySessionTest {
+
+    private static final NsurlSessionProxySession.UrlPolicy TEST_LOOPBACK_POLICY = uri -> {
+        if (uri == null || !uri.isAbsolute() || uri.getScheme() == null) {
+            throw new NsurlSessionProxySession.ProxyTaskException(
+                    NsurlSessionProxySession.NSURL_ERROR_BAD_URL, "bad URL", null);
+        }
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            throw new NsurlSessionProxySession.ProxyTaskException(
+                    NsurlSessionProxySession.NSURL_ERROR_UNSUPPORTED_URL, "unsupported URL", null);
+        }
+    };
+
+    private static OkHttpClient testHttpClient() {
+        return new OkHttpClient.Builder()
+                .proxy(Proxy.NO_PROXY)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(5, TimeUnit.SECONDS)
+                .build();
+    }
+
+    @Test
+    public void endToEndWatchOs5FlowWithWillSendRedirectCrossOriginStripAnd40KiBChunkedStream() throws Exception {
+        String watchLaunch = "11111111-2222-3333-4444-555555555555";
+        String sessionId = "com.apple.mobileassetd.background";
+        String sessionUuid = "AAAAAAAA-1111-2222-3333-444444444444";
+
+        // Build exact 40,960-byte (40 KiB) XML catalog payload -> 16384 + 16384 + 8192 = 3 chunks.
+        byte[] catalogBody = buildXmlPayload(40_960);
+
+        AtomicReference<String> hop1Auth = new AtomicReference<>();
+        AtomicReference<String> hop1Cookie = new AtomicReference<>();
+        AtomicReference<String> hop1Additional = new AtomicReference<>();
+        AtomicReference<String> hop2Auth = new AtomicReference<>();
+        AtomicReference<String> hop2Cookie = new AtomicReference<>();
+        AtomicReference<String> hop2ProxyAuth = new AtomicReference<>();
+        AtomicReference<String> hop2Method = new AtomicReference<>();
+        AtomicReference<String> hop2Additional = new AtomicReference<>();
+
+        HttpServer targetServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        targetServer.setExecutor(Executors.newCachedThreadPool());
+        targetServer.createContext("/catalog.xml", exchange -> {
+            hop2Method.set(exchange.getRequestMethod());
+            hop2Auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            hop2Cookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+            hop2ProxyAuth.set(exchange.getRequestHeaders().getFirst("Proxy-Authorization"));
+            hop2Additional.set(exchange.getRequestHeaders().getFirst("X-Session-Header"));
+            exchange.getResponseHeaders().set("Content-Type", "application/xml; charset=utf-8");
+            exchange.getResponseHeaders().set("X-Catalog-Version", "watchOS-5.3");
+            exchange.sendResponseHeaders(200, catalogBody.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(catalogBody);
+            }
+        });
+        targetServer.start();
+        int targetPort = targetServer.getAddress().getPort();
+
+        HttpServer originServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        originServer.setExecutor(Executors.newCachedThreadPool());
+        originServer.createContext("/start", exchange -> {
+            hop1Auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            hop1Cookie.set(exchange.getRequestHeaders().getFirst("Cookie"));
+            hop1Additional.set(exchange.getRequestHeaders().getFirst("X-Session-Header"));
+            // Cross-origin redirect (different port on 127.0.0.1)
+            exchange.getResponseHeaders().set("Location", "http://127.0.0.1:" + targetPort + "/catalog.xml");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        originServer.start();
+        int originPort = originServer.getAddress().getPort();
+
+        List<String> logs = new CopyOnWriteArrayList<>();
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, logs::add)) {
+
+            // 0. StartedUp (10000) emitted on construction
+            try (NsurlSessionProxySession.OutboundMessage startedUpMsg = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_STARTED_UP, startedUpMsg.pbType());
+                assertFalse(startedUpMsg.isResponse());
+                assertFalse(startedUpMsg.expectsPeerResponse());
+                assertFalse(startedUpMsg.wantsAppAck());
+                assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
+                        startedUpMsg.protectionClass());
+                NsurlSessionProxyCodec.StartedUp su =
+                        NsurlSessionProxyCodec.decodeStartedUp(startedUpMsg.copyPayload());
+                assertEquals(proxy.localLaunchUuid(), su.launchUUID());
+            }
+
+            // 1. Watch -> Phone: CreateSession (pbType=1) with OMITTED fields 4..8 (watchOS 5 defaults!)
+            //    and supportsRedirects = true so WillPerformRedirection (1012) is exercised.
+            byte[] configArchive = encodeSessionConfigArchive(
+                    sessionId, false, Map.of("X-Session-Header", "watch-cfg", "Authorization", "Bearer CFG-SECRET"));
+            NsurlSessionProxyCodec.SessionMessage sm1 = new NsurlSessionProxyCodec.SessionMessage(
+                    sessionId, sessionUuid, 1L, 200L, watchLaunch);
+            byte[] createPayload = NsurlSessionProxyCodec.encodeCreateSession(
+                    new NsurlSessionProxyCodec.CreateSession(
+                            sm1, configArchive, Boolean.TRUE, null, null, null, null, null));
+            String createUuid = "C0000001-0000-0000-0000-000000000001";
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_CREATE_SESSION,
+                    false,
+                    null,
+                    createUuid,
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    createPayload);
+
+            try (NsurlSessionProxySession.OutboundMessage createReply = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_CREATE_SESSION, createReply.pbType());
+                assertTrue(createReply.isResponse());
+                assertEquals(createUuid, createReply.peerResponseIdentifier());
+                assertFalse(createReply.wantsAppAck());
+                assertEquals("UTunDelivery-Default-Default", createReply.laneName());
+                assertEquals(Integer.valueOf(IdsControlChannelCrypto.PROTECTION_CLASS_D),
+                        createReply.protectionClass());
+                assertArrayEquals(createPayload, createReply.copyPayload());
+            }
+
+            // 2. Watch -> Phone: DataTaskWithRequest (pbType=2)
+            URI startUri = URI.create("http://127.0.0.1:" + originPort + "/start?v=1");
+            NsurlSessionArchiveCodec.ArchivedRequest initialReq = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    startUri,
+                    "POST",
+                    Map.of(
+                            "Authorization", "Bearer SECRET-HOP1-TOKEN",
+                            "Proxy-Authorization", "Basic SECRET-PROXY",
+                            "Cookie", "sid=SECRET-COOKIE"),
+                    "hello".getBytes(StandardCharsets.UTF_8),
+                    30.0,
+                    0);
+            byte[] reqArchive = NsurlSessionArchiveCodec.encodeRequest(initialReq);
+            NsurlSessionProxyCodec.TaskMessage tm2 = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage(sessionId, sessionUuid, 2L, 200L, watchLaunch),
+                    1L);
+            byte[] dtPayload = NsurlSessionProxyCodec.encodeDataTaskWithRequest(
+                    new NsurlSessionProxyCodec.DataTaskWithRequest(
+                            tm2,
+                            new NsurlSessionProxyCodec.ProxyRequest(reqArchive),
+                            new NsurlSessionProxyCodec.ProxyRequest(reqArchive),
+                            1L));
+            String dtUuid = "C0000002-0000-0000-0000-000000000002";
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_DATA_TASK_WITH_REQUEST,
+                    false,
+                    null,
+                    dtUuid,
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    dtPayload);
+
+            try (NsurlSessionProxySession.OutboundMessage dtReply = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DATA_TASK_WITH_REQUEST, dtReply.pbType());
+                assertTrue(dtReply.isResponse());
+                assertEquals(dtUuid, dtReply.peerResponseIdentifier());
+                assertFalse(dtReply.wantsAppAck());
+                NsurlSessionProxyCodec.DataTaskWithRequestReply parsed =
+                        NsurlSessionProxyCodec.decodeDataTaskWithRequestReply(dtReply.copyPayload());
+                assertNotNull(parsed.task());
+                assertEquals(Long.valueOf(1L), parsed.task().taskIdentifier());
+                Map<String, Object> rootTaskInfo = decodeKeyedArchiveRootDict(parsed.taskInfo());
+                assertEquals(Long.valueOf(NsurlSessionArchiveCodec.TASK_KIND_DATA), rootTaskInfo.get("taskKind"));
+                assertEquals(Long.valueOf(NsurlSessionArchiveCodec.TASK_STATE_SUSPENDED), rootTaskInfo.get("state"));
+                assertEquals(Long.valueOf(1L), rootTaskInfo.get("suspendCount"));
+                assertEquals(Long.valueOf(1L), rootTaskInfo.get("identifier"));
+            }
+
+            // 3. Watch -> Phone: ResumeTask (pbType=5) -> immediate echo reply
+            NsurlSessionProxyCodec.TaskMessage tm3 = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage(sessionId, sessionUuid, 3L, 200L, watchLaunch),
+                    1L);
+            byte[] resumePayload = NsurlSessionProxyCodec.encodeResumeTask(
+                    new NsurlSessionProxyCodec.ResumeTask(tm3, null));
+            String resumeUuid = "C0000003-0000-0000-0000-000000000003";
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_RESUME_TASK,
+                    false,
+                    null,
+                    resumeUuid,
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    resumePayload);
+
+            try (NsurlSessionProxySession.OutboundMessage resumeReply = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_RESUME_TASK, resumeReply.pbType());
+                assertTrue(resumeReply.isResponse());
+                assertEquals(resumeUuid, resumeReply.peerResponseIdentifier());
+                assertFalse(resumeReply.wantsAppAck());
+                assertArrayEquals(resumePayload, resumeReply.copyPayload());
+            }
+
+            long lastOutboundSeq = 0L;
+
+            // 4. Phone -> Watch: WillSendRequest (1002) (proves omitted watchOS 5 field 4 defaults to true!)
+            String willSendMsgUuid;
+            byte[] willSendBytes;
+            try (NsurlSessionProxySession.OutboundMessage willSend = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST, willSend.pbType());
+                assertFalse(willSend.isResponse());
+                assertTrue(willSend.expectsPeerResponse());
+                willSendMsgUuid = willSend.messageUuid();
+                willSendBytes = willSend.copyPayload();
+                NsurlSessionProxyCodec.WillSendRequest parsed =
+                        NsurlSessionProxyCodec.decodeWillSendRequest(willSendBytes);
+                lastOutboundSeq = assertMonotonicOutboundSession(
+                        parsed.task().session(), proxy.localLaunchUuid(), 200L, lastOutboundSeq);
+            }
+            // Watch replies to WillSendRequest (isResponse=true bypasses sequence check)
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST,
+                    true,
+                    willSendMsgUuid,
+                    "R0000001-0000-0000-0000-000000000001",
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    willSendBytes);
+
+            // 5. Phone -> Watch: WillPerformRedirection (1012) on 302 cross-origin redirect
+            String redirMsgUuid;
+            byte[] proposedRedirectArchive;
+            try (NsurlSessionProxySession.OutboundMessage redir = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_WILL_PERFORM_REDIRECTION, redir.pbType());
+                assertFalse(redir.isResponse());
+                assertTrue(redir.expectsPeerResponse());
+                redirMsgUuid = redir.messageUuid();
+                NsurlSessionProxyCodec.WillPerformRedirection parsed =
+                        NsurlSessionProxyCodec.decodeWillPerformRedirection(redir.copyPayload());
+                lastOutboundSeq = assertMonotonicOutboundSession(
+                        parsed.task().session(), proxy.localLaunchUuid(), 200L, lastOutboundSeq);
+                NsurlSessionArchiveCodec.ArchivedHttpResponse resp302 =
+                        NsurlSessionArchiveCodec.decodeHttpResponse(parsed.response().archiveList());
+                assertEquals(302, resp302.statusCode());
+                proposedRedirectArchive = parsed.request().archiveList();
+                NsurlSessionArchiveCodec.ArchivedRequest proposedReq =
+                        NsurlSessionArchiveCodec.decodeRequest(proposedRedirectArchive);
+                assertEquals("GET", proposedReq.method()); // POST->GET on 302
+                assertNull("Authorization must be stripped on cross-origin redirect",
+                        proposedReq.headers().get("Authorization"));
+                assertNull("Proxy-Authorization must be stripped on cross-origin redirect",
+                        proposedReq.headers().get("Proxy-Authorization"));
+                assertNull("Cookie must be stripped on cross-origin redirect",
+                        proposedReq.headers().get("Cookie"));
+            }
+            // Watch allows redirect
+            byte[] redirReply = NsurlSessionProxyCodec.encodeWillPerformRedirectionReply(
+                    new NsurlSessionProxyCodec.WillPerformRedirectionReply(
+                            tm3, new NsurlSessionProxyCodec.ProxyRequest(proposedRedirectArchive)));
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_WILL_PERFORM_REDIRECTION,
+                    true,
+                    redirMsgUuid,
+                    "R0000002-0000-0000-0000-000000000002",
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    redirReply);
+
+            // 6. Phone -> Watch: DidReceiveResponse (1003) for 200 OK XML catalog
+            String didRespUuid;
+            try (NsurlSessionProxySession.OutboundMessage didResp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, didResp.pbType());
+                assertFalse(didResp.isResponse());
+                assertTrue(didResp.expectsPeerResponse());
+                didRespUuid = didResp.messageUuid();
+                NsurlSessionProxyCodec.DidReceiveResponse parsed =
+                        NsurlSessionProxyCodec.decodeDidReceiveResponse(didResp.copyPayload());
+                lastOutboundSeq = assertMonotonicOutboundSession(
+                        parsed.task().session(), proxy.localLaunchUuid(), 200L, lastOutboundSeq);
+                NsurlSessionArchiveCodec.ArchivedHttpResponse httpResp =
+                        NsurlSessionArchiveCodec.decodeHttpResponse(parsed.response().archiveList());
+                assertEquals(200, httpResp.statusCode());
+                assertEquals("application/xml", httpResp.mimeType());
+                assertEquals(40_960L, httpResp.expectedContentLength());
+                assertEquals("watchOS-5.3", findHeaderIgnoreCase(httpResp.headers(), "X-Catalog-Version"));
+            }
+            // Verify server saw stripped cross-origin credentials on hop 2 and original credentials on hop 1
+            assertEquals("Bearer SECRET-HOP1-TOKEN", hop1Auth.get());
+            assertEquals("sid=SECRET-COOKIE", hop1Cookie.get());
+            assertEquals("watch-cfg", hop1Additional.get());
+            assertEquals("GET", hop2Method.get());
+            assertNull("Cross-origin Authorization (including session default) must be stripped", hop2Auth.get());
+            assertNull("Cross-origin Cookie must be stripped", hop2Cookie.get());
+            assertNull("Cross-origin Proxy-Authorization must be stripped", hop2ProxyAuth.get());
+            assertEquals("watch-cfg", hop2Additional.get());
+
+            // Watch replies DidReceiveResponseReply(disposition = ALLOW(1))
+            byte[] respReply = NsurlSessionProxyCodec.encodeDidReceiveResponseReply(
+                    new NsurlSessionProxyCodec.DidReceiveResponseReply(
+                            tm3, NsurlSessionProxyCodec.DISPOSITION_ALLOW));
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE,
+                    true,
+                    didRespUuid,
+                    "R0000003-0000-0000-0000-000000000003",
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    respReply);
+
+            // 7. Phone -> Watch: 3 stop-and-wait DidReceiveData (1006) chunks (16384 + 16384 + 8192)
+            ByteArrayOutputStream reassembled = new ByteArrayOutputStream();
+            int[] expectedChunkSizes = {16_384, 16_384, 8_192};
+            for (int i = 0; i < expectedChunkSizes.length; i++) {
+                String chunkUuid;
+                try (NsurlSessionProxySession.OutboundMessage dataMsg = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, dataMsg.pbType());
+                    assertFalse(dataMsg.isResponse());
+                    assertTrue(dataMsg.expectsPeerResponse());
+                    chunkUuid = dataMsg.messageUuid();
+                    NsurlSessionProxyCodec.DidReceiveData parsed =
+                            NsurlSessionProxyCodec.decodeDidReceiveData(dataMsg.copyPayload());
+                    lastOutboundSeq = assertMonotonicOutboundSession(
+                            parsed.task().session(), proxy.localLaunchUuid(), 200L, lastOutboundSeq);
+                    byte[] chunk = parsed.receivedData();
+                    assertEquals("Chunk " + i + " size", expectedChunkSizes[i], chunk.length);
+                    reassembled.write(chunk);
+                }
+                // Stop-and-wait check: next chunk MUST NOT arrive before Watch acks this chunk!
+                Thread.sleep(40L);
+                assertNull("Stop-and-wait violated: next chunk sent before DidReceiveDataReply",
+                        proxy.pollOutbound());
+
+                byte[] dataReply = NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                        new NsurlSessionProxyCodec.DidReceiveDataReply(tm3));
+                proxy.onInboundMessage(
+                        NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                        true,
+                        chunkUuid,
+                        "R000001" + i + "-0000-0000-0000-000000000000",
+                        "UTunDelivery-Default-Default",
+                        200,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        dataReply);
+            }
+            assertArrayEquals("Reassembled 40 KiB body must match exactly",
+                    catalogBody, reassembled.toByteArray());
+
+            // 8. Phone -> Watch: TaskCompleted (1005) with countOfBytesReceived == 40960 and zero error!
+            try (NsurlSessionProxySession.OutboundMessage completed = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, completed.pbType());
+                assertFalse(completed.isResponse());
+                assertFalse(completed.expectsPeerResponse());
+                NsurlSessionProxyCodec.TaskCompleted parsed =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(completed.copyPayload());
+                assertNull("Successful task must have null error", parsed.error());
+                lastOutboundSeq = assertMonotonicOutboundSession(
+                        parsed.task().session(), proxy.localLaunchUuid(), 200L, lastOutboundSeq);
+                Map<String, Object> taskInfoRoot = decodeKeyedArchiveRootDict(parsed.taskInfo());
+                assertEquals(Long.valueOf(NsurlSessionArchiveCodec.TASK_STATE_COMPLETED), taskInfoRoot.get("state"));
+                assertEquals(Long.valueOf(40_960L), taskInfoRoot.get("countOfBytesReceived"));
+                assertEquals(Long.valueOf(40_960L), taskInfoRoot.get("countOfBytesExpectedToReceive"));
+            }
+            assertEquals(0, proxy.activeTaskCount());
+        } finally {
+            originServer.stop(0);
+            targetServer.stop(0);
+        }
+    }
+
+    @Test
+    public void cancelTaskCancelsInFlightHttpCallAndEmitsExactlyOneCancelledCompletion() throws Exception {
+        CountDownLatch requestArrived = new CountDownLatch(1);
+        CountDownLatch releaseServer = new CountDownLatch(1);
+        HttpServer slowServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        slowServer.setExecutor(Executors.newCachedThreadPool());
+        slowServer.createContext("/hang", exchange -> {
+            requestArrived.countDown();
+            try {
+                releaseServer.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        slowServer.start();
+        int port = slowServer.getAddress().getPort();
+
+        String watchLaunch = "22222222-3333-4444-5555-666666666666";
+        String sessionId = "com.apple.cancel.test";
+        String sessionUuid = "BBBBBBBB-1111-2222-3333-444444444444";
+
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+
+            sendCreateSession(proxy, sessionId, sessionUuid, watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy); // CreateSession reply
+
+            sendDataTask(proxy, sessionId, sessionUuid, watchLaunch, 2L, 1L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/hang"));
+            drainOne(proxy); // DataTaskWithRequestReply
+
+            sendResumeTask(proxy, sessionId, sessionUuid, watchLaunch, 3L, 1L);
+            drainOne(proxy); // ResumeTask reply
+
+            assertTrue("HTTP request must reach slow server", requestArrived.await(5, TimeUnit.SECONDS));
+
+            // Send CancelTask (3) while HTTP call is blocked in-flight
+            NsurlSessionProxyCodec.TaskMessage cancelTm = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage(sessionId, sessionUuid, 4L, 200L, watchLaunch),
+                    1L);
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_CANCEL_TASK,
+                    false,
+                    null,
+                    "CANC-0001",
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeCancelTask(new NsurlSessionProxyCodec.CancelTask(cancelTm)));
+
+            try (NsurlSessionProxySession.OutboundMessage completed = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, completed.pbType());
+                NsurlSessionProxyCodec.TaskCompleted parsed =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(completed.copyPayload());
+                assertNotNull(parsed.error());
+                assertEquals(NsurlSessionProxySession.NSURL_ERROR_DOMAIN, parsed.error().domain());
+                assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANCELLED), parsed.error().code());
+            }
+
+            releaseServer.countDown();
+            Thread.sleep(150L);
+            assertNull("Must emit TaskCompleted EXACTLY ONCE on cancel", proxy.pollOutbound());
+            assertEquals(0, proxy.activeTaskCount());
+        } finally {
+            releaseServer.countDown();
+            slowServer.stop(0);
+        }
+    }
+
+    @Test
+    public void invalidateSessionShouldCancelFinishGracefullyAndUnknownSession() throws Exception {
+        CountDownLatch allowResponse = new CountDownLatch(1);
+        CountDownLatch serverHit = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/slow-ok", exchange -> {
+            serverHit.countDown();
+            try {
+                allowResponse.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        String watchLaunch = "33333333-4444-5555-6666-777777777777";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+
+            // 1. Unknown session -> immediate SessionBecameInvalid (1008)
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_INVALIDATE_SESSION,
+                    false,
+                    null,
+                    "INV-UNK",
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeInvalidateSession(
+                            new NsurlSessionProxyCodec.InvalidateSession(
+                                    new NsurlSessionProxyCodec.SessionMessage(
+                                            "unknown-session", "UUUU", 1L, 200L, watchLaunch),
+                                    Boolean.FALSE)));
+            try (NsurlSessionProxySession.OutboundMessage invUnk = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID, invUnk.pbType());
+                NsurlSessionProxyCodec.SessionBecameInvalid sbi =
+                        NsurlSessionProxyCodec.decodeSessionBecameInvalid(invUnk.copyPayload());
+                assertEquals("unknown-session", sbi.session().sessionIdentifier());
+            }
+
+            // 2. shouldCancel = true -> cancels active task (-999) + emits SessionBecameInvalid (1008)
+            sendCreateSession(proxy, "sess-cancel", "UUID-C", watchLaunch, 2L, false, false, false, false);
+            drainOne(proxy);
+            sendDataTask(proxy, "sess-cancel", "UUID-C", watchLaunch, 3L, 1L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/slow-ok"));
+            drainOne(proxy);
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_INVALIDATE_SESSION,
+                    false,
+                    null,
+                    "INV-CANCEL",
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeInvalidateSession(
+                            new NsurlSessionProxyCodec.InvalidateSession(
+                                    new NsurlSessionProxyCodec.SessionMessage(
+                                            "sess-cancel", "UUID-C", 4L, 200L, watchLaunch),
+                                    Boolean.TRUE)));
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                NsurlSessionProxyCodec.TaskCompleted parsed =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload());
+                assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANCELLED), parsed.error().code());
+            }
+            try (NsurlSessionProxySession.OutboundMessage sbi = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID, sbi.pbType());
+            }
+
+            // 3. shouldCancel = false -> waits until active task finishes, then emits SessionBecameInvalid
+            sendCreateSession(proxy, "sess-finish", "UUID-F", watchLaunch, 5L, false, false, false, false);
+            drainOne(proxy);
+            sendDataTask(proxy, "sess-finish", "UUID-F", watchLaunch, 6L, 2L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/slow-ok"));
+            drainOne(proxy);
+            sendResumeTask(proxy, "sess-finish", "UUID-F", watchLaunch, 7L, 2L);
+            drainOne(proxy);
+            assertTrue(serverHit.await(5, TimeUnit.SECONDS));
+
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_INVALIDATE_SESSION,
+                    false,
+                    null,
+                    "INV-FIN",
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeInvalidateSession(
+                            new NsurlSessionProxyCodec.InvalidateSession(
+                                    new NsurlSessionProxyCodec.SessionMessage(
+                                            "sess-finish", "UUID-F", 8L, 200L, watchLaunch),
+                                    Boolean.FALSE)));
+            Thread.sleep(60L);
+            assertNull("SessionBecameInvalid must wait until running task completes", proxy.pollOutbound());
+
+            allowResponse.countDown();
+            try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+                assertFalse(resp.expectsPeerResponse());
+            }
+            try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                NsurlSessionProxyCodec.TaskMessage ackTm = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("sess-finish", "UUID-F", null, 200L, watchLaunch),
+                        2L);
+                proxy.onInboundMessage(
+                        NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                        true,
+                        data.messageUuid(),
+                        "ACK-DATA",
+                        "UTunDelivery-Default-Default",
+                        200,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage done = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, done.pbType());
+                assertNull(NsurlSessionProxyCodec.decodeTaskCompleted(done.copyPayload()).error());
+            }
+            try (NsurlSessionProxySession.OutboundMessage invalid = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID, invalid.pbType());
+                assertEquals("sess-finish",
+                        NsurlSessionProxyCodec.decodeSessionBecameInvalid(invalid.copyPayload())
+                                .session().sessionIdentifier());
+            }
+        } finally {
+            allowResponse.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void launchUuidResetStaleDropAndPerPrioritySequenceMonotonicity() throws Exception {
+        String launch1 = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA";
+        String launch2 = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB";
+
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+
+            // seq=1 accepted on priority 200
+            sendCreateSession(proxy, "s1", "u1", launch1, 1L, false, false, false, false);
+            assertNotNull(proxy.pollOutbound());
+            assertEquals(1, proxy.activeSessionCount());
+
+            // Duplicate seq=1 on priority 200 -> DROPPED
+            sendCreateSession(proxy, "s-dup", "u-dup", launch1, 1L, false, false, false, false);
+            assertNull("Duplicate sequenceNumber must be dropped", proxy.pollOutbound());
+            assertEquals(1, proxy.activeSessionCount());
+
+            // seq=0 accepted per Apple unsigned underflow behavior (does not regress last seq=1)
+            sendCreateSession(proxy, "s-zero", "u-zero", launch1, 0L, false, false, false, false);
+            assertNotNull("Sequence 0 must be accepted", proxy.pollOutbound());
+            assertEquals(2, proxy.activeSessionCount());
+
+            // seq=1 after seq=0 STILL dropped because last seq on priority 200 is still 1
+            sendCreateSession(proxy, "s-dup2", "u-dup2", launch1, 1L, false, false, false, false);
+            assertNull("Sequence 0 must not regress sequence tracking", proxy.pollOutbound());
+
+            // seq=1 on different priority 300 -> ACCEPTED
+            byte[] p300 = NsurlSessionProxyCodec.encodeCreateSession(
+                    NsurlSessionProxyCodec.CreateSession.of(
+                            new NsurlSessionProxyCodec.SessionMessage("s-p300", "u-p300", 1L, 300L, launch1),
+                            null, false, false, false, false, false, false));
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_CREATE_SESSION,
+                    false, null, "P300-1", "UTunDelivery-Default-Urgent", 300,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D, p300);
+            assertNotNull("Independent priority must accept seq=1", proxy.pollOutbound());
+            assertEquals(3, proxy.activeSessionCount());
+
+            // New launchUUID L2 via StartedUp -> resets all active sessions & incoming sequences
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_STARTED_UP,
+                    false, null, "SU-2", "UTunDelivery-Default-Default", 200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeStartedUp(new NsurlSessionProxyCodec.StartedUp(launch2)));
+            assertEquals("New launchUUID must wipe old sessions", 0, proxy.activeSessionCount());
+
+            // Stale launchUUID L1 message -> DROPPED!
+            sendCreateSession(proxy, "s-stale", "u-stale", launch1, 99L, false, false, false, false);
+            assertNull("Stale launchUUID must be dropped", proxy.pollOutbound());
+            assertEquals(0, proxy.activeSessionCount());
+
+            // Fresh launchUUID L2 seq=1 -> ACCEPTED!
+            sendCreateSession(proxy, "s-fresh", "u-fresh", launch2, 1L, false, false, false, false);
+            assertNotNull("Fresh launchUUID seq=1 must be accepted after reset", proxy.pollOutbound());
+            assertEquals(1, proxy.activeSessionCount());
+        }
+    }
+
+    @Test
+    public void productionSsrfAndSchemePolicyFailClosedWithoutDialingAndAllowAppleHttp() throws Exception {
+        // Real listening local socket to prove ZERO TCP dials occur for 127.0.0.1!
+        AtomicInteger acceptedConnections = new AtomicInteger(0);
+        AtomicBoolean keepAccepting = new AtomicBoolean(true);
+        ServerSocket trapSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        int trapPort = trapSocket.getLocalPort();
+        Thread trapThread = new Thread(() -> {
+            while (keepAccepting.get()) {
+                try {
+                    var sock = trapSocket.accept();
+                    acceptedConnections.incrementAndGet();
+                    sock.close();
+                } catch (IOException ignored) {
+                    break;
+                }
+            }
+        }, "ssrf-trap-listener");
+        trapThread.setDaemon(true);
+        trapThread.start();
+
+        String watchLaunch = "44444444-5555-6666-7777-888888888888";
+        // Real PRODUCTION constructor — zero loopback override!
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession()) {
+            drainOne(proxy); // StartedUp
+
+            sendCreateSession(proxy, "prod-ssrf", "UUID-PROD", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy); // CreateSession reply
+
+            String[] blockedHttpUrls = {
+                    "https://127.0.0.1:" + trapPort + "/secret",
+                    "https://127.0.0.1/secret",
+                    "https://169.254.169.254/latest/meta-data/",
+                    "https://10.0.0.1/admin",
+                    "https://[::1]/",
+                    "https://[64:ff9b::127.0.0.1]/",
+                    "https://[::ffff:127.0.0.1]/",
+                    "http://example.com/file"
+            };
+            long seq = 2L;
+            long taskId = 1L;
+            for (String url : blockedHttpUrls) {
+                sendDataTask(proxy, "prod-ssrf", "UUID-PROD", watchLaunch, seq++, taskId, 1L, URI.create(url));
+                drainOne(proxy); // DataTaskWithRequestReply
+                sendResumeTask(proxy, "prod-ssrf", "UUID-PROD", watchLaunch, seq++, taskId);
+                drainOne(proxy); // ResumeTask echo
+
+                try (NsurlSessionProxySession.OutboundMessage completed = awaitOutbound(proxy)) {
+                    assertEquals("Blocked URL must emit TaskCompleted: " + url,
+                            NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, completed.pbType());
+                    NsurlSessionProxyCodec.TaskCompleted tc =
+                            NsurlSessionProxyCodec.decodeTaskCompleted(completed.copyPayload());
+                    assertNotNull("Blocked URL must carry ProxyError: " + url, tc.error());
+                    assertEquals(NsurlSessionProxySession.NSURL_ERROR_DOMAIN, tc.error().domain());
+                    if ("http://example.com/file".equals(url)) {
+                        assertEquals("Non-Apple HTTP must return ATS error -1022",
+                                Long.valueOf(
+                                        NsurlSessionProxySession.NSURL_ERROR_APP_TRANSPORT_SECURITY_REQUIRES_SECURE_CONNECTION),
+                                tc.error().code());
+                    } else {
+                        assertEquals("Private/loopback/NAT64 SSRF must fail closed for " + url,
+                                Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANNOT_CONNECT_TO_HOST),
+                                tc.error().code());
+                    }
+                }
+                taskId++;
+            }
+
+            // file:///etc/passwd inside raw NSURLRequest keyed archive -> fails closed with -1002!
+            byte[] fileReqArchive = buildRawArchivedRequestWithArbitraryUrl("file:///etc/passwd");
+            NsurlSessionProxyCodec.TaskMessage fileTm = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("prod-ssrf", "UUID-PROD", seq++, 200L, watchLaunch),
+                    taskId);
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_DATA_TASK_WITH_REQUEST,
+                    false, null, "DT-FILE", "UTunDelivery-Default-Default", 200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeDataTaskWithRequest(
+                            new NsurlSessionProxyCodec.DataTaskWithRequest(
+                                    fileTm,
+                                    new NsurlSessionProxyCodec.ProxyRequest(fileReqArchive),
+                                    new NsurlSessionProxyCodec.ProxyRequest(fileReqArchive),
+                                    1L)));
+            drainOne(proxy); // DataTaskWithRequestReply
+            sendResumeTask(proxy, "prod-ssrf", "UUID-PROD", watchLaunch, seq++, taskId);
+            drainOne(proxy); // ResumeTask echo
+            try (NsurlSessionProxySession.OutboundMessage completed = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, completed.pbType());
+                NsurlSessionProxyCodec.TaskCompleted tc =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(completed.copyPayload());
+                assertNotNull(tc.error());
+                assertEquals(NsurlSessionProxySession.NSURL_ERROR_DOMAIN, tc.error().domain());
+                assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_UNSUPPORTED_URL), tc.error().code());
+            }
+
+            assertEquals("Production SSRF checks must NEVER dial local trap socket", 0, acceptedConnections.get());
+        } finally {
+            keepAccepting.set(false);
+            trapSocket.close();
+        }
+
+        // Direct policy checks: Apple OTA/MobileAsset HTTP hosts pass scheme policy, non-Apple HTTP rejected
+        NsurlSessionProxySession.PRODUCTION_URL_POLICY.validate(
+                URI.create("http://mesu.apple.com/assets/watch/com_apple_MobileAsset_SoftwareUpdate.xml"));
+        NsurlSessionProxySession.PRODUCTION_URL_POLICY.validate(
+                URI.create("http://updates-http.cdn-apple.com/2019/watchos/asset.zip"));
+        NsurlSessionProxySession.PRODUCTION_URL_POLICY.validate(
+                URI.create("http://appldnld.apple.com/watch/asset.zip"));
+        NsurlSessionProxySession.PRODUCTION_URL_POLICY.validate(
+                URI.create("http://swcdn.apple.com/content/downloads/catalog"));
+        NsurlSessionProxySession.PRODUCTION_URL_POLICY.validate(
+                URI.create("http://gdmf.apple.com/v2/pmv"));
+
+        assertFalse(NsurlSessionProxySession.isAllowedAppleHttpHost("evilapple.com"));
+        assertFalse(NsurlSessionProxySession.isAllowedAppleHttpHost("apple.com.evil.org"));
+        assertFalse(NsurlSessionProxySession.isAllowedAppleHttpHost("127.0.0.1"));
+
+        // Direct public-IP / NAT64 / IPv4-mapped validation checks
+        assertFalse("NAT64 64:ff9b::/96 must be rejected",
+                NsurlSessionProxySession.isSafePublicAddress(InetAddress.getByName("64:ff9b::127.0.0.1")));
+        assertFalse("NAT64 64:ff9b::17.253.144.10 must be rejected",
+                NsurlSessionProxySession.isSafePublicAddress(InetAddress.getByName("64:ff9b::17.253.144.10")));
+        byte[] rawV4MappedPrivate = new byte[]{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (byte) 0xff, (byte) 0xff, 10, 0, 0, 1};
+        assertFalse("IPv4-mapped private IPv6 must be rejected",
+                NsurlSessionProxySession.isSafePublicAddress(
+                        Inet6Address.getByAddress(null, rawV4MappedPrivate, -1)));
+        assertTrue("Public Apple IPv4 must be allowed",
+                NsurlSessionProxySession.isSafePublicAddress(InetAddress.getByName("17.253.144.10")));
+        assertTrue("Public IPv6 must be allowed",
+                NsurlSessionProxySession.isSafePublicAddress(InetAddress.getByName("2606:4700:4700::1111")));
+    }
+
+    @Test
+    public void zeroPiiLoggingAcrossSuccessAndErrorPaths() throws Exception {
+        String secretQuery = "SUPER_SECRET_QUERY_999";
+        String secretAuth = "SUPER_SECRET_AUTH_888";
+        String secretCookie = "SUPER_SECRET_COOKIE_777";
+        String secretBody = "SUPER_SECRET_BODY_666";
+        String secretSessionId = "SECRET_SESSION_ID_555";
+        String watchLaunch = "99999999-8888-7777-6666-555555555555";
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/pii", exchange -> {
+            byte[] resp = secretBody.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/plain");
+            exchange.getResponseHeaders().set("Set-Cookie", "resp=" + secretCookie);
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(resp);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        List<String> logs = new CopyOnWriteArrayList<>();
+        String localLaunch;
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, logs::add)) {
+            localLaunch = proxy.localLaunchUuid();
+            drainOne(proxy); // StartedUp
+
+            sendCreateSession(proxy, secretSessionId, "UUID-PII", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy);
+
+            NsurlSessionArchiveCodec.ArchivedRequest req = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:" + port + "/pii?token=" + secretQuery),
+                    "GET",
+                    Map.of("Authorization", "Bearer " + secretAuth, "Cookie", "sid=" + secretCookie),
+                    null,
+                    30.0,
+                    0);
+            byte[] reqBytes = NsurlSessionArchiveCodec.encodeRequest(req);
+            NsurlSessionProxyCodec.TaskMessage tm = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage(secretSessionId, "UUID-PII", 2L, 200L, watchLaunch),
+                    1L);
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_DATA_TASK_WITH_REQUEST,
+                    false, null, "UUID-PII-DT", "UTunDelivery-Default-Default", 200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeDataTaskWithRequest(
+                            new NsurlSessionProxyCodec.DataTaskWithRequest(
+                                    tm,
+                                    new NsurlSessionProxyCodec.ProxyRequest(reqBytes),
+                                    new NsurlSessionProxyCodec.ProxyRequest(reqBytes),
+                                    1L)));
+            drainOne(proxy);
+
+            sendResumeTask(proxy, secretSessionId, "UUID-PII", watchLaunch, 3L, 1L);
+            drainOne(proxy);
+
+            drainOne(proxy); // DidReceiveResponse
+            try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                proxy.onInboundMessage(
+                        NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                        true, data.messageUuid(), "UUID-PII-ACK",
+                        "UTunDelivery-Default-Default", 200,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(tm)));
+            }
+            drainOne(proxy); // TaskCompleted
+        } finally {
+            server.stop(0);
+        }
+
+        // Also test production error userInfo does NOT leak raw query string
+        List<String> prodLogs = new CopyOnWriteArrayList<>();
+        try (NsurlSessionProxySession prod = new NsurlSessionProxySession(prodLogs::add)) {
+            drainOne(prod);
+            sendCreateSession(prod, secretSessionId, "UUID-PII2", watchLaunch, 1L, false, false, false, false);
+            drainOne(prod);
+            sendDataTask(prod, secretSessionId, "UUID-PII2", watchLaunch, 2L, 1L, 1L,
+                    URI.create("http://example.com/private?secret=" + secretQuery));
+            drainOne(prod);
+            sendResumeTask(prod, secretSessionId, "UUID-PII2", watchLaunch, 3L, 1L);
+            drainOne(prod);
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(prod)) {
+                NsurlSessionProxyCodec.TaskCompleted parsed =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload());
+                assertNotNull(parsed.error());
+                String rawUserInfo = new String(parsed.error().userInfo(), StandardCharsets.ISO_8859_1);
+                assertFalse("Error userInfo must never contain query string", rawUserInfo.contains(secretQuery));
+            }
+            logs.addAll(prodLogs);
+        }
+
+        String joinedLogs = String.join("\n", logs);
+        assertFalse("Logs must never leak query string", joinedLogs.contains(secretQuery));
+        assertFalse("Logs must never leak Authorization token", joinedLogs.contains(secretAuth));
+        assertFalse("Logs must never leak Cookie", joinedLogs.contains(secretCookie));
+        assertFalse("Logs must never leak body text", joinedLogs.contains(secretBody));
+        assertFalse("Logs must never leak sessionIdentifier", joinedLogs.contains(secretSessionId));
+        assertFalse("Logs must never leak peer launchUUID", joinedLogs.contains(watchLaunch));
+        assertFalse("Logs must never leak local launchUUID", joinedLogs.contains(localLaunch));
+    }
+
+    @Test
+    public void uploadBodyDataAndSuspendResumeAndTaskSequenceMonotonicity() throws Exception {
+        AtomicReference<byte[]> receivedUpload = new AtomicReference<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/upload", exchange -> {
+            receivedUpload.set(exchange.getRequestBody().readAllBytes());
+            byte[] resp = "uploaded".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, resp.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(resp);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        String watchLaunch = "55555555-6666-7777-8888-999999999999";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+
+            // Create session + deduplicate identical (sessionIdentifier, uuidString)
+            sendCreateSession(proxy, "up-sess", "UUID-UP", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy);
+
+            NsurlSessionArchiveCodec.ArchivedRequest postReq = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:" + port + "/upload"),
+                    "POST",
+                    Map.of("Content-Type", "application/octet-stream"),
+                    null,
+                    30.0,
+                    0);
+            byte[] postArchive = NsurlSessionArchiveCodec.encodeRequest(postReq);
+            sendRawDataTask(proxy, "up-sess", "UUID-UP", watchLaunch, 2L, 7L, 5L, postArchive);
+            drainOne(proxy);
+
+            // Stale taskSequenceNumber (<= 5) must be dropped without cancelling task 7
+            sendRawDataTask(proxy, "up-sess", "UUID-UP", watchLaunch, 3L, 7L, 5L, postArchive);
+            assertNull("Duplicate taskSequenceNumber must be dropped", proxy.pollOutbound());
+
+            // Identical CreateSession dedup must NOT destroy active task 7
+            sendCreateSession(proxy, "up-sess", "UUID-UP", watchLaunch, 4L, false, false, false, false);
+            drainOne(proxy);
+            assertEquals(1, proxy.activeTaskCount());
+
+            // SetTaskDescription + SetTaskPriority
+            NsurlSessionProxyCodec.TaskMessage tmDesc = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("up-sess", "UUID-UP", 5L, 200L, watchLaunch), 7L);
+            proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_SET_TASK_DESCRIPTION, false, null, "DESC-1",
+                    "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeSetTaskDescription(
+                            new NsurlSessionProxyCodec.SetTaskDescription(tmDesc, "catalog-upload")));
+            NsurlSessionProxyCodec.TaskMessage tmPrio = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("up-sess", "UUID-UP", 6L, 200L, watchLaunch), 7L);
+            proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_SET_TASK_PRIORITY, false, null, "PRIO-1",
+                    "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeSetTaskPriority(
+                            new NsurlSessionProxyCodec.SetTaskPriority(tmPrio, 50)));
+
+            // UploadBodyData (2001) chunk 1 & chunk 2 -> empty UploadBodyData reply
+            NsurlSessionProxyCodec.TaskMessage tmUp1 = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("up-sess", "UUID-UP", 7L, 200L, watchLaunch), 7L);
+            proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_UPLOAD_BODY_DATA, false, null, "UP-1",
+                    "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeUploadBodyData(
+                            new NsurlSessionProxyCodec.UploadBodyData(tmUp1, "part1-".getBytes(StandardCharsets.UTF_8))));
+            try (NsurlSessionProxySession.OutboundMessage upReply1 = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_UPLOAD_BODY_DATA, upReply1.pbType());
+                assertTrue(upReply1.isResponse());
+                assertEquals("UP-1", upReply1.peerResponseIdentifier());
+                assertEquals(0, upReply1.copyPayload().length);
+            }
+
+            NsurlSessionProxyCodec.TaskMessage tmUp2 = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("up-sess", "UUID-UP", 8L, 200L, watchLaunch), 7L);
+            proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_UPLOAD_BODY_DATA, false, null, "UP-2",
+                    "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeUploadBodyData(
+                            new NsurlSessionProxyCodec.UploadBodyData(tmUp2, "part2".getBytes(StandardCharsets.UTF_8))));
+            drainOne(proxy);
+
+            // ResumeTask -> uploads assembled "part1-part2" and completes
+            sendResumeTask(proxy, "up-sess", "UUID-UP", watchLaunch, 9L, 7L);
+            drainOne(proxy); // ResumeTask echo
+            drainOne(proxy); // DidReceiveResponse
+            try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, true, data.messageUuid(),
+                        "UP-DATA-ACK", "UTunDelivery-Default-Default", 200,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(tmUp2)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage done = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, done.pbType());
+                NsurlSessionProxyCodec.TaskCompleted tc =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(done.copyPayload());
+                assertNull(tc.error());
+                assertArrayEquals("part1-part2".getBytes(StandardCharsets.UTF_8), receivedUpload.get());
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void delegateCancellationsAutoRedirectLimitConfigFallbackAndReplyTimeout() throws Exception {
+        byte[] twoChunkBody = buildXmlPayload(20_000); // 16384 + 3616 = 2 chunks
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/loop", exchange -> {
+            exchange.getResponseHeaders().set("Location", "/loop");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.createContext("/redir-stop", exchange -> {
+            byte[] body = "redirect-body".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Location", "/never-followed");
+            exchange.sendResponseHeaders(302, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.createContext("/two-chunks", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/xml");
+            exchange.sendResponseHeaders(200, twoChunkBody.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(twoChunkBody);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        String watchLaunch = "66666666-7777-8888-9999-AAAAAAAAAAAA";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 250L, null)) {
+            drainOne(proxy); // StartedUp
+
+            // 1. Malformed CreateSession configuration gracefully falls back to defaults
+            NsurlSessionProxyCodec.SessionMessage smCfg = new NsurlSessionProxyCodec.SessionMessage(
+                    "cfg-fallback", "UUID-CFG", 1L, 200L, watchLaunch);
+            byte[] badCfgCreate = NsurlSessionProxyCodec.encodeCreateSession(
+                    NsurlSessionProxyCodec.CreateSession.of(
+                            smCfg, new byte[]{0x01, 0x02, 0x03}, false, false, false, false, false, false));
+            proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_CREATE_SESSION, false, null, "CFG-1",
+                    "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D, badCfgCreate);
+            try (NsurlSessionProxySession.OutboundMessage echo = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_CREATE_SESSION, echo.pbType());
+                assertArrayEquals(badCfgCreate, echo.copyPayload());
+            }
+
+            // 2. Infinite redirect loop (>10 hops) with supportsRedirects=false -> -1007
+            sendDataTask(proxy, "cfg-fallback", "UUID-CFG", watchLaunch, 2L, 1L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/loop"));
+            drainOne(proxy);
+            sendResumeTask(proxy, "cfg-fallback", "UUID-CFG", watchLaunch, 3L, 1L);
+            drainOne(proxy);
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                NsurlSessionProxyCodec.TaskCompleted parsed =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload());
+                assertNotNull(parsed.error());
+                assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_HTTP_TOO_MANY_REDIRECTS),
+                        parsed.error().code());
+            }
+
+            // 3. WillSendRequest reply with request==null cancels with -999
+            sendCreateSession(proxy, "cancel-delegates", "UUID-DEL", watchLaunch, 4L, true, true, true, true);
+            drainOne(proxy);
+            sendDataTask(proxy, "cancel-delegates", "UUID-DEL", watchLaunch, 5L, 10L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/two-chunks"));
+            drainOne(proxy);
+            sendResumeTask(proxy, "cancel-delegates", "UUID-DEL", watchLaunch, 6L, 10L);
+            drainOne(proxy);
+            try (NsurlSessionProxySession.OutboundMessage wsr = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST, wsr.pbType());
+                NsurlSessionProxyCodec.TaskMessage tm = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("cancel-delegates", "UUID-DEL", null, 200L, watchLaunch),
+                        10L);
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST, true, wsr.messageUuid(),
+                        "WSR-NULL", "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeWillSendRequest(
+                                new NsurlSessionProxyCodec.WillSendRequest(tm, null, null)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANCELLED),
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload()).error().code());
+            }
+
+            // 4. WillPerformRedirection reply with request==null delivers 302 directly, then DidReceiveResponseReply(CANCEL=0) -> -999
+            sendDataTask(proxy, "cancel-delegates", "UUID-DEL", watchLaunch, 7L, 11L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/redir-stop"));
+            drainOne(proxy);
+            sendResumeTask(proxy, "cancel-delegates", "UUID-DEL", watchLaunch, 8L, 11L);
+            drainOne(proxy);
+            try (NsurlSessionProxySession.OutboundMessage wsr = awaitOutbound(proxy)) {
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST, true, wsr.messageUuid(),
+                        "WSR-PASS", "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        wsr.copyPayload());
+            }
+            try (NsurlSessionProxySession.OutboundMessage redir = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_WILL_PERFORM_REDIRECTION, redir.pbType());
+                NsurlSessionProxyCodec.TaskMessage tm = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("cancel-delegates", "UUID-DEL", null, 200L, watchLaunch),
+                        11L);
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_WILL_PERFORM_REDIRECTION, true, redir.messageUuid(),
+                        "REDIR-NULL", "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeWillPerformRedirectionReply(
+                                new NsurlSessionProxyCodec.WillPerformRedirectionReply(tm, null)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+                NsurlSessionProxyCodec.DidReceiveResponse parsed =
+                        NsurlSessionProxyCodec.decodeDidReceiveResponse(resp.copyPayload());
+                assertEquals(302,
+                        NsurlSessionArchiveCodec.decodeHttpResponse(parsed.response().archiveList()).statusCode());
+                NsurlSessionProxyCodec.TaskMessage tm = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("cancel-delegates", "UUID-DEL", null, 200L, watchLaunch),
+                        11L);
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, true, resp.messageUuid(),
+                        "DISP-CANCEL", "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveResponseReply(
+                                new NsurlSessionProxyCodec.DidReceiveResponseReply(
+                                        tm, NsurlSessionProxyCodec.DISPOSITION_CANCEL)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANCELLED),
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload()).error().code());
+            }
+
+            // 5. Missing DidReceiveDataReply triggers -997 (NSURLErrorBackgroundSessionWasDisconnected)
+            sendDataTask(proxy, "cfg-fallback", "UUID-CFG", watchLaunch, 9L, 2L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/two-chunks"));
+            drainOne(proxy);
+            sendResumeTask(proxy, "cfg-fallback", "UUID-CFG", watchLaunch, 10L, 2L);
+            drainOne(proxy);
+            drainOne(proxy); // DidReceiveResponse (expectsPeerResponse=false)
+            drainOne(proxy); // DidReceiveData chunk 1 (no Watch reply -> times out in 250ms)
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertEquals(
+                        Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_BACKGROUND_SESSION_WAS_DISCONNECTED),
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload()).error().code());
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void productionClientDisablesProxyAndBlocksTrailingDotLocalHostnamesPreDns() throws Exception {
+        assertEquals("Production OkHttpClient must disable system/env HTTP proxies",
+                Proxy.NO_PROXY, NsurlSessionProxySession.productionHttpClient().proxy());
+        assertEquals("Test OkHttpClient must also disable proxies",
+                Proxy.NO_PROXY, testHttpClient().proxy());
+
+        String[] trailingDotUrls = {
+                "https://localhost./",
+                "https://foo.local./",
+                "https://printer.local./status",
+                "https://metadata.google.internal./computeMetadata/v1/"
+        };
+        for (String url : trailingDotUrls) {
+            try {
+                NsurlSessionProxySession.PRODUCTION_URL_POLICY.validate(URI.create(url));
+                fail("Expected pre-DNS SSRF rejection for " + url);
+            } catch (NsurlSessionProxySession.ProxyTaskException expected) {
+                assertEquals("Trailing-dot local hostname must fail closed with -1004 for " + url,
+                        NsurlSessionProxySession.NSURL_ERROR_CANNOT_CONNECT_TO_HOST,
+                        expected.errorCode);
+            }
+        }
+        assertTrue(NsurlSessionProxySession.isBlockedLocalHostname("localhost..."));
+        assertTrue(NsurlSessionProxySession.isBlockedLocalHostname("printer.local.."));
+        assertTrue(NsurlSessionProxySession.isBlockedLocalHostname("metadata.google.internal."));
+
+        String watchLaunch = "77777777-1111-2222-3333-444444444444";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession()) {
+            drainOne(proxy); // StartedUp
+            sendCreateSession(proxy, "trailing-dot-ssrf", "UUID-TD", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy); // CreateSession reply
+
+            long seq = 2L;
+            long taskId = 1L;
+            for (String url : new String[]{
+                    "https://localhost./",
+                    "https://foo.local./",
+                    "https://metadata.google.internal./"}) {
+                sendDataTask(proxy, "trailing-dot-ssrf", "UUID-TD", watchLaunch, seq++, taskId, 1L, URI.create(url));
+                drainOne(proxy); // DataTaskWithRequestReply
+                sendResumeTask(proxy, "trailing-dot-ssrf", "UUID-TD", watchLaunch, seq++, taskId);
+                drainOne(proxy); // ResumeTask reply
+
+                try (NsurlSessionProxySession.OutboundMessage completed = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, completed.pbType());
+                    NsurlSessionProxyCodec.TaskCompleted tc =
+                            NsurlSessionProxyCodec.decodeTaskCompleted(completed.copyPayload());
+                    assertNotNull("Blocked trailing-dot host must fail closed: " + url, tc.error());
+                    assertEquals(NsurlSessionProxySession.NSURL_ERROR_DOMAIN, tc.error().domain());
+                    assertEquals("Trailing-dot host must return -1004 pre-DNS: " + url,
+                            Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANNOT_CONNECT_TO_HOST),
+                            tc.error().code());
+                }
+                taskId++;
+            }
+        }
+    }
+
+    @Test
+    public void watchSuppliedAcceptEncodingGzipIsTransparentlyDecompressedByOkHttp() throws Exception {
+        byte[] plaintextXml = buildXmlPayload(20_480);
+        ByteArrayOutputStream gzOut = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(gzOut)) {
+            gzip.write(plaintextXml);
+        }
+        byte[] gzippedXml = gzOut.toByteArray();
+
+        AtomicReference<String> seenGzipAcceptEncoding = new AtomicReference<>();
+        AtomicReference<String> seenIdentityAcceptEncoding = new AtomicReference<>();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/gzip-catalog", exchange -> {
+            seenGzipAcceptEncoding.set(exchange.getRequestHeaders().getFirst("Accept-Encoding"));
+            exchange.getResponseHeaders().set("Content-Type", "application/xml; charset=utf-8");
+            exchange.getResponseHeaders().set("Content-Encoding", "gzip");
+            exchange.sendResponseHeaders(200, gzippedXml.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(gzippedXml);
+            }
+        });
+        server.createContext("/identity-catalog", exchange -> {
+            seenIdentityAcceptEncoding.set(exchange.getRequestHeaders().getFirst("Accept-Encoding"));
+            byte[] plain = "plain-identity".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/plain");
+            exchange.sendResponseHeaders(200, plain.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(plain);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        String watchLaunch = "88888888-1111-2222-3333-444444444444";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+            sendCreateSession(proxy, "gzip-sess", "UUID-GZ", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy);
+
+            // Watch explicitly supplies Accept-Encoding: gzip -> stripped so OkHttp transparently decompresses.
+            NsurlSessionArchiveCodec.ArchivedRequest gzipReq = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:" + port + "/gzip-catalog"),
+                    "GET",
+                    Map.of("Accept-Encoding", "gzip, deflate"),
+                    null,
+                    30.0,
+                    0);
+            sendRawDataTask(proxy, "gzip-sess", "UUID-GZ", watchLaunch, 2L, 1L, 1L,
+                    NsurlSessionArchiveCodec.encodeRequest(gzipReq));
+            drainOne(proxy);
+            sendResumeTask(proxy, "gzip-sess", "UUID-GZ", watchLaunch, 3L, 1L);
+            drainOne(proxy);
+
+            try (NsurlSessionProxySession.OutboundMessage respMsg = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, respMsg.pbType());
+                NsurlSessionProxyCodec.DidReceiveResponse drr =
+                        NsurlSessionProxyCodec.decodeDidReceiveResponse(respMsg.copyPayload());
+                NsurlSessionArchiveCodec.ArchivedHttpResponse httpResp =
+                        NsurlSessionArchiveCodec.decodeHttpResponse(drr.response().archiveList());
+                assertEquals(200, httpResp.statusCode());
+                assertEquals("application/xml", httpResp.mimeType());
+                assertNull("OkHttp must strip Content-Encoding after transparent decompression",
+                        findHeaderIgnoreCase(httpResp.headers(), "Content-Encoding"));
+            }
+
+            ByteArrayOutputStream reassembled = new ByteArrayOutputStream();
+            NsurlSessionProxyCodec.TaskMessage ackTm = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("gzip-sess", "UUID-GZ", null, 200L, watchLaunch), 1L);
+            while (true) {
+                try (NsurlSessionProxySession.OutboundMessage next = awaitOutbound(proxy)) {
+                    if (next.pbType() == NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA) {
+                        NsurlSessionProxyCodec.DidReceiveData data =
+                                NsurlSessionProxyCodec.decodeDidReceiveData(next.copyPayload());
+                        reassembled.write(data.receivedData());
+                        proxy.onInboundMessage(
+                                NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                                true,
+                                next.messageUuid(),
+                                "GZ-ACK-" + UUID.randomUUID(),
+                                "UTunDelivery-Default-Default",
+                                200,
+                                IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                                NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                        new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+                    } else {
+                        assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, next.pbType());
+                        assertNull(NsurlSessionProxyCodec.decodeTaskCompleted(next.copyPayload()).error());
+                        break;
+                    }
+                }
+            }
+            assertEquals("gzip", seenGzipAcceptEncoding.get());
+            assertArrayEquals("Watch must receive decompressed plaintext XML", plaintextXml, reassembled.toByteArray());
+
+            // Explicit Accept-Encoding: identity is preserved as requested.
+            NsurlSessionArchiveCodec.ArchivedRequest idReq = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:" + port + "/identity-catalog"),
+                    "GET",
+                    Map.of("Accept-Encoding", "identity"),
+                    null,
+                    30.0,
+                    0);
+            sendRawDataTask(proxy, "gzip-sess", "UUID-GZ", watchLaunch, 4L, 2L, 1L,
+                    NsurlSessionArchiveCodec.encodeRequest(idReq));
+            drainOne(proxy);
+            sendResumeTask(proxy, "gzip-sess", "UUID-GZ", watchLaunch, 5L, 2L);
+            drainOne(proxy);
+            drainOne(proxy); // DidReceiveResponse
+            try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                NsurlSessionProxyCodec.TaskMessage ackTm2 = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("gzip-sess", "UUID-GZ", null, 200L, watchLaunch), 2L);
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, true, data.messageUuid(),
+                        "ID-ACK", "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm2)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertNull(NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload()).error());
+            }
+            assertEquals("identity", seenIdentityAcceptEncoding.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void concurrentMultiTaskStreamingMaintainsStrictMonotonicSequenceAndNeverEmitsAfterCompleted()
+            throws Exception {
+        final int normalTasks = 4;
+        final int cancelTasks = 2;
+        final int totalTasks = normalTasks + cancelTasks;
+        byte[] payloadBytes = buildXmlPayload(36_000); // 3 chunks per task
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/stream", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/xml");
+            exchange.sendResponseHeaders(200, payloadBytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payloadBytes);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        String watchLaunch = "99999999-1111-2222-3333-444444444444";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+            sendCreateSession(proxy, "conc-sess", "UUID-CONC", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy);
+
+            long inSeq = 2L;
+            for (long taskId = 1L; taskId <= totalTasks; taskId++) {
+                sendDataTask(proxy, "conc-sess", "UUID-CONC", watchLaunch, inSeq++, taskId, 1L,
+                        URI.create("http://127.0.0.1:" + port + "/stream?t=" + taskId));
+                drainOne(proxy);
+            }
+            // Resume all tasks concurrently on the same priority 200
+            for (long taskId = 1L; taskId <= totalTasks; taskId++) {
+                sendResumeTask(proxy, "conc-sess", "UUID-CONC", watchLaunch, inSeq++, taskId);
+            }
+
+            long lastSeq = 0L;
+            Set<Long> completedTaskIds = new HashSet<>();
+            Set<Long> cancelSent = new HashSet<>();
+            Map<Long, ByteArrayOutputStream> bodies = new HashMap<>();
+            for (long taskId = 1L; taskId <= totalTasks; taskId++) {
+                bodies.put(taskId, new ByteArrayOutputStream());
+            }
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (completedTaskIds.size() < totalTasks) {
+                assertTrue("Timed out waiting for concurrent tasks to complete", System.nanoTime() < deadline);
+                NsurlSessionProxySession.OutboundMessage msg = proxy.pollOutbound();
+                if (msg == null) {
+                    Thread.sleep(2L);
+                    continue;
+                }
+                try (msg) {
+                    if (msg.isResponse()) {
+                        continue; // ResumeTask echo reply (unsequenced)
+                    }
+                    int pbType = msg.pbType();
+                    if (pbType == NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE) {
+                        NsurlSessionProxyCodec.DidReceiveResponse parsed =
+                                NsurlSessionProxyCodec.decodeDidReceiveResponse(msg.copyPayload());
+                        long tid = parsed.task().taskIdentifier();
+                        assertFalse("DidReceiveResponse emitted AFTER TaskCompleted for task " + tid,
+                                completedTaskIds.contains(tid));
+                        lastSeq = assertMonotonicOutboundSession(
+                                parsed.task().session(), proxy.localLaunchUuid(), 200L, lastSeq);
+                    } else if (pbType == NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA) {
+                        NsurlSessionProxyCodec.DidReceiveData parsed =
+                                NsurlSessionProxyCodec.decodeDidReceiveData(msg.copyPayload());
+                        long tid = parsed.task().taskIdentifier();
+                        assertFalse("DidReceiveData emitted AFTER TaskCompleted for task " + tid,
+                                completedTaskIds.contains(tid));
+                        lastSeq = assertMonotonicOutboundSession(
+                                parsed.task().session(), proxy.localLaunchUuid(), 200L, lastSeq);
+                        bodies.get(tid).write(parsed.receivedData());
+
+                        if (tid > normalTasks && cancelSent.add(tid)) {
+                            // Race CancelTask against active streaming worker!
+                            NsurlSessionProxyCodec.TaskMessage cancelTm = new NsurlSessionProxyCodec.TaskMessage(
+                                    new NsurlSessionProxyCodec.SessionMessage(
+                                            "conc-sess", "UUID-CONC", inSeq++, 200L, watchLaunch),
+                                    tid);
+                            proxy.onInboundMessage(
+                                    NsurlSessionProxyCodec.TYPE_CANCEL_TASK,
+                                    false, null, "CANC-CONC-" + tid, "UTunDelivery-Default-Default",
+                                    200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                                    NsurlSessionProxyCodec.encodeCancelTask(
+                                            new NsurlSessionProxyCodec.CancelTask(cancelTm)));
+                        } else {
+                            NsurlSessionProxyCodec.TaskMessage ackTm = new NsurlSessionProxyCodec.TaskMessage(
+                                    new NsurlSessionProxyCodec.SessionMessage(
+                                            "conc-sess", "UUID-CONC", null, 200L, watchLaunch),
+                                    tid);
+                            proxy.onInboundMessage(
+                                    NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                                    true, msg.messageUuid(), "ACK-CONC-" + UUID.randomUUID(),
+                                    "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                                    NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                            new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+                        }
+                    } else if (pbType == NsurlSessionProxyCodec.TYPE_TASK_COMPLETED) {
+                        NsurlSessionProxyCodec.TaskCompleted parsed =
+                                NsurlSessionProxyCodec.decodeTaskCompleted(msg.copyPayload());
+                        long tid = parsed.task().taskIdentifier();
+                        assertTrue("Duplicate TaskCompleted emitted for task " + tid,
+                                completedTaskIds.add(tid));
+                        lastSeq = assertMonotonicOutboundSession(
+                                parsed.task().session(), proxy.localLaunchUuid(), 200L, lastSeq);
+                        if (tid <= normalTasks) {
+                            assertNull("Normal streaming task " + tid + " must succeed", parsed.error());
+                        } else {
+                            assertNotNull("Cancelled task " + tid + " must report error", parsed.error());
+                            assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANCELLED),
+                                    parsed.error().code());
+                        }
+                    } else {
+                        fail("Unexpected outbound pbType=" + pbType);
+                    }
+                }
+            }
+
+            // Verify zero trailing callbacks arrive after all TaskCompleted messages.
+            Thread.sleep(100L);
+            assertNull("No outbound callback may ever appear after TaskCompleted", proxy.pollOutbound());
+            for (long tid = 1L; tid <= normalTasks; tid++) {
+                assertArrayEquals("Reassembled payload mismatch for task " + tid,
+                        payloadBytes, bodies.get(tid).toByteArray());
+            }
+            assertEquals(0, proxy.activeTaskCount());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void cancelTaskMidBodyStreamImmediatelyAbortsBlockedSocketReadAndEmitsSingleCancelled() throws Exception {
+        CountDownLatch partialBodyFlushed = new CountDownLatch(1);
+        CountDownLatch releaseServer = new CountDownLatch(1);
+        CountDownLatch callTerminated = new CountDownLatch(1);
+
+        HttpServer stallServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        stallServer.setExecutor(Executors.newCachedThreadPool());
+        stallServer.createContext("/stall-body", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+            exchange.sendResponseHeaders(200, 32_768);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(new byte[1024]);
+                os.flush();
+                partialBodyFlushed.countDown();
+                releaseServer.await(15, TimeUnit.SECONDS);
+            } catch (IOException | InterruptedException ignored) {
+                // Expected when client aborts socket on CancelTask
+            }
+        });
+        stallServer.start();
+        int port = stallServer.getAddress().getPort();
+
+        OkHttpClient longTimeoutClient = new OkHttpClient.Builder()
+                .proxy(Proxy.NO_PROXY)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(5, TimeUnit.SECONDS)
+                .eventListener(new EventListener() {
+                    @Override
+                    public void callFailed(Call call, IOException ioe) {
+                        callTerminated.countDown();
+                    }
+
+                    @Override
+                    public void callEnd(Call call) {
+                        callTerminated.countDown();
+                    }
+                })
+                .build();
+
+        String watchLaunch = "AAAAAAAA-1111-2222-3333-555555555555";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                longTimeoutClient, TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+            sendCreateSession(proxy, "stall-sess", "UUID-STALL", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy);
+            sendDataTask(proxy, "stall-sess", "UUID-STALL", watchLaunch, 2L, 1L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/stall-body"));
+            drainOne(proxy);
+            sendResumeTask(proxy, "stall-sess", "UUID-STALL", watchLaunch, 3L, 1L);
+            drainOne(proxy);
+
+            // Wait until headers arrived (DidReceiveResponse) and server flushed partial body then stalled.
+            try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+            }
+            assertTrue("Server must flush partial body", partialBodyFlushed.await(5, TimeUnit.SECONDS));
+            Thread.sleep(60L); // Let worker block in SocketInputStream.read(...) waiting for full 16 KiB chunk
+
+            long cancelStartNs = System.nanoTime();
+            NsurlSessionProxyCodec.TaskMessage cancelTm = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("stall-sess", "UUID-STALL", 4L, 200L, watchLaunch),
+                    1L);
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_CANCEL_TASK,
+                    false, null, "CANC-BODY", "UTunDelivery-Default-Default",
+                    200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeCancelTask(new NsurlSessionProxyCodec.CancelTask(cancelTm)));
+
+            try (NsurlSessionProxySession.OutboundMessage completed = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, completed.pbType());
+                NsurlSessionProxyCodec.TaskCompleted tc =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(completed.copyPayload());
+                assertNotNull(tc.error());
+                assertEquals(NsurlSessionProxySession.NSURL_ERROR_DOMAIN, tc.error().domain());
+                assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_CANCELLED), tc.error().code());
+            }
+
+            assertTrue("Blocked socket read must be aborted by call.cancel() in < 2s (not 60s readTimeout)",
+                    callTerminated.await(2, TimeUnit.SECONDS));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStartNs);
+            assertTrue("Mid-body cancel took too long: " + elapsedMs + "ms", elapsedMs < 2_000L);
+
+            releaseServer.countDown();
+            Thread.sleep(100L);
+            assertNull("Must emit TaskCompleted EXACTLY ONCE after mid-body cancel", proxy.pollOutbound());
+            assertEquals(0, proxy.activeTaskCount());
+        } finally {
+            releaseServer.countDown();
+            stallServer.stop(0);
+        }
+    }
+
+    @Test
+    public void dataTaskOnFinishingSessionIsRejectedWithSessionBecameInvalidAndAllowsInvalidation() throws Exception {
+        CountDownLatch serverHit = new CountDownLatch(1);
+        CountDownLatch allowResponse = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/finishing", exchange -> {
+            serverHit.countDown();
+            try {
+                allowResponse.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] body = "fin".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        String watchLaunch = "BBBBBBBB-1111-2222-3333-555555555555";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+            sendCreateSession(proxy, "fin-reject", "UUID-FR", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy);
+
+            sendDataTask(proxy, "fin-reject", "UUID-FR", watchLaunch, 2L, 1L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/finishing"));
+            drainOne(proxy);
+            sendResumeTask(proxy, "fin-reject", "UUID-FR", watchLaunch, 3L, 1L);
+            drainOne(proxy);
+            assertTrue(serverHit.await(5, TimeUnit.SECONDS));
+
+            // Mark session finishing (shouldCancel = false) while task 1 is in flight.
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_INVALIDATE_SESSION,
+                    false, null, "INV-FR", "UTunDelivery-Default-Default",
+                    200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeInvalidateSession(
+                            new NsurlSessionProxyCodec.InvalidateSession(
+                                    new NsurlSessionProxyCodec.SessionMessage(
+                                            "fin-reject", "UUID-FR", 4L, 200L, watchLaunch),
+                                    Boolean.FALSE)));
+            Thread.sleep(40L);
+            assertNull("Session must stay finishing while task 1 runs", proxy.pollOutbound());
+
+            // Submit a new DataTaskWithRequest (task 2) on the finishing session -> must reject with 1008!
+            sendDataTask(proxy, "fin-reject", "UUID-FR", watchLaunch, 5L, 2L, 1L,
+                    URI.create("http://127.0.0.1:" + port + "/finishing"));
+            try (NsurlSessionProxySession.OutboundMessage rejected = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID, rejected.pbType());
+                assertFalse(rejected.isResponse());
+                NsurlSessionProxyCodec.SessionBecameInvalid sbi =
+                        NsurlSessionProxyCodec.decodeSessionBecameInvalid(rejected.copyPayload());
+                assertEquals("fin-reject", sbi.session().sessionIdentifier());
+            }
+            assertEquals("Rejected task must NOT be inserted into finishing session", 1, proxy.activeTaskCount());
+
+            // Let task 1 finish -> session must complete invalidation cleanly!
+            allowResponse.countDown();
+            try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+            }
+            try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                NsurlSessionProxyCodec.TaskMessage ackTm = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("fin-reject", "UUID-FR", null, 200L, watchLaunch),
+                        1L);
+                proxy.onInboundMessage(
+                        NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                        true, data.messageUuid(), "ACK-FR", "UTunDelivery-Default-Default",
+                        200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertNull(NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload()).error());
+            }
+            try (NsurlSessionProxySession.OutboundMessage inv = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID, inv.pbType());
+                assertEquals("fin-reject",
+                        NsurlSessionProxyCodec.decodeSessionBecameInvalid(inv.copyPayload())
+                                .session().sessionIdentifier());
+            }
+            assertEquals(0, proxy.activeTaskCount());
+            assertEquals(0, proxy.activeSessionCount());
+        } finally {
+            allowResponse.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void nonAsciiRequestHeaderOversizedContentTypeAnd307RedirectUploadBodyPreservation() throws Exception {
+        AtomicReference<String> seenSmartQuoteHeader = new AtomicReference<>("UNSET");
+        AtomicReference<String> seenDelHeader = new AtomicReference<>("UNSET");
+        AtomicReference<String> seenCleanHeader = new AtomicReference<>();
+        AtomicReference<String> redir307TargetMethod = new AtomicReference<>();
+        AtomicReference<byte[]> redir307TargetBody = new AtomicReference<>();
+
+        String oversizedContentType = "application/" + "a".repeat(20_000) + "; charset=" + "b".repeat(20_000);
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/headers-ct", exchange -> {
+            seenSmartQuoteHeader.set(exchange.getRequestHeaders().getFirst("X-Device-Name"));
+            seenDelHeader.set(exchange.getRequestHeaders().getFirst("X-Del-Test"));
+            seenCleanHeader.set(exchange.getRequestHeaders().getFirst("X-Clean-Header"));
+            byte[] body = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", oversizedContentType);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.createContext("/redir-307", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Location", "/redir-307-target");
+            exchange.sendResponseHeaders(307, -1);
+            exchange.close();
+        });
+        server.createContext("/redir-307-target", exchange -> {
+            redir307TargetMethod.set(exchange.getRequestMethod());
+            redir307TargetBody.set(exchange.getRequestBody().readAllBytes());
+            byte[] body = "preserved".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        String watchLaunch = "CCCCCCCC-1111-2222-3333-555555555555";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, null)) {
+            drainOne(proxy); // StartedUp
+            sendCreateSession(proxy, "edge-sess", "UUID-EDGE", watchLaunch, 1L, false, false, false, false);
+            drainOne(proxy);
+
+            // 1. Non-ASCII ("Watch’s Name") and DEL (0x7F) request headers skipped safely;
+            //    oversized Content-Type (> 16 KiB) mimeType & charset capped to null without crashing.
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("X-Device-Name", "Watch\u2019s Name");
+            headers.put("X-Del-Test", "bad\u007fchar");
+            headers.put("X-Tab-Allowed", "tab\tvalue");
+            headers.put("X-Clean-Header", "ascii-ok-value");
+            NsurlSessionArchiveCodec.ArchivedRequest hdrReq = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:" + port + "/headers-ct"),
+                    "GET",
+                    headers,
+                    null,
+                    30.0,
+                    0);
+            sendRawDataTask(proxy, "edge-sess", "UUID-EDGE", watchLaunch, 2L, 1L, 1L,
+                    NsurlSessionArchiveCodec.encodeRequest(hdrReq));
+            drainOne(proxy);
+            sendResumeTask(proxy, "edge-sess", "UUID-EDGE", watchLaunch, 3L, 1L);
+            drainOne(proxy);
+
+            try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+                NsurlSessionProxyCodec.DidReceiveResponse parsed =
+                        NsurlSessionProxyCodec.decodeDidReceiveResponse(resp.copyPayload());
+                NsurlSessionArchiveCodec.ArchivedHttpResponse httpResp =
+                        NsurlSessionArchiveCodec.decodeHttpResponse(parsed.response().archiveList());
+                assertEquals(200, httpResp.statusCode());
+                assertNull("Oversized mimeType must be capped to null", httpResp.mimeType());
+                assertNull("Oversized charset must be capped to null", httpResp.textEncodingName());
+            }
+            try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                NsurlSessionProxyCodec.TaskMessage ackTm = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("edge-sess", "UUID-EDGE", null, 200L, watchLaunch),
+                        1L);
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, true, data.messageUuid(),
+                        "HDR-ACK", "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertNull("Non-ASCII header / oversized Content-Type must not fail task",
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload()).error());
+            }
+            assertNull("Non-ASCII request header must be skipped", seenSmartQuoteHeader.get());
+            assertNull("DEL request header must be skipped", seenDelHeader.get());
+            assertEquals("ascii-ok-value", seenCleanHeader.get());
+
+            // 2. 307 redirect preserves UploadBodyData POST body
+            NsurlSessionArchiveCodec.ArchivedRequest post307 = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:" + port + "/redir-307"),
+                    "POST",
+                    Map.of("Content-Type", "application/octet-stream"),
+                    null,
+                    30.0,
+                    0);
+            sendRawDataTask(proxy, "edge-sess", "UUID-EDGE", watchLaunch, 4L, 2L, 1L,
+                    NsurlSessionArchiveCodec.encodeRequest(post307));
+            drainOne(proxy);
+
+            byte[] uploadBytes = "uploaded-307-body-payload".getBytes(StandardCharsets.UTF_8);
+            NsurlSessionProxyCodec.TaskMessage upTm = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("edge-sess", "UUID-EDGE", 5L, 200L, watchLaunch), 2L);
+            proxy.onInboundMessage(
+                    NsurlSessionProxyCodec.TYPE_UPLOAD_BODY_DATA,
+                    false, null, "UP-307", "UTunDelivery-Default-Default",
+                    200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    NsurlSessionProxyCodec.encodeUploadBodyData(
+                            new NsurlSessionProxyCodec.UploadBodyData(upTm, uploadBytes)));
+            drainOne(proxy); // UploadBodyData reply
+
+            sendResumeTask(proxy, "edge-sess", "UUID-EDGE", watchLaunch, 6L, 2L);
+            drainOne(proxy); // ResumeTask reply
+            try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+            }
+            try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                proxy.onInboundMessage(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, true, data.messageUuid(),
+                        "R307-ACK", "UTunDelivery-Default-Default", 200, IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(upTm)));
+            }
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertNull("307 redirected POST upload must succeed",
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload()).error());
+            }
+            assertEquals("POST", redir307TargetMethod.get());
+            assertArrayEquals("307 redirect must preserve UploadBodyData body",
+                    uploadBytes, redir307TargetBody.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void fullOutboundQueueFailsFastInsteadOfWaitingForReplyTimeout() throws Exception {
+        String watchLaunch = "DDDDDDDD-1111-2222-3333-555555555555";
+        // Use a long 30s reply timeout; queue-full must fail fast in < 2s instead of waiting 30s!
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 30_000L, null)) {
+            // StartedUp already occupies slot 1 of 512.
+            sendCreateSession(proxy, "qfull", "UUID-QF", watchLaunch, 1L, false, true, false, false);
+            // Slot 2 = CreateSession reply. Create task 1 (slot 3 = DataTaskWithRequestReply).
+            sendDataTask(proxy, "qfull", "UUID-QF", watchLaunch, 2L, 1L, 1L,
+                    URI.create("http://127.0.0.1:1/never-dialed"));
+
+            // Fill remaining 509 slots (total 512) with duplicate CreateSession echo replies without polling.
+            long seq = 3L;
+            for (int i = 0; i < 509; i++) {
+                sendCreateSession(proxy, "qfull", "UUID-QF", watchLaunch, seq++, false, true, false, false);
+            }
+
+            // Now ResumeTask triggers WillSendRequest (expectsPeerResponse=true) while outboundQueue is at 512!
+            long startNs = System.nanoTime();
+            sendResumeTask(proxy, "qfull", "UUID-QF", watchLaunch, seq++, 1L);
+
+            // Worker must fail fast with NSURL_ERROR_RESOURCE_UNAVAILABLE and remove task 1 well under 2s!
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (proxy.activeTaskCount() > 0 && System.nanoTime() < deadline) {
+                Thread.sleep(10L);
+            }
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+            assertEquals("Full outbound queue must fail fast without hanging for 30s timeout",
+                    0, proxy.activeTaskCount());
+            assertTrue("Queue-full fail-fast took too long: " + elapsedMs + "ms", elapsedMs < 2_000L);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private static NsurlSessionProxySession.OutboundMessage awaitOutbound(NsurlSessionProxySession proxy)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            NsurlSessionProxySession.OutboundMessage msg = proxy.pollOutbound();
+            if (msg != null) {
+                return msg;
+            }
+            Thread.sleep(5L);
+        }
+        fail("Timed out waiting for outbound NsurlSessionProxySession message");
+        return null;
+    }
+
+    private static void drainOne(NsurlSessionProxySession proxy) throws InterruptedException {
+        try (NsurlSessionProxySession.OutboundMessage msg = awaitOutbound(proxy)) {
+            assertNotNull(msg);
+        }
+    }
+
+    private static long assertMonotonicOutboundSession(
+            NsurlSessionProxyCodec.SessionMessage sm,
+            String expectedLocalLaunch,
+            long expectedPriority,
+            long previousSeq) {
+        assertNotNull(sm);
+        assertEquals(expectedLocalLaunch, sm.launchUUID());
+        assertEquals(Long.valueOf(expectedPriority), sm.idsPriority());
+        assertNotNull("Outbound non-reply must carry sequenceNumber", sm.sequenceNumber());
+        assertTrue("Outbound sequenceNumber must be strictly monotonic",
+                sm.sequenceNumber() > previousSeq);
+        return sm.sequenceNumber();
+    }
+
+    private static void sendCreateSession(
+            NsurlSessionProxySession proxy,
+            String sessionId,
+            String uuidString,
+            String launchUuid,
+            long seq,
+            boolean supportsRedirects,
+            boolean willSend,
+            boolean willRedirect,
+            boolean didReceiveResponse) {
+        NsurlSessionProxyCodec.SessionMessage sm = new NsurlSessionProxyCodec.SessionMessage(
+                sessionId, uuidString, seq, 200L, launchUuid);
+        byte[] payload = NsurlSessionProxyCodec.encodeCreateSession(
+                NsurlSessionProxyCodec.CreateSession.of(
+                        sm, null, supportsRedirects, willSend, false, false, willRedirect, didReceiveResponse));
+        proxy.onInboundMessage(
+                NsurlSessionProxyCodec.TYPE_CREATE_SESSION,
+                false,
+                null,
+                "CS-" + seq + "-" + UUID.randomUUID(),
+                "UTunDelivery-Default-Default",
+                200,
+                IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                payload);
+    }
+
+    private static void sendDataTask(
+            NsurlSessionProxySession proxy,
+            String sessionId,
+            String uuidString,
+            String launchUuid,
+            long seq,
+            long taskId,
+            long taskSeq,
+            URI url) {
+        NsurlSessionArchiveCodec.ArchivedRequest req = new NsurlSessionArchiveCodec.ArchivedRequest(
+                url, "GET", Map.of(), null, 30.0, 0);
+        sendRawDataTask(proxy, sessionId, uuidString, launchUuid, seq, taskId, taskSeq,
+                NsurlSessionArchiveCodec.encodeRequest(req));
+    }
+
+    private static void sendRawDataTask(
+            NsurlSessionProxySession proxy,
+            String sessionId,
+            String uuidString,
+            String launchUuid,
+            long seq,
+            long taskId,
+            long taskSeq,
+            byte[] reqArchive) {
+        NsurlSessionProxyCodec.TaskMessage tm = new NsurlSessionProxyCodec.TaskMessage(
+                new NsurlSessionProxyCodec.SessionMessage(sessionId, uuidString, seq, 200L, launchUuid),
+                taskId);
+        byte[] payload = NsurlSessionProxyCodec.encodeDataTaskWithRequest(
+                new NsurlSessionProxyCodec.DataTaskWithRequest(
+                        tm,
+                        new NsurlSessionProxyCodec.ProxyRequest(reqArchive),
+                        new NsurlSessionProxyCodec.ProxyRequest(reqArchive),
+                        taskSeq));
+        proxy.onInboundMessage(
+                NsurlSessionProxyCodec.TYPE_DATA_TASK_WITH_REQUEST,
+                false,
+                null,
+                "DT-" + seq + "-" + taskId,
+                "UTunDelivery-Default-Default",
+                200,
+                IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                payload);
+    }
+
+    private static void sendResumeTask(
+            NsurlSessionProxySession proxy,
+            String sessionId,
+            String uuidString,
+            String launchUuid,
+            long seq,
+            long taskId) {
+        NsurlSessionProxyCodec.TaskMessage tm = new NsurlSessionProxyCodec.TaskMessage(
+                new NsurlSessionProxyCodec.SessionMessage(sessionId, uuidString, seq, 200L, launchUuid),
+                taskId);
+        byte[] payload = NsurlSessionProxyCodec.encodeResumeTask(
+                new NsurlSessionProxyCodec.ResumeTask(tm, null));
+        proxy.onInboundMessage(
+                NsurlSessionProxyCodec.TYPE_RESUME_TASK,
+                false,
+                null,
+                "RS-" + seq + "-" + taskId,
+                "UTunDelivery-Default-Default",
+                200,
+                IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                payload);
+    }
+
+    private static byte[] buildXmlPayload(int exactBytes) {
+        String header = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><catalog>";
+        String footer = "</catalog>";
+        StringBuilder sb = new StringBuilder(exactBytes);
+        sb.append(header);
+        int fill = exactBytes - header.length() - footer.length();
+        for (int i = 0; i < fill; i++) {
+            sb.append((char) ('A' + (i % 26)));
+        }
+        sb.append(footer);
+        byte[] out = sb.toString().getBytes(StandardCharsets.US_ASCII);
+        assertEquals(exactBytes, out.length);
+        return out;
+    }
+
+    private static byte[] encodeSessionConfigArchive(
+            String identifier, boolean ignoreDisposition, Map<String, String> additionalHeaders) {
+        List<Object> objects = new ArrayList<>();
+        objects.add("$null");
+        // index 1 = root config
+        objects.add(null);
+        // index 2 = identifier string
+        objects.add(identifier);
+        // index 3 = header dict
+        objects.add(null);
+        List<Object> keyRefs = new ArrayList<>();
+        List<Object> valRefs = new ArrayList<>();
+        for (Map.Entry<String, String> entry : additionalHeaders.entrySet()) {
+            keyRefs.add(new AppleBinaryPropertyList.Uid(objects.size()));
+            objects.add(entry.getKey());
+            valRefs.add(new AppleBinaryPropertyList.Uid(objects.size()));
+            objects.add(entry.getValue());
+        }
+        int dictClassIdx = objects.size();
+        objects.add(Map.of("$classname", "NSDictionary", "$classes", List.of("NSDictionary", "NSObject")));
+        LinkedHashMap<String, Object> headerDict = new LinkedHashMap<>();
+        headerDict.put("NS.keys", keyRefs);
+        headerDict.put("NS.objects", valRefs);
+        headerDict.put("$class", new AppleBinaryPropertyList.Uid(dictClassIdx));
+        objects.set(3, headerDict);
+
+        int cfgClassIdx = objects.size();
+        objects.add(Map.of(
+                "$classname", "NSURLSessionConfiguration",
+                "$classes", List.of("NSURLSessionConfiguration", "NSObject")));
+
+        LinkedHashMap<String, Object> cfg = new LinkedHashMap<>();
+        cfg.put("identifier", new AppleBinaryPropertyList.Uid(2));
+        cfg.put("discretionary", Boolean.FALSE);
+        cfg.put("_requiresSustainedDataDelivery", Boolean.FALSE);
+        cfg.put("_ignoreDidReceiveResponseDisposition", ignoreDisposition);
+        cfg.put("_IDSMessageTimeout", 50L);
+        cfg.put("timeoutIntervalForRequest", 60.0);
+        cfg.put("timeoutIntervalForResource", 604800.0);
+        cfg.put("HTTPAdditionalHeaders", new AppleBinaryPropertyList.Uid(3));
+        cfg.put("$class", new AppleBinaryPropertyList.Uid(cfgClassIdx));
+        objects.set(1, cfg);
+
+        LinkedHashMap<String, Object> archive = new LinkedHashMap<>();
+        archive.put("$version", 100000L);
+        archive.put("$archiver", "NSKeyedArchiver");
+        archive.put("$top", Map.of("root", new AppleBinaryPropertyList.Uid(1)));
+        archive.put("$objects", objects);
+        return AppleBinaryPropertyList.encode(archive);
+    }
+
+    /** Builds a raw NSURLRequest v9 non-HTTP archive containing an arbitrary URL (e.g. file:///etc/passwd). */
+    private static byte[] buildRawArchivedRequestWithArbitraryUrl(String rawUrl) {
+        List<Object> objects = new ArrayList<>();
+        objects.add("$null"); // 0
+        objects.add(null);    // 1 = root NSURLRequest
+        objects.add(Boolean.TRUE); // 2
+        objects.add(null);    // 3 = NSURL
+        objects.add(rawUrl);  // 4 = NS.relative
+        objects.add(Map.of("$classname", "NSURL", "$classes", List.of("NSURL", "NSObject"))); // 5
+        objects.add(60.0);    // 6 = timeout
+        objects.add(0L);      // 7 = cachePolicy
+        objects.add(Map.of("$classname", "NSURLRequest", "$classes", List.of("NSURLRequest", "NSObject"))); // 8
+
+        LinkedHashMap<String, Object> nsUrl = new LinkedHashMap<>();
+        nsUrl.put("NS.base", new AppleBinaryPropertyList.Uid(0));
+        nsUrl.put("NS.relative", new AppleBinaryPropertyList.Uid(4));
+        nsUrl.put("$class", new AppleBinaryPropertyList.Uid(5));
+        objects.set(3, nsUrl);
+
+        LinkedHashMap<String, Object> req = new LinkedHashMap<>();
+        req.put("$0", 2L);
+        req.put("$1", 9L);
+        req.put("$2", 16L);
+        req.put("__nsurlrequest_proto_prop_obj_0", new AppleBinaryPropertyList.Uid(2));
+        req.put("__nsurlrequest_proto_prop_obj_1", new AppleBinaryPropertyList.Uid(3));
+        req.put("__nsurlrequest_proto_prop_obj_2", new AppleBinaryPropertyList.Uid(6));
+        req.put("__nsurlrequest_proto_prop_obj_3", new AppleBinaryPropertyList.Uid(7));
+        req.put("$class", new AppleBinaryPropertyList.Uid(8));
+        objects.set(1, req);
+
+        LinkedHashMap<String, Object> archive = new LinkedHashMap<>();
+        archive.put("$version", 100000L);
+        archive.put("$archiver", "NSKeyedArchiver");
+        archive.put("$top", Map.of("root", new AppleBinaryPropertyList.Uid(1)));
+        archive.put("$objects", objects);
+        return AppleBinaryPropertyList.encode(archive);
+    }
+
+    private static String findHeaderIgnoreCase(Map<String, String> headers, String name) {
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (name.equalsIgnoreCase(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> decodeKeyedArchiveRootDict(byte[] encoded) {
+        Map<String, Object> plist = (Map<String, Object>) AppleBinaryPropertyList.decode(encoded);
+        List<Object> objects = (List<Object>) plist.get("$objects");
+        Map<String, Object> top = (Map<String, Object>) plist.get("$top");
+        AppleBinaryPropertyList.Uid rootUid = (AppleBinaryPropertyList.Uid) top.get("root");
+        return (Map<String, Object>) objects.get(rootUid.value());
+    }
+}

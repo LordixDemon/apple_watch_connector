@@ -189,9 +189,14 @@ final class HalHciTransportAdapter implements HciTransport {
 
     static UiPromptPort uiPromptPort(HalTransportSession session) {
         return new UiPromptPort() {
+            private static final int MAX_CONSECUTIVE_APP_OUTBOUND = 4;
+            private static final int MAX_CONSECUTIVE_PROXY_OUTBOUND = 4;
             private boolean legacyOperationalReady;
             private UUID legacyOperationalEpoch;
             private SoftwareUpdateSession legacySoftwareUpdate;
+            private volatile NsurlSessionProxySession legacyNsurlSessionProxy;
+            private int consecutiveAppOutbound;
+            private int consecutiveProxyOutbound;
             private byte[] legacyPeerClassAKey;
             private UUID legacyHealthLocalIdsUuid;
             private UUID legacyHealthPeerIdsUuid;
@@ -338,6 +343,13 @@ final class HalHciTransportAdapter implements HciTransport {
                 } catch (IOException | IllegalArgumentException unavailable) {
                     ProtocolHost.log("SOFTWARE UPDATE unavailable: authenticated system version/checkpoint required.");
                 }
+                NsurlSessionProxySession previousProxy = legacyNsurlSessionProxy;
+                if (previousProxy != null) {
+                    previousProxy.close();
+                }
+                legacyNsurlSessionProxy = new NsurlSessionProxySession(ProtocolHost::log);
+                consecutiveAppOutbound = 0;
+                consecutiveProxyOutbound = 0;
                 return true;
             }
 
@@ -432,6 +444,13 @@ final class HalHciTransportAdapter implements HciTransport {
 
             @Override
             public void publishOperationalIdsDown() {
+                NsurlSessionProxySession proxy = legacyNsurlSessionProxy;
+                legacyNsurlSessionProxy = null;
+                if (proxy != null) {
+                    proxy.close();
+                }
+                consecutiveAppOutbound = 0;
+                consecutiveProxyOutbound = 0;
                 if (!legacyOperationalReady) {
                     return;
                 }
@@ -457,6 +476,74 @@ final class HalHciTransportAdapter implements HciTransport {
                     return null;
                 }
                 ProtocolHost.OPERATIONAL_REQUESTS.expire(BridgeClock.elapsedRealtime());
+                NsurlSessionProxySession proxy = legacyNsurlSessionProxy;
+                if (proxy != null
+                        && proxy.hasPendingOutbound()
+                        && consecutiveAppOutbound >= MAX_CONSECUTIVE_APP_OUTBOUND) {
+                    OperationalAppEnvelope proxyEnv = pollProxyOutboundEnvelope(proxy);
+                    if (proxyEnv != null) {
+                        consecutiveAppOutbound = 0;
+                        consecutiveProxyOutbound++;
+                        return proxyEnv;
+                    }
+                }
+                OperationalAppEnvelope appEnv = pollAppOutboundEnvelope();
+                if (appEnv != null) {
+                    consecutiveProxyOutbound = 0;
+                    consecutiveAppOutbound++;
+                    return appEnv;
+                }
+                if (proxy != null
+                        && (consecutiveProxyOutbound < MAX_CONSECUTIVE_PROXY_OUTBOUND
+                                || session.outboundAppMessages.isEmpty())) {
+                    OperationalAppEnvelope proxyEnv = pollProxyOutboundEnvelope(proxy);
+                    if (proxyEnv != null) {
+                        consecutiveAppOutbound = 0;
+                        consecutiveProxyOutbound++;
+                        return proxyEnv;
+                    }
+                }
+                consecutiveAppOutbound = 0;
+                consecutiveProxyOutbound = 0;
+                return null;
+            }
+
+            private OperationalAppEnvelope pollProxyOutboundEnvelope(NsurlSessionProxySession proxy) {
+                NsurlSessionProxySession.OutboundMessage next = proxy.pollOutbound();
+                if (next == null) {
+                    return null;
+                }
+                try (NsurlSessionProxySession.OutboundMessage proxyOut = next) {
+                    byte[] proxyPayload = proxyOut.copyPayload();
+                    try {
+                        ProtocolHost.log(String.format(
+                                Locale.US,
+                                "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY TX: pbType=%d resp=%s expectReply=%s lane=%s protClass=%s bytes=%d; payload logged=false.",
+                                proxyOut.pbType(),
+                                proxyOut.isResponse(),
+                                proxyOut.expectsPeerResponse(),
+                                proxyOut.laneName() != null ? proxyOut.laneName() : "default",
+                                proxyOut.protectionClass() != null ? proxyOut.protectionClass().toString() : "default",
+                                proxyPayload.length));
+                        return new OperationalAppEnvelope(
+                                IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
+                                false,
+                                proxyOut.pbType(),
+                                proxyOut.isResponse(),
+                                proxyOut.peerResponseIdentifier(),
+                                proxyOut.wantsAppAck(),
+                                proxyOut.expectsPeerResponse(),
+                                proxyOut.messageUuid(),
+                                proxyOut.laneName(),
+                                proxyOut.protectionClass(),
+                                proxyPayload);
+                    } finally {
+                        HalTransportSession.wipe(proxyPayload);
+                    }
+                }
+            }
+
+            private OperationalAppEnvelope pollAppOutboundEnvelope() {
                 ProtocolHost.OutboundAppMessage msg;
                 while ((msg = session.outboundAppMessages.poll()) != null) {
                     byte[] preparedUpdate = null;
@@ -683,6 +770,18 @@ final class HalHciTransportAdapter implements HciTransport {
                             priority,
                             otrProtectionClass,
                             payload.length));
+                    NsurlSessionProxySession proxy = legacyNsurlSessionProxy;
+                    if (proxy != null) {
+                        proxy.onInboundMessage(
+                                protobufType,
+                                response,
+                                peerResponseIdentifier,
+                                messageUuid,
+                                laneName,
+                                priority,
+                                otrProtectionClass,
+                                payload);
+                    }
                     return;
                 }
                 if (isDataMessage && SoftwareUpdateCodec.TOPIC.equals(topic) && legacySoftwareUpdate != null) {

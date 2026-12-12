@@ -1,0 +1,2878 @@
+package dev.applewatchandroid.bridge;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.NoRouteToHostException;
+import java.net.ProtocolException;
+import java.net.Proxy;
+import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import javax.net.ssl.SSLException;
+import okhttp3.Call;
+import okhttp3.Dns;
+import okhttp3.Headers;
+import okhttp3.HttpUrl;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/**
+ * Pure Java 17 SSRF-safe companion session state machine for Apple's
+ * {@code com.apple.private.alloy.nsurlsessionproxy} ({@code PDURLSessionProxy*})
+ * service over legacy watchOS IDSBTLink (Windows, Linux, and Android).
+ *
+ * <p>Implements Apple's {@code launchUUID} reset rules, per-priority monotonic
+ * {@code sequenceNumber} tracking, watchOS 5 default delegate flags, bounded
+ * asynchronous HTTP execution over {@code OkHttpClient 4.12.0} with custom
+ * public-IP DNS pinning, explicit redirect validation and cross-origin header
+ * stripping, stop-and-wait 16 KiB {@code DidReceiveData} streaming, and
+ * guaranteed exactly-once {@code TaskCompleted} delivery.</p>
+ *
+ * <p>Security &amp; privacy invariants: zero raw URL queries, headers, cookies,
+ * auth tokens, bodies, or UUIDs are logged or embedded in error descriptions;
+ * all production HTTP dials fail closed on non-public IP addresses, NAT64
+ * {@code 64:ff9b::/96}, IPv4-mapped private addresses, non-HTTP(S) schemes, and
+ * non-Apple plaintext {@code http://} origins.</p>
+ */
+public final class NsurlSessionProxySession implements AutoCloseable {
+    public static final String TOPIC = NsurlSessionProxyCodec.TOPIC;
+
+    public static final int MAX_SESSIONS = 64;
+    public static final int MAX_CONCURRENT_TASKS = 16;
+    public static final int CHUNK_SIZE_BYTES = 16_384;
+    public static final long MAX_RESPONSE_BYTES = 64L * 1024L * 1024L;
+    public static final int MAX_UPLOAD_BODY_BYTES = 1024 * 1024;
+    public static final int MAX_REDIRECTS = 10;
+    public static final long DEFAULT_REPLY_TIMEOUT_MS = 50_000L;
+    public static final long DEFAULT_IDS_PRIORITY = 200L;
+
+    public static final String NSURL_ERROR_DOMAIN = "NSURLErrorDomain";
+    public static final long NSURL_ERROR_UNKNOWN = -1L;
+    public static final long NSURL_ERROR_BACKGROUND_SESSION_WAS_DISCONNECTED = -997L;
+    public static final long NSURL_ERROR_CANCELLED = -999L;
+    public static final long NSURL_ERROR_BAD_URL = -1000L;
+    public static final long NSURL_ERROR_TIMED_OUT = -1001L;
+    public static final long NSURL_ERROR_UNSUPPORTED_URL = -1002L;
+    public static final long NSURL_ERROR_CANNOT_FIND_HOST = -1003L;
+    public static final long NSURL_ERROR_CANNOT_CONNECT_TO_HOST = -1004L;
+    public static final long NSURL_ERROR_NETWORK_CONNECTION_LOST = -1005L;
+    public static final long NSURL_ERROR_DNS_LOOKUP_FAILED = -1006L;
+    public static final long NSURL_ERROR_HTTP_TOO_MANY_REDIRECTS = -1007L;
+    public static final long NSURL_ERROR_RESOURCE_UNAVAILABLE = -1008L;
+    public static final long NSURL_ERROR_NOT_CONNECTED_TO_INTERNET = -1009L;
+    public static final long NSURL_ERROR_BAD_SERVER_RESPONSE = -1011L;
+    public static final long NSURL_ERROR_APP_TRANSPORT_SECURITY_REQUIRES_SECURE_CONNECTION = -1022L;
+    public static final long NSURL_ERROR_SECURE_CONNECTION_FAILED = -1200L;
+
+    private static final int MAX_TASKS_PER_SESSION = 64;
+    private static final int MAX_TASK_SEQ_HISTORY_PER_SESSION = 512;
+    private static final int MAX_STALE_LAUNCH_UUIDS = 64;
+    private static final int MAX_OUTBOUND_QUEUE_SIZE = 512;
+    private static final int MAX_EXECUTOR_QUEUE_SIZE = 128;
+    private static final long MIN_PRODUCTION_REPLY_TIMEOUT_MS = 5_000L;
+    private static final long MAX_PRODUCTION_REPLY_TIMEOUT_MS = 120_000L;
+    private static final int MAX_RESPONSE_HEADERS = 256;
+    private static final int MAX_TOTAL_RESPONSE_HEADER_CHARS = 256 * 1024;
+    private static final int MAX_RESPONSE_HEADER_COMPONENT_CHARS = 64 * 1024;
+    private static final int MAX_PARSED_CONTENT_TYPE_TOKEN_CHARS = 256;
+
+    private static final Set<String> HOP_BY_HOP_REQUEST_HEADERS = Set.of(
+            "host",
+            "connection",
+            "keep-alive",
+            "proxy-connection",
+            "proxy-authenticate",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+            "content-length");
+
+    private static final AtomicInteger WORKER_THREAD_SEQ = new AtomicInteger(1);
+
+    /** Production DNS resolver pinning every lookup strictly to safe public IPs. */
+    static final Dns SAFE_PUBLIC_DNS = hostname -> {
+        if (hostname == null || hostname.isEmpty()) {
+            throw new UnknownHostException("Empty host");
+        }
+        InetAddress[] resolved = InetAddress.getAllByName(hostname);
+        List<InetAddress> safe = new ArrayList<>(resolved.length);
+        for (InetAddress address : resolved) {
+            if (isSafePublicAddress(address)) {
+                safe.add(address);
+            }
+        }
+        if (safe.isEmpty()) {
+            throw new UnknownHostException("Blocked non-public address");
+        }
+        return Collections.unmodifiableList(safe);
+    };
+
+    /** Production fail-closed URL/scheme/SSRF policy. */
+    static final UrlPolicy PRODUCTION_URL_POLICY = NsurlSessionProxySession::validateProductionUrl;
+
+    /** Shared production OkHttp client configured with public-IP DNS pinning and manual redirects. */
+    private static volatile OkHttpClient sharedProductionClient;
+
+    private final String localLaunchUuid;
+    private final OkHttpClient httpClient;
+    private final UrlPolicy urlPolicy;
+    private final long replyTimeoutOverrideMs;
+    private final Consumer<String> logger;
+    private final ExecutorService executor;
+
+    private final Object stateLock = new Object();
+    private final LinkedHashMap<String, ProxySessionState> sessionsById = new LinkedHashMap<>();
+    private final LinkedHashSet<String> staleRemoteLaunchUuids = new LinkedHashSet<>();
+    private final Map<Long, Long> incomingSeqByPriority = new HashMap<>();
+    private String currentRemoteLaunchUuid;
+
+    private final Object outboundLock = new Object();
+    private final Map<Long, Long> outgoingSeqByPriority = new HashMap<>();
+    private final ConcurrentHashMap<String, PendingCallback> pendingCallbacks = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<OutboundMessage> outboundQueue = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger outboundCount = new AtomicInteger(0);
+    private final AtomicBoolean startedUpEnqueued = new AtomicBoolean(false);
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    /** Outbound Alloy protobuf envelope queued by {@link NsurlSessionProxySession}. */
+    public static final class OutboundMessage implements AutoCloseable {
+        private final int pbType;
+        private final boolean response;
+        private final String messageUuid;
+        private final String peerResponseIdentifier;
+        private final boolean wantsAppAck;
+        private final boolean expectsPeerResponse;
+        private final String laneName;
+        private final Integer protectionClass;
+        private byte[] payload;
+        private boolean closed;
+
+        OutboundMessage(
+                int pbType,
+                boolean response,
+                String messageUuid,
+                String peerResponseIdentifier,
+                boolean wantsAppAck,
+                boolean expectsPeerResponse,
+                String laneName,
+                Integer protectionClass,
+                byte[] payload) {
+            this.pbType = pbType;
+            this.response = response;
+            this.messageUuid = messageUuid;
+            this.peerResponseIdentifier = peerResponseIdentifier;
+            this.wantsAppAck = wantsAppAck;
+            this.expectsPeerResponse = expectsPeerResponse;
+            this.laneName = laneName;
+            this.protectionClass = protectionClass;
+            this.payload = payload == null ? new byte[0] : payload.clone();
+        }
+
+        public int pbType() {
+            return pbType;
+        }
+
+        public boolean isResponse() {
+            return response;
+        }
+
+        public String messageUuid() {
+            return messageUuid;
+        }
+
+        public String peerResponseIdentifier() {
+            return peerResponseIdentifier;
+        }
+
+        public boolean wantsAppAck() {
+            return wantsAppAck;
+        }
+
+        public boolean expectsPeerResponse() {
+            return expectsPeerResponse;
+        }
+
+        public String laneName() {
+            return laneName;
+        }
+
+        public Integer protectionClass() {
+            return protectionClass;
+        }
+
+        public byte[] copyPayload() {
+            if (closed || payload == null) {
+                return new byte[0];
+            }
+            return payload.clone();
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (payload != null) {
+                Arrays.fill(payload, (byte) 0);
+                payload = null;
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "OutboundMessage[pbType=" + pbType
+                    + ", isResponse=" + response
+                    + ", wantsAppAck=" + wantsAppAck
+                    + ", expectsPeerResponse=" + expectsPeerResponse
+                    + ", hasLane=" + (laneName != null)
+                    + ", protectionClass=" + protectionClass
+                    + ", payloadBytes=" + (closed || payload == null ? 0 : payload.length) + "]";
+        }
+    }
+
+    @FunctionalInterface
+    interface UrlPolicy {
+        void validate(URI uri) throws ProxyTaskException;
+    }
+
+    static final class ProxyTaskException extends Exception {
+        final long errorCode;
+        final String safeDescription;
+        final String sanitizedOrigin;
+
+        ProxyTaskException(long errorCode, String safeDescription, String sanitizedOrigin) {
+            super(safeDescription);
+            this.errorCode = errorCode;
+            this.safeDescription = safeDescription;
+            this.sanitizedOrigin = sanitizedOrigin;
+        }
+    }
+
+    private static final class CancelledTaskException extends Exception {
+    }
+
+    private record CallbackReply(int pbType, byte[] payload) {
+    }
+
+    private record PendingCallback(
+            ProxyTaskState task,
+            int expectedPbType,
+            CompletableFuture<CallbackReply> future) {
+    }
+
+    private static final class ProxySessionState {
+        final String sessionIdentifier;
+        final String uuidString;
+        final NsurlSessionArchiveCodec.ArchivedSessionConfiguration config;
+        final boolean supportsRedirects;
+        final boolean delegateImplementsWillSendRequest;
+        final boolean delegateImplementsWillPerformRedirection;
+        final boolean delegateImplementsDidReceiveResponse;
+        volatile String laneName;
+        volatile int protectionClass;
+        volatile long idsPriority;
+        boolean finishing;
+        boolean invalidated;
+        final AtomicBoolean invalidEmitted = new AtomicBoolean(false);
+        final Map<Long, ProxyTaskState> tasksById = new LinkedHashMap<>();
+        final Map<Long, Long> lastTaskSeqByTaskId = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, Long> eldest) {
+                return size() > MAX_TASK_SEQ_HISTORY_PER_SESSION;
+            }
+        };
+
+        ProxySessionState(
+                String sessionIdentifier,
+                String uuidString,
+                NsurlSessionArchiveCodec.ArchivedSessionConfiguration config,
+                boolean supportsRedirects,
+                boolean delegateImplementsWillSendRequest,
+                boolean delegateImplementsWillPerformRedirection,
+                boolean delegateImplementsDidReceiveResponse,
+                String laneName,
+                int protectionClass,
+                long idsPriority) {
+            this.sessionIdentifier = sessionIdentifier;
+            this.uuidString = uuidString;
+            this.config = config;
+            this.supportsRedirects = supportsRedirects;
+            this.delegateImplementsWillSendRequest = delegateImplementsWillSendRequest;
+            this.delegateImplementsWillPerformRedirection = delegateImplementsWillPerformRedirection;
+            this.delegateImplementsDidReceiveResponse = delegateImplementsDidReceiveResponse;
+            this.laneName = laneName;
+            this.protectionClass = protectionClass;
+            this.idsPriority = idsPriority;
+        }
+    }
+
+    private static final class ProxyTaskState {
+        final ProxySessionState session;
+        final long taskId;
+        final double creationTime;
+        final UUID uniqueIdentifierUUID;
+        final NsurlSessionArchiveCodec.ArchivedRequest originalRequest;
+        final long initialDecodeErrorCode;
+        final String initialDecodeErrorDesc;
+        volatile NsurlSessionArchiveCodec.ArchivedRequest currentRequest;
+        volatile NsurlSessionArchiveCodec.ArchivedHttpResponse response;
+        volatile String taskDescription;
+        volatile Integer taskPriority;
+        volatile int state = NsurlSessionArchiveCodec.TASK_STATE_SUSPENDED;
+        volatile long suspendCount = 1L;
+        volatile boolean started;
+        volatile boolean suspended = true;
+        volatile boolean cancelled;
+        volatile long countOfBytesReceived;
+        volatile long countOfBytesSent;
+        volatile long countOfBytesExpectedToSend;
+        volatile long countOfBytesExpectedToReceive = -1L;
+
+        final Object suspendLock = new Object();
+        final Object callLock = new Object();
+        final Object uploadLock = new Object();
+        final AtomicBoolean completedEmitted = new AtomicBoolean(false);
+
+        private Call activeCall;
+        private String pendingCallbackId;
+        private CompletableFuture<CallbackReply> pendingCallbackFuture;
+        private ByteArrayOutputStream uploadBodyBuffer;
+        private boolean uploadBodyOverflow;
+
+        ProxyTaskState(
+                ProxySessionState session,
+                long taskId,
+                NsurlSessionArchiveCodec.ArchivedRequest originalRequest,
+                NsurlSessionArchiveCodec.ArchivedRequest currentRequest,
+                long initialDecodeErrorCode,
+                String initialDecodeErrorDesc) {
+            this.session = session;
+            this.taskId = taskId;
+            this.creationTime = currentCocoaTime();
+            this.uniqueIdentifierUUID = UUID.randomUUID();
+            this.originalRequest = originalRequest;
+            this.currentRequest = currentRequest;
+            this.initialDecodeErrorCode = initialDecodeErrorCode;
+            this.initialDecodeErrorDesc = initialDecodeErrorDesc;
+            byte[] initialBody = currentRequest != null ? currentRequest.body() : null;
+            this.countOfBytesExpectedToSend = initialBody == null ? 0L : initialBody.length;
+        }
+
+        void setActiveCall(Call call) {
+            boolean cancelNow;
+            synchronized (callLock) {
+                activeCall = call;
+                cancelNow = cancelled;
+            }
+            if (cancelNow && call != null) {
+                call.cancel();
+            }
+        }
+
+        void clearActiveCall(Call call) {
+            synchronized (callLock) {
+                if (activeCall == call) {
+                    activeCall = null;
+                }
+            }
+        }
+
+        void cancelActiveCall() {
+            Call call;
+            synchronized (callLock) {
+                call = activeCall;
+            }
+            if (call != null) {
+                call.cancel();
+            }
+        }
+
+        void setPendingCallback(String id, CompletableFuture<CallbackReply> future) {
+            synchronized (callLock) {
+                pendingCallbackId = id;
+                pendingCallbackFuture = future;
+            }
+        }
+
+        void clearPendingCallback(String id) {
+            synchronized (callLock) {
+                if (Objects.equals(pendingCallbackId, id)) {
+                    pendingCallbackId = null;
+                    pendingCallbackFuture = null;
+                }
+            }
+        }
+
+        void cancelPendingCallback(ConcurrentHashMap<String, PendingCallback> registry) {
+            String id;
+            CompletableFuture<CallbackReply> future;
+            synchronized (callLock) {
+                id = pendingCallbackId;
+                future = pendingCallbackFuture;
+                pendingCallbackId = null;
+                pendingCallbackFuture = null;
+            }
+            if (id != null) {
+                registry.remove(id);
+            }
+            if (future != null) {
+                future.cancel(true);
+            }
+        }
+
+        boolean appendUploadChunk(byte[] chunk) {
+            if (chunk == null || chunk.length == 0) {
+                return true;
+            }
+            synchronized (uploadLock) {
+                if (uploadBodyOverflow) {
+                    return false;
+                }
+                if (uploadBodyBuffer == null) {
+                    uploadBodyBuffer = new ByteArrayOutputStream(Math.min(chunk.length, 4096));
+                }
+                if ((long) uploadBodyBuffer.size() + chunk.length > MAX_UPLOAD_BODY_BYTES) {
+                    uploadBodyOverflow = true;
+                    uploadBodyBuffer = null;
+                    return false;
+                }
+                uploadBodyBuffer.write(chunk, 0, chunk.length);
+                countOfBytesExpectedToSend = uploadBodyBuffer.size();
+                return true;
+            }
+        }
+
+        byte[] copyUploadedBody() {
+            synchronized (uploadLock) {
+                if (uploadBodyBuffer == null || uploadBodyBuffer.size() == 0) {
+                    return null;
+                }
+                return uploadBodyBuffer.toByteArray();
+            }
+        }
+
+        boolean isUploadBodyOverflow() {
+            synchronized (uploadLock) {
+                return uploadBodyOverflow;
+            }
+        }
+
+        void wakeSuspend() {
+            synchronized (suspendLock) {
+                suspendLock.notifyAll();
+            }
+        }
+    }
+
+    /** Creates a production SSRF-safe session and immediately enqueues {@code StartedUp (10000)}. */
+    public NsurlSessionProxySession() {
+        this(null);
+    }
+
+    /** Creates a production SSRF-safe session with a content-free logger and enqueues {@code StartedUp (10000)}. */
+    public NsurlSessionProxySession(Consumer<String> logger) {
+        this(productionHttpClient(), PRODUCTION_URL_POLICY, -1L, logger);
+    }
+
+    /** Package-private constructor for deterministic unit tests with local HTTP servers and short timeouts. */
+    NsurlSessionProxySession(
+            OkHttpClient httpClient,
+            UrlPolicy urlPolicy,
+            long replyTimeoutOverrideMs,
+            Consumer<String> logger) {
+        if (httpClient == null) {
+            throw new IllegalArgumentException("OkHttpClient must not be null");
+        }
+        if (urlPolicy == null) {
+            throw new IllegalArgumentException("UrlPolicy must not be null");
+        }
+        this.localLaunchUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        this.httpClient = httpClient;
+        this.urlPolicy = urlPolicy;
+        this.replyTimeoutOverrideMs = replyTimeoutOverrideMs;
+        this.logger = logger;
+        this.executor = createWorkerExecutor();
+        start();
+    }
+
+    /** Idempotently enqueues the initial {@code StartedUp (10000)} announcement for {@link #localLaunchUuid()}. */
+    public void start() {
+        if (closed.get() || !startedUpEnqueued.compareAndSet(false, true)) {
+            return;
+        }
+        byte[] payload = NsurlSessionProxyCodec.encodeStartedUp(
+                new NsurlSessionProxyCodec.StartedUp(localLaunchUuid));
+        enqueueOutbound(new OutboundMessage(
+                NsurlSessionProxyCodec.TYPE_STARTED_UP,
+                false,
+                newMessageUuid(),
+                null,
+                false,
+                false,
+                null,
+                IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                payload));
+        log("NSURLSESSIONPROXY StartedUp queued (protClass=D)");
+    }
+
+    public String localLaunchUuid() {
+        return localLaunchUuid;
+    }
+
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    public boolean hasPendingOutbound() {
+        return !outboundQueue.isEmpty();
+    }
+
+    /** Polls the next outbound {@code PDURLSessionProxy*} message, or {@code null} if empty. */
+    public OutboundMessage pollOutbound() {
+        OutboundMessage msg = outboundQueue.poll();
+        if (msg != null) {
+            outboundCount.decrementAndGet();
+        }
+        return msg;
+    }
+
+    int activeSessionCount() {
+        synchronized (stateLock) {
+            return sessionsById.size();
+        }
+    }
+
+    int activeTaskCount() {
+        synchronized (stateLock) {
+            int total = 0;
+            for (ProxySessionState s : sessionsById.values()) {
+                total += s.tasksById.size();
+            }
+            return total;
+        }
+    }
+
+    /**
+     * Handles an inbound {@code com.apple.private.alloy.nsurlsessionproxy} protobuf message
+     * without blocking the caller's HCI/UTun event loop.
+     */
+    public void onInboundMessage(
+            int pbType,
+            boolean isResponse,
+            String peerResponseIdentifier,
+            String messageUuid,
+            String laneName,
+            int priority,
+            int otrProtectionClass,
+            byte[] payload) {
+        if (closed.get() || payload == null) {
+            return;
+        }
+        if (isResponse) {
+            handleInboundReply(pbType, peerResponseIdentifier, payload);
+            return;
+        }
+        try {
+            switch (pbType) {
+                case NsurlSessionProxyCodec.TYPE_STARTED_UP -> handleStartedUp(payload);
+                case NsurlSessionProxyCodec.TYPE_CREATE_SESSION ->
+                        handleCreateSession(messageUuid, laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_DATA_TASK_WITH_REQUEST ->
+                        handleDataTaskWithRequest(messageUuid, laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_CANCEL_TASK ->
+                        handleCancelTask(laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_SUSPEND_TASK ->
+                        handleSuspendTask(laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_RESUME_TASK ->
+                        handleResumeTask(messageUuid, laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_SET_TASK_DESCRIPTION ->
+                        handleSetTaskDescription(laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_SET_TASK_PRIORITY ->
+                        handleSetTaskPriority(laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_INVALIDATE_SESSION ->
+                        handleInvalidateSession(laneName, priority, otrProtectionClass, payload);
+                case NsurlSessionProxyCodec.TYPE_UPLOAD_BODY_DATA ->
+                        handleUploadBodyData(messageUuid, laneName, priority, otrProtectionClass, payload);
+                default -> log("NSURLSESSIONPROXY ignored unsupported inbound pbType=" + pbType);
+            }
+        } catch (IllegalArgumentException invalid) {
+            log("NSURLSESSIONPROXY rejected malformed pbType=" + pbType
+                    + " (" + invalid.getClass().getSimpleName() + ")");
+        } catch (RuntimeException unexpected) {
+            log("NSURLSESSIONPROXY inbound handler error pbType=" + pbType
+                    + " (" + unexpected.getClass().getSimpleName() + ")");
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        List<ProxyTaskState> tasksToCancel = new ArrayList<>();
+        synchronized (stateLock) {
+            for (ProxySessionState session : sessionsById.values()) {
+                session.invalidated = true;
+                tasksToCancel.addAll(session.tasksById.values());
+                session.tasksById.clear();
+            }
+            sessionsById.clear();
+            incomingSeqByPriority.clear();
+        }
+        for (ProxyTaskState task : tasksToCancel) {
+            task.cancelled = true;
+            task.cancelActiveCall();
+            task.cancelPendingCallback(pendingCallbacks);
+            task.wakeSuspend();
+        }
+        synchronized (outboundLock) {
+            outgoingSeqByPriority.clear();
+            OutboundMessage queued;
+            while ((queued = outboundQueue.poll()) != null) {
+                outboundCount.decrementAndGet();
+                queued.close();
+            }
+        }
+        for (Iterator<Map.Entry<String, PendingCallback>> it = pendingCallbacks.entrySet().iterator();
+             it.hasNext(); ) {
+            Map.Entry<String, PendingCallback> entry = it.next();
+            it.remove();
+            entry.getValue().future().cancel(true);
+        }
+        executor.shutdownNow();
+    }
+
+    // -------------------------------------------------------------------------
+    // Inbound Watch -> Companion handlers
+    // -------------------------------------------------------------------------
+
+    private void handleInboundReply(int pbType, String peerResponseIdentifier, byte[] payload) {
+        if (peerResponseIdentifier == null || peerResponseIdentifier.isBlank()) {
+            log("NSURLSESSIONPROXY dropped reply without peerResponseIdentifier pbType=" + pbType);
+            return;
+        }
+        String key = peerResponseIdentifier.trim().toUpperCase(Locale.ROOT);
+        PendingCallback pending = pendingCallbacks.remove(key);
+        if (pending == null) {
+            return;
+        }
+        if (pending.expectedPbType() != pbType) {
+            pending.future().completeExceptionally(
+                    new IllegalArgumentException("Unexpected callback reply pbType"));
+            return;
+        }
+        pending.future().complete(new CallbackReply(pbType, payload.clone()));
+    }
+
+    private void handleStartedUp(byte[] payload) {
+        NsurlSessionProxyCodec.StartedUp startedUp = NsurlSessionProxyCodec.decodeStartedUp(payload);
+        String remoteLaunch = normalizeLaunchUuid(startedUp.launchUUID());
+        if (remoteLaunch == null) {
+            return;
+        }
+        List<ProxyTaskState> toCancel;
+        synchronized (stateLock) {
+            if (staleRemoteLaunchUuids.contains(remoteLaunch)) {
+                log("NSURLSESSIONPROXY dropped stale StartedUp");
+                return;
+            }
+            if (remoteLaunch.equals(currentRemoteLaunchUuid)) {
+                return;
+            }
+            if (currentRemoteLaunchUuid != null) {
+                recordStaleLaunchUuidLocked(currentRemoteLaunchUuid);
+            }
+            currentRemoteLaunchUuid = remoteLaunch;
+            toCancel = resetAllSessionsLocked();
+        }
+        cancelTasksSilently(toCancel);
+        log("NSURLSESSIONPROXY accepted peer StartedUp (resetTasks=" + toCancel.size() + ")");
+    }
+
+    private void handleCreateSession(
+            String messageUuid,
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.CreateSession msg = NsurlSessionProxyCodec.decodeCreateSession(rawPayload);
+        NsurlSessionProxyCodec.SessionMessage sm = msg.session();
+        if (sm == null || sm.sessionIdentifier() == null || sm.sessionIdentifier().isEmpty()
+                || sm.sessionIdentifier().indexOf('\0') >= 0 || sm.sessionIdentifier().length() > 16_384) {
+            log("NSURLSESSIONPROXY dropped CreateSession missing/invalid sessionIdentifier");
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+
+        NsurlSessionArchiveCodec.ArchivedSessionConfiguration config = defaultSessionConfig(sm.sessionIdentifier());
+        byte[] rawConfig = msg.configuration();
+        if (rawConfig != null && rawConfig.length > 0) {
+            try {
+                config = NsurlSessionArchiveCodec.decodeSessionConfiguration(rawConfig);
+            } catch (RuntimeException fallback) {
+                log("NSURLSESSIONPROXY CreateSession config fallback to defaults ("
+                        + fallback.getClass().getSimpleName() + ")");
+            }
+        }
+
+        String effectiveLane = normalizeLaneName(laneName);
+        int effectiveProtClass = effectiveProtectionClass(otrProtectionClass);
+        long effectivePriority = effectiveIdsPriority(sm.idsPriority(), inboundPriority);
+
+        List<ProxyTaskState> replacedTasks = Collections.emptyList();
+        boolean rejectedOverCapacity = false;
+        synchronized (stateLock) {
+            ProxySessionState existing = sessionsById.get(sm.sessionIdentifier());
+            if (existing != null) {
+                if (Objects.equals(existing.uuidString, sm.uuidString())) {
+                    if (effectiveLane != null) {
+                        existing.laneName = effectiveLane;
+                    }
+                    if (isValidProtectionClass(otrProtectionClass)) {
+                        existing.protectionClass = otrProtectionClass;
+                    }
+                    existing.idsPriority = effectivePriority;
+                    effectiveLane = existing.laneName;
+                    effectiveProtClass = existing.protectionClass;
+                } else {
+                    existing.invalidated = true;
+                    replacedTasks = new ArrayList<>(existing.tasksById.values());
+                    existing.tasksById.clear();
+                    ProxySessionState created = new ProxySessionState(
+                            sm.sessionIdentifier(),
+                            sm.uuidString(),
+                            config,
+                            msg.supportsRedirects(),
+                            msg.delegateImplementsWillSendRequest(),
+                            msg.delegateImplementsWillPerformRedirection(),
+                            msg.delegateImplementsDidReceiveResponse(),
+                            effectiveLane,
+                            effectiveProtClass,
+                            effectivePriority);
+                    sessionsById.put(sm.sessionIdentifier(), created);
+                }
+            } else {
+                if (sessionsById.size() >= MAX_SESSIONS) {
+                    evictOneIdleSessionLocked();
+                }
+                if (sessionsById.size() >= MAX_SESSIONS) {
+                    rejectedOverCapacity = true;
+                } else {
+                    ProxySessionState created = new ProxySessionState(
+                            sm.sessionIdentifier(),
+                            sm.uuidString(),
+                            config,
+                            msg.supportsRedirects(),
+                            msg.delegateImplementsWillSendRequest(),
+                            msg.delegateImplementsWillPerformRedirection(),
+                            msg.delegateImplementsDidReceiveResponse(),
+                            effectiveLane,
+                            effectiveProtClass,
+                            effectivePriority);
+                    sessionsById.put(sm.sessionIdentifier(), created);
+                }
+            }
+        }
+
+        for (ProxyTaskState oldTask : replacedTasks) {
+            cancelTaskAndEmitOnce(oldTask);
+        }
+
+        // Always enqueue echoed CreateSession reply with exact incoming raw bytes.
+        enqueueOutbound(new OutboundMessage(
+                NsurlSessionProxyCodec.TYPE_CREATE_SESSION,
+                true,
+                newMessageUuid(),
+                normalizeResponseId(messageUuid),
+                false,
+                false,
+                effectiveLane,
+                effectiveProtClass,
+                rawPayload));
+
+        if (rejectedOverCapacity) {
+            log("NSURLSESSIONPROXY CreateSession rejected: MAX_SESSIONS reached");
+            emitSessionBecameInvalidForUnknown(sm, effectiveLane, effectivePriority, effectiveProtClass);
+        } else {
+            log("NSURLSESSIONPROXY CreateSession ready (activeSessions=" + activeSessionCount()
+                    + ", redirects=" + msg.supportsRedirects() + ")");
+        }
+    }
+
+    private void handleDataTaskWithRequest(
+            String messageUuid,
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.DataTaskWithRequest msg =
+                NsurlSessionProxyCodec.decodeDataTaskWithRequest(rawPayload);
+        NsurlSessionProxyCodec.TaskMessage tm = msg.task();
+        NsurlSessionProxyCodec.SessionMessage sm = tm != null ? tm.session() : null;
+        Long taskId = tm != null ? tm.taskIdentifier() : null;
+        if (sm == null || sm.sessionIdentifier() == null || taskId == null || taskId < 0L) {
+            log("NSURLSESSIONPROXY dropped DataTaskWithRequest missing session/taskId");
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+
+        byte[] currentRaw = extractArchiveList(msg.currentRequest());
+        byte[] originalRaw = extractArchiveList(msg.originalRequest());
+        if (currentRaw == null) {
+            currentRaw = originalRaw;
+        }
+        if (originalRaw == null) {
+            originalRaw = currentRaw;
+        }
+
+        NsurlSessionArchiveCodec.ArchivedRequest decodedCurrent = null;
+        NsurlSessionArchiveCodec.ArchivedRequest decodedOriginal = null;
+        long decodeErrorCode = 0L;
+        String decodeErrorDesc = null;
+
+        if (currentRaw == null || currentRaw.length == 0) {
+            decodeErrorCode = NSURL_ERROR_BAD_URL;
+            decodeErrorDesc = "bad URL";
+        } else {
+            try {
+                decodedCurrent = NsurlSessionArchiveCodec.decodeRequest(currentRaw);
+                if (originalRaw != null && originalRaw != currentRaw && originalRaw.length > 0) {
+                    try {
+                        decodedOriginal = NsurlSessionArchiveCodec.decodeRequest(originalRaw);
+                    } catch (IllegalArgumentException ignored) {
+                        decodedOriginal = decodedCurrent;
+                    }
+                } else {
+                    decodedOriginal = decodedCurrent;
+                }
+            } catch (IllegalArgumentException invalidReq) {
+                decodeErrorCode = classifyRequestDecodeError(invalidReq);
+                decodeErrorDesc = decodeErrorCode == NSURL_ERROR_UNSUPPORTED_URL
+                        ? "unsupported URL"
+                        : "bad URL";
+            }
+        }
+
+        ProxyTaskState priorTaskToCancel = null;
+        ProxyTaskState newTask = null;
+        boolean rejectSessionInvalid = false;
+        String rejectLane = null;
+        long rejectPriority = 0L;
+        int rejectProtClass = 0;
+        synchronized (stateLock) {
+            if (session.invalidated || session.finishing) {
+                rejectSessionInvalid = true;
+                rejectLane = session.laneName;
+                rejectPriority = session.idsPriority;
+                rejectProtClass = session.protectionClass;
+            } else {
+                Long prevTaskSeq = session.lastTaskSeqByTaskId.get(taskId);
+                long incomingTaskSeq = msg.taskSequenceNumber() != null ? msg.taskSequenceNumber() : 0L;
+                if (prevTaskSeq != null) {
+                    if (Long.compareUnsigned(incomingTaskSeq, prevTaskSeq) <= 0) {
+                        log("NSURLSESSIONPROXY dropped stale DataTaskWithRequest taskId=" + taskId);
+                        return;
+                    }
+                    priorTaskToCancel = session.tasksById.remove(taskId);
+                }
+                if (session.tasksById.size() >= MAX_TASKS_PER_SESSION) {
+                    log("NSURLSESSIONPROXY rejected DataTaskWithRequest: session task limit reached");
+                    return;
+                }
+                session.lastTaskSeqByTaskId.put(taskId, incomingTaskSeq);
+                newTask = new ProxyTaskState(
+                        session,
+                        taskId,
+                        decodedOriginal,
+                        decodedCurrent,
+                        decodeErrorCode,
+                        decodeErrorDesc);
+                session.tasksById.put(taskId, newTask);
+            }
+        }
+        if (rejectSessionInvalid) {
+            emitSessionBecameInvalidForUnknown(sm, rejectLane, rejectPriority, rejectProtClass);
+            return;
+        }
+
+        if (priorTaskToCancel != null) {
+            cancelTaskAndEmitOnce(priorTaskToCancel);
+        }
+
+        byte[] taskInfoBytes = encodeTaskInfoSnapshot(newTask, null);
+        NsurlSessionProxyCodec.TaskMessage replyTaskMsg = new NsurlSessionProxyCodec.TaskMessage(
+                new NsurlSessionProxyCodec.SessionMessage(
+                        session.sessionIdentifier,
+                        session.uuidString,
+                        null,
+                        session.idsPriority,
+                        localLaunchUuid),
+                taskId);
+        byte[] replyPayload = NsurlSessionProxyCodec.encodeDataTaskWithRequestReply(
+                new NsurlSessionProxyCodec.DataTaskWithRequestReply(replyTaskMsg, taskInfoBytes));
+        enqueueOutbound(new OutboundMessage(
+                NsurlSessionProxyCodec.TYPE_DATA_TASK_WITH_REQUEST,
+                true,
+                newMessageUuid(),
+                normalizeResponseId(messageUuid),
+                false,
+                false,
+                session.laneName,
+                session.protectionClass,
+                replyPayload));
+        log("NSURLSESSIONPROXY DataTaskWithRequest created taskId=" + taskId);
+    }
+
+    private void handleResumeTask(
+            String messageUuid,
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.ResumeTask msg = NsurlSessionProxyCodec.decodeResumeTask(rawPayload);
+        NsurlSessionProxyCodec.TaskMessage tm = msg.task();
+        NsurlSessionProxyCodec.SessionMessage sm = tm != null ? tm.session() : null;
+        Long taskId = tm != null ? tm.taskIdentifier() : null;
+        if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+
+        byte[] addProps = msg.additionalProperties();
+        if (addProps != null && addProps.length > 0) {
+            try {
+                NsurlSessionArchiveCodec.decodeAdditionalProperties(addProps);
+            } catch (RuntimeException ignored) {
+                log("NSURLSESSIONPROXY ResumeTask additionalProperties ignored ("
+                        + ignored.getClass().getSimpleName() + ")");
+            }
+        }
+
+        // Immediately enqueue echoed ResumeTask reply before dispatching async HTTP worker.
+        enqueueOutbound(new OutboundMessage(
+                NsurlSessionProxyCodec.TYPE_RESUME_TASK,
+                true,
+                newMessageUuid(),
+                normalizeResponseId(messageUuid),
+                false,
+                false,
+                session.laneName,
+                session.protectionClass,
+                rawPayload));
+
+        ProxyTaskState task;
+        boolean shouldLaunch = false;
+        synchronized (stateLock) {
+            task = session.tasksById.get(taskId);
+            if (task != null && !task.cancelled && !task.completedEmitted.get()) {
+                synchronized (task.suspendLock) {
+                    task.suspended = false;
+                    task.suspendCount = 0L;
+                    task.state = NsurlSessionArchiveCodec.TASK_STATE_RUNNING;
+                    if (!task.started) {
+                        task.started = true;
+                        shouldLaunch = true;
+                    } else {
+                        task.suspendLock.notifyAll();
+                    }
+                }
+            }
+        }
+
+        if (shouldLaunch && task != null) {
+            final ProxySessionState taskSession = session;
+            final ProxyTaskState taskToRun = task;
+            try {
+                executor.execute(() -> executeTask(taskSession, taskToRun));
+            } catch (RejectedExecutionException rejected) {
+                if (!closed.get()) {
+                    completeTaskOnce(
+                            taskSession,
+                            taskToRun,
+                            new ProxyTaskException(
+                                    NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                                    "resource unavailable",
+                                    null));
+                }
+            }
+        }
+    }
+
+    private void handleCancelTask(
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.CancelTask msg = NsurlSessionProxyCodec.decodeCancelTask(rawPayload);
+        NsurlSessionProxyCodec.TaskMessage tm = msg.task();
+        NsurlSessionProxyCodec.SessionMessage sm = tm != null ? tm.session() : null;
+        Long taskId = tm != null ? tm.taskIdentifier() : null;
+        if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+
+        ProxyTaskState task;
+        synchronized (stateLock) {
+            task = session.tasksById.get(taskId);
+        }
+        if (task != null) {
+            cancelTaskAndEmitOnce(task);
+        }
+    }
+
+    private void handleSuspendTask(
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.SuspendTask msg = NsurlSessionProxyCodec.decodeSuspendTask(rawPayload);
+        NsurlSessionProxyCodec.TaskMessage tm = msg.task();
+        NsurlSessionProxyCodec.SessionMessage sm = tm != null ? tm.session() : null;
+        Long taskId = tm != null ? tm.taskIdentifier() : null;
+        if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+
+        synchronized (stateLock) {
+            ProxyTaskState task = session.tasksById.get(taskId);
+            if (task != null && !task.cancelled && !task.completedEmitted.get()) {
+                synchronized (task.suspendLock) {
+                    task.suspended = true;
+                    task.suspendCount++;
+                    if (task.state == NsurlSessionArchiveCodec.TASK_STATE_RUNNING) {
+                        task.state = NsurlSessionArchiveCodec.TASK_STATE_SUSPENDED;
+                    }
+                }
+            }
+        }
+    }
+
+    private void handleSetTaskDescription(
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.SetTaskDescription msg =
+                NsurlSessionProxyCodec.decodeSetTaskDescription(rawPayload);
+        NsurlSessionProxyCodec.TaskMessage tm = msg.task();
+        NsurlSessionProxyCodec.SessionMessage sm = tm != null ? tm.session() : null;
+        Long taskId = tm != null ? tm.taskIdentifier() : null;
+        if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+        synchronized (stateLock) {
+            ProxyTaskState task = session.tasksById.get(taskId);
+            if (task != null) {
+                task.taskDescription = sanitizeDescription(msg.taskDescription());
+            }
+        }
+    }
+
+    private void handleSetTaskPriority(
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.SetTaskPriority msg =
+                NsurlSessionProxyCodec.decodeSetTaskPriority(rawPayload);
+        NsurlSessionProxyCodec.TaskMessage tm = msg.task();
+        NsurlSessionProxyCodec.SessionMessage sm = tm != null ? tm.session() : null;
+        Long taskId = tm != null ? tm.taskIdentifier() : null;
+        if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+        synchronized (stateLock) {
+            ProxyTaskState task = session.tasksById.get(taskId);
+            if (task != null) {
+                task.taskPriority = msg.priority();
+            }
+        }
+    }
+
+    private void handleInvalidateSession(
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.InvalidateSession msg =
+                NsurlSessionProxyCodec.decodeInvalidateSession(rawPayload);
+        NsurlSessionProxyCodec.SessionMessage sm = msg.session();
+        if (sm == null || sm.sessionIdentifier() == null) {
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+
+        if (msg.shouldCancel()) {
+            List<ProxyTaskState> toCancel;
+            synchronized (stateLock) {
+                session.invalidated = true;
+                session.finishing = true;
+                sessionsById.remove(session.sessionIdentifier, session);
+                toCancel = new ArrayList<>(session.tasksById.values());
+                session.tasksById.clear();
+            }
+            for (ProxyTaskState task : toCancel) {
+                cancelTaskAndEmitOnce(task);
+            }
+            emitSessionBecameInvalidOnce(session);
+        } else {
+            boolean emptyNow;
+            synchronized (stateLock) {
+                session.finishing = true;
+                emptyNow = session.tasksById.isEmpty();
+                if (emptyNow) {
+                    session.invalidated = true;
+                    sessionsById.remove(session.sessionIdentifier, session);
+                }
+            }
+            if (emptyNow) {
+                emitSessionBecameInvalidOnce(session);
+            }
+        }
+    }
+
+    private void handleUploadBodyData(
+            String messageUuid,
+            String laneName,
+            int inboundPriority,
+            int otrProtectionClass,
+            byte[] rawPayload) {
+        NsurlSessionProxyCodec.UploadBodyData msg =
+                NsurlSessionProxyCodec.decodeUploadBodyData(rawPayload);
+        NsurlSessionProxyCodec.TaskMessage tm = msg.task();
+        NsurlSessionProxyCodec.SessionMessage sm = tm != null ? tm.session() : null;
+        Long taskId = tm != null ? tm.taskIdentifier() : null;
+        if (sm == null || sm.sessionIdentifier() == null || taskId == null) {
+            return;
+        }
+        if (!acceptInboundSessionMessage(sm, inboundPriority)) {
+            return;
+        }
+        ProxySessionState session = findSession(sm.sessionIdentifier(), sm.uuidString());
+        if (session == null) {
+            emitSessionBecameInvalidForUnknown(
+                    sm,
+                    normalizeLaneName(laneName),
+                    effectiveIdsPriority(sm.idsPriority(), inboundPriority),
+                    effectiveProtectionClass(otrProtectionClass));
+            return;
+        }
+        updateObservedRoute(session, laneName, otrProtectionClass);
+
+        ProxyTaskState task;
+        synchronized (stateLock) {
+            task = session.tasksById.get(taskId);
+        }
+        if (task != null && !task.cancelled && !task.completedEmitted.get()) {
+            byte[] chunk = msg.bodyData();
+            if (chunk != null && !task.appendUploadChunk(chunk)) {
+                log("NSURLSESSIONPROXY UploadBodyData exceeded 1 MiB cap taskId=" + taskId);
+            }
+        }
+
+        // Reply with empty UploadBodyData (pbType=2001, isResponse=true).
+        enqueueOutbound(new OutboundMessage(
+                NsurlSessionProxyCodec.TYPE_UPLOAD_BODY_DATA,
+                true,
+                newMessageUuid(),
+                normalizeResponseId(messageUuid),
+                false,
+                false,
+                session.laneName,
+                session.protectionClass,
+                new byte[0]));
+    }
+
+    // -------------------------------------------------------------------------
+    // Async HTTP Worker Execution (never runs on HCI/UTun event loop)
+    // -------------------------------------------------------------------------
+
+    private void executeTask(ProxySessionState session, ProxyTaskState task) {
+        try {
+            checkNotCancelled(task);
+            if (task.initialDecodeErrorCode != 0L) {
+                completeTaskOnce(
+                        session,
+                        task,
+                        new ProxyTaskException(
+                                task.initialDecodeErrorCode,
+                                task.initialDecodeErrorDesc,
+                                null));
+                return;
+            }
+            if (task.isUploadBodyOverflow()) {
+                completeTaskOnce(
+                        session,
+                        task,
+                        new ProxyTaskException(
+                                NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                                "upload body exceeds size limit",
+                                null));
+                return;
+            }
+
+            NsurlSessionArchiveCodec.ArchivedRequest currentReq = task.currentRequest;
+            if (currentReq == null) {
+                completeTaskOnce(
+                        session,
+                        task,
+                        new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", null));
+                return;
+            }
+
+            // Pre-validate before any delegate round-trip or network dial.
+            urlPolicy.validate(currentReq.url());
+
+            // 1. Optional WillSendRequest (1002)
+            if (session.delegateImplementsWillSendRequest) {
+                currentReq = performWillSendRequest(session, task, currentReq);
+                task.currentRequest = currentReq;
+                urlPolicy.validate(currentReq.url());
+            }
+
+            byte[] uploadedBody = task.copyUploadedBody();
+            URI initialUrl = currentReq.url();
+
+            // 2. HTTP Execution + Manual Redirect Loop (up to MAX_REDIRECTS hops)
+            Call finalCall = null;
+            Response finalResponse = null;
+            NsurlSessionArchiveCodec.ArchivedHttpResponse finalArchivedResponse = null;
+            int redirectHops = 0;
+
+            try {
+                while (true) {
+                    checkNotCancelled(task);
+                    awaitNotSuspended(task);
+                    urlPolicy.validate(currentReq.url());
+
+                    byte[] requestBodyBytes = currentReq.body();
+                    if (requestBodyBytes == null
+                            && uploadedBody != null
+                            && !"GET".equals(currentReq.method())
+                            && !"HEAD".equals(currentReq.method())) {
+                        requestBodyBytes = uploadedBody;
+                    }
+                    boolean crossOrigin = redirectHops > 0 && !sameOrigin(initialUrl, currentReq.url());
+                    Request okRequest = buildOkHttpRequest(session, currentReq, requestBodyBytes, crossOrigin);
+                    long bytesToSend = requestBodyBytes == null ? 0L : requestBodyBytes.length;
+                    task.countOfBytesExpectedToSend = bytesToSend;
+
+                    Call call = httpClient.newCall(okRequest);
+                    task.setActiveCall(call);
+                    Response response = null;
+                    boolean handedOff = false;
+                    try {
+                        try {
+                            checkNotCancelled(task);
+                            response = call.execute();
+                        } catch (IOException ioEx) {
+                            if (closed.get() || task.cancelled) {
+                                throw new CancelledTaskException();
+                            }
+                            throw mapIoException(ioEx, sanitizeOrigin(currentReq.url()));
+                        }
+                        task.countOfBytesSent = bytesToSend;
+
+                        NsurlSessionArchiveCodec.ArchivedHttpResponse archivedResp =
+                                toArchivedHttpResponse(currentReq.url(), response);
+                        String location = findHeaderIgnoreCase(archivedResp.headers(), "Location");
+
+                        if (isRedirectStatus(archivedResp.statusCode())
+                                && location != null
+                                && !location.isBlank()) {
+                            if (redirectHops >= MAX_REDIRECTS) {
+                                throw new ProxyTaskException(
+                                        NSURL_ERROR_HTTP_TOO_MANY_REDIRECTS,
+                                        "too many HTTP redirects",
+                                        sanitizeOrigin(currentReq.url()));
+                            }
+
+                            URI nextUri = resolveRedirectUri(currentReq.url(), location.trim());
+                            urlPolicy.validate(nextUri);
+
+                            NsurlSessionArchiveCodec.ArchivedRequest proposedRedirect =
+                                    buildRedirectRequest(currentReq, archivedResp.statusCode(), nextUri);
+
+                            if (session.supportsRedirects && session.delegateImplementsWillPerformRedirection) {
+                                NsurlSessionArchiveCodec.ArchivedRequest watchNext =
+                                        performWillPerformRedirection(session, task, proposedRedirect, archivedResp);
+                                if (watchNext == null) {
+                                    // Watch declined redirect -> deliver this 3xx response directly.
+                                    finalCall = call;
+                                    finalResponse = response;
+                                    finalArchivedResponse = archivedResp;
+                                    handedOff = true;
+                                    break;
+                                }
+                                urlPolicy.validate(watchNext.url());
+                                currentReq = watchNext;
+                                task.currentRequest = currentReq;
+                            } else {
+                                currentReq = proposedRedirect;
+                                task.currentRequest = currentReq;
+                            }
+                            redirectHops++;
+                            continue;
+                        }
+
+                        finalCall = call;
+                        finalResponse = response;
+                        finalArchivedResponse = archivedResp;
+                        handedOff = true;
+                        break;
+                    } finally {
+                        if (!handedOff) {
+                            if (response != null) {
+                                response.close();
+                            }
+                            task.clearActiveCall(call);
+                        }
+                    }
+                }
+
+                // 3. DidReceiveResponse (1003)
+                task.response = finalArchivedResponse;
+                task.countOfBytesExpectedToReceive = finalArchivedResponse.expectedContentLength();
+                log("NSURLSESSIONPROXY HTTP response taskId=" + task.taskId
+                        + " status=" + finalArchivedResponse.statusCode()
+                        + " expectedBytes=" + finalArchivedResponse.expectedContentLength());
+
+                boolean proceed = performDidReceiveResponse(session, task, finalArchivedResponse);
+                if (!proceed) {
+                    throw new CancelledTaskException();
+                }
+
+                // 4. DidReceiveData (1006) stop-and-wait streaming in 16 KiB chunks
+                streamResponseBody(session, task, finalResponse);
+            } finally {
+                if (finalResponse != null) {
+                    finalResponse.close();
+                }
+                if (finalCall != null) {
+                    task.clearActiveCall(finalCall);
+                }
+            }
+
+            // 5. TaskCompleted (1005) — success
+            completeTaskOnce(session, task, null);
+        } catch (CancelledTaskException cancelled) {
+            completeTaskOnce(
+                    session,
+                    task,
+                    new ProxyTaskException(
+                            NSURL_ERROR_CANCELLED,
+                            "cancelled",
+                            sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null)));
+        } catch (ProxyTaskException proxyErr) {
+            completeTaskOnce(session, task, proxyErr);
+        } catch (RuntimeException unexpected) {
+            log("NSURLSESSIONPROXY worker failure taskId=" + task.taskId
+                    + " (" + unexpected.getClass().getSimpleName() + ")");
+            completeTaskOnce(
+                    session,
+                    task,
+                    new ProxyTaskException(NSURL_ERROR_UNKNOWN, "request failed", null));
+        }
+    }
+
+    private NsurlSessionArchiveCodec.ArchivedRequest performWillSendRequest(
+            ProxySessionState session,
+            ProxyTaskState task,
+            NsurlSessionArchiveCodec.ArchivedRequest currentReq)
+            throws ProxyTaskException, CancelledTaskException {
+        byte[] encodedReq = NsurlSessionArchiveCodec.encodeRequest(currentReq);
+        CallbackReply reply = sendAndAwaitCallback(
+                session,
+                task,
+                NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST,
+                tm -> NsurlSessionProxyCodec.encodeWillSendRequest(
+                        new NsurlSessionProxyCodec.WillSendRequest(
+                                tm,
+                                new NsurlSessionProxyCodec.ProxyRequest(encodedReq),
+                                Boolean.FALSE)));
+        NsurlSessionProxyCodec.WillSendRequest parsed;
+        try {
+            parsed = NsurlSessionProxyCodec.decodeWillSendRequest(reply.payload());
+        } catch (IllegalArgumentException badReply) {
+            throw new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", sanitizeOrigin(currentReq.url()));
+        }
+        byte[] modifiedArchive = extractArchiveList(parsed.request());
+        if (modifiedArchive == null || modifiedArchive.length == 0) {
+            throw new CancelledTaskException();
+        }
+        try {
+            return NsurlSessionArchiveCodec.decodeRequest(modifiedArchive);
+        } catch (IllegalArgumentException invalidMod) {
+            long code = classifyRequestDecodeError(invalidMod);
+            throw new ProxyTaskException(
+                    code,
+                    code == NSURL_ERROR_UNSUPPORTED_URL ? "unsupported URL" : "bad URL",
+                    null);
+        }
+    }
+
+    private NsurlSessionArchiveCodec.ArchivedRequest performWillPerformRedirection(
+            ProxySessionState session,
+            ProxyTaskState task,
+            NsurlSessionArchiveCodec.ArchivedRequest proposedReq,
+            NsurlSessionArchiveCodec.ArchivedHttpResponse redirectResp)
+            throws ProxyTaskException, CancelledTaskException {
+        byte[] encodedReq = NsurlSessionArchiveCodec.encodeRequest(proposedReq);
+        byte[] encodedResp = NsurlSessionArchiveCodec.encodeHttpResponse(redirectResp);
+        CallbackReply reply = sendAndAwaitCallback(
+                session,
+                task,
+                NsurlSessionProxyCodec.TYPE_WILL_PERFORM_REDIRECTION,
+                tm -> NsurlSessionProxyCodec.encodeWillPerformRedirection(
+                        new NsurlSessionProxyCodec.WillPerformRedirection(
+                                tm,
+                                new NsurlSessionProxyCodec.ProxyRequest(encodedReq),
+                                new NsurlSessionProxyCodec.ProxyResponse(encodedResp))));
+        NsurlSessionProxyCodec.WillPerformRedirectionReply parsed;
+        try {
+            parsed = NsurlSessionProxyCodec.decodeWillPerformRedirectionReply(reply.payload());
+        } catch (IllegalArgumentException badReply) {
+            throw new ProxyTaskException(
+                    NSURL_ERROR_BAD_URL, "bad URL", sanitizeOrigin(proposedReq.url()));
+        }
+        byte[] nextArchive = extractArchiveList(parsed.request());
+        if (nextArchive == null || nextArchive.length == 0) {
+            return null;
+        }
+        try {
+            return NsurlSessionArchiveCodec.decodeRequest(nextArchive);
+        } catch (IllegalArgumentException invalidMod) {
+            long code = classifyRequestDecodeError(invalidMod);
+            throw new ProxyTaskException(
+                    code,
+                    code == NSURL_ERROR_UNSUPPORTED_URL ? "unsupported URL" : "bad URL",
+                    null);
+        }
+    }
+
+    private boolean performDidReceiveResponse(
+            ProxySessionState session,
+            ProxyTaskState task,
+            NsurlSessionArchiveCodec.ArchivedHttpResponse archivedResp)
+            throws ProxyTaskException, CancelledTaskException {
+        byte[] encodedResp = NsurlSessionArchiveCodec.encodeHttpResponse(archivedResp);
+        boolean waitDisposition = session.delegateImplementsDidReceiveResponse
+                && !session.config.ignoreDidReceiveResponseDisposition();
+        if (!waitDisposition) {
+            boolean enqueued;
+            synchronized (outboundLock) {
+                if (closed.get() || task.cancelled || task.completedEmitted.get()) {
+                    throw new CancelledTaskException();
+                }
+                if (outboundCount.get() >= MAX_OUTBOUND_QUEUE_SIZE) {
+                    log("NSURLSESSIONPROXY outbound queue full; dropped pbType="
+                            + NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE);
+                    enqueued = false;
+                } else {
+                    NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(session, task.taskId);
+                    byte[] payload = NsurlSessionProxyCodec.encodeDidReceiveResponse(
+                            new NsurlSessionProxyCodec.DidReceiveResponse(
+                                    tm, new NsurlSessionProxyCodec.ProxyResponse(encodedResp)));
+                    enqueued = enqueueOutboundLocked(new OutboundMessage(
+                            NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE,
+                            false,
+                            newMessageUuid(),
+                            null,
+                            false,
+                            false,
+                            session.laneName,
+                            session.protectionClass,
+                            payload));
+                }
+            }
+            if (!enqueued) {
+                if (closed.get() || task.cancelled) {
+                    throw new CancelledTaskException();
+                }
+                throw new ProxyTaskException(
+                        NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                        "outbound queue full",
+                        sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
+            }
+            return true;
+        }
+
+        CallbackReply reply = sendAndAwaitCallback(
+                session,
+                task,
+                NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE,
+                tm -> NsurlSessionProxyCodec.encodeDidReceiveResponse(
+                        new NsurlSessionProxyCodec.DidReceiveResponse(
+                                tm, new NsurlSessionProxyCodec.ProxyResponse(encodedResp))));
+        NsurlSessionProxyCodec.DidReceiveResponseReply parsed;
+        try {
+            parsed = NsurlSessionProxyCodec.decodeDidReceiveResponseReply(reply.payload());
+        } catch (IllegalArgumentException badReply) {
+            return false;
+        }
+        int disposition = parsed.disposition() != null
+                ? parsed.disposition()
+                : NsurlSessionProxyCodec.DISPOSITION_ALLOW;
+        return disposition != NsurlSessionProxyCodec.DISPOSITION_CANCEL;
+    }
+
+    private void streamResponseBody(
+            ProxySessionState session,
+            ProxyTaskState task,
+            Response finalResponse)
+            throws ProxyTaskException, CancelledTaskException {
+        ResponseBody body = finalResponse.body();
+        if (body == null) {
+            return;
+        }
+        long totalReceived = 0L;
+        int chunkCount = 0;
+        byte[] buffer = new byte[CHUNK_SIZE_BYTES];
+        try (InputStream in = body.byteStream()) {
+            while (true) {
+                checkNotCancelled(task);
+                awaitNotSuspended(task);
+                int read = readChunk(in, buffer, task);
+                if (read <= 0) {
+                    break;
+                }
+                if (totalReceived + read > MAX_RESPONSE_BYTES) {
+                    throw new ProxyTaskException(
+                            NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                            "response exceeds maximum size",
+                            sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
+                }
+                checkNotCancelled(task);
+                byte[] chunk = read == buffer.length ? buffer.clone() : Arrays.copyOf(buffer, read);
+                try {
+                    sendAndAwaitCallback(
+                            session,
+                            task,
+                            NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                            tm -> NsurlSessionProxyCodec.encodeDidReceiveData(
+                                    new NsurlSessionProxyCodec.DidReceiveData(tm, chunk)));
+                } finally {
+                    Arrays.fill(chunk, (byte) 0);
+                }
+                totalReceived += read;
+                chunkCount++;
+                task.countOfBytesReceived = totalReceived;
+            }
+            log("NSURLSESSIONPROXY streamed response taskId=" + task.taskId
+                    + " chunks=" + chunkCount + " bytes=" + totalReceived);
+        } catch (IOException ioEx) {
+            if (closed.get() || task.cancelled) {
+                throw new CancelledTaskException();
+            }
+            throw mapIoException(
+                    ioEx,
+                    sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
+        } finally {
+            Arrays.fill(buffer, (byte) 0);
+        }
+    }
+
+    private int readChunk(InputStream in, byte[] buffer, ProxyTaskState task)
+            throws IOException, CancelledTaskException {
+        int total = 0;
+        while (total < buffer.length) {
+            checkNotCancelled(task);
+            int n = in.read(buffer, total, buffer.length - total);
+            if (n < 0) {
+                break;
+            }
+            total += n;
+        }
+        return total;
+    }
+
+    private CallbackReply sendAndAwaitCallback(
+            ProxySessionState session,
+            ProxyTaskState task,
+            int pbType,
+            Function<NsurlSessionProxyCodec.TaskMessage, byte[]> payloadEncoder)
+            throws ProxyTaskException, CancelledTaskException {
+        checkNotCancelled(task);
+        String msgUuid = newMessageUuid();
+        CompletableFuture<CallbackReply> future = new CompletableFuture<>();
+        PendingCallback pending = new PendingCallback(task, pbType, future);
+        boolean enqueued;
+        synchronized (outboundLock) {
+            if (closed.get() || task.cancelled || task.completedEmitted.get()) {
+                throw new CancelledTaskException();
+            }
+            if (outboundCount.get() >= MAX_OUTBOUND_QUEUE_SIZE) {
+                log("NSURLSESSIONPROXY outbound queue full; dropped pbType=" + pbType);
+                throw new ProxyTaskException(
+                        NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                        "outbound queue full",
+                        sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
+            }
+            NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(session, task.taskId);
+            byte[] payload = payloadEncoder.apply(tm);
+            OutboundMessage message = new OutboundMessage(
+                    pbType,
+                    false,
+                    msgUuid,
+                    null,
+                    false,
+                    true,
+                    session.laneName,
+                    session.protectionClass,
+                    payload);
+            pendingCallbacks.put(msgUuid, pending);
+            task.setPendingCallback(msgUuid, future);
+            enqueued = enqueueOutboundLocked(message);
+            if (!enqueued) {
+                pendingCallbacks.remove(msgUuid, pending);
+                task.clearPendingCallback(msgUuid);
+            }
+        }
+        if (!enqueued) {
+            if (closed.get() || task.cancelled) {
+                throw new CancelledTaskException();
+            }
+            throw new ProxyTaskException(
+                    NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                    "outbound queue full",
+                    sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
+        }
+        try {
+            long timeoutMs = effectiveReplyTimeoutMs(session);
+            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeout) {
+            throw new ProxyTaskException(
+                    NSURL_ERROR_BACKGROUND_SESSION_WAS_DISCONNECTED,
+                    "background session was disconnected",
+                    sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
+        } catch (CancellationException cancelled) {
+            throw new CancelledTaskException();
+        } catch (InterruptedException interrupted) {
+            if (closed.get()) {
+                Thread.currentThread().interrupt();
+            }
+            throw new CancelledTaskException();
+        } catch (ExecutionException exec) {
+            if (closed.get() || task.cancelled) {
+                throw new CancelledTaskException();
+            }
+            throw new ProxyTaskException(
+                    NSURL_ERROR_BACKGROUND_SESSION_WAS_DISCONNECTED,
+                    "background session was disconnected",
+                    null);
+        } finally {
+            pendingCallbacks.remove(msgUuid, pending);
+            task.clearPendingCallback(msgUuid);
+        }
+    }
+
+    private void awaitNotSuspended(ProxyTaskState task) throws CancelledTaskException {
+        synchronized (task.suspendLock) {
+            while (task.suspended && !task.cancelled && !closed.get()) {
+                try {
+                    task.suspendLock.wait(250L);
+                } catch (InterruptedException interrupted) {
+                    if (closed.get()) {
+                        Thread.currentThread().interrupt();
+                    }
+                    throw new CancelledTaskException();
+                }
+            }
+        }
+        checkNotCancelled(task);
+    }
+
+    private void checkNotCancelled(ProxyTaskState task) throws CancelledTaskException {
+        if (closed.get() || task.cancelled || task.completedEmitted.get()) {
+            throw new CancelledTaskException();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Task & Session Completion / Cancellation Helpers
+    // -------------------------------------------------------------------------
+
+    private void cancelTaskAndEmitOnce(ProxyTaskState task) {
+        task.cancelled = true;
+        task.state = NsurlSessionArchiveCodec.TASK_STATE_CANCELING;
+        task.cancelActiveCall();
+        task.cancelPendingCallback(pendingCallbacks);
+        task.wakeSuspend();
+        completeTaskOnce(
+                task.session,
+                task,
+                new ProxyTaskException(
+                        NSURL_ERROR_CANCELLED,
+                        "cancelled",
+                        sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null)));
+    }
+
+    private void completeTaskOnce(
+            ProxySessionState session,
+            ProxyTaskState task,
+            ProxyTaskException error) {
+        boolean emitted = false;
+        synchronized (outboundLock) {
+            if (!task.completedEmitted.compareAndSet(false, true)) {
+                return;
+            }
+            task.state = NsurlSessionArchiveCodec.TASK_STATE_COMPLETED;
+            task.suspendCount = 0L;
+            if (!closed.get()) {
+                if (outboundCount.get() >= MAX_OUTBOUND_QUEUE_SIZE) {
+                    log("NSURLSESSIONPROXY outbound queue full; dropped pbType="
+                            + NsurlSessionProxyCodec.TYPE_TASK_COMPLETED);
+                } else {
+                    NsurlSessionArchiveCodec.ArchivedError archivedError = null;
+                    NsurlSessionProxyCodec.ProxyError proxyError = null;
+                    if (error != null) {
+                        String desc = error.safeDescription != null ? error.safeDescription : "request failed";
+                        archivedError = new NsurlSessionArchiveCodec.ArchivedError(
+                                NSURL_ERROR_DOMAIN, error.errorCode, desc, error.sanitizedOrigin);
+                        byte[] userInfo = NsurlSessionArchiveCodec.encodeErrorUserInfo(desc, error.sanitizedOrigin);
+                        proxyError = new NsurlSessionProxyCodec.ProxyError(
+                                NSURL_ERROR_DOMAIN, error.errorCode, userInfo);
+                    }
+                    byte[] taskInfoBytes = encodeTaskInfoSnapshot(task, archivedError);
+                    NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(session, task.taskId);
+                    byte[] payload = NsurlSessionProxyCodec.encodeTaskCompleted(
+                            new NsurlSessionProxyCodec.TaskCompleted(tm, proxyError, taskInfoBytes));
+                    emitted = enqueueOutboundLocked(new OutboundMessage(
+                            NsurlSessionProxyCodec.TYPE_TASK_COMPLETED,
+                            false,
+                            newMessageUuid(),
+                            null,
+                            false,
+                            false,
+                            session.laneName,
+                            session.protectionClass,
+                            payload));
+                }
+            }
+        }
+        task.cancelPendingCallback(pendingCallbacks);
+
+        boolean emitInvalidNow = false;
+        synchronized (stateLock) {
+            session.tasksById.remove(task.taskId, task);
+            if (session.finishing && !session.invalidated && session.tasksById.isEmpty()) {
+                session.invalidated = true;
+                sessionsById.remove(session.sessionIdentifier, session);
+                emitInvalidNow = true;
+            }
+        }
+
+        if (emitted) {
+            if (error == null) {
+                log("NSURLSESSIONPROXY TaskCompleted taskId=" + task.taskId
+                        + " ok rxBytes=" + task.countOfBytesReceived);
+            } else {
+                log("NSURLSESSIONPROXY TaskCompleted taskId=" + task.taskId
+                        + " domain=" + NSURL_ERROR_DOMAIN + " code=" + error.errorCode);
+            }
+        }
+
+        if (emitInvalidNow) {
+            emitSessionBecameInvalidOnce(session);
+        }
+    }
+
+    private void emitSessionBecameInvalidOnce(ProxySessionState session) {
+        boolean emitted;
+        synchronized (outboundLock) {
+            if (closed.get() || !session.invalidEmitted.compareAndSet(false, true)) {
+                return;
+            }
+            if (outboundCount.get() >= MAX_OUTBOUND_QUEUE_SIZE) {
+                log("NSURLSESSIONPROXY outbound queue full; dropped pbType="
+                        + NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID);
+                return;
+            }
+            NsurlSessionProxyCodec.SessionMessage sm = nextOutboundSessionMessageLocked(
+                    session.sessionIdentifier, session.uuidString, session.idsPriority);
+            byte[] payload = NsurlSessionProxyCodec.encodeSessionBecameInvalid(
+                    new NsurlSessionProxyCodec.SessionBecameInvalid(sm, null));
+            emitted = enqueueOutboundLocked(new OutboundMessage(
+                    NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID,
+                    false,
+                    newMessageUuid(),
+                    null,
+                    false,
+                    false,
+                    session.laneName,
+                    session.protectionClass,
+                    payload));
+        }
+        if (emitted) {
+            log("NSURLSESSIONPROXY SessionBecameInvalid emitted");
+        }
+    }
+
+    private void emitSessionBecameInvalidForUnknown(
+            NsurlSessionProxyCodec.SessionMessage incoming,
+            String laneName,
+            long priority,
+            int protectionClass) {
+        if (incoming == null || incoming.sessionIdentifier() == null) {
+            return;
+        }
+        boolean emitted;
+        synchronized (outboundLock) {
+            if (closed.get()) {
+                return;
+            }
+            if (outboundCount.get() >= MAX_OUTBOUND_QUEUE_SIZE) {
+                log("NSURLSESSIONPROXY outbound queue full; dropped pbType="
+                        + NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID);
+                return;
+            }
+            NsurlSessionProxyCodec.SessionMessage sm = nextOutboundSessionMessageLocked(
+                    incoming.sessionIdentifier(), incoming.uuidString(), priority);
+            byte[] payload = NsurlSessionProxyCodec.encodeSessionBecameInvalid(
+                    new NsurlSessionProxyCodec.SessionBecameInvalid(sm, null));
+            emitted = enqueueOutboundLocked(new OutboundMessage(
+                    NsurlSessionProxyCodec.TYPE_SESSION_BECAME_INVALID,
+                    false,
+                    newMessageUuid(),
+                    null,
+                    false,
+                    false,
+                    laneName,
+                    protectionClass,
+                    payload));
+        }
+        if (emitted) {
+            log("NSURLSESSIONPROXY SessionBecameInvalid emitted (unknown session)");
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // launchUUID & per-priority sequence enforcement
+    // -------------------------------------------------------------------------
+
+    private boolean acceptInboundSessionMessage(
+            NsurlSessionProxyCodec.SessionMessage sm, int inboundPriority) {
+        String msgLaunch = normalizeLaunchUuid(sm.launchUUID());
+        long prio = effectiveIdsPriority(sm.idsPriority(), inboundPriority);
+        long seq = sm.sequenceNumber() != null ? sm.sequenceNumber() : 0L;
+
+        List<ProxyTaskState> toCancel = Collections.emptyList();
+        synchronized (stateLock) {
+            if (msgLaunch != null) {
+                if (staleRemoteLaunchUuids.contains(msgLaunch)) {
+                    log("NSURLSESSIONPROXY dropped stale launchUUID message");
+                    return false;
+                }
+                if (currentRemoteLaunchUuid == null) {
+                    currentRemoteLaunchUuid = msgLaunch;
+                    if (!sessionsById.isEmpty()) {
+                        toCancel = resetAllSessionsLocked();
+                    } else {
+                        incomingSeqByPriority.clear();
+                    }
+                } else if (!currentRemoteLaunchUuid.equals(msgLaunch)) {
+                    recordStaleLaunchUuidLocked(currentRemoteLaunchUuid);
+                    currentRemoteLaunchUuid = msgLaunch;
+                    toCancel = resetAllSessionsLocked();
+                }
+            }
+
+            // Sequence 0 is always accepted per Apple's unsigned underflow behavior;
+            // sequences >= 1 must strictly increase per idsPriority.
+            if (seq != 0L) {
+                Long last = incomingSeqByPriority.get(prio);
+                if (last != null && Long.compareUnsigned(seq, last) <= 0) {
+                    log("NSURLSESSIONPROXY dropped out-of-order sequence prio=" + prio);
+                    return false;
+                }
+                incomingSeqByPriority.put(prio, seq);
+            }
+        }
+        if (!toCancel.isEmpty()) {
+            cancelTasksSilently(toCancel);
+            log("NSURLSESSIONPROXY reset active state on new peer launchUUID (tasks=" + toCancel.size() + ")");
+        }
+        return true;
+    }
+
+    private List<ProxyTaskState> resetAllSessionsLocked() {
+        List<ProxyTaskState> toCancel = new ArrayList<>();
+        for (ProxySessionState s : sessionsById.values()) {
+            s.invalidated = true;
+            toCancel.addAll(s.tasksById.values());
+            s.tasksById.clear();
+        }
+        sessionsById.clear();
+        incomingSeqByPriority.clear();
+        return toCancel;
+    }
+
+    private void recordStaleLaunchUuidLocked(String oldUuid) {
+        staleRemoteLaunchUuids.add(oldUuid);
+        while (staleRemoteLaunchUuids.size() > MAX_STALE_LAUNCH_UUIDS) {
+            Iterator<String> it = staleRemoteLaunchUuids.iterator();
+            it.next();
+            it.remove();
+        }
+    }
+
+    private void cancelTasksSilently(List<ProxyTaskState> tasks) {
+        for (ProxyTaskState task : tasks) {
+            task.cancelled = true;
+            synchronized (outboundLock) {
+                task.completedEmitted.set(true);
+            }
+            task.cancelActiveCall();
+            task.cancelPendingCallback(pendingCallbacks);
+            task.wakeSuspend();
+        }
+    }
+
+    private NsurlSessionProxyCodec.SessionMessage nextOutboundSessionMessageLocked(
+            String sessionIdentifier, String uuidString, long idsPriority) {
+        long prev = outgoingSeqByPriority.getOrDefault(idsPriority, 0L);
+        long nextSeq = prev + 1L;
+        outgoingSeqByPriority.put(idsPriority, nextSeq);
+        return new NsurlSessionProxyCodec.SessionMessage(
+                sessionIdentifier, uuidString, nextSeq, idsPriority, localLaunchUuid);
+    }
+
+    private NsurlSessionProxyCodec.TaskMessage nextOutboundTaskMessageLocked(
+            ProxySessionState session, long taskId) {
+        return new NsurlSessionProxyCodec.TaskMessage(
+                nextOutboundSessionMessageLocked(
+                        session.sessionIdentifier, session.uuidString, session.idsPriority),
+                taskId);
+    }
+
+    private ProxySessionState findSession(String sessionIdentifier, String uuidString) {
+        synchronized (stateLock) {
+            ProxySessionState session = sessionsById.get(sessionIdentifier);
+            if (session == null || session.invalidated) {
+                return null;
+            }
+            if (uuidString != null && session.uuidString != null && !uuidString.equals(session.uuidString)) {
+                return null;
+            }
+            return session;
+        }
+    }
+
+    private void evictOneIdleSessionLocked() {
+        for (Iterator<Map.Entry<String, ProxySessionState>> it = sessionsById.entrySet().iterator();
+             it.hasNext(); ) {
+            ProxySessionState candidate = it.next().getValue();
+            if (candidate.tasksById.isEmpty()) {
+                candidate.invalidated = true;
+                it.remove();
+                return;
+            }
+        }
+    }
+
+    private void updateObservedRoute(ProxySessionState session, String laneName, int otrProtectionClass) {
+        String normalizedLane = normalizeLaneName(laneName);
+        if (normalizedLane != null) {
+            session.laneName = normalizedLane;
+        }
+        if (isValidProtectionClass(otrProtectionClass)) {
+            session.protectionClass = otrProtectionClass;
+        }
+    }
+
+    private boolean enqueueOutbound(OutboundMessage message) {
+        synchronized (outboundLock) {
+            return enqueueOutboundLocked(message);
+        }
+    }
+
+    private boolean enqueueOutboundLocked(OutboundMessage message) {
+        if (closed.get()) {
+            message.close();
+            return false;
+        }
+        if (outboundCount.incrementAndGet() > MAX_OUTBOUND_QUEUE_SIZE) {
+            outboundCount.decrementAndGet();
+            message.close();
+            log("NSURLSESSIONPROXY outbound queue full; dropped pbType=" + message.pbType());
+            return false;
+        }
+        if (!outboundQueue.offer(message)) {
+            outboundCount.decrementAndGet();
+            message.close();
+            return false;
+        }
+        return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // HTTP Request/Response Builders & Redirect Logic
+    // -------------------------------------------------------------------------
+
+    private static Request buildOkHttpRequest(
+            ProxySessionState session,
+            NsurlSessionArchiveCodec.ArchivedRequest archivedReq,
+            byte[] bodyBytes,
+            boolean stripSensitiveSessionHeaders) {
+        LinkedHashMap<String, String> mergedHeaders = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : session.config.httpAdditionalHeaders().entrySet()) {
+            if (stripSensitiveSessionHeaders && isSensitiveAuthHeader(entry.getKey())) {
+                continue;
+            }
+            putHeaderIfAllowed(mergedHeaders, entry.getKey(), entry.getValue());
+        }
+        for (Map.Entry<String, String> entry : archivedReq.headers().entrySet()) {
+            removeCaseInsensitive(mergedHeaders, entry.getKey());
+            putHeaderIfAllowed(mergedHeaders, entry.getKey(), entry.getValue());
+        }
+
+        String method = archivedReq.method();
+        RequestBody requestBody;
+        if ("GET".equals(method) || "HEAD".equals(method)) {
+            requestBody = null;
+        } else if (bodyBytes != null) {
+            requestBody = RequestBody.create(bodyBytes, (MediaType) null);
+        } else if ("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method)) {
+            requestBody = RequestBody.create(new byte[0], (MediaType) null);
+        } else {
+            requestBody = null;
+        }
+
+        Request.Builder builder = new Request.Builder()
+                .url(archivedReq.url().toASCIIString())
+                .method(method, requestBody);
+        for (Map.Entry<String, String> entry : mergedHeaders.entrySet()) {
+            builder.addHeader(entry.getKey(), entry.getValue());
+        }
+        return builder.build();
+    }
+
+    private static boolean isSensitiveAuthHeader(String name) {
+        return name != null && ("authorization".equalsIgnoreCase(name)
+                || "proxy-authorization".equalsIgnoreCase(name)
+                || "cookie".equalsIgnoreCase(name));
+    }
+
+    private static void putHeaderIfAllowed(Map<String, String> target, String name, String value) {
+        if (name == null || value == null || name.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            if (!isHeaderTokenChar(name.charAt(i))) {
+                return;
+            }
+        }
+        if (!isValidOkHttpHeaderValue(value)) {
+            return;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (HOP_BY_HOP_REQUEST_HEADERS.contains(lower) || lower.startsWith("x-android-")) {
+            return;
+        }
+        if ("accept-encoding".equals(lower) && !"identity".equalsIgnoreCase(value.trim())) {
+            return;
+        }
+        target.put(name, value);
+    }
+
+    private static boolean isValidOkHttpHeaderValue(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch != '\t' && (ch < 0x20 || ch > 0x7E)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static NsurlSessionArchiveCodec.ArchivedHttpResponse toArchivedHttpResponse(
+            URI requestUrl, Response response) {
+        LinkedHashMap<String, String> flattened = new LinkedHashMap<>();
+        Headers okHeaders = response.headers();
+        int totalChars = 0;
+        for (int i = 0; i < okHeaders.size(); i++) {
+            String name = okHeaders.name(i);
+            String value = okHeaders.value(i);
+            if (!isSafeArchiveHeader(name, value)) {
+                continue;
+            }
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (lower.startsWith("x-android-") || "__hhaa__".equals(name)) {
+                continue;
+            }
+            String existingKey = findHeaderKeyIgnoreCase(flattened, name);
+            if (existingKey == null) {
+                if (flattened.size() >= MAX_RESPONSE_HEADERS) {
+                    continue;
+                }
+                int delta = name.length() + value.length();
+                if (totalChars + delta > MAX_TOTAL_RESPONSE_HEADER_CHARS) {
+                    continue;
+                }
+                flattened.put(name, value);
+                totalChars += delta;
+            } else {
+                String combined = flattened.get(existingKey) + ", " + value;
+                if (combined.length() > MAX_RESPONSE_HEADER_COMPONENT_CHARS
+                        || totalChars + 2 + value.length() > MAX_TOTAL_RESPONSE_HEADER_CHARS) {
+                    continue;
+                }
+                flattened.put(existingKey, combined);
+                totalChars += 2 + value.length();
+            }
+        }
+
+        String contentTypeKey = findHeaderKeyIgnoreCase(flattened, "Content-Type");
+        String contentType = contentTypeKey != null ? flattened.get(contentTypeKey) : null;
+        String mimeType = contentType != null ? extractMimeType(contentType) : null;
+        String charset = contentType != null ? extractCharset(contentType) : null;
+        if (contentTypeKey != null && hasOverlongContentTypeToken(contentType)) {
+            flattened.remove(contentTypeKey);
+        }
+        long expectedLen = parseContentLength(findHeaderIgnoreCase(flattened, "Content-Length"));
+        int statusCode = Math.max(100, Math.min(599, response.code()));
+
+        return new NsurlSessionArchiveCodec.ArchivedHttpResponse(
+                requestUrl,
+                statusCode,
+                "HTTP/1.1",
+                flattened,
+                mimeType,
+                expectedLen,
+                charset);
+    }
+
+    private static NsurlSessionArchiveCodec.ArchivedRequest buildRedirectRequest(
+            NsurlSessionArchiveCodec.ArchivedRequest previous,
+            int statusCode,
+            URI nextUri) {
+        LinkedHashMap<String, String> headers = new LinkedHashMap<>(previous.headers());
+        removeCaseInsensitive(headers, "Host");
+        if (!sameOrigin(previous.url(), nextUri)) {
+            removeCaseInsensitive(headers, "Authorization");
+            removeCaseInsensitive(headers, "Proxy-Authorization");
+            removeCaseInsensitive(headers, "Cookie");
+        }
+
+        String method = previous.method();
+        byte[] body = previous.body();
+        boolean convertToGet = statusCode == 303
+                ? (!"GET".equals(method) && !"HEAD".equals(method))
+                : ((statusCode == 301 || statusCode == 302) && "POST".equals(method));
+        if (convertToGet) {
+            method = "GET";
+            if (body != null) {
+                Arrays.fill(body, (byte) 0);
+                body = null;
+            }
+            removeCaseInsensitive(headers, "Content-Type");
+            removeCaseInsensitive(headers, "Content-Length");
+            removeCaseInsensitive(headers, "Transfer-Encoding");
+        }
+
+        return new NsurlSessionArchiveCodec.ArchivedRequest(
+                nextUri,
+                method,
+                headers,
+                body,
+                previous.timeoutSeconds(),
+                previous.cachePolicy());
+    }
+
+    private static URI resolveRedirectUri(URI current, String location) throws ProxyTaskException {
+        try {
+            URI resolved = current.resolve(new URI(location));
+            if (!resolved.isAbsolute() || resolved.getScheme() == null) {
+                throw new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", sanitizeOrigin(current));
+            }
+            return resolved;
+        } catch (URISyntaxException | IllegalArgumentException badLoc) {
+            throw new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", sanitizeOrigin(current));
+        }
+    }
+
+    private static boolean isRedirectStatus(int statusCode) {
+        return statusCode == 301
+                || statusCode == 302
+                || statusCode == 303
+                || statusCode == 307
+                || statusCode == 308;
+    }
+
+    static boolean sameOrigin(URI a, URI b) {
+        if (a == null || b == null || a.getScheme() == null || b.getScheme() == null
+                || a.getHost() == null || b.getHost() == null) {
+            return false;
+        }
+        return a.getScheme().equalsIgnoreCase(b.getScheme())
+                && a.getHost().equalsIgnoreCase(b.getHost())
+                && effectivePort(a) == effectivePort(b);
+    }
+
+    private static int effectivePort(URI uri) {
+        int port = uri.getPort();
+        if (port >= 0) {
+            return port;
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
+    // -------------------------------------------------------------------------
+    // Production SSRF, Scheme & Public-IP Validation
+    // -------------------------------------------------------------------------
+
+    static void validateProductionUrl(URI uri) throws ProxyTaskException {
+        if (uri == null || !uri.isAbsolute() || uri.getScheme() == null) {
+            throw new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", null);
+        }
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"https".equals(scheme) && !"http".equals(scheme)) {
+            throw new ProxyTaskException(NSURL_ERROR_UNSUPPORTED_URL, "unsupported URL", null);
+        }
+        if (uri.getRawUserInfo() != null) {
+            throw new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", null);
+        }
+        HttpUrl parsed = HttpUrl.parse(uri.toASCIIString());
+        if (parsed == null) {
+            throw new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", null);
+        }
+        String canonicalHost = parsed.host().toLowerCase(Locale.ROOT);
+        if (canonicalHost.isEmpty()) {
+            throw new ProxyTaskException(NSURL_ERROR_BAD_URL, "bad URL", null);
+        }
+        if ("http".equals(scheme) && !isAllowedAppleHttpHost(canonicalHost)) {
+            throw new ProxyTaskException(
+                    NSURL_ERROR_APP_TRANSPORT_SECURITY_REQUIRES_SECURE_CONNECTION,
+                    "App Transport Security requires a secure connection",
+                    sanitizeOrigin(uri));
+        }
+        if (isBlockedLocalHostname(canonicalHost)) {
+            throw new ProxyTaskException(
+                    NSURL_ERROR_CANNOT_CONNECT_TO_HOST,
+                    "cannot connect to host",
+                    null);
+        }
+        if (isCanonicalIpLiteral(canonicalHost)) {
+            try {
+                InetAddress addr = InetAddress.getByName(canonicalHost);
+                if (!isSafePublicAddress(addr)) {
+                    throw new ProxyTaskException(
+                            NSURL_ERROR_CANNOT_CONNECT_TO_HOST,
+                            "cannot connect to host",
+                            null);
+                }
+            } catch (UnknownHostException malformedIp) {
+                throw new ProxyTaskException(NSURL_ERROR_CANNOT_FIND_HOST, "cannot find host", null);
+            }
+        }
+    }
+
+    /**
+     * Explicit Apple OTA/MobileAsset plaintext {@code http://} allowlist:
+     * {@code apple.com}, {@code *.apple.com}, {@code cdn-apple.com}, and {@code *.cdn-apple.com}.
+     */
+    static boolean isAllowedAppleHttpHost(String host) {
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        String normalized = host.toLowerCase(Locale.ROOT);
+        if (normalized.endsWith(".")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        if (normalized.isEmpty() || normalized.startsWith(".") || normalized.contains("..")) {
+            return false;
+        }
+        return normalized.equals("apple.com")
+                || normalized.endsWith(".apple.com")
+                || normalized.equals("cdn-apple.com")
+                || normalized.endsWith(".cdn-apple.com");
+    }
+
+    /**
+     * Enforces {@link ShoesProxyCodec#isSafePublicTarget(InetAddress)} plus explicit rejection of
+     * IPv6 NAT64 ({@code 64:ff9b::/96}, {@code 64:ff9b:1::/48}), IPv4-mapped/compatible/translated
+     * addresses, 6to4 private embeddings, Teredo, discard-only, documentation, and scoped IPv6.
+     */
+    static boolean isSafePublicAddress(InetAddress address) {
+        if (!ShoesProxyCodec.isSafePublicTarget(address)) {
+            return false;
+        }
+        byte[] raw = address.getAddress();
+        if (address instanceof Inet6Address v6 && raw.length == 16) {
+            if (v6.getScopeId() != 0) {
+                return false;
+            }
+            // NAT64 well-known prefix 64:ff9b::/96
+            if (raw[0] == 0x00 && raw[1] == 0x64
+                    && (raw[2] & 0xff) == 0xff && (raw[3] & 0xff) == 0x9b
+                    && allZero(raw, 4, 12)) {
+                return false;
+            }
+            // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+            if (raw[0] == 0x00 && raw[1] == 0x64
+                    && (raw[2] & 0xff) == 0xff && (raw[3] & 0xff) == 0x9b
+                    && raw[4] == 0x00 && raw[5] == 0x01) {
+                return false;
+            }
+            // IPv4-mapped ::ffff:0:0/96
+            if (allZero(raw, 0, 10) && (raw[10] & 0xff) == 0xff && (raw[11] & 0xff) == 0xff) {
+                return isEmbeddedIpv4Safe(raw, 12);
+            }
+            // IPv4-compatible ::/96 (deprecated)
+            if (allZero(raw, 0, 12)) {
+                return false;
+            }
+            // IPv4-translated ::ffff:0:0:0/96
+            if (allZero(raw, 0, 8)
+                    && (raw[8] & 0xff) == 0xff && (raw[9] & 0xff) == 0xff
+                    && raw[10] == 0x00 && raw[11] == 0x00) {
+                return false;
+            }
+            // Discard-only 100::/64
+            if (raw[0] == 0x01 && raw[1] == 0x00 && allZero(raw, 2, 8)) {
+                return false;
+            }
+            // 6to4 2002::/16 (embeds IPv4 in bytes 2..5)
+            if (raw[0] == 0x20 && raw[1] == 0x02) {
+                return isEmbeddedIpv4Safe(raw, 2);
+            }
+            // Teredo 2001:0000::/32
+            if (raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x00 && raw[3] == 0x00) {
+                return false;
+            }
+            // Documentation 2001:db8::/32
+            if (raw[0] == 0x20 && raw[1] == 0x01 && raw[2] == 0x0d && (raw[3] & 0xff) == 0xb8) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isEmbeddedIpv4Safe(byte[] raw16, int offset) {
+        try {
+            InetAddress v4 = InetAddress.getByAddress(Arrays.copyOfRange(raw16, offset, offset + 4));
+            return v4 instanceof Inet4Address && ShoesProxyCodec.isSafePublicTarget(v4);
+        } catch (UnknownHostException impossible) {
+            return false;
+        }
+    }
+
+    private static boolean allZero(byte[] bytes, int fromInclusive, int toExclusive) {
+        for (int i = fromInclusive; i < toExclusive; i++) {
+            if (bytes[i] != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean isBlockedLocalHostname(String host) {
+        int end = host.length();
+        while (end > 0 && host.charAt(end - 1) == '.') {
+            end--;
+        }
+        String normalized = end == host.length() ? host : host.substring(0, end);
+        return normalized.isEmpty()
+                || normalized.equals("localhost")
+                || normalized.endsWith(".localhost")
+                || normalized.endsWith(".local")
+                || normalized.endsWith(".internal");
+    }
+
+    private static boolean isCanonicalIpLiteral(String host) {
+        if (host.indexOf(':') >= 0) {
+            return true;
+        }
+        boolean hasDot = false;
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c == '.') {
+                hasDot = true;
+            } else if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return hasDot;
+    }
+
+    // -------------------------------------------------------------------------
+    // Utility & Archive Helpers
+    // -------------------------------------------------------------------------
+
+    static OkHttpClient productionHttpClient() {
+        OkHttpClient existing = sharedProductionClient;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (NsurlSessionProxySession.class) {
+            if (sharedProductionClient == null) {
+                sharedProductionClient = new OkHttpClient.Builder()
+                        .proxy(Proxy.NO_PROXY)
+                        .dns(SAFE_PUBLIC_DNS)
+                        .followRedirects(false)
+                        .followSslRedirects(false)
+                        .connectTimeout(30, TimeUnit.SECONDS)
+                        .readTimeout(60, TimeUnit.SECONDS)
+                        .writeTimeout(60, TimeUnit.SECONDS)
+                        .build();
+            }
+            return sharedProductionClient;
+        }
+    }
+
+    private static ExecutorService createWorkerExecutor() {
+        ThreadFactory factory = runnable -> {
+            Thread t = new Thread(runnable, "nsurlsessionproxy-worker-" + WORKER_THREAD_SEQ.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        };
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                MAX_CONCURRENT_TASKS,
+                MAX_CONCURRENT_TASKS,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(MAX_EXECUTOR_QUEUE_SIZE),
+                factory);
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    private byte[] encodeTaskInfoSnapshot(
+            ProxyTaskState task, NsurlSessionArchiveCodec.ArchivedError error) {
+        NsurlSessionArchiveCodec.ArchivedTaskInfo info = new NsurlSessionArchiveCodec.ArchivedTaskInfo(
+                task.taskId,
+                NsurlSessionArchiveCodec.TASK_KIND_DATA,
+                task.creationTime,
+                task.state,
+                task.suspendCount,
+                task.taskDescription,
+                task.originalRequest,
+                task.currentRequest,
+                task.response,
+                error,
+                null,
+                task.session.sessionIdentifier,
+                task.uniqueIdentifierUUID,
+                task.countOfBytesReceived,
+                task.countOfBytesSent,
+                task.countOfBytesExpectedToSend,
+                task.countOfBytesExpectedToReceive);
+        return NsurlSessionArchiveCodec.encodeTaskInfo(info);
+    }
+
+    private long effectiveReplyTimeoutMs(ProxySessionState session) {
+        if (replyTimeoutOverrideMs > 0L) {
+            return replyTimeoutOverrideMs;
+        }
+        long configuredSec = session.config.idsMessageTimeout();
+        if (configuredSec <= 0L) {
+            return DEFAULT_REPLY_TIMEOUT_MS;
+        }
+        long ms = configuredSec > (MAX_PRODUCTION_REPLY_TIMEOUT_MS / 1000L)
+                ? MAX_PRODUCTION_REPLY_TIMEOUT_MS
+                : configuredSec * 1000L;
+        return Math.max(MIN_PRODUCTION_REPLY_TIMEOUT_MS, Math.min(MAX_PRODUCTION_REPLY_TIMEOUT_MS, ms));
+    }
+
+    private static ProxyTaskException mapIoException(IOException ex, String origin) {
+        if (ex instanceof SocketTimeoutException) {
+            return new ProxyTaskException(NSURL_ERROR_TIMED_OUT, "timed out", origin);
+        }
+        if (ex instanceof UnknownHostException) {
+            return new ProxyTaskException(NSURL_ERROR_CANNOT_FIND_HOST, "cannot find host", origin);
+        }
+        if (ex instanceof SSLException) {
+            return new ProxyTaskException(
+                    NSURL_ERROR_SECURE_CONNECTION_FAILED, "secure connection failed", origin);
+        }
+        if (ex instanceof ConnectException) {
+            return new ProxyTaskException(
+                    NSURL_ERROR_CANNOT_CONNECT_TO_HOST, "cannot connect to host", origin);
+        }
+        if (ex instanceof NoRouteToHostException) {
+            return new ProxyTaskException(
+                    NSURL_ERROR_NOT_CONNECTED_TO_INTERNET, "not connected to Internet", origin);
+        }
+        if (ex instanceof ProtocolException) {
+            return new ProxyTaskException(
+                    NSURL_ERROR_BAD_SERVER_RESPONSE, "bad server response", origin);
+        }
+        return new ProxyTaskException(
+                NSURL_ERROR_NETWORK_CONNECTION_LOST, "network connection lost", origin);
+    }
+
+    private static long classifyRequestDecodeError(IllegalArgumentException ex) {
+        String msg = ex.getMessage();
+        if (msg != null && msg.toLowerCase(Locale.ROOT).contains("scheme")) {
+            return NSURL_ERROR_UNSUPPORTED_URL;
+        }
+        return NSURL_ERROR_BAD_URL;
+    }
+
+    private static NsurlSessionArchiveCodec.ArchivedSessionConfiguration defaultSessionConfig(
+            String sessionIdentifier) {
+        String safeId = (sessionIdentifier != null && sessionIdentifier.indexOf('\0') < 0
+                && sessionIdentifier.length() <= 16_384)
+                ? sessionIdentifier
+                : null;
+        return new NsurlSessionArchiveCodec.ArchivedSessionConfiguration(
+                safeId,
+                false,
+                false,
+                false,
+                NsurlSessionArchiveCodec.DEFAULT_IDS_MESSAGE_TIMEOUT,
+                NsurlSessionArchiveCodec.DEFAULT_TIMEOUT_FOR_REQUEST,
+                NsurlSessionArchiveCodec.DEFAULT_TIMEOUT_FOR_RESOURCE,
+                Map.of());
+    }
+
+    private static byte[] extractArchiveList(NsurlSessionProxyCodec.ProxyRequest req) {
+        return req == null ? null : req.archiveList();
+    }
+
+    private static String sanitizeOrigin(URI uri) {
+        if (uri == null || uri.getScheme() == null || uri.getHost() == null) {
+            return null;
+        }
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            return null;
+        }
+        String host = uri.getHost();
+        if (host.isEmpty() || containsControlChar(host)) {
+            return null;
+        }
+        int port = uri.getPort();
+        return port > 0 ? (scheme + "://" + host + ":" + port) : (scheme + "://" + host);
+    }
+
+    private static String sanitizeDescription(String value) {
+        if (value == null || value.length() > 16_384 || value.indexOf('\0') >= 0) {
+            return null;
+        }
+        return value;
+    }
+
+    private static boolean isSafeArchiveHeader(String name, String value) {
+        if (name == null || value == null || name.isEmpty()
+                || name.length() > MAX_RESPONSE_HEADER_COMPONENT_CHARS
+                || value.length() > MAX_RESPONSE_HEADER_COMPONENT_CHARS) {
+            return false;
+        }
+        for (int i = 0; i < name.length(); i++) {
+            if (!isHeaderTokenChar(name.charAt(i))) {
+                return false;
+            }
+        }
+        return !containsControlChar(value);
+    }
+
+    private static boolean isHeaderTokenChar(char ch) {
+        if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+            return true;
+        }
+        return switch (ch) {
+            case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~' -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean containsControlChar(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '\r' || ch == '\n' || ch == '\0' || (ch < 0x20 && ch != '\t')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String findHeaderIgnoreCase(Map<String, String> headers, String name) {
+        String key = findHeaderKeyIgnoreCase(headers, name);
+        return key == null ? null : headers.get(key);
+    }
+
+    private static String findHeaderKeyIgnoreCase(Map<String, String> headers, String name) {
+        for (String existing : headers.keySet()) {
+            if (name.equalsIgnoreCase(existing)) {
+                return existing;
+            }
+        }
+        return null;
+    }
+
+    private static void removeCaseInsensitive(Map<String, String> headers, String name) {
+        String key = findHeaderKeyIgnoreCase(headers, name);
+        if (key != null) {
+            headers.remove(key);
+        }
+    }
+
+    private static long parseContentLength(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return -1L;
+        }
+        try {
+            long parsed = Long.parseLong(raw.trim());
+            return parsed >= 0L ? parsed : -1L;
+        } catch (NumberFormatException ignored) {
+            return -1L;
+        }
+    }
+
+    private static String extractMimeType(String contentType) {
+        int semi = contentType.indexOf(';');
+        String base = (semi >= 0 ? contentType.substring(0, semi) : contentType).trim();
+        if (base.isEmpty() || base.length() > MAX_PARSED_CONTENT_TYPE_TOKEN_CHARS || containsControlChar(base)) {
+            return null;
+        }
+        return base;
+    }
+
+    private static String extractCharset(String contentType) {
+        int semi = contentType.indexOf(';');
+        while (semi >= 0) {
+            int nextSemi = contentType.indexOf(';', semi + 1);
+            String param = (nextSemi >= 0
+                    ? contentType.substring(semi + 1, nextSemi)
+                    : contentType.substring(semi + 1)).trim();
+            int eq = param.indexOf('=');
+            if (eq > 0 && "charset".equalsIgnoreCase(param.substring(0, eq).trim())) {
+                String value = param.substring(eq + 1).trim();
+                if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                    value = value.substring(1, value.length() - 1).trim();
+                }
+                if (value.isEmpty()
+                        || value.length() > MAX_PARSED_CONTENT_TYPE_TOKEN_CHARS
+                        || containsControlChar(value)) {
+                    return null;
+                }
+                return value;
+            }
+            semi = nextSemi;
+        }
+        return null;
+    }
+
+    private static boolean hasOverlongContentTypeToken(String contentType) {
+        int semi = contentType.indexOf(';');
+        String base = (semi >= 0 ? contentType.substring(0, semi) : contentType).trim();
+        if (base.length() > MAX_PARSED_CONTENT_TYPE_TOKEN_CHARS) {
+            return true;
+        }
+        while (semi >= 0) {
+            int nextSemi = contentType.indexOf(';', semi + 1);
+            String param = (nextSemi >= 0
+                    ? contentType.substring(semi + 1, nextSemi)
+                    : contentType.substring(semi + 1)).trim();
+            int eq = param.indexOf('=');
+            if (eq > 0 && "charset".equalsIgnoreCase(param.substring(0, eq).trim())) {
+                String value = param.substring(eq + 1).trim();
+                if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                    value = value.substring(1, value.length() - 1).trim();
+                }
+                if (value.length() > MAX_PARSED_CONTENT_TYPE_TOKEN_CHARS) {
+                    return true;
+                }
+            }
+            semi = nextSemi;
+        }
+        return false;
+    }
+
+    private static String normalizeLaunchUuid(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String normalizeResponseId(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String normalizeLaneName(String laneName) {
+        if (laneName == null) {
+            return null;
+        }
+        String trimmed = laneName.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static boolean isValidProtectionClass(int protectionClass) {
+        return protectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_C
+                || protectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_A
+                || protectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_D;
+    }
+
+    private static int effectiveProtectionClass(int inboundProtectionClass) {
+        return isValidProtectionClass(inboundProtectionClass)
+                ? inboundProtectionClass
+                : IdsControlChannelCrypto.PROTECTION_CLASS_D;
+    }
+
+    private static long effectiveIdsPriority(Long msgPriority, int inboundPriority) {
+        if (msgPriority != null && msgPriority > 0L) {
+            return msgPriority;
+        }
+        return inboundPriority > 0 ? inboundPriority : DEFAULT_IDS_PRIORITY;
+    }
+
+    private static String newMessageUuid() {
+        return UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+    }
+
+    private static double currentCocoaTime() {
+        return (System.currentTimeMillis() - NsurlSessionArchiveCodec.COCOA_EPOCH_MS) / 1000.0;
+    }
+
+    private void log(String message) {
+        Consumer<String> sink = logger;
+        if (sink != null) {
+            try {
+                sink.accept(message);
+            } catch (RuntimeException ignored) {
+                // Diagnostic logging must never break proxy state machine.
+            }
+        }
+    }
+}
