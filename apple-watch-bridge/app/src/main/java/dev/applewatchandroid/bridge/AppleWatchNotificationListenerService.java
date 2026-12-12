@@ -369,6 +369,7 @@ public final class AppleWatchNotificationListenerService
         } else {
             new NotificationRelaySettings(this).clearWatchNotificationSettings();
         }
+        WatchSettingsStore.clearAll(this);
         clearDiagnostics();
         android.util.Log.i("WatchNotification", "MIRROR_STATE_WIPED_ON_UNPAIR; identifiers/content logged=false.");
     }

@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 
 /** Typed, signature-protected Companion IPC. Binding never starts a HAL or a new pair. */
 public final class CompanionBridgeService extends Service implements BridgeIpcDispatcher.OnDeviceStateListener,
@@ -114,6 +115,10 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 String method = data.getString("method");
                 if ("setNotificationRelay".equals(method)) {
                     handleSetNotificationRelay(data, requestId, message.replyTo);
+                    return;
+                }
+                if ("setWatchSetting".equals(method)) {
+                    handleSetWatchSetting(data, requestId, message.replyTo);
                     return;
                 }
                 if ("listNotificationApps".equals(method)) {
@@ -235,8 +240,6 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 UUID expectedCommandEpoch = null;
                 String nativeFaceTarget = null;
                 String testNotificationSectionId = null;
-                NotificationRelaySettings.WatchNotificationSetting persistedWatchNotifSetting = null;
-                boolean persistedWatchNotifValue = false;
                 if ("pingWatch".equals(method)) command = "PING_WATCH";
                 else if ("refreshWatchState".equals(method)) command = "REQUEST_DEVICE_ABOUT";
                 else if ("refreshFaceCollection".equals(method)) command = "REQUEST_FACE_COLLECTION";
@@ -351,14 +354,6 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             automaticNames.stream().map(String.class::cast).collect(java.util.stream.Collectors.toList()),
                             changes, System.currentTimeMillis());
                 }
-                else if ("setWatchSetting".equals(method)) {
-                    boolean settingValue = requireBooleanArg(data, "value", null);
-                    String settingName = text(data, "setting", 64);
-                    command = WatchSettingsCodec.command(settingName, settingValue);
-                    persistedWatchNotifSetting = NotificationRelaySettings.WatchNotificationSetting.fromCodecSetting(
-                            WatchSettingsCodec.Setting.valueOf(settingName));
-                    persistedWatchNotifValue = settingValue;
-                }
                 else if ("sendNotification".equals(method)) {
                     String sectionId = optionalText(data, "sectionId", 256, NotificationRelaySettings.COMPANION_PACKAGE);
                     String defaultDisplayName = NotificationRelaySettings.COMPANION_PACKAGE.equals(sectionId)
@@ -385,11 +380,6 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                         : OperationalWatchService.sendCommand(command, UUID.fromString(requestId), expectedCommandEpoch);
                 if (queued && testNotificationSectionId != null) {
                     AppleWatchNotificationListenerService.recordTestNotificationQueued(testNotificationSectionId);
-                }
-                if (queued && persistedWatchNotifSetting != null) {
-                    new NotificationRelaySettings(this).setWatchNotificationSetting(
-                            persistedWatchNotifSetting, persistedWatchNotifValue);
-                    publishState();
                 }
                 Bundle receipt = response(requestId, queued ? "QUEUED" : "UNAVAILABLE");
                 if (nativeFaceTarget != null) receipt.putString("faceId", nativeFaceTarget);
@@ -470,6 +460,48 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             return value;
         }
         throw new IllegalArgumentException("Invalid boolean value");
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleSetWatchSetting(Bundle data, String requestId, Messenger replyTo) {
+        String settingName = text(data, "setting", 64);
+        WatchSettingsCodec.Change change = parseSetWatchSettingArgs(settingName, data.get("value"));
+        String watchCommand = WatchSettingsCodec.command(change.setting().name(), change.value());
+        if (!OperationalCommandPolicy.isAllowed(watchCommand)) {
+            throw new IllegalArgumentException("Invalid Watch setting command");
+        }
+        WatchSettingsStore.StoredSetting stored = new WatchSettingsStore(this)
+                .recordPhoneWrite(change.setting(), change.value());
+        if (stored == null) {
+            reply(replyTo, RESPONSE, response(requestId, "REJECTED"));
+            return;
+        }
+        boolean watchQueued = false;
+        UUID readyEpoch = OperationalWatchService.readyEpoch();
+        if (readyEpoch != null) {
+            watchQueued = OperationalWatchService.sendCommand(
+                    watchCommand, UUID.fromString(requestId), readyEpoch);
+        }
+        Bundle result = response(requestId, watchQueued ? "QUEUED" : "STORED");
+        result.putBoolean("stored", true);
+        result.putBoolean("watchQueued", watchQueued);
+        result.putString("setting", change.setting().name());
+        WatchSettingsStore.putTypedScalar(result, "value", stored.value(), change.setting().valueType());
+        reply(replyTo, RESPONSE, result);
+        publishState();
+    }
+
+    /**
+     * Parses and validates polymorphic IPC scalar arguments for {@code setWatchSetting}
+     * ({@code Boolean}, {@code Integer}/{@code Long}, {@code Float}/{@code Double}, {@code String})
+     * fail-closed without risking {@code ClassCastException}.
+     */
+    static WatchSettingsCodec.Change parseSetWatchSettingArgs(String settingName, Object rawValue) {
+        if (settingName == null || settingName.isEmpty() || rawValue == null) {
+            throw new IllegalArgumentException("Missing Watch setting or value");
+        }
+        WatchSettingsCodec.Setting setting = WatchSettingsCodec.Setting.valueOf(settingName);
+        return new WatchSettingsCodec.Change(setting, rawValue);
     }
 
     private void handleSetNotificationRelay(Bundle data, String requestId, Messenger replyTo) {
@@ -789,11 +821,17 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
 
     private Bundle state() {
         BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
+        boolean connected = dispatcher.isConnected();
+        Map<WatchSettingsCodec.Setting, WatchSettingsStore.StoredSetting> mergedWatchSettings =
+                WatchSettingsStore.mergeWithRuntimeObservations(
+                        WatchSettingsStore.snapshotAll(this),
+                        dispatcher.watchSettings(),
+                        connected);
         Bundle state = new Bundle();
         state.putInt("version", 1);
-        state.putBoolean("connected", dispatcher.isConnected());
+        state.putBoolean("connected", connected);
         state.putBoolean("phoneServicesAvailable", true);
-        new NotificationRelaySettings(this).appendState(state);
+        new NotificationRelaySettings(this).appendState(state, mergedWatchSettings);
         HealthConnectExport.appendState(this, state);
         state.putString("healthHistoryStatus", OperationalWatchService.healthHistoryStatus());
         state.putString("deviceName", "Apple Watch");
@@ -806,7 +844,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         state.putLong("observedAt", System.currentTimeMillis());
         String pair = OperationalWatchService.currentPairing();
         UUID epoch = OperationalWatchService.readyEpoch();
-        if (dispatcher.isConnected() && pair != null && epoch != null) {
+        if (connected && pair != null && epoch != null) {
             state.putString("faceCollectionPair", pair);
             state.putString("faceCollectionEpoch", epoch.toString());
             var monogram = dispatcher.monogramPreferences(UUID.fromString(pair), epoch);
@@ -907,25 +945,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 }
             }
         }
-        for (var entry : dispatcher.watchSettings().entrySet()) {
-            var value = entry.getValue();
-            if (dispatcher.isConnected() && value.value() != null) {
-                String prefix = "watchSetting_" + entry.getKey().name();
-                Object raw = value.value();
-                if (raw instanceof Boolean flag) {
-                    state.putBoolean(prefix, flag);
-                } else if (raw instanceof Long number) {
-                    state.putLong(prefix, number);
-                } else if (raw instanceof Double real) {
-                    state.putDouble(prefix, real);
-                } else if (raw instanceof String text) {
-                    state.putString(prefix, text);
-                } else {
-                    continue;
-                }
-                state.putLong(prefix + "_observedAt", value.observedAt());
-            }
-        }
+        appendWatchSettingsState(state, mergedWatchSettings);
         state.putBoolean("phoneFindAvailable", OperationalWatchService.phonePingAvailable());
         state.putBoolean("phoneFlashPermission", checkSelfPermission(android.Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED);
@@ -957,8 +977,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             optionalLong(state, "userDeletableSpaceBytes", about.userDeletableBytes());
         }
         var faces = dispatcher.clockFaces();
-        state.putBoolean("faceCollectionKnown", faces != null && dispatcher.isConnected());
-        if (faces != null && dispatcher.isConnected()) {
+        state.putBoolean("faceCollectionKnown", faces != null && connected);
+        if (faces != null && connected) {
             state.putString("faceCollectionPair", faces.pair().toString());
             state.putString("faceCollectionEpoch", faces.epoch().toString());
             state.putLong("faceCollectionObservedAt", faces.observedAt());
@@ -984,6 +1004,31 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             state.putParcelableArrayList("faceCollectionFaces", rows);
         }
         return state;
+    }
+
+    static void appendWatchSettingsState(
+            Bundle state,
+            Map<WatchSettingsCodec.Setting, WatchSettingsStore.StoredSetting> mergedWatchSettings) {
+        appendWatchSettingsState(state, mergedWatchSettings, Bundle::new);
+    }
+
+    static void appendWatchSettingsState(
+            Bundle state,
+            Map<WatchSettingsCodec.Setting, WatchSettingsStore.StoredSetting> mergedWatchSettings,
+            Supplier<Bundle> bundleFactory) {
+        WatchSettingsStore.appendState(state, mergedWatchSettings, bundleFactory);
+        if (state == null) {
+            return;
+        }
+        // Unconditionally align all 4 legacy watchNotification* keys with the exact same merged
+        // snapshot so clearing WatchSettingsStore can never leave stale booleans alongside an
+        // empty watchSettings Bundle.
+        for (NotificationRelaySettings.WatchNotificationSetting notifSetting
+                : NotificationRelaySettings.WatchNotificationSetting.values()) {
+            state.putBoolean(
+                    notifSetting.stateKey(),
+                    NotificationRelaySettings.readWatchNotificationBoolean(mergedWatchSettings, notifSetting));
+        }
     }
 
     private static void optionalLong(Bundle state, String key, Long value) {

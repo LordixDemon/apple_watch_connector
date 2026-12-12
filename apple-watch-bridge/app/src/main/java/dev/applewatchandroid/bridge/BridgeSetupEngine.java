@@ -858,6 +858,9 @@ final class BridgeSetupEngine implements AutoCloseable {
             CompanionSessionState.refreshIdentity(context);
             throw failure;
         }
+        AppleWatchNotificationListenerService.onUnpaired();
+        new NotificationRelaySettings(context).clearWatchNotificationSettings();
+        WatchSettingsStore.clearAll(context);
         CompanionSessionState.refreshIdentity(context);
         appendLog("OPTICAL REPLACEMENT: encrypted previous pair archived and verified; Android identities retained.");
     }

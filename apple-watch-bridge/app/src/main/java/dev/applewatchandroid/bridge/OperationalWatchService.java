@@ -85,35 +85,36 @@ public final class OperationalWatchService extends Service implements Operationa
     private volatile String sessionPairing;
     private volatile String sessionProductType;
     private NotificationRelaySettings notificationSettings;
+    private WatchSettingsStore watchSettingsStore;
     private final java.util.EnumMap<WatchSettingsCodec.Setting, Double> appliedWatchSettingTimestamps =
             new java.util.EnumMap<>(WatchSettingsCodec.Setting.class);
 
     private final BridgeIpcDispatcher.OnWatchSettingsListener watchSettingsListener = () -> {
-        NotificationRelaySettings settings = notificationSettings;
-        if (settings == null) return;
-        boolean changed = false;
+        WatchSettingsStore store = watchSettingsStore;
+        if (store == null) return;
         java.util.Map<WatchSettingsCodec.Setting, WatchSettingsObservation.Value> observed =
                 BridgeIpcDispatcher.getInstance().watchSettings();
+        if (observed.isEmpty()) return;
+        java.util.EnumMap<WatchSettingsCodec.Setting, WatchSettingsObservation.Value> delta =
+                new java.util.EnumMap<>(WatchSettingsCodec.Setting.class);
         synchronized (appliedWatchSettingTimestamps) {
             for (var entry : observed.entrySet()) {
-                NotificationRelaySettings.WatchNotificationSetting notifSetting =
-                        NotificationRelaySettings.WatchNotificationSetting.fromCodecSetting(entry.getKey());
-                if (notifSetting == null) continue;
+                WatchSettingsCodec.Setting setting = entry.getKey();
                 WatchSettingsObservation.Value value = entry.getValue();
-                if (value == null || value.value() == null) continue;
+                if (setting == null || value == null) continue;
                 double sourceTimestamp = value.sourceTimestamp();
                 if (Double.isFinite(sourceTimestamp)) {
-                    Double prevTs = appliedWatchSettingTimestamps.get(entry.getKey());
+                    Double prevTs = appliedWatchSettingTimestamps.get(setting);
                     if (prevTs != null && sourceTimestamp <= prevTs) continue;
-                    appliedWatchSettingTimestamps.put(entry.getKey(), sourceTimestamp);
+                    appliedWatchSettingTimestamps.put(setting, sourceTimestamp);
                 }
-                if (settings.applyObservedWatchNotificationSetting(notifSetting, value)) {
-                    changed = true;
-                }
+                delta.put(setting, value);
             }
         }
-        if (changed) {
+        if (delta.isEmpty()) return;
+        if (store.applyObservations(delta, System.currentTimeMillis())) {
             CompanionBridgeService.notifyStateChanged();
+            log("WATCH SETTINGS persisted observed updates count=" + delta.size() + "; values logged=false.");
         }
     };
 
@@ -470,6 +471,7 @@ public final class OperationalWatchService extends Service implements Operationa
         active = this;
         identityStore = new BridgeIdentityStore(this, this::log);
         notificationSettings = new NotificationRelaySettings(this);
+        watchSettingsStore = new WatchSettingsStore(this);
         BridgeIpcDispatcher.getInstance().addNotificationSettingsListener(notificationSettingsListener);
         BridgeIpcDispatcher.getInstance().addWatchSettingsListener(watchSettingsListener);
         nowPlaying = new AndroidNowPlaying(this);

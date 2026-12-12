@@ -200,20 +200,38 @@ final class NotificationRelaySettings {
         }
     }
 
+    private static final List<WatchSettingsCodec.Setting> WATCH_NOTIFICATION_CODEC_SETTINGS = List.of(
+            WatchSettingsCodec.Setting.NOTIFICATION_INDICATOR,
+            WatchSettingsCodec.Setting.NOTIFICATION_SHOW_PREVIEWS,
+            WatchSettingsCodec.Setting.NOTIFICATION_PRIVACY,
+            WatchSettingsCodec.Setting.COVER_TO_MUTE);
+
     private final Context context;
     private final SharedPreferences preferences;
     private final String bridgePackageName;
+    private final WatchSettingsStore watchSettingsStore;
 
     NotificationRelaySettings(Context context) {
         this(context.getApplicationContext(),
                 context.getApplicationContext().getSharedPreferences("notification_relay", Context.MODE_PRIVATE),
-                context.getApplicationContext().getPackageName());
+                context.getApplicationContext().getPackageName(),
+                new WatchSettingsStore(context.getApplicationContext()));
     }
 
     NotificationRelaySettings(Context context, SharedPreferences preferences, String bridgePackageName) {
+        this(context, preferences, bridgePackageName,
+                context == null ? null : new WatchSettingsStore(context));
+    }
+
+    NotificationRelaySettings(
+            Context context,
+            SharedPreferences preferences,
+            String bridgePackageName,
+            WatchSettingsStore watchSettingsStore) {
         this.context = context;
         this.preferences = preferences;
         this.bridgePackageName = bridgePackageName;
+        this.watchSettingsStore = watchSettingsStore;
     }
 
     NotificationRelayPolicy policy() {
@@ -247,6 +265,11 @@ final class NotificationRelaySettings {
         if (setting == null) {
             throw new IllegalArgumentException("Missing Watch notification setting");
         }
+        if (watchSettingsStore != null) {
+            WatchSettingsStore.StoredSetting stored = watchSettingsStore.get(setting.codecSetting());
+            Boolean value = stored == null ? null : stored.booleanValue();
+            return value != null ? value : setting.defaultValue();
+        }
         synchronized (PREFS_LOCK) {
             return preferences.getBoolean(setting.prefKey(), setting.defaultValue());
         }
@@ -259,6 +282,9 @@ final class NotificationRelaySettings {
     boolean setWatchNotificationSetting(WatchNotificationSetting setting, boolean enabled, long nowMs) {
         if (setting == null) {
             throw new IllegalArgumentException("Missing Watch notification setting");
+        }
+        if (watchSettingsStore != null) {
+            return watchSettingsStore.recordPhoneWrite(setting.codecSetting(), enabled, nowMs) != null;
         }
         synchronized (PREFS_LOCK) {
             long writeMs = Math.max(0L, nowMs);
@@ -281,6 +307,9 @@ final class NotificationRelaySettings {
         if (setting == null || enabled == null) {
             return false;
         }
+        if (watchSettingsStore != null) {
+            return watchSettingsStore.applyObserved(setting.codecSetting(), observed, System.currentTimeMillis());
+        }
         return applyObservedWatchNotificationSetting(
                 setting,
                 enabled,
@@ -293,6 +322,17 @@ final class NotificationRelaySettings {
             long sourceTimestampMs) {
         if (setting == null) {
             return false;
+        }
+        if (watchSettingsStore != null) {
+            Double appleTs = sourceTimestampMs > (long) (WatchSettingsCodec.APPLE_EPOCH_UNIX_SECONDS * 1000.0)
+                    ? (sourceTimestampMs / 1000.0 - WatchSettingsCodec.APPLE_EPOCH_UNIX_SECONDS)
+                    : null;
+            return watchSettingsStore.applyObservedWithUnixSourceMs(
+                    setting.codecSetting(),
+                    enabled,
+                    sourceTimestampMs,
+                    appleTs,
+                    System.currentTimeMillis());
         }
         synchronized (PREFS_LOCK) {
             long lastPhoneWriteMs = preferences.getLong(
@@ -314,19 +354,29 @@ final class NotificationRelaySettings {
      * while preserving phone-local relay rules and per-app preferences.
      */
     boolean clearWatchNotificationSettings() {
+        int clearedFromStore = 0;
+        if (watchSettingsStore != null) {
+            clearedFromStore = watchSettingsStore.clearSettings(WATCH_NOTIFICATION_CODEC_SETTINGS);
+            if (clearedFromStore < 0) {
+                return false;
+            }
+        }
         synchronized (PREFS_LOCK) {
             var edit = preferences.edit();
-            boolean hadAny = false;
+            boolean hadLegacy = false;
             for (WatchNotificationSetting setting : WatchNotificationSetting.values()) {
                 String valueKey = setting.prefKey();
                 String writeMsKey = KEY_WATCH_NOTIF_PHONE_WRITE_MS_PREFIX + valueKey;
                 if (preferences.contains(valueKey) || preferences.contains(writeMsKey)) {
-                    hadAny = true;
+                    hadLegacy = true;
                 }
                 edit.remove(valueKey);
                 edit.remove(writeMsKey);
             }
-            if (!hadAny) {
+            if (!hadLegacy) {
+                if (clearedFromStore > 0) {
+                    catalogRevision++;
+                }
                 return true;
             }
             boolean committed = edit.commit();
@@ -1049,10 +1099,31 @@ final class NotificationRelaySettings {
     }
 
     void appendState(Bundle state) {
+        appendState(state, watchSettingsStore == null ? null : watchSettingsStore.snapshotAll());
+    }
+
+    void appendState(
+            Bundle state,
+            Map<WatchSettingsCodec.Setting, WatchSettingsStore.StoredSetting> watchSettingsSnapshot) {
         var manager = context == null ? null : context.getSystemService(NotificationManager.class);
         boolean access = manager != null && manager.isNotificationListenerAccessGranted(
                 new ComponentName(context, AppleWatchNotificationListenerService.class));
         CatalogSummary summary = loadCatalogSummary();
+
+        boolean watchIndicator = WatchNotificationSetting.NOTIFICATION_INDICATOR.defaultValue();
+        boolean watchShowSummary = WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.defaultValue();
+        boolean watchTapPrivacy = WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.defaultValue();
+        boolean watchCoverToMute = WatchNotificationSetting.COVER_TO_MUTE.defaultValue();
+        if (watchSettingsSnapshot != null) {
+            watchIndicator = readWatchNotificationBoolean(
+                    watchSettingsSnapshot, WatchNotificationSetting.NOTIFICATION_INDICATOR);
+            watchShowSummary = readWatchNotificationBoolean(
+                    watchSettingsSnapshot, WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED);
+            watchTapPrivacy = readWatchNotificationBoolean(
+                    watchSettingsSnapshot, WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION);
+            watchCoverToMute = readWatchNotificationBoolean(
+                    watchSettingsSnapshot, WatchNotificationSetting.COVER_TO_MUTE);
+        }
 
         boolean enabled;
         NotificationRelayPolicy.ScreenOnMode screenOnMode;
@@ -1060,10 +1131,6 @@ final class NotificationRelaySettings {
         boolean nowPlaying;
         boolean images;
         boolean weather;
-        boolean watchIndicator;
-        boolean watchShowSummary;
-        boolean watchTapPrivacy;
-        boolean watchCoverToMute;
         synchronized (PREFS_LOCK) {
             enabled = preferences.getBoolean("enabled", true);
             screenOnMode = screenOnModeLocked();
@@ -1071,18 +1138,20 @@ final class NotificationRelaySettings {
             nowPlaying = preferences.getBoolean("nowPlayingEnabled", true);
             images = preferences.getBoolean("notificationImages", true);
             weather = preferences.getBoolean("weatherMapsCompass", true);
-            watchIndicator = preferences.getBoolean(
-                    WatchNotificationSetting.NOTIFICATION_INDICATOR.prefKey(),
-                    WatchNotificationSetting.NOTIFICATION_INDICATOR.defaultValue());
-            watchShowSummary = preferences.getBoolean(
-                    WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.prefKey(),
-                    WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.defaultValue());
-            watchTapPrivacy = preferences.getBoolean(
-                    WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.prefKey(),
-                    WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.defaultValue());
-            watchCoverToMute = preferences.getBoolean(
-                    WatchNotificationSetting.COVER_TO_MUTE.prefKey(),
-                    WatchNotificationSetting.COVER_TO_MUTE.defaultValue());
+            if (watchSettingsSnapshot == null) {
+                watchIndicator = preferences.getBoolean(
+                        WatchNotificationSetting.NOTIFICATION_INDICATOR.prefKey(),
+                        WatchNotificationSetting.NOTIFICATION_INDICATOR.defaultValue());
+                watchShowSummary = preferences.getBoolean(
+                        WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.prefKey(),
+                        WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.defaultValue());
+                watchTapPrivacy = preferences.getBoolean(
+                        WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.prefKey(),
+                        WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.defaultValue());
+                watchCoverToMute = preferences.getBoolean(
+                        WatchNotificationSetting.COVER_TO_MUTE.prefKey(),
+                        WatchNotificationSetting.COVER_TO_MUTE.defaultValue());
+            }
         }
 
         state.putBoolean("notificationAccessGranted", access);
@@ -1108,6 +1177,14 @@ final class NotificationRelaySettings {
         if (lastLightsPlayed != null) {
             state.putBoolean("lastLightsPlayed", lastLightsPlayed);
         }
+    }
+
+    static boolean readWatchNotificationBoolean(
+            Map<WatchSettingsCodec.Setting, WatchSettingsStore.StoredSetting> snapshot,
+            WatchNotificationSetting setting) {
+        WatchSettingsStore.StoredSetting stored = snapshot == null ? null : snapshot.get(setting.codecSetting());
+        Boolean value = stored == null ? null : stored.booleanValue();
+        return value != null ? value : setting.defaultValue();
     }
 
     private Map<String, String> launcherAppsSnapshot(PackageManager pm) {
