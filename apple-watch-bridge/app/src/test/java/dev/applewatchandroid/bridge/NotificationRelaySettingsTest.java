@@ -1,7 +1,13 @@
 package dev.applewatchandroid.bridge;
 
 import android.content.SharedPreferences;
+import android.os.Bundle;
 import org.junit.Test;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -851,6 +857,65 @@ public final class NotificationRelaySettingsTest {
         var cappedSelection = NotificationRelaySettings.selectIconBatchPackages(thirtyThreeUnique);
         assertEquals(NotificationRelaySettings.MAX_ICON_BATCH_PACKAGES, cappedSelection.packages().size());
         assertTrue("33rd unique valid package must set capped=true", cappedSelection.capped());
+    }
+
+    @Test
+    public void appendStatePublishesLightweightSummaryWithoutHeavyNotificationAppsList() {
+        var prefs = new InMemorySharedPreferences();
+        prefs.edit().putStringSet("applications", Set.of("com.whatsapp", "org.telegram.messenger", "com.mail")).commit();
+        var settings = new NotificationRelaySettings(null, prefs, BRIDGE_PKG);
+
+        assertTrue(settings.update(null, true));
+        assertTrue(settings.updateScreenOnMode(NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY));
+        assertTrue(settings.updateMirrorDnd(true));
+        assertTrue(settings.setNowPlayingEnabled(false));
+        assertTrue(settings.setNotificationImages(false));
+        assertTrue(settings.setWeatherMapsCompass(false));
+        assertTrue(settings.setWatchNotificationSetting(
+                NotificationRelaySettings.WatchNotificationSetting.NOTIFICATION_INDICATOR, false));
+        assertTrue(settings.setWatchNotificationSetting(
+                NotificationRelaySettings.WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION, true));
+        assertNotNull(settings.setPhoneAppPreferences(
+                "com.whatsapp",
+                BulletinDistributorCodec.ALERT_LEVEL_OFF,
+                BulletinDistributorCodec.GROUPING_BY_APP,
+                false));
+        assertNotNull(settings.setPhoneAppPreferences(
+                "org.telegram.messenger",
+                BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER,
+                BulletinDistributorCodec.GROUPING_OFF,
+                true));
+
+        Bundle state = mock(Bundle.class);
+        settings.appendState(state);
+
+        // Heavy per-app catalog MUST NOT be serialized on publishState() ticks.
+        verify(state, never()).putParcelableArrayList(eq("notificationApps"), any());
+
+        // Lightweight summary fields MUST all be published and match loadAppCatalog().
+        var catalog = settings.loadAppCatalog();
+        assertEquals(3, catalog.apps().size());
+        assertEquals(1, catalog.blockedCount());
+        assertEquals(1, catalog.quietCount());
+
+        verify(state).putBoolean("notificationAccessGranted", false);
+        verify(state).putBoolean("notificationRelayEnabled", true);
+        verify(state).putBoolean("notificationRelayReady", false);
+        verify(state).putInt("notificationPendingCount", 0);
+        verify(state).putInt("notificationScreenOnMode", NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY.code());
+        verify(state).putBoolean("notificationOnlyWhenScreenOff", false);
+        verify(state).putBoolean("notificationImages", false);
+        verify(state).putBoolean("notificationMirrorDnd", true);
+        verify(state).putBoolean("nowPlayingEnabled", false);
+        verify(state).putBoolean("weatherMapsCompass", false);
+        verify(state).putBoolean("watchNotificationIndicator", false);
+        verify(state).putBoolean("watchShowSummaryWhenLocked", true);
+        verify(state).putBoolean("watchTapToShowFullNotification", true);
+        verify(state).putBoolean("watchCoverToMute", true);
+        verify(state).putLong("notificationCatalogRevision", catalog.catalogRevision());
+        verify(state).putInt("notificationBlockedCount", catalog.blockedCount());
+        verify(state).putInt("notificationQuietCount", catalog.quietCount());
+        verify(state).putLong("lastLightsObservedMs", AppleWatchNotificationListenerService.lastLightsObservedMs());
     }
 
     /** Minimal pure-JVM SharedPreferences fake for fast unit testing without Robolectric. */

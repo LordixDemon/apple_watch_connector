@@ -228,7 +228,8 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               connection.features.softwareUpdates) ...[
             (
               title: s.general,
-              keywords: 'general основные settings',
+              keywords:
+                  'general основные settings now playing media weather maps compass воспроизведение погода карты компас',
               icon: CupertinoIcons.gear_alt_fill,
               color: IosColors.systemGray,
               onTap: () => onPushScreen(const GeneralSettingsScreen()),

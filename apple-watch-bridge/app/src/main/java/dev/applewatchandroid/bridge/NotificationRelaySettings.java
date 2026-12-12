@@ -125,7 +125,7 @@ final class NotificationRelaySettings {
         }
     }
 
-    /** Immutable per-app catalog row used by both {@code listNotificationApps} and {@code appendState}. */
+    /** Immutable per-app catalog row used by {@code listNotificationApps}. */
     record AppCatalogEntry(
             String packageName,
             String label,
@@ -1008,11 +1008,50 @@ final class NotificationRelaySettings {
         return Collections.unmodifiableMap(icons);
     }
 
+    /** Lightweight summary counts for {@link #appendState(Bundle)} without PackageManager queries or Binder app lists. */
+    record CatalogSummary(long catalogRevision, int blockedCount, int quietCount) { }
+
+    /**
+     * Computes monotonic {@code catalogRevision} and summary counts ({@code blockedCount},
+     * {@code quietCount}) strictly from {@link SharedPreferences} without resolving launcher icons
+     * or serializing the app catalog over Binder.
+     */
+    CatalogSummary loadCatalogSummary() {
+        synchronized (PREFS_LOCK) {
+            long revision = catalogRevision;
+            Set<String> blocked = preferences.getStringSet("blocked", Set.of());
+            Set<String> seen = preferences.getStringSet("applications", Set.of());
+            Set<String> customized = preferences.getStringSet(KEY_CUSTOMIZED_APPS, Set.of());
+            Set<String> packages = new HashSet<>(seen);
+            packages.addAll(blocked);
+            for (String pkg : customized) {
+                if (packages.size() >= NotificationRelayPolicy.MAX_APPS && !packages.contains(pkg)) continue;
+                packages.add(pkg);
+            }
+            int considered = 0;
+            int blockedCount = 0;
+            int quietCount = 0;
+            for (String pkg : packages) {
+                if (!NotificationRelayPolicy.validPackage(pkg) || excludedPackage(pkg)) continue;
+                if (considered >= NotificationRelayPolicy.MAX_APPS) break;
+                considered++;
+                AppWatchPreferences prefs = appPreferencesLocked(pkg);
+                boolean isEnabled = !blocked.contains(pkg);
+                if (!isEnabled || !prefs.allowsNotifications()) {
+                    blockedCount++;
+                } else if (prefs.deliverQuietly()) {
+                    quietCount++;
+                }
+            }
+            return new CatalogSummary(revision, blockedCount, quietCount);
+        }
+    }
+
     void appendState(Bundle state) {
-        var manager = context.getSystemService(NotificationManager.class);
+        var manager = context == null ? null : context.getSystemService(NotificationManager.class);
         boolean access = manager != null && manager.isNotificationListenerAccessGranted(
                 new ComponentName(context, AppleWatchNotificationListenerService.class));
-        AppCatalogSnapshot catalog = loadAppCatalog();
+        CatalogSummary summary = loadCatalogSummary();
 
         boolean enabled;
         NotificationRelayPolicy.ScreenOnMode screenOnMode;
@@ -1060,28 +1099,14 @@ final class NotificationRelaySettings {
         state.putBoolean("notificationListenerConnected", AppleWatchNotificationListenerService.listenerConnected());
         state.putBoolean("notificationRelayReady", access && enabled && AppleWatchNotificationListenerService.relayReady());
         state.putInt("notificationPendingCount", AppleWatchNotificationListenerService.pendingCount());
-        state.putLong("notificationCatalogRevision", catalog.catalogRevision());
-        state.putInt("notificationBlockedCount", catalog.blockedCount());
-        state.putInt("notificationQuietCount", catalog.quietCount());
+        state.putLong("notificationCatalogRevision", summary.catalogRevision());
+        state.putInt("notificationBlockedCount", summary.blockedCount());
+        state.putInt("notificationQuietCount", summary.quietCount());
         state.putLong("lastLightsObservedMs", AppleWatchNotificationListenerService.lastLightsObservedMs());
         Boolean lastLightsPlayed = AppleWatchNotificationListenerService.lastLightsPlayed();
         if (lastLightsPlayed != null) {
             state.putBoolean("lastLightsPlayed", lastLightsPlayed);
         }
-
-        ArrayList<Bundle> applications = new ArrayList<>(catalog.apps().size());
-        for (AppCatalogEntry entry : catalog.apps()) {
-            Bundle row = new Bundle();
-            row.putString("packageName", entry.packageName());
-            row.putString("name", entry.label());
-            row.putBoolean("enabled", entry.enabled());
-            row.putBoolean("observed", entry.observed());
-            row.putInt("alertLevel", entry.prefs().alertLevel());
-            row.putInt("grouping", entry.prefs().grouping());
-            row.putBoolean("soundEnabled", entry.prefs().soundEnabled());
-            applications.add(row);
-        }
-        state.putParcelableArrayList("notificationApps", applications);
     }
 
     private Map<String, String> launcherAppsSnapshot(PackageManager pm) {

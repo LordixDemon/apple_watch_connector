@@ -9,7 +9,7 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
-  String get notificationImages => '通知图片';
+  String get notificationImages => '包含图片与贴纸';
 
   @override
   String get nowPlayingEnabled => '正在播放控制';
@@ -1634,7 +1634,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get notificationSettingsFailed => '无法保存通知设置，请重试。';
 
   @override
-  String get notificationAppDiscovery => '应用发送通知后会显示在此处。默认开启转发；可关闭不想在手表上显示的应用。';
+  String get notificationAppDiscovery =>
+      '已安装的 Android 应用会立即显示在此处，并高亮近期发送过通知的应用。轻点任意应用即可自定义提醒方式、分组和声音。';
 
   @override
   String get notificationNoApps => '暂未检测到应用';
@@ -2729,4 +2730,194 @@ class AppLocalizationsZh extends AppLocalizations {
   String healthWorkoutFlights(int count) {
     return '$count 层楼';
   }
+
+  @override
+  String get notificationWatchSettingsSection => '手表设置';
+
+  @override
+  String get notificationWatchSettingsFooter => '与 Apple Watch 原生同步。';
+
+  @override
+  String get notificationIndicatorDescription => '有未读通知时在表盘顶部显示红点。';
+
+  @override
+  String get notificationShowSummaryWhenLocked => '锁定时显示摘要';
+
+  @override
+  String get notificationShowSummaryWhenLockedDescription =>
+      'Apple Watch 锁定时显示简短通知摘要。';
+
+  @override
+  String get notificationTapToShowFull => '轻点以显示完整通知';
+
+  @override
+  String get notificationTapToShowFullDescription => '在手表上轻点提醒前隐藏通知详情。';
+
+  @override
+  String get notificationCoverToMuteDescription => '用手掌盖住手表屏幕即可静音提醒。';
+
+  @override
+  String get notificationForwardingSection => '手机转发';
+
+  @override
+  String get notificationWhenPhoneUnlocked => '手机已解锁时';
+
+  @override
+  String get notificationScreenOnAlways => '始终';
+
+  @override
+  String get notificationScreenOnQuietly => '静默';
+
+  @override
+  String get notificationScreenOnSkip => '跳过';
+
+  @override
+  String get notificationScreenOnAlwaysDescription => '即使正在使用手机，也在手表上提醒。';
+
+  @override
+  String get notificationScreenOnQuietlyDescription => '使用手机时静默送达手表通知中心。';
+
+  @override
+  String get notificationScreenOnSkipDescription => '手机屏幕解锁时不转发新通知。';
+
+  @override
+  String get notificationMirrorDnd => '镜像 Android 勿扰模式';
+
+  @override
+  String get notificationMirrorDndDescription => '手机开启勿扰模式时抑制手表提醒。';
+
+  @override
+  String get notificationFilterQuietOff => '静默与关闭';
+
+  @override
+  String get notificationEnableAll => '全部开启';
+
+  @override
+  String get notificationDisableAll => '全部关闭';
+
+  @override
+  String notificationSummaryCounts(int blocked, int quiet) {
+    return '$blocked 关闭 · $quiet 静默';
+  }
+
+  @override
+  String get notificationAppStatusOff => '关闭';
+
+  @override
+  String get notificationAppStatusQuiet => '静默送达';
+
+  @override
+  String get notificationAppStatusRecent => '最近';
+
+  @override
+  String get notificationAppAlertDelivery => '提醒方式';
+
+  @override
+  String get notificationAppAllowNotifications => '允许通知';
+
+  @override
+  String get notificationAppDeliverQuietly => '静默送达';
+
+  @override
+  String get notificationAppNotificationsOff => '关闭通知';
+
+  @override
+  String get notificationGroupingSection => '通知分组';
+
+  @override
+  String get notificationGroupingAuto => '自动';
+
+  @override
+  String get notificationGroupingByApp => '按应用';
+
+  @override
+  String get notificationGroupingOff => '关闭';
+
+  @override
+  String get notificationSoundSection => '声音';
+
+  @override
+  String get notificationSoundOff => '静音';
+
+  @override
+  String get notificationTestSection => '测试与诊断';
+
+  @override
+  String get notificationCustomizeTest => '自定义测试消息';
+
+  @override
+  String get notificationTestTitlePlaceholder => '标题（可选）';
+
+  @override
+  String get notificationTestMessagePlaceholder => '消息内容（可选）';
+
+  @override
+  String get notificationTestDeliveredTitle => '已送达 Apple Watch';
+
+  @override
+  String get notificationTestWaiting => '正在等待 Apple Watch 确认…';
+
+  @override
+  String get notificationTestTimedOutTitle => '未收到确认';
+
+  @override
+  String get notificationTestTimedOutDetails =>
+      '通知已加入队列，但 Apple Watch 在 15 秒内未确认收到。';
+
+  @override
+  String get notificationDeliveryDiagnostics => '近期送达诊断';
+
+  @override
+  String get notificationDiagnosticsEmpty => '暂无近期送达事件记录。';
+
+  @override
+  String get notificationDiagnosticsPrivacyNote => '仅记录包名、时间戳和状态码，绝不记录通知文本。';
+
+  @override
+  String get notificationLastWatchAlertPlayed => '上次手表提醒：已响铃/亮屏';
+
+  @override
+  String get notificationLastWatchAlertSuppressed => '上次手表提醒：静默送达';
+
+  @override
+  String get notificationLastWatchAlertNone => '暂无手表提醒遥测数据';
+
+  @override
+  String get notificationDiagQueued => '已入队';
+
+  @override
+  String get notificationDiagAppAck => '手表已确认';
+
+  @override
+  String get notificationDiagLightsPlayed => '手表已提醒';
+
+  @override
+  String get notificationDiagLightsSuppressed => '静默送达';
+
+  @override
+  String get notificationDiagFailed => '送达失败';
+
+  @override
+  String get notificationDiagExpired => '送达超时';
+
+  @override
+  String get notificationDiagRejected => '已拒绝';
+
+  @override
+  String get notificationDiagDismissed => '已在手表上关闭';
+
+  @override
+  String get notificationDiagReplied => '已从手表回复';
+
+  @override
+  String get notificationDiagAction => '已从手表执行操作';
+
+  @override
+  String get notificationDiagSnoozed => '已在手表上稍后提醒';
+
+  @override
+  String get companionServicesSection => '媒体与服务';
+
+  @override
+  String get companionServicesFooter => '管理镜像到 Apple Watch 的媒体控制和配套服务。';
 }

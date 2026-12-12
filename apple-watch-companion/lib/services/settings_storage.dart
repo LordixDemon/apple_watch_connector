@@ -1,12 +1,10 @@
 import '../l10n/strings.dart';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../models/watch_settings.dart';
 import '../models/watch_device.dart';
 
 /// Storage helper to persist paired watch configuration locally.
 class SettingsStorage {
-  static const _keySettings = 'aw_settings_v1';
   static const _keyDevice = 'aw_device_v1';
   static const _keyInstalledFaces = 'aw_installed_faces_v1';
   static const _keyCachedFaceCollection = 'aw_cached_face_collection_v1';
@@ -71,72 +69,6 @@ class SettingsStorage {
   static Future<SettingsStorage> init() async {
     final prefs = await SharedPreferences.getInstance();
     return SettingsStorage(prefs);
-  }
-
-  WatchSettings loadSettings() {
-    final jsonStr = _prefs.getString(_keySettings);
-    if (jsonStr == null) return const WatchSettings();
-    try {
-      final map = jsonDecode(jsonStr) as Map<String, dynamic>;
-      return WatchSettings(
-        watchName: map['watchName'] as String? ?? Strings.current.appleWatch,
-        wristOrientation: (map['wristOrientation'] == 'right')
-            ? WristOrientation.right
-            : WristOrientation.left,
-        crownOrientation: (map['crownOrientation'] == 'left')
-            ? CrownOrientation.left
-            : CrownOrientation.right,
-        airplaneMode: map['airplaneMode'] as bool? ?? false,
-        bluetoothEnabled: map['bluetoothEnabled'] as bool? ?? true,
-        wifiEnabled: map['wifiEnabled'] as bool? ?? true,
-        backgroundAppRefresh: map['backgroundAppRefresh'] as bool? ?? true,
-        brightness: (map['brightness'] as num?)?.toDouble() ?? 0.85,
-        textSize: (map['textSize'] as num?)?.toDouble() ?? 0.5,
-        boldText: map['boldText'] as bool? ?? false,
-        alwaysOnDisplay: map['alwaysOnDisplay'] as bool? ?? true,
-        wakeOnWristRaise: map['wakeOnWristRaise'] as bool? ?? true,
-        alertVolume: (map['alertVolume'] as num?)?.toDouble() ?? 0.8,
-        silentMode: map['silentMode'] as bool? ?? false,
-        hapticAlerts: map['hapticAlerts'] as bool? ?? true,
-        crownHaptics: map['crownHaptics'] as bool? ?? true,
-        systemHaptics: map['systemHaptics'] as bool? ?? true,
-        passcodeEnabled: map['passcodeEnabled'] as bool? ?? true,
-        wristDetection: map['wristDetection'] as bool? ?? true,
-        standReminders: map['standReminders'] as bool? ?? true,
-        holdForSiren: map['holdForSiren'] as bool? ?? true,
-        fallDetection: map['fallDetection'] as bool? ?? true,
-      );
-    } catch (_) {
-      return const WatchSettings();
-    }
-  }
-
-  Future<void> saveSettings(WatchSettings settings) async {
-    final map = {
-      'watchName': settings.watchName,
-      'wristOrientation': settings.wristOrientation.name,
-      'crownOrientation': settings.crownOrientation.name,
-      'airplaneMode': settings.airplaneMode,
-      'bluetoothEnabled': settings.bluetoothEnabled,
-      'wifiEnabled': settings.wifiEnabled,
-      'backgroundAppRefresh': settings.backgroundAppRefresh,
-      'brightness': settings.brightness,
-      'textSize': settings.textSize,
-      'boldText': settings.boldText,
-      'alwaysOnDisplay': settings.alwaysOnDisplay,
-      'wakeOnWristRaise': settings.wakeOnWristRaise,
-      'alertVolume': settings.alertVolume,
-      'silentMode': settings.silentMode,
-      'hapticAlerts': settings.hapticAlerts,
-      'crownHaptics': settings.crownHaptics,
-      'systemHaptics': settings.systemHaptics,
-      'passcodeEnabled': settings.passcodeEnabled,
-      'wristDetection': settings.wristDetection,
-      'standReminders': settings.standReminders,
-      'holdForSiren': settings.holdForSiren,
-      'fallDetection': settings.fallDetection,
-    };
-    await _prefs.setString(_keySettings, jsonEncode(map));
   }
 
   WatchDevice? loadDevice() {

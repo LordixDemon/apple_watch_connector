@@ -2,6 +2,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/native_watch_settings.dart';
+import '../../models/notification_relay_state.dart';
 import '../../models/watch_features.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
@@ -29,12 +30,19 @@ class GeneralSettingsScreen extends StatelessWidget {
       return p.softwareUpdate.connected &&
           (phase == 'AVAILABLE' || phase == 'PREPARED');
     });
+    final notifications = context.select<WatchProvider, NotificationRelayState>(
+      (p) => p.notifications,
+    );
     final features = context.select<WatchConnectionProvider, WatchFeatures>(
       (c) => c.state.features,
     );
     final softwareUpdatesAvailable = features.softwareUpdates;
     final watchSettingsAvailable = features.watchSettings;
     final telemetryAvailable = features.telemetry;
+    final showCompanionServices =
+        notifications.available &&
+        (notifications.nowPlayingEnabled != null ||
+            notifications.weatherMapsCompass != null);
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
     return CupertinoPageScaffold(
@@ -135,8 +143,110 @@ class GeneralSettingsScreen extends StatelessWidget {
                 ),
               ],
             ),
+          if (showCompanionServices)
+            CompanionServicesSection(
+              nowPlayingEnabled: notifications.nowPlayingEnabled,
+              weatherMapsCompass: notifications.weatherMapsCompass,
+              setFeature: (mode, enabled) => context
+                  .read<WatchProvider>()
+                  .setNotificationRelay(enabled, mode: mode),
+            ),
         ],
       ),
+    );
+  }
+}
+
+/// Companion media & live services controls relocated from Notifications into General.
+class CompanionServicesSection extends StatefulWidget {
+  final bool? nowPlayingEnabled;
+  final bool? weatherMapsCompass;
+  final Future<String> Function(String mode, bool enabled) setFeature;
+
+  const CompanionServicesSection({
+    super.key,
+    required this.nowPlayingEnabled,
+    required this.weatherMapsCompass,
+    required this.setFeature,
+  });
+
+  @override
+  State<CompanionServicesSection> createState() =>
+      _CompanionServicesSectionState();
+}
+
+class _CompanionServicesSectionState extends State<CompanionServicesSection> {
+  final Set<String> _busyKeys = {};
+  String? _error;
+
+  Future<void> _toggle(String mode, bool enabled) async {
+    setState(() {
+      _busyKeys.add(mode);
+      _error = null;
+    });
+    final status = await widget.setFeature(mode, enabled);
+    if (!mounted) return;
+    setState(() {
+      _busyKeys.remove(mode);
+      if (status != 'STORED') {
+        _error = Strings.of(context).notificationSettingsFailed;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IosListSection(
+          header: s.companionServicesSection,
+          footer: _error == null ? s.companionServicesFooter : null,
+          children: [
+            if (widget.nowPlayingEnabled != null)
+              IosListTile(
+                title: s.nowPlayingEnabled,
+                icon: CupertinoIcons.play_circle_fill,
+                iconBackgroundColor: IosColors.systemPink,
+                trailing: CupertinoSwitch(
+                  value: widget.nowPlayingEnabled!,
+                  activeTrackColor: IosColors.systemGreen,
+                  onChanged: _busyKeys.contains('nowPlayingEnabled')
+                      ? null
+                      : (v) => _toggle('nowPlayingEnabled', v),
+                ),
+                showChevron: false,
+              ),
+            if (widget.weatherMapsCompass != null)
+              IosListTile(
+                title: s.weatherMapsCompass,
+                icon: CupertinoIcons.location_fill,
+                iconBackgroundColor: IosColors.systemBlue,
+                trailing: CupertinoSwitch(
+                  value: widget.weatherMapsCompass!,
+                  activeTrackColor: IosColors.systemGreen,
+                  onChanged: _busyKeys.contains('weatherMapsCompass')
+                      ? null
+                      : (v) => _toggle('weatherMapsCompass', v),
+                ),
+                showChevron: false,
+              ),
+          ],
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(32, 0, 32, 10),
+            child: Text(
+              _error!,
+              style: const TextStyle(
+                color: IosColors.systemRed,
+                fontSize: 13,
+                height: 1.35,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

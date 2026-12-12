@@ -105,7 +105,7 @@ abstract class AppLocalizations {
   /// No description provided for @notificationImages.
   ///
   /// In en, this message translates to:
-  /// **'Notification images'**
+  /// **'Include Images & Stickers'**
   String get notificationImages;
 
   /// No description provided for @nowPlayingEnabled.
@@ -3182,7 +3182,7 @@ abstract class AppLocalizations {
   /// No description provided for @notificationAppDiscovery.
   ///
   /// In en, this message translates to:
-  /// **'Apps appear here after posting a notification. Forwarding is enabled by default; turn off any app you do not want on your watch.'**
+  /// **'Installed Android apps appear here immediately, with recently notified apps highlighted. Tap any app to customize alerts, grouping, or sound.'**
   String get notificationAppDiscovery;
 
   /// No description provided for @notificationNoApps.
@@ -5242,6 +5242,378 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count} flights'**
   String healthWorkoutFlights(int count);
+
+  /// No description provided for @notificationWatchSettingsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Settings'**
+  String get notificationWatchSettingsSection;
+
+  /// No description provided for @notificationWatchSettingsFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced natively with your Apple Watch.'**
+  String get notificationWatchSettingsFooter;
+
+  /// No description provided for @notificationIndicatorDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show a red dot at the top of the watch face for unread notifications.'**
+  String get notificationIndicatorDescription;
+
+  /// No description provided for @notificationShowSummaryWhenLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Summary When Locked'**
+  String get notificationShowSummaryWhenLocked;
+
+  /// No description provided for @notificationShowSummaryWhenLockedDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show brief notification summaries while your Apple Watch is locked.'**
+  String get notificationShowSummaryWhenLockedDescription;
+
+  /// No description provided for @notificationTapToShowFull.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap to Show Full Notification'**
+  String get notificationTapToShowFull;
+
+  /// No description provided for @notificationTapToShowFullDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide notification details until you tap the alert on your watch.'**
+  String get notificationTapToShowFullDescription;
+
+  /// No description provided for @notificationCoverToMuteDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Rest your palm on the watch display to silence alerts.'**
+  String get notificationCoverToMuteDescription;
+
+  /// No description provided for @notificationForwardingSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone Forwarding'**
+  String get notificationForwardingSection;
+
+  /// No description provided for @notificationWhenPhoneUnlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'When Phone Is Unlocked'**
+  String get notificationWhenPhoneUnlocked;
+
+  /// No description provided for @notificationScreenOnAlways.
+  ///
+  /// In en, this message translates to:
+  /// **'Always'**
+  String get notificationScreenOnAlways;
+
+  /// No description provided for @notificationScreenOnQuietly.
+  ///
+  /// In en, this message translates to:
+  /// **'Quietly'**
+  String get notificationScreenOnQuietly;
+
+  /// No description provided for @notificationScreenOnSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip'**
+  String get notificationScreenOnSkip;
+
+  /// No description provided for @notificationScreenOnAlwaysDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Alert on your watch even while you are using your phone.'**
+  String get notificationScreenOnAlwaysDescription;
+
+  /// No description provided for @notificationScreenOnQuietlyDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Deliver silently to Notification Center on your watch while using your phone.'**
+  String get notificationScreenOnQuietlyDescription;
+
+  /// No description provided for @notificationScreenOnSkipDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Do not forward new alerts while your phone screen is unlocked.'**
+  String get notificationScreenOnSkipDescription;
+
+  /// No description provided for @notificationMirrorDnd.
+  ///
+  /// In en, this message translates to:
+  /// **'Mirror Android Do Not Disturb'**
+  String get notificationMirrorDnd;
+
+  /// No description provided for @notificationMirrorDndDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Suppress Watch alerts while Do Not Disturb is active on your phone.'**
+  String get notificationMirrorDndDescription;
+
+  /// No description provided for @notificationFilterQuietOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Quiet & Off'**
+  String get notificationFilterQuietOff;
+
+  /// No description provided for @notificationEnableAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable All'**
+  String get notificationEnableAll;
+
+  /// No description provided for @notificationDisableAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable All'**
+  String get notificationDisableAll;
+
+  /// No description provided for @notificationSummaryCounts.
+  ///
+  /// In en, this message translates to:
+  /// **'{blocked} off · {quiet} quiet'**
+  String notificationSummaryCounts(int blocked, int quiet);
+
+  /// No description provided for @notificationAppStatusOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get notificationAppStatusOff;
+
+  /// No description provided for @notificationAppStatusQuiet.
+  ///
+  /// In en, this message translates to:
+  /// **'Deliver Quietly'**
+  String get notificationAppStatusQuiet;
+
+  /// No description provided for @notificationAppStatusRecent.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent'**
+  String get notificationAppStatusRecent;
+
+  /// No description provided for @notificationAppAlertDelivery.
+  ///
+  /// In en, this message translates to:
+  /// **'Alert Delivery'**
+  String get notificationAppAlertDelivery;
+
+  /// No description provided for @notificationAppAllowNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Notifications'**
+  String get notificationAppAllowNotifications;
+
+  /// No description provided for @notificationAppDeliverQuietly.
+  ///
+  /// In en, this message translates to:
+  /// **'Deliver Quietly'**
+  String get notificationAppDeliverQuietly;
+
+  /// No description provided for @notificationAppNotificationsOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Notifications Off'**
+  String get notificationAppNotificationsOff;
+
+  /// No description provided for @notificationGroupingSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Notification Grouping'**
+  String get notificationGroupingSection;
+
+  /// No description provided for @notificationGroupingAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically'**
+  String get notificationGroupingAuto;
+
+  /// No description provided for @notificationGroupingByApp.
+  ///
+  /// In en, this message translates to:
+  /// **'By App'**
+  String get notificationGroupingByApp;
+
+  /// No description provided for @notificationGroupingOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get notificationGroupingOff;
+
+  /// No description provided for @notificationSoundSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Sound'**
+  String get notificationSoundSection;
+
+  /// No description provided for @notificationSoundOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Sound Off'**
+  String get notificationSoundOff;
+
+  /// No description provided for @notificationTestSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Test & Diagnostics'**
+  String get notificationTestSection;
+
+  /// No description provided for @notificationCustomizeTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Customize Test Message'**
+  String get notificationCustomizeTest;
+
+  /// No description provided for @notificationTestTitlePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Title (optional)'**
+  String get notificationTestTitlePlaceholder;
+
+  /// No description provided for @notificationTestMessagePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Message (optional)'**
+  String get notificationTestMessagePlaceholder;
+
+  /// No description provided for @notificationTestDeliveredTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delivered to Apple Watch'**
+  String get notificationTestDeliveredTitle;
+
+  /// No description provided for @notificationTestWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for Apple Watch confirmation…'**
+  String get notificationTestWaiting;
+
+  /// No description provided for @notificationTestTimedOutTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No Confirmation Received'**
+  String get notificationTestTimedOutTitle;
+
+  /// No description provided for @notificationTestTimedOutDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'The alert was queued, but your Apple Watch did not acknowledge it within 15 seconds.'**
+  String get notificationTestTimedOutDetails;
+
+  /// No description provided for @notificationDeliveryDiagnostics.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent Delivery Diagnostics'**
+  String get notificationDeliveryDiagnostics;
+
+  /// No description provided for @notificationDiagnosticsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No recent delivery events recorded yet.'**
+  String get notificationDiagnosticsEmpty;
+
+  /// No description provided for @notificationDiagnosticsPrivacyNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Only package IDs, timestamps, and status codes are recorded — never notification text.'**
+  String get notificationDiagnosticsPrivacyNote;
+
+  /// No description provided for @notificationLastWatchAlertPlayed.
+  ///
+  /// In en, this message translates to:
+  /// **'Last Watch alert: Played'**
+  String get notificationLastWatchAlertPlayed;
+
+  /// No description provided for @notificationLastWatchAlertSuppressed.
+  ///
+  /// In en, this message translates to:
+  /// **'Last Watch alert: Delivered quietly'**
+  String get notificationLastWatchAlertSuppressed;
+
+  /// No description provided for @notificationLastWatchAlertNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No Watch alert telemetry recorded yet'**
+  String get notificationLastWatchAlertNone;
+
+  /// No description provided for @notificationDiagQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Queued'**
+  String get notificationDiagQueued;
+
+  /// No description provided for @notificationDiagAppAck.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Acknowledged'**
+  String get notificationDiagAppAck;
+
+  /// No description provided for @notificationDiagLightsPlayed.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Alerted'**
+  String get notificationDiagLightsPlayed;
+
+  /// No description provided for @notificationDiagLightsSuppressed.
+  ///
+  /// In en, this message translates to:
+  /// **'Delivered Quietly'**
+  String get notificationDiagLightsSuppressed;
+
+  /// No description provided for @notificationDiagFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Delivery Failed'**
+  String get notificationDiagFailed;
+
+  /// No description provided for @notificationDiagExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Delivery Expired'**
+  String get notificationDiagExpired;
+
+  /// No description provided for @notificationDiagRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Rejected'**
+  String get notificationDiagRejected;
+
+  /// No description provided for @notificationDiagDismissed.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismissed on Watch'**
+  String get notificationDiagDismissed;
+
+  /// No description provided for @notificationDiagReplied.
+  ///
+  /// In en, this message translates to:
+  /// **'Replied from Watch'**
+  String get notificationDiagReplied;
+
+  /// No description provided for @notificationDiagAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Action from Watch'**
+  String get notificationDiagAction;
+
+  /// No description provided for @notificationDiagSnoozed.
+  ///
+  /// In en, this message translates to:
+  /// **'Snoozed on Watch'**
+  String get notificationDiagSnoozed;
+
+  /// No description provided for @companionServicesSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Media & Services'**
+  String get companionServicesSection;
+
+  /// No description provided for @companionServicesFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Control media playback and live companion feeds mirrored to your Apple Watch.'**
+  String get companionServicesFooter;
 }
 
 class _AppLocalizationsDelegate

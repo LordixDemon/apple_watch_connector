@@ -563,6 +563,14 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           return {'status': 'REJECTED'};
         }
         request = {'method': 'confirmSetup'};
+      case 'setNotificationRelay':
+      case 'listNotificationApps':
+      case 'getNotificationAppIcons':
+      case 'notificationDiagnostics':
+      case 'retryPendingNotifications':
+      case 'sendNotification':
+        // Desktop notification relay is implemented in a dedicated desktop phase.
+        return {'status': 'UNSUPPORTED_OPERATION'};
       default:
         return {'status': 'UNSUPPORTED_OPERATION'};
     }

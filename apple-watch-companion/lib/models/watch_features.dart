@@ -65,6 +65,9 @@ final class WatchFeatures {
     'stopPhonePing' || 'requestPhoneFlashPermission' => 'phoneFind',
     'sendNotification' ||
     'setNotificationRelay' ||
+    'listNotificationApps' ||
+    'getNotificationAppIcons' ||
+    'notificationDiagnostics' ||
     'retryPendingNotifications' ||
     'requestNotificationAccess' => 'notificationRelay',
     'getCallsStatus' ||

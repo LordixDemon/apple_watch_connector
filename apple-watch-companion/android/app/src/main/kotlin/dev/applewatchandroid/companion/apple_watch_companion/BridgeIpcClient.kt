@@ -89,19 +89,7 @@ internal class BridgeIpcClient(private val context: Context,
                     return
                 }
                 if (status == "OBSERVED") { observedState = BridgeStateProjection.from(data); emitState(); return }
-                finishPending(id)?.success(buildMap<String, Any?> {
-                    put("requestId", id); put("status", status); put("faceId", data.getString("faceId"))
-                    put("archive", data.getByteArray("archive")); put("uploadId", data.getString("uploadId"))
-                    put("sha256", data.getString("sha256"))
-                    for (key in listOf("featureStatus", "receivingNumber")) {
-                        data.getString(key)?.let { put(key, it) }
-                    }
-                    for (key in listOf("callsEnabled", "callsAvailable", "callPhoneGranted", "contactsEnabled",
-                            "callHistoryEnabled", "smsEnabled", "smsSendEnabled", "smsSendPermission")) {
-                        if (data.containsKey(key)) put(key, data.getBoolean(key))
-                    }
-                    for (key in listOf("total", "offset")) if (data.containsKey(key)) put(key, data.getInt(key))
-                })
+                finishPending(id)?.success(BridgeStateProjection.fromResponse(id, status, data))
                 if (status != "SUBSCRIBED") onEvent(mapOf(
                     "type" to "operation", "data" to mapOf("requestId" to id, "status" to status)))
             }

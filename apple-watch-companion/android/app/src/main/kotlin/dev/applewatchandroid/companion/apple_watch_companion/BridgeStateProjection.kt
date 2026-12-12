@@ -3,8 +3,46 @@ package dev.applewatchandroid.companion.apple_watch_companion
 import android.os.Build
 import android.os.Bundle
 
+internal interface KeyValueSource {
+    fun containsKey(key: String): Boolean
+    fun getBoolean(key: String, defaultValue: Boolean = false): Boolean
+    fun getInt(key: String): Int
+    fun getLong(key: String): Long
+    fun getDouble(key: String): Double
+    fun getString(key: String): String?
+    fun getByteArray(key: String): ByteArray?
+    fun getIntArray(key: String): IntArray?
+    fun getStringArray(key: String): Array<String>?
+    fun getStringArrayList(key: String): List<String>?
+    fun getSource(key: String): KeyValueSource?
+    fun getSourceList(key: String): List<KeyValueSource>?
+    fun keySet(): Set<String>
+}
+
+internal class AndroidBundleSource(private val bundle: Bundle) : KeyValueSource {
+    override fun containsKey(key: String): Boolean = bundle.containsKey(key)
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean = bundle.getBoolean(key, defaultValue)
+    override fun getInt(key: String): Int = bundle.getInt(key)
+    override fun getLong(key: String): Long = bundle.getLong(key)
+    override fun getDouble(key: String): Double = bundle.getDouble(key)
+    override fun getString(key: String): String? = bundle.getString(key)
+    override fun getByteArray(key: String): ByteArray? = bundle.getByteArray(key)
+    override fun getIntArray(key: String): IntArray? = bundle.getIntArray(key)
+    override fun getStringArray(key: String): Array<String>? = bundle.getStringArray(key)
+    override fun getStringArrayList(key: String): List<String>? = bundle.getStringArrayList(key)
+    override fun getSource(key: String): KeyValueSource? = bundle.getBundle(key)?.let(::AndroidBundleSource)
+    override fun getSourceList(key: String): List<KeyValueSource>? =
+        BridgeStateProjection.getBundleList(bundle, key)?.map(::AndroidBundleSource)
+    override fun keySet(): Set<String> = bundle.keySet()
+}
+
 /** Bundle projection retains native presence and observation timestamps. */
 internal object BridgeStateProjection {
+    internal const val MAX_NOTIFICATION_APPS = 1024
+    internal const val MAX_ICON_BATCH_PACKAGES = 32
+    internal const val MAX_COMPANION_ICON_BYTES = 8 * 1024
+    internal const val MAX_DIAGNOSTIC_ENTRIES = 200
+
     internal fun getBundleList(data: Bundle, key: String): ArrayList<Bundle>? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             data.getParcelableArrayList(key, Bundle::class.java)
@@ -13,7 +51,13 @@ internal object BridgeStateProjection {
             data.getParcelableArrayList(key)
         }
 
-    fun from(data: Bundle): Map<String, Any> = buildMap {
+    fun from(data: Bundle): Map<String, Any> =
+        fromSource(AndroidBundleSource(data), NativeFaceIpcProjection.from(data))
+
+    internal fun fromSource(
+        data: KeyValueSource,
+        nativeFaces: Map<String, Any> = emptyMap(),
+    ): Map<String, Any> = buildMap {
         put("connected", data.getBoolean("connected", false))
         put("bridgeAvailable", true)
         put("features", mapOf(
@@ -24,16 +68,39 @@ internal object BridgeStateProjection {
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
         put("wifiAvailable", true)
-        for (key in listOf("notificationAccessGranted", "notificationListenerConnected",
-                "notificationRelayEnabled", "notificationRelayReady", "nowPlayingEnabled", "notificationImages", "weatherMapsCompass", "notificationOnlyWhenScreenOff")) {
+        for (key in listOf(
+            "notificationAccessGranted",
+            "notificationListenerConnected",
+            "notificationRelayEnabled",
+            "notificationRelayReady",
+            "nowPlayingEnabled",
+            "notificationImages",
+            "weatherMapsCompass",
+            "notificationOnlyWhenScreenOff",
+            "notificationMirrorDnd",
+            "watchNotificationIndicator",
+            "watchShowSummaryWhenLocked",
+            "watchTapToShowFullNotification",
+            "watchCoverToMute",
+            "lastLightsPlayed",
+        )) {
             if (data.containsKey(key)) put(key, data.getBoolean(key))
         }
-        if (data.containsKey("notificationPendingCount")) put("notificationPendingCount", data.getInt("notificationPendingCount"))
-        val notificationApps = getBundleList(data, "notificationApps")
-        if (notificationApps != null && notificationApps.size <= 1024) {
-            put("notificationApps", notificationApps.map { row -> mapOf(
-                "packageName" to row.getString("packageName"), "name" to row.getString("name"),
-                "enabled" to row.getBoolean("enabled"), "observed" to row.getBoolean("observed", true)) })
+        for (key in listOf(
+            "notificationPendingCount",
+            "notificationScreenOnMode",
+            "notificationBlockedCount",
+            "notificationQuietCount",
+        )) {
+            if (data.containsKey(key)) put(key, data.getInt(key))
+        }
+        for (key in listOf("notificationCatalogRevision", "lastLightsObservedMs")) {
+            if (data.containsKey(key)) put(key, data.getLong(key))
+        }
+        // Backward compatibility if connected to an older Bridge APK that still bundles notificationApps.
+        val notificationApps = data.getSourceList("notificationApps")
+        if (notificationApps != null && notificationApps.size <= MAX_NOTIFICATION_APPS) {
+            put("notificationApps", projectNotificationApps(notificationApps))
         }
         data.getString("deviceName")?.let { put("deviceName", it) }
         for (key in listOf("pairId", "pairState", "productType", "buildVersion", "connectionStatus",
@@ -49,7 +116,7 @@ internal object BridgeStateProjection {
         data.getIntArray("supportedStrategies")?.let { put("supportedStrategies", it.toList()) }
         if (data.containsKey("activationChallengeId")) put("activationChallengeId", data.getInt("activationChallengeId"))
         data.getStringArray("activationFields")?.let { put("activationFields", it.toList()) }
-        val candidates = getBundleList(data, "discoveredWatches") ?: arrayListOf()
+        val candidates = data.getSourceList("discoveredWatches") ?: emptyList()
         put("discoveredWatches", candidates.map { row -> buildMap<String, Any?> {
             put("token", row.getString("token"))
             put("productType", row.getString("productType"))
@@ -83,7 +150,7 @@ internal object BridgeStateProjection {
                 "numberOfApps", "numberOfSongs", "numberOfPhotos", "purgeableSpaceBytes", "userDeletableSpaceBytes")) {
             if (data.containsKey(key)) put(key, data.getLong(key))
         }
-        putAll(NativeFaceIpcProjection.from(data))
+        putAll(nativeFaces)
         for (key in listOf("monogramPreferencePair", "monogramPreferenceEpoch", "monogramPreferenceText")) {
             data.getString(key)?.let { put(key, it) }
         }
@@ -165,4 +232,101 @@ internal object BridgeStateProjection {
         }
     }
 
+    internal fun projectNotificationApps(rows: List<KeyValueSource>): List<Map<String, Any?>> =
+        rows.take(MAX_NOTIFICATION_APPS).map { row ->
+            buildMap {
+                put("packageName", row.getString("packageName"))
+                val name = row.getString("name") ?: row.getString("label")
+                put("name", name)
+                row.getString("label")?.let { put("label", it) }
+                put("enabled", row.getBoolean("enabled"))
+                put("observed", row.getBoolean("observed", true))
+                if (row.containsKey("alertLevel")) put("alertLevel", row.getInt("alertLevel"))
+                if (row.containsKey("grouping")) put("grouping", row.getInt("grouping"))
+                if (row.containsKey("soundEnabled")) put("soundEnabled", row.getBoolean("soundEnabled", true))
+            }
+        }
+
+    internal fun projectNotificationIcons(icons: KeyValueSource): Map<String, ByteArray> = buildMap {
+        for (pkg in icons.keySet()) {
+            if (size >= MAX_ICON_BATCH_PACKAGES) break
+            val bytes = icons.getByteArray(pkg) ?: continue
+            if (bytes.isNotEmpty() && bytes.size <= MAX_COMPANION_ICON_BYTES) {
+                put(pkg, bytes)
+            }
+        }
+    }
+
+    internal fun projectNotificationDiagnostics(rows: List<KeyValueSource>): List<Map<String, Any?>> =
+        rows.take(MAX_DIAGNOSTIC_ENTRIES).map { row ->
+            mapOf(
+                "timestampMs" to row.getLong("timestampMs"),
+                "sectionId" to row.getString("sectionId"),
+                "kind" to row.getString("kind"),
+                "detailCode" to row.getString("detailCode"),
+            )
+        }
+
+    fun fromResponse(id: String, status: String, data: Bundle): Map<String, Any?> =
+        fromResponseSource(id, status, AndroidBundleSource(data))
+
+    internal fun fromResponseSource(id: String, status: String, data: KeyValueSource): Map<String, Any?> =
+        buildMap {
+            put("requestId", id)
+            put("status", status)
+            put("faceId", data.getString("faceId"))
+            put("archive", data.getByteArray("archive"))
+            put("uploadId", data.getString("uploadId"))
+            put("sha256", data.getString("sha256"))
+            for (key in listOf("featureStatus", "receivingNumber", "setting", "packageName")) {
+                data.getString(key)?.let { put(key, it) }
+            }
+            for (key in listOf(
+                "callsEnabled",
+                "callsAvailable",
+                "callPhoneGranted",
+                "contactsEnabled",
+                "callHistoryEnabled",
+                "smsEnabled",
+                "smsSendEnabled",
+                "smsSendPermission",
+                "capped",
+                "stored",
+                "watchQueued",
+                "enabled",
+                "soundEnabled",
+                "lastLightsPlayed",
+            )) {
+                if (data.containsKey(key)) put(key, data.getBoolean(key))
+            }
+            for (key in listOf(
+                "total",
+                "offset",
+                "blockedCount",
+                "quietCount",
+                "requestedCount",
+                "returnedCount",
+                "updatedCount",
+                "alertLevel",
+                "grouping",
+            )) {
+                if (data.containsKey(key)) put(key, data.getInt(key))
+            }
+            for (key in listOf("catalogRevision", "lastLightsObservedMs")) {
+                if (data.containsKey(key)) put(key, data.getLong(key))
+            }
+            data.getSourceList("apps")?.let { rows ->
+                if (rows.size <= MAX_NOTIFICATION_APPS) {
+                    put("apps", projectNotificationApps(rows))
+                }
+            }
+            data.getSource("icons")?.let { icons ->
+                put("icons", projectNotificationIcons(icons))
+            }
+            data.getSourceList("entries")?.let { entries ->
+                if (entries.size <= MAX_DIAGNOSTIC_ENTRIES) {
+                    put("entries", projectNotificationDiagnostics(entries))
+                }
+            }
+        }
 }

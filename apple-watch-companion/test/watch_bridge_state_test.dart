@@ -31,7 +31,7 @@ void main() {
         channel,
         (_) async => {'status': 'APP_ACK_RECEIVED'},
       );
-      expect(await bridge.syncSettings({}), isFalse);
+      expect(await bridge.unpairWatch(), isFalse);
       messenger.setMockMethodCallHandler(
         channel,
         (_) async => throw PlatformException(code: 'UNAVAILABLE'),

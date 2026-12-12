@@ -9,7 +9,7 @@ class AppLocalizationsRu extends AppLocalizations {
   AppLocalizationsRu([String locale = 'ru']) : super(locale);
 
   @override
-  String get notificationImages => 'Изображения в уведомлениях';
+  String get notificationImages => 'Изображения и стикеры';
 
   @override
   String get nowPlayingEnabled => 'Управление воспроизведением';
@@ -1727,7 +1727,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get notificationAppDiscovery =>
-      'Приложения появляются здесь после первого уведомления. Пересылка включена по умолчанию; отключите лишние приложения.';
+      'Установленные приложения Android отображаются сразу, а недавно присылавшие уведомления выделены отдельно. Нажмите на приложение для настройки доставки, группировки и звука.';
 
   @override
   String get notificationNoApps => 'Приложения ещё не зафиксированы';
@@ -2853,4 +2853,210 @@ class AppLocalizationsRu extends AppLocalizations {
   String healthWorkoutFlights(int count) {
     return '$count прол.';
   }
+
+  @override
+  String get notificationWatchSettingsSection => 'Настройки часов';
+
+  @override
+  String get notificationWatchSettingsFooter =>
+      'Синхронизируется напрямую с Apple Watch.';
+
+  @override
+  String get notificationIndicatorDescription =>
+      'Показывать красную точку вверху циферблата при непрочитанных уведомлениях.';
+
+  @override
+  String get notificationShowSummaryWhenLocked =>
+      'Сводка на заблокированном экране';
+
+  @override
+  String get notificationShowSummaryWhenLockedDescription =>
+      'Показывать краткую сводку уведомлений, когда часы заблокированы.';
+
+  @override
+  String get notificationTapToShowFull => 'Нажатие для полного текста';
+
+  @override
+  String get notificationTapToShowFullDescription =>
+      'Скрывать подробности уведомления до нажатия на экране часов.';
+
+  @override
+  String get notificationCoverToMuteDescription =>
+      'Накройте экран часов ладонью, чтобы приглушить уведомление.';
+
+  @override
+  String get notificationForwardingSection => 'Пересылка с телефона';
+
+  @override
+  String get notificationWhenPhoneUnlocked => 'Когда телефон разблокирован';
+
+  @override
+  String get notificationScreenOnAlways => 'Всегда';
+
+  @override
+  String get notificationScreenOnQuietly => 'Тихо';
+
+  @override
+  String get notificationScreenOnSkip => 'Не слать';
+
+  @override
+  String get notificationScreenOnAlwaysDescription =>
+      'Оповещать на часах, даже когда экран телефона разблокирован.';
+
+  @override
+  String get notificationScreenOnQuietlyDescription =>
+      'Доставлять без звука в Центр уведомлений часов, пока телефон разблокирован.';
+
+  @override
+  String get notificationScreenOnSkipDescription =>
+      'Не пересылать новые уведомления, пока экран телефона разблокирован.';
+
+  @override
+  String get notificationMirrorDnd => 'Зеркалировать «Не беспокоить»';
+
+  @override
+  String get notificationMirrorDndDescription =>
+      'Не тревожить на часах, пока на телефоне включён режим «Не беспокоить».';
+
+  @override
+  String get notificationFilterQuietOff => 'Тихие и выкл.';
+
+  @override
+  String get notificationEnableAll => 'Включить все';
+
+  @override
+  String get notificationDisableAll => 'Отключить все';
+
+  @override
+  String notificationSummaryCounts(int blocked, int quiet) {
+    return '$blocked выкл. · $quiet тихо';
+  }
+
+  @override
+  String get notificationAppStatusOff => 'Выкл.';
+
+  @override
+  String get notificationAppStatusQuiet => 'Доставлять тихо';
+
+  @override
+  String get notificationAppStatusRecent => 'Недавнее';
+
+  @override
+  String get notificationAppAlertDelivery => 'Доставка оповещений';
+
+  @override
+  String get notificationAppAllowNotifications => 'Разрешить уведомления';
+
+  @override
+  String get notificationAppDeliverQuietly => 'Доставлять тихо';
+
+  @override
+  String get notificationAppNotificationsOff => 'Уведомления выкл.';
+
+  @override
+  String get notificationGroupingSection => 'Группировка уведомлений';
+
+  @override
+  String get notificationGroupingAuto => 'Автоматически';
+
+  @override
+  String get notificationGroupingByApp => 'По приложению';
+
+  @override
+  String get notificationGroupingOff => 'Выкл.';
+
+  @override
+  String get notificationSoundSection => 'Звук';
+
+  @override
+  String get notificationSoundOff => 'Без звука';
+
+  @override
+  String get notificationTestSection => 'Тест и диагностика';
+
+  @override
+  String get notificationCustomizeTest => 'Свой текст теста';
+
+  @override
+  String get notificationTestTitlePlaceholder => 'Заголовок (необязательно)';
+
+  @override
+  String get notificationTestMessagePlaceholder =>
+      'Текст сообщения (необязательно)';
+
+  @override
+  String get notificationTestDeliveredTitle => 'Доставлено на Apple Watch';
+
+  @override
+  String get notificationTestWaiting =>
+      'Ожидание подтверждения от Apple Watch…';
+
+  @override
+  String get notificationTestTimedOutTitle => 'Подтверждение не получено';
+
+  @override
+  String get notificationTestTimedOutDetails =>
+      'Уведомление поставлено в очередь, но Apple Watch не подтвердили получение за 15 секунд.';
+
+  @override
+  String get notificationDeliveryDiagnostics => 'Диагностика доставок';
+
+  @override
+  String get notificationDiagnosticsEmpty =>
+      'Недавних событий доставки пока нет.';
+
+  @override
+  String get notificationDiagnosticsPrivacyNote =>
+      'Хранятся только идентификаторы пакетов, время и коды статусов — без текста уведомлений.';
+
+  @override
+  String get notificationLastWatchAlertPlayed =>
+      'Последний сигнал часов: сработал';
+
+  @override
+  String get notificationLastWatchAlertSuppressed =>
+      'Последний сигнал часов: без звука';
+
+  @override
+  String get notificationLastWatchAlertNone => 'Нет данных о сигналах часов';
+
+  @override
+  String get notificationDiagQueued => 'В очереди';
+
+  @override
+  String get notificationDiagAppAck => 'Часы подтвердили';
+
+  @override
+  String get notificationDiagLightsPlayed => 'Сигнал на часах';
+
+  @override
+  String get notificationDiagLightsSuppressed => 'Доставлено тихо';
+
+  @override
+  String get notificationDiagFailed => 'Ошибка доставки';
+
+  @override
+  String get notificationDiagExpired => 'Время доставки истекло';
+
+  @override
+  String get notificationDiagRejected => 'Отклонено';
+
+  @override
+  String get notificationDiagDismissed => 'Закрыто на часах';
+
+  @override
+  String get notificationDiagReplied => 'Ответ с часов';
+
+  @override
+  String get notificationDiagAction => 'Действие с часов';
+
+  @override
+  String get notificationDiagSnoozed => 'Отложено на часах';
+
+  @override
+  String get companionServicesSection => 'Медиа и сервисы';
+
+  @override
+  String get companionServicesFooter =>
+      'Управление воспроизведением медиа и вспомогательными сервисами, синхронизируемыми с Apple Watch.';
 }

@@ -662,7 +662,10 @@ void main() {
             find.byType(CupertinoPageScaffold).first,
           );
           for (var i = 0; i < 8; i++) {
-            await provider.updateSettings(provider.settings);
+            events.add({
+              'type': 'connection',
+              'data': {...report, 'batteryLevel': 70 + i},
+            });
             await tester.pump();
             expect(
               identical(

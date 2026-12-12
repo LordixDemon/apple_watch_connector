@@ -35,8 +35,6 @@ class WatchBridgeService with BridgeCommands {
       _observationsController.stream;
   final StreamController<HealthMetrics> _healthStreamController =
       StreamController<HealthMetrics>.broadcast();
-  final StreamController<Map<String, dynamic>> _notificationActionController =
-      StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<Map<String, dynamic>> _operationStatusController =
       StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<PhoneFindState> _phoneFindController =
@@ -105,8 +103,6 @@ class WatchBridgeService with BridgeCommands {
 
   Stream<WatchDevice> get deviceStream => _deviceStreamController.stream;
   Stream<HealthMetrics> get healthStream => _healthStreamController.stream;
-  Stream<Map<String, dynamic>> get notificationActionStream =>
-      _notificationActionController.stream;
   Stream<Map<String, dynamic>> get operationStatusStream =>
       _operationStatusController.stream;
   Stream<PhoneFindState> get phoneFindStateStream =>
@@ -137,10 +133,6 @@ class WatchBridgeService with BridgeCommands {
                 HealthMetrics.isCompleteObservation(data)) {
               _healthStreamController.add(
                 HealthMetrics.fromMap(Map<String, dynamic>.from(data)),
-              );
-            } else if (type == 'notificationAction' && data is Map) {
-              _notificationActionController.add(
-                Map<String, dynamic>.from(data),
               );
             } else if (type == 'operation' && data is Map) {
               _operationStatusController.add(Map<String, dynamic>.from(data));
@@ -230,7 +222,6 @@ class WatchBridgeService with BridgeCommands {
     _pigmentPreferencesController.close();
     _faceCollectionController.close();
     _healthStreamController.close();
-    _notificationActionController.close();
     _operationStatusController.close();
     _phoneFindController.close();
     _callRelayController.close();

@@ -9,7 +9,7 @@ class AppLocalizationsKo extends AppLocalizations {
   AppLocalizationsKo([String locale = 'ko']) : super(locale);
 
   @override
-  String get notificationImages => '알림 이미지';
+  String get notificationImages => '이미지 및 스티커 포함';
 
   @override
   String get nowPlayingEnabled => '지금 재생 중 제어';
@@ -1675,7 +1675,7 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get notificationAppDiscovery =>
-      '앱이 알림을 보내면 여기에 표시됩니다. 전달은 기본적으로 활성화되어 있으며, 워치에서 받지 않을 앱은 끌 수 있습니다.';
+      '설치된 Android 앱이 즉시 표시되며 최근 알림을 보낸 앱이 강조됩니다. 앱을 탭하여 알림 방식, 그룹화 및 사운드를 맞춤 설정하세요.';
 
   @override
   String get notificationNoApps => '아직 감지된 앱이 없습니다';
@@ -2778,4 +2778,203 @@ class AppLocalizationsKo extends AppLocalizations {
   String healthWorkoutFlights(int count) {
     return '$count층';
   }
+
+  @override
+  String get notificationWatchSettingsSection => '시계 설정';
+
+  @override
+  String get notificationWatchSettingsFooter => 'Apple Watch와 기본 설정으로 동기화됩니다.';
+
+  @override
+  String get notificationIndicatorDescription =>
+      '읽지 않은 알림이 있을 때 시계 페이스 상단에 빨간 점을 표시합니다.';
+
+  @override
+  String get notificationShowSummaryWhenLocked => '잠겨 있을 때 요약 보기';
+
+  @override
+  String get notificationShowSummaryWhenLockedDescription =>
+      'Apple Watch가 잠겨 있을 때 간단한 알림 요약을 표시합니다.';
+
+  @override
+  String get notificationTapToShowFull => '탭하여 전체 알림 보기';
+
+  @override
+  String get notificationTapToShowFullDescription =>
+      '시계에서 알림을 탭할 때까지 세부 내용을 가립니다.';
+
+  @override
+  String get notificationCoverToMuteDescription =>
+      '손바닥으로 시계 화면을 덮어 알림 소리를 끕니다.';
+
+  @override
+  String get notificationForwardingSection => '휴대폰 전달';
+
+  @override
+  String get notificationWhenPhoneUnlocked => '휴대폰 잠금 해제 시';
+
+  @override
+  String get notificationScreenOnAlways => '항상';
+
+  @override
+  String get notificationScreenOnQuietly => '조용히';
+
+  @override
+  String get notificationScreenOnSkip => '건너뛰기';
+
+  @override
+  String get notificationScreenOnAlwaysDescription =>
+      '휴대폰을 사용 중일 때도 시계로 알림을 보냅니다.';
+
+  @override
+  String get notificationScreenOnQuietlyDescription =>
+      '휴대폰 사용 중에는 시계 알림 센터로 소리 없이 전달합니다.';
+
+  @override
+  String get notificationScreenOnSkipDescription =>
+      '휴대폰 화면이 잠금 해제된 동안 새 알림을 전달하지 않습니다.';
+
+  @override
+  String get notificationMirrorDnd => 'Android 방해 금지 모드 미러링';
+
+  @override
+  String get notificationMirrorDndDescription =>
+      '휴대폰에서 방해 금지 모드가 켜져 있을 때 시계 알림을 억제합니다.';
+
+  @override
+  String get notificationFilterQuietOff => '조용히 및 끔';
+
+  @override
+  String get notificationEnableAll => '모두 켜기';
+
+  @override
+  String get notificationDisableAll => '모두 끄기';
+
+  @override
+  String notificationSummaryCounts(int blocked, int quiet) {
+    return '끔 $blocked · 조용히 $quiet';
+  }
+
+  @override
+  String get notificationAppStatusOff => '끔';
+
+  @override
+  String get notificationAppStatusQuiet => '조용히 전달';
+
+  @override
+  String get notificationAppStatusRecent => '최근';
+
+  @override
+  String get notificationAppAlertDelivery => '알림 전달';
+
+  @override
+  String get notificationAppAllowNotifications => '알림 허용';
+
+  @override
+  String get notificationAppDeliverQuietly => '조용히 전달';
+
+  @override
+  String get notificationAppNotificationsOff => '알림 끄기';
+
+  @override
+  String get notificationGroupingSection => '알림 그룹화';
+
+  @override
+  String get notificationGroupingAuto => '자동';
+
+  @override
+  String get notificationGroupingByApp => '앱별';
+
+  @override
+  String get notificationGroupingOff => '끔';
+
+  @override
+  String get notificationSoundSection => '사운드';
+
+  @override
+  String get notificationSoundOff => '소리 끔';
+
+  @override
+  String get notificationTestSection => '테스트 및 진단';
+
+  @override
+  String get notificationCustomizeTest => '테스트 메시지 사용자화';
+
+  @override
+  String get notificationTestTitlePlaceholder => '제목 (선택 사항)';
+
+  @override
+  String get notificationTestMessagePlaceholder => '메시지 (선택 사항)';
+
+  @override
+  String get notificationTestDeliveredTitle => 'Apple Watch에 전달됨';
+
+  @override
+  String get notificationTestWaiting => 'Apple Watch 확인을 기다리는 중…';
+
+  @override
+  String get notificationTestTimedOutTitle => '확인 응답 없음';
+
+  @override
+  String get notificationTestTimedOutDetails =>
+      '알림이 대기열에 추가되었지만 Apple Watch가 15초 이내에 응답하지 않았습니다.';
+
+  @override
+  String get notificationDeliveryDiagnostics => '최근 전달 진단';
+
+  @override
+  String get notificationDiagnosticsEmpty => '최근 기록된 전달 이벤트가 없습니다.';
+
+  @override
+  String get notificationDiagnosticsPrivacyNote =>
+      '패키지 ID, 타임스탬프 및 상태 코드만 기록되며 알림 텍스트는 저장되지 않습니다.';
+
+  @override
+  String get notificationLastWatchAlertPlayed => '마지막 시계 알림: 재생됨';
+
+  @override
+  String get notificationLastWatchAlertSuppressed => '마지막 시계 알림: 조용히 전달됨';
+
+  @override
+  String get notificationLastWatchAlertNone => '기록된 시계 알림 텔레메트리가 없습니다';
+
+  @override
+  String get notificationDiagQueued => '대기 중';
+
+  @override
+  String get notificationDiagAppAck => '시계 수신 확인';
+
+  @override
+  String get notificationDiagLightsPlayed => '시계 알림 울림';
+
+  @override
+  String get notificationDiagLightsSuppressed => '조용히 전달됨';
+
+  @override
+  String get notificationDiagFailed => '전달 실패';
+
+  @override
+  String get notificationDiagExpired => '전달 시간 초과';
+
+  @override
+  String get notificationDiagRejected => '거부됨';
+
+  @override
+  String get notificationDiagDismissed => '시계에서 닫음';
+
+  @override
+  String get notificationDiagReplied => '시계에서 답장함';
+
+  @override
+  String get notificationDiagAction => '시계에서 동작 실행';
+
+  @override
+  String get notificationDiagSnoozed => '시계에서 다시 알림';
+
+  @override
+  String get companionServicesSection => '미디어 및 서비스';
+
+  @override
+  String get companionServicesFooter =>
+      'Apple Watch에 미러링되는 미디어 제어 및 보조 서비스를 관리합니다.';
 }

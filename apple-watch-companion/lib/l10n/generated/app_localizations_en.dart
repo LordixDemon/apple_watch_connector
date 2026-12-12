@@ -9,7 +9,7 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
-  String get notificationImages => 'Notification images';
+  String get notificationImages => 'Include Images & Stickers';
 
   @override
   String get nowPlayingEnabled => 'Now Playing controls';
@@ -1727,7 +1727,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get notificationAppDiscovery =>
-      'Apps appear here after posting a notification. Forwarding is enabled by default; turn off any app you do not want on your watch.';
+      'Installed Android apps appear here immediately, with recently notified apps highlighted. Tap any app to customize alerts, grouping, or sound.';
 
   @override
   String get notificationNoApps => 'No apps observed yet';
@@ -2856,4 +2856,207 @@ class AppLocalizationsEn extends AppLocalizations {
   String healthWorkoutFlights(int count) {
     return '$count flights';
   }
+
+  @override
+  String get notificationWatchSettingsSection => 'Watch Settings';
+
+  @override
+  String get notificationWatchSettingsFooter =>
+      'Synced natively with your Apple Watch.';
+
+  @override
+  String get notificationIndicatorDescription =>
+      'Show a red dot at the top of the watch face for unread notifications.';
+
+  @override
+  String get notificationShowSummaryWhenLocked => 'Show Summary When Locked';
+
+  @override
+  String get notificationShowSummaryWhenLockedDescription =>
+      'Show brief notification summaries while your Apple Watch is locked.';
+
+  @override
+  String get notificationTapToShowFull => 'Tap to Show Full Notification';
+
+  @override
+  String get notificationTapToShowFullDescription =>
+      'Hide notification details until you tap the alert on your watch.';
+
+  @override
+  String get notificationCoverToMuteDescription =>
+      'Rest your palm on the watch display to silence alerts.';
+
+  @override
+  String get notificationForwardingSection => 'Phone Forwarding';
+
+  @override
+  String get notificationWhenPhoneUnlocked => 'When Phone Is Unlocked';
+
+  @override
+  String get notificationScreenOnAlways => 'Always';
+
+  @override
+  String get notificationScreenOnQuietly => 'Quietly';
+
+  @override
+  String get notificationScreenOnSkip => 'Skip';
+
+  @override
+  String get notificationScreenOnAlwaysDescription =>
+      'Alert on your watch even while you are using your phone.';
+
+  @override
+  String get notificationScreenOnQuietlyDescription =>
+      'Deliver silently to Notification Center on your watch while using your phone.';
+
+  @override
+  String get notificationScreenOnSkipDescription =>
+      'Do not forward new alerts while your phone screen is unlocked.';
+
+  @override
+  String get notificationMirrorDnd => 'Mirror Android Do Not Disturb';
+
+  @override
+  String get notificationMirrorDndDescription =>
+      'Suppress Watch alerts while Do Not Disturb is active on your phone.';
+
+  @override
+  String get notificationFilterQuietOff => 'Quiet & Off';
+
+  @override
+  String get notificationEnableAll => 'Enable All';
+
+  @override
+  String get notificationDisableAll => 'Disable All';
+
+  @override
+  String notificationSummaryCounts(int blocked, int quiet) {
+    return '$blocked off · $quiet quiet';
+  }
+
+  @override
+  String get notificationAppStatusOff => 'Off';
+
+  @override
+  String get notificationAppStatusQuiet => 'Deliver Quietly';
+
+  @override
+  String get notificationAppStatusRecent => 'Recent';
+
+  @override
+  String get notificationAppAlertDelivery => 'Alert Delivery';
+
+  @override
+  String get notificationAppAllowNotifications => 'Allow Notifications';
+
+  @override
+  String get notificationAppDeliverQuietly => 'Deliver Quietly';
+
+  @override
+  String get notificationAppNotificationsOff => 'Notifications Off';
+
+  @override
+  String get notificationGroupingSection => 'Notification Grouping';
+
+  @override
+  String get notificationGroupingAuto => 'Automatically';
+
+  @override
+  String get notificationGroupingByApp => 'By App';
+
+  @override
+  String get notificationGroupingOff => 'Off';
+
+  @override
+  String get notificationSoundSection => 'Sound';
+
+  @override
+  String get notificationSoundOff => 'Sound Off';
+
+  @override
+  String get notificationTestSection => 'Test & Diagnostics';
+
+  @override
+  String get notificationCustomizeTest => 'Customize Test Message';
+
+  @override
+  String get notificationTestTitlePlaceholder => 'Title (optional)';
+
+  @override
+  String get notificationTestMessagePlaceholder => 'Message (optional)';
+
+  @override
+  String get notificationTestDeliveredTitle => 'Delivered to Apple Watch';
+
+  @override
+  String get notificationTestWaiting => 'Waiting for Apple Watch confirmation…';
+
+  @override
+  String get notificationTestTimedOutTitle => 'No Confirmation Received';
+
+  @override
+  String get notificationTestTimedOutDetails =>
+      'The alert was queued, but your Apple Watch did not acknowledge it within 15 seconds.';
+
+  @override
+  String get notificationDeliveryDiagnostics => 'Recent Delivery Diagnostics';
+
+  @override
+  String get notificationDiagnosticsEmpty =>
+      'No recent delivery events recorded yet.';
+
+  @override
+  String get notificationDiagnosticsPrivacyNote =>
+      'Only package IDs, timestamps, and status codes are recorded — never notification text.';
+
+  @override
+  String get notificationLastWatchAlertPlayed => 'Last Watch alert: Played';
+
+  @override
+  String get notificationLastWatchAlertSuppressed =>
+      'Last Watch alert: Delivered quietly';
+
+  @override
+  String get notificationLastWatchAlertNone =>
+      'No Watch alert telemetry recorded yet';
+
+  @override
+  String get notificationDiagQueued => 'Queued';
+
+  @override
+  String get notificationDiagAppAck => 'Watch Acknowledged';
+
+  @override
+  String get notificationDiagLightsPlayed => 'Watch Alerted';
+
+  @override
+  String get notificationDiagLightsSuppressed => 'Delivered Quietly';
+
+  @override
+  String get notificationDiagFailed => 'Delivery Failed';
+
+  @override
+  String get notificationDiagExpired => 'Delivery Expired';
+
+  @override
+  String get notificationDiagRejected => 'Rejected';
+
+  @override
+  String get notificationDiagDismissed => 'Dismissed on Watch';
+
+  @override
+  String get notificationDiagReplied => 'Replied from Watch';
+
+  @override
+  String get notificationDiagAction => 'Action from Watch';
+
+  @override
+  String get notificationDiagSnoozed => 'Snoozed on Watch';
+
+  @override
+  String get companionServicesSection => 'Media & Services';
+
+  @override
+  String get companionServicesFooter =>
+      'Control media playback and live companion feeds mirrored to your Apple Watch.';
 }

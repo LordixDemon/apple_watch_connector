@@ -9,6 +9,47 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
+internal object CompanionBridgeContract {
+    val allowedBridgeMethods: Set<String> = setOf(
+        "pingWatch", "setActiveFace", "duplicateNativeFace", "removeNativeFace",
+        "reorderNativeFaces", "updateNativeFace", "addNativeFace", "exportNativeFace",
+        "beginNativeFaceImport", "appendNativeFaceImport", "finishNativeFaceImport", "cancelNativeFaceImport", "sendNotification",
+        "refreshWatchState", "refreshFaceCollection", "pullHealth", "backfillHealthHistory", "setHealthConnectExport", "retryHealthConnectExport", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing",
+        "setNotificationRelay", "listNotificationApps", "getNotificationAppIcons", "notificationDiagnostics", "retryPendingNotifications",
+        "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
+        "getCallsStatus", "setCallsEnabled", "getContactsStatus", "setContactsEnabled", "syncContacts",
+        "getCallHistoryStatus", "setCallHistoryEnabled", "syncCallHistory",
+        "getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled", "setSmsReceivingNumber", "syncSms",
+        "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction",
+        "querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate",
+        "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
+        "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",
+    )
+
+    val stringArgKeys: List<String> = listOf(
+        "faceId", "sourceFaceId", "title", "message", "sectionId", "sectionDisplayName",
+        "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256",
+        "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid",
+        "password", "number", "timerId", "label",
+    )
+
+    val booleanArgKeys: List<String> = listOf("value", "clear", "enabled", "soundEnabled")
+
+    val intArgKeys: List<String> = listOf(
+        "offset", "total", "challengeId", "screenOnMode", "alertLevel", "grouping",
+    )
+
+    fun parsePackagesArgument(raw: Any?): ArrayList<String>? {
+        if (raw !is List<*> || raw.size > BridgeStateProjection.MAX_NOTIFICATION_APPS) return null
+        val packages = ArrayList<String>(raw.size)
+        for (item in raw) {
+            if (item !is String) return null
+            packages.add(item)
+        }
+        return packages
+    }
+}
+
 /** Flutter engine adapter; Binder state and pending requests belong to its client. */
 internal class CompanionFlutterBridge(private val activity: Activity, engine: FlutterEngine) {
     private var sink: EventChannel.EventSink? = null
@@ -75,20 +116,24 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             catch (_: android.content.ActivityNotFoundException) { result.error("UNAVAILABLE", "Update Bridge first", null) }
             return
         }
-        if (call.method !in setOf("pingWatch", "setActiveFace", "duplicateNativeFace", "removeNativeFace",
-                "reorderNativeFaces", "updateNativeFace", "addNativeFace", "exportNativeFace",
-                "beginNativeFaceImport", "appendNativeFaceImport", "finishNativeFaceImport", "cancelNativeFaceImport", "sendNotification",
-                "refreshWatchState", "refreshFaceCollection", "pullHealth", "backfillHealthHistory", "setHealthConnectExport", "retryHealthConnectExport", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing", "setNotificationRelay", "retryPendingNotifications", "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
-                "getCallsStatus", "setCallsEnabled", "getContactsStatus", "setContactsEnabled", "syncContacts",
-                "getCallHistoryStatus", "setCallHistoryEnabled", "syncCallHistory",
-                "getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled", "setSmsReceivingNumber", "syncSms",
-                "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction",
-                "querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate",
-                "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
-                "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect")) {
+        if (call.method !in CompanionBridgeContract.allowedBridgeMethods) {
             result.error("UNIMPLEMENTED", "This Watch operation has no verified implementation yet", null)
             return
         }
+        if (call.method == "getNotificationAppIcons") {
+            val packages = CompanionBridgeContract.parsePackagesArgument(call.argument<Any>("packages"))
+            if (packages == null) {
+                result.error("REJECTED", "Invalid packages list", null)
+                return
+            }
+        }
+        val rawPackages = call.argument<Any>("packages")
+        val validatedPackages = if (rawPackages != null) {
+            CompanionBridgeContract.parsePackagesArgument(rawPackages) ?: run {
+                result.error("REJECTED", "Invalid packages list", null)
+                return
+            }
+        } else null
         if (call.method == "setNativeMonogram") {
             val args = call.arguments as? Map<*, *>
             val text = args?.get("text") as? String
@@ -117,12 +162,12 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         }
         val args = Bundle().apply {
             putString("method", call.method)
-            for (key in listOf("faceId", "sourceFaceId", "title", "message", "sectionId", "sectionDisplayName",
-                    "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256", "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid", "password", "number", "timerId", "label")) {
+            for (key in CompanionBridgeContract.stringArgKeys) {
                 call.argument<String>(key)?.let { putString(key, it) }
             }
-            call.argument<Boolean>("value")?.let { putBoolean("value", it) }
-            call.argument<Boolean>("clear")?.let { putBoolean("clear", it) }
+            for (key in CompanionBridgeContract.booleanArgKeys) {
+                call.argument<Boolean>(key)?.let { putBoolean(key, it) }
+            }
             call.argument<Number>("seconds")?.let { putDouble("seconds", it.toDouble()) }
             call.argument<List<*>>("strategies")?.let { raw ->
                 val ints = raw.mapNotNull { (it as? Number)?.toInt() }
@@ -131,6 +176,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 }
             }
             call.argument<List<String>>("faceIds")?.let { putStringArrayList("faceIds", ArrayList(it)) }
+            validatedPackages?.let { putStringArrayList("packages", it) }
             if (call.method == "setNativePigmentVisibility") {
                 putDouble("sourceTimestamp", call.argument<Double>("sourceTimestamp")!!)
                 putStringArrayList("expectedNames", ArrayList(call.argument<List<String>>("expectedNames")!!))
@@ -143,8 +189,9 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             for (key in listOf("configuration", "archive", "chunk")) {
                 call.argument<ByteArray>(key)?.let { putByteArray(key, it) }
             }
-            for (key in listOf("offset", "total")) call.argument<Int>(key)?.let { putInt(key, it) }
-            call.argument<Int>("challengeId")?.let { putInt("challengeId", it) }
+            for (key in CompanionBridgeContract.intArgKeys) {
+                call.argument<Number>(key)?.toInt()?.let { putInt(key, it) }
+            }
             call.argument<Map<String, String>>("credentials")?.let { values ->
                 putBundle("credentials", Bundle().apply {
                     for ((key, value) in values) putString(key, value)

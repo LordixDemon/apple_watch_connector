@@ -1,5 +1,5 @@
 {
-  "notificationImages": "Notification images",
+  "notificationImages": "Include Images & Stickers",
   "nowPlayingEnabled": "Now Playing controls",
   "weatherMapsCompass": "Weather, Maps and Compass",
   "bluetoothAdapter": "Bluetooth Adapter",
@@ -1462,7 +1462,7 @@
   "notificationAccessDescription": "Enable Apple Watch Notification Mirror in Android settings.",
   "notificationAccessFailed": "Could not open notification access settings.",
   "notificationSettingsFailed": "Could not save notification settings. Try again.",
-  "notificationAppDiscovery": "Apps appear here after posting a notification. Forwarding is enabled by default; turn off any app you do not want on your watch.",
+  "notificationAppDiscovery": "Installed Android apps appear here immediately, with recently notified apps highlighted. Tap any app to customize alerts, grouping, or sound.",
   "notificationNoApps": "No apps observed yet",
   "notificationPending": "{count} notifications or removals are waiting for delivery.",
   "@notificationPending": {
@@ -2505,5 +2505,77 @@
         "type": "int"
       }
     }
-  }
+  },
+  "notificationWatchSettingsSection": "Watch Settings",
+  "notificationWatchSettingsFooter": "Synced natively with your Apple Watch.",
+  "notificationIndicatorDescription": "Show a red dot at the top of the watch face for unread notifications.",
+  "notificationShowSummaryWhenLocked": "Show Summary When Locked",
+  "notificationShowSummaryWhenLockedDescription": "Show brief notification summaries while your Apple Watch is locked.",
+  "notificationTapToShowFull": "Tap to Show Full Notification",
+  "notificationTapToShowFullDescription": "Hide notification details until you tap the alert on your watch.",
+  "notificationCoverToMuteDescription": "Rest your palm on the watch display to silence alerts.",
+  "notificationForwardingSection": "Phone Forwarding",
+  "notificationWhenPhoneUnlocked": "When Phone Is Unlocked",
+  "notificationScreenOnAlways": "Always",
+  "notificationScreenOnQuietly": "Quietly",
+  "notificationScreenOnSkip": "Skip",
+  "notificationScreenOnAlwaysDescription": "Alert on your watch even while you are using your phone.",
+  "notificationScreenOnQuietlyDescription": "Deliver silently to Notification Center on your watch while using your phone.",
+  "notificationScreenOnSkipDescription": "Do not forward new alerts while your phone screen is unlocked.",
+  "notificationMirrorDnd": "Mirror Android Do Not Disturb",
+  "notificationMirrorDndDescription": "Suppress Watch alerts while Do Not Disturb is active on your phone.",
+  "notificationFilterQuietOff": "Quiet & Off",
+  "notificationEnableAll": "Enable All",
+  "notificationDisableAll": "Disable All",
+  "notificationSummaryCounts": "{blocked} off · {quiet} quiet",
+  "@notificationSummaryCounts": {
+    "placeholders": {
+      "blocked": {
+        "type": "int"
+      },
+      "quiet": {
+        "type": "int"
+      }
+    }
+  },
+  "notificationAppStatusOff": "Off",
+  "notificationAppStatusQuiet": "Deliver Quietly",
+  "notificationAppStatusRecent": "Recent",
+  "notificationAppAlertDelivery": "Alert Delivery",
+  "notificationAppAllowNotifications": "Allow Notifications",
+  "notificationAppDeliverQuietly": "Deliver Quietly",
+  "notificationAppNotificationsOff": "Notifications Off",
+  "notificationGroupingSection": "Notification Grouping",
+  "notificationGroupingAuto": "Automatically",
+  "notificationGroupingByApp": "By App",
+  "notificationGroupingOff": "Off",
+  "notificationSoundSection": "Sound",
+  "notificationSoundOff": "Sound Off",
+  "notificationTestSection": "Test & Diagnostics",
+  "notificationCustomizeTest": "Customize Test Message",
+  "notificationTestTitlePlaceholder": "Title (optional)",
+  "notificationTestMessagePlaceholder": "Message (optional)",
+  "notificationTestDeliveredTitle": "Delivered to Apple Watch",
+  "notificationTestWaiting": "Waiting for Apple Watch confirmation…",
+  "notificationTestTimedOutTitle": "No Confirmation Received",
+  "notificationTestTimedOutDetails": "The alert was queued, but your Apple Watch did not acknowledge it within 15 seconds.",
+  "notificationDeliveryDiagnostics": "Recent Delivery Diagnostics",
+  "notificationDiagnosticsEmpty": "No recent delivery events recorded yet.",
+  "notificationDiagnosticsPrivacyNote": "Only package IDs, timestamps, and status codes are recorded — never notification text.",
+  "notificationLastWatchAlertPlayed": "Last Watch alert: Played",
+  "notificationLastWatchAlertSuppressed": "Last Watch alert: Delivered quietly",
+  "notificationLastWatchAlertNone": "No Watch alert telemetry recorded yet",
+  "notificationDiagQueued": "Queued",
+  "notificationDiagAppAck": "Watch Acknowledged",
+  "notificationDiagLightsPlayed": "Watch Alerted",
+  "notificationDiagLightsSuppressed": "Delivered Quietly",
+  "notificationDiagFailed": "Delivery Failed",
+  "notificationDiagExpired": "Delivery Expired",
+  "notificationDiagRejected": "Rejected",
+  "notificationDiagDismissed": "Dismissed on Watch",
+  "notificationDiagReplied": "Replied from Watch",
+  "notificationDiagAction": "Action from Watch",
+  "notificationDiagSnoozed": "Snoozed on Watch",
+  "companionServicesSection": "Media & Services",
+  "companionServicesFooter": "Control media playback and live companion feeds mirrored to your Apple Watch."
 }

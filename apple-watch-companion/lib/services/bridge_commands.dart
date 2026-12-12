@@ -6,6 +6,7 @@ import '../models/native_monogram_mirror.dart';
 import '../models/native_pigment_baseline.dart';
 import '../models/native_pigment_mirror.dart';
 import '../models/native_watch_settings.dart';
+import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
 import 'native_monogram_text_rules.dart';
 
@@ -474,10 +475,6 @@ mixin BridgeCommands {
     return (status: 'UNAVAILABLE', faceId: null);
   }
 
-  /// Syncs updated settings to the watch over NanoRegistry.
-  Future<bool> syncSettings(Map<String, dynamic> settingsMap) =>
-      _invokeConfirmed('syncSettings', settingsMap);
-
   /// Delivery receipt only. Current values arrive as separate Watch observations.
   Future<String> setWatchSetting(NativeWatchSetting setting, bool value) =>
       _invokeReceiptStatus('setWatchSetting', {
@@ -516,19 +513,134 @@ mixin BridgeCommands {
     'mode': ?mode,
   });
 
+  Future<String> setNotificationScreenOnMode(NotificationScreenOnMode mode) =>
+      _invokeReceiptStatus('setNotificationRelay', {
+        'mode': 'screenOnMode',
+        'screenOnMode': mode.code,
+      });
+
+  Future<String> setNotificationMirrorDnd(bool enabled) =>
+      _invokeReceiptStatus('setNotificationRelay', {
+        'mode': 'mirrorDnd',
+        'enabled': enabled,
+        'value': enabled,
+      });
+
+  Future<String> setWatchNotificationSetting(String setting, bool enabled) =>
+      _invokeReceiptStatus('setNotificationRelay', {
+        'mode': 'watchNotificationSetting',
+        'setting': setting,
+        'enabled': enabled,
+        'value': enabled,
+      });
+
+  Future<String> setNotificationAppConfig({
+    required String packageName,
+    int? alertLevel,
+    int? grouping,
+    bool? soundEnabled,
+  }) {
+    if (alertLevel == null && grouping == null && soundEnabled == null) {
+      return Future.value('REJECTED');
+    }
+    return _invokeReceiptStatus('setNotificationRelay', {
+      'mode': 'appConfig',
+      'packageName': packageName,
+      'alertLevel': ?alertLevel,
+      'grouping': ?grouping,
+      'soundEnabled': ?soundEnabled,
+    });
+  }
+
+  Future<String> setBulkNotificationApps({
+    required bool enabled,
+    List<String>? packages,
+  }) => _invokeReceiptStatus('setNotificationRelay', {
+    'mode': 'bulkApps',
+    'enabled': enabled,
+    'value': enabled,
+    'packages': ?packages,
+  });
+
+  Future<NotificationAppCatalog?> listNotificationApps() async {
+    try {
+      final response = await invokeBridgeMethod('listNotificationApps');
+      return NotificationAppCatalog.fromBridge(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Fetches up to 32 PNG app icons in a single bounded IPC batch.
+  Future<({Map<String, Uint8List> icons, bool capped, bool ok})>
+  getNotificationAppIcons(List<String> packages) async {
+    if (packages.isEmpty) {
+      return (icons: const <String, Uint8List>{}, capped: false, ok: true);
+    }
+    final batch = packages.length > 32 ? packages.sublist(0, 32) : packages;
+    try {
+      final response = await invokeBridgeMethod('getNotificationAppIcons', {
+        'packages': List<String>.of(batch),
+      });
+      if (response is! Map || response['status'] != 'OK') {
+        return (icons: const <String, Uint8List>{}, capped: false, ok: false);
+      }
+      final rawIcons = response['icons'];
+      final icons = <String, Uint8List>{};
+      if (rawIcons is Map) {
+        for (final entry in rawIcons.entries) {
+          final key = entry.key;
+          final value = entry.value;
+          if (key is String &&
+              value is Uint8List &&
+              value.isNotEmpty &&
+              value.length <= 8192) {
+            icons[key] = value;
+          }
+        }
+      }
+      return (
+        icons: Map<String, Uint8List>.unmodifiable(icons),
+        capped: response['capped'] == true,
+        ok: true,
+      );
+    } on MissingPluginException {
+      return (icons: const <String, Uint8List>{}, capped: false, ok: false);
+    } on PlatformException {
+      return (icons: const <String, Uint8List>{}, capped: false, ok: false);
+    }
+  }
+
+  Future<NotificationDiagnosticsSnapshot?> loadNotificationDiagnostics() async {
+    try {
+      final response = await invokeBridgeMethod('notificationDiagnostics');
+      return NotificationDiagnosticsSnapshot.fromBridge(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   Future<String> retryPendingNotifications() =>
       _invokeReceiptStatus('retryPendingNotifications');
 
   Future<({String status, String? requestId})> queueNotificationTest(
-    String title,
-    String message, {
+    String? title,
+    String? message, {
     String? sectionDisplayName,
     String? sectionId,
   }) async {
+    final trimmedTitle = title?.trim();
+    final trimmedMessage = message?.trim();
     try {
       final receipt = await invokeBridgeMethod('sendNotification', {
-        'title': title,
-        'message': message,
+        if (trimmedTitle != null && trimmedTitle.isNotEmpty)
+          'title': trimmedTitle,
+        if (trimmedMessage != null && trimmedMessage.isNotEmpty)
+          'message': trimmedMessage,
         'sectionDisplayName': sectionDisplayName ?? 'Watch Companion',
         'sectionId':
             sectionId ??
