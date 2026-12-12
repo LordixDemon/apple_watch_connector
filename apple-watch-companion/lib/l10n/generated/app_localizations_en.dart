@@ -3294,4 +3294,240 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get clockAndroidSyncSection => 'Android Clock Sync';
+
+  @override
+  String get soundsHapticsTitle => 'Sounds & Haptics';
+
+  @override
+  String get soundsHapticsSection => 'Haptics';
+
+  @override
+  String get soundsProminentHaptic => 'Prominent Haptic';
+
+  @override
+  String get soundsHapticsFooter =>
+      'Crown Haptics gives tactile feedback when you rotate the Digital Crown. Prominent Haptic pre-announces common alerts.';
+
+  @override
+  String get soundsGesturesSection => 'Gestures & Alerts';
+
+  @override
+  String get soundsAudioControlTitle => 'Controlled on Apple Watch';
+
+  @override
+  String get soundsAudioControlNotice =>
+      'Silent Mode, Alert Volume, and Haptic Alert Strength are controlled directly on your Apple Watch. watchOS manages live audio levels over Apple\'s separate NanoAudioControl protocol rather than preference sync.';
+
+  @override
+  String get gesturesTitle => 'Gestures';
+
+  @override
+  String get gesturesHandSection => 'Hand Gestures';
+
+  @override
+  String get gesturesAllHandGestures => 'All Hand Gestures';
+
+  @override
+  String get gesturesHandFooter =>
+      'Enable one-handed watchOS gestures such as Double Tap and Wrist Flick.';
+
+  @override
+  String get gesturesDoubleTapPlayback => 'Playback';
+
+  @override
+  String get gesturesDoubleTapPlayPause => 'Play / Pause';
+
+  @override
+  String get gesturesDoubleTapSkip => 'Skip';
+
+  @override
+  String get gesturesDoubleTapSmartStack => 'Smart Stack';
+
+  @override
+  String get gesturesDoubleTapAdvance => 'Advance';
+
+  @override
+  String get gesturesDoubleTapSelect => 'Select';
+
+  @override
+  String get gesturesIgnoreVisionPro => 'Ignore While Wearing Apple Vision Pro';
+
+  @override
+  String get gesturesDoubleTapFooter =>
+      'Tap your index finger and thumb together twice to control media playback or browse your Smart Stack.';
+
+  @override
+  String get gesturesWristCoverSection => 'Wrist & Cover';
+
+  @override
+  String get gesturesWristFlick => 'Wrist Flick';
+
+  @override
+  String get gesturesWristCoverFooter =>
+      'Flick your wrist away to dismiss alerts and timers, or cover the display with your palm to mute incoming alerts.';
+
+  @override
+  String get accessibilityTitle => 'Accessibility';
+
+  @override
+  String get accessibilityVisionSection => 'Vision';
+
+  @override
+  String get accessibilityZoom => 'Zoom';
+
+  @override
+  String get accessibilityGrayscale => 'Grayscale';
+
+  @override
+  String get accessibilityReduceTransparency => 'Reduce Transparency';
+
+  @override
+  String get accessibilityIncreaseContrast => 'Increase Contrast';
+
+  @override
+  String get accessibilityOnOffLabels => 'On/Off Labels';
+
+  @override
+  String get accessibilityButtonShapes => 'Button Shapes';
+
+  @override
+  String get accessibilityMinimumBrightness => 'Minimum Brightness';
+
+  @override
+  String get accessibilityVisionFooter =>
+      'Minimum Brightness raises the dimmest display floor so text remains easier to read in dark environments.';
+
+  @override
+  String get accessibilityMotionSection => 'Motion';
+
+  @override
+  String get accessibilityReduceMotion => 'Reduce Motion';
+
+  @override
+  String get accessibilityAutoplayMessageEffects => 'Auto-Play Message Effects';
+
+  @override
+  String get accessibilityMotionFooter =>
+      'Reduce Motion limits user interface animations, including icon parallax and app transitions.';
+
+  @override
+  String get accessibilityHearingSection => 'Hearing';
+
+  @override
+  String get accessibilityMonoAudio => 'Mono Audio';
+
+  @override
+  String get accessibilityAudioBalance => 'Audio Balance';
+
+  @override
+  String get accessibilityAudioBalanceLeftShort => 'L';
+
+  @override
+  String get accessibilityAudioBalanceRightShort => 'R';
+
+  @override
+  String get accessibilityAudioBalanceCenter => 'Center';
+
+  @override
+  String accessibilityAudioBalanceLeft(int percent) {
+    return 'Left $percent%';
+  }
+
+  @override
+  String accessibilityAudioBalanceRight(int percent) {
+    return 'Right $percent%';
+  }
+
+  @override
+  String get accessibilityAudioBalanceFooter =>
+      'Combine left and right audio channels with Mono Audio, or adjust the stereo volume balance between left and right channels.';
+
+  @override
+  String get accessibilityMotorSection => 'Motor';
+
+  @override
+  String get accessibilityAssistiveTouch => 'AssistiveTouch';
+
+  @override
+  String get accessibilityQuickActions => 'Quick Actions';
+
+  @override
+  String get accessibilityQuickActionsWhenAssistiveTouch =>
+      'When AssistiveTouch Is On';
+
+  @override
+  String get accessibilityQuickActionsOn => 'On';
+
+  @override
+  String get accessibilityQuickActionsOff => 'Off';
+
+  @override
+  String get accessibilityMotorFooter =>
+      'Use AssistiveTouch and Quick Actions to navigate Apple Watch and respond to alerts without touching the display.';
+
+  @override
+  String get privacySensorsTitle => 'Privacy & Sensors';
+
+  @override
+  String get privacyHeartSection => 'Heart & Notifications';
+
+  @override
+  String get privacyHighHrThreshold => 'High Heart Rate Threshold';
+
+  @override
+  String get privacyLowHrThreshold => 'Low Heart Rate Threshold';
+
+  @override
+  String privacyHrBpmValue(int bpm) {
+    return '$bpm BPM';
+  }
+
+  @override
+  String get privacyIrregularRhythmNotifications =>
+      'Irregular Rhythm Notifications';
+
+  @override
+  String get privacyCardioFitnessNotifications =>
+      'Cardio Fitness Notifications';
+
+  @override
+  String get privacyHeartFooter =>
+      'Apple Watch can alert you when your heart rate stays above or below a selected threshold while inactive, or when irregular rhythms or low cardio fitness are detected.';
+
+  @override
+  String get privacyHealthSensorsSection => 'Health & Fitness Sensors';
+
+  @override
+  String get privacyFitnessTracking => 'Fitness Tracking';
+
+  @override
+  String get privacyTimeInDaylight => 'Time in Daylight';
+
+  @override
+  String get privacyHealthSensorsFooter =>
+      'Sensors measure body motion, respiratory rate during sleep, and ambient daylight exposure to populate Health and Activity metrics.';
+
+  @override
+  String get privacyBloodOxygenMeasurements => 'Blood Oxygen Measurements';
+
+  @override
+  String get privacyBloodOxygenInSleep => 'In Sleep Focus';
+
+  @override
+  String get privacyBloodOxygenInTheater => 'In Theater Mode';
+
+  @override
+  String get privacyBloodOxygenFooter =>
+      'Allow background Blood Oxygen measurements during Sleep Focus or Theater Mode. The bright red sensor light may be visible in dark rooms.';
+
+  @override
+  String get privacyLockScreenSection => 'Lock Screen Privacy';
+
+  @override
+  String get privacyShowComplicationsWhenLocked =>
+      'Show Complication Data When Locked';
+
+  @override
+  String get privacyShowComplicationsLockedFooter =>
+      'When off, personal data inside watch face complications is hidden whenever Apple Watch is locked.';
 }

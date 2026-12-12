@@ -542,7 +542,12 @@ class WatchSettingOption<T extends Object> {
   });
 }
 
-/// Boolean Watch setting row backed by [IosListTile] and [Ios26Switch].
+/// Boolean or two-state integer Watch setting row backed by [IosListTile] and
+/// [Ios26Switch].
+///
+/// Defaults to `BOOLEAN` (`trueValue: true`, `falseValue: false`), and also
+/// supports two-state `INTEGER` settings (such as `0`/`1` watchOS gesture
+/// toggles) by passing `trueValue: 1, falseValue: 0`.
 class WatchSettingSwitchRow extends StatelessWidget {
   final NativeWatchSetting setting;
   final String title;
@@ -555,6 +560,8 @@ class WatchSettingSwitchRow extends StatelessWidget {
   final bool enabled;
   final bool fallbackValue;
   final bool showUnknownSubtitle;
+  final Object trueValue;
+  final Object falseValue;
 
   const WatchSettingSwitchRow({
     super.key,
@@ -569,15 +576,30 @@ class WatchSettingSwitchRow extends StatelessWidget {
     this.enabled = true,
     this.fallbackValue = false,
     this.showUnknownSubtitle = false,
+    this.trueValue = true,
+    this.falseValue = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    assert(
+      setting.isValidValue(trueValue) &&
+          setting.isValidValue(falseValue) &&
+          !_settingValuesEqual(trueValue, falseValue),
+      'WatchSettingSwitchRow trueValue/falseValue must be distinct valid values for ${setting.wireName}',
+    );
     final s = Strings.of(context);
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
-        final effective = controller.effectiveBool(setting, settings);
+        final rawEffective = controller.effectiveValue(setting, settings);
+        final bool? effective = rawEffective == null
+            ? null
+            : _settingValuesEqual(rawEffective, trueValue)
+            ? true
+            : _settingValuesEqual(rawEffective, falseValue)
+            ? false
+            : null;
         final inFlight = controller.isInFlight(setting);
         final interactive = enabled && canEditWatchSettings(provider);
         final resolvedSubtitle = showUnknownSubtitle && effective == null
@@ -608,7 +630,11 @@ class WatchSettingSwitchRow extends StatelessWidget {
                     value: effective ?? fallbackValue,
                     onChanged: interactive
                         ? (next) => unawaited(
-                            controller.setValue(provider, setting, next),
+                            controller.setValue(
+                              provider,
+                              setting,
+                              next ? trueValue : falseValue,
+                            ),
                           )
                         : null,
                   ),

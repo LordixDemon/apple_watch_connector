@@ -3295,4 +3295,242 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get clockAndroidSyncSection => 'Синхронизация с часами Android';
+
+  @override
+  String get soundsHapticsTitle => 'Звуки, тактильные сигналы';
+
+  @override
+  String get soundsHapticsSection => 'Тактильные сигналы';
+
+  @override
+  String get soundsProminentHaptic => 'Чёткий тактильный сигнал';
+
+  @override
+  String get soundsHapticsFooter =>
+      'Тактильный отклик Crown даёт ощущение щелчков при повороте колёсика. Чёткий тактильный сигнал заранее предупреждает о важных уведомлениях.';
+
+  @override
+  String get soundsGesturesSection => 'Жесты и сигналы';
+
+  @override
+  String get soundsAudioControlTitle => 'Управление на Apple Watch';
+
+  @override
+  String get soundsAudioControlNotice =>
+      'Бесшумный режим, громкость сигналов и сила тактильных уведомлений настраиваются прямо на Apple Watch. watchOS управляет громкостью в реальном времени по отдельному протоколу NanoAudioControl, а не через синхронизацию настроек.';
+
+  @override
+  String get gesturesTitle => 'Жесты';
+
+  @override
+  String get gesturesHandSection => 'Жесты рукой';
+
+  @override
+  String get gesturesAllHandGestures => 'Все жесты рукой';
+
+  @override
+  String get gesturesHandFooter =>
+      'Включите управление Apple Watch одной рукой с помощью двойного сжатия и взмаха запястьем.';
+
+  @override
+  String get gesturesDoubleTapPlayback => 'Воспроизведение';
+
+  @override
+  String get gesturesDoubleTapPlayPause => 'Воспроизведение / пауза';
+
+  @override
+  String get gesturesDoubleTapSkip => 'Пропустить';
+
+  @override
+  String get gesturesDoubleTapSmartStack => 'Смарт-стопка';
+
+  @override
+  String get gesturesDoubleTapAdvance => 'Листать';
+
+  @override
+  String get gesturesDoubleTapSelect => 'Выбрать';
+
+  @override
+  String get gesturesIgnoreVisionPro => 'Игнорировать в Apple Vision Pro';
+
+  @override
+  String get gesturesDoubleTapFooter =>
+      'Дважды сожмите указательный и большой пальцы, чтобы управлять воспроизведением или просматривать Смарт-стопку.';
+
+  @override
+  String get gesturesWristCoverSection => 'Запястье и прикрытие';
+
+  @override
+  String get gesturesWristFlick => 'Взмах запястьем';
+
+  @override
+  String get gesturesWristCoverFooter =>
+      'Отведите запястье, чтобы закрыть уведомления и таймеры, или прикройте экран ладонью, чтобы приглушить сигнал.';
+
+  @override
+  String get accessibilityTitle => 'Универсальный доступ';
+
+  @override
+  String get accessibilityVisionSection => 'Зрение';
+
+  @override
+  String get accessibilityZoom => 'Увеличение';
+
+  @override
+  String get accessibilityGrayscale => 'Оттенки серого';
+
+  @override
+  String get accessibilityReduceTransparency => 'Понижение прозрачности';
+
+  @override
+  String get accessibilityIncreaseContrast => 'Увеличение контраста';
+
+  @override
+  String get accessibilityOnOffLabels => 'Этикетки Вкл/Выкл';
+
+  @override
+  String get accessibilityButtonShapes => 'Фигуры кнопок';
+
+  @override
+  String get accessibilityMinimumBrightness => 'Минимальная яркость';
+
+  @override
+  String get accessibilityVisionFooter =>
+      '«Минимальная яркость» повышает нижний порог подсветки экрана, чтобы текст лучше читался в темноте.';
+
+  @override
+  String get accessibilityMotionSection => 'Движение';
+
+  @override
+  String get accessibilityReduceMotion => 'Уменьшение движения';
+
+  @override
+  String get accessibilityAutoplayMessageEffects =>
+      'Автовоспроизведение эффектов сообщений';
+
+  @override
+  String get accessibilityMotionFooter =>
+      'Уменьшение движения ограничивает анимации интерфейса, включая параллакс значков и переходы приложений.';
+
+  @override
+  String get accessibilityHearingSection => 'Слух';
+
+  @override
+  String get accessibilityMonoAudio => 'Моно-аудио';
+
+  @override
+  String get accessibilityAudioBalance => 'Баланс звука';
+
+  @override
+  String get accessibilityAudioBalanceLeftShort => 'Л';
+
+  @override
+  String get accessibilityAudioBalanceRightShort => 'П';
+
+  @override
+  String get accessibilityAudioBalanceCenter => 'По центру';
+
+  @override
+  String accessibilityAudioBalanceLeft(int percent) {
+    return 'Левый $percent%';
+  }
+
+  @override
+  String accessibilityAudioBalanceRight(int percent) {
+    return 'Правый $percent%';
+  }
+
+  @override
+  String get accessibilityAudioBalanceFooter =>
+      'Моно-аудио объединяет левый и правый каналы, а баланс регулирует относительную громкость между ними.';
+
+  @override
+  String get accessibilityMotorSection => 'Опорно-двигательный аппарат';
+
+  @override
+  String get accessibilityAssistiveTouch => 'AssistiveTouch';
+
+  @override
+  String get accessibilityQuickActions => 'Быстрые действия';
+
+  @override
+  String get accessibilityQuickActionsWhenAssistiveTouch =>
+      'При включённом AssistiveTouch';
+
+  @override
+  String get accessibilityQuickActionsOn => 'Вкл.';
+
+  @override
+  String get accessibilityQuickActionsOff => 'Выкл.';
+
+  @override
+  String get accessibilityMotorFooter =>
+      'AssistiveTouch и Быстрые действия позволяют управлять Apple Watch и отвечать на уведомления без касания экрана.';
+
+  @override
+  String get privacySensorsTitle => 'Конфиденциальность и датчики';
+
+  @override
+  String get privacyHeartSection => 'Сердце и уведомления';
+
+  @override
+  String get privacyHighHrThreshold => 'Порог высокого пульса';
+
+  @override
+  String get privacyLowHrThreshold => 'Порог низкого пульса';
+
+  @override
+  String privacyHrBpmValue(int bpm) {
+    return '$bpm уд/мин';
+  }
+
+  @override
+  String get privacyIrregularRhythmNotifications =>
+      'Уведомления о нерегулярном ритме';
+
+  @override
+  String get privacyCardioFitnessNotifications =>
+      'Уведомления о кардиовыносливости';
+
+  @override
+  String get privacyHeartFooter =>
+      'Apple Watch предупредят, если пульс в состоянии покоя выйдет за выбранные пороги, либо при обнаружении нерегулярного ритма или низкой кардиовыносливости.';
+
+  @override
+  String get privacyHealthSensorsSection => 'Датчики здоровья и фитнеса';
+
+  @override
+  String get privacyFitnessTracking => 'Отслеживание фитнеса';
+
+  @override
+  String get privacyTimeInDaylight => 'Время на дневном свету';
+
+  @override
+  String get privacyHealthSensorsFooter =>
+      'Датчики измеряют физическую активность, частоту дыхания во сне и время на дневном свету для показателей здоровья и активности.';
+
+  @override
+  String get privacyBloodOxygenMeasurements => 'Измерения кислорода в крови';
+
+  @override
+  String get privacyBloodOxygenInSleep => 'В режиме сна';
+
+  @override
+  String get privacyBloodOxygenInTheater => 'В режиме театра';
+
+  @override
+  String get privacyBloodOxygenFooter =>
+      'Разрешите фоновые измерения уровня кислорода в крови в режиме сна или театра. В темноте может быть заметен яркий красный свет датчика.';
+
+  @override
+  String get privacyLockScreenSection =>
+      'Конфиденциальность на экране блокировки';
+
+  @override
+  String get privacyShowComplicationsWhenLocked =>
+      'Данные расширений при блокировке';
+
+  @override
+  String get privacyShowComplicationsLockedFooter =>
+      'Если параметр выключен, личные данные в расширениях циферблата скрываются, пока Apple Watch заблокированы.';
 }

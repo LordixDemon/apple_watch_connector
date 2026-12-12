@@ -9,15 +9,19 @@ import '../../widgets/ios_list_tile.dart';
 import '../../widgets/liquid_glass/liquid_glass_surface.dart';
 import '../connection/watch_diagnostics_screen.dart';
 import 'about_device_screen.dart';
+import 'accessibility_screen.dart';
 import 'app_view_screen.dart';
 import 'clock_sync_screen.dart';
 import 'display_brightness_screen.dart';
 import 'general_settings_screen.dart';
+import 'gestures_screen.dart';
 import 'health_activity_screen.dart';
 import 'notifications_screen.dart';
 import 'orientation_screen.dart';
 import 'phone_services_screen.dart';
+import 'privacy_sensors_screen.dart';
 import 'software_update_screen.dart';
+import 'sounds_haptics_screen.dart';
 import 'storage_screen.dart';
 import 'watch_unlock_screen.dart';
 
@@ -100,7 +104,9 @@ class MyWatchSettingsGroups extends StatelessWidget {
                 ),
             ],
           ),
-        // Group 2: System Settings (General, Display & Brightness, Orientation, Updates, Storage)
+        // Group 2: System & Watch Preferences (General, Display & Brightness,
+        // Sounds & Haptics, Gestures, Accessibility, Privacy & Sensors,
+        // Orientation, Updates, Storage)
         if (connection.features.watchSettings ||
             connection.features.telemetry ||
             connection.features.softwareUpdates)
@@ -125,6 +131,34 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.systemBlue,
                   title: s.displayBrightnessTitle,
                   onTap: () => onPushScreen(const DisplayBrightnessScreen()),
+                ),
+              if (connection.features.watchSettings)
+                IosListTile(
+                  icon: CupertinoIcons.speaker_2_fill,
+                  iconBackgroundColor: IosColors.systemPink,
+                  title: s.soundsHapticsTitle,
+                  onTap: () => onPushScreen(const SoundsHapticsScreen()),
+                ),
+              if (connection.features.watchSettings)
+                IosListTile(
+                  icon: CupertinoIcons.hand_raised_fill,
+                  iconBackgroundColor: IosColors.systemIndigo,
+                  title: s.gesturesTitle,
+                  onTap: () => onPushScreen(const GesturesScreen()),
+                ),
+              if (connection.features.watchSettings)
+                IosListTile(
+                  icon: CupertinoIcons.person_circle_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.accessibilityTitle,
+                  onTap: () => onPushScreen(const AccessibilityScreen()),
+                ),
+              if (connection.features.watchSettings)
+                IosListTile(
+                  icon: CupertinoIcons.lock_shield_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.privacySensorsTitle,
+                  onTap: () => onPushScreen(const PrivacySensorsScreen()),
                 ),
               if (connection.features.watchSettings)
                 IosListTile(
@@ -214,7 +248,11 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               connection.features.watchNotifications)
             (
               title: s.notifications,
-              keywords: 'notifications mirror alerts sms уведомления',
+              keywords:
+                  'notifications mirror alerts sms indicator previews privacy cover to mute '
+                  'уведомления индикатор превью конфиденциальность прикрытие '
+                  '알림 표시기 미리보기 개인정보 가려서 소리 끄기 '
+                  '通知 指示器 预览 隐私 遮盖静音',
               icon: CupertinoIcons.bell_fill,
               color: IosColors.systemRed,
               onTap: () => onPushScreen(const NotificationsScreen()),
@@ -299,6 +337,54 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
             ),
           if (connection.features.watchSettings)
             (
+              title: s.soundsHapticsTitle,
+              keywords:
+                  'sounds haptics crown haptic prominent cover to mute audio silent volume alerts '
+                  'звуки тактильные сигналы отклик колёсико колесико чёткий четкий прикрытие бесшумный громкость '
+                  '사운드 햅틱 크라운 뚜렷한 가려서 소리 끄기 음량 무음 알림 '
+                  '声音 触感 表冠 显著触感 遮盖静音 静音 音量 提醒',
+              icon: CupertinoIcons.speaker_2_fill,
+              color: IosColors.systemPink,
+              onTap: () => onPushScreen(const SoundsHapticsScreen()),
+            ),
+          if (connection.features.watchSettings)
+            (
+              title: s.gesturesTitle,
+              keywords:
+                  'gestures hand double tap playback play pause skip smart stack advance select vision pro wrist flick cover to mute '
+                  'жесты рукой двойное сжатие касание воспроизведение пауза пропустить смарт-стопка листать выбрать vision pro взмах запястьем прикрытие '
+                  '제스처 손 더블 탭 재생 일시 정지 건너뛰기 스마트 스택 다음 선택 손목 돌리기 가려서 소리 끄기 '
+                  '手势 手部 互点两下 播放 暂停 跳过 智能叠放 向下滚动 选择 轻甩手腕 遮盖静音',
+              icon: CupertinoIcons.hand_raised_fill,
+              color: IosColors.systemIndigo,
+              onTap: () => onPushScreen(const GesturesScreen()),
+            ),
+          if (connection.features.watchSettings)
+            (
+              title: s.accessibilityTitle,
+              keywords:
+                  'accessibility zoom grayscale transparency contrast on off labels button shapes minimum brightness reduce motion autoplay message effects mono audio balance stereo assistive touch assistivetouch quick actions '
+                  'универсальный доступ увеличение оттенки серого прозрачность контраст этикетки фигуры кнопок минимальная яркость уменьшение движения автовоспроизведение моно аудио баланс звука assistivetouch быстрые действия '
+                  '손쉬운 사용 확대 축소 흑백 음영 투명도 대비 켬 끔 레이블 버튼 모양 최소 밝기 동작 줄이기 메시지 효과 자동 재생 모노 오디오 밸런스 assistivetouch 빠른 동작 '
+                  '辅助功能 缩放 灰度 降低透明度 增强对比度 开关标签 按钮形状 最低亮度 减弱动态效果 自动播放信息效果 单声道 音频平衡 辅助触控 快速操作',
+              icon: CupertinoIcons.person_circle_fill,
+              color: IosColors.systemBlue,
+              onTap: () => onPushScreen(const AccessibilityScreen()),
+            ),
+          if (connection.features.watchSettings)
+            (
+              title: s.privacySensorsTitle,
+              keywords:
+                  'privacy sensors heart rate bpm high low threshold irregular rhythm cardio fitness tracking respiratory rate time in daylight blood oxygen spo2 sleep focus theater mode complications locked '
+                  'конфиденциальность датчики пульс сердце уд/мин порог высокий низкий нерегулярный ритм кардиовыносливость отслеживание фитнеса частота дыхания дневной свет кислород в крови spo2 режим сна театра расширения блокировка '
+                  '개인정보 보호 센서 심박수 bpm 고심박수 저심박수 임계값 불규칙한 박동 심폐 피트니스 추적 호흡수 일광 시간 혈중 산소 spo2 수면 극장 컴플리케이션 잠금 '
+                  '隐私 传感器 心率 高心率 低心率 阈值 次/分 心律不齐 有氧适能 体能跟踪 呼吸频率 日光下时间 血氧 spo2 睡眠 影院 复杂功能 锁定',
+              icon: CupertinoIcons.lock_shield_fill,
+              color: IosColors.systemBlue,
+              onTap: () => onPushScreen(const PrivacySensorsScreen()),
+            ),
+          if (connection.features.watchSettings)
+            (
               title: s.watchOrientationTitle,
               keywords:
                   'orientation wrist crown left right положение запястье рука колесико '
@@ -332,11 +418,12 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           ),
         ];
 
+    final normalizedQuery = query.trim().toLowerCase();
     final matches = entries
         .where(
           (e) =>
-              e.title.toLowerCase().contains(query) ||
-              e.keywords.toLowerCase().contains(query),
+              e.title.toLowerCase().contains(normalizedQuery) ||
+              e.keywords.toLowerCase().contains(normalizedQuery),
         )
         .toList(growable: false);
 

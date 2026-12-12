@@ -3148,4 +3148,232 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get clockAndroidSyncSection => 'Android 时钟同步';
+
+  @override
+  String get soundsHapticsTitle => '声音与触感';
+
+  @override
+  String get soundsHapticsSection => '触感';
+
+  @override
+  String get soundsProminentHaptic => '显著触感';
+
+  @override
+  String get soundsHapticsFooter =>
+      '旋转数码表冠时，“表冠触感”会提供触觉反馈。“显著触感”会在常见提醒到达前预先轻触提示。';
+
+  @override
+  String get soundsGesturesSection => '手势与提醒';
+
+  @override
+  String get soundsAudioControlTitle => '请在 Apple Watch 上控制';
+
+  @override
+  String get soundsAudioControlNotice =>
+      '静音模式、提醒音量和触感提醒强度需直接在 Apple Watch 上调整。watchOS 通过独立的 NanoAudioControl 协议而非偏好设置同步来管理实时音频音量。';
+
+  @override
+  String get gesturesTitle => '手势';
+
+  @override
+  String get gesturesHandSection => '手部手势';
+
+  @override
+  String get gesturesAllHandGestures => '所有手部手势';
+
+  @override
+  String get gesturesHandFooter => '启用“互点两下”和“轻甩手腕”等单手 watchOS 手势。';
+
+  @override
+  String get gesturesDoubleTapPlayback => '播放';
+
+  @override
+  String get gesturesDoubleTapPlayPause => '播放 / 暂停';
+
+  @override
+  String get gesturesDoubleTapSkip => '跳过';
+
+  @override
+  String get gesturesDoubleTapSmartStack => '智能叠放';
+
+  @override
+  String get gesturesDoubleTapAdvance => '向下滚动';
+
+  @override
+  String get gesturesDoubleTapSelect => '选择';
+
+  @override
+  String get gesturesIgnoreVisionPro => '佩戴 Apple Vision Pro 时忽略';
+
+  @override
+  String get gesturesDoubleTapFooter => '将食指和拇指互点两下即可控制媒体播放或浏览智能叠放。';
+
+  @override
+  String get gesturesWristCoverSection => '手腕与遮盖';
+
+  @override
+  String get gesturesWristFlick => '轻甩手腕';
+
+  @override
+  String get gesturesWristCoverFooter => '轻甩手腕即可关闭提醒和计时器，或用手掌遮盖表盘将提醒静音。';
+
+  @override
+  String get accessibilityTitle => '辅助功能';
+
+  @override
+  String get accessibilityVisionSection => '视觉';
+
+  @override
+  String get accessibilityZoom => '缩放';
+
+  @override
+  String get accessibilityGrayscale => '灰度';
+
+  @override
+  String get accessibilityReduceTransparency => '降低透明度';
+
+  @override
+  String get accessibilityIncreaseContrast => '增强对比度';
+
+  @override
+  String get accessibilityOnOffLabels => '开/关标签';
+
+  @override
+  String get accessibilityButtonShapes => '按钮形状';
+
+  @override
+  String get accessibilityMinimumBrightness => '最低亮度';
+
+  @override
+  String get accessibilityVisionFooter => '“最低亮度”会提高屏幕最暗时的亮度下限，便于在较暗环境中看清文字。';
+
+  @override
+  String get accessibilityMotionSection => '动态效果';
+
+  @override
+  String get accessibilityReduceMotion => '减弱动态效果';
+
+  @override
+  String get accessibilityAutoplayMessageEffects => '自动播放信息效果';
+
+  @override
+  String get accessibilityMotionFooter =>
+      '减弱动态效果会限制用户界面的动态动画，包括图标视差效果和 App 切换过渡。';
+
+  @override
+  String get accessibilityHearingSection => '听觉';
+
+  @override
+  String get accessibilityMonoAudio => '单声道音频';
+
+  @override
+  String get accessibilityAudioBalance => '音频平衡';
+
+  @override
+  String get accessibilityAudioBalanceLeftShort => '左';
+
+  @override
+  String get accessibilityAudioBalanceRightShort => '右';
+
+  @override
+  String get accessibilityAudioBalanceCenter => '居中';
+
+  @override
+  String accessibilityAudioBalanceLeft(int percent) {
+    return '左侧 $percent%';
+  }
+
+  @override
+  String accessibilityAudioBalanceRight(int percent) {
+    return '右侧 $percent%';
+  }
+
+  @override
+  String get accessibilityAudioBalanceFooter =>
+      '使用“单声道音频”将左右声道合并播放，或调整左右立体声声道之间的音量平衡。';
+
+  @override
+  String get accessibilityMotorSection => '肢体活动';
+
+  @override
+  String get accessibilityAssistiveTouch => '辅助触控';
+
+  @override
+  String get accessibilityQuickActions => '快速操作';
+
+  @override
+  String get accessibilityQuickActionsWhenAssistiveTouch => '开启辅助触控时';
+
+  @override
+  String get accessibilityQuickActionsOn => '开';
+
+  @override
+  String get accessibilityQuickActionsOff => '关';
+
+  @override
+  String get accessibilityMotorFooter =>
+      '使用辅助触控和快速操作，无需触碰屏幕即可操控 Apple Watch 并回应提醒。';
+
+  @override
+  String get privacySensorsTitle => '隐私与传感器';
+
+  @override
+  String get privacyHeartSection => '心脏与通知';
+
+  @override
+  String get privacyHighHrThreshold => '高心率阈值';
+
+  @override
+  String get privacyLowHrThreshold => '低心率阈值';
+
+  @override
+  String privacyHrBpmValue(int bpm) {
+    return '$bpm 次/分';
+  }
+
+  @override
+  String get privacyIrregularRhythmNotifications => '心律不齐通知';
+
+  @override
+  String get privacyCardioFitnessNotifications => '有氧适能通知';
+
+  @override
+  String get privacyHeartFooter =>
+      '当你处于静息状态且心率持续高于或低于所选阈值，或检测到心律不齐、有氧适能偏低时，Apple Watch 可向你发送提醒。';
+
+  @override
+  String get privacyHealthSensorsSection => '健康与体能传感器';
+
+  @override
+  String get privacyFitnessTracking => '体能跟踪';
+
+  @override
+  String get privacyTimeInDaylight => '日光下时间';
+
+  @override
+  String get privacyHealthSensorsFooter =>
+      '传感器会测量身体活动、睡眠期间的呼吸频率和环境日光照射时长，用于健康与健身记录指标。';
+
+  @override
+  String get privacyBloodOxygenMeasurements => '血氧测量';
+
+  @override
+  String get privacyBloodOxygenInSleep => '在睡眠专注模式下';
+
+  @override
+  String get privacyBloodOxygenInTheater => '在影院模式下';
+
+  @override
+  String get privacyBloodOxygenFooter =>
+      '允许在睡眠专注模式或影院模式下进行后台血氧测量。在较暗环境中可能会看到传感器发出的红光。';
+
+  @override
+  String get privacyLockScreenSection => '锁定屏幕隐私';
+
+  @override
+  String get privacyShowComplicationsWhenLocked => '锁定时显示复杂功能数据';
+
+  @override
+  String get privacyShowComplicationsLockedFooter =>
+      '关闭后，Apple Watch 处于锁定状态时将隐藏表盘复杂功能中的个人数据。';
 }

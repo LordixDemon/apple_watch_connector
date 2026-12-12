@@ -3212,4 +3212,236 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get clockAndroidSyncSection => 'Android 시계 동기화';
+
+  @override
+  String get soundsHapticsTitle => '사운드 및 햅틱';
+
+  @override
+  String get soundsHapticsSection => '햅틱';
+
+  @override
+  String get soundsProminentHaptic => '뚜렷한 햅틱';
+
+  @override
+  String get soundsHapticsFooter =>
+      '크라운 햅틱은 Digital Crown을 돌릴 때 촉각 피드백을 제공합니다. 뚜렷한 햅틱은 일반 알림 전에 추가 진동으로 미리 알려 줍니다.';
+
+  @override
+  String get soundsGesturesSection => '제스처 및 알림';
+
+  @override
+  String get soundsAudioControlTitle => 'Apple Watch에서 제어';
+
+  @override
+  String get soundsAudioControlNotice =>
+      '무음 모드, 알림 음량 및 햅틱 알림 강도는 Apple Watch에서 직접 제어합니다. watchOS는 설정 동기화가 아닌 별도의 NanoAudioControl 프로토콜로 실시간 오디오 수준을 관리합니다.';
+
+  @override
+  String get gesturesTitle => '제스처';
+
+  @override
+  String get gesturesHandSection => '손 제스처';
+
+  @override
+  String get gesturesAllHandGestures => '모든 손 제스처';
+
+  @override
+  String get gesturesHandFooter => '더블 탭 및 손목 돌리기와 같은 한 손 watchOS 제스처를 활성화합니다.';
+
+  @override
+  String get gesturesDoubleTapPlayback => '재생';
+
+  @override
+  String get gesturesDoubleTapPlayPause => '재생 / 일시 정지';
+
+  @override
+  String get gesturesDoubleTapSkip => '건너뛰기';
+
+  @override
+  String get gesturesDoubleTapSmartStack => '스마트 스택';
+
+  @override
+  String get gesturesDoubleTapAdvance => '다음으로 이동';
+
+  @override
+  String get gesturesDoubleTapSelect => '선택';
+
+  @override
+  String get gesturesIgnoreVisionPro => 'Apple Vision Pro 착용 중 무시';
+
+  @override
+  String get gesturesDoubleTapFooter =>
+      '검지와 엄지를 두 번 맞대어 미디어 재생을 제어하거나 스마트 스택을 탐색할 수 있습니다.';
+
+  @override
+  String get gesturesWristCoverSection => '손목 및 덮기';
+
+  @override
+  String get gesturesWristFlick => '손목 돌리기';
+
+  @override
+  String get gesturesWristCoverFooter =>
+      '손목을 가볍게 돌려 알림과 타이머를 닫거나, 손바닥으로 화면을 덮어 알림 소리를 끌 수 있습니다.';
+
+  @override
+  String get accessibilityTitle => '손쉬운 사용';
+
+  @override
+  String get accessibilityVisionSection => '시각';
+
+  @override
+  String get accessibilityZoom => '확대/축소';
+
+  @override
+  String get accessibilityGrayscale => '흑백 음영';
+
+  @override
+  String get accessibilityReduceTransparency => '투명도 줄이기';
+
+  @override
+  String get accessibilityIncreaseContrast => '대비 증가';
+
+  @override
+  String get accessibilityOnOffLabels => '켬/끔 레이블';
+
+  @override
+  String get accessibilityButtonShapes => '버튼 모양';
+
+  @override
+  String get accessibilityMinimumBrightness => '최소 밝기';
+
+  @override
+  String get accessibilityVisionFooter =>
+      '최소 밝기는 어두운 환경에서도 텍스트를 더 쉽게 읽을 수 있도록 화면의 최저 밝기 수준을 높입니다.';
+
+  @override
+  String get accessibilityMotionSection => '동작';
+
+  @override
+  String get accessibilityReduceMotion => '동작 줄이기';
+
+  @override
+  String get accessibilityAutoplayMessageEffects => '메시지 효과 자동 재생';
+
+  @override
+  String get accessibilityMotionFooter =>
+      '동작 줄이기는 아이콘 시차 효과 및 앱 전환을 포함한 인터페이스 애니메이션을 줄입니다.';
+
+  @override
+  String get accessibilityHearingSection => '청각';
+
+  @override
+  String get accessibilityMonoAudio => '모노 오디오';
+
+  @override
+  String get accessibilityAudioBalance => '오디오 밸런스';
+
+  @override
+  String get accessibilityAudioBalanceLeftShort => '좌';
+
+  @override
+  String get accessibilityAudioBalanceRightShort => '우';
+
+  @override
+  String get accessibilityAudioBalanceCenter => '중앙';
+
+  @override
+  String accessibilityAudioBalanceLeft(int percent) {
+    return '왼쪽 $percent%';
+  }
+
+  @override
+  String accessibilityAudioBalanceRight(int percent) {
+    return '오른쪽 $percent%';
+  }
+
+  @override
+  String get accessibilityAudioBalanceFooter =>
+      '모노 오디오로 좌우 채널을 하나로 합치거나, 좌우 스테레오 채널 간의 음량 밸런스를 조절할 수 있습니다.';
+
+  @override
+  String get accessibilityMotorSection => '신체 및 동작 제어';
+
+  @override
+  String get accessibilityAssistiveTouch => 'AssistiveTouch';
+
+  @override
+  String get accessibilityQuickActions => '빠른 동작';
+
+  @override
+  String get accessibilityQuickActionsWhenAssistiveTouch =>
+      'AssistiveTouch가 켜져 있을 때';
+
+  @override
+  String get accessibilityQuickActionsOn => '켬';
+
+  @override
+  String get accessibilityQuickActionsOff => '끔';
+
+  @override
+  String get accessibilityMotorFooter =>
+      'AssistiveTouch 및 빠른 동작을 사용하면 화면을 터치하지 않고도 Apple Watch를 탐색하고 알림에 응답할 수 있습니다.';
+
+  @override
+  String get privacySensorsTitle => '개인정보 보호 및 센서';
+
+  @override
+  String get privacyHeartSection => '심장 및 알림';
+
+  @override
+  String get privacyHighHrThreshold => '고심박수 임계값';
+
+  @override
+  String get privacyLowHrThreshold => '저심박수 임계값';
+
+  @override
+  String privacyHrBpmValue(int bpm) {
+    return '$bpm BPM';
+  }
+
+  @override
+  String get privacyIrregularRhythmNotifications => '불규칙한 박동 알림';
+
+  @override
+  String get privacyCardioFitnessNotifications => '심폐 피트니스 알림';
+
+  @override
+  String get privacyHeartFooter =>
+      'Apple Watch는 비활동 상태에서 심박수가 선택한 임계값을 초과하거나 미만이 될 때, 또는 불규칙한 박동이나 낮은 심폐 피트니스가 감지될 때 알림을 보낼 수 있습니다.';
+
+  @override
+  String get privacyHealthSensorsSection => '건강 및 피트니스 센서';
+
+  @override
+  String get privacyFitnessTracking => '피트니스 추적';
+
+  @override
+  String get privacyTimeInDaylight => '일광 시간';
+
+  @override
+  String get privacyHealthSensorsFooter =>
+      '센서는 건강 및 활동 지표를 기록하기 위해 신체 움직임, 수면 중 호흡수 및 주변 일광 노출 시간을 측정합니다.';
+
+  @override
+  String get privacyBloodOxygenMeasurements => '혈중 산소 측정';
+
+  @override
+  String get privacyBloodOxygenInSleep => '수면 집중 모드에서';
+
+  @override
+  String get privacyBloodOxygenInTheater => '극장 모드에서';
+
+  @override
+  String get privacyBloodOxygenFooter =>
+      '수면 집중 모드 또는 극장 모드 중 백그라운드 혈중 산소 측정을 허용합니다. 어두운 곳에서는 센서의 밝은 빨간색 빛이 보일 수 있습니다.';
+
+  @override
+  String get privacyLockScreenSection => '잠금 화면 개인정보 보호';
+
+  @override
+  String get privacyShowComplicationsWhenLocked => '잠겨 있을 때 컴플리케이션 데이터 표시';
+
+  @override
+  String get privacyShowComplicationsLockedFooter =>
+      '끄면 Apple Watch가 잠겨 있을 때 시계 페이스 컴플리케이션의 개인 데이터가 가려집니다.';
 }

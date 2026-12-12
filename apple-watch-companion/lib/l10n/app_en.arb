@@ -2680,5 +2680,97 @@
   "clockTapticTimeTerse": "Terse",
   "clockTapticTimeMorse": "Morse Code",
   "clockTapticTimeSpeed": "Taptic Time Speed",
-  "clockAndroidSyncSection": "Android Clock Sync"
+  "clockAndroidSyncSection": "Android Clock Sync",
+  "soundsHapticsTitle": "Sounds & Haptics",
+  "soundsHapticsSection": "Haptics",
+  "soundsProminentHaptic": "Prominent Haptic",
+  "soundsHapticsFooter": "Crown Haptics gives tactile feedback when you rotate the Digital Crown. Prominent Haptic pre-announces common alerts.",
+  "soundsGesturesSection": "Gestures & Alerts",
+  "soundsAudioControlTitle": "Controlled on Apple Watch",
+  "soundsAudioControlNotice": "Silent Mode, Alert Volume, and Haptic Alert Strength are controlled directly on your Apple Watch. watchOS manages live audio levels over Apple's separate NanoAudioControl protocol rather than preference sync.",
+  "gesturesTitle": "Gestures",
+  "gesturesHandSection": "Hand Gestures",
+  "gesturesAllHandGestures": "All Hand Gestures",
+  "gesturesHandFooter": "Enable one-handed watchOS gestures such as Double Tap and Wrist Flick.",
+  "gesturesDoubleTapPlayback": "Playback",
+  "gesturesDoubleTapPlayPause": "Play / Pause",
+  "gesturesDoubleTapSkip": "Skip",
+  "gesturesDoubleTapSmartStack": "Smart Stack",
+  "gesturesDoubleTapAdvance": "Advance",
+  "gesturesDoubleTapSelect": "Select",
+  "gesturesIgnoreVisionPro": "Ignore While Wearing Apple Vision Pro",
+  "gesturesDoubleTapFooter": "Tap your index finger and thumb together twice to control media playback or browse your Smart Stack.",
+  "gesturesWristCoverSection": "Wrist & Cover",
+  "gesturesWristFlick": "Wrist Flick",
+  "gesturesWristCoverFooter": "Flick your wrist away to dismiss alerts and timers, or cover the display with your palm to mute incoming alerts.",
+  "accessibilityTitle": "Accessibility",
+  "accessibilityVisionSection": "Vision",
+  "accessibilityZoom": "Zoom",
+  "accessibilityGrayscale": "Grayscale",
+  "accessibilityReduceTransparency": "Reduce Transparency",
+  "accessibilityIncreaseContrast": "Increase Contrast",
+  "accessibilityOnOffLabels": "On/Off Labels",
+  "accessibilityButtonShapes": "Button Shapes",
+  "accessibilityMinimumBrightness": "Minimum Brightness",
+  "accessibilityVisionFooter": "Minimum Brightness raises the dimmest display floor so text remains easier to read in dark environments.",
+  "accessibilityMotionSection": "Motion",
+  "accessibilityReduceMotion": "Reduce Motion",
+  "accessibilityAutoplayMessageEffects": "Auto-Play Message Effects",
+  "accessibilityMotionFooter": "Reduce Motion limits user interface animations, including icon parallax and app transitions.",
+  "accessibilityHearingSection": "Hearing",
+  "accessibilityMonoAudio": "Mono Audio",
+  "accessibilityAudioBalance": "Audio Balance",
+  "accessibilityAudioBalanceLeftShort": "L",
+  "accessibilityAudioBalanceRightShort": "R",
+  "accessibilityAudioBalanceCenter": "Center",
+  "accessibilityAudioBalanceLeft": "Left {percent}%",
+  "@accessibilityAudioBalanceLeft": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "accessibilityAudioBalanceRight": "Right {percent}%",
+  "@accessibilityAudioBalanceRight": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "accessibilityAudioBalanceFooter": "Combine left and right audio channels with Mono Audio, or adjust the stereo volume balance between left and right channels.",
+  "accessibilityMotorSection": "Motor",
+  "accessibilityAssistiveTouch": "AssistiveTouch",
+  "accessibilityQuickActions": "Quick Actions",
+  "accessibilityQuickActionsWhenAssistiveTouch": "When AssistiveTouch Is On",
+  "accessibilityQuickActionsOn": "On",
+  "accessibilityQuickActionsOff": "Off",
+  "accessibilityMotorFooter": "Use AssistiveTouch and Quick Actions to navigate Apple Watch and respond to alerts without touching the display.",
+  "privacySensorsTitle": "Privacy & Sensors",
+  "privacyHeartSection": "Heart & Notifications",
+  "privacyHighHrThreshold": "High Heart Rate Threshold",
+  "privacyLowHrThreshold": "Low Heart Rate Threshold",
+  "privacyHrBpmValue": "{bpm} BPM",
+  "@privacyHrBpmValue": {
+    "placeholders": {
+      "bpm": {
+        "type": "int"
+      }
+    }
+  },
+  "privacyIrregularRhythmNotifications": "Irregular Rhythm Notifications",
+  "privacyCardioFitnessNotifications": "Cardio Fitness Notifications",
+  "privacyHeartFooter": "Apple Watch can alert you when your heart rate stays above or below a selected threshold while inactive, or when irregular rhythms or low cardio fitness are detected.",
+  "privacyHealthSensorsSection": "Health & Fitness Sensors",
+  "privacyFitnessTracking": "Fitness Tracking",
+  "privacyTimeInDaylight": "Time in Daylight",
+  "privacyHealthSensorsFooter": "Sensors measure body motion, respiratory rate during sleep, and ambient daylight exposure to populate Health and Activity metrics.",
+  "privacyBloodOxygenMeasurements": "Blood Oxygen Measurements",
+  "privacyBloodOxygenInSleep": "In Sleep Focus",
+  "privacyBloodOxygenInTheater": "In Theater Mode",
+  "privacyBloodOxygenFooter": "Allow background Blood Oxygen measurements during Sleep Focus or Theater Mode. The bright red sensor light may be visible in dark rooms.",
+  "privacyLockScreenSection": "Lock Screen Privacy",
+  "privacyShowComplicationsWhenLocked": "Show Complication Data When Locked",
+  "privacyShowComplicationsLockedFooter": "When off, personal data inside watch face complications is hidden whenever Apple Watch is locked."
 }

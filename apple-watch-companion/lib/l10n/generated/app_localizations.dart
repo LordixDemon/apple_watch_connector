@@ -6064,6 +6064,432 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Android Clock Sync'**
   String get clockAndroidSyncSection;
+
+  /// No description provided for @soundsHapticsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sounds & Haptics'**
+  String get soundsHapticsTitle;
+
+  /// No description provided for @soundsHapticsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Haptics'**
+  String get soundsHapticsSection;
+
+  /// No description provided for @soundsProminentHaptic.
+  ///
+  /// In en, this message translates to:
+  /// **'Prominent Haptic'**
+  String get soundsProminentHaptic;
+
+  /// No description provided for @soundsHapticsFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Crown Haptics gives tactile feedback when you rotate the Digital Crown. Prominent Haptic pre-announces common alerts.'**
+  String get soundsHapticsFooter;
+
+  /// No description provided for @soundsGesturesSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Gestures & Alerts'**
+  String get soundsGesturesSection;
+
+  /// No description provided for @soundsAudioControlTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Controlled on Apple Watch'**
+  String get soundsAudioControlTitle;
+
+  /// No description provided for @soundsAudioControlNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Silent Mode, Alert Volume, and Haptic Alert Strength are controlled directly on your Apple Watch. watchOS manages live audio levels over Apple\'s separate NanoAudioControl protocol rather than preference sync.'**
+  String get soundsAudioControlNotice;
+
+  /// No description provided for @gesturesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Gestures'**
+  String get gesturesTitle;
+
+  /// No description provided for @gesturesHandSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Hand Gestures'**
+  String get gesturesHandSection;
+
+  /// No description provided for @gesturesAllHandGestures.
+  ///
+  /// In en, this message translates to:
+  /// **'All Hand Gestures'**
+  String get gesturesAllHandGestures;
+
+  /// No description provided for @gesturesHandFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable one-handed watchOS gestures such as Double Tap and Wrist Flick.'**
+  String get gesturesHandFooter;
+
+  /// No description provided for @gesturesDoubleTapPlayback.
+  ///
+  /// In en, this message translates to:
+  /// **'Playback'**
+  String get gesturesDoubleTapPlayback;
+
+  /// No description provided for @gesturesDoubleTapPlayPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Play / Pause'**
+  String get gesturesDoubleTapPlayPause;
+
+  /// No description provided for @gesturesDoubleTapSkip.
+  ///
+  /// In en, this message translates to:
+  /// **'Skip'**
+  String get gesturesDoubleTapSkip;
+
+  /// No description provided for @gesturesDoubleTapSmartStack.
+  ///
+  /// In en, this message translates to:
+  /// **'Smart Stack'**
+  String get gesturesDoubleTapSmartStack;
+
+  /// No description provided for @gesturesDoubleTapAdvance.
+  ///
+  /// In en, this message translates to:
+  /// **'Advance'**
+  String get gesturesDoubleTapAdvance;
+
+  /// No description provided for @gesturesDoubleTapSelect.
+  ///
+  /// In en, this message translates to:
+  /// **'Select'**
+  String get gesturesDoubleTapSelect;
+
+  /// No description provided for @gesturesIgnoreVisionPro.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore While Wearing Apple Vision Pro'**
+  String get gesturesIgnoreVisionPro;
+
+  /// No description provided for @gesturesDoubleTapFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap your index finger and thumb together twice to control media playback or browse your Smart Stack.'**
+  String get gesturesDoubleTapFooter;
+
+  /// No description provided for @gesturesWristCoverSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrist & Cover'**
+  String get gesturesWristCoverSection;
+
+  /// No description provided for @gesturesWristFlick.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrist Flick'**
+  String get gesturesWristFlick;
+
+  /// No description provided for @gesturesWristCoverFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Flick your wrist away to dismiss alerts and timers, or cover the display with your palm to mute incoming alerts.'**
+  String get gesturesWristCoverFooter;
+
+  /// No description provided for @accessibilityTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility'**
+  String get accessibilityTitle;
+
+  /// No description provided for @accessibilityVisionSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Vision'**
+  String get accessibilityVisionSection;
+
+  /// No description provided for @accessibilityZoom.
+  ///
+  /// In en, this message translates to:
+  /// **'Zoom'**
+  String get accessibilityZoom;
+
+  /// No description provided for @accessibilityGrayscale.
+  ///
+  /// In en, this message translates to:
+  /// **'Grayscale'**
+  String get accessibilityGrayscale;
+
+  /// No description provided for @accessibilityReduceTransparency.
+  ///
+  /// In en, this message translates to:
+  /// **'Reduce Transparency'**
+  String get accessibilityReduceTransparency;
+
+  /// No description provided for @accessibilityIncreaseContrast.
+  ///
+  /// In en, this message translates to:
+  /// **'Increase Contrast'**
+  String get accessibilityIncreaseContrast;
+
+  /// No description provided for @accessibilityOnOffLabels.
+  ///
+  /// In en, this message translates to:
+  /// **'On/Off Labels'**
+  String get accessibilityOnOffLabels;
+
+  /// No description provided for @accessibilityButtonShapes.
+  ///
+  /// In en, this message translates to:
+  /// **'Button Shapes'**
+  String get accessibilityButtonShapes;
+
+  /// No description provided for @accessibilityMinimumBrightness.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimum Brightness'**
+  String get accessibilityMinimumBrightness;
+
+  /// No description provided for @accessibilityVisionFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimum Brightness raises the dimmest display floor so text remains easier to read in dark environments.'**
+  String get accessibilityVisionFooter;
+
+  /// No description provided for @accessibilityMotionSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Motion'**
+  String get accessibilityMotionSection;
+
+  /// No description provided for @accessibilityReduceMotion.
+  ///
+  /// In en, this message translates to:
+  /// **'Reduce Motion'**
+  String get accessibilityReduceMotion;
+
+  /// No description provided for @accessibilityAutoplayMessageEffects.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Play Message Effects'**
+  String get accessibilityAutoplayMessageEffects;
+
+  /// No description provided for @accessibilityMotionFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Reduce Motion limits user interface animations, including icon parallax and app transitions.'**
+  String get accessibilityMotionFooter;
+
+  /// No description provided for @accessibilityHearingSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Hearing'**
+  String get accessibilityHearingSection;
+
+  /// No description provided for @accessibilityMonoAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Mono Audio'**
+  String get accessibilityMonoAudio;
+
+  /// No description provided for @accessibilityAudioBalance.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio Balance'**
+  String get accessibilityAudioBalance;
+
+  /// No description provided for @accessibilityAudioBalanceLeftShort.
+  ///
+  /// In en, this message translates to:
+  /// **'L'**
+  String get accessibilityAudioBalanceLeftShort;
+
+  /// No description provided for @accessibilityAudioBalanceRightShort.
+  ///
+  /// In en, this message translates to:
+  /// **'R'**
+  String get accessibilityAudioBalanceRightShort;
+
+  /// No description provided for @accessibilityAudioBalanceCenter.
+  ///
+  /// In en, this message translates to:
+  /// **'Center'**
+  String get accessibilityAudioBalanceCenter;
+
+  /// No description provided for @accessibilityAudioBalanceLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Left {percent}%'**
+  String accessibilityAudioBalanceLeft(int percent);
+
+  /// No description provided for @accessibilityAudioBalanceRight.
+  ///
+  /// In en, this message translates to:
+  /// **'Right {percent}%'**
+  String accessibilityAudioBalanceRight(int percent);
+
+  /// No description provided for @accessibilityAudioBalanceFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Combine left and right audio channels with Mono Audio, or adjust the stereo volume balance between left and right channels.'**
+  String get accessibilityAudioBalanceFooter;
+
+  /// No description provided for @accessibilityMotorSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Motor'**
+  String get accessibilityMotorSection;
+
+  /// No description provided for @accessibilityAssistiveTouch.
+  ///
+  /// In en, this message translates to:
+  /// **'AssistiveTouch'**
+  String get accessibilityAssistiveTouch;
+
+  /// No description provided for @accessibilityQuickActions.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick Actions'**
+  String get accessibilityQuickActions;
+
+  /// No description provided for @accessibilityQuickActionsWhenAssistiveTouch.
+  ///
+  /// In en, this message translates to:
+  /// **'When AssistiveTouch Is On'**
+  String get accessibilityQuickActionsWhenAssistiveTouch;
+
+  /// No description provided for @accessibilityQuickActionsOn.
+  ///
+  /// In en, this message translates to:
+  /// **'On'**
+  String get accessibilityQuickActionsOn;
+
+  /// No description provided for @accessibilityQuickActionsOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get accessibilityQuickActionsOff;
+
+  /// No description provided for @accessibilityMotorFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Use AssistiveTouch and Quick Actions to navigate Apple Watch and respond to alerts without touching the display.'**
+  String get accessibilityMotorFooter;
+
+  /// No description provided for @privacySensorsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy & Sensors'**
+  String get privacySensorsTitle;
+
+  /// No description provided for @privacyHeartSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Heart & Notifications'**
+  String get privacyHeartSection;
+
+  /// No description provided for @privacyHighHrThreshold.
+  ///
+  /// In en, this message translates to:
+  /// **'High Heart Rate Threshold'**
+  String get privacyHighHrThreshold;
+
+  /// No description provided for @privacyLowHrThreshold.
+  ///
+  /// In en, this message translates to:
+  /// **'Low Heart Rate Threshold'**
+  String get privacyLowHrThreshold;
+
+  /// No description provided for @privacyHrBpmValue.
+  ///
+  /// In en, this message translates to:
+  /// **'{bpm} BPM'**
+  String privacyHrBpmValue(int bpm);
+
+  /// No description provided for @privacyIrregularRhythmNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Irregular Rhythm Notifications'**
+  String get privacyIrregularRhythmNotifications;
+
+  /// No description provided for @privacyCardioFitnessNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Cardio Fitness Notifications'**
+  String get privacyCardioFitnessNotifications;
+
+  /// No description provided for @privacyHeartFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch can alert you when your heart rate stays above or below a selected threshold while inactive, or when irregular rhythms or low cardio fitness are detected.'**
+  String get privacyHeartFooter;
+
+  /// No description provided for @privacyHealthSensorsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Health & Fitness Sensors'**
+  String get privacyHealthSensorsSection;
+
+  /// No description provided for @privacyFitnessTracking.
+  ///
+  /// In en, this message translates to:
+  /// **'Fitness Tracking'**
+  String get privacyFitnessTracking;
+
+  /// No description provided for @privacyTimeInDaylight.
+  ///
+  /// In en, this message translates to:
+  /// **'Time in Daylight'**
+  String get privacyTimeInDaylight;
+
+  /// No description provided for @privacyHealthSensorsFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Sensors measure body motion, respiratory rate during sleep, and ambient daylight exposure to populate Health and Activity metrics.'**
+  String get privacyHealthSensorsFooter;
+
+  /// No description provided for @privacyBloodOxygenMeasurements.
+  ///
+  /// In en, this message translates to:
+  /// **'Blood Oxygen Measurements'**
+  String get privacyBloodOxygenMeasurements;
+
+  /// No description provided for @privacyBloodOxygenInSleep.
+  ///
+  /// In en, this message translates to:
+  /// **'In Sleep Focus'**
+  String get privacyBloodOxygenInSleep;
+
+  /// No description provided for @privacyBloodOxygenInTheater.
+  ///
+  /// In en, this message translates to:
+  /// **'In Theater Mode'**
+  String get privacyBloodOxygenInTheater;
+
+  /// No description provided for @privacyBloodOxygenFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow background Blood Oxygen measurements during Sleep Focus or Theater Mode. The bright red sensor light may be visible in dark rooms.'**
+  String get privacyBloodOxygenFooter;
+
+  /// No description provided for @privacyLockScreenSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Lock Screen Privacy'**
+  String get privacyLockScreenSection;
+
+  /// No description provided for @privacyShowComplicationsWhenLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Complication Data When Locked'**
+  String get privacyShowComplicationsWhenLocked;
+
+  /// No description provided for @privacyShowComplicationsLockedFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'When off, personal data inside watch face complications is hidden whenever Apple Watch is locked.'**
+  String get privacyShowComplicationsLockedFooter;
 }
 
 class _AppLocalizationsDelegate
