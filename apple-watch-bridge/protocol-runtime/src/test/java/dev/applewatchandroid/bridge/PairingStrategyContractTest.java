@@ -760,6 +760,21 @@ public final class PairingStrategyContractTest {
                 aboutUuid = aboutEnv.messageUuid();
             }
             port.deliverOperationalAppAck(NanoSystemSettingsDiagnostics.TOPIC, aboutUuid);
+            String proxyMsgUuid = "11223344-5566-7788-99AA-BBCCDDEEFF00";
+            byte[] proxySecretPayload = "SECRET-PROXY-BODY-TOKEN".getBytes(StandardCharsets.UTF_8);
+            port.deliverOperationalInboundMessage(
+                    IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
+                    false,
+                    1,
+                    false,
+                    null,
+                    proxyMsgUuid,
+                    10,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC | IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                    "UTunDelivery-Default-Default",
+                    200,
+                    IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                    proxySecretPayload);
             port.publishOperationalIdsDown();
 
             String allLogs;
@@ -792,6 +807,12 @@ public final class PairingStrategyContractTest {
                     allLogs.contains(HealthDataEventCodec.PREFIX));
             assertTrue("Inbound Health frame must log HEALTH DATA RX (legacy S2)",
                     allLogs.contains("HEALTH DATA RX (legacy S2):"));
+            assertTrue("Inbound nsurlsessionproxy must log content-free metadata",
+                    allLogs.contains("[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=1 resp=false lane=UTunDelivery-Default-Default prio=200 protClass=2 bytes=23; payload logged=false."));
+            assertFalse("Inbound nsurlsessionproxy must never log raw UUID",
+                    allLogs.contains(proxyMsgUuid));
+            assertFalse("Inbound nsurlsessionproxy must never log payload content",
+                    allLogs.contains("SECRET-PROXY-BODY-TOKEN"));
         } finally {
             System.setOut(previousOut);
             watchId.close();

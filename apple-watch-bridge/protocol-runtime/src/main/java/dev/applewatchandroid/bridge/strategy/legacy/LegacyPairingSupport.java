@@ -26,6 +26,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Shared modular pairing coordinator for legacy Apple Watch Strategies 1, 2, and 3:
@@ -41,6 +43,19 @@ public final class LegacyPairingSupport {
     private static final long ERTM_BLOCKED_ABORT_MS = 15_000L;
     private static final long PERSIST_IDLE_QUIET_MS = 400L;
     private static final int MAX_PENDING_UTUN_OUTBOUND = 256;
+    public static final int OPERATIONAL_OUTBOUND_QUEUE_HIGH_WATER = 64;
+    public static final int MAX_OPERATIONAL_OUTBOUND_PER_TICK = 8;
+
+    public record OperationalOutboundDrainResult(
+            int envelopesSent,
+            int framesDrained,
+            boolean deferred,
+            boolean linkLost) {}
+
+    @FunctionalInterface
+    public interface OutboundFrameDrainer {
+        int drain(ArrayDeque<byte[]> queue) throws Exception;
+    }
 
     record IdsBtLinkSessionSummary(
             int frames,
@@ -260,6 +275,7 @@ public final class LegacyPairingSupport {
         boolean challengeAttached = false;
         boolean operationalMode = reconnectMode && ctx.config().isOperationalMode();
         boolean operationalReadyPublished = false;
+        boolean operationalOutboundDeferred = false;
         long firstDataLaneReadyAtMs = -1L;
         boolean resumePostActivationSync = reconnectMode
                 && !operationalMode
@@ -345,7 +361,7 @@ public final class LegacyPairingSupport {
                         }
                     }
                     long now = BridgeClock.elapsedRealtime();
-                    long pollBudget = pendingOutbound.isEmpty() ? 100L : 25L;
+                    long pollBudget = (pendingOutbound.isEmpty() && !operationalOutboundDeferred) ? 100L : 25L;
                     if (!utun.controlTcpEstablished() || !liveHoldMode) {
                         long remaining = initialDeadline - now;
                         if (remaining <= 0) {
@@ -558,8 +574,9 @@ public final class LegacyPairingSupport {
                         }
                     }
 
+                    boolean txBackpressured = false;
                     if (!linkLost) {
-                        boolean txBackpressured = link.isTransmitBlocked()
+                        txBackpressured = link.isTransmitBlocked()
                                 || (!pendingOutbound.isEmpty() && !link.canSendPayload(pendingOutbound.peekFirst()));
                         if (txBackpressured) {
                             if (txBlockedSinceMs < 0L) {
@@ -667,46 +684,36 @@ public final class LegacyPairingSupport {
                                             msg.messageUuid(),
                                             msg.streamId(),
                                             msg.flags(),
+                                            msg.laneName(),
+                                            msg.priority(),
+                                            msg.otrProtectionClass(),
                                             inPayload);
                                 } finally {
                                     Arrays.fill(inPayload, (byte) 0);
                                 }
                             }
                         }
-                        UiPromptPort.OperationalAppEnvelope outApp;
-                        while (!linkLost && (outApp = ctx.ui().pollOperationalOutboundMessage()) != null) {
-                            try (UiPromptPort.OperationalAppEnvelope env = outApp) {
-                                byte[] outPayload = env.copyPayload();
-                                try (IdsUtunSession.StepResult appStep = env.isDataMessage()
-                                        ? utun.sendApplicationData(
-                                                env.topic(),
-                                                outPayload,
-                                                env.messageUuid(),
-                                                env.expectsPeerResponse(),
-                                                now)
-                                        : utun.sendApplicationProtobuf(
-                                                env.topic(),
-                                                env.protobufType(),
-                                                false,
-                                                outPayload,
-                                                env.messageUuid(),
-                                                env.expectsPeerResponse(),
-                                                now)) {
-                                    logUtunEvents(ctx, utun, appStep.events(), operationalMode);
-                                    enqueueUtunOutbound(pendingOutbound, appStep.outboundPayloads());
-                                    if (drainUtunOutbound(link, pendingOutbound) > 0) {
-                                        lastErtmPollMs = now;
-                                        lastTrafficMs = now;
-                                    }
-                                } catch (HostException sendDisconnect) {
-                                    ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink operational TX ended: "
-                                            + sendDisconnect.getMessage());
-                                    linkLost = true;
-                                } finally {
-                                    Arrays.fill(outPayload, (byte) 0);
-                                }
-                            }
+                        OperationalOutboundDrainResult outResult = drainOperationalOutboundTick(
+                                ctx.ui(),
+                                utun,
+                                pendingOutbound,
+                                txBackpressured,
+                                () -> link.isTransmitBlocked()
+                                        || (!pendingOutbound.isEmpty()
+                                        && !link.canSendPayload(pendingOutbound.peekFirst())),
+                                q -> drainUtunOutbound(link, q),
+                                events -> logUtunEvents(ctx, utun, events, operationalMode),
+                                now);
+                        operationalOutboundDeferred = outResult.deferred();
+                        if (outResult.framesDrained() > 0) {
+                            lastErtmPollMs = now;
+                            lastTrafficMs = now;
                         }
+                        if (outResult.linkLost()) {
+                            linkLost = true;
+                        }
+                    } else {
+                        operationalOutboundDeferred = false;
                     }
 
                     if (!linkLost
@@ -743,6 +750,7 @@ public final class LegacyPairingSupport {
                                 || (desired != null
                                         && desired.ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal());
                         boolean linkQuiescent = pendingOutbound.isEmpty()
+                                && !operationalOutboundDeferred
                                 && link.ertmOutstandingCount() == 0
                                 && (now - lastTrafficMs) >= PERSIST_IDLE_QUIET_MS;
                         if ((stateChanged || needPeerKeysPersist) && (majorMilestone || linkQuiescent)) {
@@ -859,6 +867,99 @@ public final class LegacyPairingSupport {
                 workingRecord.destroy();
             }
         }
+    }
+
+    public static boolean isOperationalOutboundBackpressured(
+            boolean txBackpressured,
+            boolean linkTransmitBlocked,
+            int pendingOutboundSize,
+            boolean utunBackpressured) {
+        return txBackpressured
+                || linkTransmitBlocked
+                || pendingOutboundSize >= OPERATIONAL_OUTBOUND_QUEUE_HIGH_WATER
+                || utunBackpressured;
+    }
+
+    public static OperationalOutboundDrainResult drainOperationalOutboundTick(
+            UiPromptPort ui,
+            IdsUtunSession utun,
+            ArrayDeque<byte[]> pendingOutbound,
+            boolean txBackpressured,
+            BooleanSupplier linkTransmitBlocked,
+            OutboundFrameDrainer frameDrainer,
+            Consumer<List<IdsUtunSession.Event>> eventLogger,
+            long nowMs) throws Exception {
+        if (isOperationalOutboundBackpressured(
+                txBackpressured,
+                linkTransmitBlocked.getAsBoolean(),
+                pendingOutbound.size(),
+                utun.hasOutboundBackpressure())) {
+            return new OperationalOutboundDrainResult(0, 0, true, false);
+        }
+        int envelopesSent = 0;
+        int framesDrained = 0;
+        boolean deferred = false;
+        boolean linkLost = false;
+        while (envelopesSent < MAX_OPERATIONAL_OUTBOUND_PER_TICK) {
+            if (isOperationalOutboundBackpressured(
+                    false,
+                    linkTransmitBlocked.getAsBoolean(),
+                    pendingOutbound.size(),
+                    utun.hasOutboundBackpressure())) {
+                deferred = true;
+                break;
+            }
+            UiPromptPort.OperationalAppEnvelope outApp = ui.pollOperationalOutboundMessage();
+            if (outApp == null) {
+                break;
+            }
+            envelopesSent++;
+            try (UiPromptPort.OperationalAppEnvelope env = outApp) {
+                byte[] outPayload = env.copyPayload();
+                try (IdsUtunSession.StepResult appStep = env.isDataMessage()
+                        ? utun.sendApplicationData(
+                                env.topic(),
+                                outPayload,
+                                env.messageUuid(),
+                                env.expectsPeerResponse(),
+                                nowMs)
+                        : utun.sendApplicationProtobuf(
+                                env.topic(),
+                                env.protobufType(),
+                                env.isResponse(),
+                                outPayload,
+                                env.messageUuid(),
+                                env.peerResponseIdentifier(),
+                                env.wantsAppAck(),
+                                env.expectsPeerResponse(),
+                                env.laneName(),
+                                env.protectionClass(),
+                                nowMs)) {
+                    eventLogger.accept(appStep.events());
+                    enqueueUtunOutbound(pendingOutbound, appStep.outboundPayloads());
+                    framesDrained += frameDrainer.drain(pendingOutbound);
+                } catch (HostException sendDisconnect) {
+                    ui.log("[EXPERIMENTAL LEGACY] IDSBTLink operational TX ended: "
+                            + sendDisconnect.getMessage());
+                    linkLost = true;
+                    break;
+                } finally {
+                    Arrays.fill(outPayload, (byte) 0);
+                }
+            }
+            if (isOperationalOutboundBackpressured(
+                    false,
+                    linkTransmitBlocked.getAsBoolean(),
+                    pendingOutbound.size(),
+                    utun.hasOutboundBackpressure())) {
+                deferred = true;
+                break;
+            }
+        }
+        if (!linkLost && envelopesSent >= MAX_OPERATIONAL_OUTBOUND_PER_TICK) {
+            deferred = true;
+        }
+        return new OperationalOutboundDrainResult(envelopesSent, framesDrained, deferred, linkLost);
     }
 
     private static void enqueueUtunOutbound(ArrayDeque<byte[]> queue, List<byte[]> payloads) {

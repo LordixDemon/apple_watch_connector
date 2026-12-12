@@ -651,7 +651,38 @@ final class HalHciTransportAdapter implements HciTransport {
                     int streamId,
                     int flags,
                     byte[] payload) {
+                deliverOperationalInboundMessage(
+                        topic, isDataMessage, protobufType, response, peerResponseIdentifier,
+                        messageUuid, streamId, flags, null, -1, -1, payload);
+            }
+
+            @Override
+            public void deliverOperationalInboundMessage(
+                    String topic,
+                    boolean isDataMessage,
+                    int protobufType,
+                    boolean response,
+                    String peerResponseIdentifier,
+                    String messageUuid,
+                    int streamId,
+                    int flags,
+                    String laneName,
+                    int priority,
+                    int otrProtectionClass,
+                    byte[] payload) {
                 if (!legacyOperationalReady || topic == null || payload == null) {
+                    return;
+                }
+                if (!isDataMessage && IdsUtunSession.NSURL_SESSION_PROXY_TOPIC.equals(topic)) {
+                    ProtocolHost.log(String.format(
+                            Locale.US,
+                            "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=%d resp=%s lane=%s prio=%d protClass=%d bytes=%d; payload logged=false.",
+                            protobufType,
+                            response,
+                            laneName != null ? laneName : "unknown",
+                            priority,
+                            otrProtectionClass,
+                            payload.length));
                     return;
                 }
                 if (isDataMessage && SoftwareUpdateCodec.TOPIC.equals(topic) && legacySoftwareUpdate != null) {

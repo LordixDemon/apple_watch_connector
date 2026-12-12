@@ -77,6 +77,10 @@ public final class IdsUtunSession implements AutoCloseable {
     private static final long HELLO_CAP_BASELINE = 0x08DL;
     private static final long HELLO_CAP_LEGACY_V5_DEFAULT = 0x2FFL;
     private static final long HELLO_CAP_DISALLOWED_LEGACY = 0x100L | 0x400L | 0x800L;
+    public static final String NSURL_SESSION_PROXY_TOPIC = "com.apple.private.alloy.nsurlsessionproxy";
+    static final int OUTBOUND_TCP_BACKPRESSURE_BYTES = 32 * 1024;
+    private static final int MAX_PENDING_OTR_FRAMES_PER_TOKEN = 64;
+    static final int PENDING_OTR_BACKPRESSURE_FRAMES = MAX_PENDING_OTR_FRAMES_PER_TOKEN / 2;
 
     public enum ActivationLeg {
         SESSION,
@@ -149,6 +153,9 @@ public final class IdsUtunSession implements AutoCloseable {
         private final String messageUuid;
         private final int streamId;
         private final int flags;
+        private final String laneName;
+        private final int priority;
+        private final int otrProtectionClass;
         private byte[] payload;
         private boolean closed;
 
@@ -159,7 +166,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 String peerResponseIdentifier,
                 String messageUuid,
                 byte[] payload) {
-            this(topic, dataMessage, protobufType, false, peerResponseIdentifier, messageUuid, 1, 0, payload);
+            this(topic, dataMessage, protobufType, false, peerResponseIdentifier, messageUuid, 1, 0,
+                    null, -1, -1, payload);
         }
 
         InboundAppMessage(
@@ -172,6 +180,23 @@ public final class IdsUtunSession implements AutoCloseable {
                 int streamId,
                 int flags,
                 byte[] payload) {
+            this(topic, dataMessage, protobufType, response, peerResponseIdentifier, messageUuid, streamId, flags,
+                    null, -1, -1, payload);
+        }
+
+        InboundAppMessage(
+                String topic,
+                boolean dataMessage,
+                int protobufType,
+                boolean response,
+                String peerResponseIdentifier,
+                String messageUuid,
+                int streamId,
+                int flags,
+                String laneName,
+                int priority,
+                int otrProtectionClass,
+                byte[] payload) {
             this.topic = topic;
             this.dataMessage = dataMessage;
             this.protobufType = protobufType;
@@ -180,6 +205,9 @@ public final class IdsUtunSession implements AutoCloseable {
             this.messageUuid = messageUuid;
             this.streamId = streamId > 0 ? streamId : 1;
             this.flags = flags & 0xFF;
+            this.laneName = laneName;
+            this.priority = priority;
+            this.otrProtectionClass = isValidProtectionClass(otrProtectionClass) ? otrProtectionClass : -1;
             this.payload = payload == null ? new byte[0] : payload.clone();
         }
 
@@ -213,6 +241,18 @@ public final class IdsUtunSession implements AutoCloseable {
 
         public int flags() {
             return flags;
+        }
+
+        public String laneName() {
+            return laneName;
+        }
+
+        public int priority() {
+            return priority;
+        }
+
+        public int otrProtectionClass() {
+            return otrProtectionClass;
         }
 
         public byte[] copyPayload() {
@@ -338,7 +378,15 @@ public final class IdsUtunSession implements AutoCloseable {
         }
     }
 
+    private record FragmentBucketKey(boolean encrypted, int protectionClass, int priority) {
+    }
+
+    private static final FragmentBucketKey RAW_SOCKETPAIR_FRAGMENT_KEY =
+            new FragmentBucketKey(false, -1, -1);
+
     private static final class DataLane implements AutoCloseable {
+        private static final int MAX_FRAGMENT_BUCKETS = 32;
+
         int localPort;
         final String localGuid;
         final int protocol;
@@ -347,7 +395,7 @@ public final class IdsUtunSession implements AutoCloseable {
         final String name;
         final String laneKey;
         final IdsSocketPairCodec.StreamDecoder decoder = new IdsSocketPairCodec.StreamDecoder();
-        final IdsSocketPairCodec.FragmentReassembler fragments = new IdsSocketPairCodec.FragmentReassembler();
+        final Map<FragmentBucketKey, IdsSocketPairCodec.FragmentReassembler> fragmentBuckets = new HashMap<>();
 
         int remotePort;
         String remoteGuid;
@@ -413,6 +461,33 @@ public final class IdsUtunSession implements AutoCloseable {
             return service != null && !service.isBlank() ? service : "localdelivery";
         }
 
+        IdsSocketPairCodec.FragmentReassembler fragmentReassemblerFor(FragmentBucketKey key) {
+            IdsSocketPairCodec.FragmentReassembler existing = fragmentBuckets.get(key);
+            if (existing != null) {
+                return existing;
+            }
+            if (fragmentBuckets.size() >= MAX_FRAGMENT_BUCKETS) {
+                clearFragments();
+            }
+            IdsSocketPairCodec.FragmentReassembler created = new IdsSocketPairCodec.FragmentReassembler();
+            fragmentBuckets.put(key, created);
+            return created;
+        }
+
+        void resetFragmentBucket(FragmentBucketKey key) {
+            IdsSocketPairCodec.FragmentReassembler existing = fragmentBuckets.remove(key);
+            if (existing != null) {
+                existing.close();
+            }
+        }
+
+        void clearFragments() {
+            for (IdsSocketPairCodec.FragmentReassembler reassembler : fragmentBuckets.values()) {
+                reassembler.close();
+            }
+            fragmentBuckets.clear();
+        }
+
         @Override
         public void close() {
             if (tcp != null) {
@@ -420,7 +495,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 tcp = null;
             }
             decoder.close();
-            fragments.close();
+            clearFragments();
         }
     }
 
@@ -459,8 +534,6 @@ public final class IdsUtunSession implements AutoCloseable {
     private final Map<Integer, String> observedPeerStreamTopics = new HashMap<>();
     private record OutboundOperationalMeta(String topic, String kind, String protClass, String corr) {
     }
-
-    private static final int MAX_PENDING_OTR_FRAMES_PER_TOKEN = 64;
 
     private static final class PendingOtrTx implements AutoCloseable {
         final DataLane lane;
@@ -1244,8 +1317,8 @@ public final class IdsUtunSession implements AutoCloseable {
 
     /**
      * Sends an operational Alloy {@code ProtobufMessage} (e.g. {@code com.apple.private.alloy.findmylocaldevice},
-     * {@code com.apple.private.alloy.systemsettings}, or {@code com.apple.private.alloy.preferencessync})
-     * on the matching ready Class-C/Class-D lane.
+     * {@code com.apple.private.alloy.systemsettings}, {@code com.apple.private.alloy.preferencessync}, or
+     * {@code com.apple.private.alloy.nsurlsessionproxy}) on the matching ready Class-C/Class-D lane.
      */
     public synchronized StepResult sendApplicationProtobuf(
             String topic,
@@ -1255,13 +1328,51 @@ public final class IdsUtunSession implements AutoCloseable {
             String customMessageUuid,
             boolean expectsPeerResponse,
             long nowMs) {
+        return sendApplicationProtobuf(
+                topic,
+                protobufType,
+                response,
+                payload,
+                customMessageUuid,
+                null,
+                true,
+                expectsPeerResponse,
+                null,
+                null,
+                nowMs);
+    }
+
+    /**
+     * Full-featured overload for operational Alloy {@code ProtobufMessage} sends supporting explicit
+     * response correlation, optional {@code AppAck}, preferred UTun data lane, and explicit SecOTR
+     * protection class override ({@code 0=C}, {@code 1=A}, {@code 2=D}).
+     */
+    public synchronized StepResult sendApplicationProtobuf(
+            String topic,
+            int protobufType,
+            boolean isResponse,
+            byte[] payload,
+            String messageUuid,
+            String peerResponseIdentifier,
+            boolean wantsAppAck,
+            boolean expectsPeerResponse,
+            String preferredLaneName,
+            Integer preferredProtectionClass,
+            long nowMs) {
         requireOpen();
+        if (preferredProtectionClass != null && !isValidProtectionClass(preferredProtectionClass)) {
+            throw new IllegalArgumentException(
+                    "Invalid IDS protection class: " + preferredProtectionClass);
+        }
         List<byte[]> outbound = new ArrayList<>();
         List<Event> events = new ArrayList<>();
         if (topic == null || topic.isBlank() || payload == null) {
             return new StepResult(outbound, events);
         }
-        DataLane lane = selectLaneForTopic(topic, findReadyClassCLane(), findReadyClassDLane());
+        int effectiveProtClass = preferredProtectionClass != null
+                ? preferredProtectionClass
+                : protectionClassForTopic(topic);
+        DataLane lane = selectLaneForOperationalSend(topic, preferredLaneName, effectiveProtClass);
         if (lane == null || lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_TX,
@@ -1273,23 +1384,42 @@ public final class IdsUtunSession implements AutoCloseable {
                             payload.length)));
             return new StepResult(outbound, events);
         }
-        int flags = expectsPeerResponse
-                ? (IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE | IdsSocketPairCodec.FLAG_WANTS_APP_ACK)
-                : IdsSocketPairCodec.FLAG_WANTS_APP_ACK;
+        int flags = 0;
+        if (expectsPeerResponse) {
+            flags |= IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE;
+        }
+        if (wantsAppAck) {
+            flags |= IdsSocketPairCodec.FLAG_WANTS_APP_ACK;
+        }
         long seq = nextSocketPairSequence++;
-        String msgUuid = (customMessageUuid != null && !customMessageUuid.isBlank())
-                ? customMessageUuid
+        String msgUuid = (messageUuid != null && !messageUuid.isBlank())
+                ? messageUuid
                 : UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
-        String protClass = protectionClassName(protectionClassForTopic(topic));
+        String normalizedPeerRespId = (peerResponseIdentifier != null && !peerResponseIdentifier.isBlank())
+                ? peerResponseIdentifier
+                : null;
+        String protClass = protectionClassName(effectiveProtClass);
         String corr = correlationPrefix(msgUuid);
         recordOutboundOperational(seq, msgUuid, topic, "protobuf(" + protobufType + ")", protClass, corr);
         boolean otrQueued = sendAlloyProtobufOperational(
-                lane, topic, seq, flags, null, msgUuid, protobufType, response, payload, nowMs, outbound, events);
+                lane,
+                topic,
+                effectiveProtClass,
+                seq,
+                flags,
+                normalizedPeerRespId,
+                msgUuid,
+                protobufType,
+                isResponse,
+                payload,
+                nowMs,
+                outbound,
+                events);
         events.add(new Event(
                 EventKind.ALLOY_MESSAGE_TX,
                 String.format(
                         Locale.US,
-                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s seq=%d corr=%s flags=0x%02X bytes=%d utunPkts=%d otr=%s%s",
+                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s seq=%d corr=%s flags=0x%02X resp=%s bytes=%d utunPkts=%d otr=%s%s",
                         topic,
                         protobufType,
                         lane.name,
@@ -1297,11 +1427,94 @@ public final class IdsUtunSession implements AutoCloseable {
                         seq,
                         corr,
                         flags,
+                        isResponse,
                         payload.length,
                         outbound.size(),
                         lane.peerUsesPlaintextOtrEnvelope,
                         otrQueued ? " otrQueued=true" : "")));
         return new StepResult(outbound, events);
+    }
+
+    /**
+     * Returns {@code true} when any established ready data lane has {@code >= 32 KiB} of unacknowledged
+     * TCP send bytes or any pending SecOTR negotiation queue has reached {@code >= 32} queued frames.
+     */
+    public synchronized boolean hasOutboundBackpressure() {
+        if (closed) {
+            return false;
+        }
+        for (DataLane lane : dataLanes) {
+            if (lane.tcpEstablished
+                    && lane.handshakeReceived
+                    && lane.tcp != null
+                    && lane.tcp.state() == Ipv6TcpStream.State.ESTABLISHED
+                    && lane.tcp.unacknowledgedSendBytes() >= OUTBOUND_TCP_BACKPRESSURE_BYTES) {
+                return true;
+            }
+        }
+        for (OtrSessionEntry entry : otrSessionsByToken.values()) {
+            if (entry.pendingOutbound.size() >= PENDING_OTR_BACKPRESSURE_FRAMES) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns {@code true} when {@code preferredLaneName} (or any ready lane if not specified/not found)
+     * is currently under TCP send-window or pending-OTR backpressure.
+     */
+    public synchronized boolean hasOutboundBackpressure(String preferredLaneName) {
+        if (closed) {
+            return false;
+        }
+        if (preferredLaneName == null || preferredLaneName.isBlank()) {
+            return hasOutboundBackpressure();
+        }
+        DataLane lane = findReadyLaneByName(preferredLaneName);
+        if (lane == null) {
+            return hasOutboundBackpressure();
+        }
+        if (lane.tcp.unacknowledgedSendBytes() >= OUTBOUND_TCP_BACKPRESSURE_BYTES) {
+            return true;
+        }
+        int lanePrio = lane.otrPriorityCode() * 100;
+        int pendingForLane = 0;
+        for (OtrSessionEntry entry : otrSessionsByToken.values()) {
+            if (entry.priority == lanePrio
+                    && entry.pendingOutbound.size() >= PENDING_OTR_BACKPRESSURE_FRAMES) {
+                return true;
+            }
+            for (PendingOtrTx pending : entry.pendingOutbound) {
+                if (pending.lane == lane) {
+                    pendingForLane++;
+                    if (pendingForLane >= PENDING_OTR_BACKPRESSURE_FRAMES) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Returns the highest unacknowledged TCP send byte count across all established ready data lanes. */
+    public synchronized int maxUnacknowledgedSendBytes() {
+        if (closed) {
+            return 0;
+        }
+        long maxBytes = 0L;
+        for (DataLane lane : dataLanes) {
+            if (lane.tcpEstablished
+                    && lane.handshakeReceived
+                    && lane.tcp != null
+                    && lane.tcp.state() == Ipv6TcpStream.State.ESTABLISHED) {
+                long unacked = lane.tcp.unacknowledgedSendBytes();
+                if (unacked > maxBytes) {
+                    maxBytes = unacked;
+                }
+            }
+        }
+        return (int) Math.min(Integer.MAX_VALUE, maxBytes);
     }
 
     /** Delivers an Albert HTTPS response back to the Watch as PBBridge type 2 ActivationData. */
@@ -1735,6 +1948,7 @@ public final class IdsUtunSession implements AutoCloseable {
                         candidate.tcp.close();
                         candidate.tcp = null;
                     }
+                    candidate.clearFragments();
                     candidate.localPort = dstPort;
                     candidate.synRetransmits = 0;
                 }
@@ -2709,6 +2923,7 @@ public final class IdsUtunSession implements AutoCloseable {
             lane.handshakeSent = false;
             lane.handshakeVersionSent = 0L;
             lane.handshakeReceived = false;
+            lane.clearFragments();
         }
         if (lane.tcp == null) {
             byte[] zero = IdsUtunPacketCodec.zeroIpv6Address();
@@ -2825,7 +3040,8 @@ public final class IdsUtunSession implements AutoCloseable {
         try {
             for (IdsSocketPairCodec.Message message : messages) {
                 if (message instanceof IdsSocketPairCodec.FragmentMessage frag) {
-                    IdsSocketPairCodec.Message reassembled = lane.fragments.accept(frag);
+                    IdsSocketPairCodec.Message reassembled =
+                            acceptLaneFragment(lane, RAW_SOCKETPAIR_FRAGMENT_KEY, frag, events);
                     if (reassembled != null) {
                         try {
                             handleSocketPairMessage(lane, reassembled, nowMs, outbound, events);
@@ -2850,7 +3066,7 @@ public final class IdsUtunSession implements AutoCloseable {
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
-        handleSocketPairMessage(lane, message, nowMs, outbound, events, 0, -1, -1L);
+        handleSocketPairMessage(lane, message, nowMs, outbound, events, 0, -1, -1, -1, -1L);
     }
 
     private void handleSocketPairMessage(
@@ -2860,7 +3076,9 @@ public final class IdsUtunSession implements AutoCloseable {
             List<byte[]> outbound,
             List<Event> events,
             int depth,
+            int topicFallbackProtectionClass,
             int otrProtectionClass,
+            int inboundPriority,
             long alreadyAckedSequence) {
         if (message instanceof IdsSocketPairCodec.HandshakeMessage hs) {
             long targetVersion = hs.version > 0L ? hs.version : preferredHandshakeVersion();
@@ -3010,7 +3228,7 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.AppAckMessage appAck) {
-            String topic = resolveIncomingTopic(lane, appAck, otrProtectionClass, outbound);
+            String topic = resolveIncomingTopic(lane, appAck, topicFallbackProtectionClass, outbound);
             if (appAck.sequence != alreadyAckedSequence) {
                 sendSocketPairAck(lane, appAck.sequence, outbound);
             }
@@ -3098,7 +3316,7 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.ProtobufMessage pb) {
-            String topic = resolveIncomingTopic(lane, pb, otrProtectionClass, outbound);
+            String topic = resolveIncomingTopic(lane, pb, topicFallbackProtectionClass, outbound);
             if (!isOperationalAppTopic(topic)
                     && pb.peerResponseIdentifier != null
                     && !pb.peerResponseIdentifier.isBlank()) {
@@ -3108,7 +3326,10 @@ public final class IdsUtunSession implements AutoCloseable {
                     topic = correlatedTopic;
                 }
             }
-            sendAckAndOptionalAppAck(lane, pb.sequence, pb.flags, pb.messageUuid, topic, alreadyAckedSequence, outbound);
+            sendAckAndOptionalAppAck(
+                    lane, pb.sequence, pb.flags, pb.messageUuid, topic,
+                    topicFallbackProtectionClass, otrProtectionClass, inboundPriority,
+                    alreadyAckedSequence, nowMs, outbound, events);
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_RX,
                     String.format(
@@ -3119,11 +3340,11 @@ public final class IdsUtunSession implements AutoCloseable {
                             pb.protobufType,
                             pb.response,
                             pb.payload.length)));
-            routeAlloyProtobuf(lane, topic, pb, nowMs, outbound, events);
+            routeAlloyProtobuf(lane, topic, pb, inboundPriority, otrProtectionClass, nowMs, outbound, events);
             return;
         }
         if (message instanceof IdsSocketPairCodec.DataMessage data) {
-            String topic = resolveIncomingTopic(lane, data, otrProtectionClass, outbound);
+            String topic = resolveIncomingTopic(lane, data, topicFallbackProtectionClass, outbound);
             if (!isOperationalAppTopic(topic)
                     && data.peerResponseIdentifier != null
                     && !data.peerResponseIdentifier.isBlank()) {
@@ -3133,7 +3354,10 @@ public final class IdsUtunSession implements AutoCloseable {
                     topic = correlatedTopic;
                 }
             }
-            sendAckAndOptionalAppAck(lane, data.sequence, data.flags, data.messageUuid, topic, alreadyAckedSequence, outbound);
+            sendAckAndOptionalAppAck(
+                    lane, data.sequence, data.flags, data.messageUuid, topic,
+                    topicFallbackProtectionClass, otrProtectionClass, inboundPriority,
+                    alreadyAckedSequence, nowMs, outbound, events);
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_RX,
                     String.format(
@@ -3143,7 +3367,7 @@ public final class IdsUtunSession implements AutoCloseable {
                             topic,
                             data.command,
                             data.payload.length)));
-            routeAlloyDataMessage(lane, topic, data, nowMs, outbound, events);
+            routeAlloyDataMessage(lane, topic, data, inboundPriority, otrProtectionClass, nowMs, outbound, events);
             return;
         }
         if (message instanceof IdsSocketPairCodec.UnknownMessage unk) {
@@ -3193,7 +3417,11 @@ public final class IdsUtunSession implements AutoCloseable {
                                         payload.length,
                                         innerKind)));
                         dispatchPlaintextOtrPayload(
-                                lane, payload, seq, protectionClass, true, version,
+                                lane, payload, seq,
+                                false,
+                                isValidProtectionClass(protectionClass) ? protectionClass : -1,
+                                priority > 0 ? priority : -1,
+                                true, version,
                                 nowMs, outbound, events, depth);
                     } else {
                         otrEncryptedFramesRx++;
@@ -3234,7 +3462,11 @@ public final class IdsUtunSession implements AutoCloseable {
                                     innerKind)));
                     if (!encrypted) {
                         dispatchPlaintextOtrPayload(
-                                lane, payload, seq, -1, false, 0,
+                                lane, payload, seq,
+                                false,
+                                -1,
+                                priority > 0 ? priority : -1,
+                                false, 0,
                                 nowMs, outbound, events, depth);
                     }
                 } finally {
@@ -3391,6 +3623,8 @@ public final class IdsUtunSession implements AutoCloseable {
             DataLane lane,
             String topic,
             IdsSocketPairCodec.ProtobufMessage pb,
+            int inboundPriority,
+            int otrProtectionClass,
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
@@ -3485,12 +3719,16 @@ public final class IdsUtunSession implements AutoCloseable {
                         pb.messageUuid,
                         pb.streamId,
                         pb.flags,
+                        lane != null ? lane.name : null,
+                        resolveInboundPriority(lane, inboundPriority),
+                        otrProtectionClass,
                         pb.payload));
             }
             return;
         }
         if (IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
                 || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+                || NSURL_SESSION_PROXY_TOPIC.equals(topic)
                 || isHealthSyncTopic(topic)) {
             enqueueInboundAppMessage(new InboundAppMessage(
                     topic,
@@ -3501,6 +3739,9 @@ public final class IdsUtunSession implements AutoCloseable {
                     pb.messageUuid,
                     pb.streamId,
                     pb.flags,
+                    lane != null ? lane.name : null,
+                    resolveInboundPriority(lane, inboundPriority),
+                    otrProtectionClass,
                     pb.payload));
         }
     }
@@ -3509,6 +3750,8 @@ public final class IdsUtunSession implements AutoCloseable {
             DataLane lane,
             String topic,
             IdsSocketPairCodec.DataMessage data,
+            int inboundPriority,
+            int otrProtectionClass,
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
@@ -3538,6 +3781,9 @@ public final class IdsUtunSession implements AutoCloseable {
                     data.messageUuid,
                     data.streamId,
                     data.flags,
+                    lane != null ? lane.name : null,
+                    resolveInboundPriority(lane, inboundPriority),
+                    otrProtectionClass,
                     data.payload));
         }
     }
@@ -3552,7 +3798,8 @@ public final class IdsUtunSession implements AutoCloseable {
                 || isHealthSyncTopic(topic)
                 || IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
                 || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
-                || IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic);
+                || IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic)
+                || NSURL_SESSION_PROXY_TOPIC.equals(topic);
     }
 
     private static String correlationPrefix(String msgUuid) {
@@ -5079,6 +5326,7 @@ public final class IdsUtunSession implements AutoCloseable {
     private boolean sendAlloyProtobufOperational(
             DataLane lane,
             String topic,
+            int protectionClass,
             long sequence,
             int flags,
             String peerResponseIdentifier,
@@ -5109,7 +5357,8 @@ public final class IdsUtunSession implements AutoCloseable {
         try {
             encoded = IdsSocketPairCodec.encodeProtobuf(pb);
             return sendAlloySocketPairFrame(
-                    lane, topic, route.streamId, sequence, encoded, true, nowMs, outbound, events) < 0;
+                    lane, topic, protectionClass, lane.otrPriorityCode(), route.streamId, sequence, encoded,
+                    true, nowMs, outbound, events) < 0;
         } finally {
             if (encoded != null) {
                 Arrays.fill(encoded, (byte) 0);
@@ -5138,14 +5387,41 @@ public final class IdsUtunSession implements AutoCloseable {
             long nowMs,
             List<byte[]> outbound,
             List<Event> events) {
+        return sendAlloySocketPairFrame(
+                lane,
+                topic,
+                protectionClassForTopic(topic),
+                lane.otrPriorityCode(),
+                streamId,
+                sequence,
+                innerFrame,
+                queueIfOtrNotReady,
+                nowMs,
+                outbound,
+                events);
+    }
+
+    private int sendAlloySocketPairFrame(
+            DataLane lane,
+            String topic,
+            int protectionClass,
+            int priorityCode,
+            int streamId,
+            long sequence,
+            byte[] innerFrame,
+            boolean queueIfOtrNotReady,
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
         if (!lane.peerUsesPlaintextOtrEnvelope) {
             return sendSocketPairFrame(lane, innerFrame, outbound);
         }
-        int protectionClass = protectionClassForTopic(topic);
-        int priorityCode = lane.otrPriorityCode();
+        int effectiveProtectionClass = isValidProtectionClass(protectionClass)
+                ? protectionClass
+                : protectionClassForTopic(topic);
         if (innerFrame.length <= IdsSocketPairCodec.FRAGMENT_FRAME_LIMIT) {
             boolean queued = sendPlaintextOtrPayload(
-                    lane, protectionClass, priorityCode, streamId, sequence, innerFrame,
+                    lane, effectiveProtectionClass, priorityCode, streamId, sequence, innerFrame,
                     queueIfOtrNotReady, nowMs, outbound, events);
             return queued ? -1 : 1;
         }
@@ -5155,7 +5431,7 @@ public final class IdsUtunSession implements AutoCloseable {
         try {
             for (byte[] frag : fragments) {
                 if (sendPlaintextOtrPayload(
-                        lane, protectionClass, priorityCode, streamId, sequence, frag,
+                        lane, effectiveProtectionClass, priorityCode, streamId, sequence, frag,
                         queueIfOtrNotReady, nowMs, outbound, events)) {
                     anyQueued = true;
                 }
@@ -5244,7 +5520,9 @@ public final class IdsUtunSession implements AutoCloseable {
             DataLane lane,
             byte[] payload,
             long seq,
-            int protectionClass,
+            boolean inboundOtrEncrypted,
+            int headerProtectionClass,
+            int inboundPriority,
             boolean markPlaintextOtrEnvelope,
             int otrVersion,
             long nowMs,
@@ -5254,6 +5532,8 @@ public final class IdsUtunSession implements AutoCloseable {
         if (depth >= 2 || !isCompleteSocketPairFrame(payload)) {
             return;
         }
+        int validHeaderClass = isValidProtectionClass(headerProtectionClass) ? headerProtectionClass : -1;
+        int otrProtectionClass = inboundOtrEncrypted ? validHeaderClass : -1;
         IdsSocketPairCodec.Message inner = null;
         try {
             inner = IdsSocketPairCodec.decode(payload);
@@ -5262,16 +5542,24 @@ public final class IdsUtunSession implements AutoCloseable {
                 lane.otrVersion = otrVersion;
             }
             if (inner instanceof IdsSocketPairCodec.FragmentMessage frag) {
-                IdsSocketPairCodec.Message reassembled = lane.fragments.accept(frag);
+                FragmentBucketKey bucketKey = new FragmentBucketKey(
+                        inboundOtrEncrypted,
+                        inboundOtrEncrypted ? otrProtectionClass : validHeaderClass,
+                        normalizeFragmentBucketPriority(inboundPriority));
+                IdsSocketPairCodec.Message reassembled = acceptLaneFragment(lane, bucketKey, frag, events);
                 if (reassembled != null) {
                     try {
-                        ackAndHandleOtrInner(lane, reassembled, seq, protectionClass, nowMs, outbound, events, depth);
+                        ackAndHandleOtrInner(
+                                lane, reassembled, seq, validHeaderClass, otrProtectionClass,
+                                inboundPriority, nowMs, outbound, events, depth);
                     } finally {
                         reassembled.destroy();
                     }
                 }
             } else {
-                ackAndHandleOtrInner(lane, inner, seq, protectionClass, nowMs, outbound, events, depth);
+                ackAndHandleOtrInner(
+                        lane, inner, seq, validHeaderClass, otrProtectionClass,
+                        inboundPriority, nowMs, outbound, events, depth);
             }
         } catch (IllegalArgumentException ignoredMalformedInner) {
             // Logged above via SOCKETPAIR_OTR_RX without leaking payload bytes.
@@ -5282,11 +5570,47 @@ public final class IdsUtunSession implements AutoCloseable {
         }
     }
 
+    private IdsSocketPairCodec.Message acceptLaneFragment(
+            DataLane lane,
+            FragmentBucketKey key,
+            IdsSocketPairCodec.FragmentMessage frag,
+            List<Event> events) {
+        IdsSocketPairCodec.FragmentReassembler bucket = lane.fragmentReassemblerFor(key);
+        try {
+            return bucket.accept(frag);
+        } catch (IllegalArgumentException | IllegalStateException failure) {
+            lane.resetFragmentBucket(key);
+            events.add(new Event(
+                    EventKind.UNKNOWN_FRAME_OBSERVED,
+                    String.format(
+                            Locale.US,
+                            "lane=%s fragment bucket reset enc=%s protClass=%s(%d) prio=%d (%s); payload bytes logged=false",
+                            lane.name,
+                            key.encrypted(),
+                            key.protectionClass() >= 0 ? protectionClassName(key.protectionClass()) : "none",
+                            key.protectionClass(),
+                            key.priority(),
+                            safeExceptionReason(failure))));
+            return null;
+        }
+    }
+
+    private static int normalizeFragmentBucketPriority(int inboundPriority) {
+        if (inboundPriority == IdsUtunConnectionName.PRIORITY_SYNC
+                || inboundPriority == IdsUtunConnectionName.PRIORITY_DEFAULT
+                || inboundPriority == IdsUtunConnectionName.PRIORITY_URGENT) {
+            return inboundPriority;
+        }
+        return -1;
+    }
+
     private void ackAndHandleOtrInner(
             DataLane lane,
             IdsSocketPairCodec.Message message,
             long seq,
-            int protectionClass,
+            int topicFallbackProtectionClass,
+            int otrProtectionClass,
+            int inboundPriority,
             long nowMs,
             List<byte[]> outbound,
             List<Event> events,
@@ -5296,7 +5620,9 @@ public final class IdsUtunSession implements AutoCloseable {
             sendSocketPairAck(lane, seq, outbound);
             ackedSeq = seq;
         }
-        handleSocketPairMessage(lane, message, nowMs, outbound, events, depth + 1, protectionClass, ackedSeq);
+        handleSocketPairMessage(
+                lane, message, nowMs, outbound, events, depth + 1,
+                topicFallbackProtectionClass, otrProtectionClass, inboundPriority, ackedSeq);
     }
 
     private int sendSocketPairFrame(DataLane lane, byte[] frame, List<byte[]> outbound) {
@@ -5319,7 +5645,7 @@ public final class IdsUtunSession implements AutoCloseable {
     private String resolveIncomingTopic(
             DataLane lane,
             IdsSocketPairCodec.Message msg,
-            int otrProtectionClass,
+            int topicFallbackProtectionClass,
             List<byte[]> outbound) {
         int streamId = -1;
         String inlineTopic = null;
@@ -5336,9 +5662,9 @@ public final class IdsUtunSession implements AutoCloseable {
         if (streamId > 0 && inlineTopic != null && !inlineTopic.isBlank()) {
             observedPeerStreamTopics.put(streamId, inlineTopic);
         }
-        String fallbackByClass = otrProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_D
+        String fallbackByClass = topicFallbackProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_D
                 ? NanoRegistryPropertyCodec.CLASS_D_SERVICE
-                : (otrProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_C
+                : (topicFallbackProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_C
                         ? NanoRegistryPropertyCodec.CLASS_C_SERVICE
                         : lane.fallbackTopic());
         String peerFallback = (streamId > 0 && observedPeerStreamTopics.containsKey(streamId))
@@ -5400,8 +5726,13 @@ public final class IdsUtunSession implements AutoCloseable {
             int flags,
             String messageUuid,
             String resolvedTopic,
+            int topicFallbackProtectionClass,
+            int otrProtectionClass,
+            int inboundPriority,
             long alreadyAckedSequence,
-            List<byte[]> outbound) {
+            long nowMs,
+            List<byte[]> outbound,
+            List<Event> events) {
         if (lane.tcp == null || lane.tcp.state() != Ipv6TcpStream.State.ESTABLISHED) {
             return;
         }
@@ -5420,12 +5751,79 @@ public final class IdsUtunSession implements AutoCloseable {
         byte[] encoded = null;
         try {
             encoded = IdsSocketPairCodec.encodeAppAck(appAck);
-            sendAlloySocketPairFrame(lane, resolvedTopic, route.streamId, appAck.sequence, encoded, outbound);
+            int priorityCode = priorityCodeFromPriority(inboundPriority, lane.otrPriorityCode());
+            if (isValidProtectionClass(otrProtectionClass)) {
+                sendAlloySocketPairFrame(
+                        lane,
+                        resolvedTopic,
+                        otrProtectionClass,
+                        priorityCode,
+                        route.streamId,
+                        appAck.sequence,
+                        encoded,
+                        true,
+                        nowMs,
+                        outbound,
+                        events);
+            } else {
+                int fallbackProtClass = isValidProtectionClass(topicFallbackProtectionClass)
+                        ? topicFallbackProtectionClass
+                        : protectionClassForTopic(resolvedTopic);
+                sendStrictlyPlaintextOtrFrame(
+                        lane,
+                        fallbackProtClass,
+                        priorityCode,
+                        route.streamId,
+                        appAck.sequence,
+                        encoded,
+                        outbound);
+            }
         } finally {
             if (encoded != null) {
                 Arrays.fill(encoded, (byte) 0);
             }
             appAck.destroy();
+        }
+    }
+
+    private void sendStrictlyPlaintextOtrFrame(
+            DataLane lane,
+            int protectionClass,
+            int priorityCode,
+            int streamId,
+            long sequence,
+            byte[] innerFrame,
+            List<byte[]> outbound) {
+        if (!lane.peerUsesPlaintextOtrEnvelope) {
+            sendSocketPairFrame(lane, innerFrame, outbound);
+            return;
+        }
+        if (innerFrame.length <= IdsSocketPairCodec.FRAGMENT_FRAME_LIMIT) {
+            byte[] wrapped = encodePlaintextOtrMessage(
+                    lane.otrVersion, protectionClass, priorityCode, streamId, sequence, innerFrame);
+            try {
+                addEncodedTcpPackets(lane.tcp.send(wrapped), outbound);
+            } finally {
+                Arrays.fill(wrapped, (byte) 0);
+            }
+            return;
+        }
+        long fragId = nextFragmentedMessageId++;
+        List<byte[]> fragments = IdsSocketPairCodec.fragment(fragId, innerFrame);
+        try {
+            for (byte[] frag : fragments) {
+                byte[] wrapped = encodePlaintextOtrMessage(
+                        lane.otrVersion, protectionClass, priorityCode, streamId, sequence, frag);
+                try {
+                    addEncodedTcpPackets(lane.tcp.send(wrapped), outbound);
+                } finally {
+                    Arrays.fill(wrapped, (byte) 0);
+                }
+            }
+        } finally {
+            for (byte[] frag : fragments) {
+                Arrays.fill(frag, (byte) 0);
+            }
         }
     }
 
@@ -5487,6 +5885,9 @@ public final class IdsUtunSession implements AutoCloseable {
     }
 
     private static int protectionClassForTopic(String topic) {
+        if (NSURL_SESSION_PROXY_TOPIC.equals(topic)) {
+            return IdsControlChannelCrypto.PROTECTION_CLASS_D; // 2 = Class D (com.apple.private.alloy.nsurlsessionproxy.plist)
+        }
         if (NanoRegistryPropertyCodec.CLASS_C_SERVICE.equals(topic)
                 || PbBridgeCodec.SERVICE.equals(topic)
                 || PairedSyncCodec.PREFERRED_SERVICE.equals(topic)
@@ -5496,6 +5897,47 @@ public final class IdsUtunSession implements AutoCloseable {
             return IdsControlChannelCrypto.PROTECTION_CLASS_C; // 0 = Class C (IDSDataProtectionClassC)
         }
         return IdsControlChannelCrypto.PROTECTION_CLASS_D; // 2 = Class D (IDSDataProtectionClassD)
+    }
+
+    private static boolean isValidProtectionClass(int protectionClass) {
+        return protectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_C
+                || protectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_A
+                || protectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_D;
+    }
+
+    private static int lanePriority(DataLane lane) {
+        if (lane == null || lane.name == null || lane.name.isBlank()) {
+            return -1;
+        }
+        String lower = lane.name.toLowerCase(Locale.ROOT);
+        if (lower.contains("-urgent") || lower.equals("urgent")) {
+            return IdsUtunConnectionName.PRIORITY_URGENT;
+        }
+        if (lower.contains("-sync") || lower.equals("sync")) {
+            return IdsUtunConnectionName.PRIORITY_SYNC;
+        }
+        if (lower.contains("-default") || lower.equals("default")) {
+            return IdsUtunConnectionName.PRIORITY_DEFAULT;
+        }
+        return -1;
+    }
+
+    private static int resolveInboundPriority(DataLane lane, int inboundPriority) {
+        if (inboundPriority == IdsUtunConnectionName.PRIORITY_SYNC
+                || inboundPriority == IdsUtunConnectionName.PRIORITY_DEFAULT
+                || inboundPriority == IdsUtunConnectionName.PRIORITY_URGENT) {
+            return inboundPriority;
+        }
+        return lanePriority(lane);
+    }
+
+    private static int priorityCodeFromPriority(int priority, int fallbackCode) {
+        return switch (priority) {
+            case IdsUtunConnectionName.PRIORITY_SYNC -> 1;
+            case IdsUtunConnectionName.PRIORITY_DEFAULT -> 2;
+            case IdsUtunConnectionName.PRIORITY_URGENT -> 3;
+            default -> fallbackCode;
+        };
     }
 
     private static long sendStatelessUtunRst(
@@ -5752,7 +6194,11 @@ public final class IdsUtunSession implements AutoCloseable {
                             priority, streamId, seq, encryptedPayload.length,
                             plaintext.length, innerKind)));
             dispatchPlaintextOtrPayload(
-                    lane, plaintext, seq, protectionClass, true, version,
+                    lane, plaintext, seq,
+                    true,
+                    isValidProtectionClass(protectionClass) ? protectionClass : -1,
+                    priority > 0 ? priority : -1,
+                    true, version,
                     nowMs, outbound, events, depth);
         } catch (Exception decryptFailure) {
             otrDecryptFailures++;
@@ -6275,6 +6721,38 @@ public final class IdsUtunSession implements AutoCloseable {
                 | ((data[offset + 1] & 0xFFL) << 16)
                 | ((data[offset + 2] & 0xFFL) << 8)
                 | (data[offset + 3] & 0xFFL);
+    }
+
+    private DataLane findReadyLaneByName(String laneName) {
+        if (laneName == null || laneName.isBlank()) {
+            return null;
+        }
+        for (DataLane lane : dataLanes) {
+            if (lane.tcpEstablished
+                    && lane.handshakeReceived
+                    && lane.tcp != null
+                    && lane.tcp.state() == Ipv6TcpStream.State.ESTABLISHED
+                    && laneName.equals(lane.name)) {
+                return lane;
+            }
+        }
+        return null;
+    }
+
+    private DataLane selectLaneForOperationalSend(
+            String topic,
+            String preferredLaneName,
+            int effectiveProtectionClass) {
+        DataLane preferred = findReadyLaneByName(preferredLaneName);
+        if (preferred != null) {
+            return preferred;
+        }
+        DataLane classCLane = findReadyClassCLane();
+        DataLane classDLane = findReadyClassDLane();
+        if (effectiveProtectionClass == IdsControlChannelCrypto.PROTECTION_CLASS_C) {
+            return classCLane != null ? classCLane : classDLane;
+        }
+        return classDLane != null ? classDLane : classCLane;
     }
 
     private DataLane findReadyClassDLane() {

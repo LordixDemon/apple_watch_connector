@@ -1,5 +1,6 @@
 package dev.applewatchandroid.bridge.strategy;
 
+import dev.applewatchandroid.bridge.IdsControlChannelCrypto;
 import dev.applewatchandroid.bridge.PairingSessionRecord;
 
 import java.util.Arrays;
@@ -81,8 +82,13 @@ public interface UiPromptPort {
         private final String topic;
         private final boolean dataMessage;
         private final int protobufType;
+        private final boolean isResponse;
+        private final String peerResponseIdentifier;
+        private final boolean wantsAppAck;
         private final boolean expectsPeerResponse;
         private final String messageUuid;
+        private final String laneName;
+        private final Integer protectionClass;
         private byte[] payload;
         private boolean closed;
 
@@ -93,11 +99,38 @@ public interface UiPromptPort {
                 boolean expectsPeerResponse,
                 String messageUuid,
                 byte[] payload) {
+            this(topic, dataMessage, protobufType, false, null, true, expectsPeerResponse,
+                    messageUuid, null, null, payload);
+        }
+
+        public OperationalAppEnvelope(
+                String topic,
+                boolean dataMessage,
+                int protobufType,
+                boolean isResponse,
+                String peerResponseIdentifier,
+                boolean wantsAppAck,
+                boolean expectsPeerResponse,
+                String messageUuid,
+                String laneName,
+                Integer protectionClass,
+                byte[] payload) {
+            if (protectionClass != null
+                    && protectionClass != IdsControlChannelCrypto.PROTECTION_CLASS_C
+                    && protectionClass != IdsControlChannelCrypto.PROTECTION_CLASS_A
+                    && protectionClass != IdsControlChannelCrypto.PROTECTION_CLASS_D) {
+                throw new IllegalArgumentException("Invalid IDS protection class: " + protectionClass);
+            }
             this.topic = topic;
             this.dataMessage = dataMessage;
             this.protobufType = protobufType;
+            this.isResponse = isResponse;
+            this.peerResponseIdentifier = peerResponseIdentifier;
+            this.wantsAppAck = wantsAppAck;
             this.expectsPeerResponse = expectsPeerResponse;
             this.messageUuid = messageUuid;
+            this.laneName = laneName;
+            this.protectionClass = protectionClass;
             this.payload = payload == null ? new byte[0] : payload.clone();
         }
 
@@ -113,12 +146,32 @@ public interface UiPromptPort {
             return protobufType;
         }
 
+        public boolean isResponse() {
+            return isResponse;
+        }
+
+        public String peerResponseIdentifier() {
+            return peerResponseIdentifier;
+        }
+
+        public boolean wantsAppAck() {
+            return wantsAppAck;
+        }
+
         public boolean expectsPeerResponse() {
             return expectsPeerResponse;
         }
 
         public String messageUuid() {
             return messageUuid;
+        }
+
+        public String laneName() {
+            return laneName;
+        }
+
+        public Integer protectionClass() {
+            return protectionClass;
         }
 
         public byte[] copyPayload() {
@@ -233,6 +286,24 @@ public interface UiPromptPort {
             int flags,
             byte[] payload) {
         deliverOperationalInboundMessage(topic, isDataMessage, protobufType, peerResponseIdentifier, payload);
+    }
+
+    /** Full-metadata overload also forwarding inbound UTun lane name, priority, and SecOTR protection class. */
+    default void deliverOperationalInboundMessage(
+            String topic,
+            boolean isDataMessage,
+            int protobufType,
+            boolean response,
+            String peerResponseIdentifier,
+            String messageUuid,
+            int streamId,
+            int flags,
+            String laneName,
+            int priority,
+            int otrProtectionClass,
+            byte[] payload) {
+        deliverOperationalInboundMessage(
+                topic, isDataMessage, protobufType, response, peerResponseIdentifier, messageUuid, streamId, flags, payload);
     }
 
     /** Reports an inbound IDS {@code AppAck} for an operational legacy topic (e.g. OTA or Health). */
