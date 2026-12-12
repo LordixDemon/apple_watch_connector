@@ -26,6 +26,7 @@ final class NotificationRelaySettings {
     private static final String KEY_GROUPING_PREFIX = "grouping.";
     private static final String KEY_SOUND_PREFIX = "sound.";
     private static final String KEY_CUSTOMIZED_APPS = "customized_apps";
+    private static final String KEY_SCREEN_ON_MODE = "screen_on_mode";
     private static final long APP_CACHE_TTL_MS = 60_000L;
     private static final String MISSING_LABEL = "";
     private static final Object PREFS_LOCK = new Object();
@@ -123,8 +124,27 @@ final class NotificationRelaySettings {
         return new NotificationRelayPolicy(
                 preferences.getBoolean("enabled", true),
                 new HashSet<>(preferences.getStringSet("blocked", Set.of())),
-                preferences.getBoolean("only_when_screen_off", false),
+                screenOnModeLocked(),
                 preferences.getBoolean("notificationImages", true));
+    }
+
+    NotificationRelayPolicy.ScreenOnMode screenOnMode() {
+        synchronized (PREFS_LOCK) {
+            return screenOnModeLocked();
+        }
+    }
+
+    private NotificationRelayPolicy.ScreenOnMode screenOnModeLocked() {
+        if (preferences.contains(KEY_SCREEN_ON_MODE)) {
+            int raw = preferences.getInt(KEY_SCREEN_ON_MODE, NotificationRelayPolicy.ScreenOnMode.ALWAYS.code());
+            if (raw >= NotificationRelayPolicy.ScreenOnMode.ALWAYS.code()
+                    && raw <= NotificationRelayPolicy.ScreenOnMode.SKIP.code()) {
+                return NotificationRelayPolicy.ScreenOnMode.fromCode(raw);
+            }
+        }
+        return preferences.getBoolean("only_when_screen_off", false)
+                ? NotificationRelayPolicy.ScreenOnMode.SKIP
+                : NotificationRelayPolicy.ScreenOnMode.ALWAYS;
     }
 
     WatchSettingSnapshot watchSettingSnapshot(String packageName) {
@@ -442,8 +462,24 @@ final class NotificationRelaySettings {
     }
 
     boolean updateOnlyWhenScreenOff(boolean value) {
+        return updateScreenOnMode(value
+                ? NotificationRelayPolicy.ScreenOnMode.SKIP
+                : NotificationRelayPolicy.ScreenOnMode.ALWAYS);
+    }
+
+    boolean updateScreenOnMode(int modeCode) {
+        return updateScreenOnMode(NotificationRelayPolicy.ScreenOnMode.fromCode(modeCode));
+    }
+
+    boolean updateScreenOnMode(NotificationRelayPolicy.ScreenOnMode mode) {
+        if (mode == null) {
+            throw new IllegalArgumentException("Invalid screenOnMode");
+        }
         synchronized (PREFS_LOCK) {
-            return preferences.edit().putBoolean("only_when_screen_off", value).commit();
+            return preferences.edit()
+                    .putInt(KEY_SCREEN_ON_MODE, mode.code())
+                    .putBoolean("only_when_screen_off", mode == NotificationRelayPolicy.ScreenOnMode.SKIP)
+                    .commit();
         }
     }
 
@@ -472,7 +508,7 @@ final class NotificationRelaySettings {
         Map<String, String> resolvedNames = launcherAppsSnapshot(pm);
 
         boolean enabled;
-        boolean onlyWhenScreenOff;
+        NotificationRelayPolicy.ScreenOnMode screenOnMode;
         boolean nowPlaying;
         boolean images;
         boolean weather;
@@ -482,7 +518,7 @@ final class NotificationRelaySettings {
         Map<String, AppWatchPreferences> appPrefs = new HashMap<>();
         synchronized (PREFS_LOCK) {
             enabled = preferences.getBoolean("enabled", true);
-            onlyWhenScreenOff = preferences.getBoolean("only_when_screen_off", false);
+            screenOnMode = screenOnModeLocked();
             nowPlaying = preferences.getBoolean("nowPlayingEnabled", true);
             images = preferences.getBoolean("notificationImages", true);
             weather = preferences.getBoolean("weatherMapsCompass", true);
@@ -507,7 +543,8 @@ final class NotificationRelaySettings {
         state.putBoolean("notificationImages", images);
         state.putBoolean("weatherMapsCompass", weather);
         state.putBoolean("notificationRelayEnabled", enabled);
-        state.putBoolean("notificationOnlyWhenScreenOff", onlyWhenScreenOff);
+        state.putBoolean("notificationOnlyWhenScreenOff", screenOnMode == NotificationRelayPolicy.ScreenOnMode.SKIP);
+        state.putInt("notificationScreenOnMode", screenOnMode.code());
         state.putBoolean("notificationListenerConnected", AppleWatchNotificationListenerService.listenerConnected());
         state.putBoolean("notificationRelayReady", access && enabled && AppleWatchNotificationListenerService.relayReady());
         state.putInt("notificationPendingCount", AppleWatchNotificationListenerService.pendingCount());

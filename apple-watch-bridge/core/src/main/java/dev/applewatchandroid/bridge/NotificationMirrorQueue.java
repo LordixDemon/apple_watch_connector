@@ -51,6 +51,10 @@ final class NotificationMirrorQueue {
         Entry e = active(key);
         return e != null && e.deliveredToWatch;
     }
+    String activePublisherId(String key) {
+        Entry e = active(key);
+        return e == null ? null : e.identity.publisherId();
+    }
     static String replyIdentifier(NotificationIdentityIndex.Identity identity) {
         return bounded(identity.publisherId() + ".reply." + identity.replyToken(), 128);
     }
@@ -124,6 +128,15 @@ final class NotificationMirrorQueue {
         byte[] payload = new BulletinDistributorCodec.RemoveBulletinRequest(i.publisherId(), i.recordId(), i.sectionId()).encode();
         replace(new Entry(i, UUID.randomUUID(), old.fingerprint.clone(), payload, true, true,
                 old.replyClaimed, old.dismissClaimed, old.claimedActionIds, old.deliveredToWatch), old);
+        return true;
+    }
+    /** Removes an active entry locally without queuing an outbound REMOVE_BULLETIN (e.g. Watch-initiated dismiss/snooze). */
+    boolean discardActive(String key) {
+        Entry old = active(key);
+        if (old == null) return false;
+        entries.remove(old.identity.publisherId());
+        wipe(old.payload);
+        wipe(old.fingerprint);
         return true;
     }
     /** Only exact revision receipt can retire work; receipt carries no UI-effect claim. */

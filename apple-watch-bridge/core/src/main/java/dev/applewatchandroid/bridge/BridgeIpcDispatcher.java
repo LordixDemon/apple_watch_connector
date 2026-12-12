@@ -633,6 +633,20 @@ public final class BridgeIpcDispatcher {
                 turnsOnDisplay, updateType, publisherId, recordId, replyToken, replyActionId, actions, null);
     }
 
+    /** Extended verified {@code BLTPBBulletin} and request delivery options. */
+    public record BulletinOptions(
+            boolean shouldPlayLightsAndSirens,
+            boolean includesSound,
+            boolean turnsOnDisplay,
+            Double publicationDate,
+            String dismissalId,
+            String threadId,
+            boolean suppressDelayForForwardedBulletins,
+            BulletinDistributorCodec.SectionIcon icon,
+            Integer interruptionLevel,
+            BulletinDistributorCodec.CommunicationContext communicationContext,
+            boolean hasSubordinateIcon) { }
+
     public synchronized byte[] createBulletinPayload(
             String title,
             String subtitle,
@@ -647,6 +661,31 @@ public final class BridgeIpcDispatcher {
             String replyToken,
             String replyActionId,
             List<BulletinDistributorCodec.SupplementaryAction> actions, byte[] image) {
+        return createBulletinPayload(title, subtitle, message, sectionId, sectionDisplayName,
+                updateType, publisherId, recordId, replyToken, replyActionId, actions, image,
+                new BulletinOptions(sound, sound, turnsOnDisplay, null, null, null, false, null, null, null, false));
+    }
+
+    public synchronized byte[] createBulletinPayload(
+            String title,
+            String subtitle,
+            String message,
+            String sectionId,
+            String sectionDisplayName,
+            int updateType,
+            String publisherId,
+            String recordId,
+            String replyToken,
+            String replyActionId,
+            List<BulletinDistributorCodec.SupplementaryAction> actions,
+            byte[] image,
+            BulletinOptions options) {
+        if (options == null) {
+            throw new IllegalArgumentException("Missing bulletin options");
+        }
+        String resolvedPublisherId = publisherId != null ? publisherId : UUID.randomUUID().toString();
+        String resolvedRecordId = recordId != null ? recordId : UUID.randomUUID().toString();
+        String resolvedReplyToken = replyToken != null ? replyToken : UUID.randomUUID().toString();
         BulletinDistributorCodec.Bulletin bulletin = new BulletinDistributorCodec.Bulletin(
                 UUID.randomUUID().toString(),
                 sectionId,
@@ -654,13 +693,21 @@ public final class BridgeIpcDispatcher {
                 title,
                 subtitle,
                 message,
-                publisherId != null ? publisherId : UUID.randomUUID().toString(),
-                recordId != null ? recordId : UUID.randomUUID().toString(),
-                replyToken != null ? replyToken : UUID.randomUUID().toString(),
-                sound,
+                resolvedPublisherId,
+                resolvedRecordId,
+                resolvedReplyToken,
+                options.includesSound(),
                 2,
                 System.currentTimeMillis())
-                .withTurnsOnDisplay(turnsOnDisplay);
+                .withTurnsOnDisplay(options.turnsOnDisplay());
+        if (options.publicationDate() != null) bulletin.withPublicationDate(options.publicationDate());
+        if (options.dismissalId() != null) bulletin.withDismissalId(options.dismissalId());
+        if (options.threadId() != null) bulletin.withThreadId(options.threadId());
+        if (options.suppressDelayForForwardedBulletins()) bulletin.withSuppressDelayForForwardedBulletins(true);
+        if (options.icon() != null) bulletin.withIcon(options.icon());
+        if (options.interruptionLevel() != null) bulletin.withInterruptionLevel(options.interruptionLevel());
+        if (options.communicationContext() != null) bulletin.withCommunicationContext(options.communicationContext());
+        if (options.hasSubordinateIcon()) bulletin.withHasSubordinateIcon(true);
         if (image != null) bulletin.withImage(image);
         if (replyActionId != null) bulletin.withTextInputAction(new BulletinDistributorCodec.TextInputAction(
                 replyActionId, notificationReplyLabel, notificationSendLabel));
@@ -670,8 +717,8 @@ public final class BridgeIpcDispatcher {
             }
         }
 
-        BulletinDistributorCodec.BulletinRequest request =
-                new BulletinDistributorCodec.BulletinRequest(bulletin, sound, System.currentTimeMillis(), updateType);
+        BulletinDistributorCodec.BulletinRequest request = new BulletinDistributorCodec.BulletinRequest(
+                bulletin, options.shouldPlayLightsAndSirens(), System.currentTimeMillis(), updateType);
 
         // HAL owns the native session UUID/state/sequence and appends its trailer at send time.
         return request.encode();

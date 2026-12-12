@@ -82,8 +82,9 @@ final class BridgeIdentityStore {
         synchronized (FILE_LOCK) { return persistEncryptedBondSecret(encoded); }
     }
     boolean forgetPairing(String expectedPairId) {
+        String unlockPair = expectedPairId;
+        boolean removed;
         synchronized (FILE_LOCK) {
-            String unlockPair = expectedPairId;
             if (encryptedPairingSessionFile.isFile()) {
                 PairingSessionRecord existing = null;
                 try {
@@ -100,7 +101,7 @@ final class BridgeIdentityStore {
                     if (existing != null) existing.destroy();
                 }
             }
-            boolean removed = deleteIfPresent(encryptedPairingSessionFile);
+            removed = deleteIfPresent(encryptedPairingSessionFile);
             deleteIfPresent(new File(encryptedPairingSessionFile.getPath() + ".bak"));
             deleteIfPresent(encryptedBondFile);
             deleteIfPresent(new File(encryptedBondFile.getPath() + ".bak"));
@@ -110,16 +111,17 @@ final class BridgeIdentityStore {
                     .remove("owner_confirmed_at")
                     .putBoolean("operational_service_enabled", false)
                     .commit();
-            NotificationMirrorStore.purgeAll(context);
-            if (!removed) return false;
-            AndroidWatchUnlockAgent.enabled(context, false);
-            if (unlockPair != null && !unlockPair.isEmpty()) {
-                try { WatchUnlockKeyStore.forget(context, java.util.UUID.fromString(unlockPair)); }
-                catch (Exception unavailable) { appendLog("WATCH UNLOCK key cleanup unavailable"); }
-            }
-            appendLog("PAIRING REMOVED: saved watch pairing cleared by owner.");
-            return true;
         }
+        AppleWatchNotificationListenerService.onUnpaired();
+        NotificationMirrorStore.purgeAll(context);
+        if (!removed) return false;
+        AndroidWatchUnlockAgent.enabled(context, false);
+        if (unlockPair != null && !unlockPair.isEmpty()) {
+            try { WatchUnlockKeyStore.forget(context, java.util.UUID.fromString(unlockPair)); }
+            catch (Exception unavailable) { appendLog("WATCH UNLOCK key cleanup unavailable"); }
+        }
+        appendLog("PAIRING REMOVED: saved watch pairing cleared by owner.");
+        return true;
     }
     private static boolean deleteIfPresent(File file) {
         if (!file.exists()) return true;

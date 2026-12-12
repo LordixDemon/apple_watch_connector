@@ -132,5 +132,17 @@ public final class WatchSectionIconProfileTest {
                     () -> profile.variants().add(new WatchSectionIconProfile.VariantSpec(1, 32)));
         }
         assertEquals(6, ids.size());
+        assertEquals(new WatchSectionIconProfile.VariantSpec(28, 66),
+                WatchSectionIconProfile.ULTRA_49MM.subordinateIconVariant());
+        assertEquals(new WatchSectionIconProfile.VariantSpec(21, 66),
+                WatchSectionIconProfile.LARGE_45_46MM.subordinateIconVariant());
+        assertEquals(new WatchSectionIconProfile.VariantSpec(19, 58),
+                WatchSectionIconProfile.MEDIUM_44MM.subordinateIconVariant());
+        assertEquals(new WatchSectionIconProfile.VariantSpec(19, 58),
+                WatchSectionIconProfile.COMPACT_40_41_42MM.subordinateIconVariant());
+        assertEquals(new WatchSectionIconProfile.VariantSpec(13, 55),
+                WatchSectionIconProfile.LEGACY_42MM.subordinateIconVariant());
+        assertEquals(new WatchSectionIconProfile.VariantSpec(11, 48),
+                WatchSectionIconProfile.LEGACY_38MM.subordinateIconVariant());
     }
 }

@@ -465,6 +465,56 @@ public final class NotificationRelaySettingsTest {
         assertEquals(finalShared.isCustomized(), customized.contains("com.shared.app"));
     }
 
+    @Test
+    public void screenOnModeSupportsThreeModesAndPreservesLegacyOnlyWhenScreenOffCompat() {
+        var prefs = new InMemorySharedPreferences();
+        var settings = new NotificationRelaySettings(null, prefs, BRIDGE_PKG);
+
+        // Fresh default is ALWAYS.
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.ALWAYS, settings.screenOnMode());
+        assertFalse(settings.policy().onlyWhenScreenOff());
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.ALWAYS, settings.policy().screenOnMode());
+
+        // Legacy preference with only "only_when_screen_off = true" maps cleanly to SKIP.
+        prefs.edit().putBoolean("only_when_screen_off", true).commit();
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.SKIP, settings.screenOnMode());
+        assertTrue(settings.policy().onlyWhenScreenOff());
+        assertFalse(settings.policy().allows("com.whatsapp", true));
+        assertTrue(settings.policy().allows("com.whatsapp", false));
+
+        // Explicit DELIVER_QUIETLY persists code 1 and clears legacy boolean to false.
+        assertTrue(settings.updateScreenOnMode(NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY));
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY, settings.screenOnMode());
+        assertEquals(1, prefs.getInt("screen_on_mode", -1));
+        assertFalse(prefs.getBoolean("only_when_screen_off", true));
+        assertTrue(settings.policy().allows("com.whatsapp", true));
+        assertTrue(settings.policy().shouldDeliverQuietlyWhenUnlocked(true));
+        assertFalse(settings.policy().shouldDeliverQuietlyWhenUnlocked(false));
+
+        // Explicit SKIP via int code sets both int=2 and legacy boolean=true.
+        assertTrue(settings.updateScreenOnMode(2));
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.SKIP, settings.screenOnMode());
+        assertTrue(prefs.getBoolean("only_when_screen_off", false));
+        assertTrue(settings.policy().onlyWhenScreenOff());
+
+        // Legacy boolean writer updateOnlyWhenScreenOff(false) resets both keys to ALWAYS.
+        assertTrue(settings.updateOnlyWhenScreenOff(false));
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.ALWAYS, settings.screenOnMode());
+        assertEquals(0, prefs.getInt("screen_on_mode", -1));
+        assertFalse(prefs.getBoolean("only_when_screen_off", true));
+
+        // Legacy boolean writer updateOnlyWhenScreenOff(true) sets both keys to SKIP.
+        assertTrue(settings.updateOnlyWhenScreenOff(true));
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.SKIP, settings.screenOnMode());
+        assertEquals(2, prefs.getInt("screen_on_mode", -1));
+
+        // Invalid codes fail closed.
+        assertThrows(IllegalArgumentException.class, () -> settings.updateScreenOnMode(-1));
+        assertThrows(IllegalArgumentException.class, () -> settings.updateScreenOnMode(3));
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.updateScreenOnMode((NotificationRelayPolicy.ScreenOnMode) null));
+    }
+
     /** Minimal pure-JVM SharedPreferences fake for fast unit testing without Robolectric. */
     private static final class InMemorySharedPreferences implements SharedPreferences {
         private final Map<String, Object> values = new HashMap<>();

@@ -159,4 +159,25 @@ public class NotificationMirrorQueueTest {
         assertTrue(q.hasActive("chat-offline"));
         assertFalse(q.hasDelivered("chat-offline"));
     }
+
+    @Test public void discardActiveRemovesLocallyWithoutOutboundRemoveBulletin() {
+        var q = new NotificationMirrorQueue();
+        post(q, "watch-dismissed", 1);
+        String pubId = q.activePublisherId("watch-dismissed");
+        assertNotNull(pubId);
+        assertTrue(q.acknowledge(q.entries().get(0).revision()));
+        assertTrue(q.pending().isEmpty());
+
+        assertTrue(q.discardActive("watch-dismissed"));
+        assertFalse(q.hasActive("watch-dismissed"));
+        assertNull(q.activePublisherId("watch-dismissed"));
+        assertTrue("discardActive must not queue an outbound REMOVE_BULLETIN", q.pending().isEmpty());
+        assertTrue(q.entries().isEmpty());
+        assertFalse(q.discardActive("watch-dismissed"));
+
+        q = restart(q);
+        assertTrue(q.entries().isEmpty());
+        post(q, "watch-dismissed", 2);
+        assertNotEquals(pubId, q.activePublisherId("watch-dismissed"));
+    }
 }

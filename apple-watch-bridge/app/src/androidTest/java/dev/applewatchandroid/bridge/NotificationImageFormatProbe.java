@@ -19,7 +19,8 @@ final class NotificationImageFormatProbe {
             if(image(context,icon,Color.RED))passed++;else failed.add("BigPicture icon");
             if(image(context,messages(context,message("image/png","red")),Color.RED))passed++;else failed.add("MessagingStyle content image");
             if(image(context,messages(context,message("image/png","red"),message("image/png","blue")),Color.BLUE))passed++;else failed.add("Newest attachment");
-            if(image(context,messages(context,message("image/png","red"),message("image/png","missing")),Color.RED))passed++;else failed.add("Missing newest URI falls back");
+            if(NotificationImageExtractor.extract(context,messages(context,message("image/png","red"),message("image/png","missing")))==null)passed++;else failed.add("Missing newest URI does not fall back to older photo");
+            if(NotificationImageExtractor.extract(context,messages(context,message("image/png","red"),new Notification.MessagingStyle.Message("new text",1000,(Person)null)))==null)passed++;else failed.add("Text after older photo does not re-attach stale photo");
             if(image(context,messages(context,message("IMAGE/PNG","red")),Color.RED))passed++;else failed.add("Case insensitive image MIME");
             if(NotificationImageExtractor.extract(context,messages(context,message("text/plain","red")))==null)passed++;else failed.add("Non-image ignored");
             var remote=new Notification.MessagingStyle.Message("synthetic",0,(Person)null).setData("image/png",Uri.parse("https://example.invalid/no-fetch.png"));

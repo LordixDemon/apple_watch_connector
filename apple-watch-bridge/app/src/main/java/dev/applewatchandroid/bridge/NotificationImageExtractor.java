@@ -1,32 +1,113 @@
 package dev.applewatchandroid.bridge;
 
 import android.app.Notification;
+import android.app.Person;
 import android.content.Context;
 import android.content.pm.ProviderInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
+import android.os.Bundle;
+import android.os.Parcelable;
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-/** Only media already exposed by the Android notification; never fetches remote URLs. */
+/**
+ * Extracts bounded notification attachment images and subordinate contact/sender avatars strictly
+ * from media already exposed by the Android notification (never fetches remote URLs).
+ */
 final class NotificationImageExtractor {
-    private static final int MAX_EDGE = 512, MAX_BYTES = 65_536;
+    private static final int MAX_EDGE = 512;
+    private static final int MAX_BYTES = 65_536;
+    private static final int MAX_AVATAR_BYTES = NotificationRelayHelpers.MAX_AVATAR_PNG_BYTES;
+    private static final int[] AVATAR_STEP_SIZES = {66, 58, 48, 36, 24};
     private static final long CONTENT_TIMEOUT_MS = 1_500L;
-    private static final ExecutorService CONTENT_IO = Executors.newFixedThreadPool(2, runnable -> {
+    private static final long AVATAR_TIMEOUT_MS = 500L;
+    private static final int MAX_CONTENT_READ_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_BITMAP_EDGE_LIMIT = 32_768;
+
+    private static final ExecutorService CONTENT_IO = Executors.newFixedThreadPool(4, runnable -> {
         Thread thread = new Thread(runnable, "watch-notif-image-io");
         thread.setDaemon(true);
         return thread;
     });
 
+    private NotificationImageExtractor() {
+    }
+
+    /**
+     * Returns a stable descriptor for the notification's body/attachment image source, or
+     * {@code null} when no attachment image source is present (enabling zero-I/O fast path).
+     */
+    static String describeImageSource(Notification notification) {
+        if (notification == null || notification.extras == null) {
+            return null;
+        }
+        try {
+            Bitmap picture = notification.extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
+            if (picture != null && !picture.isRecycled() && picture.getWidth() > 0 && picture.getHeight() > 0) {
+                return "pic-bmp:" + picture.getWidth() + "x" + picture.getHeight()
+                        + ":" + System.identityHashCode(picture);
+            }
+            Icon icon = notification.extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon.class);
+            if (icon != null) {
+                if (icon.getType() == Icon.TYPE_URI || icon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
+                    Uri uri = icon.getUri();
+                    return (uri != null && "content".equals(uri.getScheme())) ? "pic-uri:" + uri : null;
+                }
+                return "pic-icon:" + icon.getType() + ":" + System.identityHashCode(icon);
+            }
+            Uri latestUri = latestMessagingImageUri(notification.extras);
+            if (latestUri != null) {
+                return "msg-uri:" + latestUri;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Returns a stable descriptor for the notification's sender/contact avatar source, or
+     * {@code null} when no contact avatar source is present.
+     */
+    static String describeAvatarSource(Notification notification, WatchSectionIconProfile profile) {
+        if (notification == null || profile == null) {
+            return null;
+        }
+        try {
+            Icon avatarIcon = selectAvatarIcon(notification);
+            if (avatarIcon == null) {
+                return null;
+            }
+            if (avatarIcon.getType() == Icon.TYPE_URI || avatarIcon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
+                Uri uri = avatarIcon.getUri();
+                if (uri == null || !"content".equals(uri.getScheme())) {
+                    return null;
+                }
+                return "avatar:" + profile.profileId() + ":uri:" + uri;
+            }
+            return "avatar:" + profile.profileId() + ":icon:" + avatarIcon.getType()
+                    + ":" + System.identityHashCode(avatarIcon);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
     static byte[] extract(Context context, Notification notification) {
-        if (context == null || notification == null || notification.extras == null) return null;
+        if (context == null || notification == null || notification.extras == null) {
+            return null;
+        }
         try {
             Bitmap picture = notification.extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
             if (picture != null && !picture.isRecycled() && picture.getWidth() > 0 && picture.getHeight() > 0) {
@@ -34,50 +115,208 @@ final class NotificationImageExtractor {
             }
             Icon icon = notification.extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon.class);
             if (icon != null) {
-                if (icon.getType() == Icon.TYPE_URI || icon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP)
+                if (icon.getType() == Icon.TYPE_URI || icon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
                     return contentImage(context, icon.getUri());
-                var drawable = icon.loadDrawable(context);
+                }
+                Drawable drawable = icon.loadDrawable(context);
                 if (drawable != null) {
-                    int width = Math.max(1, drawable.getIntrinsicWidth()), height = Math.max(1, drawable.getIntrinsicHeight());
-                    if (Math.max(width, height) > 32768) return null;
+                    int width = Math.max(1, drawable.getIntrinsicWidth());
+                    int height = Math.max(1, drawable.getIntrinsicHeight());
+                    if (Math.max(width, height) > MAX_BITMAP_EDGE_LIMIT) {
+                        return null;
+                    }
                     float scale = Math.min(1f, (float) MAX_EDGE / Math.max(width, height));
-                    Bitmap image = Bitmap.createBitmap(Math.max(1, Math.round(width * scale)),
-                            Math.max(1, Math.round(height * scale)), Bitmap.Config.ARGB_8888);
+                    Bitmap image = Bitmap.createBitmap(
+                            Math.max(1, Math.round(width * scale)),
+                            Math.max(1, Math.round(height * scale)),
+                            Bitmap.Config.ARGB_8888);
                     try {
                         drawable.setBounds(0, 0, image.getWidth(), image.getHeight());
                         drawable.draw(new Canvas(image));
                         return encode(image);
-                    } finally { image.recycle(); }
+                    } finally {
+                        image.recycle();
+                    }
                 }
             }
-            var messages = Notification.MessagingStyle.Message.getMessagesFromBundleArray(
-                    notification.extras.getParcelableArray(Notification.EXTRA_MESSAGES));
-            for (int i = messages.size() - 1; i >= 0; i--) {
-                var message = messages.get(i);
-                var uri = message.getDataUri();
-                if (uri == null || !"content".equals(uri.getScheme()) || message.getDataMimeType() == null
-                        || !message.getDataMimeType().regionMatches(true,0,"image/",0,6)) continue;
-                byte[] image = contentImage(context, uri);
-                if (image != null) return image;
+            // Bug #4: inspect ONLY the latest message in MessagingStyle; never attach stale older photos.
+            Uri latestUri = latestMessagingImageUri(notification.extras);
+            if (latestUri != null) {
+                return contentImage(context, latestUri);
             }
         } catch (Exception | OutOfMemoryError unavailable) {
-            // Missing URI grants or malformed media must not suppress its text.
+            // Missing URI grants or malformed media must not suppress notification text.
+        }
+        return null;
+    }
+
+    /**
+     * Best-effort extraction of a compact sender/contact avatar PNG bounded to {@value #MAX_AVATAR_BYTES}
+     * bytes for {@code BLTPBBulletin.icon} (tag 51) + {@code hasSubordinateIcon = true} (tag 62).
+     */
+    static byte[] extractAvatarPngBytes(
+            Context context,
+            Notification notification,
+            WatchSectionIconProfile profile) {
+        if (context == null || notification == null || profile == null) {
+            return null;
+        }
+        try {
+            Icon avatarIcon = selectAvatarIcon(notification);
+            if (avatarIcon == null) {
+                return null;
+            }
+            WatchSectionIconProfile.VariantSpec targetSpec = profile.subordinateIconVariant();
+            int targetSize = targetSpec.pixelSize();
+            if (avatarIcon.getType() == Icon.TYPE_URI || avatarIcon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
+                Bitmap decoded = contentBitmap(context, avatarIcon.getUri(), targetSize, AVATAR_TIMEOUT_MS);
+                if (decoded == null) {
+                    return null;
+                }
+                try {
+                    return encodeAvatarPng(decoded, targetSize);
+                } finally {
+                    decoded.recycle();
+                }
+            }
+            Drawable drawable = avatarIcon.loadDrawable(context);
+            if (drawable == null) {
+                return null;
+            }
+            int intrinsicW = drawable.getIntrinsicWidth();
+            int intrinsicH = drawable.getIntrinsicHeight();
+            if (Math.max(intrinsicW, intrinsicH) > MAX_BITMAP_EDGE_LIMIT) {
+                return null;
+            }
+            Bitmap rendered = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888);
+            try {
+                Canvas canvas = new Canvas(rendered);
+                if (intrinsicW > 0 && intrinsicH > 0 && intrinsicW != intrinsicH) {
+                    float scale = Math.max((float) targetSize / intrinsicW, (float) targetSize / intrinsicH);
+                    int drawW = Math.max(targetSize, Math.round(intrinsicW * scale));
+                    int drawH = Math.max(targetSize, Math.round(intrinsicH * scale));
+                    int left = (targetSize - drawW) / 2;
+                    int top = (targetSize - drawH) / 2;
+                    drawable.setBounds(left, top, left + drawW, top + drawH);
+                } else {
+                    drawable.setBounds(0, 0, targetSize, targetSize);
+                }
+                drawable.draw(canvas);
+                return encodeAvatarPng(rendered, targetSize);
+            } finally {
+                rendered.recycle();
+            }
+        } catch (Exception | OutOfMemoryError unavailable) {
+            return null;
+        }
+    }
+
+    /** Wraps an extracted avatar PNG into a Watch {@code SectionIcon} with {@code precomposed = false}. */
+    static BulletinDistributorCodec.SectionIcon wrapAvatarPng(byte[] png, WatchSectionIconProfile profile) {
+        if (png == null || png.length < 8 || png.length > MAX_AVATAR_BYTES || profile == null) {
+            return null;
+        }
+        WatchSectionIconProfile.VariantSpec spec = profile.subordinateIconVariant();
+        return new BulletinDistributorCodec.SectionIcon(List.of(
+                new BulletinDistributorCodec.SectionIconVariant(spec.format(), png, false)));
+    }
+
+    static BulletinDistributorCodec.SectionIcon extractAvatar(
+            Context context,
+            Notification notification,
+            WatchSectionIconProfile profile) {
+        byte[] png = extractAvatarPngBytes(context, notification, profile);
+        if (png == null) {
+            return null;
+        }
+        try {
+            return wrapAvatarPng(png, profile);
+        } finally {
+            Arrays.fill(png, (byte) 0);
+        }
+    }
+
+    private static Uri latestMessagingImageUri(Bundle extras) {
+        Parcelable[] rawMessages = extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable.class);
+        if (rawMessages == null || rawMessages.length == 0) {
+            return null;
+        }
+        List<Notification.MessagingStyle.Message> messages =
+                Notification.MessagingStyle.Message.getMessagesFromBundleArray(rawMessages);
+        if (messages.isEmpty()) {
+            return null;
+        }
+        Notification.MessagingStyle.Message latest = messages.get(messages.size() - 1);
+        Uri uri = latest.getDataUri();
+        String mime = latest.getDataMimeType();
+        if (uri == null || !"content".equals(uri.getScheme()) || mime == null
+                || !mime.regionMatches(true, 0, "image/", 0, 6)) {
+            return null;
+        }
+        return uri;
+    }
+
+    private static Icon selectAvatarIcon(Notification notification) {
+        Bundle extras = notification.extras;
+        boolean hasPeople = false;
+        boolean isMessaging = false;
+        if (extras != null) {
+            Parcelable[] rawMessages = extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable.class);
+            if (rawMessages != null && rawMessages.length > 0) {
+                isMessaging = true;
+                List<Notification.MessagingStyle.Message> messages =
+                        Notification.MessagingStyle.Message.getMessagesFromBundleArray(rawMessages);
+                if (!messages.isEmpty()) {
+                    Person sender = messages.get(messages.size() - 1).getSenderPerson();
+                    if (sender != null && sender.getIcon() != null) {
+                        return sender.getIcon();
+                    }
+                }
+            }
+            if (!isMessaging && Notification.MessagingStyle.class.getName()
+                    .equals(extras.getString(Notification.EXTRA_TEMPLATE))) {
+                isMessaging = true;
+            }
+            ArrayList<Person> people = extras.getParcelableArrayList(Notification.EXTRA_PEOPLE_LIST, Person.class);
+            if (people != null && !people.isEmpty()) {
+                hasPeople = true;
+                for (Person person : people) {
+                    if (person != null && person.getIcon() != null) {
+                        return person.getIcon();
+                    }
+                }
+            }
+        }
+        boolean communicationCategory = Notification.CATEGORY_MESSAGE.equals(notification.category)
+                || Notification.CATEGORY_SOCIAL.equals(notification.category)
+                || Notification.CATEGORY_EMAIL.equals(notification.category)
+                || Notification.CATEGORY_CALL.equals(notification.category);
+        boolean hasShortcut = notification.getShortcutId() != null && !notification.getShortcutId().isBlank();
+        if (isMessaging || hasPeople || communicationCategory || hasShortcut) {
+            return notification.getLargeIcon();
         }
         return null;
     }
 
     private static boolean isSelfProvider(Context context, Uri uri) {
         String authority = uri.getAuthority();
-        if (authority == null || authority.isEmpty()) return true;
+        if (authority == null || authority.isEmpty()) {
+            return true;
+        }
         try {
             ProviderInfo provider = context.getPackageManager().resolveContentProvider(authority, 0);
-            if (provider != null && context.getPackageName().equals(provider.packageName)) return true;
-        } catch (RuntimeException ignored) { }
+            if (provider != null && context.getPackageName().equals(provider.packageName)) {
+                return true;
+            }
+        } catch (RuntimeException ignored) {
+        }
         return authority.equals(context.getPackageName());
     }
 
     private static byte[] contentImage(Context context, Uri uri) {
-        if (uri == null || !"content".equals(uri.getScheme()) || isSelfProvider(context, uri)) return null;
+        if (uri == null || !"content".equals(uri.getScheme()) || isSelfProvider(context, uri)) {
+            return null;
+        }
         Future<byte[]> task = CONTENT_IO.submit(() -> readContentImage(context, uri));
         try {
             return task.get(CONTENT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -91,46 +330,218 @@ final class NotificationImageExtractor {
         }
     }
 
+    private static Bitmap contentBitmap(Context context, Uri uri, int maxEdge, long timeoutMs) {
+        if (uri == null || !"content".equals(uri.getScheme()) || isSelfProvider(context, uri)) {
+            return null;
+        }
+        Future<Bitmap> task = CONTENT_IO.submit(() -> decodeContentBitmap(context, uri, maxEdge));
+        try {
+            return task.get(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            task.cancel(true);
+            return null;
+        } catch (Exception timedOutOrFailed) {
+            task.cancel(true);
+            return null;
+        }
+    }
+
     private static byte[] readContentImage(Context context, Uri uri) {
+        Bitmap image = decodeContentBitmap(context, uri, MAX_EDGE);
+        if (image == null) {
+            return null;
+        }
+        try {
+            return encode(image);
+        } finally {
+            image.recycle();
+        }
+    }
+
+    private static Bitmap decodeContentBitmap(Context context, Uri uri, int maxEdge) {
         try (var input = context.getContentResolver().openInputStream(uri)) {
-            if (input == null) return null;
-            byte[] bytes = input.readNBytes(8 * 1024 * 1024 + 1);
+            if (input == null) {
+                return null;
+            }
+            byte[] bytes = input.readNBytes(MAX_CONTENT_READ_BYTES + 1);
             try {
-                if (bytes.length > 8 * 1024 * 1024) return null;
-                var options = new BitmapFactory.Options(); options.inJustDecodeBounds = true;
+                if (bytes.length > MAX_CONTENT_READ_BYTES) {
+                    return null;
+                }
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inJustDecodeBounds = true;
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-                if (options.outWidth < 1 || options.outHeight < 1 || Math.max(options.outWidth, options.outHeight) > 32768) return null;
+                if (options.outWidth < 1 || options.outHeight < 1
+                        || Math.max(options.outWidth, options.outHeight) > MAX_BITMAP_EDGE_LIMIT) {
+                    return null;
+                }
                 options.inSampleSize = 1;
-                while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > MAX_EDGE)
+                while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > maxEdge) {
                     options.inSampleSize *= 2;
+                }
                 options.inJustDecodeBounds = false;
-                Bitmap image = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-                if (image != null) try { return encode(image); } finally { image.recycle(); }
-            } finally { Arrays.fill(bytes, (byte) 0); }
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            } finally {
+                Arrays.fill(bytes, (byte) 0);
+            }
         } catch (Exception | OutOfMemoryError unavailable) {
-            // A revoked/missing newest URI must not hide an older readable attachment.
+            // Revoked or unreadable content URIs must not suppress notification text.
+            return null;
+        }
+    }
+
+    /**
+     * Encodes an attachment bitmap within {@value #MAX_BYTES} bytes.
+     *
+     * <p>{@link BulletinDistributorCodec.Bulletin#withImage(byte[])} and
+     * {@link BulletinDistributorCodec#prepareImageTransfer} natively accept both PNG ({@code .png})
+     * and JPEG ({@code .jpg}). For bitmaps with genuine transparency (e.g. PNG/WebP stickers), PNG
+     * is attempted first to preserve native alpha cleanly; if PNG exceeds the 64 KiB budget, the
+     * bitmap is composited onto {@link NotificationRelayHelpers#WATCH_CARD_SURFACE_COLOR}
+     * ({@code 0xFF1C1C1E}) before JPEG encoding instead of dropping alpha to pitch black.</p>
+     */
+    private static byte[] encode(Bitmap source) {
+        if (source == null || source.isRecycled() || source.getWidth() < 1 || source.getHeight() < 1) {
+            return null;
+        }
+        int edge = MAX_EDGE;
+        boolean checkedAlpha = false;
+        boolean hasTransparency = false;
+        while (edge >= 32) {
+            float scale = Math.min(1f, (float) edge / Math.max(source.getWidth(), source.getHeight()));
+            Bitmap image = Bitmap.createScaledBitmap(
+                    source,
+                    Math.max(1, Math.round(source.getWidth() * scale)),
+                    Math.max(1, Math.round(source.getHeight() * scale)),
+                    true);
+            try {
+                if (!checkedAlpha) {
+                    hasTransparency = hasTransparentPixels(image);
+                    checkedAlpha = true;
+                }
+                if (hasTransparency && edge >= 256) {
+                    ByteArrayOutputStream pngOut = new ByteArrayOutputStream();
+                    if (image.compress(Bitmap.CompressFormat.PNG, 100, pngOut)) {
+                        byte[] pngBytes = pngOut.toByteArray();
+                        if (pngBytes.length >= 8 && pngBytes.length <= MAX_BYTES) {
+                            return pngBytes;
+                        }
+                        Arrays.fill(pngBytes, (byte) 0);
+                    }
+                    if (edge > 256) {
+                        // Try one smaller PNG step (256px) for crisp transparent stickers before JPEG fallback.
+                        edge /= 2;
+                        continue;
+                    }
+                }
+                Bitmap jpegTarget = image.hasAlpha()
+                        ? compositeOntoSurface(image, NotificationRelayHelpers.WATCH_CARD_SURFACE_COLOR)
+                        : image;
+                try {
+                    for (int quality : new int[]{85, 65, 45}) {
+                        ByteArrayOutputStream output = new ByteArrayOutputStream();
+                        if (!jpegTarget.compress(Bitmap.CompressFormat.JPEG, quality, output)) {
+                            return null;
+                        }
+                        byte[] bytes = output.toByteArray();
+                        if (bytes.length <= MAX_BYTES) {
+                            return bytes;
+                        }
+                        Arrays.fill(bytes, (byte) 0);
+                    }
+                } finally {
+                    if (jpegTarget != image) {
+                        jpegTarget.recycle();
+                    }
+                }
+            } finally {
+                if (image != source) {
+                    image.recycle();
+                }
+            }
+            edge /= 2;
         }
         return null;
     }
 
-    private static byte[] encode(Bitmap source) {
-        if (source == null || source.isRecycled() || source.getWidth() < 1 || source.getHeight() < 1) return null;
-        int edge = MAX_EDGE;
-        while (edge >= 32) {
-            float scale = Math.min(1f, (float) edge / Math.max(source.getWidth(), source.getHeight()));
-            Bitmap image = Bitmap.createScaledBitmap(source, Math.max(1, Math.round(source.getWidth() * scale)),
-                    Math.max(1, Math.round(source.getHeight() * scale)), true);
+    private static byte[] encodeAvatarPng(Bitmap source, int initialSize) {
+        if (source == null || source.isRecycled() || source.getWidth() < 1 || source.getHeight() < 1) {
+            return null;
+        }
+        int size = Math.max(24, Math.min(initialSize, 66));
+        while (size >= 24) {
+            Bitmap square = centerCropSquare(source, size);
             try {
-                for (int quality : new int[]{85, 65, 45}) {
-                    var output = new ByteArrayOutputStream();
-                    if (!image.compress(Bitmap.CompressFormat.JPEG, quality, output)) return null;
-                    byte[] bytes = output.toByteArray();
-                    if (bytes.length <= MAX_BYTES) return bytes;
-                    Arrays.fill(bytes, (byte) 0);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                if (square.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    byte[] png = out.toByteArray();
+                    if (png.length >= 8 && png.length <= MAX_AVATAR_BYTES) {
+                        return png;
+                    }
+                    Arrays.fill(png, (byte) 0);
                 }
-            } finally { if (image != source) image.recycle(); }
-            edge /= 2;
+            } finally {
+                if (square != source) {
+                    square.recycle();
+                }
+            }
+            int nextSize = -1;
+            for (int candidate : AVATAR_STEP_SIZES) {
+                if (candidate < size) {
+                    nextSize = candidate;
+                    break;
+                }
+            }
+            if (nextSize <= 0) {
+                break;
+            }
+            size = nextSize;
         }
         return null;
+    }
+
+    private static Bitmap centerCropSquare(Bitmap source, int size) {
+        int srcW = source.getWidth();
+        int srcH = source.getHeight();
+        if (srcW == size && srcH == size) {
+            return source;
+        }
+        Bitmap dest = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(dest);
+        int crop = Math.min(srcW, srcH);
+        int srcLeft = (srcW - crop) / 2;
+        int srcTop = (srcH - crop) / 2;
+        Rect srcRect = new Rect(srcLeft, srcTop, srcLeft + crop, srcTop + crop);
+        Rect dstRect = new Rect(0, 0, size, size);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        canvas.drawBitmap(source, srcRect, dstRect, paint);
+        return dest;
+    }
+
+    private static boolean hasTransparentPixels(Bitmap bitmap) {
+        if (bitmap == null || !bitmap.hasAlpha()) {
+            return false;
+        }
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        int[] row = new int[width];
+        for (int y = 0; y < height; y++) {
+            bitmap.getPixels(row, 0, width, 0, y, width, 1);
+            for (int x = 0; x < width; x++) {
+                if ((row[x] >>> 24) < 0xFF) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Bitmap compositeOntoSurface(Bitmap source, int surfaceColor) {
+        Bitmap flat = Bitmap.createBitmap(source.getWidth(), source.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(flat);
+        canvas.drawColor(surfaceColor);
+        canvas.drawBitmap(source, 0f, 0f, null);
+        return flat;
     }
 }

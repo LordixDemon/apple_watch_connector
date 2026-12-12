@@ -147,6 +147,14 @@ public final class WatchSectionIconProfile {
         return variants;
     }
 
+    /**
+     * Compact variant target suitable for bulletin-level subordinate contact/sender avatars
+     * ({@code BLTPBBulletin.icon} tag 51 + {@code hasSubordinateIcon} tag 62).
+     */
+    public VariantSpec subordinateIconVariant() {
+        return variants.get(variants.size() - 1);
+    }
+
     /** Always {@code false} so watchOS {@code Carousel} applies the native Apple squircle mask. */
     public boolean precomposed() {
         return false;

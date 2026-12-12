@@ -110,7 +110,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     }
                     if ("notificationImages".equals(mode)) {
                         stored = new NotificationRelaySettings(this).setNotificationImages(data.getBoolean("value"));
-                        if (stored) AppleWatchNotificationListenerService.settingsChanged();
+                        if (stored) AppleWatchNotificationListenerService.imageSettingChanged();
                         reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
                         publishState();
                         return;

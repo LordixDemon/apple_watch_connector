@@ -142,6 +142,64 @@ public final class BridgeIpcDispatcherTest {
         }
     }
 
+    @Test public void createBulletinPayloadWithOptionsPopulatesExtendedFieldsAndDecouplesSound() {
+        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZV0sAAAAASUVORK5CYII=");
+        var avatar = new BulletinDistributorCodec.SectionIcon(List.of(
+                new BulletinDistributorCodec.SectionIconVariant(28, png, false)));
+        var sender = new BulletinDistributorCodec.Contact(
+                "+15550001111", 2, "WhatsApp", "Alice", null, null, false, null, "alice-key");
+        var commCtx = new BulletinDistributorCodec.CommunicationContext(
+                "shortcut-chat-1", "com.whatsapp", null, "Family", sender, List.of(),
+                null, null, null, Boolean.FALSE, 3, null, null, null, List.of());
+        var options = new BridgeIpcDispatcher.BulletinOptions(
+                true,
+                false,
+                true,
+                1_735_000_123.456,
+                "PUB-OPT-1",
+                "shortcut-chat-1",
+                true,
+                avatar,
+                BulletinDistributorCodec.INTERRUPTION_LEVEL_TIME_SENSITIVE,
+                commCtx,
+                true);
+
+        byte[] encoded = dispatcher.createBulletinPayload(
+                "Family", "2 new", "Alice: On my way", "com.whatsapp", "WhatsApp",
+                BulletinDistributorCodec.UPDATE_TYPE_ADD,
+                "PUB-OPT-1", "REC-OPT-1", "TOK-OPT-1",
+                "PUB-OPT-1.reply.TOK-OPT-1",
+                List.of(new BulletinDistributorCodec.SupplementaryAction("PUB-OPT-1.act.0.TOK-OPT-1", "Mark read", false)),
+                null,
+                options);
+        var req = BulletinDistributorCodec.BulletinRequest.decode(encoded);
+        assertTrue("Lights & sirens enabled even when sound is muted", req.shouldPlayLightsAndSirens);
+        assertEquals(BulletinDistributorCodec.UPDATE_TYPE_ADD, req.updateType);
+        assertFalse("includesSound respects app soundEnabled=false", req.bulletin.includesSound);
+        assertTrue(req.bulletin.turnsOnDisplay());
+        assertEquals(Double.valueOf(1_735_000_123.456), req.bulletin.publicationDate());
+        assertEquals("PUB-OPT-1", req.bulletin.dismissalId());
+        assertEquals("shortcut-chat-1", req.bulletin.threadId());
+        assertTrue(req.bulletin.suppressDelayForForwardedBulletins());
+        assertEquals(Integer.valueOf(BulletinDistributorCodec.INTERRUPTION_LEVEL_TIME_SENSITIVE),
+                req.bulletin.interruptionLevel());
+        assertTrue(req.bulletin.hasSubordinateIcon());
+        assertNotNull(req.bulletin.icon());
+        assertEquals(28, req.bulletin.icon().variants().get(0).format());
+        assertFalse(req.bulletin.icon().variants().get(0).precomposed());
+        assertNotNull(req.bulletin.communicationContext());
+        assertEquals("Family", req.bulletin.communicationContext().displayName());
+        assertEquals("Alice", req.bulletin.communicationContext().sender().displayName());
+        assertEquals(Boolean.FALSE, req.bulletin.communicationContext().replyToCurrentUser());
+        assertEquals(Integer.valueOf(3), req.bulletin.communicationContext().recipientCount());
+
+        assertThrows(IllegalArgumentException.class, () -> dispatcher.createBulletinPayload(
+                "T", null, "B", "com.whatsapp", "WhatsApp", 0,
+                "p", "r", "t", null, List.of(), null, null));
+    }
+
     private static void dispatchPacked(
             BridgeIpcDispatcher dispatcher, String topic, int type, boolean response,
             byte[] body, java.util.UUID session, int seq) {
