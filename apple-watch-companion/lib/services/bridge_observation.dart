@@ -61,6 +61,7 @@ final class BridgeObservation {
   final String? rawHealthDashboardJson;
   final HealthSharingState healthSharing;
   final WatchFeatures features;
+  final bool hasPair;
 
   const BridgeObservation(
     this.device,
@@ -79,6 +80,7 @@ final class BridgeObservation {
     this.rawHealthDashboardJson,
     this.healthSharing = unavailableHealthSharing,
     this.features = const WatchFeatures.unknown(),
+    this.hasPair = false,
   ]);
 
   factory BridgeObservation.decode(
@@ -90,6 +92,8 @@ final class BridgeObservation {
   }) {
     faces ??= NativeFaceCollection.fromBridge(data);
     final connected = data['connected'] == true;
+    final hasPair =
+        data['hasPair'] == true || (data['hasPair'] != false && connected);
     softwareUpdate ??= SoftwareUpdateState.fromBridge(data);
     final resolvedHealthDashboard = healthDashboardResolved
         ? healthDashboard
@@ -159,6 +163,7 @@ final class BridgeObservation {
       WatchFeatures.fromMap(
         data['features'] is Map ? data['features'] as Map : null,
       ),
+      hasPair,
     );
   }
 }

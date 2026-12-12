@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:apple_watch_companion/widgets/ios_list_tile.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/ios26_controls.dart';
 import 'package:apple_watch_companion/theme/ios_colors.dart';
 
 void main() {
@@ -63,6 +64,67 @@ void main() {
       expect(find.byType(CupertinoButton), findsNothing);
       await tester.tap(find.text('Native option'));
       expect(taps, 1);
+    },
+  );
+  testWidgets(
+    'Tall leading preserves 11 pt vertical padding while switch and small leading rows stay 52 pt',
+    (tester) async {
+      const tallLeadingKey = ValueKey('tall-leading');
+      await tester.pumpWidget(
+        const CupertinoApp(
+          home: Center(
+            child: SizedBox(
+              width: 360,
+              child: IosListTile(
+                title: 'Watch Face',
+                showChevron: false,
+                leading: SizedBox(key: tallLeadingKey, width: 62, height: 74),
+              ),
+            ),
+          ),
+        ),
+      );
+      final tallTileRect = tester.getRect(find.byType(IosListTile));
+      final tallLeadingRect = tester.getRect(find.byKey(tallLeadingKey));
+      expect(tallTileRect.height, 96.0);
+      expect(tallLeadingRect.top - tallTileRect.top, 11.0);
+      expect(tallTileRect.bottom - tallLeadingRect.bottom, 11.0);
+
+      await tester.pumpWidget(
+        const CupertinoApp(
+          home: Center(
+            child: SizedBox(
+              width: 360,
+              child: IosListTile(
+                title: 'Small Leading',
+                showChevron: false,
+                leading: SizedBox(width: 30, height: 30),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.getSize(find.byType(IosListTile)).height, 52.0);
+
+      await tester.pumpWidget(
+        CupertinoApp(
+          home: Center(
+            child: SizedBox(
+              width: 360,
+              child: IosListTile(
+                title: 'Haptics',
+                showChevron: false,
+                trailing: Ios26Switch(value: true, onChanged: (_) {}),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.getSize(find.byType(IosListTile)).height, 52.0);
+      expect(
+        tester.getSize(find.byType(Ios26Switch)).height,
+        greaterThanOrEqualTo(44.0),
+      );
     },
   );
 }

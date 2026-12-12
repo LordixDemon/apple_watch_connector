@@ -4,45 +4,60 @@ import '../../l10n/strings.dart';
 import '../../models/native_watch_settings.dart';
 import '../../models/notification_relay_state.dart';
 import '../../models/watch_features.dart';
-import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/watch_settings_controls.dart';
+import '../connection/watch_diagnostics_screen.dart';
 import 'about_device_screen.dart';
 import 'orientation_screen.dart';
 import 'software_update_screen.dart';
 import 'storage_screen.dart';
 
-class GeneralSettingsScreen extends StatelessWidget {
+typedef _GeneralSlice = ({
+  NativeWatchSettings settings,
+  bool hasPair,
+  bool updateAvailable,
+  NotificationRelayState notifications,
+  WatchFeatures features,
+});
+
+class GeneralSettingsScreen extends StatefulWidget {
   const GeneralSettingsScreen({super.key});
 
   @override
+  State<GeneralSettingsScreen> createState() => _GeneralSettingsScreenState();
+}
+
+class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
+    with WatchSettingsScreenControllerMixin<GeneralSettingsScreen> {
+  @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
-    final rightWrist = context.select<WatchProvider, bool?>(
-      (p) => p.nativeSettings.boolOf(NativeWatchSetting.rightWrist),
-    );
-    final updateAvailable = context.select<WatchProvider, bool>((p) {
+    final slice = context.select<WatchProvider, _GeneralSlice>((p) {
       final phase = p.softwareUpdate.phase;
-      return p.softwareUpdate.connected &&
-          (phase == 'AVAILABLE' || phase == 'PREPARED');
+      return (
+        settings: p.nativeSettings,
+        hasPair: p.hasPair,
+        updateAvailable:
+            p.softwareUpdate.connected &&
+            (phase == 'AVAILABLE' || phase == 'PREPARED'),
+        notifications: p.notifications,
+        features: p.features,
+      );
     });
-    final notifications = context.select<WatchProvider, NotificationRelayState>(
-      (p) => p.notifications,
-    );
-    final features = context.select<WatchConnectionProvider, WatchFeatures>(
-      (c) => c.state.features,
-    );
+    final provider = context.read<WatchProvider>();
+    final features = slice.features;
     final softwareUpdatesAvailable = features.softwareUpdates;
-    final watchSettingsAvailable = features.watchSettings;
+    final watchSettingsAvailable = features.watchSettings || !features.known;
     final telemetryAvailable = features.telemetry;
     final showCompanionServices =
-        notifications.available &&
-        (notifications.nowPlayingEnabled != null ||
-            notifications.weatherMapsCompass != null);
+        slice.notifications.available &&
+        (slice.notifications.nowPlayingEnabled != null ||
+            slice.notifications.weatherMapsCompass != null);
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
     return CupertinoPageScaffold(
@@ -72,7 +87,7 @@ class GeneralSettingsScreen extends StatelessWidget {
               if (softwareUpdatesAvailable)
                 IosListTile(
                   title: s.softwareUpdate,
-                  trailing: updateAvailable
+                  trailing: slice.updateAvailable
                       ? Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -115,42 +130,201 @@ class GeneralSettingsScreen extends StatelessWidget {
                   title: s.storage,
                   onTap: () {
                     Navigator.of(context).push(
-                      CupertinoPageRoute(
-                        builder: (_) => const StorageScreen(),
-                      ),
+                      CupertinoPageRoute(builder: (_) => const StorageScreen()),
                     );
                   },
                 ),
             ],
           ),
-          if (watchSettingsAvailable || !features.known)
-            IosListSection(
-              children: [
-                IosListTile(
-                  title: s.orientationTime,
-                  trailingText: switch (rightWrist) {
-                    true => s.rightWrist,
-                    false => s.leftWrist,
-                    null => s.notReceived,
-                  },
-                  onTap: () {
-                    Navigator.of(context).push(
-                      CupertinoPageRoute(
-                        builder: (_) => const OrientationScreen(),
-                      ),
-                    );
-                  },
-                ),
-              ],
+          if (watchSettingsAvailable)
+            WatchSettingStatusBanner(
+              controller: watchSettingsController,
+              hasPair: slice.hasPair,
+              supported: watchSettingsAvailable,
+            ),
+          if (watchSettingsAvailable)
+            ListenableBuilder(
+              listenable: watchSettingsController,
+              builder: (context, _) {
+                final rightWrist = watchSettingsController.effectiveBool(
+                  NativeWatchSetting.rightWrist,
+                  slice.settings,
+                );
+                return IosListSection(
+                  children: [
+                    IosListTile(
+                      title: s.watchOrientationTitle,
+                      trailingText: switch (rightWrist) {
+                        true => s.rightWrist,
+                        false => s.leftWrist,
+                        null => s.notReceived,
+                      },
+                      onTap: () {
+                        Navigator.of(context).push(
+                          CupertinoPageRoute(
+                            builder: (_) => const OrientationScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                );
+              },
             ),
           if (showCompanionServices)
             CompanionServicesSection(
-              nowPlayingEnabled: notifications.nowPlayingEnabled,
-              weatherMapsCompass: notifications.weatherMapsCompass,
+              nowPlayingEnabled: slice.notifications.nowPlayingEnabled,
+              weatherMapsCompass: slice.notifications.weatherMapsCompass,
               setFeature: (mode, enabled) => context
                   .read<WatchProvider>()
                   .setNotificationRelay(enabled, mode: mode),
             ),
+          if (watchSettingsAvailable) ...[
+            IosListSection(
+              footer: s.returnToClockFooter,
+              children: [
+                WatchSettingPickerRow<int>(
+                  setting: NativeWatchSetting.returnToClock,
+                  title: s.returnToClockTitle,
+                  sheetFooter: s.returnToClockFooter,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                  options: [
+                    WatchSettingOption(value: 5, title: s.returnToClockAlways),
+                    WatchSettingOption(
+                      value: 120,
+                      title: s.returnToClockAfter2Minutes,
+                    ),
+                    WatchSettingOption(
+                      value: 3600,
+                      title: s.returnToClockAfter1Hour,
+                    ),
+                    WatchSettingOption(
+                      value: -1,
+                      title: s.returnToClockPressCrown,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            IosListSection(
+              header: s.generalAutoLaunchSection,
+              children: [
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.autoLaunchAudioApps,
+                  title: s.generalAutoLaunchAudioApps,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.autoLaunchPhone,
+                  title: s.generalAutoLaunchPhone,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+              ],
+            ),
+            IosListSection(
+              header: s.generalFeaturesSection,
+              children: [
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.nightstandMode,
+                  title: s.generalNightstandMode,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.enableScreenshots,
+                  title: s.generalEnableScreenshots,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.backgroundAppRefresh,
+                  title: s.generalBackgroundAppRefresh,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.handoffEnabled,
+                  title: s.generalHandoff,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+              ],
+            ),
+            IosListSection(
+              header: s.generalFocusSection,
+              children: [
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.mirrorDnd,
+                  title: s.generalMirrorDnd,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+                WatchSettingSwitchRow(
+                  setting: NativeWatchSetting.workoutDnd,
+                  title: s.generalWorkoutDnd,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                ),
+              ],
+            ),
+            IosListSection(
+              header: s.generalUnitsSection,
+              children: [
+                WatchSettingPickerRow<String>(
+                  setting: NativeWatchSetting.temperatureUnit,
+                  title: s.generalTemperatureUnit,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                  options: [
+                    WatchSettingOption(value: 'Celsius', title: s.unitCelsius),
+                    WatchSettingOption(
+                      value: 'Fahrenheit',
+                      title: s.unitFahrenheit,
+                    ),
+                  ],
+                ),
+                WatchSettingPickerRow<String>(
+                  setting: NativeWatchSetting.measurementSystem,
+                  title: s.generalMeasurementSystem,
+                  controller: watchSettingsController,
+                  settings: slice.settings,
+                  provider: provider,
+                  options: [
+                    WatchSettingOption(value: 'Metric', title: s.unitMetric),
+                    WatchSettingOption(value: 'US', title: s.unitUS),
+                    WatchSettingOption(value: 'UK', title: s.unitUK),
+                  ],
+                ),
+              ],
+            ),
+          ],
+          IosListSection(
+            children: [
+              IosListTile(
+                title: s.watchDiagnostics,
+                onTap: () {
+                  Navigator.of(context).push(
+                    CupertinoPageRoute(
+                      builder: (_) => const WatchDiagnosticsScreen(),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
         ],
       ),
     );

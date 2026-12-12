@@ -2977,4 +2977,239 @@ class AppLocalizationsKo extends AppLocalizations {
   @override
   String get companionServicesFooter =>
       'Apple Watch에 미러링되는 미디어 제어 및 보조 서비스를 관리합니다.';
+
+  @override
+  String get watchSettingStoredOfflineNotice =>
+      '이 기기에 저장되었습니다. Apple Watch가 연결되면 변경 사항이 동기화됩니다.';
+
+  @override
+  String get watchSettingUnpairedNotice =>
+      'Watch 설정을 보거나 변경하려면 Apple Watch를 페어링하세요.';
+
+  @override
+  String get watchSettingCommandRejected =>
+      '설정 변경이 거부되었습니다. Apple Watch가 준비되면 다시 시도하세요.';
+
+  @override
+  String get watchSettingCommandFailed =>
+      'Apple Watch로 설정을 전송할 수 없습니다. 연결을 확인하고 다시 시도하세요.';
+
+  @override
+  String get watchSettingDismiss => '닫기';
+
+  @override
+  String get displayBrightnessTitle => '디스플레이 및 밝기';
+
+  @override
+  String get displayBrightnessHeader => '밝기';
+
+  @override
+  String get displayBrightnessLow => '낮음';
+
+  @override
+  String get displayBrightnessMedium => '중간';
+
+  @override
+  String get displayBrightnessHigh => '높음';
+
+  @override
+  String get displayAlwaysOnHideComplications => '민감한 컴플리케이션 가리기';
+
+  @override
+  String get displayAlwaysOnFooter =>
+      '상시표시형 디스플레이는 손목을 내렸을 때도 시계 페이스를 표시합니다. 민감한 컴플리케이션을 가리면 화면이 어두워졌을 때 개인 데이터를 숨깁니다.';
+
+  @override
+  String get displayTextSize => '텍스트 크기';
+
+  @override
+  String get displayTextSizePreview =>
+      '유동적 글자 크기를 지원하는 앱이 선호하는 읽기 크기에 맞게 조정됩니다.';
+
+  @override
+  String get displayWakeSection => '깨우기';
+
+  @override
+  String get displayWakeOnCrownUp => 'Crown을 위로 돌려 깨우기';
+
+  @override
+  String get displayWakeDuration => '깨우기 시간';
+
+  @override
+  String get displayWakeFor15Seconds => '15초 동안 깨우기';
+
+  @override
+  String get displayWakeFor70Seconds => '70초 동안 깨우기';
+
+  @override
+  String get displayWakeDurationFooter =>
+      '화면을 탭하여 깨웠을 때 Apple Watch 디스플레이가 켜져 있는 시간을 선택합니다.';
+
+  @override
+  String get appViewTitle => '앱 보기';
+
+  @override
+  String get appViewGrid => '격자 보기';
+
+  @override
+  String get appViewList => '목록 보기';
+
+  @override
+  String get appViewFooter =>
+      'Apple Watch의 앱을 아이콘 격자 보기 또는 알파벳순 목록 보기로 표시할지 선택합니다.';
+
+  @override
+  String get watchOrientationTitle => '시계 방향';
+
+  @override
+  String get orientationWearWatchOn => '시계 착용 손목';
+
+  @override
+  String get orientationCrownOnLeft => '왼쪽에 Digital Crown';
+
+  @override
+  String get orientationCrownOnRight => '오른쪽에 Digital Crown';
+
+  @override
+  String get orientationFooter =>
+      '손목 및 Digital Crown 위치를 선택하면 손목을 올릴 때 Apple Watch가 제때 켜지고 화면 방향이 올바르게 표시됩니다.';
+
+  @override
+  String get returnToClockTitle => '시계로 돌아가기';
+
+  @override
+  String get returnToClockAlways => '항상';
+
+  @override
+  String get returnToClockAfter2Minutes => '2분 후';
+
+  @override
+  String get returnToClockAfter1Hour => '1시간 후';
+
+  @override
+  String get returnToClockPressCrown => 'Digital Crown을 누를 때';
+
+  @override
+  String get returnToClockFooter =>
+      '화면이 꺼진 후 열려 있는 앱에서 시계 페이스로 돌아가는 시점을 선택합니다.';
+
+  @override
+  String get generalAutoLaunchSection => '자동 실행';
+
+  @override
+  String get generalAutoLaunchAudioApps => '오디오 앱 자동 실행';
+
+  @override
+  String get generalAutoLaunchPhone => '전화 제어 자동 실행';
+
+  @override
+  String get generalFeaturesSection => '기능';
+
+  @override
+  String get generalNightstandMode => '탁상시계 모드';
+
+  @override
+  String get generalEnableScreenshots => '스크린샷 활성화';
+
+  @override
+  String get generalBackgroundAppRefresh => '백그라운드 앱 새로 고침';
+
+  @override
+  String get generalHandoff => 'Handoff 활성화';
+
+  @override
+  String get generalFocusSection => '집중 모드 및 방해금지';
+
+  @override
+  String get generalMirrorDnd => '방해금지 모드 미러링';
+
+  @override
+  String get generalWorkoutDnd => '운동 중 방해금지';
+
+  @override
+  String get generalUnitsSection => '단위 및 측정';
+
+  @override
+  String get generalTemperatureUnit => '온도';
+
+  @override
+  String get unitCelsius => '섭씨 (°C)';
+
+  @override
+  String get unitFahrenheit => '화씨 (°F)';
+
+  @override
+  String get generalMeasurementSystem => '측정 시스템';
+
+  @override
+  String get unitMetric => '미터법';
+
+  @override
+  String get unitUS => '미국';
+
+  @override
+  String get unitUK => '영국';
+
+  @override
+  String get watchClockTitle => '시계';
+
+  @override
+  String get clockWatchSettingsSection => '시계 설정';
+
+  @override
+  String get clockSpeakTime => '시간 말하기';
+
+  @override
+  String get clockSpeakTimeControlWithSilent => '무음 모드로 제어';
+
+  @override
+  String get clockSpeakTimeAlways => '항상 말하기';
+
+  @override
+  String get clockSpeakTimeCharacterVoice => '캐릭터 음성';
+
+  @override
+  String get clockChimes => '차임';
+
+  @override
+  String get clockChimesSchedule => '일정';
+
+  @override
+  String get clockChimesHourly => '매시간';
+
+  @override
+  String get clockChimesEvery30Minutes => '30분마다';
+
+  @override
+  String get clockChimesEvery15Minutes => '15분마다';
+
+  @override
+  String get clockChimesSound => '사운드';
+
+  @override
+  String get clockChimesBells => '종소리';
+
+  @override
+  String get clockChimesBirds => '새소리';
+
+  @override
+  String get clockTapticTime => '탭틱 시간';
+
+  @override
+  String get clockTapticTimeStyle => '탭틱 시간 스타일';
+
+  @override
+  String get clockTapticTimeDigits => '숫자';
+
+  @override
+  String get clockTapticTimeTerse => '간결하게';
+
+  @override
+  String get clockTapticTimeMorse => '모스 부호';
+
+  @override
+  String get clockTapticTimeSpeed => '탭틱 시간 속도';
+
+  @override
+  String get clockAndroidSyncSection => 'Android 시계 동기화';
 }

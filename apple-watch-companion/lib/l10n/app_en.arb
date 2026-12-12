@@ -1774,9 +1774,15 @@
   "@healthTodayRange": {
     "description": "Subtitle showing today min, max, and average heart rate.",
     "placeholders": {
-      "min": { "type": "String" },
-      "max": { "type": "String" },
-      "avg": { "type": "String" }
+      "min": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      },
+      "avg": {
+        "type": "String"
+      }
     }
   },
   "healthAlertsSevenDays": "Health alerts (7d)",
@@ -1787,16 +1793,24 @@
   "@healthAvgMaxHr": {
     "description": "Correlated workout average and maximum heart rate.",
     "placeholders": {
-      "avg": { "type": "String" },
-      "max": { "type": "String" }
+      "avg": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
     }
   },
   "healthLastUpdated": "Updated {time} · {samples} samples",
   "@healthLastUpdated": {
     "description": "Footer showing last sync timestamp and deduplicated sample count.",
     "placeholders": {
-      "time": { "type": "String" },
-      "samples": { "type": "int" }
+      "time": {
+        "type": "String"
+      },
+      "samples": {
+        "type": "int"
+      }
     }
   },
   "healthGoalUnobserved": "Goal not reported",
@@ -1819,7 +1833,9 @@
   "@healthEcgLeadLabel": {
     "description": "ECG lead and sampling rate subtitle.",
     "placeholders": {
-      "hz": { "type": "String" }
+      "hz": {
+        "type": "String"
+      }
     }
   },
   "healthPerformanceSection": "ULTRA & PERFORMANCE",
@@ -1910,14 +1926,18 @@
   "@healthRoutePoints": {
     "description": "Count of recorded GPS points in a workout route.",
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "healthElevationGain": "↑ {meters} m",
   "@healthElevationGain": {
     "description": "Cumulative elevation gain along a workout route.",
     "placeholders": {
-      "meters": { "type": "String" }
+      "meters": {
+        "type": "String"
+      }
     }
   },
   "healthHeight": "Height",
@@ -1948,28 +1968,36 @@
   "@healthAlertHighHr": {
     "description": "High heart rate alert count over 7 days.",
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "healthAlertLowHr": "Low HR ×{count}",
   "@healthAlertLowHr": {
     "description": "Low heart rate alert count over 7 days.",
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "healthAlertIrregularRhythm": "Irregular Rhythm ×{count}",
   "@healthAlertIrregularRhythm": {
     "description": "Irregular heart rhythm alert count over 7 days.",
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "healthAlertSleepApnea": "Sleep Apnea ×{count}",
   "@healthAlertSleepApnea": {
     "description": "Sleep apnea alert count over 7 days.",
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "noMatchingApps": "No matching apps",
@@ -2577,5 +2605,80 @@
   "notificationDiagAction": "Action from Watch",
   "notificationDiagSnoozed": "Snoozed on Watch",
   "companionServicesSection": "Media & Services",
-  "companionServicesFooter": "Control media playback and live companion feeds mirrored to your Apple Watch."
+  "companionServicesFooter": "Control media playback and live companion feeds mirrored to your Apple Watch.",
+  "watchSettingStoredOfflineNotice": "Saved on this device. Changes will sync when your Apple Watch connects.",
+  "watchSettingUnpairedNotice": "Pair an Apple Watch to view and change Watch settings.",
+  "watchSettingCommandRejected": "This setting change was rejected. Try again when your Apple Watch is ready.",
+  "watchSettingCommandFailed": "Could not send setting to Apple Watch. Check the connection and try again.",
+  "watchSettingDismiss": "Dismiss",
+  "displayBrightnessTitle": "Display & Brightness",
+  "displayBrightnessHeader": "Brightness",
+  "displayBrightnessLow": "Low",
+  "displayBrightnessMedium": "Medium",
+  "displayBrightnessHigh": "High",
+  "displayAlwaysOnHideComplications": "Hide Sensitive Complications",
+  "displayAlwaysOnFooter": "Always-On keeps the watch face visible when your wrist is down. Hide sensitive complications to obscure personal data while dimmed.",
+  "displayTextSize": "Text Size",
+  "displayTextSizePreview": "Apps that support Dynamic Type will adjust to your preferred reading size.",
+  "displayWakeSection": "Wake",
+  "displayWakeOnCrownUp": "Wake on Crown Up",
+  "displayWakeDuration": "Wake Duration",
+  "displayWakeFor15Seconds": "Wake for 15 Seconds",
+  "displayWakeFor70Seconds": "Wake for 70 Seconds",
+  "displayWakeDurationFooter": "Choose how long the Apple Watch display stays on when you tap to wake it.",
+  "appViewTitle": "App View",
+  "appViewGrid": "Grid View",
+  "appViewList": "List View",
+  "appViewFooter": "Choose whether apps on your Apple Watch appear as a cloud of icons in Grid View or an alphabetical List View.",
+  "watchOrientationTitle": "Watch Orientation",
+  "orientationWearWatchOn": "Wear Watch On",
+  "orientationCrownOnLeft": "Digital Crown on Left Side",
+  "orientationCrownOnRight": "Digital Crown on Right Side",
+  "orientationFooter": "Choosing your wrist and Digital Crown preference lets Apple Watch wake when you raise your wrist and orient the display properly.",
+  "returnToClockTitle": "Return to Clock",
+  "returnToClockAlways": "Always",
+  "returnToClockAfter2Minutes": "After 2 Minutes",
+  "returnToClockAfter1Hour": "After 1 Hour",
+  "returnToClockPressCrown": "When Digital Crown Pressed",
+  "returnToClockFooter": "Choose when Apple Watch returns to the watch face from an open app after the screen sleeps.",
+  "generalAutoLaunchSection": "Auto-Launch",
+  "generalAutoLaunchAudioApps": "Auto-Launch Audio Apps",
+  "generalAutoLaunchPhone": "Auto-Launch Phone Controls",
+  "generalFeaturesSection": "Features",
+  "generalNightstandMode": "Nightstand Mode",
+  "generalEnableScreenshots": "Enable Screenshots",
+  "generalBackgroundAppRefresh": "Background App Refresh",
+  "generalHandoff": "Enable Handoff",
+  "generalFocusSection": "Focus & Do Not Disturb",
+  "generalMirrorDnd": "Mirror Do Not Disturb",
+  "generalWorkoutDnd": "Workout Do Not Disturb",
+  "generalUnitsSection": "Units & Measurement",
+  "generalTemperatureUnit": "Temperature",
+  "unitCelsius": "Celsius (°C)",
+  "unitFahrenheit": "Fahrenheit (°F)",
+  "generalMeasurementSystem": "Measurement System",
+  "unitMetric": "Metric",
+  "unitUS": "US",
+  "unitUK": "UK",
+  "watchClockTitle": "Clock",
+  "clockWatchSettingsSection": "Watch Clock",
+  "clockSpeakTime": "Speak Time",
+  "clockSpeakTimeControlWithSilent": "Control With Silent Mode",
+  "clockSpeakTimeAlways": "Always Speak",
+  "clockSpeakTimeCharacterVoice": "Character Voices",
+  "clockChimes": "Chimes",
+  "clockChimesSchedule": "Schedule",
+  "clockChimesHourly": "Hourly",
+  "clockChimesEvery30Minutes": "Every 30 Minutes",
+  "clockChimesEvery15Minutes": "Every 15 Minutes",
+  "clockChimesSound": "Sounds",
+  "clockChimesBells": "Bells",
+  "clockChimesBirds": "Birds",
+  "clockTapticTime": "Taptic Time",
+  "clockTapticTimeStyle": "Taptic Time Style",
+  "clockTapticTimeDigits": "Digits",
+  "clockTapticTimeTerse": "Terse",
+  "clockTapticTimeMorse": "Morse Code",
+  "clockTapticTimeSpeed": "Taptic Time Speed",
+  "clockAndroidSyncSection": "Android Clock Sync"
 }

@@ -3059,4 +3059,240 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get companionServicesFooter =>
       'Управление воспроизведением медиа и вспомогательными сервисами, синхронизируемыми с Apple Watch.';
+
+  @override
+  String get watchSettingStoredOfflineNotice =>
+      'Сохранено на этом устройстве. Изменения синхронизируются при подключении Apple Watch.';
+
+  @override
+  String get watchSettingUnpairedNotice =>
+      'Создайте пару с Apple Watch, чтобы просматривать и изменять настройки часов.';
+
+  @override
+  String get watchSettingCommandRejected =>
+      'Изменение настройки отклонено. Повторите попытку, когда Apple Watch будут готовы.';
+
+  @override
+  String get watchSettingCommandFailed =>
+      'Не удалось отправить настройку на Apple Watch. Проверьте подключение и повторите попытку.';
+
+  @override
+  String get watchSettingDismiss => 'Закрыть';
+
+  @override
+  String get displayBrightnessTitle => 'Экран и яркость';
+
+  @override
+  String get displayBrightnessHeader => 'Яркость';
+
+  @override
+  String get displayBrightnessLow => 'Низкая';
+
+  @override
+  String get displayBrightnessMedium => 'Средняя';
+
+  @override
+  String get displayBrightnessHigh => 'Высокая';
+
+  @override
+  String get displayAlwaysOnHideComplications =>
+      'Скрывать конфиденциальные расширения';
+
+  @override
+  String get displayAlwaysOnFooter =>
+      'Всегда включённый дисплей показывает циферблат, даже когда запястье опущено. Скройте конфиденциальные расширения, чтобы защитить личные данные.';
+
+  @override
+  String get displayTextSize => 'Размер текста';
+
+  @override
+  String get displayTextSizePreview =>
+      'Приложения с поддержкой динамического шрифта подстроятся под выбранный размер текста.';
+
+  @override
+  String get displayWakeSection => 'Активация';
+
+  @override
+  String get displayWakeOnCrownUp => 'При повороте колёсика';
+
+  @override
+  String get displayWakeDuration => 'Длительность выхода из сна';
+
+  @override
+  String get displayWakeFor15Seconds => 'На 15 секунд';
+
+  @override
+  String get displayWakeFor70Seconds => 'На 70 секунд';
+
+  @override
+  String get displayWakeDurationFooter =>
+      'Выберите, как долго экран Apple Watch остаётся включённым после касания для активации.';
+
+  @override
+  String get appViewTitle => 'Вид приложений';
+
+  @override
+  String get appViewGrid => 'Сетка';
+
+  @override
+  String get appViewList => 'Список';
+
+  @override
+  String get appViewFooter =>
+      'Выберите, как отображать приложения на Apple Watch: в виде сетки значков или алфавитного списка.';
+
+  @override
+  String get watchOrientationTitle => 'Положение часов';
+
+  @override
+  String get orientationWearWatchOn => 'Где вы носите Apple Watch';
+
+  @override
+  String get orientationCrownOnLeft => 'Digital Crown слева';
+
+  @override
+  String get orientationCrownOnRight => 'Digital Crown справа';
+
+  @override
+  String get orientationFooter =>
+      'Выбор запястья и стороны Digital Crown позволяет Apple Watch вовремя включать экран и правильно его ориентировать.';
+
+  @override
+  String get returnToClockTitle => 'Возврат к циферблату';
+
+  @override
+  String get returnToClockAlways => 'Всегда';
+
+  @override
+  String get returnToClockAfter2Minutes => 'Через 2 минуты';
+
+  @override
+  String get returnToClockAfter1Hour => 'Через 1 час';
+
+  @override
+  String get returnToClockPressCrown => 'При нажатии Digital Crown';
+
+  @override
+  String get returnToClockFooter =>
+      'Выберите, когда Apple Watch возвращаются на циферблат из открытого приложения после выключения экрана.';
+
+  @override
+  String get generalAutoLaunchSection => 'Автозапуск';
+
+  @override
+  String get generalAutoLaunchAudioApps => 'Автозапуск аудиоприложений';
+
+  @override
+  String get generalAutoLaunchPhone => 'Автозапуск управления звонками';
+
+  @override
+  String get generalFeaturesSection => 'Функции';
+
+  @override
+  String get generalNightstandMode => 'Ночной режим';
+
+  @override
+  String get generalEnableScreenshots => 'Снимки экрана';
+
+  @override
+  String get generalBackgroundAppRefresh => 'Обновление контента';
+
+  @override
+  String get generalHandoff => 'Включение Handoff';
+
+  @override
+  String get generalFocusSection => 'Фокусирование и Не беспокоить';
+
+  @override
+  String get generalMirrorDnd => 'Повтор «Не беспокоить»';
+
+  @override
+  String get generalWorkoutDnd => '«Не беспокоить» во время тренировок';
+
+  @override
+  String get generalUnitsSection => 'Единицы измерения';
+
+  @override
+  String get generalTemperatureUnit => 'Температура';
+
+  @override
+  String get unitCelsius => 'Градусы Цельсия (°C)';
+
+  @override
+  String get unitFahrenheit => 'Градусы Фаренгейта (°F)';
+
+  @override
+  String get generalMeasurementSystem => 'Система мер';
+
+  @override
+  String get unitMetric => 'Метрическая';
+
+  @override
+  String get unitUS => 'США';
+
+  @override
+  String get unitUK => 'Великобритания';
+
+  @override
+  String get watchClockTitle => 'Часы';
+
+  @override
+  String get clockWatchSettingsSection => 'Часы на Apple Watch';
+
+  @override
+  String get clockSpeakTime => 'Проговаривание времени';
+
+  @override
+  String get clockSpeakTimeControlWithSilent => 'Регулировка бесшумным режимом';
+
+  @override
+  String get clockSpeakTimeAlways => 'Проговаривать всегда';
+
+  @override
+  String get clockSpeakTimeCharacterVoice => 'Голоса персонажей';
+
+  @override
+  String get clockChimes => 'Перезвон';
+
+  @override
+  String get clockChimesSchedule => 'Расписание';
+
+  @override
+  String get clockChimesHourly => 'Каждый час';
+
+  @override
+  String get clockChimesEvery30Minutes => 'Каждые 30 минут';
+
+  @override
+  String get clockChimesEvery15Minutes => 'Каждые 15 минут';
+
+  @override
+  String get clockChimesSound => 'Звуки';
+
+  @override
+  String get clockChimesBells => 'Колокольчики';
+
+  @override
+  String get clockChimesBirds => 'Птицы';
+
+  @override
+  String get clockTapticTime => 'Тактильное время';
+
+  @override
+  String get clockTapticTimeStyle => 'Стиль тактильного времени';
+
+  @override
+  String get clockTapticTimeDigits => 'Цифры';
+
+  @override
+  String get clockTapticTimeTerse => 'Кратко';
+
+  @override
+  String get clockTapticTimeMorse => 'Азбука Морзе';
+
+  @override
+  String get clockTapticTimeSpeed => 'Скорость тактильного времени';
+
+  @override
+  String get clockAndroidSyncSection => 'Синхронизация с часами Android';
 }

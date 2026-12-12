@@ -101,7 +101,7 @@ class _IosListTileState extends State<IosListTile> {
           minHeight: CompanionSpacing.rowMinHeight,
         ),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           child: Row(
             children: [
               if (widget.reserveLeadingCheckmarkSlot) ...[
@@ -117,7 +117,10 @@ class _IosListTileState extends State<IosListTile> {
                 ),
                 const SizedBox(width: 15),
               ] else if (widget.leading != null) ...[
-                widget.leading!,
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  child: widget.leading!,
+                ),
                 const SizedBox(width: 14),
               ] else if (widget.icon != null) ...[
                 _IosIconBadge(
@@ -130,7 +133,12 @@ class _IosListTileState extends State<IosListTile> {
                 ),
                 const SizedBox(width: 15),
               ],
-              Expanded(child: _labels(context)),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  child: _labels(context),
+                ),
+              ),
               if (widget.trailing != null) ...[
                 const SizedBox(width: 8),
                 widget.trailing!,

@@ -41,6 +41,7 @@ class WatchObservationController extends ChangeNotifier {
   NativePigmentMirror? _pigmentMirror;
   NativeMonogramMirror? _monogramMirror;
   WatchFeatures _features = const WatchFeatures.unknown();
+  bool _hasPair = false;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   WatchObservationController({required WatchBridgeService bridge})
@@ -61,6 +62,8 @@ class WatchObservationController extends ChangeNotifier {
     _monogramMirror = bridge.monogramMirror;
     _faceCollection = bridge.faceCollection;
     _features = bridge.connectionState.features;
+    _hasPair =
+        bridge.connectionState.hasPair || bridge.connectionState.connected;
     _initBridgeListeners();
   }
   WatchDevice get device => _device;
@@ -83,6 +86,7 @@ class WatchObservationController extends ChangeNotifier {
   NativePigmentMirror? get pigmentMirror => _pigmentMirror;
   NativeFaceCollection get faceCollection => _faceCollection;
   WatchFeatures get features => _features;
+  bool get hasPair => _hasPair;
   void _changed() {
     if (!_disposed) notifyListeners();
   }
@@ -104,6 +108,7 @@ class WatchObservationController extends ChangeNotifier {
     _monogram = const NativeMonogramPreferences.unknown();
     _pigmentMirror = null;
     _monogramMirror = null;
+    _hasPair = false;
     _changed();
   }
 
@@ -132,7 +137,8 @@ class WatchObservationController extends ChangeNotifier {
             _liveHeartRate != state.liveHeartRate ||
             _rawHealthDashboardJson != state.rawHealthDashboardJson ||
             _healthSharing != state.healthSharing ||
-            _features != state.features;
+            _features != state.features ||
+            _hasPair != state.hasPair;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -155,6 +161,7 @@ class WatchObservationController extends ChangeNotifier {
         _rawHealthDashboardJson = state.rawHealthDashboardJson;
         _healthSharing = state.healthSharing;
         _features = state.features;
+        _hasPair = state.hasPair;
         _changed();
       }),
     );

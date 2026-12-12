@@ -5614,6 +5614,456 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Control media playback and live companion feeds mirrored to your Apple Watch.'**
   String get companionServicesFooter;
+
+  /// No description provided for @watchSettingStoredOfflineNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved on this device. Changes will sync when your Apple Watch connects.'**
+  String get watchSettingStoredOfflineNotice;
+
+  /// No description provided for @watchSettingUnpairedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair an Apple Watch to view and change Watch settings.'**
+  String get watchSettingUnpairedNotice;
+
+  /// No description provided for @watchSettingCommandRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'This setting change was rejected. Try again when your Apple Watch is ready.'**
+  String get watchSettingCommandRejected;
+
+  /// No description provided for @watchSettingCommandFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not send setting to Apple Watch. Check the connection and try again.'**
+  String get watchSettingCommandFailed;
+
+  /// No description provided for @watchSettingDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get watchSettingDismiss;
+
+  /// No description provided for @displayBrightnessTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Display & Brightness'**
+  String get displayBrightnessTitle;
+
+  /// No description provided for @displayBrightnessHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Brightness'**
+  String get displayBrightnessHeader;
+
+  /// No description provided for @displayBrightnessLow.
+  ///
+  /// In en, this message translates to:
+  /// **'Low'**
+  String get displayBrightnessLow;
+
+  /// No description provided for @displayBrightnessMedium.
+  ///
+  /// In en, this message translates to:
+  /// **'Medium'**
+  String get displayBrightnessMedium;
+
+  /// No description provided for @displayBrightnessHigh.
+  ///
+  /// In en, this message translates to:
+  /// **'High'**
+  String get displayBrightnessHigh;
+
+  /// No description provided for @displayAlwaysOnHideComplications.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide Sensitive Complications'**
+  String get displayAlwaysOnHideComplications;
+
+  /// No description provided for @displayAlwaysOnFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Always-On keeps the watch face visible when your wrist is down. Hide sensitive complications to obscure personal data while dimmed.'**
+  String get displayAlwaysOnFooter;
+
+  /// No description provided for @displayTextSize.
+  ///
+  /// In en, this message translates to:
+  /// **'Text Size'**
+  String get displayTextSize;
+
+  /// No description provided for @displayTextSizePreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Apps that support Dynamic Type will adjust to your preferred reading size.'**
+  String get displayTextSizePreview;
+
+  /// No description provided for @displayWakeSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Wake'**
+  String get displayWakeSection;
+
+  /// No description provided for @displayWakeOnCrownUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Wake on Crown Up'**
+  String get displayWakeOnCrownUp;
+
+  /// No description provided for @displayWakeDuration.
+  ///
+  /// In en, this message translates to:
+  /// **'Wake Duration'**
+  String get displayWakeDuration;
+
+  /// No description provided for @displayWakeFor15Seconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Wake for 15 Seconds'**
+  String get displayWakeFor15Seconds;
+
+  /// No description provided for @displayWakeFor70Seconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Wake for 70 Seconds'**
+  String get displayWakeFor70Seconds;
+
+  /// No description provided for @displayWakeDurationFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose how long the Apple Watch display stays on when you tap to wake it.'**
+  String get displayWakeDurationFooter;
+
+  /// No description provided for @appViewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'App View'**
+  String get appViewTitle;
+
+  /// No description provided for @appViewGrid.
+  ///
+  /// In en, this message translates to:
+  /// **'Grid View'**
+  String get appViewGrid;
+
+  /// No description provided for @appViewList.
+  ///
+  /// In en, this message translates to:
+  /// **'List View'**
+  String get appViewList;
+
+  /// No description provided for @appViewFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose whether apps on your Apple Watch appear as a cloud of icons in Grid View or an alphabetical List View.'**
+  String get appViewFooter;
+
+  /// No description provided for @watchOrientationTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Orientation'**
+  String get watchOrientationTitle;
+
+  /// No description provided for @orientationWearWatchOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Wear Watch On'**
+  String get orientationWearWatchOn;
+
+  /// No description provided for @orientationCrownOnLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Digital Crown on Left Side'**
+  String get orientationCrownOnLeft;
+
+  /// No description provided for @orientationCrownOnRight.
+  ///
+  /// In en, this message translates to:
+  /// **'Digital Crown on Right Side'**
+  String get orientationCrownOnRight;
+
+  /// No description provided for @orientationFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Choosing your wrist and Digital Crown preference lets Apple Watch wake when you raise your wrist and orient the display properly.'**
+  String get orientationFooter;
+
+  /// No description provided for @returnToClockTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Return to Clock'**
+  String get returnToClockTitle;
+
+  /// No description provided for @returnToClockAlways.
+  ///
+  /// In en, this message translates to:
+  /// **'Always'**
+  String get returnToClockAlways;
+
+  /// No description provided for @returnToClockAfter2Minutes.
+  ///
+  /// In en, this message translates to:
+  /// **'After 2 Minutes'**
+  String get returnToClockAfter2Minutes;
+
+  /// No description provided for @returnToClockAfter1Hour.
+  ///
+  /// In en, this message translates to:
+  /// **'After 1 Hour'**
+  String get returnToClockAfter1Hour;
+
+  /// No description provided for @returnToClockPressCrown.
+  ///
+  /// In en, this message translates to:
+  /// **'When Digital Crown Pressed'**
+  String get returnToClockPressCrown;
+
+  /// No description provided for @returnToClockFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose when Apple Watch returns to the watch face from an open app after the screen sleeps.'**
+  String get returnToClockFooter;
+
+  /// No description provided for @generalAutoLaunchSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Launch'**
+  String get generalAutoLaunchSection;
+
+  /// No description provided for @generalAutoLaunchAudioApps.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Launch Audio Apps'**
+  String get generalAutoLaunchAudioApps;
+
+  /// No description provided for @generalAutoLaunchPhone.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Launch Phone Controls'**
+  String get generalAutoLaunchPhone;
+
+  /// No description provided for @generalFeaturesSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Features'**
+  String get generalFeaturesSection;
+
+  /// No description provided for @generalNightstandMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Nightstand Mode'**
+  String get generalNightstandMode;
+
+  /// No description provided for @generalEnableScreenshots.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Screenshots'**
+  String get generalEnableScreenshots;
+
+  /// No description provided for @generalBackgroundAppRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Background App Refresh'**
+  String get generalBackgroundAppRefresh;
+
+  /// No description provided for @generalHandoff.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Handoff'**
+  String get generalHandoff;
+
+  /// No description provided for @generalFocusSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus & Do Not Disturb'**
+  String get generalFocusSection;
+
+  /// No description provided for @generalMirrorDnd.
+  ///
+  /// In en, this message translates to:
+  /// **'Mirror Do Not Disturb'**
+  String get generalMirrorDnd;
+
+  /// No description provided for @generalWorkoutDnd.
+  ///
+  /// In en, this message translates to:
+  /// **'Workout Do Not Disturb'**
+  String get generalWorkoutDnd;
+
+  /// No description provided for @generalUnitsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Units & Measurement'**
+  String get generalUnitsSection;
+
+  /// No description provided for @generalTemperatureUnit.
+  ///
+  /// In en, this message translates to:
+  /// **'Temperature'**
+  String get generalTemperatureUnit;
+
+  /// No description provided for @unitCelsius.
+  ///
+  /// In en, this message translates to:
+  /// **'Celsius (°C)'**
+  String get unitCelsius;
+
+  /// No description provided for @unitFahrenheit.
+  ///
+  /// In en, this message translates to:
+  /// **'Fahrenheit (°F)'**
+  String get unitFahrenheit;
+
+  /// No description provided for @generalMeasurementSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'Measurement System'**
+  String get generalMeasurementSystem;
+
+  /// No description provided for @unitMetric.
+  ///
+  /// In en, this message translates to:
+  /// **'Metric'**
+  String get unitMetric;
+
+  /// No description provided for @unitUS.
+  ///
+  /// In en, this message translates to:
+  /// **'US'**
+  String get unitUS;
+
+  /// No description provided for @unitUK.
+  ///
+  /// In en, this message translates to:
+  /// **'UK'**
+  String get unitUK;
+
+  /// No description provided for @watchClockTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Clock'**
+  String get watchClockTitle;
+
+  /// No description provided for @clockWatchSettingsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Clock'**
+  String get clockWatchSettingsSection;
+
+  /// No description provided for @clockSpeakTime.
+  ///
+  /// In en, this message translates to:
+  /// **'Speak Time'**
+  String get clockSpeakTime;
+
+  /// No description provided for @clockSpeakTimeControlWithSilent.
+  ///
+  /// In en, this message translates to:
+  /// **'Control With Silent Mode'**
+  String get clockSpeakTimeControlWithSilent;
+
+  /// No description provided for @clockSpeakTimeAlways.
+  ///
+  /// In en, this message translates to:
+  /// **'Always Speak'**
+  String get clockSpeakTimeAlways;
+
+  /// No description provided for @clockSpeakTimeCharacterVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Character Voices'**
+  String get clockSpeakTimeCharacterVoice;
+
+  /// No description provided for @clockChimes.
+  ///
+  /// In en, this message translates to:
+  /// **'Chimes'**
+  String get clockChimes;
+
+  /// No description provided for @clockChimesSchedule.
+  ///
+  /// In en, this message translates to:
+  /// **'Schedule'**
+  String get clockChimesSchedule;
+
+  /// No description provided for @clockChimesHourly.
+  ///
+  /// In en, this message translates to:
+  /// **'Hourly'**
+  String get clockChimesHourly;
+
+  /// No description provided for @clockChimesEvery30Minutes.
+  ///
+  /// In en, this message translates to:
+  /// **'Every 30 Minutes'**
+  String get clockChimesEvery30Minutes;
+
+  /// No description provided for @clockChimesEvery15Minutes.
+  ///
+  /// In en, this message translates to:
+  /// **'Every 15 Minutes'**
+  String get clockChimesEvery15Minutes;
+
+  /// No description provided for @clockChimesSound.
+  ///
+  /// In en, this message translates to:
+  /// **'Sounds'**
+  String get clockChimesSound;
+
+  /// No description provided for @clockChimesBells.
+  ///
+  /// In en, this message translates to:
+  /// **'Bells'**
+  String get clockChimesBells;
+
+  /// No description provided for @clockChimesBirds.
+  ///
+  /// In en, this message translates to:
+  /// **'Birds'**
+  String get clockChimesBirds;
+
+  /// No description provided for @clockTapticTime.
+  ///
+  /// In en, this message translates to:
+  /// **'Taptic Time'**
+  String get clockTapticTime;
+
+  /// No description provided for @clockTapticTimeStyle.
+  ///
+  /// In en, this message translates to:
+  /// **'Taptic Time Style'**
+  String get clockTapticTimeStyle;
+
+  /// No description provided for @clockTapticTimeDigits.
+  ///
+  /// In en, this message translates to:
+  /// **'Digits'**
+  String get clockTapticTimeDigits;
+
+  /// No description provided for @clockTapticTimeTerse.
+  ///
+  /// In en, this message translates to:
+  /// **'Terse'**
+  String get clockTapticTimeTerse;
+
+  /// No description provided for @clockTapticTimeMorse.
+  ///
+  /// In en, this message translates to:
+  /// **'Morse Code'**
+  String get clockTapticTimeMorse;
+
+  /// No description provided for @clockTapticTimeSpeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Taptic Time Speed'**
+  String get clockTapticTimeSpeed;
+
+  /// No description provided for @clockAndroidSyncSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Android Clock Sync'**
+  String get clockAndroidSyncSection;
 }
 
 class _AppLocalizationsDelegate

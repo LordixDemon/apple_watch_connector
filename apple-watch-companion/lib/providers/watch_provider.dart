@@ -320,6 +320,7 @@ class WatchProvider extends ChangeNotifier {
       _faces.exportWatchFace(face, snapshotBytes: snapshotBytes);
 
   WatchDevice get device => _device;
+  bool get hasPair => _observations.hasPair;
   WatchFeatures get features => _observations.features;
   PhoneFindState get phoneFind => _observations.phoneFind;
   NotificationRelayState get notifications {

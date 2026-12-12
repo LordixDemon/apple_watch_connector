@@ -9,7 +9,9 @@ import '../../widgets/ios_list_tile.dart';
 import '../../widgets/liquid_glass/liquid_glass_surface.dart';
 import '../connection/watch_diagnostics_screen.dart';
 import 'about_device_screen.dart';
+import 'app_view_screen.dart';
 import 'clock_sync_screen.dart';
+import 'display_brightness_screen.dart';
 import 'general_settings_screen.dart';
 import 'health_activity_screen.dart';
 import 'notifications_screen.dart';
@@ -37,11 +39,12 @@ class MyWatchSettingsGroups extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Group 1: Watch interactive surfaces (Notifications, Health)
+        // Group 1: Watch interactive surfaces (Notifications, Health, Clock, App View)
         if (connection.features.notifications ||
             connection.features.watchNotifications ||
             connection.features.health ||
             connection.features.phoneServices ||
+            connection.features.watchSettings ||
             defaultTargetPlatform == TargetPlatform.android)
           IosListSection(
             margin: const EdgeInsets.fromLTRB(
@@ -80,16 +83,24 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   title: s.activityHealth,
                   onTap: () => onPushScreen(const HealthActivityScreen()),
                 ),
-              if (defaultTargetPlatform == TargetPlatform.android)
+              if (connection.features.watchSettings ||
+                  defaultTargetPlatform == TargetPlatform.android)
                 IosListTile(
                   icon: CupertinoIcons.clock_fill,
                   iconBackgroundColor: IosColors.systemOrange,
-                  title: s.clockSyncTitle,
+                  title: s.watchClockTitle,
                   onTap: () => onPushScreen(const ClockSyncScreen()),
+                ),
+              if (connection.features.watchSettings)
+                IosListTile(
+                  icon: CupertinoIcons.circle_grid_hex_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.appViewTitle,
+                  onTap: () => onPushScreen(const AppViewScreen()),
                 ),
             ],
           ),
-        // Group 2: System Settings (General, Orientation, Updates, Storage)
+        // Group 2: System Settings (General, Display & Brightness, Orientation, Updates, Storage)
         if (connection.features.watchSettings ||
             connection.features.telemetry ||
             connection.features.softwareUpdates)
@@ -110,9 +121,16 @@ class MyWatchSettingsGroups extends StatelessWidget {
               ),
               if (connection.features.watchSettings)
                 IosListTile(
+                  icon: CupertinoIcons.sun_max_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.displayBrightnessTitle,
+                  onTap: () => onPushScreen(const DisplayBrightnessScreen()),
+                ),
+              if (connection.features.watchSettings)
+                IosListTile(
                   icon: CupertinoIcons.arrow_2_circlepath,
                   iconBackgroundColor: IosColors.systemBlue,
-                  title: s.orientationTime,
+                  title: s.watchOrientationTitle,
                   onTap: () => onPushScreen(const OrientationScreen()),
                 ),
               if (connection.features.softwareUpdates)
@@ -218,13 +236,28 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               color: IosColors.activityRed,
               onTap: () => onPushScreen(const HealthActivityScreen()),
             ),
-          if (defaultTargetPlatform == TargetPlatform.android)
+          if (connection.features.watchSettings ||
+              defaultTargetPlatform == TargetPlatform.android)
             (
-              title: s.clockSyncTitle,
-              keywords: '${s.clockAlarms} ${s.clockTimers} ${s.clockCities}',
+              title: s.watchClockTitle,
+              keywords:
+                  '${s.clockSyncTitle} ${s.clockAlarms} ${s.clockTimers} ${s.clockCities} '
+                  'clock 24 hour speak time chimes bells birds taptic digits terse morse speed '
+                  'часы перезвон колокольчики птицы тактильное время проговаривание '
+                  '시계 차임 탭틱 말하기 모스 24시간 时钟 报时 铃声 鸟鸣 触感 莫尔斯',
               icon: CupertinoIcons.clock_fill,
               color: IosColors.systemOrange,
               onTap: () => onPushScreen(const ClockSyncScreen()),
+            ),
+          if (connection.features.watchSettings)
+            (
+              title: s.appViewTitle,
+              keywords:
+                  'app view grid list launcher apps icons вид приложений сетка список '
+                  '앱 보기 격자 목록 App 视图 网格 列表',
+              icon: CupertinoIcons.circle_grid_hex_fill,
+              color: IosColors.systemBlue,
+              onTap: () => onPushScreen(const AppViewScreen()),
             ),
           if (connection.features.watchSettings ||
               connection.features.telemetry ||
@@ -232,7 +265,13 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
             (
               title: s.general,
               keywords:
-                  'general основные settings now playing media weather maps compass воспроизведение погода карты компас',
+                  'general основные settings now playing media weather maps compass '
+                  'return to clock auto launch nightstand screenshots background app refresh handoff '
+                  'focus dnd do not disturb workout temperature celsius fahrenheit units metric us uk '
+                  'воспроизведение погода карты компас возврат циферблат автозапуск ночной режим '
+                  'снимки экрана обновление контента не беспокоить единицы цельсий метрическая '
+                  '일반 시계로 돌아가기 탁상시계 스크린샷 백그라운드 방해금지 단위 섭씨 화씨 '
+                  '通用 返回表盘 自动启动 床头钟 截屏 后台刷新 接力 专注 勿扰 温度 单位 公制',
               icon: CupertinoIcons.gear_alt_fill,
               color: IosColors.systemGray,
               onTap: () => onPushScreen(const GeneralSettingsScreen()),
@@ -248,9 +287,22 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           ],
           if (connection.features.watchSettings)
             (
-              title: s.orientationTime,
+              title: s.displayBrightnessTitle,
               keywords:
-                  'orientation wrist crown left right 24 положение запястье',
+                  'display brightness always on complications text size bold wake wrist raise crown duration '
+                  'экран дисплей яркость всегда включено размер текста жирный активация поднятие запястья '
+                  '디스플레이 밝기 항상 표시 상시표시 텍스트 크기 볼드체 깨우기 손목 '
+                  '显示 亮度 全天候 文字大小 粗体 抬腕 唤醒 时长',
+              icon: CupertinoIcons.sun_max_fill,
+              color: IosColors.systemBlue,
+              onTap: () => onPushScreen(const DisplayBrightnessScreen()),
+            ),
+          if (connection.features.watchSettings)
+            (
+              title: s.watchOrientationTitle,
+              keywords:
+                  'orientation wrist crown left right положение запястье рука колесико '
+                  '방향 손목 크라운 왼쪽 오른쪽 方向 手腕 表冠 左 右',
               icon: CupertinoIcons.arrow_2_circlepath,
               color: IosColors.systemBlue,
               onTap: () => onPushScreen(const OrientationScreen()),

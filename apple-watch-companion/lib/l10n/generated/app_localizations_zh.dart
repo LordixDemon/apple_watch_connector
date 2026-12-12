@@ -2920,4 +2920,232 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get companionServicesFooter => '管理镜像到 Apple Watch 的媒体控制和配套服务。';
+
+  @override
+  String get watchSettingStoredOfflineNotice =>
+      '已保存在此设备上。Apple Watch 连接后将自动同步更改。';
+
+  @override
+  String get watchSettingUnpairedNotice => '配对 Apple Watch 后即可查看和更改手表设置。';
+
+  @override
+  String get watchSettingCommandRejected => '此设置更改已被拒绝。请在 Apple Watch 就绪后重试。';
+
+  @override
+  String get watchSettingCommandFailed => '无法将设置发送到 Apple Watch。请检查连接后重试。';
+
+  @override
+  String get watchSettingDismiss => '关闭';
+
+  @override
+  String get displayBrightnessTitle => '显示与亮度';
+
+  @override
+  String get displayBrightnessHeader => '亮度';
+
+  @override
+  String get displayBrightnessLow => '低';
+
+  @override
+  String get displayBrightnessMedium => '中';
+
+  @override
+  String get displayBrightnessHigh => '高';
+
+  @override
+  String get displayAlwaysOnHideComplications => '隐藏敏感复杂功能';
+
+  @override
+  String get displayAlwaysOnFooter =>
+      '开启全天候显示后，垂下手腕时表盘仍保持可见。隐藏敏感复杂功能可在屏幕变暗时遮挡个人数据。';
+
+  @override
+  String get displayTextSize => '文字大小';
+
+  @override
+  String get displayTextSizePreview => '支持动态字体的 App 将调整为你偏好的阅读大小。';
+
+  @override
+  String get displayWakeSection => '唤醒';
+
+  @override
+  String get displayWakeOnCrownUp => '向上旋转表冠唤醒';
+
+  @override
+  String get displayWakeDuration => '唤醒时长';
+
+  @override
+  String get displayWakeFor15Seconds => '唤醒 15 秒';
+
+  @override
+  String get displayWakeFor70Seconds => '唤醒 70 秒';
+
+  @override
+  String get displayWakeDurationFooter => '选择轻点唤醒 Apple Watch 后屏幕保持点亮的时长。';
+
+  @override
+  String get appViewTitle => 'App 视图';
+
+  @override
+  String get appViewGrid => '网格视图';
+
+  @override
+  String get appViewList => '列表视图';
+
+  @override
+  String get appViewFooter => '选择在 Apple Watch 上以图标网格视图还是按字母顺序排列的列表视图显示 App。';
+
+  @override
+  String get watchOrientationTitle => '手表方向';
+
+  @override
+  String get orientationWearWatchOn => '佩戴手腕';
+
+  @override
+  String get orientationCrownOnLeft => '数码表冠在左侧';
+
+  @override
+  String get orientationCrownOnRight => '数码表冠在右侧';
+
+  @override
+  String get orientationFooter =>
+      '选择佩戴手腕和数码表冠方向后，Apple Watch 会在抬腕时适时唤醒并正确调整屏幕方向。';
+
+  @override
+  String get returnToClockTitle => '返回表盘';
+
+  @override
+  String get returnToClockAlways => '始终';
+
+  @override
+  String get returnToClockAfter2Minutes => '2 分钟后';
+
+  @override
+  String get returnToClockAfter1Hour => '1 小时后';
+
+  @override
+  String get returnToClockPressCrown => '按下数码表冠时';
+
+  @override
+  String get returnToClockFooter => '选择屏幕熄灭后 Apple Watch 从已打开的 App 返回表盘的时机。';
+
+  @override
+  String get generalAutoLaunchSection => '自动启动';
+
+  @override
+  String get generalAutoLaunchAudioApps => '自动启动音频 App';
+
+  @override
+  String get generalAutoLaunchPhone => '自动启动通话控制';
+
+  @override
+  String get generalFeaturesSection => '功能';
+
+  @override
+  String get generalNightstandMode => '床头钟模式';
+
+  @override
+  String get generalEnableScreenshots => '启用截屏';
+
+  @override
+  String get generalBackgroundAppRefresh => '后台 App 刷新';
+
+  @override
+  String get generalHandoff => '启用接力';
+
+  @override
+  String get generalFocusSection => '专注与勿扰模式';
+
+  @override
+  String get generalMirrorDnd => '镜像勿扰模式';
+
+  @override
+  String get generalWorkoutDnd => '体能训练勿扰模式';
+
+  @override
+  String get generalUnitsSection => '单位与度量';
+
+  @override
+  String get generalTemperatureUnit => '温度';
+
+  @override
+  String get unitCelsius => '摄氏度 (°C)';
+
+  @override
+  String get unitFahrenheit => '华氏度 (°F)';
+
+  @override
+  String get generalMeasurementSystem => '度量衡系统';
+
+  @override
+  String get unitMetric => '公制';
+
+  @override
+  String get unitUS => '美制';
+
+  @override
+  String get unitUK => '英制';
+
+  @override
+  String get watchClockTitle => '时钟';
+
+  @override
+  String get clockWatchSettingsSection => '手表时钟';
+
+  @override
+  String get clockSpeakTime => '语音报时';
+
+  @override
+  String get clockSpeakTimeControlWithSilent => '随静音模式控制';
+
+  @override
+  String get clockSpeakTimeAlways => '始终语音报时';
+
+  @override
+  String get clockSpeakTimeCharacterVoice => '卡通角色语音';
+
+  @override
+  String get clockChimes => '报时';
+
+  @override
+  String get clockChimesSchedule => '定时';
+
+  @override
+  String get clockChimesHourly => '每小时';
+
+  @override
+  String get clockChimesEvery30Minutes => '每 30 分钟';
+
+  @override
+  String get clockChimesEvery15Minutes => '每 15 分钟';
+
+  @override
+  String get clockChimesSound => '声音';
+
+  @override
+  String get clockChimesBells => '铃声';
+
+  @override
+  String get clockChimesBirds => '鸟鸣';
+
+  @override
+  String get clockTapticTime => '触感报时';
+
+  @override
+  String get clockTapticTimeStyle => '触感报时样式';
+
+  @override
+  String get clockTapticTimeDigits => '数字';
+
+  @override
+  String get clockTapticTimeTerse => '简短';
+
+  @override
+  String get clockTapticTimeMorse => '莫尔斯电码';
+
+  @override
+  String get clockTapticTimeSpeed => '触感报时速度';
+
+  @override
+  String get clockAndroidSyncSection => 'Android 时钟同步';
 }

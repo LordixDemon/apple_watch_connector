@@ -116,6 +116,8 @@ void main() {
       final transport = await _open(tester);
       await tester.tap(find.text('Timers'));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Test timer'));
+      await tester.pumpAndSettle();
       expect(find.text('1:30'), findsOneWidget);
       await tester.tap(find.text('Test timer'));
       await tester.pumpAndSettle();
@@ -130,6 +132,8 @@ void main() {
       expect(request['timerId'], _ClockTransport.timer);
       transport.timerStatus = 'CONFIRMING';
       await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('New Watch Timer'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('New Watch Timer'));
       await tester.pumpAndSettle();

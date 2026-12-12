@@ -3059,4 +3059,239 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get companionServicesFooter =>
       'Control media playback and live companion feeds mirrored to your Apple Watch.';
+
+  @override
+  String get watchSettingStoredOfflineNotice =>
+      'Saved on this device. Changes will sync when your Apple Watch connects.';
+
+  @override
+  String get watchSettingUnpairedNotice =>
+      'Pair an Apple Watch to view and change Watch settings.';
+
+  @override
+  String get watchSettingCommandRejected =>
+      'This setting change was rejected. Try again when your Apple Watch is ready.';
+
+  @override
+  String get watchSettingCommandFailed =>
+      'Could not send setting to Apple Watch. Check the connection and try again.';
+
+  @override
+  String get watchSettingDismiss => 'Dismiss';
+
+  @override
+  String get displayBrightnessTitle => 'Display & Brightness';
+
+  @override
+  String get displayBrightnessHeader => 'Brightness';
+
+  @override
+  String get displayBrightnessLow => 'Low';
+
+  @override
+  String get displayBrightnessMedium => 'Medium';
+
+  @override
+  String get displayBrightnessHigh => 'High';
+
+  @override
+  String get displayAlwaysOnHideComplications => 'Hide Sensitive Complications';
+
+  @override
+  String get displayAlwaysOnFooter =>
+      'Always-On keeps the watch face visible when your wrist is down. Hide sensitive complications to obscure personal data while dimmed.';
+
+  @override
+  String get displayTextSize => 'Text Size';
+
+  @override
+  String get displayTextSizePreview =>
+      'Apps that support Dynamic Type will adjust to your preferred reading size.';
+
+  @override
+  String get displayWakeSection => 'Wake';
+
+  @override
+  String get displayWakeOnCrownUp => 'Wake on Crown Up';
+
+  @override
+  String get displayWakeDuration => 'Wake Duration';
+
+  @override
+  String get displayWakeFor15Seconds => 'Wake for 15 Seconds';
+
+  @override
+  String get displayWakeFor70Seconds => 'Wake for 70 Seconds';
+
+  @override
+  String get displayWakeDurationFooter =>
+      'Choose how long the Apple Watch display stays on when you tap to wake it.';
+
+  @override
+  String get appViewTitle => 'App View';
+
+  @override
+  String get appViewGrid => 'Grid View';
+
+  @override
+  String get appViewList => 'List View';
+
+  @override
+  String get appViewFooter =>
+      'Choose whether apps on your Apple Watch appear as a cloud of icons in Grid View or an alphabetical List View.';
+
+  @override
+  String get watchOrientationTitle => 'Watch Orientation';
+
+  @override
+  String get orientationWearWatchOn => 'Wear Watch On';
+
+  @override
+  String get orientationCrownOnLeft => 'Digital Crown on Left Side';
+
+  @override
+  String get orientationCrownOnRight => 'Digital Crown on Right Side';
+
+  @override
+  String get orientationFooter =>
+      'Choosing your wrist and Digital Crown preference lets Apple Watch wake when you raise your wrist and orient the display properly.';
+
+  @override
+  String get returnToClockTitle => 'Return to Clock';
+
+  @override
+  String get returnToClockAlways => 'Always';
+
+  @override
+  String get returnToClockAfter2Minutes => 'After 2 Minutes';
+
+  @override
+  String get returnToClockAfter1Hour => 'After 1 Hour';
+
+  @override
+  String get returnToClockPressCrown => 'When Digital Crown Pressed';
+
+  @override
+  String get returnToClockFooter =>
+      'Choose when Apple Watch returns to the watch face from an open app after the screen sleeps.';
+
+  @override
+  String get generalAutoLaunchSection => 'Auto-Launch';
+
+  @override
+  String get generalAutoLaunchAudioApps => 'Auto-Launch Audio Apps';
+
+  @override
+  String get generalAutoLaunchPhone => 'Auto-Launch Phone Controls';
+
+  @override
+  String get generalFeaturesSection => 'Features';
+
+  @override
+  String get generalNightstandMode => 'Nightstand Mode';
+
+  @override
+  String get generalEnableScreenshots => 'Enable Screenshots';
+
+  @override
+  String get generalBackgroundAppRefresh => 'Background App Refresh';
+
+  @override
+  String get generalHandoff => 'Enable Handoff';
+
+  @override
+  String get generalFocusSection => 'Focus & Do Not Disturb';
+
+  @override
+  String get generalMirrorDnd => 'Mirror Do Not Disturb';
+
+  @override
+  String get generalWorkoutDnd => 'Workout Do Not Disturb';
+
+  @override
+  String get generalUnitsSection => 'Units & Measurement';
+
+  @override
+  String get generalTemperatureUnit => 'Temperature';
+
+  @override
+  String get unitCelsius => 'Celsius (°C)';
+
+  @override
+  String get unitFahrenheit => 'Fahrenheit (°F)';
+
+  @override
+  String get generalMeasurementSystem => 'Measurement System';
+
+  @override
+  String get unitMetric => 'Metric';
+
+  @override
+  String get unitUS => 'US';
+
+  @override
+  String get unitUK => 'UK';
+
+  @override
+  String get watchClockTitle => 'Clock';
+
+  @override
+  String get clockWatchSettingsSection => 'Watch Clock';
+
+  @override
+  String get clockSpeakTime => 'Speak Time';
+
+  @override
+  String get clockSpeakTimeControlWithSilent => 'Control With Silent Mode';
+
+  @override
+  String get clockSpeakTimeAlways => 'Always Speak';
+
+  @override
+  String get clockSpeakTimeCharacterVoice => 'Character Voices';
+
+  @override
+  String get clockChimes => 'Chimes';
+
+  @override
+  String get clockChimesSchedule => 'Schedule';
+
+  @override
+  String get clockChimesHourly => 'Hourly';
+
+  @override
+  String get clockChimesEvery30Minutes => 'Every 30 Minutes';
+
+  @override
+  String get clockChimesEvery15Minutes => 'Every 15 Minutes';
+
+  @override
+  String get clockChimesSound => 'Sounds';
+
+  @override
+  String get clockChimesBells => 'Bells';
+
+  @override
+  String get clockChimesBirds => 'Birds';
+
+  @override
+  String get clockTapticTime => 'Taptic Time';
+
+  @override
+  String get clockTapticTimeStyle => 'Taptic Time Style';
+
+  @override
+  String get clockTapticTimeDigits => 'Digits';
+
+  @override
+  String get clockTapticTimeTerse => 'Terse';
+
+  @override
+  String get clockTapticTimeMorse => 'Morse Code';
+
+  @override
+  String get clockTapticTimeSpeed => 'Taptic Time Speed';
+
+  @override
+  String get clockAndroidSyncSection => 'Android Clock Sync';
 }
