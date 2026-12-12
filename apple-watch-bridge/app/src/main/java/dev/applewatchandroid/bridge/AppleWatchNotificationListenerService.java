@@ -60,6 +60,9 @@ public final class AppleWatchNotificationListenerService
 
     private final Map<String, StatusBarNotification> activeBulletins = new ConcurrentHashMap<>();
     private final Map<String, String> activeAppNames = new ConcurrentHashMap<>();
+    private static final NotificationDeliveryDiagnostics DIAGNOSTICS = new NotificationDeliveryDiagnostics();
+    private static volatile long lastLightsObservedMs = 0L;
+    private static volatile Boolean lastLightsPlayed = null;
     private static final AtomicLong UNPAIR_EPOCH = new AtomicLong();
     private static volatile AppleWatchNotificationListenerService active;
 
@@ -78,7 +81,7 @@ public final class AppleWatchNotificationListenerService
     private String queuePairing;
     private long queueUnpairEpoch;
     private UUID epoch;
-    private record Flight(UUID revision, UUID epoch) { }
+    private record Flight(UUID revision, UUID epoch, String sectionId, boolean removal) { }
     private record SectionFlight(UUID epoch, boolean retryOnFailure) { }
     private final Map<UUID, Flight> flights = new HashMap<>();
     private final NotificationRelayHelpers.RetryScheduler retries = new NotificationRelayHelpers.RetryScheduler();
@@ -140,6 +143,32 @@ public final class AppleWatchNotificationListenerService
         return listener == null ? 0 : listener.cachedPendingCount;
     }
 
+    static List<NotificationDeliveryDiagnostics.Entry> diagnosticsSnapshot() {
+        return DIAGNOSTICS.snapshot();
+    }
+
+    static long lastLightsObservedMs() {
+        return lastLightsObservedMs;
+    }
+
+    static Boolean lastLightsPlayed() {
+        return lastLightsPlayed;
+    }
+
+    static void recordTestNotificationQueued(String sectionId) {
+        DIAGNOSTICS.record(
+                System.currentTimeMillis(),
+                sectionId,
+                NotificationDeliveryDiagnostics.EventKind.QUEUED,
+                "test");
+    }
+
+    static void clearDiagnostics() {
+        DIAGNOSTICS.clear();
+        lastLightsObservedMs = 0L;
+        lastLightsPlayed = null;
+    }
+
     static void settingsChanged() {
         var listener = active;
         if (listener != null) listener.enqueueIo(listener::reconcilePolicyChange);
@@ -157,11 +186,13 @@ public final class AppleWatchNotificationListenerService
     }
 
     /**
-     * Wipes all in-memory mirror state, durable store handles, caches, and pending flights upon
-     * Watch unpair so subsequent notifications can never recreate deleted Keystore keys/journals (Bug #6).
+     * Wipes all in-memory mirror state, durable store handles, caches, diagnostics, and pending
+     * flights upon Watch unpair so subsequent notifications can never recreate deleted Keystore
+     * keys/journals (Bug #6).
      */
     static void onUnpaired() {
         UNPAIR_EPOCH.incrementAndGet();
+        clearDiagnostics();
         var listener = active;
         if (listener != null) {
             listener.handleUnpaired();
@@ -175,6 +206,28 @@ public final class AppleWatchNotificationListenerService
                 if (NotificationRelaySettings.isValidExternalPackageSectionId(packageName, listener.getPackageName())) {
                     synchronized (listener.sectionSyncLock) {
                         listener.sectionSyncTracker.markPendingSync(packageName);
+                    }
+                }
+                listener.reconcilePolicyChange();
+                listener.flush();
+            });
+        }
+        CompanionSessionState.notificationRelayChanged();
+    }
+
+    static void bulkPackageSettingsChanged(List<String> packages) {
+        var listener = active;
+        if (listener != null) {
+            List<String> copy = packages == null ? List.of() : List.copyOf(packages);
+            listener.enqueueIo(() -> {
+                int marked = 0;
+                synchronized (listener.sectionSyncLock) {
+                    for (String pkg : copy) {
+                        if (marked >= MAX_RECONNECT_SECTION_SYNCS) break;
+                        if (NotificationRelaySettings.isValidExternalPackageSectionId(pkg, listener.getPackageName())) {
+                            listener.sectionSyncTracker.markPendingSync(pkg);
+                            marked++;
+                        }
                     }
                 }
                 listener.reconcilePolicyChange();
@@ -310,6 +363,13 @@ public final class AppleWatchNotificationListenerService
         queuePairing = null;
         queueUnpairEpoch = 0L;
         NotificationMirrorStore.purgeAll(this);
+        NotificationRelaySettings settings = relaySettings;
+        if (settings != null) {
+            settings.clearWatchNotificationSettings();
+        } else {
+            new NotificationRelaySettings(this).clearWatchNotificationSettings();
+        }
+        clearDiagnostics();
         android.util.Log.i("WatchNotification", "MIRROR_STATE_WIPED_ON_UNPAIR; identifiers/content logged=false.");
     }
 
@@ -432,6 +492,7 @@ public final class AppleWatchNotificationListenerService
                         sectionSyncTracker.reset();
                         sectionFlights.clear();
                     }
+                    clearDiagnostics();
                 }
             } catch (Exception unavailable) {
                 epoch = null;
@@ -501,9 +562,19 @@ public final class AppleWatchNotificationListenerService
             } finally { if (outgoing != stored) wipe(outgoing); }
             if (!OperationalWatchService.sendCommand(command, request, epoch)) {
                 retries.recordFailure(entry.revision(), now);
+                DIAGNOSTICS.record(
+                        System.currentTimeMillis(),
+                        entry.identity().sectionId(),
+                        NotificationDeliveryDiagnostics.EventKind.FAILED,
+                        "send_unavailable");
                 break;
             }
-            flights.put(request, new Flight(entry.revision(), epoch));
+            flights.put(request, new Flight(entry.revision(), epoch, entry.identity().sectionId(), entry.removal()));
+            DIAGNOSTICS.record(
+                    System.currentTimeMillis(),
+                    entry.identity().sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.QUEUED,
+                    entry.removal() ? "removal" : "ok");
             android.util.Log.i("WatchNotification", "MIRROR_REQUEST_ENQUEUED id=" + request
                     + " removal=" + entry.removal() + "; receipt/effect unconfirmed.");
         }
@@ -608,6 +679,11 @@ public final class AppleWatchNotificationListenerService
                 flights.remove(status.id());
                 retries.remove(flight.revision);
                 boolean saved = commit(next -> next.acknowledge(flight.revision));
+                DIAGNOSTICS.record(
+                        System.currentTimeMillis(),
+                        flight.sectionId,
+                        NotificationDeliveryDiagnostics.EventKind.APP_ACK,
+                        flight.removal ? "removal" : "ok");
                 android.util.Log.i("WatchNotification", "MIRROR_IDS_RECEIPT id=" + status.id()
                         + " persisted=" + saved + "; visible/applied inferred=false.");
                 flush();
@@ -615,6 +691,18 @@ public final class AppleWatchNotificationListenerService
             case REJECTED, EXPIRED, FAILED, UNKNOWN -> {
                 flights.remove(status.id());
                 int attempts = retries.recordFailure(flight.revision, SystemClock.elapsedRealtime());
+                NotificationDeliveryDiagnostics.EventKind diagKind = switch (status.stage()) {
+                    case REJECTED -> NotificationDeliveryDiagnostics.EventKind.REJECTED;
+                    case EXPIRED -> NotificationDeliveryDiagnostics.EventKind.EXPIRED;
+                    default -> NotificationDeliveryDiagnostics.EventKind.FAILED;
+                };
+                String detailCode = switch (status.stage()) {
+                    case REJECTED -> "rejected";
+                    case EXPIRED -> "timeout";
+                    case FAILED -> "failed";
+                    default -> "unknown";
+                };
+                DIAGNOSTICS.record(System.currentTimeMillis(), flight.sectionId, diagKind, detailCode);
                 android.util.Log.i("WatchNotification", "MIRROR_RETRY_PENDING id=" + status.id()
                         + " attempt=" + attempts + "; nextEpoch="
                         + (attempts >= NotificationRelayHelpers.MAX_ATTEMPTS_PER_EPOCH) + ".");
@@ -644,6 +732,7 @@ public final class AppleWatchNotificationListenerService
         OperationalWatchService.refreshMedia();
         BridgeIpcDispatcher.getInstance().removeNotificationListener(this);
         if (active == this) active = null;
+        clearDiagnostics();
         listenerReady = false;
         synchronized (sectionSyncLock) {
             activeEpoch = null;
@@ -679,6 +768,9 @@ public final class AppleWatchNotificationListenerService
             store = null;
             queuePairing = null;
             queueUnpairEpoch = 0L;
+            if (active == null || active == this) {
+                clearDiagnostics();
+            }
         });
         io.shutdown();
         CompanionSessionState.notificationRelayChanged();
@@ -1382,6 +1474,11 @@ public final class AppleWatchNotificationListenerService
                     ? null : queue.match(publisherBulletinId, recordId, sectionId);
             if (identity == null || !activeBulletins.containsKey(identity.androidKey())) return;
             if (!commit(next -> next.claimDismiss(publisherBulletinId, recordId, sectionId))) return;
+            DIAGNOSTICS.record(
+                    System.currentTimeMillis(),
+                    identity.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.DISMISSED_FROM_WATCH,
+                    fromRemoveBulletin ? "remove_bulletin" : "dismiss");
             watchDismissSuppressor.record(
                     identity.androidKey(), identity.publisherId(), SystemClock.elapsedRealtime());
             main.post(() -> {
@@ -1417,6 +1514,11 @@ public final class AppleWatchNotificationListenerService
             if (identity == null || !activeBulletins.containsKey(identity.androidKey())) return;
             String key = identity.androidKey();
             if (!commit(next -> next.discardActive(key))) return;
+            DIAGNOSTICS.record(
+                    System.currentTimeMillis(),
+                    identity.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.SNOOZED_FROM_WATCH,
+                    "ok");
             watchDismissSuppressor.record(key, identity.publisherId(), SystemClock.elapsedRealtime());
             mediaGenerations.invalidate(key);
             activeBulletins.remove(key);
@@ -1449,7 +1551,12 @@ public final class AppleWatchNotificationListenerService
             if (sbn == null) return;
             ReplyTarget target = uniqueReplyTarget(sbn.getNotification());
             if (target == null || !commit(next -> next.claimReply(publisherBulletinId, recordId, sectionId, identifier))) return;
-            sendQuickReply(target.action.actionIntent, target.input, replyText);
+            boolean sent = sendQuickReply(target.action.actionIntent, target.input, replyText);
+            DIAGNOSTICS.record(
+                    System.currentTimeMillis(),
+                    identity.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.REPLIED_FROM_WATCH,
+                    sent ? "ok" : "intent_failed");
         });
     }
 
@@ -1469,6 +1576,7 @@ public final class AppleWatchNotificationListenerService
             Notification.Action targetAction = actions.get(actionIndex);
             if (targetAction.actionIntent == null || targetAction.isAuthenticationRequired()) return;
             if (!commit(next -> next.claimAction(publisherBulletinId, recordId, sectionId, identifier))) return;
+            boolean sent = false;
             try {
                 Bundle options = backgroundActivityStartOptions();
                 if (options != null) {
@@ -1476,10 +1584,16 @@ public final class AppleWatchNotificationListenerService
                 } else {
                     targetAction.actionIntent.send();
                 }
+                sent = true;
                 android.util.Log.i("WatchNotification", "ACTION_ANDROID_INTENT_SENT; outcome logged=false.");
             } catch (Exception rejected) {
                 android.util.Log.w("WatchNotification", "ACTION_OUTCOME_UNKNOWN; claim retained to prevent replay.");
             }
+            DIAGNOSTICS.record(
+                    System.currentTimeMillis(),
+                    identity.sectionId(),
+                    NotificationDeliveryDiagnostics.EventKind.ACTION_FROM_WATCH,
+                    sent ? "ok" : "intent_failed");
         });
     }
 
@@ -1488,9 +1602,35 @@ public final class AppleWatchNotificationListenerService
         enqueueIo(() -> {
             NotificationIdentityIndex.Identity identity = queue == null
                     ? null : queue.matchLights(publisherBulletinId, sectionId, replyToken);
-            if (identity != null && played != null) {
+            if (played == null) {
+                return;
+            }
+            if (identity != null) {
+                long observedAt = System.currentTimeMillis();
+                lastLightsObservedMs = observedAt;
+                lastLightsPlayed = played;
+                DIAGNOSTICS.record(
+                        observedAt,
+                        identity.sectionId(),
+                        played
+                                ? NotificationDeliveryDiagnostics.EventKind.LIGHTS_PLAYED
+                                : NotificationDeliveryDiagnostics.EventKind.LIGHTS_SUPPRESSED,
+                        played ? "played" : "quiet");
+                CompanionSessionState.notificationRelayChanged();
                 android.util.Log.i("WatchNotification", "LIGHTS_OBSERVED played=" + played
                         + " exactNotification=true; identifiers/content logged=false.");
+            } else if (NotificationRelayPolicy.validPackage(sectionId)) {
+                long observedAt = System.currentTimeMillis();
+                lastLightsObservedMs = observedAt;
+                lastLightsPlayed = played;
+                DIAGNOSTICS.record(
+                        observedAt,
+                        sectionId,
+                        played
+                                ? NotificationDeliveryDiagnostics.EventKind.LIGHTS_PLAYED
+                                : NotificationDeliveryDiagnostics.EventKind.LIGHTS_SUPPRESSED,
+                        played ? "played_untracked" : "quiet_untracked");
+                CompanionSessionState.notificationRelayChanged();
             }
         });
     }
@@ -1819,7 +1959,7 @@ public final class AppleWatchNotificationListenerService
         return options.toBundle();
     }
 
-    private void sendQuickReply(PendingIntent pendingIntent, RemoteInput input, String replyText) {
+    private boolean sendQuickReply(PendingIntent pendingIntent, RemoteInput input, String replyText) {
         try {
             Intent replyIntent = new Intent();
             Bundle bundle = new Bundle();
@@ -1833,8 +1973,10 @@ public final class AppleWatchNotificationListenerService
                 pendingIntent.send(this, 0, replyIntent);
             }
             android.util.Log.i("WatchNotification", "REPLY_ANDROID_INTENT_SENT; recipient acceptance inferred=false, contentLogged=false.");
+            return true;
         } catch (Exception rejected) {
             android.util.Log.w("WatchNotification", "REPLY_OUTCOME_UNKNOWN; claim retained to prevent replay, contentLogged=false.");
+            return false;
         }
     }
 
@@ -1853,6 +1995,7 @@ public final class AppleWatchNotificationListenerService
             boolean reconcilingSnapshot,
             boolean silentRanking,
             boolean phoneUnlockedQuiet,
+            boolean dndQuiet,
             NotificationRelaySettings.AppWatchPreferences appPrefs,
             boolean onlyAlertOnce,
             boolean timeSensitive,
@@ -1903,8 +2046,13 @@ public final class AppleWatchNotificationListenerService
             actionTitles.add(action.title == null ? "" : action.title.toString());
         }
         NotificationRelaySettings.AppWatchPreferences appPrefs = relaySettings.appPreferences(pkg);
-        boolean silentRanking = isSilentRanking(ranking);
+        boolean silentRanking = isSilentChannel(ranking);
         boolean phoneUnlockedQuiet = !reconcilingSnapshot && policy.shouldDeliverQuietlyWhenUnlocked(phoneUnlocked);
+        boolean dndQuiet = !reconcilingSnapshot && NotificationRelayHelpers.isQuietByDnd(
+                policy.mirrorDnd(),
+                currentInterruptionFilter(),
+                ranking == null ? null : ranking.matchesInterruptionFilter(),
+                n.category);
         boolean onlyAlertOnce = (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0;
         int rankingImportance = ranking != null ? ranking.getImportance() : NotificationManager.IMPORTANCE_DEFAULT;
         boolean timeSensitive = NotificationRelayHelpers.isTimeSensitiveSource(
@@ -1937,6 +2085,7 @@ public final class AppleWatchNotificationListenerService
                 reconcilingSnapshot,
                 silentRanking,
                 phoneUnlockedQuiet,
+                dndQuiet,
                 appPrefs,
                 onlyAlertOnce,
                 timeSensitive,
@@ -1951,6 +2100,7 @@ public final class AppleWatchNotificationListenerService
                 meta.reconcilingSnapshot,
                 meta.silentRanking,
                 meta.phoneUnlockedQuiet,
+                meta.dndQuiet,
                 meta.appPrefs,
                 meta.onlyAlertOnce,
                 deliveredToWatch,
@@ -2079,11 +2229,25 @@ public final class AppleWatchNotificationListenerService
         return map.getRanking(sbn.getKey(), ranking) ? ranking : null;
     }
 
-    private static boolean isSilentRanking(NotificationListenerService.Ranking ranking) {
-        if (ranking == null) return false;
-        return ranking.getImportance() <= NotificationManager.IMPORTANCE_LOW
-                || !ranking.matchesInterruptionFilter()
-                || (ranking.getSuppressedVisualEffects() & NotificationManager.Policy.SUPPRESSED_EFFECT_SCREEN_ON) != 0;
+    private static boolean isSilentChannel(NotificationListenerService.Ranking ranking) {
+        return ranking != null && ranking.getImportance() <= NotificationManager.IMPORTANCE_LOW;
+    }
+
+    private int currentInterruptionFilter() {
+        if (!androidListenerConnected) {
+            return NotificationRelayHelpers.INTERRUPTION_FILTER_UNKNOWN;
+        }
+        try {
+            return switch (getCurrentInterruptionFilter()) {
+                case INTERRUPTION_FILTER_ALL -> NotificationRelayHelpers.INTERRUPTION_FILTER_ALL;
+                case INTERRUPTION_FILTER_PRIORITY -> NotificationRelayHelpers.INTERRUPTION_FILTER_PRIORITY;
+                case INTERRUPTION_FILTER_NONE -> NotificationRelayHelpers.INTERRUPTION_FILTER_NONE;
+                case INTERRUPTION_FILTER_ALARMS -> NotificationRelayHelpers.INTERRUPTION_FILTER_ALARMS;
+                default -> NotificationRelayHelpers.INTERRUPTION_FILTER_UNKNOWN;
+            };
+        } catch (RuntimeException unavailable) {
+            return NotificationRelayHelpers.INTERRUPTION_FILTER_UNKNOWN;
+        }
     }
 
     private boolean isPhoneUnlockedAndInteractive() {

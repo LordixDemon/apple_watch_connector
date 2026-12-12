@@ -75,4 +75,19 @@ public class OperationalCommandPolicyTest {
         assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:19:"));
         assertFalse(OperationalCommandPolicy.isAllowed("SEND_BULLETIN_SETTINGS:19:" + removeB64 + "\nSTOP"));
     }
+
+    @Test public void validatesWatchNotificationSettingsCommandsFailClosed() {
+        for (String name : new String[]{
+                "NOTIFICATION_INDICATOR",
+                "NOTIFICATION_SHOW_PREVIEWS",
+                "NOTIFICATION_PRIVACY",
+                "COVER_TO_MUTE"}) {
+            assertTrue(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:" + name + ":true"));
+            assertTrue(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:" + name + ":false"));
+            assertFalse(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:" + name + ":1"));
+            assertFalse(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:" + name + ":true\nSTOP"));
+        }
+        assertFalse(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:notificationIndicator:true"));
+        assertFalse(OperationalCommandPolicy.isAllowed("SET_WATCH_SETTING:UNKNOWN_NOTIF_KEY:false"));
+    }
 }

@@ -414,6 +414,72 @@ public final class NotificationProtocolRuntimeTest {
         }
     }
 
+    @Test
+    public void watchNotificationSettingsQueueAndTransmitOverPreferenceSyncService() throws Exception {
+        var regularQueue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(32);
+        HalTransportSession session = newSession(regularQueue);
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+            session.idsSession.activeIdsBridge = pair.phoneBridge;
+            List<byte[]> sentPayloads = new ArrayList<>();
+            List<String> sentTopics = new ArrayList<>();
+            pair.phoneBridge.ids().setOutgoingFrameObserver((kind, topic, type, response, frame) -> {
+                if ("protobuf".equals(kind)) {
+                    sentTopics.add(topic);
+                    var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
+                    try {
+                        assertEquals(0, decoded.protobufType);
+                        assertFalse(decoded.response);
+                        sentPayloads.add(decoded.payload.clone());
+                    } finally {
+                        decoded.destroy();
+                    }
+                }
+            });
+
+            List<String> commands = List.of(
+                    WatchSettingsCodec.command("NOTIFICATION_INDICATOR", false),
+                    WatchSettingsCodec.command("NOTIFICATION_SHOW_PREVIEWS", false),
+                    WatchSettingsCodec.command("NOTIFICATION_PRIVACY", true),
+                    WatchSettingsCodec.command("COVER_TO_MUTE", false));
+            long deadline = BridgeClock.elapsedRealtime() + 30_000L;
+            for (String command : commands) {
+                ProtocolHost.queueStructuredRequest(
+                        new BridgeCommandCodec.Request(UUID.randomUUID(), epoch, deadline, command), regularQueue);
+            }
+            assertEquals(4, regularQueue.size());
+
+            session.idsSession.appServices.drainOutboundAppMessages(0x41);
+            assertEquals(0, regularQueue.size());
+            assertEquals(4, sentPayloads.size());
+            for (String topic : sentTopics) {
+                assertEquals(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, topic);
+            }
+
+            long now = System.currentTimeMillis();
+            var obs0 = WatchSettingsCodec.decodeObserved(sentPayloads.get(0), now);
+            var obs1 = WatchSettingsCodec.decodeObserved(sentPayloads.get(1), now);
+            var obs2 = WatchSettingsCodec.decodeObserved(sentPayloads.get(2), now);
+            var obs3 = WatchSettingsCodec.decodeObserved(sentPayloads.get(3), now);
+            assertEquals(WatchSettingsCodec.Setting.NOTIFICATION_INDICATOR, obs0.get(0).setting());
+            assertEquals(Boolean.FALSE, obs0.get(0).value());
+            assertEquals(WatchSettingsCodec.Setting.NOTIFICATION_SHOW_PREVIEWS, obs1.get(0).setting());
+            assertEquals(Boolean.FALSE, obs1.get(0).value());
+            assertEquals(WatchSettingsCodec.Setting.NOTIFICATION_PRIVACY, obs2.get(0).setting());
+            assertEquals(Boolean.TRUE, obs2.get(0).value());
+            assertEquals(WatchSettingsCodec.Setting.COVER_TO_MUTE, obs3.get(0).setting());
+            assertEquals(Boolean.FALSE, obs3.get(0).value());
+            sentPayloads.forEach(p -> Arrays.fill(p, (byte) 0));
+        } finally {
+            ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+            session.cleanup();
+        }
+    }
+
     private static BulletinDistributorCodec.InitialSequenceAck decodeSequenceAckFromIdsFrame(byte[] frame) {
         var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
         try {

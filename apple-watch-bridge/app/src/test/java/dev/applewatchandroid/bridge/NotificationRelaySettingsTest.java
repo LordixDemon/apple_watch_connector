@@ -515,6 +515,344 @@ public final class NotificationRelaySettingsTest {
                 () -> settings.updateScreenOnMode((NotificationRelayPolicy.ScreenOnMode) null));
     }
 
+    @Test
+    public void mirrorDndAndWatchNotificationSettingsPersistWithObservationPrecedence() {
+        var prefs = new InMemorySharedPreferences();
+        var settings = new NotificationRelaySettings(null, prefs, BRIDGE_PKG);
+
+        // mirrorDnd defaults to false and propagates into policy().
+        assertFalse(settings.mirrorDnd());
+        assertFalse(settings.policy().mirrorDnd());
+        assertTrue(settings.updateMirrorDnd(true));
+        assertTrue(settings.mirrorDnd());
+        assertTrue(settings.policy().mirrorDnd());
+        assertTrue(settings.updateMirrorDnd(false));
+        assertFalse(settings.mirrorDnd());
+        assertFalse(settings.policy().mirrorDnd());
+
+        // Exact defaults for the 4 binary-verified Watch notification settings.
+        assertTrue(settings.watchNotificationSetting(
+                NotificationRelaySettings.WatchNotificationSetting.NOTIFICATION_INDICATOR));
+        assertTrue(settings.watchNotificationSetting(
+                NotificationRelaySettings.WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED));
+        assertFalse(settings.watchNotificationSetting(
+                NotificationRelaySettings.WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION));
+        assertTrue(settings.watchNotificationSetting(
+                NotificationRelaySettings.WatchNotificationSetting.COVER_TO_MUTE));
+
+        // Exact IPC & codec enum round-trip mappings.
+        assertEquals(NotificationRelaySettings.WatchNotificationSetting.NOTIFICATION_INDICATOR,
+                NotificationRelaySettings.WatchNotificationSetting.fromIpcName("notificationIndicator"));
+        assertEquals(NotificationRelaySettings.WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED,
+                NotificationRelaySettings.WatchNotificationSetting.fromIpcName("showSummaryWhenLocked"));
+        assertEquals(NotificationRelaySettings.WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION,
+                NotificationRelaySettings.WatchNotificationSetting.fromIpcName("tapToShowFullNotification"));
+        assertEquals(NotificationRelaySettings.WatchNotificationSetting.COVER_TO_MUTE,
+                NotificationRelaySettings.WatchNotificationSetting.fromIpcName("coverToMute"));
+        assertThrows(IllegalArgumentException.class,
+                () -> NotificationRelaySettings.WatchNotificationSetting.fromIpcName("unknownSetting"));
+        assertThrows(IllegalArgumentException.class,
+                () -> NotificationRelaySettings.WatchNotificationSetting.fromIpcName(null));
+        assertNull(NotificationRelaySettings.WatchNotificationSetting.fromCodecSetting(
+                WatchSettingsCodec.Setting.RIGHT_WRIST));
+
+        // Local phone write records timestamp; older Watch observation cannot overwrite it, newer one can.
+        var coverToMute = NotificationRelaySettings.WatchNotificationSetting.COVER_TO_MUTE;
+        assertTrue(settings.setWatchNotificationSetting(coverToMute, false, 5_000L));
+        assertFalse(settings.watchNotificationSetting(coverToMute));
+        assertFalse("Stale Watch report older than local write must be ignored",
+                settings.applyObservedWatchNotificationSetting(coverToMute, true, 4_999L));
+        assertFalse(settings.watchNotificationSetting(coverToMute));
+        assertTrue("Newer Watch report must sync back cleanly",
+                settings.applyObservedWatchNotificationSetting(coverToMute, true, 5_001L));
+        assertTrue(settings.watchNotificationSetting(coverToMute));
+        assertFalse("Idempotent Watch report returns false",
+                settings.applyObservedWatchNotificationSetting(coverToMute, true, 5_002L));
+    }
+
+    @Test
+    public void phonePerAppMutatorsAndBulkEnableDisableMaintainInvariantsAndCatalogRevision() {
+        var prefs = new InMemorySharedPreferences();
+        prefs.edit().putStringSet("applications", Set.of("com.whatsapp", "org.telegram.messenger", "com.mail")).commit();
+        var settings = new NotificationRelaySettings(null, prefs, BRIDGE_PKG);
+
+        long rev0 = settings.catalogRevision();
+
+        // Atomic multi-field phone update: alertLevel=NOTIFICATION_CENTER, grouping=BY_APP, sound=false.
+        var snap = settings.setPhoneAppPreferences(
+                "com.whatsapp",
+                BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER,
+                BulletinDistributorCodec.GROUPING_BY_APP,
+                false);
+        assertNotNull(snap);
+        assertTrue(snap.phoneAllows());
+        assertEquals(BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER, snap.prefs().alertLevel());
+        assertEquals(BulletinDistributorCodec.GROUPING_BY_APP, snap.prefs().grouping());
+        assertFalse(snap.prefs().soundEnabled());
+        assertFalse(prefs.getStringSet("blocked", Set.of()).contains("com.whatsapp"));
+        long rev1 = settings.catalogRevision();
+        assertTrue("catalogRevision must advance on phone preference update", rev1 > rev0);
+
+        // Single-field phone mutators maintain blocked <-> alertLevel == 0 invariant and phone mutation tracking.
+        var watchSnap = settings.setAppGrouping("org.telegram.messenger", BulletinDistributorCodec.GROUPING_OFF);
+        assertNotNull(watchSnap);
+        var phoneOff = settings.setPhoneAppAlertLevel("org.telegram.messenger", BulletinDistributorCodec.ALERT_LEVEL_OFF);
+        assertNotNull(phoneOff);
+        assertFalse(phoneOff.phoneAllows());
+        assertTrue(prefs.getStringSet("blocked", Set.of()).contains("org.telegram.messenger"));
+        assertEquals(BulletinDistributorCodec.GROUPING_OFF, phoneOff.prefs().grouping());
+        assertTrue(settings.hasPhoneMutationAfter("org.telegram.messenger", watchSnap.mutationSeq()));
+
+        var phoneGroup = settings.setPhoneAppGrouping("com.mail", BulletinDistributorCodec.GROUPING_BY_APP);
+        assertNotNull(phoneGroup);
+        assertEquals(BulletinDistributorCodec.GROUPING_BY_APP, phoneGroup.prefs().grouping());
+        var phoneSound = settings.setPhoneAppSoundEnabled("com.mail", false);
+        assertNotNull(phoneSound);
+        assertFalse(phoneSound.prefs().soundEnabled());
+
+        // App catalog snapshot reflects exact blockedCount, quietCount, and catalogRevision.
+        var catalog = settings.loadAppCatalog();
+        assertEquals(3, catalog.apps().size());
+        assertEquals(1, catalog.blockedCount());
+        assertEquals(1, catalog.quietCount());
+        assertEquals(settings.catalogRevision(), catalog.catalogRevision());
+
+        // Fail-closed validation on invalid packages, system/Apple packages, all-null fields, and bad enums.
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setPhoneAppPreferences("com.whatsapp", null, null, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setPhoneAppPreferences("com.apple.MobileSMS", 0, null, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setPhoneAppPreferences(BRIDGE_PKG, 0, null, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setPhoneAppPreferences("android", 0, null, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setPhoneAppPreferences("com.whatsapp", 4, null, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> settings.setPhoneAppPreferences("com.whatsapp", null, 3, null));
+
+        // Atomic bulk Disable All: disables valid apps, preserves customized grouping/sound, skips system/self/Apple.
+        long revBeforeBulkOff = settings.catalogRevision();
+        List<String> disabled = settings.setAllAppsEnabled(false, List.of(
+                "com.whatsapp",
+                "com.mail",
+                "android",
+                "com.android.systemui",
+                BRIDGE_PKG,
+                NotificationRelaySettings.COMPANION_PACKAGE,
+                "com.apple.MobileSMS",
+                "bad\npkg"));
+        assertNotNull(disabled);
+        assertEquals(List.of("com.whatsapp", "com.mail"), disabled);
+        assertTrue(settings.catalogRevision() > revBeforeBulkOff);
+        assertEquals(BulletinDistributorCodec.ALERT_LEVEL_OFF, settings.appPreferences("com.whatsapp").alertLevel());
+        assertEquals(BulletinDistributorCodec.GROUPING_BY_APP, settings.appPreferences("com.whatsapp").grouping());
+        assertFalse(settings.appPreferences("com.whatsapp").soundEnabled());
+        assertEquals(BulletinDistributorCodec.ALERT_LEVEL_OFF, settings.appPreferences("com.mail").alertLevel());
+        assertEquals(BulletinDistributorCodec.GROUPING_BY_APP, settings.appPreferences("com.mail").grouping());
+        assertFalse(settings.appPreferences("com.mail").soundEnabled());
+        assertFalse(prefs.getStringSet("blocked", Set.of()).contains(BRIDGE_PKG));
+        assertFalse(prefs.getStringSet("blocked", Set.of()).contains("com.apple.MobileSMS"));
+        assertEquals(3, settings.loadAppCatalog().blockedCount());
+        assertEquals(0, settings.loadAppCatalog().quietCount());
+
+        // Atomic bulk Enable All with packages == null enables all known apps while preserving grouping/sound.
+        long revBeforeBulkOn = settings.catalogRevision();
+        List<String> enabled = settings.setAllAppsEnabled(true, null);
+        assertNotNull(enabled);
+        assertEquals(3, enabled.size());
+        assertTrue(settings.catalogRevision() > revBeforeBulkOn);
+        assertEquals(0, settings.loadAppCatalog().blockedCount());
+        assertEquals(BulletinDistributorCodec.ALERT_LEVEL_ALL, settings.appPreferences("com.whatsapp").alertLevel());
+        assertEquals(BulletinDistributorCodec.GROUPING_BY_APP, settings.appPreferences("com.whatsapp").grouping());
+        assertFalse(settings.appPreferences("com.whatsapp").soundEnabled());
+        assertEquals(BulletinDistributorCodec.GROUPING_OFF, settings.appPreferences("org.telegram.messenger").grouping());
+    }
+
+    @Test
+    public void companionIconBatchEnforces32PackageCapAnd8KiBSizeCap() {
+        List<String> requested = new ArrayList<>();
+        requested.add("not-a-package");
+        requested.add(null);
+        requested.add("com.dup.app");
+        requested.add("com.dup.app");
+        for (int i = 0; i < 45; i++) {
+            requested.add("com.batch.app" + i);
+        }
+
+        List<String> sanitized = NotificationRelaySettings.sanitizeIconBatchPackages(requested);
+        assertEquals(NotificationRelaySettings.MAX_ICON_BATCH_PACKAGES, sanitized.size());
+        assertEquals(32, sanitized.size());
+        assertEquals("com.dup.app", sanitized.get(0));
+        assertEquals("com.batch.app0", sanitized.get(1));
+        assertEquals("com.batch.app30", sanitized.get(31));
+
+        // Null list fails closed.
+        assertThrows(IllegalArgumentException.class,
+                () -> NotificationRelaySettings.sanitizeIconBatchPackages(null));
+
+        // collectCompanionIcons drops missing/empty and oversized (> 8 KiB) icons defensively.
+        int[] invocations = {0};
+        Map<String, byte[]> collected = NotificationRelaySettings.collectCompanionIcons(requested, pkg -> {
+            invocations[0]++;
+            if ("com.batch.app0".equals(pkg)) return new byte[WatchAppIconRenderer.COMPANION_ICON_MAX_BYTES + 1];
+            if ("com.batch.app1".equals(pkg)) return null;
+            if ("com.batch.app2".equals(pkg)) return new byte[0];
+            return new byte[]{1, 2, 3, 4};
+        });
+        assertEquals(32, invocations[0]);
+        assertEquals(29, collected.size());
+        assertFalse(collected.containsKey("com.batch.app0"));
+        assertFalse(collected.containsKey("com.batch.app1"));
+        assertFalse(collected.containsKey("com.batch.app2"));
+        assertTrue(collected.containsKey("com.dup.app"));
+
+        // WatchAppIconRenderer.fitCompanionIconPng steps down from 64px to fit <= 8 KiB, or returns null fail-closed.
+        List<Integer> tried = new ArrayList<>();
+        byte[] fitted = WatchAppIconRenderer.fitCompanionIconPng(size -> {
+            tried.add(size);
+            return size > 36 ? new byte[9_000] : new byte[4_096];
+        });
+        assertNotNull(fitted);
+        assertEquals(4_096, fitted.length);
+        assertEquals(List.of(64, 48, 36), tried);
+
+        byte[] neverFits = WatchAppIconRenderer.fitCompanionIconPng(size -> new byte[10_000]);
+        assertNull(neverFits);
+        assertNull(WatchAppIconRenderer.fitCompanionIconPng(null));
+    }
+
+    @Test
+    public void staleWatchSourceTimestampWithNewerObservedAtDoesNotOverwriteNewerPhoneToggle() {
+        var prefs = new InMemorySharedPreferences();
+        var settings = new NotificationRelaySettings(null, prefs, BRIDGE_PKG);
+        var coverToMute = NotificationRelaySettings.WatchNotificationSetting.COVER_TO_MUTE;
+
+        long phoneWriteMs = 1_791_253_000_000L;
+        assertTrue(settings.setWatchNotificationSetting(coverToMute, false, phoneWriteMs));
+        assertFalse(settings.watchNotificationSetting(coverToMute));
+
+        // Stale Watch NPS report created 60s BEFORE phone toggle, but received locally 30s AFTER it.
+        double staleAppleSeconds = (phoneWriteMs - 60_000L) / 1000.0 - WatchSettingsCodec.APPLE_EPOCH_UNIX_SECONDS;
+        long laterLocalObservedAt = phoneWriteMs + 30_000L;
+        var staleObservation = new WatchSettingsObservation.Value(true, staleAppleSeconds, laterLocalObservedAt);
+        assertFalse("Stale Watch sourceTimestamp must not overwrite newer phone toggle despite newer observedAt",
+                settings.applyObservedWatchNotificationSetting(coverToMute, staleObservation));
+        assertFalse(settings.watchNotificationSetting(coverToMute));
+
+        // Non-positive and non-finite sourceTimestamps fall back safely to 0L so phone toggle still wins.
+        for (double invalidTs : new double[]{0.0, -5.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            var invalidObs = new WatchSettingsObservation.Value(true, invalidTs, phoneWriteMs + 60_000L);
+            assertFalse("Invalid sourceTimestamp=" + invalidTs + " must not overwrite phone toggle",
+                    settings.applyObservedWatchNotificationSetting(coverToMute, invalidObs));
+            assertFalse(settings.watchNotificationSetting(coverToMute));
+        }
+
+        // Genuinely newer Watch sourceTimestamp DOES update local preference.
+        double newerAppleSeconds = (phoneWriteMs + 5_000L) / 1000.0 - WatchSettingsCodec.APPLE_EPOCH_UNIX_SECONDS;
+        var newerObservation = new WatchSettingsObservation.Value(true, newerAppleSeconds, phoneWriteMs + 10_000L);
+        assertTrue("Genuinely newer Watch sourceTimestamp must update local pref",
+                settings.applyObservedWatchNotificationSetting(coverToMute, newerObservation));
+        assertTrue(settings.watchNotificationSetting(coverToMute));
+    }
+
+    @Test
+    public void clearWatchNotificationSettingsResetsWatchSettingsAndTimestampsWhilePreservingPhoneRules() {
+        var prefs = new InMemorySharedPreferences();
+        var settings = new NotificationRelaySettings(null, prefs, BRIDGE_PKG);
+
+        // Configure phone-local relay and per-app rules that MUST survive unpair.
+        assertTrue(settings.update(null, false));
+        assertTrue(settings.updateScreenOnMode(NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY));
+        assertTrue(settings.updateMirrorDnd(true));
+        assertNotNull(settings.updatePackage("com.whatsapp", false));
+        assertNotNull(settings.setPhoneAppPreferences(
+                "org.telegram.messenger",
+                BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER,
+                BulletinDistributorCodec.GROUPING_BY_APP,
+                false));
+
+        // Override all 4 Watch-scoped notification settings to non-default values with high phone-write timestamps.
+        long highWriteMs = 1_791_253_000_000L;
+        for (NotificationRelaySettings.WatchNotificationSetting setting
+                : NotificationRelaySettings.WatchNotificationSetting.values()) {
+            boolean flipped = !setting.defaultValue();
+            assertTrue(settings.setWatchNotificationSetting(setting, flipped, highWriteMs));
+            assertEquals(flipped, settings.watchNotificationSetting(setting));
+            assertTrue(prefs.contains(setting.prefKey()));
+            assertTrue(prefs.contains("watch_notif_phone_write_ms." + setting.prefKey()));
+        }
+
+        long revBeforeClear = settings.catalogRevision();
+        assertTrue(settings.clearWatchNotificationSettings());
+        assertTrue("catalogRevision must increment when Watch notification settings are cleared",
+                settings.catalogRevision() > revBeforeClear);
+
+        // All 4 Watch settings return to exact defaults and neither value nor timestamp keys remain.
+        for (NotificationRelaySettings.WatchNotificationSetting setting
+                : NotificationRelaySettings.WatchNotificationSetting.values()) {
+            assertEquals(setting.defaultValue(), settings.watchNotificationSetting(setting));
+            assertFalse(prefs.contains(setting.prefKey()));
+            assertFalse(prefs.contains("watch_notif_phone_write_ms." + setting.prefKey()));
+        }
+
+        // Old phone-write timestamp was cleared, so a new Watch pairing can sync a lower timestamp cleanly.
+        var coverToMute = NotificationRelaySettings.WatchNotificationSetting.COVER_TO_MUTE;
+        assertTrue(settings.applyObservedWatchNotificationSetting(coverToMute, false, 1_000L));
+        assertFalse(settings.watchNotificationSetting(coverToMute));
+
+        // Second clear resets again; third clear (when already clean) is an idempotent no-op.
+        assertTrue(settings.clearWatchNotificationSettings());
+        long revAfterSecondClear = settings.catalogRevision();
+        assertTrue(settings.clearWatchNotificationSettings());
+        assertEquals(revAfterSecondClear, settings.catalogRevision());
+
+        // Phone-local relay rules and per-app preferences remain untouched.
+        assertFalse(settings.policy().allows("org.telegram.messenger")); // global relay still off
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY, settings.screenOnMode());
+        assertTrue(settings.mirrorDnd());
+        assertEquals(BulletinDistributorCodec.ALERT_LEVEL_OFF, settings.appPreferences("com.whatsapp").alertLevel());
+        assertTrue(prefs.getStringSet("blocked", Set.of()).contains("com.whatsapp"));
+        var tg = settings.appPreferences("org.telegram.messenger");
+        assertEquals(BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER, tg.alertLevel());
+        assertEquals(BulletinDistributorCodec.GROUPING_BY_APP, tg.grouping());
+        assertFalse(tg.soundEnabled());
+    }
+
+    @Test
+    public void iconBatchSelectionRejectsOversizedRequestsAndCapsOnlyOnUniqueValidPackages() {
+        // Oversized raw request (> NotificationRelayPolicy.MAX_APPS) is rejected upfront.
+        List<String> oversized = new ArrayList<>(NotificationRelayPolicy.MAX_APPS + 1);
+        for (int i = 0; i <= NotificationRelayPolicy.MAX_APPS; i++) {
+            oversized.add("com.oversized.app" + i);
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> NotificationRelaySettings.selectIconBatchPackages(oversized));
+
+        // Exactly 32 unique valid packages mixed with duplicates and invalid entries MUST NOT be marked capped.
+        List<String> exactWithNoise = new ArrayList<>();
+        exactWithNoise.add(null);
+        exactWithNoise.add("not-valid");
+        for (int i = 0; i < NotificationRelaySettings.MAX_ICON_BATCH_PACKAGES; i++) {
+            exactWithNoise.add("com.exact.app" + i);
+            exactWithNoise.add("com.exact.app" + i); // duplicate
+        }
+        exactWithNoise.add("com.exact.app0"); // trailing duplicate after 32 reached
+        exactWithNoise.add("still-invalid");
+        assertTrue(exactWithNoise.size() > NotificationRelaySettings.MAX_ICON_BATCH_PACKAGES);
+
+        var exactSelection = NotificationRelaySettings.selectIconBatchPackages(exactWithNoise);
+        assertEquals(NotificationRelaySettings.MAX_ICON_BATCH_PACKAGES, exactSelection.packages().size());
+        assertFalse("Duplicates and invalid entries must not trigger capped=true", exactSelection.capped());
+
+        // Adding a 33rd distinct valid package triggers capped=true while keeping batch bounded at 32.
+        List<String> thirtyThreeUnique = new ArrayList<>(exactWithNoise);
+        thirtyThreeUnique.add("com.exact.app32");
+        var cappedSelection = NotificationRelaySettings.selectIconBatchPackages(thirtyThreeUnique);
+        assertEquals(NotificationRelaySettings.MAX_ICON_BATCH_PACKAGES, cappedSelection.packages().size());
+        assertTrue("33rd unique valid package must set capped=true", cappedSelection.capped());
+    }
+
     /** Minimal pure-JVM SharedPreferences fake for fast unit testing without Robolectric. */
     private static final class InMemorySharedPreferences implements SharedPreferences {
         private final Map<String, Object> values = new HashMap<>();

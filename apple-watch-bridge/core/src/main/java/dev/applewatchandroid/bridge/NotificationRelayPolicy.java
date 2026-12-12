@@ -35,20 +35,30 @@ final class NotificationRelayPolicy {
     private final Set<String> blocked;
     private final boolean includeImages;
     private final ScreenOnMode screenOnMode;
+    private final boolean mirrorDnd;
 
     NotificationRelayPolicy(boolean enabled, Set<String> blocked) {
-        this(enabled, blocked, ScreenOnMode.ALWAYS, true);
+        this(enabled, blocked, ScreenOnMode.ALWAYS, true, false);
     }
 
     NotificationRelayPolicy(boolean enabled, Set<String> blocked, boolean onlyWhenScreenOff) {
-        this(enabled, blocked, onlyWhenScreenOff ? ScreenOnMode.SKIP : ScreenOnMode.ALWAYS, true);
+        this(enabled, blocked, onlyWhenScreenOff ? ScreenOnMode.SKIP : ScreenOnMode.ALWAYS, true, false);
     }
 
     NotificationRelayPolicy(boolean enabled, Set<String> blocked, boolean onlyWhenScreenOff, boolean includeImages) {
-        this(enabled, blocked, onlyWhenScreenOff ? ScreenOnMode.SKIP : ScreenOnMode.ALWAYS, includeImages);
+        this(enabled, blocked, onlyWhenScreenOff ? ScreenOnMode.SKIP : ScreenOnMode.ALWAYS, includeImages, false);
     }
 
     NotificationRelayPolicy(boolean enabled, Set<String> blocked, ScreenOnMode screenOnMode, boolean includeImages) {
+        this(enabled, blocked, screenOnMode, includeImages, false);
+    }
+
+    NotificationRelayPolicy(
+            boolean enabled,
+            Set<String> blocked,
+            ScreenOnMode screenOnMode,
+            boolean includeImages,
+            boolean mirrorDnd) {
         if (screenOnMode == null || blocked == null || blocked.size() > MAX_APPS
                 || blocked.stream().anyMatch(p -> !validPackage(p))) {
             throw new IllegalArgumentException("Invalid notification application policy");
@@ -57,9 +67,12 @@ final class NotificationRelayPolicy {
         this.blocked = Set.copyOf(blocked);
         this.screenOnMode = screenOnMode;
         this.includeImages = includeImages;
+        this.mirrorDnd = mirrorDnd;
     }
 
     boolean includeImages() { return includeImages; }
+
+    boolean mirrorDnd() { return mirrorDnd; }
 
     ScreenOnMode screenOnMode() { return screenOnMode; }
 

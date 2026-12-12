@@ -80,4 +80,28 @@ public final class NotificationRelayPolicyTest {
         assertThrows(IllegalArgumentException.class, () -> new NotificationRelayPolicy(
                 true, Set.of(), (NotificationRelayPolicy.ScreenOnMode) null, true));
     }
+
+    @Test public void mirrorDndDefaultsToFalseAndPreservesAllPolicyFields() {
+        assertFalse(new NotificationRelayPolicy(true, Set.of()).mirrorDnd());
+        assertFalse(new NotificationRelayPolicy(true, Set.of(), true).mirrorDnd());
+        assertFalse(new NotificationRelayPolicy(true, Set.of(), false, false).mirrorDnd());
+        assertFalse(new NotificationRelayPolicy(
+                true, Set.of(), NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY, true).mirrorDnd());
+
+        var mirroring = new NotificationRelayPolicy(
+                true,
+                Set.of("org.example.blocked"),
+                NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY,
+                false,
+                true);
+        assertTrue(mirroring.mirrorDnd());
+        assertFalse(mirroring.includeImages());
+        assertEquals(NotificationRelayPolicy.ScreenOnMode.DELIVER_QUIETLY, mirroring.screenOnMode());
+        assertFalse(mirroring.allows("org.example.blocked"));
+        assertTrue(mirroring.allows("org.example.chat"));
+
+        var notMirroring = new NotificationRelayPolicy(
+                true, Set.of(), NotificationRelayPolicy.ScreenOnMode.ALWAYS, true, false);
+        assertFalse(notMirroring.mirrorDnd());
+    }
 }

@@ -12,10 +12,15 @@ import android.os.Messenger;
 import android.os.RemoteException;
 import android.util.Base64;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /** Typed, signature-protected Companion IPC. Binding never starts a HAL or a new pair. */
 public final class CompanionBridgeService extends Service implements BridgeIpcDispatcher.OnDeviceStateListener,
@@ -26,10 +31,20 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     private static final String COMPANION = "dev.applewatchandroid.companion.apple_watch_companion";
     private static final int SUBSCRIBE = 1, GET_STATE = 2, COMMAND = 3;
     private static final int RESPONSE = 101, STATE = 102;
+    private static final int MAX_BULK_DIRECT_WATCH_SYNCS = 16;
+    private static final String DEFAULT_TEST_SECTION_DISPLAY_NAME = "Watch Companion";
+    private static final String DEFAULT_TEST_TITLE = "Test Notification";
+    private static final String DEFAULT_TEST_MESSAGE = "Sent from Android";
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService iconExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "watch-companion-icons");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final Map<IBinder, Client> clients = new HashMap<>();
     private Messenger endpoint;
     private NativeFaceTransferDispatcher faceTransfers;
+    private volatile boolean destroyed;
     private final Runnable sessionListener = this::publishState;
 
     private final class Client {
@@ -98,55 +113,19 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             } else if (message.what == COMMAND) {
                 String method = data.getString("method");
                 if ("setNotificationRelay".equals(method)) {
-                    if (!(data.get("value") instanceof Boolean)) throw new IllegalArgumentException("Missing forwarding value");
-                    String mode = data.getString("mode");
-                    boolean stored;
-                    if ("nowPlayingEnabled".equals(mode)) {
-                        stored = new NotificationRelaySettings(this).setNowPlayingEnabled(data.getBoolean("value"));
-                        if (stored) OperationalWatchService.refreshMedia();
-                        reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
-                        publishState();
-                        return;
-                    }
-                    if ("notificationImages".equals(mode)) {
-                        stored = new NotificationRelaySettings(this).setNotificationImages(data.getBoolean("value"));
-                        if (stored) AppleWatchNotificationListenerService.imageSettingChanged();
-                        reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
-                        publishState();
-                        return;
-                    }
-                    if ("weatherMapsCompass".equals(mode)) {
-                        stored = new NotificationRelaySettings(this).setWeatherMapsCompass(data.getBoolean("value"));
-                        if (stored) OperationalWatchService.refreshCounterparts();
-                        reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
-                        publishState();
-                        return;
-                    }
-                    if ("onlyWhenScreenOff".equals(mode)) {
-                        stored = new NotificationRelaySettings(this).updateOnlyWhenScreenOff(data.getBoolean("value"));
-                        if (stored) AppleWatchNotificationListenerService.settingsChanged();
-                    } else {
-                        String pkg = data.getString("packageName");
-                        boolean enabledValue = data.getBoolean("value");
-                        if (pkg != null) {
-                            NotificationRelaySettings.AppWatchPreferences updated =
-                                    new NotificationRelaySettings(this).updatePackage(pkg, enabledValue);
-                            stored = updated != null;
-                            if (stored) {
-                                AppleWatchNotificationListenerService.packageSettingChanged(pkg);
-                                if (!AppleWatchNotificationListenerService.relayReady()) {
-                                    sendDirectAlertLevelUpdate(pkg, updated.alertLevel());
-                                }
-                            }
-                        } else {
-                            stored = new NotificationRelaySettings(this).update(null, enabledValue);
-                            if (stored) {
-                                AppleWatchNotificationListenerService.settingsChanged();
-                            }
-                        }
-                    }
-                    reply(message.replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
-                    publishState();
+                    handleSetNotificationRelay(data, requestId, message.replyTo);
+                    return;
+                }
+                if ("listNotificationApps".equals(method)) {
+                    handleListNotificationApps(requestId, message.replyTo);
+                    return;
+                }
+                if ("getNotificationAppIcons".equals(method)) {
+                    handleGetNotificationAppIcons(data, requestId, message.replyTo);
+                    return;
+                }
+                if ("notificationDiagnostics".equals(method)) {
+                    handleNotificationDiagnostics(requestId, message.replyTo);
                     return;
                 }
                 if ("retryPendingNotifications".equals(method)) {
@@ -255,6 +234,9 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 String command;
                 UUID expectedCommandEpoch = null;
                 String nativeFaceTarget = null;
+                String testNotificationSectionId = null;
+                NotificationRelaySettings.WatchNotificationSetting persistedWatchNotifSetting = null;
+                boolean persistedWatchNotifValue = false;
                 if ("pingWatch".equals(method)) command = "PING_WATCH";
                 else if ("refreshWatchState".equals(method)) command = "REQUEST_DEVICE_ABOUT";
                 else if ("refreshFaceCollection".equals(method)) command = "REQUEST_FACE_COLLECTION";
@@ -370,31 +352,46 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             changes, System.currentTimeMillis());
                 }
                 else if ("setWatchSetting".equals(method)) {
-                    if (!(data.get("value") instanceof Boolean)) throw new IllegalArgumentException("Missing boolean setting value");
-                    command = WatchSettingsCodec.command(text(data, "setting", 64), data.getBoolean("value"));
+                    boolean settingValue = requireBooleanArg(data, "value", null);
+                    String settingName = text(data, "setting", 64);
+                    command = WatchSettingsCodec.command(settingName, settingValue);
+                    persistedWatchNotifSetting = NotificationRelaySettings.WatchNotificationSetting.fromCodecSetting(
+                            WatchSettingsCodec.Setting.valueOf(settingName));
+                    persistedWatchNotifValue = settingValue;
                 }
                 else if ("sendNotification".equals(method)) {
-                    String sectionId = text(data, "sectionId", 256);
-                    String sectionDisplayName = text(data, "sectionDisplayName", 256);
-                    String title = text(data, "title", 4096);
-                    String messageBody = text(data, "message", 16384);
+                    String sectionId = optionalText(data, "sectionId", 256, NotificationRelaySettings.COMPANION_PACKAGE);
+                    String defaultDisplayName = NotificationRelaySettings.COMPANION_PACKAGE.equals(sectionId)
+                            ? DEFAULT_TEST_SECTION_DISPLAY_NAME
+                            : AppleWatchNotificationListenerService.resolveAppDisplayName(this, sectionId);
+                    String sectionDisplayName = optionalText(data, "sectionDisplayName", 256, defaultDisplayName);
+                    String title = optionalText(data, "title", 4096, DEFAULT_TEST_TITLE);
+                    String messageBody = optionalText(data, "message", 16384, DEFAULT_TEST_MESSAGE);
                     byte[] payload = BridgeIpcDispatcher.getInstance().createBulletinPayload(
                             title, messageBody, sectionId, sectionDisplayName, true);
                     try { command = "SEND_BULLETIN:" + Base64.encodeToString(payload, Base64.NO_WRAP); }
                     finally { Arrays.fill(payload, (byte) 0); }
                     if (!OperationalCommandPolicy.isAllowed(command)) throw new IllegalArgumentException("Invalid command");
                     AppleWatchNotificationListenerService.syncTestSectionIfNeeded(this, sectionId, sectionDisplayName);
+                    testNotificationSectionId = sectionId;
                 } else {
                     reply(message.replyTo, RESPONSE, response(requestId, "UNIMPLEMENTED"));
                     return;
                 }
                 if (!OperationalCommandPolicy.isAllowed(command)) throw new IllegalArgumentException("Invalid command");
                 // This is a local queue receipt, never an application ACK or proof of applied state.
-                Bundle receipt = response(requestId,
-                        (expectedCommandEpoch == null
-                                ? OperationalWatchService.sendCommand(command, UUID.fromString(requestId))
-                                : OperationalWatchService.sendCommand(command, UUID.fromString(requestId), expectedCommandEpoch))
-                                ? "QUEUED" : "UNAVAILABLE");
+                boolean queued = expectedCommandEpoch == null
+                        ? OperationalWatchService.sendCommand(command, UUID.fromString(requestId))
+                        : OperationalWatchService.sendCommand(command, UUID.fromString(requestId), expectedCommandEpoch);
+                if (queued && testNotificationSectionId != null) {
+                    AppleWatchNotificationListenerService.recordTestNotificationQueued(testNotificationSectionId);
+                }
+                if (queued && persistedWatchNotifSetting != null) {
+                    new NotificationRelaySettings(this).setWatchNotificationSetting(
+                            persistedWatchNotifSetting, persistedWatchNotifValue);
+                    publishState();
+                }
+                Bundle receipt = response(requestId, queued ? "QUEUED" : "UNAVAILABLE");
                 if (nativeFaceTarget != null) receipt.putString("faceId", nativeFaceTarget);
                 reply(message.replyTo, RESPONSE, receipt);
             } else throw new IllegalArgumentException("Unknown request");
@@ -411,6 +408,325 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             throw new IllegalArgumentException("Missing or oversized field");
         }
         return value;
+    }
+
+    private static String optionalText(Bundle data, String key, int maxBytes, String defaultValue) {
+        if (!data.containsKey(key)) {
+            return defaultValue;
+        }
+        String value = data.getString(key);
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        if (value.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            throw new IllegalArgumentException("Oversized field");
+        }
+        return value;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean requireBooleanArg(Bundle data, String primaryKey, String fallbackKey) {
+        Object primary = data.get(primaryKey);
+        if (primary instanceof Boolean value) {
+            return value;
+        }
+        if (fallbackKey != null) {
+            Object fallback = data.get(fallbackKey);
+            if (fallback instanceof Boolean value) {
+                return value;
+            }
+        }
+        throw new IllegalArgumentException("Missing boolean value");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int requireIntArg(Bundle data, String key) {
+        Object raw = data.get(key);
+        if (raw instanceof Integer value) {
+            return value;
+        }
+        throw new IllegalArgumentException("Missing integer value");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Integer optionalIntArg(Bundle data, String key) {
+        if (!data.containsKey(key)) {
+            return null;
+        }
+        Object raw = data.get(key);
+        if (raw instanceof Integer value) {
+            return value;
+        }
+        throw new IllegalArgumentException("Invalid integer value");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Boolean optionalBooleanArg(Bundle data, String key) {
+        if (!data.containsKey(key)) {
+            return null;
+        }
+        Object raw = data.get(key);
+        if (raw instanceof Boolean value) {
+            return value;
+        }
+        throw new IllegalArgumentException("Invalid boolean value");
+    }
+
+    private void handleSetNotificationRelay(Bundle data, String requestId, Messenger replyTo) {
+        String mode = data.getString("mode");
+        NotificationRelaySettings settings = new NotificationRelaySettings(this);
+        if ("nowPlayingEnabled".equals(mode)) {
+            boolean stored = settings.setNowPlayingEnabled(requireBooleanArg(data, "value", null));
+            if (stored) OperationalWatchService.refreshMedia();
+            reply(replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+            publishState();
+            return;
+        }
+        if ("notificationImages".equals(mode)) {
+            boolean stored = settings.setNotificationImages(requireBooleanArg(data, "value", null));
+            if (stored) AppleWatchNotificationListenerService.imageSettingChanged();
+            reply(replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+            publishState();
+            return;
+        }
+        if ("weatherMapsCompass".equals(mode)) {
+            boolean stored = settings.setWeatherMapsCompass(requireBooleanArg(data, "value", null));
+            if (stored) OperationalWatchService.refreshCounterparts();
+            reply(replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+            publishState();
+            return;
+        }
+        if ("onlyWhenScreenOff".equals(mode)) {
+            boolean stored = settings.updateOnlyWhenScreenOff(requireBooleanArg(data, "value", null));
+            if (stored) AppleWatchNotificationListenerService.settingsChanged();
+            reply(replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+            publishState();
+            return;
+        }
+        if ("screenOnMode".equals(mode)) {
+            int screenOnMode = requireIntArg(data, "screenOnMode");
+            boolean stored = settings.updateScreenOnMode(screenOnMode);
+            if (stored) AppleWatchNotificationListenerService.settingsChanged();
+            reply(replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+            publishState();
+            return;
+        }
+        if ("mirrorDnd".equals(mode)) {
+            boolean enabled = requireBooleanArg(data, "enabled", "value");
+            boolean stored = settings.updateMirrorDnd(enabled);
+            if (stored) AppleWatchNotificationListenerService.settingsChanged();
+            reply(replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+            publishState();
+            return;
+        }
+        if ("watchNotificationSetting".equals(mode)) {
+            NotificationRelaySettings.WatchNotificationSetting setting =
+                    NotificationRelaySettings.WatchNotificationSetting.fromIpcName(text(data, "setting", 64));
+            boolean enabled = requireBooleanArg(data, "enabled", "value");
+            boolean stored = settings.setWatchNotificationSetting(setting, enabled);
+            if (!stored) {
+                reply(replyTo, RESPONSE, response(requestId, "REJECTED"));
+                return;
+            }
+            boolean watchQueued = false;
+            UUID readyEpoch = OperationalWatchService.readyEpoch();
+            if (readyEpoch != null) {
+                String watchCommand = WatchSettingsCodec.command(setting.codecSetting().name(), enabled);
+                if (OperationalCommandPolicy.isAllowed(watchCommand)) {
+                    watchQueued = OperationalWatchService.sendCommand(
+                            watchCommand, UUID.fromString(requestId), readyEpoch);
+                }
+            }
+            Bundle result = response(requestId, watchQueued ? "QUEUED" : "STORED");
+            result.putBoolean("stored", true);
+            result.putBoolean("watchQueued", watchQueued);
+            result.putString("setting", setting.ipcName());
+            result.putBoolean("enabled", enabled);
+            reply(replyTo, RESPONSE, result);
+            publishState();
+            return;
+        }
+        if ("appConfig".equals(mode)) {
+            String pkg = text(data, "packageName", 256);
+            Integer alertLevel = optionalIntArg(data, "alertLevel");
+            Integer grouping = optionalIntArg(data, "grouping");
+            Boolean soundEnabled = optionalBooleanArg(data, "soundEnabled");
+            NotificationRelaySettings.WatchSettingSnapshot updated =
+                    settings.setPhoneAppPreferences(pkg, alertLevel, grouping, soundEnabled);
+            if (updated == null) {
+                reply(replyTo, RESPONSE, response(requestId, "REJECTED"));
+                return;
+            }
+            boolean relayReady = AppleWatchNotificationListenerService.relayReady();
+            if (alertLevel != null || grouping != null || !relayReady) {
+                AppleWatchNotificationListenerService.packageSettingChanged(pkg);
+            } else {
+                CompanionSessionState.notificationRelayChanged();
+            }
+            if (!relayReady) {
+                sendDirectBulletinSettingsUpdate(pkg, alertLevel, grouping, soundEnabled);
+            } else if (soundEnabled != null) {
+                sendDirectBulletinSettingsUpdate(pkg, null, null, soundEnabled);
+            }
+            Bundle result = response(requestId, "STORED");
+            result.putString("packageName", pkg);
+            result.putBoolean("enabled", updated.prefs().allowsNotifications());
+            result.putInt("alertLevel", updated.prefs().alertLevel());
+            result.putInt("grouping", updated.prefs().grouping());
+            result.putBoolean("soundEnabled", updated.prefs().soundEnabled());
+            reply(replyTo, RESPONSE, result);
+            publishState();
+            return;
+        }
+        if ("bulkApps".equals(mode)) {
+            boolean enabled = requireBooleanArg(data, "enabled", "value");
+            ArrayList<String> packages = null;
+            if (data.containsKey("packages")) {
+                packages = data.getStringArrayList("packages");
+                if (packages == null || packages.size() > NotificationRelayPolicy.MAX_APPS) {
+                    throw new IllegalArgumentException("Invalid packages list");
+                }
+            }
+            List<String> changed = settings.setAllAppsEnabled(enabled, packages);
+            if (changed == null) {
+                reply(replyTo, RESPONSE, response(requestId, "REJECTED"));
+                return;
+            }
+            AppleWatchNotificationListenerService.bulkPackageSettingsChanged(changed);
+            if (!AppleWatchNotificationListenerService.relayReady()) {
+                int synced = 0;
+                int targetAlertLevel = enabled
+                        ? BulletinDistributorCodec.ALERT_LEVEL_ALL
+                        : BulletinDistributorCodec.ALERT_LEVEL_OFF;
+                for (String pkg : changed) {
+                    if (synced >= MAX_BULK_DIRECT_WATCH_SYNCS) break;
+                    int level = enabled ? settings.appPreferences(pkg).alertLevel() : targetAlertLevel;
+                    sendDirectAlertLevelUpdate(pkg, level);
+                    synced++;
+                }
+            }
+            Bundle result = response(requestId, "STORED");
+            result.putInt("updatedCount", changed.size());
+            reply(replyTo, RESPONSE, result);
+            publishState();
+            return;
+        }
+        if (mode != null) {
+            throw new IllegalArgumentException("Unknown notification relay mode");
+        }
+        boolean enabledValue = requireBooleanArg(data, "value", null);
+        String pkg = data.getString("packageName");
+        boolean stored;
+        if (pkg != null) {
+            NotificationRelaySettings.AppWatchPreferences updated = settings.updatePackage(pkg, enabledValue);
+            stored = updated != null;
+            if (stored) {
+                AppleWatchNotificationListenerService.packageSettingChanged(pkg);
+                if (!AppleWatchNotificationListenerService.relayReady()) {
+                    sendDirectAlertLevelUpdate(pkg, updated.alertLevel());
+                }
+            }
+        } else {
+            stored = settings.update(null, enabledValue);
+            if (stored) {
+                AppleWatchNotificationListenerService.settingsChanged();
+            }
+        }
+        reply(replyTo, RESPONSE, response(requestId, stored ? "STORED" : "REJECTED"));
+        publishState();
+    }
+
+    private void handleListNotificationApps(String requestId, Messenger replyTo) {
+        NotificationRelaySettings.AppCatalogSnapshot catalog =
+                new NotificationRelaySettings(this).loadAppCatalog();
+        ArrayList<Bundle> rows = new ArrayList<>(catalog.apps().size());
+        for (NotificationRelaySettings.AppCatalogEntry entry : catalog.apps()) {
+            Bundle row = new Bundle();
+            row.putString("packageName", entry.packageName());
+            row.putString("label", entry.label());
+            row.putString("name", entry.label());
+            row.putBoolean("enabled", entry.enabled());
+            row.putBoolean("observed", entry.observed());
+            row.putInt("alertLevel", entry.prefs().alertLevel());
+            row.putInt("grouping", entry.prefs().grouping());
+            row.putBoolean("soundEnabled", entry.prefs().soundEnabled());
+            rows.add(row);
+        }
+        Bundle result = response(requestId, "OK");
+        result.putParcelableArrayList("apps", rows);
+        result.putLong("catalogRevision", catalog.catalogRevision());
+        result.putInt("blockedCount", catalog.blockedCount());
+        result.putInt("quietCount", catalog.quietCount());
+        reply(replyTo, RESPONSE, result);
+    }
+
+    private void handleGetNotificationAppIcons(Bundle data, String requestId, Messenger replyTo) {
+        ArrayList<String> requested = data.getStringArrayList("packages");
+        if (requested == null || requested.size() > NotificationRelayPolicy.MAX_APPS) {
+            throw new IllegalArgumentException("Invalid packages list");
+        }
+        NotificationRelaySettings.IconBatchSelection selection =
+                NotificationRelaySettings.selectIconBatchPackages(requested);
+        List<String> batch = selection.packages();
+        int requestedCount = requested.size();
+        boolean capped = selection.capped();
+        if (destroyed || iconExecutor.isShutdown()) {
+            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
+            return;
+        }
+        var appContext = getApplicationContext();
+        try {
+            iconExecutor.execute(() -> {
+                try {
+                    Map<String, byte[]> rendered = NotificationRelaySettings.collectCompanionIcons(
+                            batch, pkg -> WatchAppIconRenderer.shared().renderCompanionIcon(appContext, pkg));
+                    Bundle icons = new Bundle();
+                    for (Map.Entry<String, byte[]> entry : rendered.entrySet()) {
+                        icons.putByteArray(entry.getKey(), entry.getValue());
+                    }
+                    Bundle result = response(requestId, "OK");
+                    result.putBundle("icons", icons);
+                    result.putInt("requestedCount", requestedCount);
+                    result.putInt("returnedCount", icons.size());
+                    result.putBoolean("capped", capped);
+                    main.post(() -> {
+                        if (!destroyed) {
+                            reply(replyTo, RESPONSE, result);
+                        }
+                    });
+                } catch (RuntimeException failed) {
+                    main.post(() -> {
+                        if (!destroyed) {
+                            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
+                        }
+                    });
+                }
+            });
+        } catch (RejectedExecutionException unavailable) {
+            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
+        }
+    }
+
+    private void handleNotificationDiagnostics(String requestId, Messenger replyTo) {
+        List<NotificationDeliveryDiagnostics.Entry> snapshot =
+                AppleWatchNotificationListenerService.diagnosticsSnapshot();
+        ArrayList<Bundle> rows = new ArrayList<>(snapshot.size());
+        for (NotificationDeliveryDiagnostics.Entry entry : snapshot) {
+            Bundle row = new Bundle();
+            row.putLong("timestampMs", entry.timestampMs());
+            row.putString("sectionId", entry.sectionId());
+            row.putString("kind", entry.kind().name());
+            row.putString("detailCode", entry.detailCode());
+            rows.add(row);
+        }
+        Bundle result = response(requestId, "OK");
+        result.putParcelableArrayList("entries", rows);
+        result.putLong("lastLightsObservedMs", AppleWatchNotificationListenerService.lastLightsObservedMs());
+        Boolean lastPlayed = AppleWatchNotificationListenerService.lastLightsPlayed();
+        if (lastPlayed != null) {
+            result.putBoolean("lastLightsPlayed", lastPlayed);
+        }
+        reply(replyTo, RESPONSE, result);
     }
 
     private void handleSaveWifiCredentials(Bundle data, String requestId, Messenger replyTo) {
@@ -828,19 +1144,62 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     }
 
     private void sendDirectAlertLevelUpdate(String packageName, int alertLevel) {
+        sendDirectBulletinSettingsUpdate(packageName, alertLevel, null, null);
+    }
+
+    private void sendDirectBulletinSettingsUpdate(
+            String packageName,
+            Integer alertLevel,
+            Integer grouping,
+            Boolean soundEnabled) {
         UUID readyEpoch = OperationalWatchService.modernReadyEpoch();
         if (readyEpoch == null || !NotificationRelaySettings.isValidExternalPackageSectionId(packageName, getPackageName())) {
             return;
         }
-        byte[] encoded = null;
-        try {
-            encoded = new BulletinDistributorCodec.SetNotificationsAlertLevelRequest(alertLevel, packageName, true).encode();
-            String command = BulletinDistributorCodec.formatSettingsCommand(
-                    BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_ALERT_LEVEL, encoded);
+        if (alertLevel != null) {
+            byte[] encoded = null;
+            try {
+                encoded = new BulletinDistributorCodec.SetNotificationsAlertLevelRequest(
+                        alertLevel, packageName, true).encode();
+                sendEncodedBulletinSetting(
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_ALERT_LEVEL, encoded, readyEpoch);
+            } catch (IllegalArgumentException ignored) {
+            } finally {
+                if (encoded != null) Arrays.fill(encoded, (byte) 0);
+            }
+        }
+        if (grouping != null) {
+            byte[] encoded = null;
+            try {
+                encoded = new BulletinDistributorCodec.SetNotificationsGroupingRequest(
+                        grouping, packageName).encode();
+                sendEncodedBulletinSetting(
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_GROUPING, encoded, readyEpoch);
+            } catch (IllegalArgumentException ignored) {
+            } finally {
+                if (encoded != null) Arrays.fill(encoded, (byte) 0);
+            }
+        }
+        if (soundEnabled != null) {
+            byte[] encoded = null;
+            try {
+                int sound = soundEnabled
+                        ? BulletinDistributorCodec.SOUND_ON
+                        : BulletinDistributorCodec.SOUND_OFF;
+                encoded = new BulletinDistributorCodec.SetNotificationsSoundRequest(sound, packageName).encode();
+                sendEncodedBulletinSetting(
+                        BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_SOUND, encoded, readyEpoch);
+            } catch (IllegalArgumentException ignored) {
+            } finally {
+                if (encoded != null) Arrays.fill(encoded, (byte) 0);
+            }
+        }
+    }
+
+    private static void sendEncodedBulletinSetting(int protobufType, byte[] encoded, UUID readyEpoch) {
+        String command = BulletinDistributorCodec.formatSettingsCommand(protobufType, encoded);
+        if (OperationalCommandPolicy.isAllowed(command)) {
             OperationalWatchService.sendCommand(command, UUID.randomUUID(), readyEpoch);
-        } catch (IllegalArgumentException ignored) {
-        } finally {
-            if (encoded != null) Arrays.fill(encoded, (byte) 0);
         }
     }
 
@@ -870,6 +1229,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     }
 
     @Override public void onDestroy() {
+        destroyed = true;
+        iconExecutor.shutdownNow();
         faceTransfers.close();
         CompanionSessionState.remove(sessionListener);
         BridgeIpcDispatcher.getInstance().removeStateListener(this);

@@ -114,6 +114,7 @@ final class BridgeIdentityStore {
         }
         AppleWatchNotificationListenerService.onUnpaired();
         NotificationMirrorStore.purgeAll(context);
+        new NotificationRelaySettings(context).clearWatchNotificationSettings();
         if (!removed) return false;
         AndroidWatchUnlockAgent.enabled(context, false);
         if (unlockPair != null && !unlockPair.isEmpty()) {

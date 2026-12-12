@@ -696,4 +696,69 @@ public final class NotificationExtractionAndLifecycleTest {
         assertTrue("Summary in different group must remain current", gens.isCurrent("sum-other-group", sumOtherGroupGen));
         assertTrue("Summary in different package must remain current", gens.isCurrent("sum-other-pkg", sumOtherPkgGen));
     }
+
+    // --- Phase 4: Mirror Android Do Not Disturb (mirrorDnd) across all INTERRUPTION_FILTER_* ---
+
+    @Test
+    public void mirrorDndMatrixHandlesAllInterruptionFiltersAlarmCategoryAndPriorityMatches() {
+        // When mirrorDnd is false, Android DND NEVER forces quiet delivery.
+        for (int filter : new int[]{
+                NotificationRelayHelpers.INTERRUPTION_FILTER_NONE,
+                NotificationRelayHelpers.INTERRUPTION_FILTER_ALARMS,
+                NotificationRelayHelpers.INTERRUPTION_FILTER_PRIORITY,
+                NotificationRelayHelpers.INTERRUPTION_FILTER_ALL,
+                NotificationRelayHelpers.INTERRUPTION_FILTER_UNKNOWN}) {
+            assertFalse(NotificationRelayHelpers.isQuietByDnd(false, filter, false, "msg"));
+            assertFalse(NotificationRelayHelpers.isQuietByDnd(false, filter, false, "alarm"));
+        }
+
+        // INTERRUPTION_FILTER_NONE (Total Silence): always quiet, even for alarms or matching priority.
+        assertTrue(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_NONE, true, "msg"));
+        assertTrue(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_NONE, true, "alarm"));
+
+        // INTERRUPTION_FILTER_ALARMS: quiet for everything except CATEGORY_ALARM ("alarm").
+        assertFalse(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_ALARMS, false, "alarm"));
+        assertTrue(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_ALARMS, true, "msg"));
+        assertTrue(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_ALARMS, true, "call"));
+        assertTrue(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_ALARMS, true, null));
+
+        // INTERRUPTION_FILTER_PRIORITY: quiet ONLY when matchesInterruptionFilter is false.
+        assertTrue(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_PRIORITY, false, "msg"));
+        assertFalse(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_PRIORITY, true, "msg"));
+        assertFalse(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_PRIORITY, null, "msg"));
+
+        // INTERRUPTION_FILTER_ALL and INTERRUPTION_FILTER_UNKNOWN: normal alerting.
+        assertFalse(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_ALL, false, "msg"));
+        assertFalse(NotificationRelayHelpers.isQuietByDnd(
+                true, NotificationRelayHelpers.INTERRUPTION_FILTER_UNKNOWN, false, "msg"));
+
+        // Integration with resolveAlerting(..., dndQuiet, ...).
+        var defaults = NotificationRelaySettings.AppWatchPreferences.DEFAULT;
+        var quietDecision = NotificationRelayHelpers.resolveAlerting(
+                false, false, false, true, defaults, false, false, false);
+        assertFalse(quietDecision.shouldPlayLightsAndSirens());
+        assertFalse(quietDecision.includesSound());
+        assertFalse(quietDecision.turnsOnDisplay());
+        assertEquals(BulletinDistributorCodec.INTERRUPTION_LEVEL_PASSIVE, quietDecision.interruptionLevel());
+        assertFalse(quietDecision.suppressDelayForForwardedBulletins());
+        assertEquals(BulletinDistributorCodec.UPDATE_TYPE_ADD, quietDecision.updateType());
+
+        var alarmAllowedDecision = NotificationRelayHelpers.resolveAlerting(
+                false, false, false, false, defaults, false, false, true);
+        assertTrue(alarmAllowedDecision.shouldPlayLightsAndSirens());
+        assertTrue(alarmAllowedDecision.includesSound());
+        assertTrue(alarmAllowedDecision.turnsOnDisplay());
+        assertEquals(BulletinDistributorCodec.INTERRUPTION_LEVEL_TIME_SENSITIVE, alarmAllowedDecision.interruptionLevel());
+        assertTrue(alarmAllowedDecision.suppressDelayForForwardedBulletins());
+    }
 }

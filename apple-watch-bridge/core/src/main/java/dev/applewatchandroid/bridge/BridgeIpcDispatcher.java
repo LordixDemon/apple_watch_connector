@@ -146,7 +146,7 @@ public final class BridgeIpcDispatcher {
         applicationListeners.remove(listener);
     }
     public void dispatchApplicationMessage(BridgeApplicationEventCodec.Event event) {
-        if (IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(event.topic)
+        if (PairedSyncCodec.isService(event.topic)
                 && event.protobufType == 0 && !event.response && isConnected) {
             byte[] payload = event.payload();
             try {

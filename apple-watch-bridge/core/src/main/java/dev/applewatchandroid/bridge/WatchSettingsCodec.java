@@ -12,7 +12,11 @@ final class WatchSettingsCodec {
     enum Setting {
         RIGHT_WRIST("com.apple.nano", "wornOnRightArm", true),
         INVERT_SCREEN("com.apple.nano", "invertUI", true),
-        TIME_24_HOUR(".GlobalPreferences", "AppleICUForce24HourTime", false);
+        TIME_24_HOUR(".GlobalPreferences", "AppleICUForce24HourTime", false),
+        NOTIFICATION_INDICATOR("com.apple.NanoTimeKit", "notificationsIndicatorEnabled", true),
+        NOTIFICATION_SHOW_PREVIEWS("com.apple.Carousel", "NotificationShowPreviews", true),
+        NOTIFICATION_PRIVACY("com.apple.Carousel", "NotificationPrivacy", true),
+        COVER_TO_MUTE("com.apple.Carousel", "CSLCoverToMute", true);
 
         final String domain;
         final String key;
@@ -30,6 +34,22 @@ final class WatchSettingsCodec {
 
     static String command(String setting, boolean value) {
         return COMMAND_PREFIX + Setting.valueOf(setting).name() + ":" + value;
+    }
+
+    /**
+     * Converts a Watch NPS {@code sourceTimestamp} (seconds since Apple reference epoch
+     * {@code 2001-01-01T00:00:00Z}) to Unix epoch milliseconds. Non-finite, non-positive, or
+     * overflowing values fail closed to {@code 0L} so newer local phone writes retain precedence.
+     */
+    static long sourceTimestampToUnixMs(double sourceTimestamp) {
+        if (!Double.isFinite(sourceTimestamp) || sourceTimestamp <= 0.0) {
+            return 0L;
+        }
+        double unixMillis = (sourceTimestamp + APPLE_EPOCH_UNIX_SECONDS) * 1000.0;
+        if (!Double.isFinite(unixMillis) || unixMillis <= 0.0 || unixMillis >= (double) Long.MAX_VALUE) {
+            return 0L;
+        }
+        return Math.round(unixMillis);
     }
 
     static Change parseCommand(String command) {

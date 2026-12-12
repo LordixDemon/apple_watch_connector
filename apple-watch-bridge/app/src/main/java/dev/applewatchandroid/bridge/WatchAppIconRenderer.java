@@ -29,7 +29,12 @@ final class WatchAppIconRenderer {
     static final int[] STEP_DOWN_SIZES = {258, 234, 216, 192, 160, 144, 112, 88, 66, 58, 48, 36};
     static final int MAX_TOTAL_ICON_BYTES = BulletinDistributorCodec.SetSectionInfoRequest.MAX_BYTES - 8_192;
     static final int MAX_CACHE_ENTRIES = 48;
+    static final int COMPANION_ICON_SIZE_PX = 64;
+    static final int COMPANION_ICON_MAX_BYTES = 8_192;
+    static final int[] COMPANION_ICON_STEP_DOWN_SIZES = {COMPANION_ICON_SIZE_PX, 48, 36, 28, 24};
+    static final int COMPANION_ICON_CACHE_MAX_ENTRIES = 128;
     private static final int OPAQUE_ALPHA_THRESHOLD = 250;
+    private static final byte[] EMPTY_ICON_SENTINEL = new byte[0];
 
     record RenderedIcon(BulletinDistributorCodec.SectionIcon icon, String iconHash) { }
 
@@ -39,6 +44,7 @@ final class WatchAppIconRenderer {
     }
 
     private record CacheKey(String packageName, String profileId, String versionKey) { }
+    private record CompanionCacheKey(String packageName, String versionKey) { }
 
     private static final WatchAppIconRenderer SHARED = new WatchAppIconRenderer();
 
@@ -51,6 +57,13 @@ final class WatchAppIconRenderer {
         @Override
         protected boolean removeEldestEntry(Map.Entry<CacheKey, RenderedIcon> eldest) {
             return size() > MAX_CACHE_ENTRIES;
+        }
+    };
+    private final Object companionCacheLock = new Object();
+    private final LinkedHashMap<CompanionCacheKey, byte[]> companionCache = new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<CompanionCacheKey, byte[]> eldest) {
+            return size() > COMPANION_ICON_CACHE_MAX_ENTRIES;
         }
     };
 
@@ -111,9 +124,77 @@ final class WatchAppIconRenderer {
         return renderForPackage(context, context.getPackageName(), watchProductType);
     }
 
+    /**
+     * Renders a crisp 64x64 PNG app icon bounded to {@link #COMPANION_ICON_MAX_BYTES} (8 KiB) for
+     * Binder-safe Companion UI transfer, backed by a version-keyed bounded LRU cache.
+     */
+    byte[] renderCompanionIcon(Context context, String packageName) {
+        if (context == null || !NotificationRelayPolicy.validPackage(packageName)) {
+            return null;
+        }
+        PackageManager pm = context.getPackageManager();
+        if (pm == null) {
+            return null;
+        }
+        String versionKey;
+        try {
+            PackageInfo info = pm.getPackageInfo(packageName, 0);
+            versionKey = info.lastUpdateTime + ":" + info.getLongVersionCode();
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return null;
+        }
+        CompanionCacheKey key = new CompanionCacheKey(packageName, versionKey);
+        synchronized (companionCacheLock) {
+            byte[] cached = companionCache.get(key);
+            if (cached != null) {
+                return cached == EMPTY_ICON_SENTINEL ? null : cached.clone();
+            }
+        }
+        Drawable drawable;
+        try {
+            Drawable loaded = pm.getApplicationIcon(packageName);
+            if (loaded == null) {
+                synchronized (companionCacheLock) {
+                    companionCache.put(key, EMPTY_ICON_SENTINEL);
+                }
+                return null;
+            }
+            Drawable mutated = loaded.mutate();
+            drawable = mutated != null ? mutated : loaded;
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
+            return null;
+        }
+        byte[] fitted = fitCompanionIconPng(size -> encodeDrawablePng(drawable, size));
+        synchronized (companionCacheLock) {
+            companionCache.put(key, fitted == null ? EMPTY_ICON_SENTINEL : fitted.clone());
+        }
+        return fitted;
+    }
+
+    /**
+     * Fits a Companion UI app icon PNG starting at {@link #COMPANION_ICON_SIZE_PX} (64px) and
+     * stepping down until the PNG is {@code <=} {@link #COMPANION_ICON_MAX_BYTES} (8 KiB).
+     * Returns {@code null} fail-closed if no stepped-down size fits.
+     */
+    static byte[] fitCompanionIconPng(VariantPngEncoder encoder) {
+        if (encoder == null) {
+            return null;
+        }
+        for (int size : COMPANION_ICON_STEP_DOWN_SIZES) {
+            byte[] png = encoder.encode(size);
+            if (png != null && png.length >= 1 && png.length <= COMPANION_ICON_MAX_BYTES) {
+                return png;
+            }
+        }
+        return null;
+    }
+
     void clearCache() {
         synchronized (cacheLock) {
             cache.clear();
+        }
+        synchronized (companionCacheLock) {
+            companionCache.clear();
         }
     }
 

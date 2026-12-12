@@ -85,6 +85,37 @@ public final class OperationalWatchService extends Service implements Operationa
     private volatile String sessionPairing;
     private volatile String sessionProductType;
     private NotificationRelaySettings notificationSettings;
+    private final java.util.EnumMap<WatchSettingsCodec.Setting, Double> appliedWatchSettingTimestamps =
+            new java.util.EnumMap<>(WatchSettingsCodec.Setting.class);
+
+    private final BridgeIpcDispatcher.OnWatchSettingsListener watchSettingsListener = () -> {
+        NotificationRelaySettings settings = notificationSettings;
+        if (settings == null) return;
+        boolean changed = false;
+        java.util.Map<WatchSettingsCodec.Setting, WatchSettingsObservation.Value> observed =
+                BridgeIpcDispatcher.getInstance().watchSettings();
+        synchronized (appliedWatchSettingTimestamps) {
+            for (var entry : observed.entrySet()) {
+                NotificationRelaySettings.WatchNotificationSetting notifSetting =
+                        NotificationRelaySettings.WatchNotificationSetting.fromCodecSetting(entry.getKey());
+                if (notifSetting == null) continue;
+                WatchSettingsObservation.Value value = entry.getValue();
+                if (value == null || value.value() == null) continue;
+                double sourceTimestamp = value.sourceTimestamp();
+                if (Double.isFinite(sourceTimestamp)) {
+                    Double prevTs = appliedWatchSettingTimestamps.get(entry.getKey());
+                    if (prevTs != null && sourceTimestamp <= prevTs) continue;
+                    appliedWatchSettingTimestamps.put(entry.getKey(), sourceTimestamp);
+                }
+                if (settings.applyObservedWatchNotificationSetting(notifSetting, value)) {
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            CompanionBridgeService.notifyStateChanged();
+        }
+    };
 
     private final BridgeIpcDispatcher.OnNotificationSettingsListener notificationSettingsListener =
             new BridgeIpcDispatcher.OnNotificationSettingsListener() {
@@ -440,6 +471,7 @@ public final class OperationalWatchService extends Service implements Operationa
         identityStore = new BridgeIdentityStore(this, this::log);
         notificationSettings = new NotificationRelaySettings(this);
         BridgeIpcDispatcher.getInstance().addNotificationSettingsListener(notificationSettingsListener);
+        BridgeIpcDispatcher.getInstance().addWatchSettingsListener(watchSettingsListener);
         nowPlaying = new AndroidNowPlaying(this);
         health = new OperationalHealthController(this);
         sms = new AndroidSmsSync(this);
@@ -529,7 +561,14 @@ public final class OperationalWatchService extends Service implements Operationa
     }
 
     private void publishState(String state, boolean ready) {
-        if (!ready) { health.disconnect();transportEpoch = null; CompanionSessionState.softwareUpdate(null); }
+        if (!ready) {
+            health.disconnect();
+            transportEpoch = null;
+            CompanionSessionState.softwareUpdate(null);
+            synchronized (appliedWatchSettingTimestamps) {
+                appliedWatchSettingTimestamps.clear();
+            }
+        }
         connected = ready;
         if (nowPlaying != null) refreshMedia();
         AppleWatchNotificationListenerService.transportState(ready && supportsModernServices ? transportEpoch : null);
@@ -1057,6 +1096,10 @@ public final class OperationalWatchService extends Service implements Operationa
         // explicit owner/notification stops already cleared it before onDestroy().
         requestStop("service destroyed", false);
         BridgeIpcDispatcher.getInstance().removeNotificationSettingsListener(notificationSettingsListener);
+        BridgeIpcDispatcher.getInstance().removeWatchSettingsListener(watchSettingsListener);
+        synchronized (appliedWatchSettingTimestamps) {
+            appliedWatchSettingTimestamps.clear();
+        }
         sessionProductType = null;
         try { unregisterReceiver(commandReceiver); } catch (IllegalArgumentException ignored) { }
         main.removeCallbacks(reconnect);

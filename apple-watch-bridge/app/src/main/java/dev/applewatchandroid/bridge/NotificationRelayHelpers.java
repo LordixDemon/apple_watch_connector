@@ -42,6 +42,13 @@ final class NotificationRelayHelpers {
     static final long[] RETRY_BACKOFF_MS = {2_000L, 5_000L, 15_000L, 30_000L};
     static final int MAX_ATTEMPTS_PER_EPOCH = RETRY_BACKOFF_MS.length;
 
+    // Pure-Java equivalents of NotificationListenerService.INTERRUPTION_FILTER_* for JVM testing.
+    static final int INTERRUPTION_FILTER_UNKNOWN = 0;
+    static final int INTERRUPTION_FILTER_ALL = 1;
+    static final int INTERRUPTION_FILTER_PRIORITY = 2;
+    static final int INTERRUPTION_FILTER_NONE = 3;
+    static final int INTERRUPTION_FILTER_ALARMS = 4;
+
     private static final int FINGERPRINT_VERSION = 4;
 
     private NotificationRelayHelpers() {
@@ -491,6 +498,34 @@ final class NotificationRelayHelpers {
     }
 
     /**
+     * Resolves whether Android Do Not Disturb should downgrade a mirrored notification to quiet
+     * (passive) delivery on Watch when {@code mirrorDnd} is enabled.
+     *
+     * <ul>
+     *   <li>{@link #INTERRUPTION_FILTER_NONE} (Total Silence): always quiet.</li>
+     *   <li>{@link #INTERRUPTION_FILTER_ALARMS}: quiet unless {@code category} is {@code "alarm"}.</li>
+     *   <li>{@link #INTERRUPTION_FILTER_PRIORITY}: quiet when {@code matchesInterruptionFilter} is {@code false}.</li>
+     *   <li>{@link #INTERRUPTION_FILTER_ALL} / {@link #INTERRUPTION_FILTER_UNKNOWN}: normal alerting.</li>
+     * </ul>
+     */
+    static boolean isQuietByDnd(
+            boolean mirrorDnd,
+            int interruptionFilter,
+            Boolean matchesInterruptionFilter,
+            String category) {
+        if (!mirrorDnd) {
+            return false;
+        }
+        return switch (interruptionFilter) {
+            case INTERRUPTION_FILTER_NONE -> true;
+            case INTERRUPTION_FILTER_ALARMS -> !"alarm".equals(category);
+            case INTERRUPTION_FILTER_PRIORITY -> Boolean.FALSE.equals(matchesInterruptionFilter);
+            case INTERRUPTION_FILTER_ALL, INTERRUPTION_FILTER_UNKNOWN -> false;
+            default -> false;
+        };
+    }
+
+    /**
      * Resolves {@code shouldPlayLightsAndSirens}, {@code includesSound}, {@code turnsOnDisplay},
      * {@code interruptionLevel}, {@code suppressDelayForForwardedBulletins}, and {@code updateType}
      * honoring Bug #7 ({@code deliveredToWatch}), per-app {@link NotificationRelaySettings.AppWatchPreferences},
@@ -504,6 +539,29 @@ final class NotificationRelayHelpers {
             boolean onlyAlertOnce,
             boolean deliveredToWatch,
             boolean timeSensitive) {
+        return resolveAlerting(
+                reconcilingSnapshot,
+                silentRanking,
+                phoneUnlockedQuiet,
+                false,
+                appPrefs,
+                onlyAlertOnce,
+                deliveredToWatch,
+                timeSensitive);
+    }
+
+    /**
+     * Resolves alerting parameters including optional Android Do Not Disturb mirroring ({@code dndQuiet}).
+     */
+    static AlertingDecision resolveAlerting(
+            boolean reconcilingSnapshot,
+            boolean silentRanking,
+            boolean phoneUnlockedQuiet,
+            boolean dndQuiet,
+            NotificationRelaySettings.AppWatchPreferences appPrefs,
+            boolean onlyAlertOnce,
+            boolean deliveredToWatch,
+            boolean timeSensitive) {
         int updateType = deliveredToWatch
                 ? BulletinDistributorCodec.UPDATE_TYPE_MODIFY
                 : BulletinDistributorCodec.UPDATE_TYPE_ADD;
@@ -512,6 +570,7 @@ final class NotificationRelayHelpers {
         boolean mutedByOnlyAlertOnce = onlyAlertOnce && deliveredToWatch;
         boolean quiet = reconcilingSnapshot
                 || silentRanking
+                || dndQuiet
                 || safePrefs.deliverQuietly()
                 || phoneUnlockedQuiet
                 || mutedByOnlyAlertOnce;

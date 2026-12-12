@@ -10,33 +10,135 @@ import android.content.pm.ResolveInfo;
 import android.os.Bundle;
 import android.os.SystemClock;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /** Persistent phone-side forwarding policy, per-app Watch notification preferences, and content-free Companion projection. */
 final class NotificationRelaySettings {
     static final String COMPANION_PACKAGE = "dev.applewatchandroid.companion.apple_watch_companion";
+    static final int MAX_ICON_BATCH_PACKAGES = 32;
     private static final String KEY_ALERT_LEVEL_PREFIX = "alert_level.";
     private static final String KEY_GROUPING_PREFIX = "grouping.";
     private static final String KEY_SOUND_PREFIX = "sound.";
     private static final String KEY_CUSTOMIZED_APPS = "customized_apps";
     private static final String KEY_SCREEN_ON_MODE = "screen_on_mode";
+    private static final String KEY_MIRROR_DND = "mirror_dnd";
+    private static final String KEY_WATCH_NOTIF_PHONE_WRITE_MS_PREFIX = "watch_notif_phone_write_ms.";
     private static final long APP_CACHE_TTL_MS = 60_000L;
     private static final String MISSING_LABEL = "";
     private static final Object PREFS_LOCK = new Object();
     private static final Object APP_CACHE_LOCK = new Object();
     private static long mutationSeq = 0L;
+    private static long catalogRevision = 1L;
     private static long lastGlobalPhoneMutationSeq = 0L;
     private static final Map<String, Long> lastPackagePhoneMutationSeq = new HashMap<>();
     private static Map<String, String> cachedLauncherApps = Collections.emptyMap();
     private static final Map<String, String> cachedPackageLabels = new HashMap<>();
     private static long launcherCacheUpdatedAtMs = -APP_CACHE_TTL_MS;
+
+    /**
+     * Binary-verified native watchOS notification settings synced via {@code NanoPreferencesSync}
+     * ({@code SET_WATCH_SETTING:}) and persisted locally for Companion UI projection.
+     */
+    enum WatchNotificationSetting {
+        NOTIFICATION_INDICATOR(
+                "notificationIndicator",
+                "watch_notif_indicator",
+                "watchNotificationIndicator",
+                WatchSettingsCodec.Setting.NOTIFICATION_INDICATOR,
+                true),
+        SHOW_SUMMARY_WHEN_LOCKED(
+                "showSummaryWhenLocked",
+                "watch_notif_show_summary_when_locked",
+                "watchShowSummaryWhenLocked",
+                WatchSettingsCodec.Setting.NOTIFICATION_SHOW_PREVIEWS,
+                true),
+        TAP_TO_SHOW_FULL_NOTIFICATION(
+                "tapToShowFullNotification",
+                "watch_notif_tap_to_show_full",
+                "watchTapToShowFullNotification",
+                WatchSettingsCodec.Setting.NOTIFICATION_PRIVACY,
+                false),
+        COVER_TO_MUTE(
+                "coverToMute",
+                "watch_notif_cover_to_mute",
+                "watchCoverToMute",
+                WatchSettingsCodec.Setting.COVER_TO_MUTE,
+                true);
+
+        private final String ipcName;
+        private final String prefKey;
+        private final String stateKey;
+        private final WatchSettingsCodec.Setting codecSetting;
+        private final boolean defaultValue;
+
+        WatchNotificationSetting(
+                String ipcName,
+                String prefKey,
+                String stateKey,
+                WatchSettingsCodec.Setting codecSetting,
+                boolean defaultValue) {
+            this.ipcName = ipcName;
+            this.prefKey = prefKey;
+            this.stateKey = stateKey;
+            this.codecSetting = codecSetting;
+            this.defaultValue = defaultValue;
+        }
+
+        String ipcName() { return ipcName; }
+        String prefKey() { return prefKey; }
+        String stateKey() { return stateKey; }
+        WatchSettingsCodec.Setting codecSetting() { return codecSetting; }
+        boolean defaultValue() { return defaultValue; }
+
+        static WatchNotificationSetting fromIpcName(String name) {
+            if (name == null) {
+                throw new IllegalArgumentException("Missing Watch notification setting");
+            }
+            for (WatchNotificationSetting value : values()) {
+                if (value.ipcName.equals(name)) {
+                    return value;
+                }
+            }
+            throw new IllegalArgumentException("Unknown Watch notification setting");
+        }
+
+        static WatchNotificationSetting fromCodecSetting(WatchSettingsCodec.Setting setting) {
+            if (setting == null) {
+                return null;
+            }
+            for (WatchNotificationSetting value : values()) {
+                if (value.codecSetting == setting) {
+                    return value;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Immutable per-app catalog row used by both {@code listNotificationApps} and {@code appendState}. */
+    record AppCatalogEntry(
+            String packageName,
+            String label,
+            boolean enabled,
+            boolean observed,
+            AppWatchPreferences prefs) { }
+
+    /** Atomic snapshot of the app catalog, revision counter, and summary counts. */
+    record AppCatalogSnapshot(
+            List<AppCatalogEntry> apps,
+            long catalogRevision,
+            int blockedCount,
+            int quietCount) { }
 
     /** Immutable committed snapshot of per-app Watch settings and phone forwarding permission. */
     record WatchSettingSnapshot(AppWatchPreferences prefs, boolean phoneAllows, long mutationSeq) {
@@ -125,7 +227,119 @@ final class NotificationRelaySettings {
                 preferences.getBoolean("enabled", true),
                 new HashSet<>(preferences.getStringSet("blocked", Set.of())),
                 screenOnModeLocked(),
-                preferences.getBoolean("notificationImages", true));
+                preferences.getBoolean("notificationImages", true),
+                preferences.getBoolean(KEY_MIRROR_DND, false));
+    }
+
+    boolean mirrorDnd() {
+        synchronized (PREFS_LOCK) {
+            return preferences.getBoolean(KEY_MIRROR_DND, false);
+        }
+    }
+
+    boolean updateMirrorDnd(boolean enabled) {
+        synchronized (PREFS_LOCK) {
+            return preferences.edit().putBoolean(KEY_MIRROR_DND, enabled).commit();
+        }
+    }
+
+    boolean watchNotificationSetting(WatchNotificationSetting setting) {
+        if (setting == null) {
+            throw new IllegalArgumentException("Missing Watch notification setting");
+        }
+        synchronized (PREFS_LOCK) {
+            return preferences.getBoolean(setting.prefKey(), setting.defaultValue());
+        }
+    }
+
+    boolean setWatchNotificationSetting(WatchNotificationSetting setting, boolean enabled) {
+        return setWatchNotificationSetting(setting, enabled, System.currentTimeMillis());
+    }
+
+    boolean setWatchNotificationSetting(WatchNotificationSetting setting, boolean enabled, long nowMs) {
+        if (setting == null) {
+            throw new IllegalArgumentException("Missing Watch notification setting");
+        }
+        synchronized (PREFS_LOCK) {
+            long writeMs = Math.max(0L, nowMs);
+            return preferences.edit()
+                    .putBoolean(setting.prefKey(), enabled)
+                    .putLong(KEY_WATCH_NOTIF_PHONE_WRITE_MS_PREFIX + setting.prefKey(), writeMs)
+                    .commit();
+        }
+    }
+
+    /**
+     * Applies an inbound Watch-observed setting change only if the Watch's source timestamp is at
+     * or after the most recent local phone write for that setting, preventing stale Watch snapshots
+     * arriving at a later local wall-clock time from reverting newer user toggles.
+     */
+    boolean applyObservedWatchNotificationSetting(
+            WatchNotificationSetting setting,
+            WatchSettingsObservation.Value observed) {
+        if (setting == null || observed == null || observed.value() == null) {
+            return false;
+        }
+        return applyObservedWatchNotificationSetting(
+                setting,
+                observed.value(),
+                WatchSettingsCodec.sourceTimestampToUnixMs(observed.sourceTimestamp()));
+    }
+
+    boolean applyObservedWatchNotificationSetting(
+            WatchNotificationSetting setting,
+            boolean enabled,
+            long sourceTimestampMs) {
+        if (setting == null) {
+            return false;
+        }
+        synchronized (PREFS_LOCK) {
+            long lastPhoneWriteMs = preferences.getLong(
+                    KEY_WATCH_NOTIF_PHONE_WRITE_MS_PREFIX + setting.prefKey(), 0L);
+            if (sourceTimestampMs < lastPhoneWriteMs) {
+                return false;
+            }
+            boolean current = preferences.getBoolean(setting.prefKey(), setting.defaultValue());
+            if (current == enabled && preferences.contains(setting.prefKey())) {
+                return false;
+            }
+            return preferences.edit().putBoolean(setting.prefKey(), enabled).commit();
+        }
+    }
+
+    /**
+     * Clears Watch-scoped notification settings ({@code watch_notif_*}) and their phone-write
+     * conflict timestamps upon unpair so state from a previous Watch cannot leak across pairings,
+     * while preserving phone-local relay rules and per-app preferences.
+     */
+    boolean clearWatchNotificationSettings() {
+        synchronized (PREFS_LOCK) {
+            var edit = preferences.edit();
+            boolean hadAny = false;
+            for (WatchNotificationSetting setting : WatchNotificationSetting.values()) {
+                String valueKey = setting.prefKey();
+                String writeMsKey = KEY_WATCH_NOTIF_PHONE_WRITE_MS_PREFIX + valueKey;
+                if (preferences.contains(valueKey) || preferences.contains(writeMsKey)) {
+                    hadAny = true;
+                }
+                edit.remove(valueKey);
+                edit.remove(writeMsKey);
+            }
+            if (!hadAny) {
+                return true;
+            }
+            boolean committed = edit.commit();
+            if (committed) {
+                catalogRevision++;
+            }
+            return committed;
+        }
+    }
+
+    long catalogRevision() {
+        synchronized (PREFS_LOCK) {
+            return catalogRevision;
+        }
     }
 
     NotificationRelayPolicy.ScreenOnMode screenOnMode() {
@@ -210,14 +424,181 @@ final class NotificationRelaySettings {
                 return null;
             }
             mutationSeq++;
-            if (lastPackagePhoneMutationSeq.size() >= NotificationRelayPolicy.MAX_APPS
-                    && !lastPackagePhoneMutationSeq.containsKey(packageName)) {
-                lastPackagePhoneMutationSeq.clear();
-                lastGlobalPhoneMutationSeq = mutationSeq;
-            } else {
-                lastPackagePhoneMutationSeq.put(packageName, mutationSeq);
-            }
+            catalogRevision++;
+            recordPackagePhoneMutationLocked(packageName);
             return updated;
+        }
+    }
+
+    private static void recordPackagePhoneMutationLocked(String packageName) {
+        if (lastPackagePhoneMutationSeq.size() >= NotificationRelayPolicy.MAX_APPS
+                && !lastPackagePhoneMutationSeq.containsKey(packageName)) {
+            lastPackagePhoneMutationSeq.clear();
+            lastGlobalPhoneMutationSeq = mutationSeq;
+        } else {
+            lastPackagePhoneMutationSeq.put(packageName, mutationSeq);
+        }
+    }
+
+    WatchSettingSnapshot setPhoneAppAlertLevel(String packageName, int alertLevel) {
+        return setPhoneAppPreferences(packageName, alertLevel, null, null);
+    }
+
+    WatchSettingSnapshot setPhoneAppGrouping(String packageName, int grouping) {
+        return setPhoneAppPreferences(packageName, null, grouping, null);
+    }
+
+    WatchSettingSnapshot setPhoneAppSoundEnabled(String packageName, boolean soundEnabled) {
+        return setPhoneAppPreferences(packageName, null, null, soundEnabled);
+    }
+
+    /**
+     * Atomically updates one or more per-app preferences on the phone side under {@link #PREFS_LOCK},
+     * maintaining the {@code blocked <-> alertLevel == 0} invariant, incrementing {@code mutationSeq}
+     * and {@code catalogRevision}, and recording a phone-originated mutation so concurrent Watch
+     * callbacks cannot mask the phone's newer edit.
+     */
+    WatchSettingSnapshot setPhoneAppPreferences(
+            String packageName,
+            Integer alertLevel,
+            Integer grouping,
+            Boolean soundEnabled) {
+        if (!isValidExternalPackageSectionId(packageName, bridgePackageName)) {
+            throw new IllegalArgumentException("Invalid application");
+        }
+        if (alertLevel == null && grouping == null && soundEnabled == null) {
+            throw new IllegalArgumentException("No per-app preference fields provided");
+        }
+        if (alertLevel != null && (alertLevel < BulletinDistributorCodec.ALERT_LEVEL_OFF
+                || alertLevel > BulletinDistributorCodec.ALERT_LEVEL_NON_CRITICAL)) {
+            throw new IllegalArgumentException("Invalid alert level");
+        }
+        if (grouping != null && (grouping < BulletinDistributorCodec.GROUPING_DEFAULT
+                || grouping > BulletinDistributorCodec.GROUPING_OFF)) {
+            throw new IllegalArgumentException("Invalid grouping");
+        }
+        synchronized (PREFS_LOCK) {
+            Set<String> blocked = new HashSet<>(preferences.getStringSet("blocked", Set.of()));
+            AppWatchPreferences current = appPreferencesLocked(packageName);
+            int nextAlertLevel = alertLevel != null ? alertLevel : current.alertLevel();
+            int nextGrouping = grouping != null ? grouping : current.grouping();
+            boolean nextSound = soundEnabled != null ? soundEnabled : current.soundEnabled();
+            if (nextAlertLevel == BulletinDistributorCodec.ALERT_LEVEL_OFF) {
+                blocked.add(packageName);
+            } else {
+                blocked.remove(packageName);
+            }
+            new NotificationRelayPolicy(true, blocked);
+            AppWatchPreferences updated = new AppWatchPreferences(nextAlertLevel, nextGrouping, nextSound);
+            var edit = preferences.edit();
+            edit.putStringSet("blocked", blocked);
+            if (alertLevel != null) {
+                edit.putInt(KEY_ALERT_LEVEL_PREFIX + packageName, nextAlertLevel);
+            }
+            if (grouping != null) {
+                edit.putInt(KEY_GROUPING_PREFIX + packageName, nextGrouping);
+            }
+            if (soundEnabled != null) {
+                edit.putBoolean(KEY_SOUND_PREFIX + packageName, nextSound);
+            }
+            updateCustomizedSetLocked(edit, packageName, updated);
+            if (!edit.commit()) {
+                return null;
+            }
+            mutationSeq++;
+            catalogRevision++;
+            recordPackagePhoneMutationLocked(packageName);
+            boolean phoneAllows = policyLocked().allows(packageName);
+            return new WatchSettingSnapshot(updated, phoneAllows, mutationSeq);
+        }
+    }
+
+    /**
+     * Atomically enables or disables forwarding for all specified packages (or all known launcher +
+     * observed + blocked + customized apps when {@code packages == null}), updating {@code blocked}
+     * and {@code alertLevel} while preserving customized grouping/sound and skipping system/self/Apple
+     * packages. Returns the list of packages whose state changed, or {@code null} on commit failure.
+     */
+    List<String> setAllAppsEnabled(boolean enabled, Collection<String> packages) {
+        Map<String, String> launcherApps = Collections.emptyMap();
+        if (packages == null && context != null) {
+            PackageManager pm = context.getPackageManager();
+            if (pm != null) {
+                launcherApps = launcherAppsSnapshot(pm);
+            }
+        }
+        synchronized (PREFS_LOCK) {
+            Set<String> blocked = new HashSet<>(preferences.getStringSet("blocked", Set.of()));
+            Set<String> customized = new HashSet<>(preferences.getStringSet(KEY_CUSTOMIZED_APPS, Set.of()));
+            LinkedHashSet<String> targets = new LinkedHashSet<>();
+            if (packages == null) {
+                for (String pkg : launcherApps.keySet()) {
+                    if (isValidExternalPackageSectionId(pkg, bridgePackageName)) targets.add(pkg);
+                }
+                for (String pkg : preferences.getStringSet("applications", Set.of())) {
+                    if (isValidExternalPackageSectionId(pkg, bridgePackageName)) targets.add(pkg);
+                }
+                for (String pkg : blocked) {
+                    if (isValidExternalPackageSectionId(pkg, bridgePackageName)) targets.add(pkg);
+                }
+                for (String pkg : customized) {
+                    if (isValidExternalPackageSectionId(pkg, bridgePackageName)) targets.add(pkg);
+                }
+            } else {
+                for (String pkg : packages) {
+                    if (isValidExternalPackageSectionId(pkg, bridgePackageName)) {
+                        targets.add(pkg);
+                        if (targets.size() >= NotificationRelayPolicy.MAX_APPS) break;
+                    }
+                }
+            }
+            var edit = preferences.edit();
+            List<String> changed = new ArrayList<>();
+            for (String pkg : targets) {
+                boolean wasBlocked = blocked.contains(pkg);
+                AppWatchPreferences current = appPreferencesLocked(pkg);
+                int nextAlertLevel;
+                if (enabled) {
+                    blocked.remove(pkg);
+                    nextAlertLevel = current.alertLevel() == BulletinDistributorCodec.ALERT_LEVEL_OFF
+                            ? BulletinDistributorCodec.ALERT_LEVEL_ALL
+                            : current.alertLevel();
+                } else {
+                    if (!wasBlocked && blocked.size() >= NotificationRelayPolicy.MAX_APPS) {
+                        continue;
+                    }
+                    blocked.add(pkg);
+                    nextAlertLevel = BulletinDistributorCodec.ALERT_LEVEL_OFF;
+                }
+                boolean nowBlocked = blocked.contains(pkg);
+                if (wasBlocked == nowBlocked && current.alertLevel() == nextAlertLevel) {
+                    continue;
+                }
+                AppWatchPreferences updated = new AppWatchPreferences(
+                        nextAlertLevel, current.grouping(), current.soundEnabled());
+                edit.putInt(KEY_ALERT_LEVEL_PREFIX + pkg, nextAlertLevel);
+                if (updated.isCustomized()) {
+                    if (customized.size() < NotificationRelayPolicy.MAX_APPS || customized.contains(pkg)) {
+                        customized.add(pkg);
+                    }
+                } else {
+                    customized.remove(pkg);
+                }
+                changed.add(pkg);
+            }
+            if (changed.isEmpty()) {
+                return List.of();
+            }
+            new NotificationRelayPolicy(true, blocked);
+            edit.putStringSet("blocked", blocked);
+            edit.putStringSet(KEY_CUSTOMIZED_APPS, customized);
+            if (!edit.commit()) {
+                return null;
+            }
+            mutationSeq++;
+            catalogRevision++;
+            lastGlobalPhoneMutationSeq = mutationSeq;
+            return List.copyOf(changed);
         }
     }
 
@@ -283,6 +664,7 @@ final class NotificationRelaySettings {
                 return null;
             }
             mutationSeq++;
+            catalogRevision++;
             boolean phoneAllows = policyLocked().allows(packageName);
             return new WatchSettingSnapshot(updated, phoneAllows, mutationSeq);
         }
@@ -306,6 +688,7 @@ final class NotificationRelaySettings {
                 return null;
             }
             mutationSeq++;
+            catalogRevision++;
             boolean phoneAllows = policyLocked().allows(packageName);
             return new WatchSettingSnapshot(updated, phoneAllows, mutationSeq);
         }
@@ -325,6 +708,7 @@ final class NotificationRelaySettings {
                 return null;
             }
             mutationSeq++;
+            catalogRevision++;
             boolean phoneAllows = policyLocked().allows(packageName);
             return new WatchSettingSnapshot(updated, phoneAllows, mutationSeq);
         }
@@ -493,6 +877,7 @@ final class NotificationRelaySettings {
             if (!seen.contains(packageName) && seen.size() >= NotificationRelayPolicy.MAX_APPS) return;
             seen.add(packageName);
             preferences.edit().putStringSet("applications", seen).putString("name." + packageName, name).apply();
+            catalogRevision++;
             changed = true;
         }
         if (changed) {
@@ -500,32 +885,29 @@ final class NotificationRelaySettings {
         }
     }
 
-    void appendState(Bundle state) {
-        var manager = context.getSystemService(NotificationManager.class);
-        boolean access = manager != null && manager.isNotificationListenerAccessGranted(
-                new ComponentName(context, AppleWatchNotificationListenerService.class));
-        PackageManager pm = context.getPackageManager();
-        Map<String, String> resolvedNames = launcherAppsSnapshot(pm);
+    /**
+     * Loads the sorted app catalog (launcher + observed + blocked apps) along with its monotonic
+     * {@code catalogRevision} and summary counts ({@code blockedCount}, {@code quietCount}).
+     */
+    AppCatalogSnapshot loadAppCatalog() {
+        PackageManager pm = context == null ? null : context.getPackageManager();
+        Map<String, String> resolvedNames = pm == null ? Collections.emptyMap() : launcherAppsSnapshot(pm);
 
-        boolean enabled;
-        NotificationRelayPolicy.ScreenOnMode screenOnMode;
-        boolean nowPlaying;
-        boolean images;
-        boolean weather;
         Set<String> blocked;
         Set<String> seen;
+        long revision;
         Map<String, String> storedNames = new HashMap<>();
         Map<String, AppWatchPreferences> appPrefs = new HashMap<>();
         synchronized (PREFS_LOCK) {
-            enabled = preferences.getBoolean("enabled", true);
-            screenOnMode = screenOnModeLocked();
-            nowPlaying = preferences.getBoolean("nowPlayingEnabled", true);
-            images = preferences.getBoolean("notificationImages", true);
-            weather = preferences.getBoolean("weatherMapsCompass", true);
+            revision = catalogRevision;
             blocked = new HashSet<>(preferences.getStringSet("blocked", Set.of()));
             seen = new HashSet<>(preferences.getStringSet("applications", Set.of()));
             Set<String> packages = new HashSet<>(seen);
             packages.addAll(blocked);
+            for (String pkg : preferences.getStringSet(KEY_CUSTOMIZED_APPS, Set.of())) {
+                if (packages.size() >= NotificationRelayPolicy.MAX_APPS && !packages.contains(pkg)) continue;
+                packages.add(pkg);
+            }
             for (String pkg : resolvedNames.keySet()) {
                 if (packages.size() >= NotificationRelayPolicy.MAX_APPS && !packages.contains(pkg)) continue;
                 packages.add(pkg);
@@ -538,6 +920,131 @@ final class NotificationRelaySettings {
             }
         }
 
+        List<AppCatalogEntry> entries = new ArrayList<>(appPrefs.size());
+        int blockedCount = 0;
+        int quietCount = 0;
+        for (Map.Entry<String, AppWatchPreferences> entry : appPrefs.entrySet()) {
+            String pkg = entry.getKey();
+            AppWatchPreferences prefs = entry.getValue();
+            boolean isEnabled = !blocked.contains(pkg);
+            if (!isEnabled || !prefs.allowsNotifications()) {
+                blockedCount++;
+            } else if (prefs.deliverQuietly()) {
+                quietCount++;
+            }
+            String label = resolvedNames.get(pkg);
+            if ((label == null || label.isBlank() || label.equals(pkg)) && pm != null) {
+                label = resolvePackageLabelCached(pm, pkg);
+            }
+            if (label == null || label.isBlank()) {
+                label = storedNames.getOrDefault(pkg, pkg);
+            }
+            entries.add(new AppCatalogEntry(pkg, label, isEnabled, seen.contains(pkg), prefs));
+        }
+        entries.sort((a, b) -> {
+            int cmp = a.label().compareToIgnoreCase(b.label());
+            return cmp != 0 ? cmp : a.packageName().compareTo(b.packageName());
+        });
+        return new AppCatalogSnapshot(List.copyOf(entries), revision, blockedCount, quietCount);
+    }
+
+    /** Sanitized, deduplicated icon batch plus whether additional unique valid packages were omitted. */
+    record IconBatchSelection(List<String> packages, boolean capped) { }
+
+    /**
+     * Sanitizes, deduplicates, and caps a {@code getNotificationAppIcons} request batch to
+     * {@link #MAX_ICON_BATCH_PACKAGES} (32) valid package names to stay well under Binder limits,
+     * rejecting oversized raw requests ({@code > MAX_APPS}) upfront and computing {@code capped}
+     * strictly from unique valid packages.
+     */
+    static IconBatchSelection selectIconBatchPackages(Collection<String> packages) {
+        if (packages == null || packages.size() > NotificationRelayPolicy.MAX_APPS) {
+            throw new IllegalArgumentException("Invalid packages list");
+        }
+        LinkedHashSet<String> selected = new LinkedHashSet<>();
+        boolean capped = false;
+        for (String pkg : packages) {
+            if (!NotificationRelayPolicy.validPackage(pkg)) {
+                continue;
+            }
+            if (selected.size() >= MAX_ICON_BATCH_PACKAGES) {
+                if (!selected.contains(pkg)) {
+                    capped = true;
+                    break;
+                }
+                continue;
+            }
+            selected.add(pkg);
+        }
+        return new IconBatchSelection(List.copyOf(selected), capped);
+    }
+
+    /**
+     * Sanitizes, deduplicates, and caps a {@code getNotificationAppIcons} request batch to
+     * {@link #MAX_ICON_BATCH_PACKAGES} (32) valid package names to stay well under Binder limits.
+     */
+    static List<String> sanitizeIconBatchPackages(Collection<String> packages) {
+        return selectIconBatchPackages(packages).packages();
+    }
+
+    /**
+     * Collects Companion app icons for a sanitized batch (max 32 packages), defensively dropping
+     * any missing or oversized ({@code > 8 KiB}) PNG byte arrays.
+     */
+    static Map<String, byte[]> collectCompanionIcons(
+            Collection<String> packages,
+            Function<String, byte[]> iconRenderer) {
+        if (iconRenderer == null) {
+            throw new IllegalArgumentException("Missing icon renderer");
+        }
+        List<String> batch = sanitizeIconBatchPackages(packages);
+        Map<String, byte[]> icons = new LinkedHashMap<>();
+        for (String pkg : batch) {
+            byte[] png = iconRenderer.apply(pkg);
+            if (png != null && png.length >= 1 && png.length <= WatchAppIconRenderer.COMPANION_ICON_MAX_BYTES) {
+                icons.put(pkg, png);
+            }
+        }
+        return Collections.unmodifiableMap(icons);
+    }
+
+    void appendState(Bundle state) {
+        var manager = context.getSystemService(NotificationManager.class);
+        boolean access = manager != null && manager.isNotificationListenerAccessGranted(
+                new ComponentName(context, AppleWatchNotificationListenerService.class));
+        AppCatalogSnapshot catalog = loadAppCatalog();
+
+        boolean enabled;
+        NotificationRelayPolicy.ScreenOnMode screenOnMode;
+        boolean mirrorDnd;
+        boolean nowPlaying;
+        boolean images;
+        boolean weather;
+        boolean watchIndicator;
+        boolean watchShowSummary;
+        boolean watchTapPrivacy;
+        boolean watchCoverToMute;
+        synchronized (PREFS_LOCK) {
+            enabled = preferences.getBoolean("enabled", true);
+            screenOnMode = screenOnModeLocked();
+            mirrorDnd = preferences.getBoolean(KEY_MIRROR_DND, false);
+            nowPlaying = preferences.getBoolean("nowPlayingEnabled", true);
+            images = preferences.getBoolean("notificationImages", true);
+            weather = preferences.getBoolean("weatherMapsCompass", true);
+            watchIndicator = preferences.getBoolean(
+                    WatchNotificationSetting.NOTIFICATION_INDICATOR.prefKey(),
+                    WatchNotificationSetting.NOTIFICATION_INDICATOR.defaultValue());
+            watchShowSummary = preferences.getBoolean(
+                    WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.prefKey(),
+                    WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.defaultValue());
+            watchTapPrivacy = preferences.getBoolean(
+                    WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.prefKey(),
+                    WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.defaultValue());
+            watchCoverToMute = preferences.getBoolean(
+                    WatchNotificationSetting.COVER_TO_MUTE.prefKey(),
+                    WatchNotificationSetting.COVER_TO_MUTE.defaultValue());
+        }
+
         state.putBoolean("notificationAccessGranted", access);
         state.putBoolean("nowPlayingEnabled", nowPlaying);
         state.putBoolean("notificationImages", images);
@@ -545,28 +1052,35 @@ final class NotificationRelaySettings {
         state.putBoolean("notificationRelayEnabled", enabled);
         state.putBoolean("notificationOnlyWhenScreenOff", screenOnMode == NotificationRelayPolicy.ScreenOnMode.SKIP);
         state.putInt("notificationScreenOnMode", screenOnMode.code());
+        state.putBoolean("notificationMirrorDnd", mirrorDnd);
+        state.putBoolean(WatchNotificationSetting.NOTIFICATION_INDICATOR.stateKey(), watchIndicator);
+        state.putBoolean(WatchNotificationSetting.SHOW_SUMMARY_WHEN_LOCKED.stateKey(), watchShowSummary);
+        state.putBoolean(WatchNotificationSetting.TAP_TO_SHOW_FULL_NOTIFICATION.stateKey(), watchTapPrivacy);
+        state.putBoolean(WatchNotificationSetting.COVER_TO_MUTE.stateKey(), watchCoverToMute);
         state.putBoolean("notificationListenerConnected", AppleWatchNotificationListenerService.listenerConnected());
         state.putBoolean("notificationRelayReady", access && enabled && AppleWatchNotificationListenerService.relayReady());
         state.putInt("notificationPendingCount", AppleWatchNotificationListenerService.pendingCount());
+        state.putLong("notificationCatalogRevision", catalog.catalogRevision());
+        state.putInt("notificationBlockedCount", catalog.blockedCount());
+        state.putInt("notificationQuietCount", catalog.quietCount());
+        state.putLong("lastLightsObservedMs", AppleWatchNotificationListenerService.lastLightsObservedMs());
+        Boolean lastLightsPlayed = AppleWatchNotificationListenerService.lastLightsPlayed();
+        if (lastLightsPlayed != null) {
+            state.putBoolean("lastLightsPlayed", lastLightsPlayed);
+        }
 
-        ArrayList<Bundle> applications = new ArrayList<>();
-        for (Map.Entry<String, AppWatchPreferences> entry : appPrefs.entrySet()) {
-            String pkg = entry.getKey();
-            AppWatchPreferences prefs = entry.getValue();
-            String label = resolvedNames.get(pkg);
-            if (label == null || label.isBlank() || label.equals(pkg)) label = resolvePackageLabelCached(pm, pkg);
-            if (label == null || label.isBlank()) label = storedNames.getOrDefault(pkg, pkg);
+        ArrayList<Bundle> applications = new ArrayList<>(catalog.apps().size());
+        for (AppCatalogEntry entry : catalog.apps()) {
             Bundle row = new Bundle();
-            row.putString("packageName", pkg);
-            row.putString("name", label);
-            row.putBoolean("enabled", !blocked.contains(pkg));
-            row.putBoolean("observed", seen.contains(pkg));
-            row.putInt("alertLevel", prefs.alertLevel());
-            row.putInt("grouping", prefs.grouping());
-            row.putBoolean("soundEnabled", prefs.soundEnabled());
+            row.putString("packageName", entry.packageName());
+            row.putString("name", entry.label());
+            row.putBoolean("enabled", entry.enabled());
+            row.putBoolean("observed", entry.observed());
+            row.putInt("alertLevel", entry.prefs().alertLevel());
+            row.putInt("grouping", entry.prefs().grouping());
+            row.putBoolean("soundEnabled", entry.prefs().soundEnabled());
             applications.add(row);
         }
-        applications.sort((a, b) -> a.getString("name", "").compareToIgnoreCase(b.getString("name", "")));
         state.putParcelableArrayList("notificationApps", applications);
     }
 
