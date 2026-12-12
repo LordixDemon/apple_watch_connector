@@ -369,7 +369,8 @@ final class ModernIdsAppServiceBridge {
                                             || NativeCallHistorySyncCodec.TOPIC.equals(msg.topic)
                                             || IdsApplicationRoute.isSmsTopic(msg.topic)
                                             || NativeAutoUnlockWire.terminalAtAppAck(msg.topic, msg.protobufType)
-                                            || msg.request.command().startsWith(NativeWorldClockCodec.COMMAND))
+                                            || msg.request.command().startsWith(NativeWorldClockCodec.COMMAND)
+                                            || msg.request.command().startsWith(WatchSettingsCodec.COMMAND_PREFIX))
                                     ? OperationalRequestTracker.TERMINAL_AT_APP_ACK : -1);
                 }
                 runner.outputProcessor.processModernIdsOutput(

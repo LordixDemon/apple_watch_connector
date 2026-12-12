@@ -6,7 +6,24 @@ import java.util.Map;
 
 /** Current transport session's native preference reports, including deletion tombstones. */
 final class WatchSettingsObservation {
-    record Value(Boolean value, double sourceTimestamp, long observedAt) { }
+    record Value(Object value, double sourceTimestamp, long observedAt) {
+        Boolean booleanValue() {
+            return value instanceof Boolean b ? b : null;
+        }
+
+        Long integerValue() {
+            return value instanceof Long l ? l : null;
+        }
+
+        Double doubleValue() {
+            return value instanceof Double d ? d : null;
+        }
+
+        String stringValue() {
+            return value instanceof String s ? s : null;
+        }
+    }
+
     private final EnumMap<WatchSettingsCodec.Setting, Value> values =
             new EnumMap<>(WatchSettingsCodec.Setting.class);
 

@@ -9,12 +9,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Strict binary-property-list codec for setup-state dictionaries.
+ * Strict binary-property-list codec for setup-state dictionaries and root preference scalars.
  *
  * <p>The encoder supports the scalar types and string arrays used by the
- * PairedSync lifecycle: strings, signed integers, and booleans.
- * Keeping this surface small prevents Java objects from silently acquiring
- * an Apple wire representation that has not been verified.</p>
+ * PairedSync and NanoPreferencesSync lifecycles: strings, integers, IEEE-754
+ * floats/doubles (as root preference scalars), and booleans. Keeping this
+ * surface small prevents Java objects from silently acquiring an Apple wire
+ * representation that has not been verified.</p>
  */
 final class BinaryPropertyListCodec {
     private static final byte[] HEADER =
@@ -64,6 +65,53 @@ final class BinaryPropertyListCodec {
         return value;
     }
 
+    /** A native integer preference is an integer root, without a dictionary wrapper. */
+    static byte[] encodeIntegerRoot(long value) {
+        return encodeObjectTable(List.of(encodeInteger(value)), 1);
+    }
+
+    static long decodeIntegerRoot(byte[] encoded) {
+        Object root = new Parser(encoded).parseRoot();
+        if (!(root instanceof Long value)) {
+            throw new IllegalArgumentException("Binary plist root is not an integer");
+        }
+        return value;
+    }
+
+    /** A native 32-bit float preference (bplist00 0x22 IEEE-754 big-endian). */
+    static byte[] encodeFloatRoot(float value) {
+        return encodeObjectTable(List.of(encodeFloat(value)), 1);
+    }
+
+    /** A native 64-bit double preference (bplist00 0x23 IEEE-754 big-endian). */
+    static byte[] encodeDoubleRoot(double value) {
+        return encodeObjectTable(List.of(encodeDouble(value)), 1);
+    }
+
+    /**
+     * Decodes a real root ({@code 0x22} float or {@code 0x23} double), widening
+     * an integer root when CoreFoundation serializes an exact integral float
+     * such as {@code 0} or {@code 1}. Non-finite values fail closed.
+     */
+    static double decodeRealRoot(byte[] encoded) {
+        Object root = new Parser(encoded).parseRoot();
+        final double value;
+        if (root instanceof Double real) {
+            value = real;
+        } else if (root instanceof Long integer) {
+            if (integer < -(1L << 53) || integer > (1L << 53)) {
+                throw new IllegalArgumentException("Binary plist integer exceeds exact double precision");
+            }
+            value = integer.doubleValue();
+        } else {
+            throw new IllegalArgumentException("Binary plist root is not a real number");
+        }
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("Binary plist real is not finite");
+        }
+        return value;
+    }
+
     /** SelectedPigmentList is an array at the root, without a dictionary wrapper. */
     static List<String> decodeStringArray(byte[] encoded) {
         Object root = new Parser(encoded).parseRoot();
@@ -79,7 +127,7 @@ final class BinaryPropertyListCodec {
         if (values == null || values.size() >= MAX_OBJECTS) {
             throw new IllegalArgumentException("Binary plist array is invalid");
         }
-        int referenceSize = bytesRequired(values.size());
+        int referenceSize = bytesRequired(values.size() + 1L);
         List<byte[]> objects = new ArrayList<>(values.size() + 1);
         ByteArrayOutputStream array = new ByteArrayOutputStream();
         writeCountMarker(array, 0xa0, values.size());
@@ -115,7 +163,7 @@ final class BinaryPropertyListCodec {
         }
         int referenceSize =
                 bytesRequired(
-                        objectCount - 1L);
+                        objectCount);
         List<byte[]> objects =
                 new ArrayList<>(
                         objectCount);
@@ -315,21 +363,22 @@ final class BinaryPropertyListCodec {
 
     private static byte[] encodeInteger(
             long value) {
+        // Apple CFBinaryPList.c: 1/2/4-byte integers are unsigned; any negative
+        // integer must be encoded as an 8-byte signed big-endian integer (0x13).
         int width;
-        if (value >= -128
-                && value <= 127) {
+        if (value < 0) {
+            width = 8;
+        } else if (value <= 0xffL) {
             width = 1;
-        } else if (value >= -32768
-                && value <= 32767) {
+        } else if (value <= 0xffffL) {
             width = 2;
-        } else if (value >= Integer.MIN_VALUE
-                && value <= Integer.MAX_VALUE) {
+        } else if (value <= 0xffffffffL) {
             width = 4;
         } else {
             width = 8;
         }
         ByteArrayOutputStream output =
-                new ByteArrayOutputStream();
+                new ByteArrayOutputStream(1 + width);
         output.write(
                 0x10
                         | Integer.numberOfTrailingZeros(
@@ -338,6 +387,38 @@ final class BinaryPropertyListCodec {
                 output,
                 value,
                 width);
+        return output.toByteArray();
+    }
+
+    private static byte[] encodeFloat(
+            float value) {
+        if (!Float.isFinite(value)) {
+            throw new IllegalArgumentException(
+                    "Binary plist float is not finite");
+        }
+        ByteArrayOutputStream output =
+                new ByteArrayOutputStream(5);
+        output.write(0x22);
+        writeUnsigned(
+                output,
+                Float.floatToRawIntBits(value) & 0xffffffffL,
+                4);
+        return output.toByteArray();
+    }
+
+    private static byte[] encodeDouble(
+            double value) {
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException(
+                    "Binary plist double is not finite");
+        }
+        ByteArrayOutputStream output =
+                new ByteArrayOutputStream(9);
+        output.write(0x23);
+        writeUnsigned(
+                output,
+                Double.doubleToRawLongBits(value),
+                8);
         return output.toByteArray();
     }
 
@@ -391,15 +472,17 @@ final class BinaryPropertyListCodec {
 
     private static int bytesRequired(
             long value) {
-        if (value < 0) {
+        if (value < 0
+                || value >= 0x1_0000_0000L) {
             return 8;
         }
-        int bytes = 1;
-        while (bytes < 8
-                && (value >>> (bytes * 8)) != 0) {
-            bytes++;
+        if (value < 0x100L) {
+            return 1;
         }
-        return bytes;
+        if (value < 0x1_0000L) {
+            return 2;
+        }
+        return 4;
     }
 
     private static void writeUnsigned(
@@ -552,26 +635,23 @@ final class BinaryPropertyListCodec {
                     value =
                             Boolean.TRUE;
                 } else if ((marker & 0xf0) == 0x10) {
-                    int width =
-                            1 << (marker & 0x0f);
-                    if (width > 8) {
+                    int exponent =
+                            marker & 0x0f;
+                    if (exponent > 3) {
                         throw new IllegalArgumentException(
                                 "Binary plist integer is too wide");
                     }
+                    int width =
+                            1 << exponent;
                     requireObjectBytes(
                             offset,
                             1 + width);
-                    long raw =
+                    // Apple CFBinaryPList.c: 1/2/4-byte integers are unsigned;
+                    // only 8-byte (0x13) integers are signed 64-bit two's complement.
+                    value =
                             readUnsigned(
                                     offset + 1,
                                     width);
-                    if (width < 8
-                            && (data[offset + 1] & 0x80) != 0) {
-                        raw |=
-                                -1L << (width * 8);
-                    }
-                    value =
-                            raw;
                 } else if (marker == 0x22 || marker == 0x23) {
                     int width = marker == 0x22 ? 4 : 8;
                     requireObjectBytes(offset, 1 + width);

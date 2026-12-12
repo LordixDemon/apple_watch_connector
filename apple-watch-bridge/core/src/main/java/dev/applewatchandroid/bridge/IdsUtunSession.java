@@ -3709,21 +3709,19 @@ public final class IdsUtunSession implements AutoCloseable {
             if (PairedSyncCodec.isInboundUserDefaults(pb.protobufType) && !pb.response) {
                 handleInboundPairedSync(pb.payload, nowMs, outbound, events);
             }
-            if (IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic)) {
-                enqueueInboundAppMessage(new InboundAppMessage(
-                        topic,
-                        false,
-                        pb.protobufType,
-                        pb.response,
-                        pb.peerResponseIdentifier,
-                        pb.messageUuid,
-                        pb.streamId,
-                        pb.flags,
-                        lane != null ? lane.name : null,
-                        resolveInboundPriority(lane, inboundPriority),
-                        otrProtectionClass,
-                        pb.payload));
-            }
+            enqueueInboundAppMessage(new InboundAppMessage(
+                    topic,
+                    false,
+                    pb.protobufType,
+                    pb.response,
+                    pb.peerResponseIdentifier,
+                    pb.messageUuid,
+                    pb.streamId,
+                    pb.flags,
+                    lane != null ? lane.name : null,
+                    resolveInboundPriority(lane, inboundPriority),
+                    otrProtectionClass,
+                    pb.payload));
             return;
         }
         if (IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
@@ -3798,7 +3796,7 @@ public final class IdsUtunSession implements AutoCloseable {
                 || isHealthSyncTopic(topic)
                 || IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(topic)
                 || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
-                || IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic)
+                || PairedSyncCodec.isService(topic)
                 || NSURL_SESSION_PROXY_TOPIC.equals(topic);
     }
 

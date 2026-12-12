@@ -647,14 +647,14 @@ final class HalHciTransportAdapter implements HciTransport {
                                     msg.payload);
                         }
                         if (!msg.dataFrame
-                                && IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(msg.topic)
+                                && PairedSyncCodec.isService(msg.topic)
                                 && msg.payload != null
                                 && msg.payload.length > 0) {
                             String messageUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
                             if (msg.request != null) {
                                 ProtocolHost.OPERATIONAL_REQUESTS.idsQueued(
                                         msg.request,
-                                        IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                                        msg.topic,
                                         messageUuid,
                                         OperationalRequestTracker.TERMINAL_AT_APP_ACK);
                             }
@@ -665,7 +665,7 @@ final class HalHciTransportAdapter implements HciTransport {
                                     msg.payload.length,
                                     messageUuid.substring(0, 8)));
                             return new OperationalAppEnvelope(
-                                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                                    msg.topic,
                                     false,
                                     msg.protobufType,
                                     false,
@@ -872,7 +872,7 @@ final class HalHciTransportAdapter implements HciTransport {
                     }
                     return;
                 }
-                if (!isDataMessage && IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic)
+                if (!isDataMessage && PairedSyncCodec.isService(topic)
                         && protobufType == 0 && !response) {
                     byte[] appFrame = null;
                     try (var appEvent = new BridgeApplicationEventCodec.Event(
@@ -916,7 +916,7 @@ final class HalHciTransportAdapter implements HciTransport {
                     ProtocolHost.log("NSS APP ACK RX (legacy S2): corr=" + corr + ".");
                     return;
                 }
-                if (IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(topic)) {
+                if (PairedSyncCodec.isService(topic)) {
                     String corr = normalized.length() >= 8 ? normalized.substring(0, 8) : normalized;
                     ProtocolHost.log("WATCH SETTINGS APP ACK RX (legacy S2): corr=" + corr + ".");
                     return;

@@ -3474,6 +3474,39 @@ public final class IdsUtunSessionTest {
                 assertFalse(inSettings.isResponse());
                 assertArrayEquals(settingsPayload, inSettings.copyPayload());
             }
+
+            // 7. Inbound preferencessync.pairedsync Watch setting report must also forward to operational host.
+            byte[] pairedSyncSettingPayload = WatchSettingsCodec.encode(
+                    new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.RETURN_TO_CLOCK, -1L),
+                    1_760_000_000_000L);
+            IdsSocketPairCodec.ProtobufMessage pairedSyncReport = new IdsSocketPairCodec.ProtobufMessage(
+                    87L,
+                    rxSettings.streamId,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    null,
+                    UUID.randomUUID().toString().toUpperCase(Locale.ROOT),
+                    IdsApplicationRoute.PAIRED_SYNC_SERVICE,
+                    0,
+                    false,
+                    pairedSyncSettingPayload,
+                    null);
+            byte[] pairedSyncWire = IdsSocketPairCodec.encodeProtobuf(pairedSyncReport);
+            pairedSyncReport.destroy();
+            for (byte[] seg : watchUrgent.send(pairedSyncWire)) {
+                try (IdsUtunSession.StepResult rxStep = session.acceptIdsBtLinkPayload(
+                        IdsUtunPacketCodec.encodeTcpFromSyntheticIpv6(seg), 1420L)) {
+                    decodeSocketPairFromWire(watchUrgent, watchDataDec, rxStep.outboundPayloads());
+                }
+            }
+            try (IdsUtunSession.InboundAppMessage inPairedSync = session.pollInboundAppMessage()) {
+                assertNotNull("Inbound preferencessync.pairedsync report must be forwarded to operational host",
+                        inPairedSync);
+                assertFalse(inPairedSync.isDataMessage());
+                assertEquals(IdsApplicationRoute.PAIRED_SYNC_SERVICE, inPairedSync.topic());
+                assertEquals(0, inPairedSync.protobufType());
+                assertFalse(inPairedSync.isResponse());
+                assertArrayEquals(pairedSyncSettingPayload, inPairedSync.copyPayload());
+            }
         }
     }
 

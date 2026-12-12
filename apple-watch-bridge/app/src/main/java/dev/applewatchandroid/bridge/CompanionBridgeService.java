@@ -911,7 +911,18 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             var value = entry.getValue();
             if (dispatcher.isConnected() && value.value() != null) {
                 String prefix = "watchSetting_" + entry.getKey().name();
-                state.putBoolean(prefix, value.value());
+                Object raw = value.value();
+                if (raw instanceof Boolean flag) {
+                    state.putBoolean(prefix, flag);
+                } else if (raw instanceof Long number) {
+                    state.putLong(prefix, number);
+                } else if (raw instanceof Double real) {
+                    state.putDouble(prefix, real);
+                } else if (raw instanceof String text) {
+                    state.putString(prefix, text);
+                } else {
+                    continue;
+                }
                 state.putLong(prefix + "_observedAt", value.observedAt());
             }
         }

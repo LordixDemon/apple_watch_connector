@@ -481,6 +481,92 @@ public final class NotificationProtocolRuntimeTest {
     }
 
     @Test
+    public void modernS4WatchSettingsCompleteAtAppAckWithoutExpiry() throws Exception {
+        var regularQueue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(32);
+        HalTransportSession session = newSession(regularQueue);
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+            session.idsSession.activeIdsBridge = pair.phoneBridge;
+            List<String> sentMessageUuids = new ArrayList<>();
+            List<byte[]> sentPayloads = new ArrayList<>();
+            pair.phoneBridge.ids().setOutgoingFrameObserver((kind, topic, type, response, frame) -> {
+                if ("protobuf".equals(kind)) {
+                    var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
+                    try {
+                        sentMessageUuids.add(decoded.messageUuid);
+                        sentPayloads.add(decoded.payload.clone());
+                    } finally {
+                        decoded.destroy();
+                    }
+                }
+            });
+
+            List<String> commands = List.of(
+                    WatchSettingsCodec.command("RETURN_TO_CLOCK", -1),
+                    WatchSettingsCodec.command("TEXT_SIZE", "UICTContentSizeCategoryXL"),
+                    WatchSettingsCodec.command("TAPTIC_TIME_SPEED", 0.75f));
+            List<UUID> requestIds = new ArrayList<>();
+            long nowElapsed = BridgeClock.elapsedRealtime();
+            long deadline = nowElapsed + 30_000L;
+            for (String command : commands) {
+                UUID reqId = UUID.randomUUID();
+                requestIds.add(reqId);
+                ProtocolHost.queueStructuredRequest(
+                        new BridgeCommandCodec.Request(reqId, epoch, deadline, command), regularQueue);
+            }
+
+            session.idsSession.appServices.drainOutboundAppMessages(0x41);
+            assertEquals(3, sentMessageUuids.size());
+
+            // Deliver APP_ACK_RECEIVED and then run expire() well past the 60s timeout window.
+            // Because SET_WATCH_SETTING: must register TERMINAL_AT_APP_ACK, every request completes
+            // at APP_ACK_RECEIVED and MUST NOT emit UNKNOWN on expiry!
+            PrintStream originalOut = System.out;
+            ByteArrayOutputStream captured = new ByteArrayOutputStream();
+            try {
+                System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+                for (String messageUuid : sentMessageUuids) {
+                    ProtocolHost.OPERATIONAL_REQUESTS.appAck(
+                            IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, messageUuid, nowElapsed + 100L);
+                }
+                ProtocolHost.OPERATIONAL_REQUESTS.expire(nowElapsed + 120_000L);
+            } finally {
+                System.setOut(originalOut);
+            }
+
+            List<BridgeCommandCodec.Status> statuses = new ArrayList<>();
+            for (String line : captured.toString(StandardCharsets.UTF_8).split("\\R")) {
+                if (line.startsWith(BridgeCommandCodec.STATUS_PREFIX)) {
+                    byte[] raw = BridgeBase64.decode(
+                            line.substring(BridgeCommandCodec.STATUS_PREFIX.length()), BridgeBase64.NO_WRAP);
+                    statuses.add(BridgeCommandCodec.decodeStatus(raw));
+                }
+            }
+            assertEquals("Expected exactly 3 APP_ACK_RECEIVED statuses and zero UNKNOWN timeouts", 3, statuses.size());
+            for (int i = 0; i < 3; i++) {
+                assertEquals(requestIds.get(i), statuses.get(i).id());
+                assertEquals(BridgeCommandCodec.Stage.APP_ACK_RECEIVED, statuses.get(i).stage());
+            }
+
+            long nowWall = System.currentTimeMillis();
+            assertEquals(Long.valueOf(-1L),
+                    WatchSettingsCodec.decodeObserved(sentPayloads.get(0), nowWall).get(0).integerValue());
+            assertEquals("UICTContentSizeCategoryXL",
+                    WatchSettingsCodec.decodeObserved(sentPayloads.get(1), nowWall).get(0).stringValue());
+            assertEquals(Double.valueOf(0.75),
+                    WatchSettingsCodec.decodeObserved(sentPayloads.get(2), nowWall).get(0).doubleValue());
+            sentPayloads.forEach(p -> Arrays.fill(p, (byte) 0));
+        } finally {
+            ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+            session.cleanup();
+        }
+    }
+
+    @Test
     public void halCommandReaderHandlesSendSectionInfoAndFailsClosedWithoutLoggingSecrets() {
         var queue = new LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(8);
         byte[] pngIcon = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};

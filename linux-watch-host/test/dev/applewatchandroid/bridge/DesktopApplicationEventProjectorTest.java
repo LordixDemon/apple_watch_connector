@@ -10,6 +10,7 @@ public final class DesktopApplicationEventProjectorTest {
     public static void main(String[] args) throws Exception {
         testAboutProjectionAndSentinel();
         testWatchSettingsProjectionIncludingNotificationSettings();
+        testWatchSettingsProjectionTypedValuesAndPairedSyncTopic();
         testInboundBulletinActionProjectionsAndZeroPiiLeakage();
         testInboundBulletinSettingsProjections();
         testUnrelatedAndMalformedPayloads();
@@ -94,6 +95,74 @@ public final class DesktopApplicationEventProjectorTest {
         DesktopApplicationEventProjector.Result afterReset = projector.project(encoded, now + 1000L);
         if (afterReset.wireLines().size() != 1) {
             throw new AssertionError("Expected setting observation after reset to emit wire line");
+        }
+    }
+
+    private static void testWatchSettingsProjectionTypedValuesAndPairedSyncTopic() {
+        DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
+        long now = 1_750_000_005_000L;
+
+        // 1) Integer (-1) on PAIRED_SYNC_SERVICE (preferencessync.pairedsync)
+        byte[] negIntPayload = WatchSettingsCodec.encode(
+                new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.RETURN_TO_CLOCK, -1L), now);
+        var negRes = projector.project(
+                encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, negIntPayload), now);
+        if (negRes.wireLines().size() != 1
+                || !negRes.wireLines().get(0).contains("\"RETURN_TO_CLOCK\":{\"value\":-1,\"observedAt\":" + now + "}")) {
+            throw new AssertionError("Negative integer on PAIRED_SYNC_SERVICE did not project: " + negRes.wireLines());
+        }
+
+        // 2) Float (0.75f and 0.6f) on PAIRED_SYNC_SERVICE
+        byte[] floatPayload = WatchSettingsCodec.encode(
+                new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.TAPTIC_TIME_SPEED, 0.75f), now + 100L);
+        var floatRes = projector.project(
+                encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, floatPayload), now + 100L);
+        if (floatRes.wireLines().size() != 1
+                || !floatRes.wireLines().get(0).contains("\"TAPTIC_TIME_SPEED\":{\"value\":0.75,\"observedAt\":" + (now + 100L) + "}")) {
+            throw new AssertionError("Float setting did not project cleanly: " + floatRes.wireLines());
+        }
+
+        byte[] balancePayload = WatchSettingsCodec.encode(
+                new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.AUDIO_BALANCE, 0.6f), now + 150L);
+        var balanceRes = projector.project(
+                encodeFrame(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, false, balancePayload), now + 150L);
+        if (balanceRes.wireLines().size() != 1
+                || !balanceRes.wireLines().get(0).contains("\"AUDIO_BALANCE\":{\"value\":0.6,\"observedAt\":" + (now + 150L) + "}")) {
+            throw new AssertionError("Non-dyadic float did not project cleanly: " + balanceRes.wireLines());
+        }
+
+        // 3) String (must be JSON-quoted!) and multi-key MEASUREMENT_SYSTEM ("UK")
+        byte[] textPayload = WatchSettingsCodec.encode(
+                new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.TEXT_SIZE, "UICTContentSizeCategoryXL"), now + 200L);
+        var textRes = projector.project(
+                encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, textPayload), now + 200L);
+        if (textRes.wireLines().size() != 1
+                || !textRes.wireLines().get(0).contains("\"TEXT_SIZE\":{\"value\":\"UICTContentSizeCategoryXL\",\"observedAt\":" + (now + 200L) + "}")
+                || textRes.logSummary().contains("UICTContentSizeCategoryXL")) {
+            throw new AssertionError("String setting did not project properly or leaked in log: " + textRes);
+        }
+
+        byte[] ukPayload = WatchSettingsCodec.encode(
+                new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.MEASUREMENT_SYSTEM, "UK"), now + 300L);
+        var ukRes = projector.project(
+                encodeFrame(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, false, ukPayload), now + 300L);
+        if (ukRes.wireLines().size() != 1
+                || !ukRes.wireLines().get(0).contains("\"MEASUREMENT_SYSTEM\":{\"value\":\"UK\",\"observedAt\":" + (now + 300L) + "}")) {
+            throw new AssertionError("MEASUREMENT_SYSTEM UK did not project properly: " + ukRes.wireLines());
+        }
+
+        // 4) Tombstone deletion must serialize as JSON null.
+        double refTs = (now + 400L) / 1000.0 - WatchSettingsCodec.APPLE_EPOCH_UNIX_SECONDS;
+        var removedKey = new PairedSyncCodec.UserDefaultsKey("UIPreferredContentSizeCategoryName", null, true, refTs);
+        var removedMsg = new PairedSyncCodec.UserDefaultsMessage(refTs, "com.apple.UIKit", List.of(removedKey), false);
+        byte[] removedPayload;
+        try { removedPayload = PairedSyncCodec.encode(removedMsg); }
+        finally { removedKey.destroy(); removedMsg.destroy(); }
+        var removedRes = projector.project(
+                encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, removedPayload), now + 400L);
+        if (removedRes.wireLines().size() != 1
+                || !removedRes.wireLines().get(0).contains("\"TEXT_SIZE\":{\"value\":null,\"observedAt\":" + (now + 400L) + "}")) {
+            throw new AssertionError("Tombstone did not serialize as null: " + removedRes.wireLines());
         }
     }
 

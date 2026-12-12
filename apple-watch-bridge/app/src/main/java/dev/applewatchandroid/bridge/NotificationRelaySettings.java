@@ -277,12 +277,13 @@ final class NotificationRelaySettings {
     boolean applyObservedWatchNotificationSetting(
             WatchNotificationSetting setting,
             WatchSettingsObservation.Value observed) {
-        if (setting == null || observed == null || observed.value() == null) {
+        Boolean enabled = observed == null ? null : observed.booleanValue();
+        if (setting == null || enabled == null) {
             return false;
         }
         return applyObservedWatchNotificationSetting(
                 setting,
-                observed.value(),
+                enabled,
                 WatchSettingsCodec.sourceTimestampToUnixMs(observed.sourceTimestamp()));
     }
 

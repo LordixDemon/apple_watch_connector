@@ -82,7 +82,7 @@ final class DesktopApplicationEventProjector {
                                     + " charging=" + about.charging()
                                     + "; storage/counts logged=false.");
                 }
-                if (IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(event.topic)
+                if (PairedSyncCodec.isService(event.topic)
                         && event.protobufType == 0
                         && !event.response) {
                     boolean changed = watchSettings.observe(
@@ -99,8 +99,9 @@ final class DesktopApplicationEventProjector {
                         if (!first) json.append(',');
                         first = false;
                         json.append('"').append(entry.getKey().name()).append("\":{")
-                                .append("\"value\":").append(entry.getValue().value())
-                                .append(",\"observedAt\":").append(entry.getValue().observedAt())
+                                .append("\"value\":");
+                        appendWatchSettingJsonValue(json, entry.getKey(), entry.getValue().value());
+                        json.append(",\"observedAt\":").append(entry.getValue().observedAt())
                                 .append('}');
                     }
                     json.append('}');
@@ -255,6 +256,30 @@ final class DesktopApplicationEventProjector {
         }
         json.append("]}");
         return json.toString();
+    }
+
+    private static void appendWatchSettingJsonValue(
+            StringBuilder out, WatchSettingsCodec.Setting setting, Object value) {
+        if (value == null) {
+            out.append("null");
+        } else if (value instanceof Boolean flag) {
+            out.append(flag ? "true" : "false");
+        } else if (value instanceof Long number) {
+            out.append(number.longValue());
+        } else if (value instanceof Double real) {
+            if (!Double.isFinite(real)) {
+                out.append("null");
+            } else if (setting.valueType() == WatchSettingsCodec.ValueType.FLOAT) {
+                float f = real.floatValue();
+                out.append(Float.isFinite(f) ? Float.toString(f) : "null");
+            } else {
+                out.append(Double.toString(real));
+            }
+        } else if (value instanceof String text) {
+            appendJsonString(out, text);
+        } else {
+            out.append("null");
+        }
     }
 
     private static void appendJsonString(StringBuilder out, String value) {

@@ -758,6 +758,58 @@ public final class PairingStrategyContractTest {
                     IdsSocketPairCodec.FLAG_HAS_TOPIC,
                     settingPayload);
 
+            // 4b. Verify PAIRED_SYNC_SERVICE (preferencessync.pairedsync) also routes outbound, AppAck, and inbound on Legacy S2.
+            long pairedSyncNow = System.currentTimeMillis();
+            byte[] pairedSyncSettingPayload = WatchSettingsCodec.encode(
+                    new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.BRIGHTNESS_LEVEL, 2L),
+                    pairedSyncNow);
+            outbound.offer(new ProtocolHost.OutboundAppMessage(
+                    IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, pairedSyncSettingPayload, false));
+            String pairedSyncSettingUuid;
+            try (var pairedSyncEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("PAIRED_SYNC_SERVICE setting must be routed on legacy S2", pairedSyncEnv);
+                assertEquals(IdsApplicationRoute.PAIRED_SYNC_SERVICE, pairedSyncEnv.topic());
+                assertArrayEquals(pairedSyncSettingPayload, pairedSyncEnv.copyPayload());
+                pairedSyncSettingUuid = pairedSyncEnv.messageUuid();
+            }
+            int capturedBeforePairedSync = captured.length();
+            port.deliverOperationalAppAck(IdsApplicationRoute.PAIRED_SYNC_SERVICE, pairedSyncSettingUuid);
+            port.deliverOperationalInboundMessage(
+                    IdsApplicationRoute.PAIRED_SYNC_SERVICE,
+                    false,
+                    0,
+                    false,
+                    null,
+                    UUID.randomUUID().toString(),
+                    6,
+                    IdsSocketPairCodec.FLAG_HAS_TOPIC,
+                    pairedSyncSettingPayload);
+            String pairedSyncOutput;
+            synchronized (captured) {
+                pairedSyncOutput = captured.substring(capturedBeforePairedSync);
+            }
+            boolean sawPairedSyncAppEvent = false;
+            for (String line : pairedSyncOutput.split("\\R")) {
+                if (line.startsWith(BridgeApplicationEventCodec.PREFIX)) {
+                    byte[] frame = BridgeBase64.decode(
+                            line.substring(BridgeApplicationEventCodec.PREFIX.length()), BridgeBase64.NO_WRAP);
+                    try (var ev = BridgeApplicationEventCodec.decode(frame)) {
+                        if (IdsApplicationRoute.PAIRED_SYNC_SERVICE.equals(ev.topic)
+                                && ev.protobufType == 0 && !ev.response) {
+                            var decoded = WatchSettingsCodec.decodeObserved(ev.payload(), pairedSyncNow);
+                            assertEquals(1, decoded.size());
+                            assertEquals(WatchSettingsCodec.Setting.BRIGHTNESS_LEVEL, decoded.get(0).setting());
+                            assertEquals(Long.valueOf(2L), decoded.get(0).integerValue());
+                            sawPairedSyncAppEvent = true;
+                        }
+                    }
+                }
+            }
+            assertTrue("Expected BRIDGE_APPLICATION_V1 event for PAIRED_SYNC_SERVICE on legacy S2",
+                    sawPairedSyncAppEvent);
+            assertTrue("Expected WATCH SETTINGS APP ACK RX log for PAIRED_SYNC_SERVICE on legacy S2",
+                    pairedSyncOutput.contains("WATCH SETTINGS APP ACK RX (legacy S2)"));
+
             outbound.offer(new ProtocolHost.OutboundAppMessage(
                     NanoSystemSettingsDiagnostics.TOPIC,
                     NanoSystemSettingsDiagnostics.ABOUT_REQUEST,
