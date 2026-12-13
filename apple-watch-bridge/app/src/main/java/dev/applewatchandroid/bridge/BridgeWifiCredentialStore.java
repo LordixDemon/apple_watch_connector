@@ -96,6 +96,20 @@ final class BridgeWifiCredentialStore {
         }
     }
 
+    static boolean hasSavedCredentials(Context context) {
+        if (context == null) return false;
+        Context app = context.getApplicationContext();
+        File filesDir = app != null ? app.getFilesDir() : context.getFilesDir();
+        return hasSavedCredentials(filesDir);
+    }
+
+    static boolean hasSavedCredentials(File filesDir) {
+        if (filesDir == null) return false;
+        synchronized (LOCK) {
+            return new File(filesDir, FILE_NAME).isFile();
+        }
+    }
+
     static String savedSsid(Context context) {
         Context app = context.getApplicationContext();
         synchronized (LOCK) {

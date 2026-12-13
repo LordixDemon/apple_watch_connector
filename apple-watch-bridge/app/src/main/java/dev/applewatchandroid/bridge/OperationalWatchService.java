@@ -275,6 +275,10 @@ public final class OperationalWatchService extends Service implements Operationa
                 java.util.UUID.randomUUID(), epoch);
     }
 
+    static boolean shouldAutoSyncInitialWifi(boolean rootTransport, boolean hasSavedCredentials) {
+        return rootTransport || hasSavedCredentials;
+    }
+
     static boolean isRunning() { return active != null && !active.stopping; }
     static boolean hasOwner() { return active != null; }
     static boolean nativeUnlockProbeReady() {
@@ -834,8 +838,15 @@ public final class OperationalWatchService extends Service implements Operationa
                             refreshCounterparts();
                             sendCommand("REQUEST_DEVICE_ABOUT", java.util.UUID.randomUUID(), transportEpoch);
                             if (!initialWifiRequested) {
-                                initialWifiRequested = sendCommand(WifiNetworkSyncCodec.COMMAND, java.util.UUID.randomUUID(), transportEpoch);
-                                log("WIFI initial synchronization queued=" + initialWifiRequested + "; Watch network application unconfirmed.");
+                                if (shouldAutoSyncInitialWifi(rootClockTransport,
+                                        BridgeWifiCredentialStore.hasSavedCredentials(this))) {
+                                    initialWifiRequested = sendCommand(WifiNetworkSyncCodec.COMMAND,
+                                            java.util.UUID.randomUUID(), transportEpoch);
+                                    log("WIFI initial synchronization queued=" + initialWifiRequested
+                                            + "; Watch network application unconfirmed.");
+                                } else {
+                                    log("WIFI initial synchronization skipped (no saved Wi-Fi credentials).");
+                                }
                             }
                         } catch (IllegalArgumentException invalid) {
                             publishState(getString(R.string.invalid_transport_state), false);

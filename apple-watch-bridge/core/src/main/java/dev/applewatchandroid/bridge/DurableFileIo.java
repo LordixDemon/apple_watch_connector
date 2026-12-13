@@ -5,8 +5,8 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileSystem;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -23,7 +23,7 @@ import java.util.Set;
  * opening a directory with {@link FileChannel} throws {@link AccessDeniedException} (JDK does not
  * pass {@code FILE_FLAG_BACKUP_SEMANTICS}) and POSIX attribute views are unsupported, so directory
  * fsync is skipped after the file itself is flushed and moved, and POSIX attributes are applied
- * only when the underlying {@link java.nio.file.FileStore} supports {@code posix}.</p>
+ * only when the underlying {@link FileSystem} advertises the {@code posix} attribute view.</p>
  */
 final class DurableFileIo {
     private static final int WINDOWS_MOVE_MAX_ATTEMPTS = 4;
@@ -41,15 +41,11 @@ final class DurableFileIo {
             return false;
         }
         try {
-            Path probe = path.toAbsolutePath();
-            while (probe != null && !Files.exists(probe, LinkOption.NOFOLLOW_LINKS)) {
-                probe = probe.getParent();
-            }
-            if (probe == null) {
-                return false;
-            }
-            return Files.getFileStore(probe).supportsFileAttributeView("posix");
-        } catch (IOException | UnsupportedOperationException unavailable) {
+            // Query the in-memory FileSystem view set instead of Files.getFileStore(path),
+            // which reads /proc/mounts and triggers SELinux SecurityException on Android 17+.
+            FileSystem fs = path.getFileSystem();
+            return fs != null && fs.supportedFileAttributeViews().contains("posix");
+        } catch (SecurityException | UnsupportedOperationException unavailable) {
             return false;
         }
     }
@@ -64,10 +60,12 @@ final class DurableFileIo {
         }
         try (FileChannel parent = FileChannel.open(directory, StandardOpenOption.READ)) {
             parent.force(true);
-        } catch (AccessDeniedException | UnsupportedOperationException nonPosix) {
+        } catch (AccessDeniedException denied) {
             if (supportsPosix(directory)) {
-                throw nonPosix;
+                throw denied;
             }
+        } catch (UnsupportedOperationException | SecurityException unavailable) {
+            // Non-POSIX filesystems or restricted sandboxes cannot fsync directories via FileChannel.
         }
     }
 
@@ -134,7 +132,7 @@ final class DurableFileIo {
     }
 
     static Path createPrivateDirectory(Path directory) throws IOException {
-        if (supportsPosix(directory.getParent())) {
+        if (supportsPosix(directory)) {
             return Files.createDirectory(directory,
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         }
@@ -150,7 +148,7 @@ final class DurableFileIo {
     }
 
     static Path createPrivateFile(Path file) throws IOException {
-        if (supportsPosix(file.getParent())) {
+        if (supportsPosix(file)) {
             return Files.createFile(file,
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         }
@@ -159,7 +157,7 @@ final class DurableFileIo {
 
     static SeekableByteChannel newPrivateByteChannel(Path file, Set<? extends OpenOption> options)
             throws IOException {
-        if (supportsPosix(file.getParent())) {
+        if (supportsPosix(file)) {
             return Files.newByteChannel(file, options,
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         }
