@@ -3,6 +3,16 @@ import 'package:flutter/cupertino.dart';
 import '../theme/ios_colors.dart';
 import '../theme/companion_spacing.dart';
 
+typedef _IosListTileFitKey = ({
+  String title,
+  String trailingText,
+  int maxWidthPx,
+  double textScale,
+  bool boldText,
+  TextDirection textDirection,
+  double fontSize,
+});
+
 /// Grouped iOS 26.2 list tile calibrated to Watch.app / Settings cells:
 /// `52 pt` minimum height, `16 pt` horizontal padding, `17 pt` SF Pro typography,
 /// circular `29 × 29` glossy icon badges, optional left checkmark slot (for
@@ -45,6 +55,9 @@ class IosListTile extends StatefulWidget {
     this.enabled = true,
   });
 
+  @visibleForTesting
+  static int debugTextPainterLayoutCount = 0;
+
   @override
   State<IosListTile> createState() => _IosListTileState();
 }
@@ -53,6 +66,16 @@ class _IosListTileState extends State<IosListTile> {
   bool _pressed = false;
   Timer? _highlightTimer;
   Offset? _downPosition;
+  _IosListTileFitKey? _fitKey;
+  bool _fits = true;
+
+  static bool _isFastPathSafe(String value) {
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit == 0x0A || unit == 0x0D || unit >= 0x0500) return false;
+    }
+    return true;
+  }
 
   @override
   void dispose() {
@@ -216,35 +239,76 @@ class _IosListTileState extends State<IosListTile> {
         ],
       ],
     );
-    if (widget.trailingText == null) return labels();
+    final trailingText = widget.trailingText;
+    if (trailingText == null) return labels();
     return LayoutBuilder(
       builder: (context, constraints) {
-        double textWidth(String value, TextStyle style) {
-          final painter = TextPainter(
-            text: TextSpan(
-              text: value,
-              style: DefaultTextStyle.of(context).style.merge(style),
-            ),
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-          )..layout();
-          final width = painter.width;
-          painter.dispose();
-          return width;
-        }
+        final maxWidth = constraints.maxWidth;
+        final textScaler = MediaQuery.textScalerOf(context);
+        final boldText = MediaQuery.boldTextOf(context);
+        final textDirection = Directionality.of(context);
+        final baseStyle = DefaultTextStyle.of(context).style;
+        final mergedTitleStyle = baseStyle.merge(titleStyle);
+        final fontSize = mergedTitleStyle.fontSize ?? 17.0;
+        final textScale = textScaler.scale(fontSize) / fontSize;
 
-        // Reflow the value rather than squeezing the title or clipping either.
-        final fits =
-            textWidth(widget.title, titleStyle) +
-                8 +
-                textWidth(widget.trailingText!, valueStyle) <=
-            constraints.maxWidth;
+        final bool fits;
+        if (maxWidth.isFinite &&
+            _isFastPathSafe(widget.title) &&
+            _isFastPathSafe(trailingText) &&
+            (widget.title.length + trailingText.length) *
+                    (fontSize * (boldText ? 1.00 : 0.90) * textScale) <
+                maxWidth - 28 &&
+            trailingText.length * (fontSize * textScale) < maxWidth - 28) {
+          fits = true;
+        } else {
+          final key = (
+            title: widget.title,
+            trailingText: trailingText,
+            maxWidthPx: maxWidth.isFinite ? maxWidth.round() : -1,
+            textScale: textScale,
+            boldText: boldText,
+            textDirection: textDirection,
+            fontSize: fontSize,
+          );
+          if (_fitKey == key) {
+            fits = _fits;
+          } else {
+            final effectiveTitleStyle = boldText
+                ? mergedTitleStyle.copyWith(fontWeight: FontWeight.bold)
+                : mergedTitleStyle;
+            final mergedValueStyle = baseStyle.merge(valueStyle);
+            final effectiveValueStyle = boldText
+                ? mergedValueStyle.copyWith(fontWeight: FontWeight.bold)
+                : mergedValueStyle;
+            double textWidth(String value, TextStyle style) {
+              final painter = TextPainter(
+                text: TextSpan(text: value, style: style),
+                textDirection: textDirection,
+                textScaler: textScaler,
+              )..layout();
+              IosListTile.debugTextPainterLayoutCount++;
+              final width = painter.width;
+              painter.dispose();
+              return width;
+            }
+
+            // Reflow the value rather than squeezing the title or clipping either.
+            fits =
+                textWidth(widget.title, effectiveTitleStyle) +
+                    8 +
+                    textWidth(trailingText, effectiveValueStyle) <=
+                maxWidth;
+            _fitKey = key;
+            _fits = fits;
+          }
+        }
         if (!fits) return labels(valueBelow: true);
         return Row(
           children: [
             Expanded(child: labels()),
             const SizedBox(width: 8),
-            Text(widget.trailingText!, style: valueStyle),
+            Text(trailingText, style: valueStyle),
           ],
         );
       },

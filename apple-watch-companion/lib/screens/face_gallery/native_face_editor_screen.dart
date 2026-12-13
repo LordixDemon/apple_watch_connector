@@ -46,14 +46,40 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
   final _editMetadata = NativeFaceEditMetadata();
   bool _advanced = false;
   bool _leaving = false;
+  NativeFaceController? _listenedController;
+  NativeFaceAutosaveController? _listenedAutosave;
+  Listenable? _editorListenable;
 
   NativeFaceAutosaveController get _autosave =>
       context.read<WatchProvider>().nativeFaceAutosave;
 
+  Listenable _ensureListenable(
+    NativeFaceController controller,
+    NativeFaceAutosaveController autosave,
+  ) {
+    if (!identical(controller, _listenedController) ||
+        !identical(autosave, _listenedAutosave) ||
+        _editorListenable == null) {
+      _listenedController = controller;
+      _listenedAutosave = autosave;
+      _editorListenable = Listenable.merge([controller, autosave]);
+    }
+    return _editorListenable!;
+  }
+
   @override
   void initState() {
     super.initState();
-    unawaited(_loadProfiles());
+    if (!NativeFaceGallery.isLoaded) {
+      unawaited(_loadProfiles());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final watch = context.read<WatchProvider>();
+    _ensureListenable(watch.nativeFaces, watch.nativeFaceAutosave);
   }
 
   @override
@@ -378,7 +404,7 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
   }
 
   Future<void> _editRaw() async {
-    final baseConfig = _draft.config ?? widget.face.configuration;
+    final baseConfig = _draft.config ?? widget.face.cachedConfiguration;
     if (baseConfig == null) return;
     final revision = _draft.draftRevision;
     final updated = await showNativeFaceRawEditor(
@@ -417,7 +443,7 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
           (provider) => provider.nativeFaceAutosave,
         );
     return ListenableBuilder(
-      listenable: Listenable.merge([controller, autosave]),
+      listenable: _ensureListenable(controller, autosave),
       builder: (context, _) => _buildEditor(context, controller),
     );
   }
@@ -471,7 +497,7 @@ class _NativeFaceEditorScreenState extends State<NativeFaceEditorScreen> {
       preview: _preview,
       pair: widget.pair,
       epoch: widget.epoch,
-      complicationCatalog: controller.collection.complicationCatalog,
+      complicationCatalog: controller.collection.cachedComplicationCatalog,
       body: NativeFaceEditorBody(
         face: widget.face,
         current: current,

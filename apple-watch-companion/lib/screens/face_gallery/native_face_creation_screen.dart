@@ -8,6 +8,7 @@ import '../../models/native_face_collection.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/native_complication_choices.dart';
 import '../../services/native_complication_presentation.dart';
+import '../../services/native_complication_visuals.dart';
 import '../../services/native_face_controls.dart';
 import '../../services/native_face_edit_metadata.dart';
 import '../../services/native_face_gallery.dart';
@@ -46,6 +47,7 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
   final _preview = NativeFaceTransientPreview();
   final _parameters = NativeIntentParameterIndex();
   final _variants = NativeIntentVariantIndex();
+  bool _variantsGalleryLoaded = false;
   final _editMetadata = NativeFaceEditMetadata();
   late final Map<String, dynamic> _configuration = jsonDecode(
     widget.template.configurationJson,
@@ -54,8 +56,12 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
   bool _adding = false, _unresolved = false;
   bool _resultIsRefresh = false;
   NativeFaceResult _result = NativeFaceResult.idle;
-  Map<String, dynamic>? _presentationCatalog;
-  NativeComplicationPresentation? _presentation;
+  NativeFaceCollection? _fixedSlotCollection;
+  bool _fixedSlotVisualsLoaded = false;
+  final Map<String, ({Object? template, bool fixed})> _fixedSlotCache = {};
+  NativeFaceCollection? _noticeCollection;
+  String? _noticeLocale;
+  String? _cachedNotice;
 
   @override
   void dispose() {
@@ -67,19 +73,26 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
     String slot,
     Object? value,
     NativeFaceController controller,
-  ) => _sameTarget(controller)
-      ? _variants.bind(
-          source: controller.collection,
-          slot: slot,
-          current: value,
-          choices: () => NativeComplicationChoices.forTemplateSlot(
-            widget.template,
-            slot,
-            controller.collection,
-            template: value,
-          ),
-        )
-      : null;
+  ) {
+    if (!_sameTarget(controller)) return null;
+    final galleryLoaded = NativeFaceGallery.isLoaded;
+    if (galleryLoaded != _variantsGalleryLoaded) {
+      _variants.clear();
+      _variantsGalleryLoaded = galleryLoaded;
+    }
+    return _variants.bind(
+      source: controller.collection,
+      slot: slot,
+      current: value,
+      choices: () => NativeComplicationChoices.forTemplateSlot(
+        widget.template,
+        slot,
+        controller.collection,
+        template: value,
+        copyValues: false,
+      ),
+    );
+  }
 
   NativeIntentParameters? _parametersFor(Object? value) =>
       value is Map && value['descriptor'] is Map
@@ -237,12 +250,21 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
   String _complicationTitle(Object? value, Map<String, dynamic> catalog) =>
       _names(catalog).title(value);
 
-  NativeComplicationPresentation _names(Map<String, dynamic> catalog) {
-    if (!identical(catalog, _presentationCatalog)) {
-      _presentationCatalog = catalog;
-      _presentation = NativeComplicationPresentation(catalog);
+  NativeComplicationPresentation _names(Map<String, dynamic> catalog) =>
+      NativeComplicationPresentation.forCatalog(catalog);
+
+  String? _catalogNotice(NativeFaceCollection collection) {
+    final locale = Strings.current.localeName;
+    if (identical(collection, _noticeCollection) && locale == _noticeLocale) {
+      return _cachedNotice;
     }
-    return _presentation!;
+    _noticeCollection = collection;
+    _noticeLocale = locale;
+    _cachedNotice = _names(collection.cachedComplicationCatalog).catalogNotice(
+      collection.complicationCatalogComplete,
+      collection.faces.map((f) => f.cachedConfiguration),
+    );
+    return _cachedNotice;
   }
 
   bool _isFixedBuiltInSlot(String slot, NativeFaceController controller) {
@@ -252,17 +274,29 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
     )) {
       return false;
     }
+    final collection = _sameTarget(controller)
+        ? controller.collection
+        : const NativeFaceCollection();
+    final visualsLoaded = NativeComplicationVisuals.isLoaded;
+    if (!identical(collection, _fixedSlotCollection) ||
+        visualsLoaded != _fixedSlotVisualsLoaded) {
+      _fixedSlotCollection = collection;
+      _fixedSlotVisualsLoaded = visualsLoaded;
+      _fixedSlotCache.clear();
+    }
     final current = (_configuration['complications'] as Map?)?[slot];
-    final items = NativeComplicationChoices.pickerItemsForTemplateSlot(
+    final cached = _fixedSlotCache[slot];
+    if (cached != null && identical(cached.template, current)) {
+      return cached.fixed;
+    }
+    final fixed = !NativeComplicationChoices.hasAnyChoiceForTemplateSlot(
       widget.template,
       slot,
-      _sameTarget(controller)
-          ? controller.collection
-          : const NativeFaceCollection(),
+      collection,
       template: current,
-      locale: Strings.current.localeName,
     );
-    return items.isEmpty;
+    _fixedSlotCache[slot] = (template: current, fixed: fixed);
+    return fixed;
   }
 
   Future<void> _chooseComplication(
@@ -273,7 +307,7 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
     final current = (_configuration['complications'] as Map?)?[slot];
     final locale = Strings.of(context).localeName;
     final catalog = _sameTarget(controller)
-        ? controller.collection.complicationCatalog
+        ? controller.collection.cachedComplicationCatalog
         : const <String, dynamic>{};
     final items = NativeComplicationChoices.pickerItemsForTemplateSlot(
       widget.template,
@@ -404,7 +438,7 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
             _sameTarget(controller) &&
             !_adding &&
             !_unresolved;
-        final catalog = controller.collection.complicationCatalog;
+        final catalog = controller.collection.cachedComplicationCatalog;
         _preview.bind(_configuration, (
           controller.collection.pair,
           controller.collection.epoch,
@@ -452,31 +486,29 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
                   sameTarget: _sameTarget(controller),
                   bottomClearance: bottomClearance,
                   slots: slots,
-                  complicationsFooter: _names(catalog).catalogNotice(
-                    controller.collection.complicationCatalogComplete,
-                    controller.collection.faces.map((f) => f.configuration),
-                  ),
-                  complicationItems: buildNativeCreationComplicationItems(
-                    template: widget.template,
-                    configuration: _configuration,
-                    slots: slots,
-                    unavailable: unavailable,
-                    catalog: catalog,
-                    controller: controller,
-                    adding: _adding,
-                    isFixedBuiltInSlot: _isFixedBuiltInSlot,
-                    complicationTitle: _complicationTitle,
-                    parametersFor: _parametersFor,
-                    variantsFor: _variantsFor,
-                    onChooseComplication: (slot) =>
-                        _chooseComplication(slot, controller),
-                    onEditParameters: (slot, {bool editVariants = false}) =>
-                        _editParameters(
-                          slot,
-                          controller,
-                          editVariants: editVariants,
-                        ),
-                  ),
+                  complicationsFooter: _catalogNotice(controller.collection),
+                  complicationItemsBuilder: () =>
+                      buildNativeCreationComplicationItems(
+                        template: widget.template,
+                        configuration: _configuration,
+                        slots: slots,
+                        unavailable: unavailable,
+                        catalog: catalog,
+                        controller: controller,
+                        adding: _adding,
+                        isFixedBuiltInSlot: _isFixedBuiltInSlot,
+                        complicationTitle: _complicationTitle,
+                        parametersFor: _parametersFor,
+                        variantsFor: _variantsFor,
+                        onChooseComplication: (slot) =>
+                            _chooseComplication(slot, controller),
+                        onEditParameters: (slot, {bool editVariants = false}) =>
+                            _editParameters(
+                              slot,
+                              controller,
+                              editVariants: editVariants,
+                            ),
+                      ),
                   fieldTitle: _fieldTitle,
                   valueTitle: _valueTitle,
                   onSelectPigment: _selectPigment,

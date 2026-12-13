@@ -19,10 +19,12 @@ final class NativeFacePigment {
     this.shadeImageMask,
   );
 
+  static final _pngAssetPattern = RegExp(r'^[a-f0-9]{64}\.png$');
+
   factory NativeFacePigment.fromJson(Map<String, dynamic> row) {
     final image = row['image'];
     if (image != null &&
-        (image is! String || !RegExp(r'^[a-f0-9]{64}\.png$').hasMatch(image))) {
+        (image is! String || !_pngAssetPattern.hasMatch(image))) {
       throw const FormatException('Invalid native pigment image.');
     }
     final rgba = row['rgba'];
@@ -159,10 +161,18 @@ final class NativePigmentChoice {
       row['automatic'],
     );
   }
+  static String _languageCode(String language) {
+    for (var i = 0; i < language.length; i++) {
+      final c = language.codeUnitAt(i);
+      if (c == 0x2D /* - */ || c == 0x5F /* _ */ ) {
+        return language.substring(0, i);
+      }
+    }
+    return language;
+  }
+
   String title(String language) =>
-      titles[language] ??
-      titles[language.split(RegExp('[-_]')).first] ??
-      titles['en']!;
+      titles[language] ?? titles[_languageCode(language)] ?? titles['en']!;
 }
 
 final class NativeFacePigmentSection {
@@ -173,6 +183,7 @@ final class NativeFacePigmentSection {
   final Map<String, NativePigmentChoice> choices;
   final Set<String> editable;
   final String? defaultToken;
+  final Map<String, String> _optionByBase;
   const NativeFacePigmentSection._(
     this.layout,
     this.checkArtwork,
@@ -181,6 +192,7 @@ final class NativeFacePigmentSection {
     this.choices,
     this.editable,
     this.defaultToken,
+    this._optionByBase,
   );
 
   factory NativeFacePigmentSection.fromJson(
@@ -202,7 +214,7 @@ final class NativeFacePigmentSection {
       throw const FormatException('Invalid native pigment section.');
     }
     final options = <String, NativeFacePigment>{};
-    final bases = <String>{};
+    final optionByBase = <String, String>{};
     for (final entry in values) {
       if (entry is! List ||
           entry.length != 2 ||
@@ -215,10 +227,13 @@ final class NativeFacePigmentSection {
         throw const FormatException('Invalid native pigment option.');
       }
       final pigment = pigments[entry[1]];
-      if (pigment.supportsShade &&
-          (pigment.tokenAt(pigment.defaultPercent!) != entry[0] ||
-              !bases.add(pigment.base!))) {
-        throw const FormatException('Ambiguous native pigment shade.');
+      if (pigment.supportsShade) {
+        final base = pigment.base!;
+        if (pigment.tokenAt(pigment.defaultPercent!) != entry[0] ||
+            optionByBase.containsKey(base)) {
+          throw const FormatException('Ambiguous native pigment shade.');
+        }
+        optionByBase[base] = entry[0] as String;
       }
       options[entry[0]] = pigment;
     }
@@ -280,15 +295,17 @@ final class NativeFacePigmentSection {
             : List<String>.from(rawEditable),
       ),
       collections?['default'],
+      Map.unmodifiable(optionByBase),
     );
   }
 
   String? optionFor(String token) {
     if (options.containsKey(token)) return token;
-    for (final entry in options.entries) {
-      if (entry.value.percentFor(token) != null) return entry.key;
-    }
-    return null;
+    final colon = token.indexOf(':');
+    final base = colon < 0 ? token : token.substring(0, colon);
+    final option = _optionByBase[base];
+    if (option == null) return null;
+    return options[option]!.percentFor(token) != null ? option : null;
   }
 
   bool accepts(String token) => optionFor(token) != null;

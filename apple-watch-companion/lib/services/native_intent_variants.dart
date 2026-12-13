@@ -31,6 +31,25 @@ final class NativeIntentVariantIndex {
     return identity;
   }
 
+  void _storeBinding(String key, _Binding binding) {
+    final prior = _bindings.remove(key);
+    if (prior != null) _bytes -= prior.bytes;
+    while (_bindings.isNotEmpty &&
+        (_bindings.length >= 32 || _bytes + binding.bytes > 256 * 1024)) {
+      _bytes -= _bindings.remove(_bindings.keys.first)!.bytes;
+    }
+    _bindings[key] = binding;
+    _bytes += binding.bytes;
+  }
+
+  void clear() {
+    _source = null;
+    _bindings.clear();
+    _identities.clear();
+    _bytes = 0;
+    _identityBytes = 0;
+  }
+
   NativeIntentVariants? bind({
     required Object source,
     required String slot,
@@ -38,38 +57,52 @@ final class NativeIntentVariantIndex {
     required List<NativeComplicationChoice> Function() choices,
   }) {
     if (!identical(source, _source)) {
+      clear();
       _source = source;
-      _bindings.clear();
-      _identities.clear();
-      _bytes = 0;
-      _identityBytes = 0;
     }
     if (current is! Map<String, dynamic> || current['descriptor'] is! Map) {
       return null;
     }
-    final encoded = current['descriptor']['intent'];
+    final currentDesc = current['descriptor'] as Map;
+    final encoded = currentDesc['intent'];
     final identity = _read(encoded);
     final parameters = identity?.appStringParameters;
     if (identity == null || parameters == null) return null;
     final outside = _outside(current);
     if (outside.length > 32768) return null;
-    final key = '$slot\n$outside';
+    final paramKeys = parameters.keys.toList()..sort();
+    final key = '$slot\n${jsonEncode(paramKeys)}\n$outside';
     var binding = _bindings[key];
-    if (binding == null || !binding.routing.sameAppIntentRouting(identity)) {
+    if (binding == null ||
+        !(identical(binding.routing, identity) ||
+            (_sameKeys(binding.routing.appStringParameters, parameters) &&
+                binding.routing.sameAppIntentRouting(identity)))) {
       final candidates = choices();
-      if (candidates.length > 512) return null;
+      if (candidates.length > 512) {
+        _storeBinding(key, _Binding(null, identity, 0));
+        return null;
+      }
+      final currentKind = currentDesc['kind'];
+      final currentContainer = currentDesc['containerBundleIdentifier'];
+      final currentExtension = currentDesc['extensionBundleIdentifier'];
       final variants = <_Variant>[];
       var bytes = 0;
       for (final choice in candidates) {
-        if (_outside(choice.value) != outside || choice.title.length > 512) {
+        final choiceDesc = choice.value['descriptor'];
+        if (choiceDesc is! Map ||
+            choiceDesc['intent'] is! String ||
+            choiceDesc['kind'] != currentKind ||
+            choiceDesc['containerBundleIdentifier'] != currentContainer ||
+            choiceDesc['extensionBundleIdentifier'] != currentExtension ||
+            choice.title.length > 512 ||
+            _outside(choice.value) != outside) {
           continue;
         }
-        final intent = choice.value['descriptor']['intent'];
+        final intent = choiceDesc['intent'] as String;
         final parsed = _read(intent);
         final values = parsed?.appStringParameters;
         if (parsed == null ||
             values == null ||
-            intent is! String ||
             !identity.sameAppIntentRouting(parsed) ||
             parameters.length != values.length ||
             parameters.keys.any((name) => !values.containsKey(name))) {
@@ -80,30 +113,33 @@ final class NativeIntentVariantIndex {
             .firstOrNull;
         if (duplicate != null) {
           // Equal parameters with conflicting native archives are ambiguous.
-          if (!duplicate.identity.same(parsed)) return null;
+          if (!duplicate.identity.same(parsed)) {
+            _storeBinding(key, _Binding(null, identity, 0));
+            return null;
+          }
           continue;
         }
         bytes += intent.length + choice.title.length;
-        if (bytes > 256 * 1024) return null;
+        if (bytes > 256 * 1024) {
+          _storeBinding(key, _Binding(null, identity, 0));
+          return null;
+        }
         variants.add(_Variant(values, intent, choice.title, parsed));
       }
-      if (variants.length < 2) return null;
-      binding = _Binding(List.unmodifiable(variants), identity, bytes);
-      while (_bindings.isNotEmpty &&
-          (_bindings.length >= 8 || _bytes + bytes > 256 * 1024)) {
-        _bytes -= _bindings.remove(_bindings.keys.first)!.bytes;
+      if (variants.length < 2) {
+        _storeBinding(key, _Binding(null, identity, 0));
+        return null;
       }
-      final prior = _bindings.remove(key);
-      if (prior != null) _bytes -= prior.bytes;
-      _bindings[key] = binding;
-      _bytes += bytes;
+      binding = _Binding(List.unmodifiable(variants), identity, bytes);
+      _storeBinding(key, binding);
     }
+    final variants = binding.variants;
+    if (variants == null) return null;
     final fields =
         parameters.keys
             .where(
-              (name) => binding!.variants.any(
-                (v) => v.parameters[name] != parameters[name],
-              ),
+              (name) =>
+                  variants.any((v) => v.parameters[name] != parameters[name]),
             )
             .toList()
           ..sort();
@@ -112,7 +148,7 @@ final class NativeIntentVariantIndex {
       jsonDecode(jsonEncode(current)) as Map<String, dynamic>,
       parameters,
       List.unmodifiable(fields),
-      binding.variants,
+      variants,
     );
     // A disconnected/sparse inventory can contain multiple presets without a
     // reachable one-field change. Do not expose a settings page with no action.
@@ -260,7 +296,7 @@ final class _Variant {
 }
 
 final class _Binding {
-  final List<_Variant> variants;
+  final List<_Variant>? variants;
   final NativeIntentIdentity routing;
   final int bytes;
   const _Binding(this.variants, this.routing, this.bytes);
@@ -268,3 +304,6 @@ final class _Binding {
 
 bool _same(Map<String, String> a, Map<String, String> b) =>
     a.length == b.length && a.entries.every((e) => b[e.key] == e.value);
+
+bool _sameKeys(Map<String, String>? a, Map<String, String> b) =>
+    a != null && a.length == b.length && b.keys.every(a.containsKey);

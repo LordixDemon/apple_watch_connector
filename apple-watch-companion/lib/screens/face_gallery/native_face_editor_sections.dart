@@ -123,29 +123,31 @@ class NativeFaceEditorStickyHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ListenableBuilder(
-          listenable: context.read<WatchProvider>().monogramSync,
-          builder: (context, _) {
-            final watch = context.read<WatchProvider>();
-            final owned =
-                watch.monogramMirror?.pair == pair &&
-                watch.monogramMirror?.epoch == epoch;
-            return NativeFacePreviewHeader(
-              template: template,
-              preview: preview,
-              previewWidth: previewWidth,
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-              showDescription: false,
-              monogramText: owned ? watch.monogramSync.text : null,
-              complicationCatalog: complicationCatalog,
-            );
-          },
-        ),
-        Container(height: 0.5, color: IosColors.separator),
-      ],
+    return RepaintBoundary(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListenableBuilder(
+            listenable: context.read<WatchProvider>().monogramSync,
+            builder: (context, _) {
+              final watch = context.read<WatchProvider>();
+              final owned =
+                  watch.monogramMirror?.pair == pair &&
+                  watch.monogramMirror?.epoch == epoch;
+              return NativeFacePreviewHeader(
+                template: template,
+                preview: preview,
+                previewWidth: previewWidth,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                showDescription: false,
+                monogramText: owned ? watch.monogramSync.text : null,
+                complicationCatalog: complicationCatalog,
+              );
+            },
+          ),
+          Container(height: 0.5, color: IosColors.separator),
+        ],
+      ),
     );
   }
 }
@@ -238,7 +240,7 @@ class NativeFaceEditorBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final customization = config?['customization'];
     final complications = config?['complications'];
-    final catalog = controller.collection.complicationCatalog;
+    final catalog = controller.collection.cachedComplicationCatalog;
     final layout = profile?.complicationLayout;
     final unavailable = layout?.unavailable(customization) ?? const <String>{};
     final slots = resolveNativeFaceEditorSlots(
@@ -250,110 +252,128 @@ class NativeFaceEditorBody extends StatelessWidget {
     final favorites = context.read<WatchProvider>().pigmentFavorites;
     final bottomInset = LiquidGlassChromeScope.bottomClearanceOf(context);
 
-    return ListView(
-      padding: EdgeInsets.only(top: 6, bottom: bottomInset),
-      children: [
-        if (config == null)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(Strings.current.nativeFaceConfigurationUnavailable),
+    final editableFields = customization is Map<String, dynamic>
+        ? [
+            for (final field in profile?.editableFields ?? customization.keys)
+              if (NativeFaceOptions.choices(
+                    face,
+                    field,
+                    controller.collection,
+                  ).length >
+                  1)
+                field,
+          ]
+        : const <String>[];
+
+    final sectionBuilders = <WidgetBuilder>[
+      if (customization is Map<String, dynamic> && profile != null)
+        (_) => NativeFaceEditorControlsSection(
+          profile: profile!,
+          config: config!,
+          enabled: enabled,
+          dirty: dirty,
+          status: status,
+          onChooseControl: onChooseControl,
+        ),
+      if (complications is Map<String, dynamic>)
+        (_) => NativeFaceComplicationsSection(
+          footer: resolvers.catalogNotice(controller.collection),
+          items: buildNativeEditorComplicationItems(
+            resolvers: resolvers,
+            complications: complications,
+            slots: slots,
+            unavailable: unavailable,
+            catalog: catalog,
+            controller: controller,
+            enabled: enabled,
+            onTapSlot: onChooseComplication,
+            onTapSettings: onEditComplicationSettings,
           ),
-        if (customization is Map<String, dynamic>) ...[
-          for (final field in profile?.editableFields ?? customization.keys)
-            if (NativeFaceOptions.choices(
-                  face,
-                  field,
-                  controller.collection,
-                ).length >
-                1)
-              _buildFieldSection(
-                field: field,
+        ),
+      if (config != null && layout?.monogram != null)
+        (_) => NativeFaceEditorMonogramBlock(
+          monogram: layout!.monogram!,
+          config: config!,
+          pair: pair,
+          epoch: epoch,
+          enabled: enabled,
+          canEditMonogram: canEditMonogram,
+          onEditMonogram: onEditMonogram,
+          onChanged: (value) => onMonogramChanged(layout.monogram!, value),
+        ),
+      (_) => NativeFaceEditorSetActiveSection(
+        controller: controller,
+        faceId: face.id,
+        samePair: samePair(),
+        status: status,
+      ),
+      if (config != null)
+        (_) => NativeFaceEditorAdvancedSection(
+          expanded: advanced,
+          onToggleExpanded: onToggleAdvanced,
+          enabled: enabled,
+          actionable: actionable,
+          canCopy: current?.canCopyConfiguration == true,
+          onCopy: onCopy,
+          canMoveEarlier: faceIndex > 0,
+          onMoveEarlier: () =>
+              reorderNativeFaceByOffset(controller, faceIndex, -1),
+          canMoveLater:
+              faceIndex >= 0 &&
+              faceIndex < controller.collection.ordered.length - 1,
+          onMoveLater: () =>
+              reorderNativeFaceByOffset(controller, faceIndex, 1),
+          customization: customization is Map<String, dynamic>
+              ? customization
+              : null,
+          onEditField: (key) =>
+              onEditField(customization as Map<String, dynamic>, key),
+          onEditRaw: onEditRaw,
+          showRetry: retry,
+          canRetry: samePair() && controller.canMutate,
+          busy: controller.busy,
+          onRetry: onRetry,
+        ),
+      (_) => NativeFaceEditorActionsSection(
+        showPhotos: showPhotos,
+        archiveActionable: actionable && current?.archiveAvailable == true,
+        onOpenPhotos: onOpenPhotos,
+        onExport: onExport,
+        canDelete: actionable && controller.collection.ordered.length > 1,
+        onDelete: onDelete,
+      ),
+    ];
+
+    return RepaintBoundary(
+      child: CustomScrollView(
+        cacheExtent: 160,
+        slivers: [
+          const SliverToBoxAdapter(child: SizedBox(height: 6)),
+          if (config == null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(Strings.current.nativeFaceConfigurationUnavailable),
+              ),
+            ),
+          if (customization is Map<String, dynamic> &&
+              editableFields.isNotEmpty)
+            SliverList.builder(
+              itemCount: editableFields.length,
+              itemBuilder: (_, index) => _buildFieldSection(
+                field: editableFields[index],
                 customization: customization,
                 favorites: favorites,
               ),
-          if (profile != null)
-            NativeFaceEditorControlsSection(
-              profile: profile!,
-              config: config!,
-              enabled: enabled,
-              dirty: dirty,
-              status: status,
-              onChooseControl: onChooseControl,
             ),
+          if (sectionBuilders.isNotEmpty)
+            SliverList.builder(
+              itemCount: sectionBuilders.length,
+              itemBuilder: (context, index) => sectionBuilders[index](context),
+            ),
+          SliverToBoxAdapter(child: SizedBox(height: bottomInset)),
         ],
-        if (complications is Map<String, dynamic>)
-          NativeFaceComplicationsSection(
-            footer: resolvers
-                .names(catalog)
-                .catalogNotice(
-                  controller.collection.complicationCatalogComplete,
-                  controller.collection.faces.map((f) => f.configuration),
-                ),
-            items: buildNativeEditorComplicationItems(
-              resolvers: resolvers,
-              complications: complications,
-              slots: slots,
-              unavailable: unavailable,
-              catalog: catalog,
-              controller: controller,
-              enabled: enabled,
-              onTapSlot: onChooseComplication,
-              onTapSettings: onEditComplicationSettings,
-            ),
-          ),
-        if (config != null && layout?.monogram != null)
-          NativeFaceEditorMonogramBlock(
-            monogram: layout!.monogram!,
-            config: config!,
-            pair: pair,
-            epoch: epoch,
-            enabled: enabled,
-            canEditMonogram: canEditMonogram,
-            onEditMonogram: onEditMonogram,
-            onChanged: (value) => onMonogramChanged(layout.monogram!, value),
-          ),
-        NativeFaceEditorSetActiveSection(
-          controller: controller,
-          faceId: face.id,
-          samePair: samePair(),
-          status: status,
-        ),
-        if (config != null)
-          NativeFaceEditorAdvancedSection(
-            expanded: advanced,
-            onToggleExpanded: onToggleAdvanced,
-            enabled: enabled,
-            actionable: actionable,
-            canCopy: current?.canCopyConfiguration == true,
-            onCopy: onCopy,
-            canMoveEarlier: faceIndex > 0,
-            onMoveEarlier: () =>
-                reorderNativeFaceByOffset(controller, faceIndex, -1),
-            canMoveLater:
-                faceIndex >= 0 &&
-                faceIndex < controller.collection.ordered.length - 1,
-            onMoveLater: () =>
-                reorderNativeFaceByOffset(controller, faceIndex, 1),
-            customization: customization is Map<String, dynamic>
-                ? customization
-                : null,
-            onEditField: (key) =>
-                onEditField(customization as Map<String, dynamic>, key),
-            onEditRaw: onEditRaw,
-            showRetry: retry,
-            canRetry: samePair() && controller.canMutate,
-            busy: controller.busy,
-            onRetry: onRetry,
-          ),
-        NativeFaceEditorActionsSection(
-          showPhotos: showPhotos,
-          archiveActionable: actionable && current?.archiveAvailable == true,
-          onOpenPhotos: onOpenPhotos,
-          onExport: onExport,
-          canDelete: actionable && controller.collection.ordered.length > 1,
-          onDelete: onDelete,
-        ),
-      ],
+      ),
     );
   }
 

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/cupertino.dart';
 import '../../controllers/native_pigment_sync_controller.dart';
 import '../../l10n/strings.dart';
@@ -48,13 +49,91 @@ class NativeFacePigmentSectionView extends StatefulWidget {
 
 class _NativeFacePigmentSectionViewState
     extends State<NativeFacePigmentSectionView> {
-  final _scroll = ScrollController();
+  ScrollController? _scroll;
   String? _revealed;
   List<String> _visible = const [];
+  bool _hasInitialReveal = false;
   bool _retrying = false;
   double? _itemExtent;
   double? _separatorExtent;
   int? _separatorIndex;
+
+  NativeFacePigmentSection? _cachedSection;
+  NativePigmentFavorites? _cachedFavorites;
+  String? _cachedSelectedOption;
+  bool _cacheDirty = true;
+  List<String> _cachedOptions = const [];
+  int _cachedEditableCount = 0;
+  bool _cachedAddable = false;
+  int _cachedSelectedIndex = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.favorites?.addListener(_onFavoritesChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant NativeFacePigmentSectionView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.favorites, widget.favorites)) {
+      oldWidget.favorites?.removeListener(_onFavoritesChanged);
+      widget.favorites?.addListener(_onFavoritesChanged);
+      _cacheDirty = true;
+    }
+    if (!identical(oldWidget.section, widget.section)) {
+      _cacheDirty = true;
+    }
+  }
+
+  void _onFavoritesChanged() {
+    _cacheDirty = true;
+    if (mounted) setState(() {});
+  }
+
+  void _ensureCachedOptions(String? selectedOption) {
+    if (!_cacheDirty &&
+        identical(_cachedSection, widget.section) &&
+        identical(_cachedFavorites, widget.favorites) &&
+        _cachedSelectedOption == selectedOption) {
+      return;
+    }
+    _cachedSection = widget.section;
+    _cachedFavorites = widget.favorites;
+    _cachedSelectedOption = selectedOption;
+    _cacheDirty = false;
+
+    final visible =
+        widget.favorites?.visibleOptions(
+          widget.section,
+          selected: widget.selected,
+        ) ??
+        widget.section.options.keys.toList(growable: false);
+    // The scoped palette already partitions once by native slider support.
+    final options = widget.favorites != null
+        ? visible
+        : [
+            ...visible.where(widget.section.editable.contains),
+            ...visible.where((t) => !widget.section.editable.contains(t)),
+          ];
+    final addable =
+        widget.favorites != null &&
+        widget.section.choices.values.any((c) => c.addable);
+    var editableCount = 0;
+    for (final token in options) {
+      if (widget.section.editable.contains(token)) {
+        editableCount++;
+      } else {
+        break;
+      }
+    }
+    _cachedOptions = options;
+    _cachedEditableCount = editableCount;
+    _cachedAddable = addable;
+    _cachedSelectedIndex = selectedOption == null
+        ? -1
+        : options.indexOf(selectedOption);
+  }
 
   Future<void> _retryColors() async {
     final favorites = widget.favorites;
@@ -110,17 +189,13 @@ class _NativeFacePigmentSectionViewState
 
   @override
   void dispose() {
-    _scroll.dispose();
+    widget.favorites?.removeListener(_onFavoritesChanged);
+    _scroll?.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => widget.favorites == null
-      ? _build(context)
-      : ListenableBuilder(
-          listenable: widget.favorites!,
-          builder: (context, _) => _build(context),
-        );
+  Widget build(BuildContext context) => _build(context);
 
   void _scheduleRevealIfNeeded({
     required String? selected,
@@ -140,15 +215,17 @@ class _NativeFacePigmentSectionViewState
         _separatorIndex == separatorIndex) {
       return;
     }
-    final initialLayout = _revealed == null;
+    final initialLayout = !_hasInitialReveal;
     _revealed = selected;
     _visible = options;
     _itemExtent = itemExtent;
     _separatorExtent = separatorExtent;
     _separatorIndex = separatorIndex;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      final scroll = _scroll;
       if (!mounted ||
-          !_scroll.hasClients ||
+          scroll == null ||
+          !scroll.hasClients ||
           _revealed != selected ||
           _itemExtent != itemExtent ||
           _separatorExtent != separatorExtent ||
@@ -160,7 +237,7 @@ class _NativeFacePigmentSectionViewState
         widget.section.optionFor(widget.selected) ?? '',
       );
       if (index < 0) return;
-      final position = _scroll.position;
+      final position = scroll.position;
       final start =
           contentInset +
           index * itemExtent +
@@ -174,7 +251,8 @@ class _NativeFacePigmentSectionViewState
               start >= position.pixels + position.viewportDimension
           ? (start + end - position.viewportDimension) / 2
           : position.pixels;
-      _scroll.jumpTo(
+      _hasInitialReveal = true;
+      scroll.jumpTo(
         offset.clamp(position.minScrollExtent, position.maxScrollExtent),
       );
     });
@@ -194,46 +272,20 @@ class _NativeFacePigmentSectionViewState
     final contentInset = row == null
         ? 0.0
         : row.horizontalInset(expanded) - strip!.outlinePadding(expanded) / 2;
-    final visible =
-        widget.favorites?.visibleOptions(
-          widget.section,
-          selected: widget.selected,
-        ) ??
-        widget.section.options.keys.toList(growable: false);
-    // The scoped palette already partitions once by native slider support.
-    final options = widget.favorites != null
-        ? visible
-        : [
-            ...visible.where(widget.section.editable.contains),
-            ...visible.where((t) => !widget.section.editable.contains(t)),
-          ];
-    final addable =
-        widget.favorites != null &&
-        widget.section.choices.values.any((c) => c.addable);
-    final editableCount = options
-        .where(widget.section.editable.contains)
-        .length;
+    final selected = widget.section.optionFor(widget.selected);
+    _ensureCachedOptions(selected);
+    final options = _cachedOptions;
+    final addable = _cachedAddable;
+    final editableCount = _cachedEditableCount;
+    final selectedIndex = _cachedSelectedIndex;
     final separated =
         strip != null &&
         editableCount > 0 &&
         (editableCount < options.length || addable);
     final separatorIndex = separated ? editableCount : null;
-    final separatorExtent = separated
-        ? strip.dividerCellWidth(expanded) + spacing
-        : 0.0;
+    final dividerWidth = separated ? strip.dividerCellWidth(expanded) : 0.0;
+    final separatorExtent = separated ? dividerWidth + spacing : 0.0;
     final count = options.length + (separated ? 1 : 0) + (addable ? 1 : 0);
-    final selected = widget.section.optionFor(widget.selected);
-    _scheduleRevealIfNeeded(
-      selected: selected,
-      options: options,
-      itemExtent: itemExtent,
-      separatorExtent: separatorExtent,
-      separatorIndex: separatorIndex,
-      contentInset: contentInset,
-      cellWidth: cellWidth,
-      separated: separated,
-      editableCount: editableCount,
-    );
 
     final pigment = widget.section.pigmentFor(widget.selected);
     final syncMessage = switch (widget.favorites?.syncState) {
@@ -289,24 +341,78 @@ class _NativeFacePigmentSectionViewState
             children: [
               SizedBox(
                 height: row?.height(diameter) ?? cellWidth,
-                child: ListView.separated(
-                  controller: _scroll,
-                  scrollDirection: Axis.horizontal,
-                  padding: EdgeInsets.symmetric(horizontal: contentInset),
-                  itemCount: count,
-                  separatorBuilder: (_, _) => SizedBox(width: spacing),
-                  itemBuilder: (_, index) => _buildStripItem(
-                    index: index,
-                    count: count,
-                    options: options,
-                    selected: selected,
-                    separated: separated,
-                    editableCount: editableCount,
-                    addable: addable,
-                    cellWidth: cellWidth,
-                    diameter: diameter,
-                    expanded: expanded,
-                  ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (_scroll == null && constraints.maxWidth.isFinite) {
+                      final viewportWidth = constraints.maxWidth;
+                      final totalItemWidth =
+                          (options.length + (addable ? 1 : 0)) * cellWidth +
+                          dividerWidth;
+                      final totalSpacingWidth = count > 1
+                          ? (count - 1) * spacing
+                          : 0.0;
+                      final totalContentWidth =
+                          contentInset * 2 + totalItemWidth + totalSpacingWidth;
+                      final maxExtent = math.max(
+                        0.0,
+                        totalContentWidth - viewportWidth,
+                      );
+                      var initialOffset = 0.0;
+                      if (selectedIndex >= 0) {
+                        final start =
+                            contentInset +
+                            selectedIndex * itemExtent +
+                            (separated && selectedIndex >= editableCount
+                                ? separatorExtent
+                                : 0.0);
+                        final end = start + cellWidth;
+                        initialOffset = ((start + end - viewportWidth) / 2)
+                            .clamp(0.0, maxExtent);
+                      }
+                      _scroll = ScrollController(
+                        initialScrollOffset: initialOffset,
+                      );
+                      _revealed = selected;
+                      _visible = options;
+                      _itemExtent = itemExtent;
+                      _separatorExtent = separatorExtent;
+                      _separatorIndex = separatorIndex;
+                      _hasInitialReveal = selectedIndex >= 0;
+                    } else {
+                      _scroll ??= ScrollController();
+                      _scheduleRevealIfNeeded(
+                        selected: selected,
+                        options: options,
+                        itemExtent: itemExtent,
+                        separatorExtent: separatorExtent,
+                        separatorIndex: separatorIndex,
+                        contentInset: contentInset,
+                        cellWidth: cellWidth,
+                        separated: separated,
+                        editableCount: editableCount,
+                      );
+                    }
+                    return ListView.separated(
+                      controller: _scroll,
+                      scrollDirection: Axis.horizontal,
+                      cacheExtent: 120,
+                      padding: EdgeInsets.symmetric(horizontal: contentInset),
+                      itemCount: count,
+                      separatorBuilder: (_, _) => SizedBox(width: spacing),
+                      itemBuilder: (_, index) => _buildStripItem(
+                        index: index,
+                        count: count,
+                        options: options,
+                        selected: selected,
+                        separated: separated,
+                        editableCount: editableCount,
+                        addable: addable,
+                        cellWidth: cellWidth,
+                        diameter: diameter,
+                        expanded: expanded,
+                      ),
+                    );
+                  },
                 ),
               ),
               if (row == null)
@@ -358,10 +464,11 @@ class _NativeFacePigmentSectionViewState
         child: SizedBox(
           width: strip!.dividerCellWidth(expanded),
           child: Center(
-            child: Image.asset(
-              strip.dividerImage,
+            child: Image(
+              image: ExactAssetImage(strip.dividerImage),
               width: strip.dividerWidth,
               height: strip.dividerHeight,
+              filterQuality: FilterQuality.medium,
             ),
           ),
         ),
@@ -391,10 +498,11 @@ class _NativeFacePigmentSectionViewState
                       size: 42,
                       color: IosColors.systemOrange,
                     )
-                  : Image.asset(
-                      strip.plusImage,
+                  : Image(
+                      image: ExactAssetImage(strip.plusImage),
                       width: strip.plusWidth,
                       height: strip.plusHeight,
+                      filterQuality: FilterQuality.medium,
                     ),
             ),
           ),

@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../l10n/strings.dart';
@@ -26,8 +27,23 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     'health': GlobalKey<NavigatorState>(),
     'discover': GlobalKey<NavigatorState>(),
   };
+  final _NestedRouteTransitionTracker _transitionTracker =
+      _NestedRouteTransitionTracker();
+  late final Map<String, _NestedRouteTransitionObserver> _tabObservers = {
+    for (final key in _navigatorKeys.keys)
+      key: _NestedRouteTransitionObserver(_transitionTracker),
+  };
+  late final Map<String, List<NavigatorObserver>> _tabObserverLists = {
+    for (final entry in _tabObservers.entries) entry.key: [entry.value],
+  };
   final Set<String> _builtTabs = {'myWatch'};
   String _activeTabKey = 'myWatch';
+
+  @override
+  void dispose() {
+    _transitionTracker.dispose();
+    super.dispose();
+  }
 
   List<({String key, Widget screen, LiquidGlassTabItem item})> _entries(
     AppLocalizations s, {
@@ -136,6 +152,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                     _TabNavigatorHost(
                       key: ValueKey('tab_${entry.key}'),
                       navigatorKey: _navigatorKeys[entry.key]!,
+                      observer: _tabObservers[entry.key]!,
+                      navigatorObservers: _tabObserverLists[entry.key]!,
+                      transitionTracker: _transitionTracker,
                       built: _builtTabs.contains(entry.key),
                       child: entry.screen,
                     ),
@@ -149,6 +168,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
               child: LiquidGlassTabBar(
                 items: [for (final e in tabEntries) e.item],
                 currentIndex: activeIndex,
+                suppressBlur: _transitionTracker.suppressBlur,
                 onTap: (index) {
                   final target = tabEntries[index];
                   if (target.key == _activeTabKey) {
@@ -171,24 +191,248 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   }
 }
 
-class _TabNavigatorHost extends StatelessWidget {
+class _TabNavigatorHost extends StatefulWidget {
   final GlobalKey<NavigatorState> navigatorKey;
+  final _NestedRouteTransitionObserver observer;
+  final List<NavigatorObserver> navigatorObservers;
+  final _NestedRouteTransitionTracker transitionTracker;
   final bool built;
   final Widget child;
 
   const _TabNavigatorHost({
     super.key,
     required this.navigatorKey,
+    required this.observer,
+    required this.navigatorObservers,
+    required this.transitionTracker,
     required this.built,
     required this.child,
   });
 
   @override
+  State<_TabNavigatorHost> createState() => _TabNavigatorHostState();
+}
+
+class _TabNavigatorHostState extends State<_TabNavigatorHost> {
+  @override
+  void didUpdateWidget(covariant _TabNavigatorHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.observer != widget.observer ||
+        (oldWidget.built && !widget.built)) {
+      oldWidget.transitionTracker.purgeObserver(oldWidget.observer);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.transitionTracker.purgeObserver(widget.observer);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (!built) return const SizedBox.shrink();
+    if (!widget.built) return const SizedBox.shrink();
     return CupertinoTabView(
-      navigatorKey: navigatorKey,
-      builder: (_) => child,
+      navigatorKey: widget.navigatorKey,
+      navigatorObservers: widget.navigatorObservers,
+      builder: (_) => widget.child,
     );
+  }
+}
+
+/// Tracks active push/pop animations across nested tab navigators using
+/// one-shot status listeners so the floating [LiquidGlassTabBar] pauses its
+/// backdrop blur during slide transitions and restores it immediately on settle.
+class _NestedRouteTransitionTracker {
+  final ValueNotifier<bool> suppressBlur = ValueNotifier<bool>(false);
+  final Map<
+    Animation<double>,
+    ({
+      _NestedRouteTransitionObserver observer,
+      AnimationStatusListener listener,
+    })
+  >
+  _tracked = {};
+  final Map<_NestedRouteTransitionObserver, int> _userGesturesByObserver = {};
+  bool _disposed = false;
+
+  bool get _hasActiveTransition =>
+      _tracked.isNotEmpty || _userGesturesByObserver.isNotEmpty;
+
+  void watchRoute(
+    _NestedRouteTransitionObserver observer,
+    Route<dynamic>? route,
+  ) {
+    if (_disposed || route is! TransitionRoute) return;
+    final animation = route.animation;
+    if (animation == null) return;
+    final isOffstageModal = route is ModalRoute && route.offstage;
+    final status = animation.status;
+    final active =
+        status == AnimationStatus.forward || status == AnimationStatus.reverse;
+    if (!active && !isOffstageModal) {
+      unwatchAnimation(animation);
+      return;
+    }
+    if (!_tracked.containsKey(animation)) {
+      late final AnimationStatusListener listener;
+      listener = (AnimationStatus nextStatus) {
+        // HeroController temporarily sets ModalRoute.offstage = true on Frame 0
+        // (swapping ModalRoute's ProxyAnimation parent to kAlwaysCompleteAnimation)
+        // before starting the visible slide transition. Ignore that synthetic
+        // completed status and unwatch once the visible transition settles.
+        if (route is ModalRoute && route.offstage) return;
+        if (nextStatus == AnimationStatus.completed ||
+            nextStatus == AnimationStatus.dismissed) {
+          unwatchAnimation(animation);
+        } else {
+          _sync();
+        }
+      };
+      _tracked[animation] = (observer: observer, listener: listener);
+      animation.addStatusListener(listener);
+      route.completed.then<void>(
+        (_) => unwatchAnimation(animation),
+        onError: (_, _) => unwatchAnimation(animation),
+      );
+      _sync();
+    }
+    if (isOffstageModal) {
+      // Zero-duration ModalRoutes never emit a ProxyAnimation status transition
+      // when HeroController clears `offstage` after Frame 0 (both parents are
+      // already `completed`). Re-check once on the post-frame callback.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_disposed || !_tracked.containsKey(animation)) return;
+        if (!route.offstage) {
+          final currentStatus = animation.status;
+          if (currentStatus == AnimationStatus.completed ||
+              currentStatus == AnimationStatus.dismissed) {
+            unwatchAnimation(animation);
+          }
+        }
+      });
+    }
+  }
+
+  void unwatchRoute(Route<dynamic>? route) {
+    if (route is! TransitionRoute) return;
+    final animation = route.animation;
+    if (animation != null) unwatchAnimation(animation);
+  }
+
+  void unwatchAnimation(Animation<double> animation) {
+    final entry = _tracked.remove(animation);
+    if (entry != null) {
+      animation.removeStatusListener(entry.listener);
+      _sync();
+    }
+  }
+
+  void startUserGesture(_NestedRouteTransitionObserver observer) {
+    if (_disposed) return;
+    _userGesturesByObserver[observer] =
+        (_userGesturesByObserver[observer] ?? 0) + 1;
+    _sync();
+  }
+
+  void stopUserGesture(_NestedRouteTransitionObserver observer) {
+    if (_disposed) return;
+    final count = _userGesturesByObserver[observer];
+    if (count == null) return;
+    if (count <= 1) {
+      _userGesturesByObserver.remove(observer);
+    } else {
+      _userGesturesByObserver[observer] = count - 1;
+    }
+    _sync();
+  }
+
+  void purgeObserver(_NestedRouteTransitionObserver observer) {
+    if (_disposed) return;
+    var changed = _userGesturesByObserver.remove(observer) != null;
+    final toRemove = <Animation<double>>[];
+    for (final entry in _tracked.entries) {
+      if (identical(entry.value.observer, observer)) {
+        entry.key.removeStatusListener(entry.value.listener);
+        toRemove.add(entry.key);
+      }
+    }
+    if (toRemove.isNotEmpty) {
+      for (final animation in toRemove) {
+        _tracked.remove(animation);
+      }
+      changed = true;
+    }
+    if (changed) _sync();
+  }
+
+  void _sync() {
+    if (_disposed) return;
+    final active = _hasActiveTransition;
+    if (suppressBlur.value == active) return;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_disposed) return;
+        final current = _hasActiveTransition;
+        if (suppressBlur.value != current) {
+          suppressBlur.value = current;
+        }
+      });
+      return;
+    }
+    suppressBlur.value = active;
+  }
+
+  void dispose() {
+    _disposed = true;
+    for (final entry in _tracked.entries) {
+      entry.key.removeStatusListener(entry.value.listener);
+    }
+    _tracked.clear();
+    _userGesturesByObserver.clear();
+    suppressBlur.dispose();
+  }
+}
+
+class _NestedRouteTransitionObserver extends NavigatorObserver {
+  final _NestedRouteTransitionTracker _tracker;
+
+  _NestedRouteTransitionObserver(this._tracker);
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (previousRoute != null) {
+      _tracker.watchRoute(this, route);
+    }
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _tracker.watchRoute(this, route);
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    _tracker.unwatchRoute(route);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    _tracker.unwatchRoute(oldRoute);
+    _tracker.watchRoute(this, newRoute);
+  }
+
+  @override
+  void didStartUserGesture(
+    Route<dynamic> route,
+    Route<dynamic>? previousRoute,
+  ) {
+    _tracker.startUserGesture(this);
+  }
+
+  @override
+  void didStopUserGesture() {
+    _tracker.stopUserGesture(this);
   }
 }

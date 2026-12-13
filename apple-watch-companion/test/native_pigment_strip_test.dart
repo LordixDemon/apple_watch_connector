@@ -230,8 +230,8 @@ void main() {
       final plus = find.byWidgetPredicate(
         (w) =>
             w is Image &&
-            w.image is AssetImage &&
-            (w.image as AssetImage).assetName == strip.plusImage,
+            w.image is ExactAssetImage &&
+            (w.image as ExactAssetImage).assetName == strip.plusImage,
       );
       expect(plus, findsOneWidget);
       expect(tester.getSize(plus), Size(strip.plusWidth, strip.plusHeight));

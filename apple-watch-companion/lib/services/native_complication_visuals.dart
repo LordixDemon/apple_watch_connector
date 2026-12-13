@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -118,16 +119,7 @@ final class NativeBuiltinComplication {
 
   /// Best icon thumbnail for the grouped iOS complication picker list row.
   String? get thumbnailAsset {
-    for (final key in const [
-      '10',
-      '12',
-      '9',
-      '11',
-      '8_0',
-      '3',
-      '6',
-      '106',
-    ]) {
+    for (final key in const ['10', '12', '9', '11', '8_0', '3', '6', '106']) {
       final file = artwork[key];
       if (file != null) return '$_artworkPrefix$file';
     }
@@ -244,6 +236,7 @@ abstract final class NativeComplicationVisuals {
   static Map<String, NativeBuiltinComplication> _byApp = const {};
   static Map<String, NativeBuiltinComplication> _byWidgetKindExact = const {};
   static Map<String, NativeBuiltinComplication> _byWidgetContainer = const {};
+  static Map<String, NativeBuiltinComplication> _byCanonicalWire = const {};
 
   static bool get isLoaded => _loaded;
 
@@ -254,34 +247,48 @@ abstract final class NativeComplicationVisuals {
       });
 
   static Future<void> _load() async {
-    final results = await Future.wait<String>([
-      rootBundle.loadString(
-        'assets/native_faces/complication_slot_frames_26_2.json',
-      ),
-      rootBundle.loadString(
-        'assets/native_faces/builtin_complications_26_2.json',
-      ),
-      rootBundle.loadString(
-        'assets/native_faces/face_descriptions_26_2.json',
-      ),
+    Future<ByteData> loadBytes(String path) async =>
+        await rootBundle.load(path);
+
+    final rawBuffers = await Future.wait<ByteData>([
+      loadBytes('assets/native_faces/complication_slot_frames_26_2.json'),
+      loadBytes('assets/native_faces/builtin_complications_26_2.json'),
+      loadBytes('assets/native_faces/face_descriptions_26_2.json'),
     ]);
 
-    final parsed = await compute(
-      _parseComplicationVisuals,
-      results,
-      debugLabel: 'NativeComplicationVisuals parse',
-    );
+    final parsed = await compute(_parseComplicationVisuals, [
+      for (final bd in rawBuffers)
+        TransferableTypedData.fromList([Uint8List.sublistView(bd)]),
+    ], debugLabel: 'NativeComplicationVisuals parse');
     _slotFrames = parsed.slotFrames;
     _builtins = parsed.builtins;
     _byBundleId = parsed.byBundleId;
     _byApp = parsed.byApp;
     _byWidgetKindExact = parsed.byWidgetKindExact;
     _byWidgetContainer = parsed.byWidgetContainer;
+    _byCanonicalWire = parsed.byCanonicalWire;
     _descriptions = parsed.descriptions;
     _loaded = true;
   }
 
   static List<NativeBuiltinComplication> get builtinComplications => _builtins;
+
+  static NativeBuiltinComplication? builtinForCanonicalWire(
+    String canonicalWire,
+  ) => _byCanonicalWire[canonicalWire];
+
+  static String canonicalJson(Object? value) {
+    Object? ordered(Object? item) {
+      if (item is Map) {
+        final keys = item.keys.whereType<String>().toList()..sort();
+        return {for (final key in keys) key: ordered(item[key])};
+      }
+      if (item is List) return item.map(ordered).toList();
+      return item;
+    }
+
+    return jsonEncode(ordered(value));
+  }
 
   static String? faceDescription(String family, String locale) {
     final map = _descriptions[family];
@@ -315,6 +322,18 @@ abstract final class NativeComplicationVisuals {
       }
     }
     return base;
+  }
+
+  static bool hasPickableForFamilies(List<int> slotFamilies) {
+    if (slotFamilies.isEmpty || _builtins.isEmpty) return false;
+    for (final c in _builtins) {
+      if (c.pickerEnabled &&
+          c.wire != null &&
+          slotFamilies.any(c.supportedFamilies.contains)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static List<NativeBuiltinComplication> pickableForFamilies(
@@ -401,7 +420,9 @@ abstract final class NativeComplicationVisuals {
     if (value is Map) {
       final descriptor = value['descriptor'];
       final rawId =
-          (descriptor is Map ? descriptor['containerBundleIdentifier'] : null) ??
+          (descriptor is Map
+              ? descriptor['containerBundleIdentifier']
+              : null) ??
           value['bundle app identifier'] ??
           value['app'] ??
           value['bundle identifier'];
@@ -411,6 +432,8 @@ abstract final class NativeComplicationVisuals {
     }
     return _otherSectionLabel(locale);
   }
+
+  static final _camelBoundary = RegExp(r'([a-z])([A-Z])');
 
   static String _humanizeBundleId(String id) {
     final parts = id
@@ -443,22 +466,19 @@ abstract final class NativeComplicationVisuals {
     }
     // Split camelCase nicely (e.g. "VoiceMemos" -> "Voice Memos")
     final spaced = name.replaceAllMapped(
-      RegExp(r'([a-z])([A-Z])'),
+      _camelBoundary,
       (m) => '${m[1]} ${m[2]}',
     );
     return spaced[0].toUpperCase() + spaced.substring(1);
   }
 
-  static String _otherSectionLabel(String locale) => switch (locale
-      .replaceAll('_', '-')
-      .split('-')
-      .first
-      .toLowerCase()) {
-    'ru' => 'Другие',
-    'zh' => '其他',
-    'ko' => '기타',
-    _ => 'Other',
-  };
+  static String _otherSectionLabel(String locale) =>
+      switch (locale.replaceAll('_', '-').split('-').first.toLowerCase()) {
+        'ru' => 'Другие',
+        'zh' => '其他',
+        'ko' => '기타',
+        _ => 'Other',
+      };
 }
 
 ({
@@ -468,10 +488,13 @@ abstract final class NativeComplicationVisuals {
   Map<String, NativeBuiltinComplication> byApp,
   Map<String, NativeBuiltinComplication> byWidgetKindExact,
   Map<String, NativeBuiltinComplication> byWidgetContainer,
+  Map<String, NativeBuiltinComplication> byCanonicalWire,
   Map<String, Map<String, String>> descriptions,
 })
-_parseComplicationVisuals(List<String> results) {
-  final sfDoc = jsonDecode(results[0]) as Map<String, dynamic>;
+_parseComplicationVisuals(List<TransferableTypedData> results) {
+  final sfDoc =
+      jsonDecode(utf8.decode(results[0].materialize().asUint8List()))
+          as Map<String, dynamic>;
   final sfRaw = sfDoc['families'] as Map<String, dynamic>;
   final frames = <String, _FamilySlotFrames>{};
   for (final entry in sfRaw.entries) {
@@ -499,13 +522,12 @@ _parseComplicationVisuals(List<String> results) {
       }
       variants[fieldEntry.key] = Map.unmodifiable(optMap);
     }
-    frames[entry.key] = _FamilySlotFrames(
-      defaults,
-      Map.unmodifiable(variants),
-    );
+    frames[entry.key] = _FamilySlotFrames(defaults, Map.unmodifiable(variants));
   }
 
-  final bcDoc = jsonDecode(results[1]) as Map<String, dynamic>;
+  final bcDoc =
+      jsonDecode(utf8.decode(results[1].materialize().asUint8List()))
+          as Map<String, dynamic>;
   final builtins = List<NativeBuiltinComplication>.unmodifiable([
     for (final row in bcDoc['complications'] as List)
       NativeBuiltinComplication.fromJson(Map<String, dynamic>.from(row as Map)),
@@ -514,7 +536,15 @@ _parseComplicationVisuals(List<String> results) {
   final byApp = <String, NativeBuiltinComplication>{};
   final byWidgetKindExact = <String, NativeBuiltinComplication>{};
   final byWidgetContainer = <String, NativeBuiltinComplication>{};
+  final byCanonicalWire = <String, NativeBuiltinComplication>{};
   for (final c in builtins) {
+    final wire = c.wire;
+    if (wire != null) {
+      byCanonicalWire.putIfAbsent(
+        NativeComplicationVisuals.canonicalJson(wire),
+        () => c,
+      );
+    }
     for (final b in c.bundleIds) {
       byBundleId.putIfAbsent(b.toLowerCase(), () => c);
     }
@@ -529,7 +559,9 @@ _parseComplicationVisuals(List<String> results) {
     }
   }
 
-  final descDoc = jsonDecode(results[2]) as Map<String, dynamic>;
+  final descDoc =
+      jsonDecode(utf8.decode(results[2].materialize().asUint8List()))
+          as Map<String, dynamic>;
   final descRaw = descDoc['descriptions'] as Map<String, dynamic>;
   final descriptions = <String, Map<String, String>>{
     for (final e in descRaw.entries)
@@ -545,6 +577,7 @@ _parseComplicationVisuals(List<String> results) {
     byApp: Map.unmodifiable(byApp),
     byWidgetKindExact: Map.unmodifiable(byWidgetKindExact),
     byWidgetContainer: Map.unmodifiable(byWidgetContainer),
+    byCanonicalWire: Map.unmodifiable(byCanonicalWire),
     descriptions: Map.unmodifiable(descriptions),
   );
 }

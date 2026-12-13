@@ -2,6 +2,23 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
+import 'native_preview_downsample.dart';
+
+/// Verified, inflated NFPM uint16 index plane.
+/// Retained only inside bounded worker isolate LRU caches keyed by SHA-256.
+final class PreparedNativeIndexedMap {
+  final int width;
+  final int height;
+  final int classes;
+  final Uint16List indices;
+
+  const PreparedNativeIndexedMap({
+    required this.width,
+    required this.height,
+    required this.classes,
+    required this.indices,
+  });
+}
 
 /// Lossless native pixels: a shared uint16 index plane and one RGBA table.
 /// This is storage factoring, never interpolation between native styles.
@@ -15,23 +32,105 @@ abstract final class NativeIndexedPreviewCodec {
     return _hex(Uint8List.sublistView(frame, 16, 48));
   }
 
+  static PreparedNativeIndexedMap prepareMap(
+    Uint8List map,
+    String expectedMapDigest,
+  ) {
+    final m = _header(map, 'NFPM', 16);
+    if (sha256.convert(map).toString() != expectedMapDigest) {
+      throw const FormatException('Native preview identity mismatch.');
+    }
+    final pixelCount = m.width * m.height;
+    final rawIndices = _inflate(Uint8List.sublistView(map, 16), pixelCount * 2);
+    final Uint16List indices;
+    if (Endian.host == Endian.little && rawIndices.offsetInBytes.isEven) {
+      indices = Uint16List.view(
+        rawIndices.buffer,
+        rawIndices.offsetInBytes,
+        pixelCount,
+      );
+      for (var i = 0; i < pixelCount; i++) {
+        if (indices[i] >= m.classes) {
+          throw const FormatException('Native preview index outside palette.');
+        }
+      }
+    } else {
+      final view = ByteData.sublistView(rawIndices);
+      indices = Uint16List(pixelCount);
+      for (var i = 0; i < pixelCount; i++) {
+        final index = view.getUint16(i * 2, Endian.little);
+        if (index >= m.classes) {
+          throw const FormatException('Native preview index outside palette.');
+        }
+        indices[i] = index;
+      }
+    }
+    return PreparedNativeIndexedMap(
+      width: m.width,
+      height: m.height,
+      classes: m.classes,
+      indices: indices,
+    );
+  }
+
+  static ({int width, int height, Uint8List rgba}) decodeWithPreparedMap(
+    Uint8List frame,
+    String frameDigest,
+    PreparedNativeIndexedMap map,
+    String mapDigest, {
+    bool premultiply = false,
+    int? targetWidth,
+  }) {
+    final f = _header(frame, 'NFPT', frameHeaderBytes);
+    if (f.width != map.width ||
+        f.height != map.height ||
+        f.classes != map.classes ||
+        sha256.convert(frame).toString() != frameDigest ||
+        _hex(Uint8List.sublistView(frame, 16, 48)) != mapDigest) {
+      throw const FormatException('Native preview identity mismatch.');
+    }
+    return _decodeVerifiedFrame(
+      frame,
+      f,
+      map,
+      premultiply: premultiply,
+      targetWidth: targetWidth,
+    );
+  }
+
   static ({int width, int height, Uint8List rgba}) decode(
     Uint8List frame,
     Uint8List map,
     String frameDigest, {
     bool premultiply = false,
+    int? targetWidth,
   }) {
     final f = _header(frame, 'NFPT', frameHeaderBytes);
     final m = _header(map, 'NFPM', 16);
-    if (f != m ||
-        sha256.convert(frame).toString() != frameDigest ||
-        sha256.convert(map).toString() != mapDigest(frame)) {
+    final expectedMapDigest = _hex(Uint8List.sublistView(frame, 16, 48));
+    if (f != m || sha256.convert(frame).toString() != frameDigest) {
       throw const FormatException('Native preview identity mismatch.');
     }
-    final indices = _inflate(
-      Uint8List.sublistView(map, 16),
-      f.width * f.height * 2,
+    final preparedMap = prepareMap(map, expectedMapDigest);
+    return _decodeVerifiedFrame(
+      frame,
+      f,
+      preparedMap,
+      premultiply: premultiply,
+      targetWidth: targetWidth,
     );
+  }
+
+  static ({int width, int height, Uint8List rgba}) _decodeVerifiedFrame(
+    Uint8List frame,
+    ({int width, int height, int classes}) f,
+    PreparedNativeIndexedMap map, {
+    required bool premultiply,
+    required int? targetWidth,
+  }) {
+    if (targetWidth != null && targetWidth < 1) {
+      throw const FormatException('Invalid native preview target width.');
+    }
     final colors = _inflate(
       Uint8List.sublistView(frame, frameHeaderBytes),
       f.classes * 4,
@@ -46,35 +145,34 @@ abstract final class NativeIndexedPreviewCodec {
       }
     }
     final palette = Uint32List.view(colors.buffer);
-    final pixels = Uint32List(f.width * f.height);
-    if (Endian.host == Endian.little && indices.offsetInBytes.isEven) {
-      final fastIndices = Uint16List.view(
-        indices.buffer,
-        indices.offsetInBytes,
-        pixels.length,
+    final indices = map.indices;
+    if (premultiply && targetWidth != null && targetWidth < f.width) {
+      return downsampleIndexedRgba(
+        indices: indices,
+        packedPalette: palette,
+        paletteBytes: colors,
+        srcWidth: f.width,
+        srcHeight: f.height,
+        targetWidth: targetWidth,
       );
-      for (var i = 0; i < pixels.length; i++) {
-        final index = fastIndices[i];
-        if (index >= f.classes) {
-          throw const FormatException('Native preview index outside palette.');
-        }
-        pixels[i] = palette[index];
-      }
-    } else {
-      final indexView = ByteData.sublistView(indices);
-      for (var i = 0; i < pixels.length; i++) {
-        final index = indexView.getUint16(i * 2, Endian.little);
-        if (index >= f.classes) {
-          throw const FormatException('Native preview index outside palette.');
-        }
-        pixels[i] = palette[index];
-      }
+    }
+    final pixels = Uint32List(f.width * f.height);
+    for (var i = 0; i < pixels.length; i++) {
+      pixels[i] = palette[indices[i]];
     }
     final rgba = Uint8List.view(pixels.buffer);
     if (!premultiply &&
         sha256.convert(rgba).toString() !=
             _hex(Uint8List.sublistView(frame, 48, 80))) {
       throw const FormatException('Native preview pixel mismatch.');
+    }
+    if (targetWidth != null && targetWidth < f.width) {
+      return downsampleRgbaBytes(
+        rgba: rgba,
+        srcWidth: f.width,
+        srcHeight: f.height,
+        targetWidth: targetWidth,
+      );
     }
     return (width: f.width, height: f.height, rgba: rgba);
   }

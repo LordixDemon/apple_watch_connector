@@ -114,5 +114,13 @@ class ActivityRingsPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant ActivityRingsPainter oldDelegate) => true;
+  bool shouldRepaint(covariant ActivityRingsPainter oldDelegate) =>
+      oldDelegate.moveProgress != moveProgress ||
+      oldDelegate.exerciseProgress != exerciseProgress ||
+      oldDelegate.standProgress != standProgress ||
+      oldDelegate.showCenterTime != showCenterTime ||
+      oldDelegate.primaryColor != primaryColor ||
+      (showCenterTime &&
+          (oldDelegate.time.hour != time.hour ||
+              oldDelegate.time.minute != time.minute));
 }

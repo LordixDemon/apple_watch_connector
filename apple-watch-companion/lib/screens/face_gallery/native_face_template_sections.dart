@@ -31,6 +31,7 @@ class NativeFaceGalleryTrailingActions extends StatelessWidget {
     final s = Strings.of(context);
     return LiquidGlassActionPill(
       height: 36,
+      enableBackdropBlur: false,
       actions: [
         Semantics(
           label: s.customFaceStudioTitle,

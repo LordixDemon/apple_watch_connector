@@ -164,8 +164,8 @@ abstract final class StudioExportWorkflows {
         ? design.kaleidoscopeComplications
         : design.photosComplications;
     final currentValue = currentMap[slot];
-    final presentation = NativeComplicationPresentation(
-      collection.complicationCatalog,
+    final presentation = NativeComplicationPresentation.forCatalog(
+      collection.cachedComplicationCatalog,
     );
 
     final items = profile != null

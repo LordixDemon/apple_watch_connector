@@ -11,6 +11,25 @@ import 'ios_list_tile.dart';
 import 'native_face_status.dart';
 import 'watch_face_border_frame.dart';
 
+typedef _CollectionHeadingWidthKey = ({
+  String heading,
+  String edit,
+  TextScaler textScaler,
+  bool boldText,
+  TextDirection textDirection,
+  TextStyle headingStyle,
+  TextStyle editStyle,
+});
+
+typedef _CollectionLabelHeightKey = ({
+  String titlesKey,
+  int cardWidthPx,
+  TextScaler textScaler,
+  bool boldText,
+  TextDirection textDirection,
+  TextStyle style,
+});
+
 /// Authentic iOS Watch.app "My Faces" horizontal carousel.
 /// Uses the same operation owner as the gallery and editors.
 class NativeFaceCollectionPanel extends StatelessWidget {
@@ -33,6 +52,111 @@ class NativeFaceCollectionPanel extends StatelessWidget {
     this.monogramText,
   });
 
+  static const int _maxCacheEntries = 64;
+  static final Map<_CollectionHeadingWidthKey, double> _headingWidthCache = {};
+  static final Map<_CollectionLabelHeightKey, double> _labelHeightCache = {};
+
+  @visibleForTesting
+  static int debugTextPainterLayoutCount = 0;
+
+  @visibleForTesting
+  static void clearTextCachesForTest() {
+    _headingWidthCache.clear();
+    _labelHeightCache.clear();
+    debugTextPainterLayoutCount = 0;
+  }
+
+  static double _measureHeadingCombinedWidth({
+    required String heading,
+    required String edit,
+    required TextStyle headingStyle,
+    required TextStyle editStyle,
+    required TextScaler textScaler,
+    required bool boldText,
+    required TextDirection textDirection,
+  }) {
+    final key = (
+      heading: heading,
+      edit: edit,
+      textScaler: textScaler,
+      boldText: boldText,
+      textDirection: textDirection,
+      headingStyle: headingStyle,
+      editStyle: editStyle,
+    );
+    final cached = _headingWidthCache.remove(key);
+    if (cached != null) {
+      _headingWidthCache[key] = cached;
+      return cached;
+    }
+    double textWidth(String text, TextStyle style) {
+      final effectiveStyle = boldText
+          ? style.copyWith(fontWeight: FontWeight.bold)
+          : style;
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: effectiveStyle),
+        textDirection: textDirection,
+        textScaler: textScaler,
+      )..layout();
+      debugTextPainterLayoutCount++;
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }
+
+    final combined =
+        textWidth(heading, headingStyle) + textWidth(edit, editStyle);
+    if (_headingWidthCache.length >= _maxCacheEntries) {
+      _headingWidthCache.remove(_headingWidthCache.keys.first);
+    }
+    _headingWidthCache[key] = combined;
+    return combined;
+  }
+
+  static double _measureCarouselLabelHeight({
+    required List<String> titles,
+    required double cardWidth,
+    required TextStyle style,
+    required TextScaler textScaler,
+    required bool boldText,
+    required TextDirection textDirection,
+  }) {
+    final unique = titles.toSet().toList()..sort();
+    final key = (
+      titlesKey: unique.join('\u0000'),
+      cardWidthPx: cardWidth.round(),
+      textScaler: textScaler,
+      boldText: boldText,
+      textDirection: textDirection,
+      style: style,
+    );
+    final cached = _labelHeightCache.remove(key);
+    if (cached != null) {
+      _labelHeightCache[key] = cached;
+      return cached;
+    }
+    final effectiveStyle = boldText
+        ? style.copyWith(fontWeight: FontWeight.bold)
+        : style;
+    var labelHeight = 0.0;
+    for (final title in unique) {
+      final text = TextPainter(
+        text: TextSpan(text: title, style: effectiveStyle),
+        textDirection: textDirection,
+        textScaler: textScaler,
+        maxLines: 2,
+      )..layout(maxWidth: cardWidth);
+      debugTextPainterLayoutCount++;
+      if (text.height > labelHeight) labelHeight = text.height;
+      text.dispose();
+    }
+    if (_labelHeightCache.length >= _maxCacheEntries) {
+      _labelHeightCache.remove(_labelHeightCache.keys.first);
+    }
+    _labelHeightCache[key] = labelHeight;
+    return labelHeight;
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: controller,
@@ -43,6 +167,9 @@ class NativeFaceCollectionPanel extends StatelessWidget {
           cachedCollection != null &&
           cachedCollection!.displayOrder.isNotEmpty;
       final collection = usingCache ? cachedCollection! : live;
+      final showQuickSelect =
+          !usingCache && live.complete && collection.displayOrder.length > 1;
+      final showInlineSelectSpinner = showQuickSelect && controller.isSelecting;
       final status = nativeFaceStatus(
         controller.result,
         refresh: controller.lastOperationWasRefresh,
@@ -90,31 +217,19 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                       ),
                     ),
                   );
-                  double textWidth(String text, TextStyle style) {
-                    final painter = TextPainter(
-                      text: TextSpan(text: text, style: style),
-                      textDirection: Directionality.of(context),
-                      textScaler: MediaQuery.textScalerOf(context),
-                    )..layout();
-                    final width = painter.width;
-                    painter.dispose();
-                    return width;
-                  }
-
                   final theme = CupertinoTheme.of(context).textTheme;
-                  final fits =
-                      textWidth(
-                            Strings.current.myFaces,
-                            DefaultTextStyle.of(
-                              context,
-                            ).style.merge(headingStyle),
-                          ) +
-                          textWidth(
-                            Strings.current.nativeFaceLibraryEdit,
-                            theme.actionTextStyle,
-                          ) +
-                          16 <=
-                      constraints.maxWidth;
+                  final combinedWidth = _measureHeadingCombinedWidth(
+                    heading: Strings.current.myFaces,
+                    edit: Strings.current.nativeFaceLibraryEdit,
+                    headingStyle: DefaultTextStyle.of(
+                      context,
+                    ).style.merge(headingStyle),
+                    editStyle: theme.actionTextStyle,
+                    textScaler: MediaQuery.textScalerOf(context),
+                    boldText: MediaQuery.boldTextOf(context),
+                    textDirection: Directionality.of(context),
+                  );
+                  final fits = combinedWidth + 16 <= constraints.maxWidth;
                   if (!fits) {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -171,8 +286,7 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                   // Measured iOS 26.2 My Faces geometry (`47_my_watch_multi_faces.png`):
                   // 20pt side inset, 15pt gap, ~132.7×158pt outer FaceBorder frame.
                   final cardWidth =
-                      ((constraints.maxWidth -
-                                  CompanionSpacing.pageInset * 2) /
+                      ((constraints.maxWidth - CompanionSpacing.pageInset * 2) /
                               2.7)
                           .clamp(112.0, 134.0);
                   final screenWidth = WatchFaceBorderFrame.innerWidthFor(
@@ -192,24 +306,17 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                           ? faceTitle!(collection.face(id)!)
                           : s.face((index + 1).toString()),
                   ];
-                  var labelHeight = 0.0;
-                  for (final title in titles.toSet()) {
-                    final text = TextPainter(
-                      text: TextSpan(text: title, style: style),
-                      textDirection: Directionality.of(context),
-                      textScaler: MediaQuery.textScalerOf(context),
-                      maxLines: 2,
-                    )..layout(maxWidth: cardWidth);
-                    if (text.height > labelHeight) labelHeight = text.height;
-                    text.dispose();
-                  }
+                  final labelHeight = _measureCarouselLabelHeight(
+                    titles: titles,
+                    cardWidth: cardWidth,
+                    style: style,
+                    textScaler: MediaQuery.textScalerOf(context),
+                    boldText: MediaQuery.boldTextOf(context),
+                    textDirection: Directionality.of(context),
+                  );
                   final frameVisualHeight = WatchFaceBorderFrame.outerHeightFor(
                     cardWidth,
                   );
-                  final showQuickSelect =
-                      !usingCache &&
-                      live.complete &&
-                      collection.displayOrder.length > 1;
                   const quickSelectHeight = 32.0;
                   final activeSelected = usingCache
                       ? collection.selected
@@ -305,6 +412,7 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                                     _buildQuickSelectFooter(
                                       id: id,
                                       selected: selected,
+                                      switching: controller.isSelecting,
                                       width: cardWidth,
                                       height: quickSelectHeight,
                                     ),
@@ -320,7 +428,7 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                 },
               ),
             ],
-            if (controller.busy)
+            if (controller.busy && !showInlineSelectSpinner)
               const Padding(
                 padding: EdgeInsets.only(left: 16, top: 8),
                 child: CupertinoActivityIndicator(),
@@ -330,8 +438,8 @@ class NativeFaceCollectionPanel extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
                 child: Text(
                   status,
-                  style: const TextStyle(
-                    color: IosColors.secondaryLabel,
+                  style: TextStyle(
+                    color: _statusColor(controller.result),
                     fontSize: 13,
                   ),
                 ),
@@ -342,9 +450,17 @@ class NativeFaceCollectionPanel extends StatelessWidget {
     },
   );
 
+  static Color _statusColor(NativeFaceResult result) => switch (result) {
+    NativeFaceResult.rejected ||
+    NativeFaceResult.conflict => IosColors.systemRed,
+    NativeFaceResult.unknown => IosColors.systemOrange,
+    _ => IosColors.secondaryLabel,
+  };
+
   Widget _buildQuickSelectFooter({
     required String id,
     required bool selected,
+    required bool switching,
     required double width,
     required double height,
   }) {
@@ -352,12 +468,14 @@ class NativeFaceCollectionPanel extends StatelessWidget {
       height: height,
       width: width,
       child: selected
-          ? const Center(
-              child: Icon(
-                CupertinoIcons.checkmark_circle_fill,
-                size: 18,
-                color: IosColors.systemGreen,
-              ),
+          ? Center(
+              child: switching
+                  ? const CupertinoActivityIndicator(radius: 7)
+                  : const Icon(
+                      CupertinoIcons.checkmark_circle_fill,
+                      size: 18,
+                      color: IosColors.systemGreen,
+                    ),
             )
           : CupertinoButton(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

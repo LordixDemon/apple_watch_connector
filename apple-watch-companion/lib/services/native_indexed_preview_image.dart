@@ -57,7 +57,10 @@ final class NativeIndexedPreviewImage
     return completer;
   }
 
-  Future<void> _load(_CancellableIndexedCompleter completer) async {
+  Future<void> _load(
+    _CancellableIndexedCompleter completer, {
+    int attempt = 0,
+  }) async {
     try {
       final info = await _work.run(
         () async {
@@ -78,7 +81,10 @@ final class NativeIndexedPreviewImage
             frame: frame,
             map: map,
             digest: match.group(1)!,
+            mapDigest: mapDigest,
             premultiply: true,
+            targetWidth: cacheWidth,
+            trustedDigest: true,
           );
           if (watch != null && _profileWorkerMicros.length < 10000) {
             _profileWorkerMicros.add(watch.elapsedMicroseconds);
@@ -96,11 +102,16 @@ final class NativeIndexedPreviewImage
               height: pixels.height,
               pixelFormat: ui.PixelFormat.rgba8888,
             );
-            codec = await descriptor.instantiateCodec(
-              targetWidth: cacheWidth.clamp(1, pixels.width),
-            );
+            final target = cacheWidth.clamp(1, pixels.width);
+            codec = target == pixels.width
+                ? await descriptor.instantiateCodec()
+                : await descriptor.instantiateCodec(targetWidth: target);
             final imgFrame = await codec.getNextFrame();
-            return ImageInfo(image: imgFrame.image, scale: 1, debugLabel: asset);
+            return ImageInfo(
+              image: imgFrame.image,
+              scale: 1,
+              debugLabel: asset,
+            );
           } finally {
             codec?.dispose();
             // Raw descriptors clear their pixel buffer on dispose: retain both
@@ -112,13 +123,29 @@ final class NativeIndexedPreviewImage
         shouldRun: () => completer.isStillNeeded,
         prioritize: true,
       );
+      if (completer.isDisposed) {
+        info.dispose();
+        PaintingBinding.instance.imageCache.evict(this);
+        return;
+      }
       completer.deliver(info);
-    } on NativePreviewCancelledException {
-      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
+    } on NativePreviewCancelledException catch (error, stack) {
+      if (completer.hasActiveListeners) {
+        if (attempt < 3) {
+          unawaited(_load(completer, attempt: attempt + 1));
+          return;
+        }
+        PaintingBinding.instance.imageCache.evict(this);
+        completer.fail(error, stack);
+        return;
+      }
+      PaintingBinding.instance.imageCache.evict(this);
     } catch (error, stack) {
       if (kProfileMode) _profileErrors++;
       scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
-      completer.fail(error, stack);
+      if (!completer.isDisposed) {
+        completer.fail(error, stack);
+      }
     }
   }
 
@@ -131,7 +158,7 @@ final class NativeIndexedPreviewImage
   int get hashCode => Object.hash(asset, cacheWidth);
 }
 
-/// Only compressed maps: LRU bounded to 16 entries and 2 MiB total.
+/// Only compressed maps: LRU bounded to 48 entries and 6 MiB total.
 final class _CompressedMapCache {
   final _entries = <String, Uint8List>{};
   final _pending = <String, Future<Uint8List>>{};
@@ -148,10 +175,10 @@ final class _CompressedMapCache {
         if (data.length > NativeIndexedPreviewCodec.maxEncodedBytes) {
           throw const FormatException('Native preview map size exceeded.');
         }
-        if (data.length <= 2 * 1024 * 1024) {
+        if (data.length <= 6 * 1024 * 1024) {
           while (_entries.isNotEmpty &&
-              (_entries.length >= 16 ||
-                  _bytes + data.length > 2 * 1024 * 1024)) {
+              (_entries.length >= 48 ||
+                  _bytes + data.length > 6 * 1024 * 1024)) {
             _bytes -= _entries.remove(_entries.keys.first)!.length;
           }
           _entries[asset] = data;
@@ -167,13 +194,22 @@ final class _CompressedMapCache {
 
 final class _CancellableIndexedCompleter extends ImageStreamCompleter {
   bool _hadListener = false;
+  bool _disposed = false;
 
-  bool get isStillNeeded => !_hadListener || hasListeners;
+  bool get isDisposed => _disposed;
+  bool get hasActiveListeners => !_disposed && hasListeners;
+  bool get isStillNeeded => !_disposed && (!_hadListener || hasListeners);
 
   @override
   void addListener(ImageStreamListener listener) {
     _hadListener = true;
     super.addListener(listener);
+  }
+
+  @override
+  void onDisposed() {
+    _disposed = true;
+    super.onDisposed();
   }
 
   void deliver(ImageInfo image) => setImage(image);

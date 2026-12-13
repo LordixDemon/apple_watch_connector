@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'native_preview_catalog.dart';
+import 'native_preview_worker_pool.dart';
 
 /// Build-time NanoTimeKit renders, indexed by exact family and customization.
 /// Never matches a nearby color/style or treats demo timelines as live Watch data.
@@ -10,16 +10,8 @@ abstract final class NativeConfiguredPreviews {
   static final catalog = NativePreviewCatalog(
     loadAsset: (asset) async =>
         Uint8List.sublistView(await rootBundle.load(asset)),
-    decodeIndex: (bytes) => compute(
-      NativePreviewIndex.decode,
-      bytes,
-      debugLabel: 'Native preview index',
-    ),
-    decodeShard: (request) => compute(
-      decodeNativePreviewShard,
-      request,
-      debugLabel: 'Native preview shard',
-    ),
+    decodeIndex: NativePreviewWorkerPool.shared.decodeConfiguredIndex,
+    decodeShard: NativePreviewWorkerPool.shared.decodeConfiguredShard,
   );
   static Future<void> load() => catalog.load();
 
@@ -82,9 +74,13 @@ abstract final class NativeConfiguredPreviews {
 
   static Future<String?> resolve(
     String family,
-    Map<String, dynamic>? configuration,
-  ) {
+    Map<String, dynamic>? configuration, {
+    bool Function()? shouldRun,
+    bool prioritize = false,
+  }) {
     final key = keyFor(family, configuration);
-    return key == null ? Future.value(null) : catalog.resolve(key);
+    return key == null
+        ? Future.value(null)
+        : catalog.resolve(key, shouldRun: shouldRun, prioritize: prioritize);
   }
 }

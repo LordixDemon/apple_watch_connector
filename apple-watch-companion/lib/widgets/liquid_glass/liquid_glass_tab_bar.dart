@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
@@ -53,12 +54,16 @@ class LiquidGlassTabBar extends StatelessWidget {
   final List<LiquidGlassTabItem> items;
   final int currentIndex;
   final ValueChanged<int> onTap;
+  final bool enableBackdropBlur;
+  final ValueListenable<bool>? suppressBlur;
 
   const LiquidGlassTabBar({
     super.key,
     required this.items,
     required this.currentIndex,
     required this.onTap,
+    this.enableBackdropBlur = true,
+    this.suppressBlur,
   });
 
   @override
@@ -77,8 +82,7 @@ class LiquidGlassTabBar extends StatelessWidget {
     const innerInset = 4.0;
     final innerWidth = pillWidth - innerInset * 2;
     final slotWidth = innerWidth / items.length;
-    final bottomOffset =
-        bottomInset + CompanionSpacing.floatingTabBarBottomGap;
+    final bottomOffset = bottomInset + CompanionSpacing.floatingTabBarBottomGap;
 
     return Stack(
       alignment: Alignment.bottomCenter,
@@ -105,20 +109,9 @@ class LiquidGlassTabBar extends StatelessWidget {
         ),
         Padding(
           padding: EdgeInsets.only(bottom: bottomOffset),
-          child: LiquidGlassContainer(
-            width: pillWidth,
-            height: pillHeight,
-            borderRadius: BorderRadius.circular(pillHeight / 2),
-            fillColor: IosColors.glassFillStrong,
-            borderColor: IosColors.glassSpecularBorder,
-            blurSigma: 14,
-            shadows: const [
-              BoxShadow(
-                color: Color(0x88000000),
-                blurRadius: 18,
-                offset: Offset(0, 8),
-              ),
-            ],
+          child: _buildGlassPill(
+            pillWidth: pillWidth,
+            pillHeight: pillHeight,
             child: Stack(
               children: [
                 // Animated frosted glass pill illuminating the active tab.
@@ -168,6 +161,41 @@ class LiquidGlassTabBar extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildGlassPill({
+    required double pillWidth,
+    required double pillHeight,
+    required Widget child,
+  }) {
+    Widget container(bool blurEnabled, Widget inner) => LiquidGlassContainer(
+      width: pillWidth,
+      height: pillHeight,
+      borderRadius: BorderRadius.circular(pillHeight / 2),
+      fillColor: IosColors.glassFillStrong,
+      borderColor: IosColors.glassSpecularBorder,
+      blurSigma: 14,
+      enableBackdropBlur: blurEnabled,
+      shadows: const [
+        BoxShadow(
+          color: Color(0x88000000),
+          blurRadius: 18,
+          offset: Offset(0, 8),
+        ),
+      ],
+      child: inner,
+    );
+
+    final listenable = suppressBlur;
+    if (listenable == null) {
+      return container(enableBackdropBlur, child);
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: listenable,
+      child: child,
+      builder: (_, suppressed, inner) =>
+          container(enableBackdropBlur && !suppressed, inner!),
     );
   }
 }

@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'native_configured_previews.dart';
 import 'native_face_pigment.dart';
+import 'native_preview_decode_queue.dart';
+import 'native_preview_worker_pool.dart';
 
 const nativeComponentShardedManifestAsset =
     'assets/native_faces/component_previews_sharded.json';
@@ -13,32 +15,60 @@ const _maxShardDocumentBytes = 2 * 1024 * 1024;
 final _hex64 = RegExp(r'^[a-f0-9]{64}$');
 final _hex2 = RegExp(r'^[a-f0-9]{2}$');
 final _nfcLeaf = RegExp(r'^[a-f0-9]{64}\.nfc$');
+final _percentPattern = RegExp(r'^(0|[1-9][0-9]?|100)$');
+final _customRolePattern = RegExp(r'^g_[a-f0-9]{16}$');
 final _shardAssetPattern = RegExp(
   r'^assets/native_faces/component_preview_indexes/([a-f0-9]{64})\.json$',
 );
+
+final class _PendingComponentShardFlight {
+  final Completer<Map<String, NativeComponentPreviewDefinition>> completer =
+      Completer<Map<String, NativeComponentPreviewDefinition>>();
+  final List<bool Function()?> waiters = [];
+  bool started = false;
+
+  bool get isStillNeeded => waiters.any((fn) => fn == null || fn());
+}
 
 /// Only explicitly validated native style/base pairs can use a component program.
 /// Unknown fields, colors, styles and noncanonical fractions never match it.
 abstract final class NativeComponentPreviews {
   static Future<void>? _loading;
+  static bool _loaded = false;
   static Map<String, NativeComponentPreviewDefinition> _entries = {};
   static Set<String> _fields = {};
 
   // Optional lazy 256-shard catalog (v2) for multi-family NFCP v1 previews.
-  static _NativeComponentShardIndex? _shardIndex;
+  static NativeComponentShardIndex? _shardIndex;
   static final Map<String, Map<String, NativeComponentPreviewDefinition>>
   _shardCache = {};
   // Bounded LRU memo remembering both hits and misses across shard evictions
   // so scrolling past the 85% non-component faces never reloads evicted shards.
   static final Map<String, NativeComponentPreviewDefinition?> _memo = {};
-  static final Map<String, Completer<Map<String, NativeComponentPreviewDefinition>>>
-  _flights = {};
+  static final Map<String, _PendingComponentShardFlight> _flights = {};
   static final Queue<String> _pending = Queue<String>();
   static int _active = 0;
   static int _cacheBytes = 0;
-  static const int _maxCachedShards = 48;
-  static const int _maxCachedBytes = 4 * 1024 * 1024;
-  static const int _maxMemoEntries = 512;
+  static const int _maxCachedShards = 128;
+  static const int _maxCachedBytes = 8 * 1024 * 1024;
+  static const int _maxMemoEntries = 1024;
+
+  static bool get isLoaded => _loaded;
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _loading = null;
+    _loaded = false;
+    _entries = {};
+    _fields = {};
+    _shardIndex = null;
+    _shardCache.clear();
+    _memo.clear();
+    _flights.clear();
+    _pending.clear();
+    _active = 0;
+    _cacheBytes = 0;
+  }
 
   static Future<void> load() =>
       _loading ??= _load().catchError((Object e, StackTrace st) {
@@ -50,24 +80,24 @@ abstract final class NativeComponentPreviews {
     final text = await rootBundle.loadString(
       'assets/native_faces/component_previews/catalog.json',
     );
-    _entries = decodeManifest(text);
-    final fields = _entries.values.map((entry) => entry.field).toSet();
+    final entries = decodeManifest(text);
+    final fields = entries.values.map((entry) => entry.field).toSet();
+    NativeComponentShardIndex? shardIndex;
     try {
       final raw = Uint8List.sublistView(
         await rootBundle.load(nativeComponentShardedManifestAsset),
       );
-      final index = await compute(
-        _decodeShardIndex,
-        raw,
-        debugLabel: 'Native component shard index',
-      );
-      _shardIndex = index;
-      fields.addAll(index.fields);
+      shardIndex = await NativePreviewWorkerPool.shared
+          .decodeComponentShardIndex(raw);
+      fields.addAll(shardIndex.fields);
     } catch (_) {
       // Sharded component index is optional; v1 catalog remains operational.
-      _shardIndex = null;
+      shardIndex = null;
     }
+    _entries = entries;
+    _shardIndex = shardIndex;
     _fields = Set.unmodifiable(fields);
+    _loaded = true;
   }
 
   static Map<String, NativeComponentPreviewDefinition> decodeManifest(
@@ -117,7 +147,9 @@ abstract final class NativeComponentPreviews {
     }
     final rawAssets = data['assets'] as List;
     if (rawAssets.length > 4096) {
-      throw const FormatException('Native component shard asset table exceeded.');
+      throw const FormatException(
+        'Native component shard asset table exceeded.',
+      );
     }
     final assets = <String>[];
     for (final leaf in rawAssets) {
@@ -270,6 +302,7 @@ abstract final class NativeComponentPreviews {
     Map<String, dynamic>? configuration, {
     String? configurationKey,
   }) {
+    if (!_loaded) return false;
     final index = _shardIndex;
     if (index == null) return true;
     final candidates = _candidates(
@@ -284,7 +317,8 @@ abstract final class NativeComponentPreviews {
         continue;
       }
       final prefix = c.identity.substring(0, 2);
-      if (index.shards.containsKey(prefix) && !_shardCache.containsKey(prefix)) {
+      if (index.shards.containsKey(prefix) &&
+          !_shardCache.containsKey(prefix)) {
         return false;
       }
     }
@@ -295,8 +329,16 @@ abstract final class NativeComponentPreviews {
     String family,
     Map<String, dynamic>? configuration, {
     String? configurationKey,
+    bool Function()? shouldRun,
+    bool prioritize = false,
   }) async {
+    if (shouldRun != null && !shouldRun()) {
+      throw const NativePreviewCancelledException();
+    }
     await load();
+    if (shouldRun != null && !shouldRun()) {
+      throw const NativePreviewCancelledException();
+    }
     final sync = resolve(
       family,
       configuration,
@@ -311,6 +353,9 @@ abstract final class NativeComponentPreviews {
       _fields,
       configurationKey: configurationKey,
     )) {
+      if (shouldRun != null && !shouldRun()) {
+        throw const NativePreviewCancelledException();
+      }
       if (_memo.containsKey(c.identity)) {
         final memoDef = _memo[c.identity];
         if (memoDef != null) {
@@ -324,9 +369,16 @@ abstract final class NativeComponentPreviews {
         _remember(c.identity, null);
         continue;
       }
-      final shard = await _loadShard(prefix);
+      final shard = await _loadShard(
+        prefix,
+        shouldRun: shouldRun,
+        prioritize: prioritize,
+      );
       final def = shard[c.identity];
       _remember(c.identity, def);
+      if (shouldRun != null && !shouldRun()) {
+        throw const NativePreviewCancelledException();
+      }
       if (def != null) {
         final matched = _evaluate(def, c.field, c.base, c.token);
         if (matched != null) return matched;
@@ -336,52 +388,108 @@ abstract final class NativeComponentPreviews {
   }
 
   static Future<Map<String, NativeComponentPreviewDefinition>> _loadShard(
-    String prefix,
-  ) {
+    String prefix, {
+    bool Function()? shouldRun,
+    bool prioritize = false,
+  }) {
     final cached = _shardCache.remove(prefix);
     if (cached != null) {
       _shardCache[prefix] = cached;
       return SynchronousFuture(cached);
     }
+    if (shouldRun != null && !shouldRun()) {
+      return Future.error(const NativePreviewCancelledException());
+    }
+    _pruneCancelled();
     var flight = _flights[prefix];
     if (flight == null) {
-      flight = Completer<Map<String, NativeComponentPreviewDefinition>>();
+      flight = _PendingComponentShardFlight()..waiters.add(shouldRun);
       _flights[prefix] = flight;
-      _pending.add(prefix);
+      if (prioritize) {
+        _pending.addFirst(prefix);
+      } else {
+        _pending.addLast(prefix);
+      }
       _pump();
+    } else {
+      flight.waiters.add(shouldRun);
+      if (prioritize && !flight.started && _pending.remove(prefix)) {
+        _pending.addFirst(prefix);
+      }
     }
-    return flight.future;
+    return flight.completer.future;
+  }
+
+  static void _pruneCancelled() {
+    if (_pending.isEmpty) return;
+    final survivors = <String>[];
+    while (_pending.isNotEmpty) {
+      final prefix = _pending.removeFirst();
+      final flight = _flights[prefix];
+      if (flight == null) continue;
+      if (!flight.isStillNeeded) {
+        _flights.remove(prefix);
+        if (!flight.completer.isCompleted) {
+          flight.completer.completeError(
+            const NativePreviewCancelledException(),
+          );
+        }
+      } else {
+        survivors.add(prefix);
+      }
+    }
+    for (final prefix in survivors) {
+      _pending.addLast(prefix);
+    }
   }
 
   static void _pump() {
     while (_active < 2 && _pending.isNotEmpty) {
       final prefix = _pending.removeFirst();
+      final flight = _flights[prefix];
+      if (flight == null) continue;
+      if (!flight.isStillNeeded) {
+        _flights.remove(prefix);
+        if (!flight.completer.isCompleted) {
+          flight.completer.completeError(
+            const NativePreviewCancelledException(),
+          );
+        }
+        continue;
+      }
+      flight.started = true;
       _active++;
-      unawaited(_readShard(prefix));
+      unawaited(_readShard(prefix, flight));
     }
   }
 
-  static Future<void> _readShard(String prefix) async {
-    final flight = _flights[prefix]!;
+  static Future<void> _readShard(
+    String prefix,
+    _PendingComponentShardFlight flight,
+  ) async {
     final ref = _shardIndex!.shards[prefix]!;
     try {
       final bytes = Uint8List.sublistView(await rootBundle.load(ref.asset));
-      final decoded = await compute(
-        _decodeShardTask,
-        (ref: ref, bytes: bytes),
-        debugLabel: 'Native component shard',
+      final decoded = await NativePreviewWorkerPool.shared.decodeComponentShard(
+        bytes: bytes,
+        expectedPrefix: ref.prefix,
+        expectedSha256: ref.sha256,
+        expectedCount: ref.count,
+        expectedBytes: ref.bytes,
       );
+      if (_shardCache.remove(prefix) == null) {
+        _cacheBytes += ref.bytes;
+      }
       _shardCache[prefix] = decoded;
-      _cacheBytes += ref.bytes;
       while (_shardCache.length > _maxCachedShards ||
           _cacheBytes > _maxCachedBytes) {
         final first = _shardCache.keys.first;
         _shardCache.remove(first);
         _cacheBytes -= _shardIndex!.shards[first]!.bytes;
       }
-      flight.complete(decoded);
+      flight.completer.complete(decoded);
     } catch (error, stack) {
-      flight.completeError(error, stack);
+      flight.completer.completeError(error, stack);
     } finally {
       _flights.remove(prefix);
       _active--;
@@ -389,17 +497,7 @@ abstract final class NativeComponentPreviews {
     }
   }
 
-  static Map<String, NativeComponentPreviewDefinition> _decodeShardTask(
-    ({_NativeComponentShardRef ref, Uint8List bytes}) req,
-  ) => decodeShard(
-    req.bytes,
-    expectedPrefix: req.ref.prefix,
-    expectedSha256: req.ref.sha256,
-    expectedCount: req.ref.count,
-    expectedBytes: req.ref.bytes,
-  );
-
-  static _NativeComponentShardIndex _decodeShardIndex(Uint8List bytes) {
+  static NativeComponentShardIndex decodeShardIndex(Uint8List bytes) {
     if (bytes.length > 128 * 1024) {
       throw const FormatException('Native component shard index too large.');
     }
@@ -418,7 +516,7 @@ abstract final class NativeComponentPreviews {
       }
       fields.add(f);
     }
-    final shards = <String, _NativeComponentShardRef>{};
+    final shards = <String, NativeComponentShardRef>{};
     for (final entry in (data['shards'] as Map).entries) {
       final prefix = entry.key;
       final row = entry.value;
@@ -438,7 +536,7 @@ abstract final class NativeComponentPreviews {
       if (match == null) {
         throw const FormatException('Invalid native component shard path.');
       }
-      shards[prefix] = _NativeComponentShardRef(
+      shards[prefix] = NativeComponentShardRef(
         prefix,
         row['asset'] as String,
         match.group(1)!,
@@ -446,17 +544,17 @@ abstract final class NativeComponentPreviews {
         row['bytes'] as int,
       );
     }
-    return _NativeComponentShardIndex(
+    return NativeComponentShardIndex(
       Set.unmodifiable(fields),
       Map.unmodifiable(shards),
     );
   }
 }
 
-final class _NativeComponentShardRef {
+final class NativeComponentShardRef {
   final String prefix, asset, sha256;
   final int count, bytes;
-  const _NativeComponentShardRef(
+  const NativeComponentShardRef(
     this.prefix,
     this.asset,
     this.sha256,
@@ -465,10 +563,10 @@ final class _NativeComponentShardRef {
   );
 }
 
-final class _NativeComponentShardIndex {
+final class NativeComponentShardIndex {
   final Set<String> fields;
-  final Map<String, _NativeComponentShardRef> shards;
-  const _NativeComponentShardIndex(this.fields, this.shards);
+  final Map<String, NativeComponentShardRef> shards;
+  const NativeComponentShardIndex(this.fields, this.shards);
 }
 
 final class NativeComponentPreviewRequest {
@@ -527,7 +625,8 @@ final class NativeComponentPreviewDefinition {
     }
     final field = value['f'] as String;
     final base = value['b'] as String;
-    final asset = 'assets/native_faces/component_previews/${assets[value['a'] as int]}';
+    final asset =
+        'assets/native_faces/component_previews/${assets[value['a'] as int]}';
     final roles = value['r'] as int;
     final hasColor = value.containsKey('c');
     final hasStops = value.containsKey('s');
@@ -576,7 +675,7 @@ final class NativeComponentPreviewDefinition {
     final overrides = <int, List<double>>{};
     for (final entry in rawOverrides.entries) {
       if (entry.key is! String ||
-          !RegExp(r'^(0|[1-9][0-9]?|100)$').hasMatch(entry.key as String)) {
+          !_percentPattern.hasMatch(entry.key as String)) {
         throw const FormatException('Invalid native component shade fraction.');
       }
       overrides[int.parse(entry.key as String)] = _parseRgbList(
@@ -614,7 +713,7 @@ final class NativeComponentPreviewDefinition {
         (value['roles'] as List).any(
           (r) =>
               !knownRoles.contains(r) &&
-              (r is! String || !RegExp(r'^g_[a-f0-9]{16}$').hasMatch(r)),
+              (r is! String || !_customRolePattern.hasMatch(r)),
         ) ||
         (value['roles'] as List).toSet().length !=
             (value['roles'] as List).length ||
@@ -651,7 +750,7 @@ final class NativeComponentPreviewDefinition {
     final overrides = <int, List<double>>{};
     for (final entry in rawOverrides.entries) {
       if (entry.key is! String ||
-          !RegExp(r'^(0|[1-9][0-9]?|100)$').hasMatch(entry.key as String) ||
+          !_percentPattern.hasMatch(entry.key as String) ||
           entry.value is! List ||
           (entry.value as List).length != palettes.length) {
         throw const FormatException(

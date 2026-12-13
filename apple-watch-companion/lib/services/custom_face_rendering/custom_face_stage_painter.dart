@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 import 'package:flutter/cupertino.dart';
 import '../../models/custom_face_design.dart';
+import 'custom_face_backdrop_painter.dart';
 import 'custom_face_color_filters.dart';
 import 'custom_face_compositor.dart';
 import 'custom_face_layer_painter.dart';
@@ -40,6 +41,47 @@ class CustomFaceStagePainter extends CustomPainter {
     this.showSnapY = false,
   });
 
+  bool _canApplyStyleFilterDirectlyToBase() {
+    final isSingleRectBackdrop =
+        design.backgroundKind == CustomBackgroundKind.solid ||
+        design.backgroundKind == CustomBackgroundKind.linearGradient ||
+        design.backgroundKind == CustomBackgroundKind.radialGradient ||
+        (design.backgroundKind == CustomBackgroundKind.photo &&
+            userPhoto == null);
+    if (!isSingleRectBackdrop) return false;
+    if (design.blurAmount > 0.1 ||
+        (design.saturation - 1.0).abs() > 0.02 ||
+        design.brightness.abs() > 0.005 ||
+        (design.contrast - 1.0).abs() > 0.005 ||
+        design.filmGrain > 0.01 ||
+        design.vignette > 0.01 ||
+        design.timeScrim > 0.01 ||
+        design.complicationPodStyle != CustomComplicationPodStyle.none) {
+      return false;
+    }
+    if (design.bezelKind != CustomBezelKind.none &&
+        !design.bezelInFrontOfClock) {
+      return false;
+    }
+    if (design.stickerLayers.any(
+      (s) =>
+          s.visible &&
+          !s.inFrontOfClock &&
+          stickerImages.containsKey(s.imagePath),
+    )) {
+      return false;
+    }
+    if (design.emblemLayers.any((e) => e.visible && !e.inFrontOfClock)) {
+      return false;
+    }
+    if (design.textLayers.any(
+      (t) => t.visible && !t.inFrontOfClock && t.text.trim().isNotEmpty,
+    )) {
+      return false;
+    }
+    return true;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
@@ -56,29 +98,37 @@ class CustomFaceStagePainter extends CustomPainter {
     }
 
     final rect = Offset.zero & size;
-    final styleFilter = CustomFaceColorFilters.watchOsPhotoStyleFilter(
-      design,
-    );
+    final styleFilter = CustomFaceColorFilters.watchOsPhotoStyleFilter(design);
     final tintForeground =
         styleFilter != null &&
         design.photoStyle != 'colorBackdrop' &&
         design.photoStyle != 'colorBackdropMono';
 
-    if (styleFilter != null) {
-      _styleLayerPaint.colorFilter = styleFilter;
-      canvas.saveLayer(rect, _styleLayerPaint);
-      _styleLayerPaint.colorFilter = null;
-    }
-    CustomFaceCompositor.paintBackgroundAndBaseLayers(
-      canvas,
-      size,
-      design,
-      userPhoto: userPhoto,
-      stickerImages: stickerImages,
-      includeForegroundLayersInBase: false,
-    );
-    if (styleFilter != null) {
-      canvas.restore();
+    if (styleFilter != null && _canApplyStyleFilterDirectlyToBase()) {
+      CustomFaceBackdropPainter.paintBackground(
+        canvas,
+        size,
+        design,
+        userPhoto: userPhoto,
+        colorFilter: styleFilter,
+      );
+    } else {
+      if (styleFilter != null) {
+        _styleLayerPaint.colorFilter = styleFilter;
+        canvas.saveLayer(rect, _styleLayerPaint);
+        _styleLayerPaint.colorFilter = null;
+      }
+      CustomFaceCompositor.paintBackgroundAndBaseLayers(
+        canvas,
+        size,
+        design,
+        userPhoto: userPhoto,
+        stickerImages: stickerImages,
+        includeForegroundLayersInBase: false,
+      );
+      if (styleFilter != null) {
+        canvas.restore();
+      }
     }
 
     CustomFaceTextPainter.paintSimulatedParmesanClock(canvas, size, design);

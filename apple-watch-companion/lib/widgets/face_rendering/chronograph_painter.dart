@@ -73,5 +73,8 @@ class ChronographPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant ChronographPainter oldDelegate) => true;
+  bool shouldRepaint(covariant ChronographPainter oldDelegate) =>
+      oldDelegate.primaryColor != primaryColor ||
+      oldDelegate.time.minute != time.minute ||
+      oldDelegate.time.second != time.second;
 }

@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
+import 'native_preview_decode_queue.dart';
 
 const nativePreviewManifestAsset =
     'assets/native_faces/configured_previews.json';
@@ -11,6 +12,12 @@ final _keyPattern = RegExp(r'^[a-f0-9]{64}$');
 final _prefixPattern = RegExp(r'^[a-f0-9]{2}$');
 final _indexAssetPattern = RegExp(
   r'^assets/native_faces/configured_preview_indexes/([a-f0-9]{64})\.json$',
+);
+final _indexedAssetPattern = RegExp(
+  r'^assets/native_faces/configured_previews/[a-f0-9]{64}\.(webp|nfp)$',
+);
+final _webpAssetPattern = RegExp(
+  r'^assets/native_faces/configured_previews/[a-f0-9]{64}\.webp$',
 );
 
 /// Pure metadata decoder; each document has its own bounded allocation budget.
@@ -74,11 +81,7 @@ class NativePreviewIndex {
     if (entries.length > 10000) {
       throw const FormatException('Preview count exceeded.');
     }
-    final asset = RegExp(
-      indexed
-          ? r'^assets/native_faces/configured_previews/[a-f0-9]{64}\.(webp|nfp)$'
-          : r'^assets/native_faces/configured_previews/[a-f0-9]{64}\.webp$',
-    );
+    final asset = indexed ? _indexedAssetPattern : _webpAssetPattern;
     final result = <String, String>{};
     for (final entry in entries.entries) {
       if (entry.key is! String ||
@@ -147,6 +150,15 @@ typedef NativePreviewIndexDecoder =
 typedef NativePreviewShardDecoder =
     FutureOr<Map<String, String>> Function(NativePreviewShardRequest request);
 
+final class _PendingShardFlight {
+  final Completer<Map<String, String>> completer =
+      Completer<Map<String, String>>();
+  final List<bool Function()?> waiters = [];
+  bool started = false;
+
+  bool get isStillNeeded => waiters.any((fn) => fn == null || fn());
+}
+
 /// Load only the hash prefixes actually displayed. Queue and encoded-data caches
 /// are bounded; resolved widgets retain their own immutable asset path.
 class NativePreviewCatalog {
@@ -158,16 +170,16 @@ class NativePreviewCatalog {
     required this.loadAsset,
     this.decodeIndex = NativePreviewIndex.decode,
     this.decodeShard = decodeNativePreviewShard,
-    this.maxCachedShards = 64,
-    this.maxCachedBytes = 4 * 1024 * 1024,
-    this.maxMemoEntries = 512,
+    this.maxCachedShards = 128,
+    this.maxCachedBytes = 6 * 1024 * 1024,
+    this.maxMemoEntries = 1024,
   }) : assert(maxCachedShards > 0 && maxCachedBytes > 0 && maxMemoEntries > 0);
 
   NativePreviewIndex? _index;
   Future<void>? _loading;
   final Map<String, Map<String, String>> _cache = {};
   final Map<String, String?> _memo = {};
-  final _flights = <String, Completer<Map<String, String>>>{};
+  final _flights = <String, _PendingShardFlight>{};
   final _pending = Queue<String>();
   int _active = 0, _cacheBytes = 0, _memoBytes = 0;
   int get cachedShardCount => _cache.length;
@@ -203,28 +215,57 @@ class NativePreviewCatalog {
     }
     final prefix = key.substring(0, 2);
     final entries = _cache.remove(prefix);
-    if (entries != null) _cache[prefix] = entries;
-    return entries?[key] ?? _index?.entries[key];
+    if (entries != null) {
+      _cache[prefix] = entries;
+      final result = entries[key];
+      _remember(key, result);
+      return result;
+    }
+    return _index?.entries[key];
   }
 
-  Future<String?> resolve(String key) async {
+  Future<String?> resolve(
+    String key, {
+    bool Function()? shouldRun,
+    bool prioritize = false,
+  }) async {
     if (!_keyPattern.hasMatch(key)) return null;
+    if (shouldRun != null && !shouldRun()) {
+      throw const NativePreviewCancelledException();
+    }
     await load();
+    if (shouldRun != null && !shouldRun()) {
+      throw const NativePreviewCancelledException();
+    }
     if (isResolved(key)) {
       final result = peek(key);
       _remember(key, result);
       return result;
     }
+    _pruneCancelled();
     final prefix = key.substring(0, 2);
     var flight = _flights[prefix];
     if (flight == null) {
-      flight = Completer<Map<String, String>>();
+      flight = _PendingShardFlight()..waiters.add(shouldRun);
       _flights[prefix] = flight;
-      _pending.add(prefix);
+      if (prioritize) {
+        _pending.addFirst(prefix);
+      } else {
+        _pending.addLast(prefix);
+      }
       _pump();
+    } else {
+      flight.waiters.add(shouldRun);
+      if (prioritize && !flight.started && _pending.remove(prefix)) {
+        _pending.addFirst(prefix);
+      }
     }
-    final result = (await flight.future)[key];
+    final entries = await flight.completer.future;
+    final result = entries[key];
     _remember(key, result);
+    if (shouldRun != null && !shouldRun()) {
+      throw const NativePreviewCancelledException();
+    }
     return result;
   }
 
@@ -234,37 +275,73 @@ class NativePreviewCatalog {
     }
     _memo[key] = asset;
     _memoBytes += key.length + (asset?.length ?? 0);
-    while (_memo.length > maxMemoEntries || _memoBytes > 128 * 1024) {
+    while (_memo.length > maxMemoEntries || _memoBytes > 256 * 1024) {
       final first = _memo.keys.first;
       _memoBytes -= first.length + (_memo.remove(first)?.length ?? 0);
+    }
+  }
+
+  void _pruneCancelled() {
+    if (_pending.isEmpty) return;
+    final survivors = <String>[];
+    while (_pending.isNotEmpty) {
+      final prefix = _pending.removeFirst();
+      final flight = _flights[prefix];
+      if (flight == null) continue;
+      if (!flight.isStillNeeded) {
+        _flights.remove(prefix);
+        if (!flight.completer.isCompleted) {
+          flight.completer.completeError(
+            const NativePreviewCancelledException(),
+          );
+        }
+      } else {
+        survivors.add(prefix);
+      }
+    }
+    for (final prefix in survivors) {
+      _pending.addLast(prefix);
     }
   }
 
   void _pump() {
     while (_active < 2 && _pending.isNotEmpty) {
       final prefix = _pending.removeFirst();
+      final flight = _flights[prefix];
+      if (flight == null) continue;
+      if (!flight.isStillNeeded) {
+        _flights.remove(prefix);
+        if (!flight.completer.isCompleted) {
+          flight.completer.completeError(
+            const NativePreviewCancelledException(),
+          );
+        }
+        continue;
+      }
+      flight.started = true;
       _active++;
-      unawaited(_read(prefix));
+      unawaited(_read(prefix, flight));
     }
   }
 
-  Future<void> _read(String prefix) async {
-    final flight = _flights[prefix]!;
+  Future<void> _read(String prefix, _PendingShardFlight flight) async {
     final reference = _index!.shards[prefix]!;
     try {
       final entries = await decodeShard(
         NativePreviewShardRequest(reference, await loadAsset(reference.asset)),
       );
+      if (_cache.remove(prefix) == null) {
+        _cacheBytes += reference.bytes;
+      }
       _cache[prefix] = entries;
-      _cacheBytes += reference.bytes;
       while (_cache.length > maxCachedShards || _cacheBytes > maxCachedBytes) {
         final first = _cache.keys.first;
         _cache.remove(first);
         _cacheBytes -= _index!.shards[first]!.bytes;
       }
-      flight.complete(entries);
+      flight.completer.complete(entries);
     } catch (error, stack) {
-      flight.completeError(error, stack);
+      flight.completer.completeError(error, stack);
     } finally {
       _flights.remove(prefix);
       _active--;

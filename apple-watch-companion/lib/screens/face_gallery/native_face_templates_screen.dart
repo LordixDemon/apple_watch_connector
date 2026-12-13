@@ -158,7 +158,12 @@ class _NativeFaceTemplatesScreenState extends State<NativeFaceTemplatesScreen> {
   void _openVariant(NativeGalleryVariant variant) => _add(
     variant.template.requiresPhotos
         ? variant.template
-        : variant.template.withConfiguration(variant.configurationJson),
+        : variant.template.withConfiguration(
+            variant.configurationJson,
+            configuration: variant.configuration,
+            configurationKey: variant.configurationKey,
+            frozen: true,
+          ),
   );
 
   void _openStudio() {

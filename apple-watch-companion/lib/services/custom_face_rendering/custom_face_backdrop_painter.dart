@@ -39,6 +39,7 @@ abstract final class CustomFaceBackdropPainter {
     CustomFaceDesign design, {
     ui.Image? userPhoto,
     double motionPhase = 0.0,
+    ColorFilter? colorFilter,
   }) {
     final rect = Offset.zero & size;
     final c1 = design.primaryColor;
@@ -55,7 +56,12 @@ abstract final class CustomFaceBackdropPainter {
 
     switch (design.backgroundKind) {
       case CustomBackgroundKind.solid:
-        canvas.drawRect(rect, Paint()..color = c1);
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = c1
+            ..colorFilter = colorFilter,
+        );
       case CustomBackgroundKind.linearGradient:
       case CustomBackgroundKind.photo:
         final rad = design.gradientAngleDeg * math.pi / 180;
@@ -65,6 +71,7 @@ abstract final class CustomFaceBackdropPainter {
         canvas.drawRect(
           rect,
           Paint()
+            ..colorFilter = colorFilter
             ..shader = c3 != null
                 ? ui.Gradient.linear(
                     center - Offset(dx, dy),
@@ -82,6 +89,7 @@ abstract final class CustomFaceBackdropPainter {
         canvas.drawRect(
           rect,
           Paint()
+            ..colorFilter = colorFilter
             ..shader = c3 != null
                 ? ui.Gradient.radial(
                     Offset(size.width * 0.5, size.height * 0.42),
@@ -180,11 +188,10 @@ abstract final class CustomFaceBackdropPainter {
     canvas.drawRect(
       rect,
       Paint()
-        ..shader = ui.Gradient.radial(
-          center,
-          size.longestSide * 0.72,
-          [c2, c1],
-        ),
+        ..shader = ui.Gradient.radial(center, size.longestSide * 0.72, [
+          c2,
+          c1,
+        ]),
     );
     final rayPaint = Paint()
       ..style = PaintingStyle.stroke
@@ -196,8 +203,7 @@ abstract final class CustomFaceBackdropPainter {
       rayPaint.color = accent.withValues(alpha: alpha);
       canvas.drawLine(
         center,
-        center +
-            Offset(math.cos(a), math.sin(a)) * (size.longestSide * 0.75),
+        center + Offset(math.cos(a), math.sin(a)) * (size.longestSide * 0.75),
         rayPaint,
       );
     }

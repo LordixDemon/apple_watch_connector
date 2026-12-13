@@ -48,95 +48,97 @@ class NativeFaceCreationHeader extends StatelessWidget {
     final detailScreenWidth = WatchFaceBorderFrame.innerWidthFor(
       detailOuterWidth,
     );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              ListenableBuilder(
-                listenable: preview,
-                builder: (context, _) => WatchFaceBorderFrame(
-                  outerWidth: detailOuterWidth,
-                  child: NativeFacePreview(
-                    template: template,
-                    configuration: preview.configuration,
-                    width: detailScreenWidth,
-                    clipRounded: false,
-                    monogramText: context
-                        .read<WatchProvider>()
-                        .monogramSync
-                        .text,
-                    complicationCatalog: catalog,
+    return RepaintBoundary(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                ListenableBuilder(
+                  listenable: preview,
+                  builder: (context, _) => WatchFaceBorderFrame(
+                    outerWidth: detailOuterWidth,
+                    child: NativeFacePreview(
+                      template: template,
+                      configuration: preview.configuration,
+                      width: detailScreenWidth,
+                      clipRounded: false,
+                      monogramText: context
+                          .read<WatchProvider>()
+                          .monogramSync
+                          .text,
+                      complicationCatalog: catalog,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 18),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      faceTitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: IosColors.label,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.45,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    CupertinoButton(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
-                      minimumSize: const Size(0, 34),
-                      borderRadius: BorderRadius.circular(18),
-                      color: canAdd
-                          ? IosColors.systemOrange
-                          : IosColors.tertiarySystemBackground,
-                      disabledColor: IosColors.tertiarySystemBackground,
-                      onPressed: canAdd ? onAdd : null,
-                      child: adding
-                          ? const CupertinoActivityIndicator(radius: 9)
-                          : Text(
-                              Strings.current.nativeFaceAddToWatch,
-                              style: TextStyle(
-                                color: canAdd
-                                    ? CupertinoColors.black
-                                    : IosColors.secondaryLabel,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.1,
-                              ),
-                            ),
-                    ),
-                    if (status.isNotEmpty) ...[
-                      const SizedBox(height: 6),
+                const SizedBox(width: 18),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       Text(
-                        status,
+                        faceTitle,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: IosColors.secondaryLabel,
-                          fontSize: 12,
+                          color: IosColors.label,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.45,
                         ),
                       ),
+                      const SizedBox(height: 10),
+                      CupertinoButton(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                        minimumSize: const Size(0, 34),
+                        borderRadius: BorderRadius.circular(18),
+                        color: canAdd
+                            ? IosColors.systemOrange
+                            : IosColors.tertiarySystemBackground,
+                        disabledColor: IosColors.tertiarySystemBackground,
+                        onPressed: canAdd ? onAdd : null,
+                        child: adding
+                            ? const CupertinoActivityIndicator(radius: 9)
+                            : Text(
+                                Strings.current.nativeFaceAddToWatch,
+                                style: TextStyle(
+                                  color: canAdd
+                                      ? CupertinoColors.black
+                                      : IosColors.secondaryLabel,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.1,
+                                ),
+                              ),
+                      ),
+                      if (status.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          status,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: IosColors.secondaryLabel,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-        Container(height: 0.5, color: IosColors.separator),
-      ],
+          Container(height: 0.5, color: IosColors.separator),
+        ],
+      ),
     );
   }
 }
@@ -153,7 +155,8 @@ class NativeFaceCreationBody extends StatelessWidget {
   final double bottomClearance;
   final List<String> slots;
   final String? complicationsFooter;
-  final List<NativeComplicationSlotItem> complicationItems;
+  final List<NativeComplicationSlotItem>? complicationItems;
+  final List<NativeComplicationSlotItem> Function()? complicationItemsBuilder;
   final String Function(String field) fieldTitle;
   final String Function(String field, String value) valueTitle;
   final void Function(String field, String token) onSelectPigment;
@@ -175,7 +178,8 @@ class NativeFaceCreationBody extends StatelessWidget {
     required this.bottomClearance,
     required this.slots,
     required this.complicationsFooter,
-    required this.complicationItems,
+    this.complicationItems,
+    this.complicationItemsBuilder,
     required this.fieldTitle,
     required this.valueTitle,
     required this.onSelectPigment,
@@ -188,77 +192,101 @@ class NativeFaceCreationBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final favorites = context.read<WatchProvider>().pigmentFavorites;
-    return ListView(
-      padding: EdgeInsets.only(top: 6, bottom: bottomClearance),
-      children: [
-        if (description != null && description!.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
-            child: Text(
-              description!,
-              style: const TextStyle(
-                color: IosColors.secondaryLabel,
-                fontSize: 14,
-                height: 1.38,
+    final editableFields = template.editableFields.toList(growable: false);
+    final monogram = template.complicationLayout?.monogram;
+
+    final sectionBuilders = <WidgetBuilder>[
+      if (template.controls.isNotEmpty)
+        (_) => _NativeFaceCreationControlsSection(
+          controls: template.controls,
+          configuration: configuration,
+          adding: adding,
+          onChooseControl: onChooseControl,
+        ),
+      if (slots.isNotEmpty)
+        (_) => NativeFaceComplicationsSection(
+          footer: complicationsFooter,
+          items:
+              complicationItemsBuilder?.call() ??
+              complicationItems ??
+              const <NativeComplicationSlotItem>[],
+        ),
+      if (monogram != null)
+        (_) => NativeFaceMonogramSection(
+          monogram: monogram,
+          configuration: configuration,
+          onChanged: adding
+              ? null
+              : (value) => onMonogramChanged(monogram, value),
+        ),
+    ];
+
+    return RepaintBoundary(
+      child: CustomScrollView(
+        cacheExtent: 160,
+        slivers: [
+          const SliverToBoxAdapter(child: SizedBox(height: 6)),
+          if (description != null && description!.isNotEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                child: Text(
+                  description!,
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 14,
+                    height: 1.38,
+                  ),
+                ),
               ),
             ),
-          ),
-        for (final field in template.editableFields)
-          () {
-            final pigmentSection = template.pigmentSection(field);
-            final selectedToken =
-                NativeFaceControl.read(configuration, [
-                  'customization',
-                  field,
-                ])?.toString() ??
-                '';
-            return NativeFaceFieldSection(
-              field: field,
-              title: fieldTitle(field),
-              selectedToken: selectedToken,
-              selectedLabel: valueTitle(field, selectedToken),
-              valueLabel: (token) => valueTitle(field, token),
-              pigmentSection: pigmentSection,
-              editSection: template.editSection(field),
-              pigmentFavorites: favorites,
-              canCommitPigment: () => !adding && !unresolved && sameTarget,
-              onSelectPigment: adding
-                  ? null
-                  : (token) => onSelectPigment(field, token),
-              onPreviewPigment: pigmentSection == null
-                  ? null
-                  : (token) {
-                      if (!adding && pigmentSection.accepts(token)) {
-                        preview.show(field, token);
-                      }
-                    },
-              onSelectOption: adding
-                  ? null
-                  : (token) => onSelectField(field, token),
-              onChoosePicker: adding ? null : () => onChooseField(field),
-            );
-          }(),
-        if (template.controls.isNotEmpty)
-          _NativeFaceCreationControlsSection(
-            controls: template.controls,
-            configuration: configuration,
-            adding: adding,
-            onChooseControl: onChooseControl,
-          ),
-        if (slots.isNotEmpty)
-          NativeFaceComplicationsSection(
-            footer: complicationsFooter,
-            items: complicationItems,
-          ),
-        if (template.complicationLayout?.monogram case final monogram?)
-          NativeFaceMonogramSection(
-            monogram: monogram,
-            configuration: configuration,
-            onChanged: adding
-                ? null
-                : (value) => onMonogramChanged(monogram, value),
-          ),
-      ],
+          if (editableFields.isNotEmpty)
+            SliverList.builder(
+              itemCount: editableFields.length,
+              itemBuilder: (_, index) {
+                final field = editableFields[index];
+                final pigmentSection = template.pigmentSection(field);
+                final selectedToken =
+                    NativeFaceControl.read(configuration, [
+                      'customization',
+                      field,
+                    ])?.toString() ??
+                    '';
+                return NativeFaceFieldSection(
+                  field: field,
+                  title: fieldTitle(field),
+                  selectedToken: selectedToken,
+                  selectedLabel: valueTitle(field, selectedToken),
+                  valueLabel: (token) => valueTitle(field, token),
+                  pigmentSection: pigmentSection,
+                  editSection: template.editSection(field),
+                  pigmentFavorites: favorites,
+                  canCommitPigment: () => !adding && !unresolved && sameTarget,
+                  onSelectPigment: adding
+                      ? null
+                      : (token) => onSelectPigment(field, token),
+                  onPreviewPigment: pigmentSection == null
+                      ? null
+                      : (token) {
+                          if (!adding && pigmentSection.accepts(token)) {
+                            preview.show(field, token);
+                          }
+                        },
+                  onSelectOption: adding
+                      ? null
+                      : (token) => onSelectField(field, token),
+                  onChoosePicker: adding ? null : () => onChooseField(field),
+                );
+              },
+            ),
+          if (sectionBuilders.isNotEmpty)
+            SliverList.builder(
+              itemCount: sectionBuilders.length,
+              itemBuilder: (context, index) => sectionBuilders[index](context),
+            ),
+          SliverToBoxAdapter(child: SizedBox(height: bottomClearance)),
+        ],
+      ),
     );
   }
 }

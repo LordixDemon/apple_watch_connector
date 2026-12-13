@@ -46,8 +46,8 @@ class StudioComplicationsPanel extends StatelessWidget {
     final map = isKaleido
         ? design.kaleidoscopeComplications
         : design.photosComplications;
-    final presentation = NativeComplicationPresentation(
-      collection.complicationCatalog,
+    final presentation = NativeComplicationPresentation.forCatalog(
+      collection.cachedComplicationCatalog,
     );
 
     return Column(

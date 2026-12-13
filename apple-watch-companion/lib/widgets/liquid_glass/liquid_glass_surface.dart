@@ -14,6 +14,8 @@ class LiquidGlassContainer extends StatelessWidget {
   final double? width;
   final double? height;
   final List<BoxShadow>? shadows;
+  final bool enableBackdropBlur;
+  final bool bypassBlurDuringRouteTransition;
 
   const LiquidGlassContainer({
     super.key,
@@ -26,12 +28,52 @@ class LiquidGlassContainer extends StatelessWidget {
     this.width,
     this.height,
     this.shadows,
+    this.enableBackdropBlur = true,
+    this.bypassBlurDuringRouteTransition = true,
   });
 
   @override
   Widget build(BuildContext context) {
     final resolvedFill = fillColor ?? IosColors.glassFill;
     final resolvedBorder = borderColor ?? IosColors.glassSpecularBorder;
+    final surface = Container(
+      width: width,
+      height: height,
+      padding: padding,
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color.alphaBlend(IosColors.glassInnerHighlight, resolvedFill),
+            resolvedFill,
+          ],
+        ),
+        border: Border.all(color: resolvedBorder, width: 0.8),
+      ),
+      child: child,
+    );
+
+    final Widget blurredSurface;
+    if (!enableBackdropBlur) {
+      blurredSurface = surface;
+    } else if (bypassBlurDuringRouteTransition) {
+      blurredSurface = _RouteTransitionBlurGate(
+        blurSigma: blurSigma,
+        child: surface,
+      );
+    } else {
+      blurredSurface = BackdropFilter(
+        filter: ImageFilter.blur(
+          sigmaX: blurSigma,
+          sigmaY: blurSigma,
+          tileMode: TileMode.clamp,
+        ),
+        child: surface,
+      );
+    }
+
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
@@ -45,34 +87,84 @@ class LiquidGlassContainer extends StatelessWidget {
               ),
             ],
       ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(
-            sigmaX: blurSigma,
-            sigmaY: blurSigma,
-            tileMode: TileMode.clamp,
-          ),
-          child: Container(
-            width: width,
-            height: height,
-            padding: padding,
-            decoration: BoxDecoration(
-              borderRadius: borderRadius,
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color.alphaBlend(IosColors.glassInnerHighlight, resolvedFill),
-                  resolvedFill,
-                ],
-              ),
-              border: Border.all(color: resolvedBorder, width: 0.8),
-            ),
-            child: child,
-          ),
-        ),
+      child: ClipRRect(borderRadius: borderRadius, child: blurredSurface),
+    );
+  }
+}
+
+/// Suppresses [BackdropFilter] only while the enclosing [ModalRoute]'s primary
+/// or secondary transition animation is actively running (`forward`/`reverse`),
+/// using status listeners exclusively so zero per-frame builds occur.
+class _RouteTransitionBlurGate extends StatefulWidget {
+  final double blurSigma;
+  final Widget child;
+
+  const _RouteTransitionBlurGate({
+    required this.blurSigma,
+    required this.child,
+  });
+
+  @override
+  State<_RouteTransitionBlurGate> createState() =>
+      _RouteTransitionBlurGateState();
+}
+
+class _RouteTransitionBlurGateState extends State<_RouteTransitionBlurGate> {
+  Animation<double>? _primary;
+  Animation<double>? _secondary;
+  bool _transitioning = false;
+
+  static bool _isAnimating(Animation<double>? animation) {
+    if (animation == null) return false;
+    final status = animation.status;
+    return status == AnimationStatus.forward ||
+        status == AnimationStatus.reverse;
+  }
+
+  void _onStatusChanged(AnimationStatus _) {
+    final next = _isAnimating(_primary) || _isAnimating(_secondary);
+    if (next == _transitioning || !mounted) return;
+    setState(() => _transitioning = next);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    final nextPrimary = route?.animation;
+    final nextSecondary = route?.secondaryAnimation;
+    if (!identical(nextPrimary, _primary)) {
+      _primary?.removeStatusListener(_onStatusChanged);
+      _primary = nextPrimary;
+      _primary?.addStatusListener(_onStatusChanged);
+    }
+    if (!identical(nextSecondary, _secondary)) {
+      _secondary?.removeStatusListener(_onStatusChanged);
+      _secondary = nextSecondary;
+      _secondary?.addStatusListener(_onStatusChanged);
+    }
+    _transitioning = _isAnimating(_primary) || _isAnimating(_secondary);
+  }
+
+  @override
+  void dispose() {
+    _primary?.removeStatusListener(_onStatusChanged);
+    _secondary?.removeStatusListener(_onStatusChanged);
+    _primary = null;
+    _secondary = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_transitioning) return widget.child;
+    return BackdropFilter(
+      filter: ImageFilter.blur(
+        sigmaX: widget.blurSigma,
+        sigmaY: widget.blurSigma,
+        tileMode: TileMode.clamp,
       ),
+      child: widget.child,
     );
   }
 }
@@ -327,11 +419,13 @@ class _LiquidGlassConfirmButtonState extends State<LiquidGlassConfirmButton> {
 class LiquidGlassActionPill extends StatelessWidget {
   final List<Widget> actions;
   final double height;
+  final bool enableBackdropBlur;
 
   const LiquidGlassActionPill({
     super.key,
     required this.actions,
     this.height = 40,
+    this.enableBackdropBlur = true,
   });
 
   @override
@@ -341,6 +435,7 @@ class LiquidGlassActionPill extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6),
       borderRadius: BorderRadius.circular(height / 2),
       blurSigma: 12,
+      enableBackdropBlur: enableBackdropBlur,
       shadows: const [
         BoxShadow(
           color: Color(0x45000000),

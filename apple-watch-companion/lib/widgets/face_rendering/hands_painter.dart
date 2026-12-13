@@ -97,5 +97,8 @@ class HandsPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant HandsPainter oldDelegate) => true;
+  bool shouldRepaint(covariant HandsPainter oldDelegate) =>
+      oldDelegate.time != time ||
+      oldDelegate.accentColor != accentColor ||
+      oldDelegate.isNightMode != isNightMode;
 }

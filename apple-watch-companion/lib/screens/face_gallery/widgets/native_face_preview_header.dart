@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import '../../../controllers/native_face_transient_preview.dart';
 import '../../../l10n/strings.dart';
+import '../../../services/native_configured_previews.dart';
 import '../../../services/native_face_gallery.dart';
 import '../../../theme/ios_colors.dart';
 import '../../../widgets/watch_face_border_frame.dart';
@@ -45,53 +46,67 @@ class NativeFacePreviewHeader extends StatelessWidget {
       padding: padding,
       child: ListenableBuilder(
         listenable: preview,
-        builder: (context, _) => Column(
-          children: [
-            WatchFaceBorderFrame.fromScreenWidth(
-              screenWidth: previewWidth,
-              child: NativeFacePreview(
+        builder: (context, _) {
+          final config = preview.configuration;
+          final effectiveConfig = config ?? template.defaultConfiguration;
+          final configKey = template.requiresPhotos
+              ? null
+              : identical(effectiveConfig, template.defaultConfiguration)
+              ? template.defaultConfigurationKey
+              : NativeConfiguredPreviews.keyFor(
+                  template.family,
+                  effectiveConfig,
+                );
+          return Column(
+            children: [
+              WatchFaceBorderFrame.fromScreenWidth(
+                screenWidth: previewWidth,
+                child: NativeFacePreview(
+                  template: template,
+                  configuration: config,
+                  configurationKey: configKey,
+                  width: previewWidth,
+                  clipRounded: false,
+                  monogramText: monogramText,
+                  complicationCatalog: complicationCatalog,
+                  photoBytes: photoBytes,
+                ),
+              ),
+              const SizedBox(height: 12),
+              NativeFacePreviewCaption(
                 template: template,
-                configuration: preview.configuration,
-                width: previewWidth,
-                clipRounded: false,
-                monogramText: monogramText,
-                complicationCatalog: complicationCatalog,
-                photoBytes: photoBytes,
+                configuration: config,
+                configurationKey: configKey,
+                style: captionStyle,
               ),
-            ),
-            const SizedBox(height: 12),
-            NativeFacePreviewCaption(
-              template: template,
-              configuration: preview.configuration,
-              style: captionStyle,
-            ),
-            if (description != null && description.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-                child: Text(
-                  description,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 13,
-                    height: 1.35,
+              if (description != null && description.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+                  child: Text(
+                    description,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: IosColors.secondaryLabel,
+                      fontSize: 13,
+                      height: 1.35,
+                    ),
+                  ),
+                )
+              else
+                Padding(
+                  padding: hintPadding,
+                  child: Text(
+                    Strings.current.nativeFaceStylePreviewHint,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: IosColors.secondaryLabel,
+                      fontSize: 12,
+                    ),
                   ),
                 ),
-              )
-            else
-              Padding(
-                padding: hintPadding,
-                child: Text(
-                  Strings.current.nativeFaceStylePreviewHint,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 12,
-                  ),
-                ),
-              ),
-          ],
-        ),
+            ],
+          );
+        },
       ),
     );
   }

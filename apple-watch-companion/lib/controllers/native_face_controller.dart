@@ -21,6 +21,7 @@ typedef FaceReceipt = ({String status, String? faceId});
 class NativeFaceController extends ChangeNotifier {
   static const int _fastSelectTimeoutSeconds = 20;
   static const int _freshBaselineMaxAgeMs = 240000;
+  static const int _structuralBaselineMaxAgeMs = 82800000;
 
   final WatchBridgeService _bridge;
   late final StreamSubscription<NativeFaceCollection> _subscription;
@@ -39,6 +40,9 @@ class NativeFaceController extends ChangeNotifier {
   bool _nativeVerified = false;
   bool _requireNativeProof = false;
   bool _activeSelect = false;
+  bool _refreshingForSelect = false;
+  bool _preserveSelectOnFinish = false;
+  Completer<bool>? _activeSelectCompleter;
   String? _optimisticSelectedId;
   String? _queuedSelectId;
   Completer<bool>? _queuedSelectCompleter;
@@ -49,15 +53,23 @@ class NativeFaceController extends ChangeNotifier {
   }
   NativeFaceCollection get collection => _collection;
   NativeFaceResult get result => _result;
-  bool get busy => _pending != null;
+  bool get busy => _pending != null || _refreshingForSelect;
+  bool get isSelecting => _activeSelect;
   bool get lastOperationWasRefresh => !_mutation;
   bool get canMutate => !busy && _collection.connected && _collection.complete;
   bool get canSelect =>
-      _collection.connected &&
-      _collection.complete &&
-      (!busy || _activeSelect);
+      _collection.connected && _collection.complete && (!busy || _activeSelect);
   String? get activeSelectedId =>
       _queuedSelectId ?? _optimisticSelectedId ?? _collection.selected;
+  bool get isStructuralBaselineStale =>
+      _isBaselineStale(_structuralBaselineMaxAgeMs);
+  bool get isMutationBaselineStale => _isBaselineStale(_freshBaselineMaxAgeMs);
+  bool _isBaselineStale(int maxAgeMs) {
+    final observedAt = _collection.observedAt;
+    if (observedAt == null || observedAt <= 0) return true;
+    return DateTime.now().millisecondsSinceEpoch - observedAt > maxAgeMs;
+  }
+
   bool get _hasConnectedSession =>
       !_disposed &&
       _collection.connected &&
@@ -158,17 +170,37 @@ class NativeFaceController extends ChangeNotifier {
     _pending = null;
     _baseline = null;
     _matches = null;
-    _activeSelect = false;
-    _optimisticSelectedId = null;
-    final queuedId = _queuedSelectId;
-    final queuedCompleter = _queuedSelectCompleter;
-    _queuedSelectId = null;
-    _queuedSelectCompleter = null;
-    _result = result;
+    final preserveSelect = _preserveSelectOnFinish;
+    _preserveSelectOnFinish = false;
+    final keepSelect = preserveSelect && result == NativeFaceResult.applied;
+    Completer<bool>? activeSelectCompleter;
+    String? queuedId;
+    Completer<bool>? queuedCompleter;
+    if (!keepSelect) {
+      _activeSelect = false;
+      _optimisticSelectedId = null;
+      _refreshingForSelect = false;
+      activeSelectCompleter = _activeSelectCompleter;
+      _activeSelectCompleter = null;
+      queuedId = _queuedSelectId;
+      queuedCompleter = _queuedSelectCompleter;
+      _queuedSelectId = null;
+      _queuedSelectCompleter = null;
+      _result = result;
+    }
     pending?.complete(result == NativeFaceResult.applied);
-    if (!_disposed) notifyListeners();
+    if (activeSelectCompleter != null && !activeSelectCompleter.isCompleted) {
+      activeSelectCompleter.complete(false);
+    }
+    if (!_disposed && !keepSelect) notifyListeners();
     if (queuedId != null) {
-      _dispatchQueuedSelect(queuedId, queuedCompleter, result);
+      if (preserveSelect) {
+        if (queuedCompleter != null && !queuedCompleter.isCompleted) {
+          queuedCompleter.complete(false);
+        }
+      } else {
+        _dispatchQueuedSelect(queuedId, queuedCompleter, result);
+      }
     }
   }
 
@@ -210,7 +242,7 @@ class NativeFaceController extends ChangeNotifier {
         return Future.value(_conflict());
       }
       if (_optimisticSelectedId == id && _queuedSelectId == null) {
-        return _pending!.future;
+        return _activeSelectCompleter?.future ?? _pending!.future;
       }
       final prior = _queuedSelectCompleter;
       if (prior != null && !prior.isCompleted) {
@@ -227,6 +259,11 @@ class NativeFaceController extends ChangeNotifier {
       if (!_disposed) notifyListeners();
       return Future.value(true);
     }
+    if (isStructuralBaselineStale) {
+      final completer = Completer<bool>();
+      unawaited(_selectAfterRefresh(id, completer));
+      return completer.future;
+    }
     _activeSelect = true;
     _optimisticSelectedId = id;
     return _run(
@@ -234,11 +271,108 @@ class NativeFaceController extends ChangeNotifier {
       (_) =>
           (v) => v.selected == id,
       requireFreshBaseline: false,
+      skipBaselineRefresh: true,
       timeoutSeconds: _fastSelectTimeoutSeconds,
     );
   }
+
+  Future<void> _selectAfterRefresh(String id, Completer<bool> completer) async {
+    final pair = _collection.pair;
+    final epoch = _collection.epoch;
+    _activeSelect = true;
+    _optimisticSelectedId = id;
+    _refreshingForSelect = true;
+    _activeSelectCompleter = completer;
+
+    final refreshed = await _run(
+      () async => (status: await _bridge.refreshFaceCollection(), faceId: null),
+      (_) =>
+          (_) => true,
+      mutation: false,
+      preserveSelectOnFinish: true,
+    );
+
+    if (!identical(_activeSelectCompleter, completer)) {
+      if (!completer.isCompleted) completer.complete(false);
+      return;
+    }
+    _refreshingForSelect = false;
+    _activeSelectCompleter = null;
+
+    var targetId = id;
+    Completer<bool>? targetCompleter = completer;
+    final queuedId = _queuedSelectId;
+    final queuedCompleter = _queuedSelectCompleter;
+    _queuedSelectId = null;
+    _queuedSelectCompleter = null;
+
+    if (!refreshed || _disposed) {
+      _activeSelect = false;
+      _optimisticSelectedId = null;
+      if (!completer.isCompleted) completer.complete(false);
+      if (queuedCompleter != null && !queuedCompleter.isCompleted) {
+        queuedCompleter.complete(false);
+      }
+      return;
+    }
+    if (!_hasConnectedSession ||
+        _collection.pair != pair ||
+        _collection.epoch != epoch ||
+        !_collection.complete) {
+      _activeSelect = false;
+      _optimisticSelectedId = null;
+      _finish(NativeFaceResult.connectionChanged);
+      if (!completer.isCompleted) completer.complete(false);
+      if (queuedCompleter != null && !queuedCompleter.isCompleted) {
+        queuedCompleter.complete(false);
+      }
+      return;
+    }
+
+    if (queuedId != null) {
+      if (!completer.isCompleted) completer.complete(true);
+      targetId = queuedId;
+      targetCompleter = queuedCompleter;
+      _optimisticSelectedId = targetId;
+    }
+
+    if (!_collection.ordered.contains(targetId)) {
+      _activeSelect = false;
+      _optimisticSelectedId = null;
+      _mutation = true;
+      _finish(NativeFaceResult.conflict);
+      if (targetCompleter != null && !targetCompleter.isCompleted) {
+        targetCompleter.complete(false);
+      }
+      return;
+    }
+
+    if (_collection.selected == targetId) {
+      _activeSelect = false;
+      _optimisticSelectedId = null;
+      _mutation = true;
+      _finish(NativeFaceResult.applied);
+      if (targetCompleter != null && !targetCompleter.isCompleted) {
+        targetCompleter.complete(true);
+      }
+      return;
+    }
+
+    final ok = await _run(
+      () => _bridge.selectNativeFace(targetId),
+      (_) =>
+          (v) => v.selected == targetId,
+      requireFreshBaseline: false,
+      skipBaselineRefresh: true,
+      timeoutSeconds: _fastSelectTimeoutSeconds,
+    );
+    if (targetCompleter != null && !targetCompleter.isCompleted) {
+      targetCompleter.complete(ok);
+    }
+  }
+
   Future<bool> duplicate(String source) {
-    final config = _collection.face(source)?.configuration;
+    final config = _collection.face(source)?.cachedConfiguration;
     final order = [..._collection.ordered];
     return _run(
       () => _bridge.duplicateNativeFace(source),
@@ -248,7 +382,7 @@ class NativeFaceController extends ChangeNotifier {
               v.selected == id &&
               listEquals([...order, id], v.ordered) &&
               config != null &&
-              structurallyEqual(config, v.face(id)?.configuration),
+              structurallyEqual(config, v.face(id)?.cachedConfiguration),
       timeoutSeconds: 3660,
       requireNativeProof: true,
     );
@@ -259,18 +393,14 @@ class NativeFaceController extends ChangeNotifier {
     if (!canMutate || order.isEmpty || !_collection.ordered.contains(id)) {
       return Future.value(_conflict());
     }
-    final selected = _collection.selected == id
-        ? order.first
-        : _collection.selected;
-    return _run(
-      () => _bridge.removeNativeFace(id),
-      (_) =>
-          (v) =>
-              v.face(id) == null &&
-              listEquals(order, v.ordered) &&
-              v.selected == selected,
-      requireFreshBaseline: false,
-    );
+    return _run(() => _bridge.removeNativeFace(id), (_) {
+      final base = _baseline ?? _collection;
+      final selected = base.selected == id ? order.first : base.selected;
+      return (v) =>
+          v.face(id) == null &&
+          listEquals(order, v.ordered) &&
+          v.selected == selected;
+    }, requireFreshBaseline: false);
   }
 
   Future<bool> reorder(List<String> ids) {
@@ -299,19 +429,20 @@ class NativeFaceController extends ChangeNotifier {
       Uint8List.fromList(utf8.encode(json)),
     );
     final current = _collection.face(id);
+    final currentConfig = current?.cachedConfiguration;
     if (current == null ||
         current.configurationJson != originalJson ||
         _collection.pair != pair ||
         _collection.epoch != epoch ||
-        current.configuration == null ||
+        currentConfig == null ||
         NativeWatchFaceArchive.familyIdentity(config) !=
-            NativeWatchFaceArchive.familyIdentity(current.configuration!)) {
+            NativeWatchFaceArchive.familyIdentity(currentConfig)) {
       return _conflict();
     }
     return _run(
       () => _bridge.updateNativeFace(id, Uint8List.fromList(utf8.encode(json))),
       (_) =>
-          (v) => structurallyEqual(config, v.face(id)?.configuration),
+          (v) => structurallyEqual(config, v.face(id)?.cachedConfiguration),
       requireNativeProof: true,
     );
   }
@@ -327,7 +458,7 @@ class NativeFaceController extends ChangeNotifier {
               id != null &&
               v.selected == id &&
               listEquals([...order, id], v.ordered) &&
-              structurallyEqual(config, v.face(id)?.configuration),
+              structurallyEqual(config, v.face(id)?.cachedConfiguration),
       timeoutSeconds: bytes.length > 128 * 1024 ? 3660 : 270,
       requireNativeProof: true,
     );
@@ -349,7 +480,7 @@ class NativeFaceController extends ChangeNotifier {
         _collection.pair != pair ||
         _collection.epoch != epoch ||
         !current.archiveAvailable ||
-        !structurallyEqual(config, current.configuration)) {
+        !structurallyEqual(config, current.cachedConfiguration)) {
       return _conflict();
     }
     final order = [..._collection.ordered], selected = _collection.selected;
@@ -359,7 +490,7 @@ class NativeFaceController extends ChangeNotifier {
           (v) =>
               listEquals(order, v.ordered) &&
               v.selected == selected &&
-              structurallyEqual(config, v.face(id)?.configuration),
+              structurallyEqual(config, v.face(id)?.cachedConfiguration),
       timeoutSeconds: bytes.length > 128 * 1024 ? 3660 : 270,
       requireNativeProof: true,
     );
@@ -386,19 +517,26 @@ class NativeFaceController extends ChangeNotifier {
     bool mutation = true,
     bool requireNativeProof = false,
     bool requireFreshBaseline = true,
+    bool preserveSelectOnFinish = false,
+    bool skipBaselineRefresh = false,
     int? timeoutSeconds,
   }) async {
-    if (busy || !_hasConnectedSession || mutation && !_collection.complete) {
-      _activeSelect = false;
-      _optimisticSelectedId = null;
+    if (_pending != null || (_refreshingForSelect && !preserveSelectOnFinish)) {
       return _conflict();
     }
-    // Obtain a fresh baseline automatically; the HAL independently enforces this bound
-    // for archive/config writes, while structural switches run directly on live state.
-    if (mutation &&
-        requireFreshBaseline &&
-        DateTime.now().millisecondsSinceEpoch - (_collection.observedAt ?? 0) >
-            _freshBaselineMaxAgeMs) {
+    if (!_hasConnectedSession || mutation && !_collection.complete) {
+      if (!preserveSelectOnFinish) {
+        _activeSelect = false;
+        _optimisticSelectedId = null;
+      }
+      return _conflict();
+    }
+    // Obtain a fresh baseline automatically when older than the Bridge bound:
+    // 4 minutes (240 s) for archive/config writes, 23 hours for structural ops.
+    final maxAgeMs = requireFreshBaseline
+        ? _freshBaselineMaxAgeMs
+        : _structuralBaselineMaxAgeMs;
+    if (mutation && !skipBaselineRefresh && _isBaselineStale(maxAgeMs)) {
       final previous = _collection;
       final pair = _collection.pair, epoch = _collection.epoch;
       if (!await refresh() ||
@@ -406,17 +544,20 @@ class NativeFaceController extends ChangeNotifier {
           _collection.epoch != epoch) {
         return false;
       }
-      if (!listEquals(previous.ordered, _collection.ordered) ||
-          previous.selected != _collection.selected ||
-          previous.faces.any(
-            (face) =>
-                face.configurationJson !=
-                _collection.face(face.id)?.configurationJson,
-          )) {
+      final changed = requireFreshBaseline
+          ? !listEquals(previous.ordered, _collection.ordered) ||
+                previous.selected != _collection.selected ||
+                previous.faces.any(
+                  (face) =>
+                      face.configurationJson !=
+                      _collection.face(face.id)?.configurationJson,
+                )
+          : !listEquals(previous.ordered, _collection.ordered);
+      if (changed) {
         return _conflict();
       }
     }
-    if (_disposed || busy) {
+    if (_disposed || _pending != null) {
       return false;
     }
     final pending = Completer<bool>();
@@ -431,6 +572,7 @@ class NativeFaceController extends ChangeNotifier {
     // JSON projections cannot establish that an imported/copied image arrived.
     // Bridge verifies the opaque resource bytes in the committed native archive.
     _requireNativeProof = requireNativeProof;
+    _preserveSelectOnFinish = preserveSelectOnFinish;
     _bridge.nativeFaceRequestId = null;
     _earlyFailures.clear();
     _result = NativeFaceResult.waiting;

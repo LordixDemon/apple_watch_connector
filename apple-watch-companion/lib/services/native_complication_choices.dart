@@ -35,10 +35,11 @@ abstract final class NativeComplicationChoices {
     NativeFaceCollection collection, {
     Object? template,
     String Function(Map<String, dynamic>)? titleForObserved,
+    bool copyValues = true,
   }) {
     final current = collection.face(face.id);
     if (current == null) return const [];
-    final original = current.configuration?['complications'];
+    final original = current.cachedConfiguration?['complications'];
     final incumbent = template ?? (original is Map ? original[slot] : null);
     return _choices(
       NativeFaceOptions.family(face),
@@ -47,6 +48,7 @@ abstract final class NativeComplicationChoices {
       NativeFaceOptions.slotFamilies(face.bundle, slot, face: face),
       incumbent,
       titleForObserved,
+      copyValues: copyValues,
     );
   }
 
@@ -57,10 +59,256 @@ abstract final class NativeComplicationChoices {
     String slot,
     NativeFaceCollection collection, {
     Object? template,
+    bool copyValues = true,
   }) {
     final families = profile.slotFamilies[slot];
     if (families == null || families.isEmpty) return const [];
-    return _choices(profile.family, slot, collection, families, template, null);
+    return _choices(
+      profile.family,
+      slot,
+      collection,
+      families,
+      template,
+      null,
+      copyValues: copyValues,
+    );
+  }
+
+  /// Fast boolean equivalent of `pickerItemsForFaceSlot(...).isNotEmpty` with
+  /// early return on the first valid built-in, catalog, or observed candidate.
+  static bool hasAnyChoiceForFaceSlot(
+    NativeWatchFace face,
+    String slot,
+    NativeFaceCollection collection, {
+    Object? template,
+  }) {
+    final slotFamilies = NativeFaceOptions.slotFamilies(
+      face.bundle,
+      slot,
+      face: face,
+    );
+    if (slotFamilies != null &&
+        slotFamilies.isNotEmpty &&
+        NativeComplicationVisuals.isLoaded &&
+        NativeComplicationVisuals.hasPickableForFamilies(slotFamilies)) {
+      return true;
+    }
+    final current = collection.face(face.id);
+    if (current == null) return false;
+    final original = current.cachedConfiguration?['complications'];
+    final incumbent = template ?? (original is Map ? original[slot] : null);
+    return _hasAnyChoice(
+      NativeFaceOptions.family(face),
+      slot,
+      collection,
+      slotFamilies,
+      incumbent,
+    );
+  }
+
+  /// Fast boolean equivalent of `pickerItemsForTemplateSlot(...).isNotEmpty`
+  /// with early return on the first valid built-in, catalog, or observed candidate.
+  static bool hasAnyChoiceForTemplateSlot(
+    NativeFaceTemplate profile,
+    String slot,
+    NativeFaceCollection collection, {
+    Object? template,
+  }) {
+    final families = profile.slotFamilies[slot];
+    if (families == null || families.isEmpty) return false;
+    if (NativeComplicationVisuals.isLoaded &&
+        NativeComplicationVisuals.hasPickableForFamilies(families)) {
+      return true;
+    }
+    return _hasAnyChoice(profile.family, slot, collection, families, template);
+  }
+
+  static bool _hasAnyChoice(
+    String? family,
+    String slot,
+    NativeFaceCollection collection,
+    List<int>? slotFamilies,
+    Object? incumbent,
+  ) {
+    final catalog = collection.cachedComplicationCatalog;
+    if (_hasSlotChoice(incumbent, catalog, requiredFamilies: slotFamilies)) {
+      return true;
+    }
+    for (final observed in collection.faces) {
+      final complications = observed.cachedConfiguration?['complications'];
+      if (complications is! Map) continue;
+      for (final entry in complications.entries) {
+        final value = entry.value;
+        if (slotFamilies != null &&
+            value is Map<String, dynamic> &&
+            value['type'] == 56 &&
+            value['descriptor'] is Map) {
+          final sourceFamilies = NativeFaceOptions.slotFamilies(
+            observed.bundle,
+            entry.key.toString(),
+            face: observed,
+          );
+          if (sourceFamilies?.length == 1 &&
+              slotFamilies.contains(sourceFamilies!.single)) {
+            return true;
+          }
+        }
+        if (slotFamilies == null &&
+            (NativeFaceOptions.family(observed) != family ||
+                entry.key != slot)) {
+          continue;
+        }
+        if (_hasBundleChoice(
+          entry.value,
+          catalog,
+          requiredFamilies: slotFamilies,
+        )) {
+          return true;
+        }
+      }
+    }
+    if (family != null) {
+      for (final observed in collection.faces) {
+        if (NativeFaceOptions.family(observed) != family) continue;
+        final complications = observed.cachedConfiguration?['complications'];
+        final value = complications is Map ? complications[slot] : null;
+        if (value is Map<String, dynamic> && value.isNotEmpty) return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _hasBundleChoice(
+    Object? template,
+    Map<String, dynamic> catalog, {
+    List<int>? requiredFamilies,
+  }) {
+    if (template is! Map<String, dynamic> ||
+        template['bundle identifier'] is! String ||
+        template['bundle app identifier'] is! String) {
+      return false;
+    }
+    final extension = template['bundle identifier'] as String;
+    final app = template['bundle app identifier'] as String;
+    if (extension.isEmpty || app.isEmpty) return false;
+    final group = catalog['BundleComplications:$extension'];
+    if (group is! Map) return false;
+    final original = template['bundle app complication descriptor'];
+    final families =
+        requiredFamilies ??
+        (original is Map ? original['supportedFamilies'] : null);
+    if (families is! List ||
+        families.isEmpty ||
+        families.any((v) => v is! int)) {
+      return false;
+    }
+    for (final row in group.values.whereType<Map>()) {
+      final descriptor = row['bundleDescriptor'];
+      final supported = row['families'];
+      if (descriptor is! Map<String, dynamic> ||
+          descriptor['identifier'] is! String ||
+          (descriptor['identifier'] as String).isEmpty ||
+          supported is! List ||
+          supported.any((v) => v is! int)) {
+        continue;
+      }
+      final compatible = requiredFamilies != null
+          ? families.any(supported.contains)
+          : families.every(supported.contains);
+      if (compatible) return true;
+    }
+    return false;
+  }
+
+  static bool _hasSlotChoice(
+    Object? template,
+    Map<String, dynamic> catalog, {
+    List<int>? requiredFamilies,
+  }) {
+    if (_hasBundleChoice(
+      template,
+      catalog,
+      requiredFamilies: requiredFamilies,
+    )) {
+      return true;
+    }
+    final Map original;
+    if (template is! Map<String, dynamic> || template['type'] != 56) {
+      if (requiredFamilies == null || requiredFamilies.isEmpty) {
+        return false;
+      }
+      original = const {};
+    } else {
+      if (template['descriptor'] is! Map) return false;
+      original = template['descriptor'] as Map;
+    }
+    if (requiredFamilies != null) {
+      if (requiredFamilies.isEmpty) return false;
+      for (final group in catalog.entries) {
+        if (!group.key.startsWith('WidgetComplications:') ||
+            group.value is! Map) {
+          continue;
+        }
+        for (final value in (group.value as Map).values) {
+          if (value is! Map<String, dynamic> ||
+              value['descriptor'] is! Map<String, dynamic> ||
+              value['families'] is! List) {
+            continue;
+          }
+          final supported = value['families'] as List;
+          if (!requiredFamilies.any(supported.contains)) continue;
+          final descriptor = value['descriptor'] as Map<String, dynamic>;
+          if (descriptor['containerBundleIdentifier'] is String &&
+              descriptor['kind'] is String &&
+              descriptor['extensionBundleIdentifier'] is String) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+    final rows = <Map<String, dynamic>>[];
+    Map<String, dynamic>? incumbent;
+    for (final group in catalog.entries) {
+      if (!group.key.startsWith('WidgetComplications:') ||
+          group.value is! Map) {
+        continue;
+      }
+      for (final value in (group.value as Map).values) {
+        if (value is Map<String, dynamic> &&
+            value['descriptor'] is Map<String, dynamic> &&
+            value['families'] is List) {
+          rows.add(value);
+          if (incumbent == null) {
+            final descriptor = value['descriptor'] as Map;
+            if (descriptor['kind'] == original['kind'] &&
+                descriptor['containerBundleIdentifier'] ==
+                    original['containerBundleIdentifier'] &&
+                descriptor['extensionBundleIdentifier'] ==
+                    original['extensionBundleIdentifier']) {
+              incumbent = value;
+            }
+          }
+        }
+      }
+    }
+    final families = incumbent?['families'];
+    if (families is! List ||
+        families.isEmpty ||
+        families.any((v) => v is! int)) {
+      return false;
+    }
+    for (final row in rows) {
+      final supported = row['families'] as List;
+      if (!families.every(supported.contains)) continue;
+      final descriptor = row['descriptor'] as Map<String, dynamic>;
+      if (descriptor['containerBundleIdentifier'] is String &&
+          descriptor['kind'] is String &&
+          descriptor['extensionBundleIdentifier'] is String) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Grouped iOS Watch.app picker items for an installed Watch face slot,
@@ -89,7 +337,7 @@ abstract final class NativeComplicationChoices {
       observed,
       slotFamilies: slotFamilies,
       incumbent: template,
-      catalog: collection.complicationCatalog,
+      catalog: collection.cachedComplicationCatalog,
       locale: locale,
     );
   }
@@ -115,7 +363,7 @@ abstract final class NativeComplicationChoices {
       observed,
       slotFamilies: families,
       incumbent: template,
-      catalog: collection.complicationCatalog,
+      catalog: collection.cachedComplicationCatalog,
       locale: locale,
     );
   }
@@ -127,7 +375,7 @@ abstract final class NativeComplicationChoices {
     required Map<String, dynamic> catalog,
     required String locale,
   }) {
-    final presentation = NativeComplicationPresentation(catalog);
+    final presentation = NativeComplicationPresentation.forCatalog(catalog);
     final items = <NativeComplicationPickerItem>[];
     final seenIds = <String>{};
     final coveredBuiltins = <String>{};
@@ -173,7 +421,7 @@ abstract final class NativeComplicationChoices {
             : wire;
         final key = _identity(source);
         if (!seenIds.add(key)) continue;
-        final copy = jsonDecode(jsonEncode(source)) as Map<String, dynamic>;
+        final copy = _deepCopyMap(source);
         items.add(
           NativeComplicationPickerItem(
             title: builtin.title(locale),
@@ -199,10 +447,11 @@ abstract final class NativeComplicationChoices {
     NativeFaceCollection collection,
     List<int>? slotFamilies,
     Object? incumbent,
-    String Function(Map<String, dynamic>)? titleForObserved,
-  ) {
-    final catalog = collection.complicationCatalog;
-    final presentation = NativeComplicationPresentation(catalog);
+    String Function(Map<String, dynamic>)? titleForObserved, {
+    bool copyValues = true,
+  }) {
+    final catalog = collection.cachedComplicationCatalog;
+    final presentation = NativeComplicationPresentation.forCatalog(catalog);
     final result = <String, NativeComplicationChoice>{};
     final groups = <String, List<Map<String, dynamic>>>{};
     void add(Map<String, dynamic> value, String title) {
@@ -221,15 +470,16 @@ abstract final class NativeComplicationChoices {
           )) {
         return;
       }
-      final copy = jsonDecode(jsonEncode(source)) as Map<String, dynamic>;
-      result[key] = (title: title, value: copy);
-      group.add(copy);
+      final stored = copyValues ? _deepCopyMap(source) : source;
+      result[key] = (title: title, value: stored);
+      group.add(stored);
     }
 
     for (final choice in forSlot(
       incumbent,
       catalog,
       requiredFamilies: slotFamilies,
+      copyValues: false,
     )) {
       add(choice.value, choice.title);
     }
@@ -238,7 +488,7 @@ abstract final class NativeComplicationChoices {
     // Firmware-proven slot families permit using an observed provider from a
     // different face; without them keep the same-family/same-slot fallback.
     for (final observed in collection.faces) {
-      final complications = observed.configuration?['complications'];
+      final complications = observed.cachedConfiguration?['complications'];
       if (complications is! Map) continue;
       for (final entry in complications.entries) {
         final value = entry.value;
@@ -275,6 +525,7 @@ abstract final class NativeComplicationChoices {
           entry.value,
           catalog,
           requiredFamilies: slotFamilies,
+          copyValues: false,
         )) {
           add(choice.value, choice.title);
         }
@@ -283,7 +534,7 @@ abstract final class NativeComplicationChoices {
     if (family != null) {
       for (final observed in collection.faces) {
         if (NativeFaceOptions.family(observed) != family) continue;
-        final complications = observed.configuration?['complications'];
+        final complications = observed.cachedConfiguration?['complications'];
         final value = complications is Map ? complications[slot] : null;
         if (value is! Map<String, dynamic> || value.isEmpty) continue;
         add(
@@ -297,6 +548,20 @@ abstract final class NativeComplicationChoices {
       ..sort((a, b) => a.title.compareTo(b.title));
     return List.unmodifiable(choices);
   }
+
+  static Map<String, dynamic> _deepCopyMap(Map<String, dynamic> value) =>
+      <String, dynamic>{
+        for (final entry in value.entries) entry.key: _deepCopy(entry.value),
+      };
+
+  static Object? _deepCopy(Object? value) => switch (value) {
+    Map map => <String, dynamic>{
+      for (final entry in map.entries)
+        entry.key.toString(): _deepCopy(entry.value),
+    },
+    List list => [for (final item in list) _deepCopy(item)],
+    _ => value,
+  };
 
   static String _identity(Map<String, dynamic> value) {
     Object? ordered(Object? item) {
@@ -316,7 +581,8 @@ abstract final class NativeComplicationChoices {
   // group. Large inventories should not parse unrelated provider archives.
   static String _pickerGroup(Map<String, dynamic> value) {
     final descriptor = value['descriptor'];
-    if (descriptor is! Map<String, dynamic> || descriptor['intent'] is! String) {
+    if (descriptor is! Map<String, dynamic> ||
+        descriptor['intent'] is! String) {
       return _identity(value);
     }
     return _identity({
@@ -332,6 +598,7 @@ abstract final class NativeComplicationChoices {
     Object? template,
     Map<String, dynamic> catalog, {
     List<int>? requiredFamilies,
+    bool copyValues = true,
   }) {
     if (template is! Map<String, dynamic> ||
         template['bundle identifier'] is! String ||
@@ -367,10 +634,15 @@ abstract final class NativeComplicationChoices {
           ? families.any(supported.contains)
           : families.every(supported.contains);
       if (!compatible) continue;
-      final value = jsonDecode(jsonEncode(template)) as Map<String, dynamic>;
-      value['bundle app complication descriptor'] = jsonDecode(
-        jsonEncode(descriptor),
-      );
+      final value = copyValues
+          ? (_deepCopyMap(template)
+              ..['bundle app complication descriptor'] = _deepCopyMap(
+                descriptor,
+              ))
+          : <String, dynamic>{
+              ...template,
+              'bundle app complication descriptor': descriptor,
+            };
       result.add((
         title:
             (row['name'] ??
@@ -388,11 +660,13 @@ abstract final class NativeComplicationChoices {
     Object? template,
     Map<String, dynamic> catalog, {
     List<int>? requiredFamilies,
+    bool copyValues = true,
   }) {
     final bundleChoices = forBundleSlot(
       template,
       catalog,
       requiredFamilies: requiredFamilies,
+      copyValues: copyValues,
     );
     if (template is! Map<String, dynamic> || template['type'] != 56) {
       if (requiredFamilies == null || requiredFamilies.isEmpty) {
@@ -449,10 +723,17 @@ abstract final class NativeComplicationChoices {
           descriptor['extensionBundleIdentifier'] is! String) {
         continue;
       }
-      final value = jsonDecode(jsonEncode(template)) as Map<String, dynamic>;
-      value['app'] = app;
-      value['extension'] = app;
-      value['descriptor'] = jsonDecode(jsonEncode(descriptor));
+      final value = copyValues
+          ? (_deepCopyMap(template)
+              ..['app'] = app
+              ..['extension'] = app
+              ..['descriptor'] = _deepCopyMap(descriptor))
+          : <String, dynamic>{
+              ...template,
+              'app': app,
+              'extension': app,
+              'descriptor': descriptor,
+            };
       result.add((
         title: (row['name'] ?? descriptor['kind']).toString(),
         value: value,

@@ -2,17 +2,37 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
+import 'native_preview_downsample.dart';
+
+/// Verified, inflated NFCP geometry/occlusion plane and role-weight table.
+/// Retained only inside bounded worker isolate LRU caches keyed by SHA-256.
+final class PreparedNativeComponentPlane {
+  final int width;
+  final int height;
+  final int roles;
+  final int classes;
+  final int stride;
+  final Uint16List indices;
+  final Uint8List table;
+
+  const PreparedNativeComponentPlane({
+    required this.width,
+    required this.height,
+    required this.roles,
+    required this.classes,
+    required this.stride,
+    required this.indices,
+    required this.table,
+  });
+}
 
 /// Native component geometry/occlusion, indexed once and evaluated with native
 /// palette roles. Output is premultiplied RGBA, ready for ImageDescriptor.raw.
 abstract final class NativeComponentPreviewCodec {
   static const maxEncodedBytes = 1024 * 1024;
   static const maxPixels = 512 * 1024;
-  static ({int width, int height, Uint8List rgba}) decode(
-    Uint8List data,
-    String digest,
-    List<double> colors,
-  ) {
+
+  static PreparedNativeComponentPlane prepare(Uint8List data, String digest) {
     if (data.length <= 24 ||
         data.length > maxEncodedBytes ||
         sha256.convert(data).toString() != digest) {
@@ -39,20 +59,78 @@ abstract final class NativeComponentPreviewCodec {
         classes > 65536 ||
         planeBytes < 1 ||
         tableBytes < 1 ||
-        24 + planeBytes + tableBytes != data.length ||
-        colors.length != roles * 3 ||
-        colors.any((v) => !v.isFinite || v < 0 || v > 1)) {
+        24 + planeBytes + tableBytes != data.length) {
       throw const FormatException('Invalid native component header/palette.');
     }
+    final pixelCount = width * height;
     final plane = _inflate(
       Uint8List.sublistView(data, 24, 24 + planeBytes),
-      width * height * 2,
+      pixelCount * 2,
     );
     final stride = 4 + roles * 3;
     final table = _inflate(
       Uint8List.sublistView(data, 24 + planeBytes),
       classes * stride,
     );
+    for (var index = 0; index < classes; index++) {
+      final offset = index * stride;
+      final alpha = table[offset + 3];
+      for (var channel = 0; channel < 3; channel++) {
+        var maximum = table[offset + channel];
+        for (var role = 0; role < roles; role++) {
+          maximum += table[offset + 4 + role * 3 + channel];
+        }
+        if (maximum > alpha) {
+          throw const FormatException('Native component alpha exceeded.');
+        }
+      }
+    }
+    final Uint16List indices;
+    if (Endian.host == Endian.little && plane.offsetInBytes.isEven) {
+      indices = Uint16List.view(plane.buffer, plane.offsetInBytes, pixelCount);
+      for (var index = 0; index < pixelCount; index++) {
+        if (indices[index] >= classes) {
+          throw const FormatException('Native component index exceeded.');
+        }
+      }
+    } else {
+      final view = ByteData.sublistView(plane);
+      indices = Uint16List(pixelCount);
+      for (var index = 0; index < pixelCount; index++) {
+        final color = view.getUint16(index * 2, Endian.little);
+        if (color >= classes) {
+          throw const FormatException('Native component index exceeded.');
+        }
+        indices[index] = color;
+      }
+    }
+    return PreparedNativeComponentPlane(
+      width: width,
+      height: height,
+      roles: roles,
+      classes: classes,
+      stride: stride,
+      indices: indices,
+      table: table,
+    );
+  }
+
+  static ({int width, int height, Uint8List rgba}) evaluate(
+    PreparedNativeComponentPlane prepared,
+    List<double> colors, {
+    int? targetWidth,
+  }) {
+    final roles = prepared.roles;
+    if (colors.length != roles * 3 ||
+        colors.any((v) => !v.isFinite || v < 0 || v > 1)) {
+      throw const FormatException('Invalid native component header/palette.');
+    }
+    if (targetWidth != null && targetWidth < 1) {
+      throw const FormatException('Invalid native component target width.');
+    }
+    final classes = prepared.classes;
+    final stride = prepared.stride;
+    final table = prepared.table;
     final palette = Uint8List(classes * 4);
     for (var index = 0; index < classes; index++) {
       final offset = index * stride, alpha = table[offset + 3];
@@ -71,32 +149,37 @@ abstract final class NativeComponentPreviewCodec {
         palette[index * 4 + channel] = value.round().clamp(0, alpha);
       }
     }
-    final rgba = Uint32List(width * height);
     final packed = Uint32List.view(palette.buffer);
-    if (Endian.host == Endian.little && plane.offsetInBytes.isEven) {
-      final indices = Uint16List.view(
-        plane.buffer,
-        plane.offsetInBytes,
-        rgba.length,
+    final indices = prepared.indices;
+    if (targetWidth != null && targetWidth < prepared.width) {
+      return downsampleIndexedRgba(
+        indices: indices,
+        packedPalette: packed,
+        paletteBytes: palette,
+        srcWidth: prepared.width,
+        srcHeight: prepared.height,
+        targetWidth: targetWidth,
       );
-      for (var index = 0; index < rgba.length; index++) {
-        final color = indices[index];
-        if (color >= classes) {
-          throw const FormatException('Native component index exceeded.');
-        }
-        rgba[index] = packed[color];
-      }
-    } else {
-      final indices = ByteData.sublistView(plane);
-      for (var index = 0; index < rgba.length; index++) {
-        final color = indices.getUint16(index * 2, Endian.little);
-        if (color >= classes) {
-          throw const FormatException('Native component index exceeded.');
-        }
-        rgba[index] = packed[color];
-      }
     }
-    return (width: width, height: height, rgba: Uint8List.view(rgba.buffer));
+    final rgba = Uint32List(prepared.width * prepared.height);
+    for (var index = 0; index < rgba.length; index++) {
+      rgba[index] = packed[indices[index]];
+    }
+    return (
+      width: prepared.width,
+      height: prepared.height,
+      rgba: Uint8List.view(rgba.buffer),
+    );
+  }
+
+  static ({int width, int height, Uint8List rgba}) decode(
+    Uint8List data,
+    String digest,
+    List<double> colors, {
+    int? targetWidth,
+  }) {
+    final prepared = prepare(data, digest);
+    return evaluate(prepared, colors, targetWidth: targetWidth);
   }
 
   static Uint8List _inflate(Uint8List data, int length) {

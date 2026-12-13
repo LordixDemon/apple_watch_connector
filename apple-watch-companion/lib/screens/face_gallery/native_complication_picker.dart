@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import '../../l10n/strings.dart';
 import '../../services/native_complication_choices.dart';
 import '../../services/native_complication_presentation.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
@@ -28,6 +29,55 @@ Future<String?> pushNativeComplicationPicker(
   ),
 );
 
+final class _IndexedComplicationItem {
+  final NativeComplicationPickerItem item;
+  final String titleLower;
+  final bool selected;
+
+  const _IndexedComplicationItem({
+    required this.item,
+    required this.titleLower,
+    required this.selected,
+  });
+}
+
+final class _ComplicationSectionGroup {
+  final String section;
+  final String sectionLower;
+  final List<_IndexedComplicationItem> items;
+
+  const _ComplicationSectionGroup({
+    required this.section,
+    required this.sectionLower,
+    required this.items,
+  });
+}
+
+sealed class _PickerRow {
+  const _PickerRow();
+}
+
+final class _PickerOffRow extends _PickerRow {
+  const _PickerOffRow();
+}
+
+final class _PickerHeaderRow extends _PickerRow {
+  final String title;
+  const _PickerHeaderRow(this.title);
+}
+
+final class _PickerItemRow extends _PickerRow {
+  final _IndexedComplicationItem entry;
+  final bool isFirst;
+  final bool isLast;
+
+  const _PickerItemRow({
+    required this.entry,
+    required this.isFirst,
+    required this.isLast,
+  });
+}
+
 /// Grouped, searchable iOS Watch.app-style complication picker with App section
 /// headers and genuine watchOS 26.2 complication artwork thumbnails.
 class NativeComplicationPicker extends StatefulWidget {
@@ -51,38 +101,159 @@ class NativeComplicationPicker extends StatefulWidget {
 
 class _NativeComplicationPickerState extends State<NativeComplicationPicker> {
   String _query = '';
+  bool _isOff = true;
+  String _offLabel = '';
+  String _offLabelLower = '';
+  List<_ComplicationSectionGroup> _allGroups = const [];
+  List<_PickerRow> _rows = const [];
 
-  bool _isSelected(Map<String, dynamic> value) {
-    final cur = widget.currentValue;
-    if (cur is! Map || cur.isEmpty) return false;
-    return widget.presentation.sameConfiguration(value, cur);
+  @override
+  void initState() {
+    super.initState();
+    _rebuildSourceIndex();
   }
 
   @override
-  Widget build(BuildContext context) {
-    final s = Strings.of(context);
-    final isOff =
-        widget.currentValue == null ||
-        (widget.currentValue is Map && (widget.currentValue as Map).isEmpty);
-    final offLabel = s.nativeFaceNoComplication;
-    final showOff =
-        _query.isEmpty || offLabel.toLowerCase().contains(_query);
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final offLabel = Strings.of(context).nativeFaceNoComplication;
+    if (offLabel != _offLabel) {
+      _offLabel = offLabel;
+      _offLabelLower = offLabel.toLowerCase();
+      _rebuildVisibleRows();
+    }
+  }
 
-    final grouped = <String, List<NativeComplicationPickerItem>>{};
+  @override
+  void didUpdateWidget(covariant NativeComplicationPicker oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.items, widget.items) ||
+        oldWidget.currentValue != widget.currentValue ||
+        !identical(oldWidget.presentation, widget.presentation)) {
+      _rebuildSourceIndex();
+      _rebuildVisibleRows();
+    }
+  }
+
+  void _rebuildSourceIndex() {
+    final cur = widget.currentValue;
+    _isOff = cur == null || (cur is Map && cur.isEmpty);
+    final hasCurrent = !_isOff && cur is Map;
+
+    final grouped = <String, List<_IndexedComplicationItem>>{};
     for (final item in widget.items) {
-      if (_query.isNotEmpty &&
-          !item.title.toLowerCase().contains(_query) &&
-          !item.section.toLowerCase().contains(_query)) {
-        continue;
-      }
-      (grouped[item.section] ??= []).add(item);
+      final selected =
+          hasCurrent && widget.presentation.sameConfiguration(item.value, cur);
+      (grouped[item.section] ??= []).add(
+        _IndexedComplicationItem(
+          item: item,
+          titleLower: item.title.toLowerCase(),
+          selected: selected,
+        ),
+      );
     }
 
     final sectionNames = grouped.keys.toList()
       ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
 
-    final hasResults = showOff || sectionNames.isNotEmpty;
+    _allGroups = [
+      for (final section in sectionNames)
+        _ComplicationSectionGroup(
+          section: section,
+          sectionLower: section.toLowerCase(),
+          items: grouped[section]!,
+        ),
+    ];
+  }
 
+  void _rebuildVisibleRows() {
+    final rows = <_PickerRow>[];
+    final showOff = _query.isEmpty || _offLabelLower.contains(_query);
+    if (showOff) {
+      rows.add(const _PickerOffRow());
+    }
+
+    for (final group in _allGroups) {
+      final List<_IndexedComplicationItem> matching;
+      if (_query.isEmpty || group.sectionLower.contains(_query)) {
+        matching = group.items;
+      } else {
+        matching = [
+          for (final entry in group.items)
+            if (entry.titleLower.contains(_query)) entry,
+        ];
+      }
+      if (matching.isEmpty) continue;
+      rows.add(_PickerHeaderRow(group.section));
+      for (var i = 0; i < matching.length; i++) {
+        rows.add(
+          _PickerItemRow(
+            entry: matching[i],
+            isFirst: i == 0,
+            isLast: i == matching.length - 1,
+          ),
+        );
+      }
+    }
+
+    _rows = rows;
+  }
+
+  Widget _buildRow(BuildContext context, _PickerRow row) {
+    switch (row) {
+      case _PickerOffRow():
+        return IosGroupedCardRow(
+          isFirst: true,
+          isLast: true,
+          dividerInsetForLeading: true,
+          topMargin: CompanionSpacing.sectionGap / 2,
+          bottomMargin: CompanionSpacing.sectionGap / 2,
+          child: IosListTile(
+            title: _offLabel,
+            showChevron: false,
+            leading: const _OffThumbnail(),
+            trailing: _isOff
+                ? const Icon(
+                    CupertinoIcons.check_mark,
+                    color: IosColors.systemOrange,
+                    size: 18,
+                  )
+                : null,
+            onTap: () => Navigator.pop(context, ''),
+          ),
+        );
+      case _PickerHeaderRow(:final title):
+        return IosListSectionHeader(text: title);
+      case _PickerItemRow(:final entry, :final isFirst, :final isLast):
+        final item = entry.item;
+        return IosGroupedCardRow(
+          isFirst: isFirst,
+          isLast: isLast,
+          dividerInsetForLeading: true,
+          bottomMargin: isLast ? CompanionSpacing.sectionGap / 2 : 0,
+          child: IosListTile(
+            title: item.title,
+            showChevron: false,
+            leading: _ComplicationThumbnail(
+              asset: item.artworkAsset,
+              label: item.title,
+            ),
+            trailing: entry.selected
+                ? const Icon(
+                    CupertinoIcons.check_mark,
+                    color: IosColors.systemOrange,
+                    size: 18,
+                  )
+                : null,
+            onTap: () => Navigator.pop(context, jsonEncode(item.value)),
+          ),
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: iosNavigationBar(title: widget.title),
@@ -104,12 +275,15 @@ class _NativeComplicationPickerState extends State<NativeComplicationPicker> {
                 onChanged: (value) {
                   final next = value.trim().toLowerCase();
                   if (next == _query) return;
-                  setState(() => _query = next);
+                  setState(() {
+                    _query = next;
+                    _rebuildVisibleRows();
+                  });
                 },
               ),
             ),
             Expanded(
-              child: !hasResults
+              child: _rows.isEmpty
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(24),
@@ -123,54 +297,11 @@ class _NativeComplicationPickerState extends State<NativeComplicationPicker> {
                         ),
                       ),
                     )
-                  : ListView(
+                  : ListView.builder(
                       padding: const EdgeInsets.only(bottom: 24),
-                      children: [
-                        if (showOff)
-                          IosListSection(
-                            children: [
-                              IosListTile(
-                                title: offLabel,
-                                showChevron: false,
-                                leading: const _OffThumbnail(),
-                                trailing: isOff
-                                    ? const Icon(
-                                        CupertinoIcons.check_mark,
-                                        color: IosColors.systemOrange,
-                                        size: 18,
-                                      )
-                                    : null,
-                                onTap: () => Navigator.pop(context, ''),
-                              ),
-                            ],
-                          ),
-                        for (final section in sectionNames)
-                          IosListSection(
-                            header: section,
-                            children: [
-                              for (final item in grouped[section]!)
-                                IosListTile(
-                                  title: item.title,
-                                  showChevron: false,
-                                  leading: _ComplicationThumbnail(
-                                    asset: item.artworkAsset,
-                                    label: item.title,
-                                  ),
-                                  trailing: _isSelected(item.value)
-                                      ? const Icon(
-                                          CupertinoIcons.check_mark,
-                                          color: IosColors.systemOrange,
-                                          size: 18,
-                                        )
-                                      : null,
-                                  onTap: () => Navigator.pop(
-                                    context,
-                                    jsonEncode(item.value),
-                                  ),
-                                ),
-                            ],
-                          ),
-                      ],
+                      itemCount: _rows.length,
+                      itemBuilder: (context, index) =>
+                          _buildRow(context, _rows[index]),
                     ),
             ),
           ],

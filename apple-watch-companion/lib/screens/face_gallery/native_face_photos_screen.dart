@@ -75,7 +75,7 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
           !_sameConnection ||
           !NativeFaceController.structurallyEqual(
             jsonDecode(album.configurationJson),
-            widget.face!.configuration,
+            widget.face!.cachedConfiguration,
           )) {
         return;
       }

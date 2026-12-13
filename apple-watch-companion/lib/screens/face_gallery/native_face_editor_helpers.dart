@@ -7,6 +7,7 @@ import '../../l10n/strings.dart';
 import '../../models/native_face_collection.dart';
 import '../../services/native_complication_choices.dart';
 import '../../services/native_complication_presentation.dart';
+import '../../services/native_complication_visuals.dart';
 import '../../services/native_face_controls.dart';
 import '../../services/native_face_edit_metadata.dart';
 import '../../services/native_face_gallery.dart';
@@ -136,8 +137,14 @@ class NativeFaceEditorResolvers {
   final NativeWatchFace face;
   final _parameters = NativeIntentParameterIndex();
   final _variants = NativeIntentVariantIndex();
-  Map<String, dynamic>? _presentationCatalog;
-  NativeComplicationPresentation? _presentation;
+  bool _variantsGalleryLoaded = false;
+  NativeFaceCollection? _fixedSlotCollection;
+  bool _fixedSlotVisualsLoaded = false;
+  bool _fixedSlotGalleryLoaded = false;
+  final Map<String, ({Object? template, bool fixed})> _fixedSlotCache = {};
+  NativeFaceCollection? _noticeCollection;
+  String? _noticeLocale;
+  String? _cachedNotice;
 
   NativeFaceEditorResolvers(this.face);
 
@@ -145,17 +152,25 @@ class NativeFaceEditorResolvers {
     String slot,
     Object? value,
     NativeFaceController controller,
-  ) => _variants.bind(
-    source: controller.collection,
-    slot: slot,
-    current: value,
-    choices: () => NativeComplicationChoices.forFaceSlot(
-      face,
-      slot,
-      controller.collection,
-      template: value,
-    ),
-  );
+  ) {
+    final galleryLoaded = NativeFaceGallery.isLoaded;
+    if (galleryLoaded != _variantsGalleryLoaded) {
+      _variants.clear();
+      _variantsGalleryLoaded = galleryLoaded;
+    }
+    return _variants.bind(
+      source: controller.collection,
+      slot: slot,
+      current: value,
+      choices: () => NativeComplicationChoices.forFaceSlot(
+        face,
+        slot,
+        controller.collection,
+        template: value,
+        copyValues: false,
+      ),
+    );
+  }
 
   NativeIntentParameters? parametersFor(Object? value) =>
       value is Map && value['descriptor'] is Map
@@ -172,12 +187,21 @@ class NativeFaceEditorResolvers {
         face: face,
       );
 
-  NativeComplicationPresentation names(Map<String, dynamic> catalog) {
-    if (!identical(catalog, _presentationCatalog)) {
-      _presentationCatalog = catalog;
-      _presentation = NativeComplicationPresentation(catalog);
+  NativeComplicationPresentation names(Map<String, dynamic> catalog) =>
+      NativeComplicationPresentation.forCatalog(catalog);
+
+  String? catalogNotice(NativeFaceCollection collection) {
+    final locale = Strings.current.localeName;
+    if (identical(collection, _noticeCollection) && locale == _noticeLocale) {
+      return _cachedNotice;
     }
-    return _presentation!;
+    _noticeCollection = collection;
+    _noticeLocale = locale;
+    _cachedNotice = names(collection.cachedComplicationCatalog).catalogNotice(
+      collection.complicationCatalogComplete,
+      collection.faces.map((f) => f.cachedConfiguration),
+    );
+    return _cachedNotice;
   }
 
   String complicationTitle(
@@ -194,18 +218,32 @@ class NativeFaceEditorResolvers {
     if (!NativeFaceOptions.isInternalOnlySlot(slot, face: face)) {
       return false;
     }
-    final catalog = controller.collection.complicationCatalog;
+    final collection = controller.collection;
+    final visualsLoaded = NativeComplicationVisuals.isLoaded;
+    final galleryLoaded = NativeFaceGallery.isLoaded;
+    if (!identical(collection, _fixedSlotCollection) ||
+        visualsLoaded != _fixedSlotVisualsLoaded ||
+        galleryLoaded != _fixedSlotGalleryLoaded) {
+      _fixedSlotCollection = collection;
+      _fixedSlotVisualsLoaded = visualsLoaded;
+      _fixedSlotGalleryLoaded = galleryLoaded;
+      _fixedSlotCache.clear();
+    }
     final template =
-        section[slot] ?? (face.configuration?['complications'] as Map?)?[slot];
-    return NativeComplicationChoices.pickerItemsForFaceSlot(
+        section[slot] ??
+        (face.cachedConfiguration?['complications'] as Map?)?[slot];
+    final cached = _fixedSlotCache[slot];
+    if (cached != null && identical(cached.template, template)) {
+      return cached.fixed;
+    }
+    final fixed = !NativeComplicationChoices.hasAnyChoiceForFaceSlot(
       face,
       slot,
-      controller.collection,
+      collection,
       template: template,
-      titleForObserved: (value) =>
-          complicationTitle(value, catalog, slot: slot),
-      locale: Strings.current.localeName,
-    ).isEmpty;
+    );
+    _fixedSlotCache[slot] = (template: template, fixed: fixed);
+    return fixed;
   }
 }
 
@@ -264,7 +302,7 @@ Set<String> resolveNativeFaceEditorSlots({
   required Map<String, dynamic>? config,
   required Set<String> excluded,
 }) {
-  final originalComplications = face.configuration?['complications'];
+  final originalComplications = face.cachedConfiguration?['complications'];
   final complications = config?['complications'];
   return <String>{
     ...NativeFaceOptions.slotNames(face),
@@ -350,10 +388,11 @@ Future<String?> pickNativeFaceComplicationValue({
   required NativeFaceController controller,
   required NativeFaceEditorResolvers resolvers,
 }) {
-  final catalog = controller.collection.complicationCatalog;
+  final catalog = controller.collection.cachedComplicationCatalog;
   final locale = Strings.of(context).localeName;
   final template =
-      section[slot] ?? (face.configuration?['complications'] as Map?)?[slot];
+      section[slot] ??
+      (face.cachedConfiguration?['complications'] as Map?)?[slot];
   final items = NativeComplicationChoices.pickerItemsForFaceSlot(
     face,
     slot,

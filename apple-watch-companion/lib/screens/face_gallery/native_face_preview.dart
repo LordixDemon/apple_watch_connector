@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import '../../l10n/strings.dart';
@@ -59,9 +58,9 @@ class NativeFacePreview extends StatelessWidget {
   const NativeFacePreview._candidate({
     required this.template,
     required this.configuration,
+    this.configurationKey,
   }) : _matchedAsset = null,
        width = 36,
-       configurationKey = null,
        fallbackToDefault = false,
        clipRounded = true,
        maxDpr = 3.0,
@@ -73,12 +72,21 @@ class NativeFacePreview extends StatelessWidget {
   static String caption(
     NativeFaceTemplate template,
     Map<String, dynamic>? configuration,
-  ) => _caption(
-    template,
-    configuration,
-    NativeConfiguredPreviews.asset(template.family, configuration),
-    NativeComponentPreviews.resolve(template.family, configuration),
-  );
+  ) {
+    final key = NativeConfiguredPreviews.keyFor(template.family, configuration);
+    return _caption(
+      template,
+      configuration,
+      key == null ? null : NativeConfiguredPreviews.catalog.peek(key),
+      NativeComponentPreviews.resolve(
+        template.family,
+        configuration,
+        configurationKey: key,
+      ),
+      configurationKey: key,
+      componentChecked: true,
+    );
+  }
 
   // A default sample is evidence only for the default customization. In
   // particular, changing a pigment fraction must not replace SUBDIALS with RINGS.
@@ -100,17 +108,37 @@ class NativeFacePreview extends StatelessWidget {
     NativeFaceTemplate template,
     Map<String, dynamic>? configuration,
     String? asset,
-    NativeComponentPreviewRequest? component,
-  ) => template.requiresPhotos
+    NativeComponentPreviewRequest? component, {
+    String? configurationKey,
+    bool componentChecked = false,
+  }) => template.requiresPhotos
       ? Strings.current.nativeFaceDefaultPreview
       : asset != null ||
             component != null ||
-            NativeComponentPreviews.resolve(template.family, configuration) !=
-                null
+            (!componentChecked &&
+                NativeComponentPreviews.resolve(
+                      template.family,
+                      configuration,
+                      configurationKey: configurationKey,
+                    ) !=
+                    null)
       ? Strings.current.nativeFaceStylePreview
-      : _matchesDefault(template, configuration)
+      : _matchesDefault(
+          template,
+          configuration,
+          configurationKey: configurationKey,
+        )
       ? Strings.current.nativeFaceDefaultPreview
       : Strings.current.nativeFacePreviewUnavailable;
+
+  static Object? _copyCustomization(Object? value) => switch (value) {
+    Map map => <String, dynamic>{
+      for (final entry in map.entries)
+        entry.key.toString(): _copyCustomization(entry.value),
+    },
+    List list => [for (final item in list) _copyCustomization(item)],
+    _ => value,
+  };
 
   static Widget? option(
     NativeFaceTemplate template,
@@ -124,39 +152,53 @@ class NativeFacePreview extends StatelessWidget {
     }
     // Only visual customization participates; no copy of opaque complication intents.
     final candidate = <String, dynamic>{
-      'customization': jsonDecode(jsonEncode(configuration['customization'])),
+      'customization': _copyCustomization(configuration['customization']),
     };
     template.selectOption(candidate, field, value);
-    if (NativeComponentPreviews.resolve(template.family, candidate) != null) {
+    final key = NativeConfiguredPreviews.keyFor(template.family, candidate);
+    if (NativeComponentPreviews.resolve(
+          template.family,
+          candidate,
+          configurationKey: key,
+        ) !=
+        null) {
       return NativeFacePreview._candidate(
         template: template,
         configuration: candidate,
+        configurationKey: key,
       );
     }
-    final asset = NativeConfiguredPreviews.asset(template.family, candidate);
+    final asset = key == null
+        ? null
+        : NativeConfiguredPreviews.catalog.peek(key);
     if (asset == null) {
-      final key = NativeConfiguredPreviews.keyFor(template.family, candidate)!;
       final resolved =
-          NativeConfiguredPreviews.catalog.isResolved(key) &&
-          NativeComponentPreviews.isResolved(template.family, candidate);
+          (key == null || NativeConfiguredPreviews.catalog.isResolved(key)) &&
+          NativeComponentPreviews.isResolved(
+            template.family,
+            candidate,
+            configurationKey: key,
+          );
       return resolved
           ? null
           : NativeFacePreview._candidate(
               template: template,
               configuration: candidate,
+              configurationKey: key,
             );
     }
     return NativeFacePreview._matched(template: template, asset: asset);
   }
 
-  /// Quantizes preview decode width into discrete buckets (matching Apple's
-  /// BucketedSnapshotKey pattern) so nearby gallery card widths share cached
-  /// GPU textures while never exceeding the logical DPR target.
-  static int _bucketedCacheWidth(double width, double dpr) {
+  /// Quantizes preview decode width into 3 coarse global mip tiers (128 / 256 /
+  /// 422) so Bento center, CollectionDetail, AllFaces, MyWatch, Creation, and
+  /// Editor sticky headers share identical [ImageCache] GPU textures.
+  @visibleForTesting
+  static int bucketedCacheWidth(double width, double dpr) {
     final raw = (width * dpr).ceil();
-    if (raw < 96) return raw.clamp(1, 1024);
-    final bucketed = (raw ~/ 32) * 32;
-    return bucketed.clamp(64, raw);
+    if (raw <= 144) return 128;
+    if (raw <= 368) return 256;
+    return 422;
   }
 
   @override
@@ -272,7 +314,7 @@ class NativeFacePreview extends StatelessWidget {
             : null);
     final height = width * 1.22;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, maxDpr);
-    final cacheWidth = _bucketedCacheWidth(width, dpr);
+    final cacheWidth = bucketedCacheWidth(width, dpr);
 
     final Widget? baseFace;
     if (template.requiresPhotos) {
@@ -336,21 +378,28 @@ class NativeFacePreview extends StatelessWidget {
 class NativeFacePreviewCaption extends StatelessWidget {
   final NativeFaceTemplate template;
   final Map<String, dynamic>? configuration;
+  final String? configurationKey;
   final TextStyle? style;
 
   const NativeFacePreviewCaption({
     super.key,
     required this.template,
     required this.configuration,
+    this.configurationKey,
     this.style,
   });
 
   @override
   Widget build(BuildContext context) {
+    if (template.requiresPhotos) {
+      return Text(Strings.current.nativeFaceDefaultPreview, style: style);
+    }
     final config = configuration ?? template.defaultConfiguration;
-    final key = identical(config, template.defaultConfiguration)
-        ? template.defaultConfigurationKey
-        : NativeConfiguredPreviews.keyFor(template.family, config);
+    final key =
+        configurationKey ??
+        (identical(config, template.defaultConfiguration)
+            ? template.defaultConfigurationKey
+            : NativeConfiguredPreviews.keyFor(template.family, config));
     final syncComponent = NativeComponentPreviews.resolve(
       template.family,
       config,
@@ -359,12 +408,42 @@ class NativeFacePreviewCaption extends StatelessWidget {
     if (syncComponent != null) {
       return Text(Strings.current.nativeFaceStylePreview, style: style);
     }
+    final compResolved = NativeComponentPreviews.isResolved(
+      template.family,
+      config,
+      configurationKey: key,
+    );
+    final confResolved =
+        key == null || NativeConfiguredPreviews.catalog.isResolved(key);
+    if (compResolved && confResolved) {
+      final syncAsset = key == null
+          ? null
+          : NativeConfiguredPreviews.catalog.peek(key);
+      return Text(
+        NativeFacePreview._caption(
+          template,
+          configuration,
+          syncAsset,
+          null,
+          configurationKey: key,
+          componentChecked: true,
+        ),
+        style: style,
+      );
+    }
     return NativeUnifiedPreviewResolver(
       family: template.family,
       configuration: config,
       configurationKey: key,
       builder: (_, asset, component) => Text(
-        NativeFacePreview._caption(template, configuration, asset, component),
+        NativeFacePreview._caption(
+          template,
+          configuration,
+          asset,
+          component,
+          configurationKey: key,
+          componentChecked: true,
+        ),
         style: style,
       ),
     );

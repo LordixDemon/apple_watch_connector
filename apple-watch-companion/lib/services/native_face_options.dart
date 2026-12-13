@@ -17,7 +17,9 @@ abstract final class NativeFaceOptions {
 
   static String? family(NativeWatchFace face) => face.bundle.isNotEmpty
       ? 'bundle:${face.bundle}'
-      : NativeWatchFaceArchive.familyIdentity(face.configuration ?? {});
+      : NativeWatchFaceArchive.familyIdentity(
+          face.cachedConfiguration ?? const {},
+        );
   static NativeFaceTemplate? profile(NativeWatchFace face) =>
       NativeFaceGallery.profile(family(face));
   static List<String> slotNames(NativeWatchFace face) =>
@@ -137,7 +139,7 @@ abstract final class NativeFaceOptions {
     for (final other in collection.faces.where(
       (v) => family(v) == family(face),
     )) {
-      final value = other.configuration?['customization'];
+      final value = other.cachedConfiguration?['customization'];
       if (value is Map && value[field] is String) {
         values.add(value[field] as String);
       }

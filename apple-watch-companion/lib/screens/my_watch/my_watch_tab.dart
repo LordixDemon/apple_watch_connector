@@ -211,7 +211,8 @@ class _MyWatchTabState extends State<MyWatchTab> {
               onRefresh: () async {
                 final watch = context.read<WatchProvider>();
                 await watch.refreshDeviceInfo();
-                if (!watch.nativeFaces.collection.complete &&
+                if ((!watch.nativeFaces.collection.complete ||
+                        watch.nativeFaces.isMutationBaselineStale) &&
                     !watch.nativeFaces.busy) {
                   await watch.nativeFaces.refresh();
                 }

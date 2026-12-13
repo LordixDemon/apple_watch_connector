@@ -224,8 +224,8 @@ List<Widget> buildNativeComplicationOverlays({
           errorBuilder: (_, _, _) => const SizedBox.shrink(),
         );
       } else {
-        presentation ??= NativeComplicationPresentation(
-          complicationCatalog ?? const {},
+        presentation ??= NativeComplicationPresentation.forCatalog(
+          complicationCatalog,
         );
         final label = presentation.title(value, slot: slot);
         child = _buildThirdPartyBadge(label, width, slotW, slotH);
@@ -334,11 +334,10 @@ Widget? _buildThirdPartyBadge(
   );
 }
 
+final _initialsSep = RegExp(r'[\s._-]+');
+
 String _complicationInitials(String text) {
-  final words = text
-      .split(RegExp(r'[\s._-]+'))
-      .where((w) => w.isNotEmpty)
-      .toList();
+  final words = text.split(_initialsSep).where((w) => w.isNotEmpty).toList();
   if (words.isEmpty) return '•';
   if (words.length == 1) {
     final w = words.first;
@@ -407,27 +406,40 @@ class _NativeUnifiedPreviewResolverState
     if (!needComponent && !needConfigured) return;
 
     Future<void> run() async {
-      NativeComponentPreviewRequest? comp;
-      String? asset = _asset;
+      bool isCurrent() => mounted && generation == _generation;
+      var componentMatched = false;
+      Future<NativeComponentPreviewRequest?>? compFuture;
+      Future<String?>? confFuture;
       if (needComponent) {
-        try {
-          comp = await NativeComponentPreviews.resolveAsync(
-            widget.family,
-            widget.configuration,
-            configurationKey: key,
-          );
-        } catch (_) {
-          comp = null;
-        }
+        compFuture =
+            NativeComponentPreviews.resolveAsync(
+              widget.family,
+              widget.configuration,
+              configurationKey: key,
+              shouldRun: isCurrent,
+              prioritize: true,
+            ).then<NativeComponentPreviewRequest?>(
+              (v) => v,
+              onError: (_, _) => null,
+            );
       }
-      if (comp == null && needConfigured) {
-        try {
-          asset = await NativeConfiguredPreviews.catalog.resolve(key);
-        } catch (_) {
-          asset = null;
-        }
+      if (needConfigured) {
+        confFuture = NativeConfiguredPreviews.catalog
+            .resolve(
+              key,
+              shouldRun: () => isCurrent() && !componentMatched,
+              prioritize: true,
+            )
+            .then<String?>((v) => v, onError: (_, _) => null);
       }
-      if (mounted && generation == _generation) {
+      final comp = compFuture != null ? await compFuture : null;
+      if (comp != null) {
+        componentMatched = true;
+      }
+      final asset = comp != null
+          ? null
+          : (confFuture != null ? await confFuture : _asset);
+      if (isCurrent()) {
         setState(() {
           _component = comp;
           _asset = asset;
@@ -485,7 +497,11 @@ class _NativePreviewResolutionState extends State<NativePreviewAssetResolver> {
     _asset = key == null ? null : catalog.peek(key);
     if (key == null || catalog.isResolved(key)) return;
     catalog
-        .resolve(key)
+        .resolve(
+          key,
+          shouldRun: () => mounted && generation == _generation,
+          prioritize: true,
+        )
         .then(
           (asset) {
             if (mounted && generation == _generation) {

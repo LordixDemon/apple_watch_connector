@@ -100,6 +100,9 @@ class NativeWatchFace {
 
 class NativeFaceCollection {
   static final Map<String, Map<String, dynamic>> _parsedCatalogCache = {};
+  static final Expando<List<String>> _displayOrderCache = Expando<List<String>>(
+    'NativeFaceCollection.displayOrder',
+  );
   static const int _maxCacheJsonChars = 512 * 1024;
 
   final bool connected;
@@ -234,7 +237,8 @@ class NativeFaceCollection {
         if (cfgJson != null) {
           if (cfgJson is! String || cfgJson.length > 131072) return null;
           final decoded = jsonDecode(cfgJson);
-          if (decoded is! Map || (decoded['bundle id'] ?? '') != row['bundle']) {
+          if (decoded is! Map ||
+              (decoded['bundle id'] ?? '') != row['bundle']) {
             return null;
           }
         }
@@ -286,6 +290,7 @@ class NativeFaceCollection {
       return null;
     }
   }
+
   static final _uuid = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   );
@@ -411,10 +416,19 @@ class NativeFaceCollection {
     );
   }
 
-  List<String> get displayOrder => List.unmodifiable([
-    ...ordered,
-    ...faces.where((face) => !ordered.contains(face.id)).map((face) => face.id),
-  ]);
+  List<String> get displayOrder {
+    if (ordered.isEmpty && faces.isEmpty) return const [];
+    final cached = _displayOrderCache[this];
+    if (cached != null) return cached;
+    final seen = ordered.toSet();
+    final computed = List<String>.unmodifiable([
+      ...ordered,
+      for (final face in faces)
+        if (!seen.contains(face.id)) face.id,
+    ]);
+    _displayOrderCache[this] = computed;
+    return computed;
+  }
 
   NativeWatchFace? face(String id) {
     for (final face in faces) {

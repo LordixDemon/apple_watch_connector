@@ -9,7 +9,7 @@ String nativeFaceTitle(NativeWatchFace face) {
   if (title != null) return title;
   final profile = NativeFaceOptions.profile(face);
   if (profile != null) return profile.title(Strings.current.localeName);
-  final config = face.configuration;
+  final config = face.cachedConfiguration;
   final name =
       config?['name'] ?? config?['analytics id'] ?? config?['face type'];
   if (name is String && name.trim().isNotEmpty) return name;
@@ -21,7 +21,7 @@ String nativeFaceTitle(NativeWatchFace face) {
 }
 
 String nativeFaceSummary(NativeWatchFace face) {
-  final config = face.configuration;
+  final config = face.cachedConfiguration;
   final values = config?['customization'];
   if (values is! Map) return '';
   final labels = <String>[];

@@ -1,6 +1,16 @@
 import 'package:flutter/cupertino.dart';
 import '../../services/native_pigment_layout.dart';
 
+typedef _PigmentHeaderTitleKey = ({
+  String title,
+  double? fontSize,
+  FontWeight? fontWeight,
+  double? letterSpacing,
+  double textScale,
+  bool boldText,
+  TextDirection textDirection,
+});
+
 /// Original section title and selected option subtitle share the first baseline.
 class NativeFacePigmentHeader extends StatelessWidget {
   final NativePigmentRowLayout layout;
@@ -14,12 +24,67 @@ class NativeFacePigmentHeader extends StatelessWidget {
     required this.expanded,
   });
 
+  static const int _maxTitleWidthCacheEntries = 128;
+  static final Map<_PigmentHeaderTitleKey, double> _titleWidthCache = {};
+
+  @visibleForTesting
+  static int debugTextPainterLayoutCount = 0;
+
+  @visibleForTesting
+  static void clearWidthCacheForTest() {
+    _titleWidthCache.clear();
+    debugTextPainterLayoutCount = 0;
+  }
+
+  static double _measureTitleWidth({
+    required String title,
+    required TextStyle style,
+    required TextScaler scaler,
+    required double textScale,
+    required bool boldText,
+    required TextDirection direction,
+  }) {
+    final key = (
+      title: title,
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      letterSpacing: style.letterSpacing,
+      textScale: textScale,
+      boldText: boldText,
+      textDirection: direction,
+    );
+    final cached = _titleWidthCache.remove(key);
+    if (cached != null) {
+      _titleWidthCache[key] = cached;
+      return cached;
+    }
+    final effectiveStyle = boldText
+        ? style.copyWith(fontWeight: FontWeight.bold)
+        : style;
+    final painter = TextPainter(
+      text: TextSpan(text: title, style: effectiveStyle),
+      textDirection: direction,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    debugTextPainterLayoutCount++;
+    final width = painter.width;
+    painter.dispose();
+    if (_titleWidthCache.length >= _maxTitleWidthCacheEntries) {
+      _titleWidthCache.remove(_titleWidthCache.keys.first);
+    }
+    _titleWidthCache[key] = width;
+    return width;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(
       context,
     ).clamp(maxScaleFactor: layout.headerMaxFontSize / layout.headerFontSize);
     final scale = scaler.scale(layout.headerFontSize) / layout.headerFontSize;
+    final boldText = MediaQuery.boldTextOf(context);
+    final direction = Directionality.of(context);
     final pixels = MediaQuery.devicePixelRatioOf(context);
     final lineHeight =
         (layout.headerLineHeight * scale * pixels).ceil() / pixels;
@@ -28,6 +93,14 @@ class NativeFacePigmentHeader extends StatelessWidget {
       height: layout.headerLineHeight / layout.headerFontSize,
       fontWeight: FontWeight.normal,
       color: CupertinoColors.label.resolveFrom(context),
+    );
+    final naturalTitleWidth = _measureTitleWidth(
+      title: title,
+      style: style,
+      scaler: scaler,
+      textScale: scale,
+      boldText: boldText,
+      direction: direction,
     );
     return Padding(
       padding: EdgeInsets.symmetric(
@@ -39,14 +112,10 @@ class NativeFacePigmentHeader extends StatelessWidget {
           height: lineHeight,
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final painter = TextPainter(
-                text: TextSpan(text: title, style: style),
-                textDirection: Directionality.of(context),
-                textScaler: scaler,
-                maxLines: 1,
-              )..layout(maxWidth: constraints.maxWidth);
-              final titleWidth = painter.width;
-              painter.dispose();
+              final titleWidth = naturalTitleWidth.clamp(
+                0.0,
+                constraints.maxWidth,
+              );
               final gap = layout.headerLabelGap.clamp(
                 0.0,
                 (constraints.maxWidth - titleWidth).clamp(0.0, double.infinity),

@@ -10,11 +10,29 @@ import 'native_intent_parameters.dart';
 final class NativeComplicationPresentation {
   static Future<void>? _loading;
   static Map<String, Map<String, String>> _labels = const {};
+  static final NativeComplicationPresentation _empty =
+      NativeComplicationPresentation(const {});
+  static final Expando<NativeComplicationPresentation> _cache =
+      Expando<NativeComplicationPresentation>('NativeComplicationPresentation');
   final Map<String, List<({Map row, String descriptor})>> _widgets = {};
   final Map<String, List<({Map row, String descriptor})>> _bundles = {};
   final Map<String, NativeIntentIdentity?> _intents = {};
   final Map<String, Set<String>> _semanticNames = {};
   final _parameters = NativeIntentParameterIndex();
+
+  /// Returns a cached presentation index for [catalog]. Reusing the same
+  /// unmodifiable map instance from [NativeFaceCollection.cachedComplicationCatalog]
+  /// gives O(1) GC-safe sharing across previews, editors, and pickers.
+  static NativeComplicationPresentation forCatalog(
+    Map<String, dynamic>? catalog,
+  ) {
+    if (catalog == null || catalog.isEmpty) return _empty;
+    final cached = _cache[catalog];
+    if (cached != null) return cached;
+    final created = NativeComplicationPresentation(catalog);
+    _cache[catalog] = created;
+    return created;
+  }
 
   NativeComplicationPresentation(Map<String, dynamic> catalog) {
     for (final group in catalog.entries) {
@@ -175,14 +193,10 @@ final class NativeComplicationPresentation {
 
   String? _exactBuiltinTitle(Map value) {
     if (!NativeComplicationVisuals.isLoaded) return null;
-    final key = _canonical(value);
-    for (final builtin in NativeComplicationVisuals.builtinComplications) {
-      final wire = builtin.wire;
-      if (wire != null && _canonical(wire) == key) {
-        return builtin.title(Strings.current.localeName);
-      }
-    }
-    return null;
+    final builtin = NativeComplicationVisuals.builtinForCanonicalWire(
+      _canonical(value),
+    );
+    return builtin?.title(Strings.current.localeName);
   }
 
   static String? _name(Object? value) =>
@@ -272,16 +286,6 @@ final class NativeComplicationPresentation {
     return jsonEncode([for (final key in keys) descriptor[key]]);
   }
 
-  static String _canonical(Object? value) {
-    Object? ordered(Object? item) {
-      if (item is Map) {
-        final keys = item.keys.whereType<String>().toList()..sort();
-        return {for (final key in keys) key: ordered(item[key])};
-      }
-      if (item is List) return item.map(ordered).toList();
-      return item;
-    }
-
-    return jsonEncode(ordered(value));
-  }
+  static String _canonical(Object? value) =>
+      NativeComplicationVisuals.canonicalJson(value);
 }

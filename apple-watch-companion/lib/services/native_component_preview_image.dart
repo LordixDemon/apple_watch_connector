@@ -53,7 +53,10 @@ final class NativeComponentPreviewImage
     return completer;
   }
 
-  Future<void> _load(_CancellableComponentCompleter completer) async {
+  Future<void> _load(
+    _CancellableComponentCompleter completer, {
+    int attempt = 0,
+  }) async {
     try {
       final info = await NativePreviewDecodeQueue.shared.run(
         () async {
@@ -70,6 +73,8 @@ final class NativeComponentPreviewImage
             data: program,
             digest: match.group(1)!,
             colors: request.colors,
+            targetWidth: cacheWidth,
+            trustedDigest: true,
           );
           if (watch != null && _workerMicros.length < 10000) {
             _workerMicros.add(watch.elapsedMicroseconds);
@@ -87,9 +92,10 @@ final class NativeComponentPreviewImage
               height: pixels.height,
               pixelFormat: ui.PixelFormat.rgba8888,
             );
-            codec = await descriptor.instantiateCodec(
-              targetWidth: cacheWidth.clamp(1, pixels.width),
-            );
+            final target = cacheWidth.clamp(1, pixels.width);
+            codec = target == pixels.width
+                ? await descriptor.instantiateCodec()
+                : await descriptor.instantiateCodec(targetWidth: target);
             final frame = await codec.getNextFrame();
             return ImageInfo(
               image: frame.image,
@@ -105,13 +111,29 @@ final class NativeComponentPreviewImage
         shouldRun: () => completer.isStillNeeded,
         prioritize: true,
       );
+      if (completer.isDisposed) {
+        info.dispose();
+        PaintingBinding.instance.imageCache.evict(this);
+        return;
+      }
       completer.deliver(info);
-    } on NativePreviewCancelledException {
-      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
+    } on NativePreviewCancelledException catch (error, stack) {
+      if (completer.hasActiveListeners) {
+        if (attempt < 3) {
+          unawaited(_load(completer, attempt: attempt + 1));
+          return;
+        }
+        PaintingBinding.instance.imageCache.evict(this);
+        completer.fail(error, stack);
+        return;
+      }
+      PaintingBinding.instance.imageCache.evict(this);
     } catch (error, stack) {
       if (kProfileMode) _errors++;
       scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
-      completer.fail(error, stack);
+      if (!completer.isDisposed) {
+        completer.fail(error, stack);
+      }
     }
   }
 
@@ -127,10 +149,10 @@ final class NativeComponentPreviewImage
         if (data.length > NativeComponentPreviewCodec.maxEncodedBytes) {
           throw const FormatException('Native component program exceeded.');
         }
-        if (data.length <= 2 * 1024 * 1024) {
+        if (data.length <= 6 * 1024 * 1024) {
           while (_programs.isNotEmpty &&
-              (_programs.length >= 16 ||
-                  _bytes + data.length > 2 * 1024 * 1024)) {
+              (_programs.length >= 48 ||
+                  _bytes + data.length > 6 * 1024 * 1024)) {
             _bytes -= _programs.remove(_programs.keys.first)!.length;
           }
           _programs[asset] = data;
@@ -156,13 +178,22 @@ final class NativeComponentPreviewImage
 
 final class _CancellableComponentCompleter extends ImageStreamCompleter {
   bool _hadListener = false;
+  bool _disposed = false;
 
-  bool get isStillNeeded => !_hadListener || hasListeners;
+  bool get isDisposed => _disposed;
+  bool get hasActiveListeners => !_disposed && hasListeners;
+  bool get isStillNeeded => !_disposed && (!_hadListener || hasListeners);
 
   @override
   void addListener(ImageStreamListener listener) {
     _hadListener = true;
     super.addListener(listener);
+  }
+
+  @override
+  void onDisposed() {
+    _disposed = true;
+    super.onDisposed();
   }
 
   void deliver(ImageInfo image) => setImage(image);

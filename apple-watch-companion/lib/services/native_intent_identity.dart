@@ -6,6 +6,8 @@ import 'native_binary_plist.dart';
 /// executes an intent, rewrites a descriptor, or authorizes a Watch mutation.
 final class NativeIntentIdentity {
   final _IntentArchive _archive;
+  bool _appStringParametersComputed = false;
+  Map<String, String>? _appStringParameters;
   NativeIntentIdentity._(this._archive);
 
   static NativeIntentIdentity? parse(Object? encoded) {
@@ -32,6 +34,12 @@ final class NativeIntentIdentity {
   /// Received AppIntent string parameters, not an inferred editable schema.
   /// The variant editor may select only complete settings supplied by the Watch.
   Map<String, String>? get appStringParameters {
+    if (_appStringParametersComputed) return _appStringParameters;
+    _appStringParametersComputed = true;
+    return _appStringParameters = _computeAppStringParameters();
+  }
+
+  Map<String, String>? _computeAppStringParameters() {
     if (_archive.rootClass != 'INAppIntent') return null;
     try {
       final root = _archive.resolve(_archive.top['root']) as Map;

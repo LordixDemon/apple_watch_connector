@@ -72,5 +72,9 @@ class SolarDialPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant SolarDialPainter oldDelegate) => true;
+  bool shouldRepaint(covariant SolarDialPainter oldDelegate) =>
+      oldDelegate.primaryColor != primaryColor ||
+      oldDelegate.time.hour != time.hour ||
+      oldDelegate.time.minute != time.minute ||
+      oldDelegate.time.second != time.second;
 }

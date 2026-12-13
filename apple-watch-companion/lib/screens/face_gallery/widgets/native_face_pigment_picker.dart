@@ -200,59 +200,63 @@ class _NativeFacePigmentPickerState extends State<NativeFacePigmentPicker> {
             ),
           ),
           SizedBox(height: metrics.headerGap),
-          SizedBox(
-            height: diameter,
-            child: ListView.separated(
-              key: PageStorageKey('pigment-group-$index'),
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: inset),
-              separatorBuilder: (_, _) => SizedBox(width: metrics.itemSpacing),
-              itemCount: tokens.length,
-              itemBuilder: (_, offset) {
-                final token = tokens[offset];
-                final color = widget.section.choices[token]!;
-                final selected = _selected[color.name]!;
-                final enabled = !_saving && _canCommit;
-                return Semantics(
-                  label: widget.label(token),
-                  checked: selected,
-                  enabled: enabled,
-                  button: true,
-                  excludeSemantics: true,
-                  child: CupertinoButton(
-                    padding: EdgeInsets.zero,
-                    minimumSize: Size.zero,
-                    onPressed: enabled
-                        ? () => setState(
-                            () => _selected[color.name] = !selected,
-                          )
-                        : null,
-                    child: SizedBox.square(
-                      dimension: diameter,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        children: [
-                          NativeFacePigmentSwatch(
-                            pigment: widget.section.options[token]!,
-                            diameter: diameter,
-                          ),
-                          if (selected && checkArtwork != null)
-                            Positioned(
-                              left: (diameter - checkArtwork.width) / 2,
-                              top: (diameter - checkArtwork.height) / 2,
-                              width: checkArtwork.width,
-                              height: checkArtwork.height,
-                              child: NativeFacePigmentCheck(
-                                artwork: checkArtwork,
-                                primary: widget.section.options[token]!.color,
-                              ),
+          RepaintBoundary(
+            child: SizedBox(
+              height: diameter,
+              child: ListView.separated(
+                key: PageStorageKey('pigment-group-$index'),
+                scrollDirection: Axis.horizontal,
+                cacheExtent: 120,
+                padding: EdgeInsets.symmetric(horizontal: inset),
+                separatorBuilder: (_, _) =>
+                    SizedBox(width: metrics.itemSpacing),
+                itemCount: tokens.length,
+                itemBuilder: (_, offset) {
+                  final token = tokens[offset];
+                  final color = widget.section.choices[token]!;
+                  final selected = _selected[color.name]!;
+                  final enabled = !_saving && _canCommit;
+                  return Semantics(
+                    label: widget.label(token),
+                    checked: selected,
+                    enabled: enabled,
+                    button: true,
+                    excludeSemantics: true,
+                    child: CupertinoButton(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      onPressed: enabled
+                          ? () => setState(
+                              () => _selected[color.name] = !selected,
+                            )
+                          : null,
+                      child: SizedBox.square(
+                        dimension: diameter,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            NativeFacePigmentSwatch(
+                              pigment: widget.section.options[token]!,
+                              diameter: diameter,
                             ),
-                        ],
+                            if (selected && checkArtwork != null)
+                              Positioned(
+                                left: (diameter - checkArtwork.width) / 2,
+                                top: (diameter - checkArtwork.height) / 2,
+                                width: checkArtwork.width,
+                                height: checkArtwork.height,
+                                child: NativeFacePigmentCheck(
+                                  artwork: checkArtwork,
+                                  primary: widget.section.options[token]!.color,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ],

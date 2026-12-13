@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
     show
@@ -51,32 +52,40 @@ class NativeFacePigmentSwatch extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-    dimension: diameter,
-    child: pigment.image != null
-        ? Image(
-            image: ExactAssetImage(pigment.image!),
-            fit: BoxFit.contain,
-            color:
-                percent != null &&
-                    percent != pigment.defaultPercent &&
-                    pigment.shadeImageMask
-                ? pigment.colorAt(percent!)
-                : null,
-            colorBlendMode: pigment.shadeImageMask ? BlendMode.srcIn : null,
-            errorBuilder: (_, _, _) =>
-                const Icon(CupertinoIcons.exclamationmark_circle),
-          )
-        : DecoratedBox(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: percent != null && pigment.supportsShade
+  Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cacheWidth = (diameter * dpr).ceil().clamp(48, 128);
+    return SizedBox.square(
+      dimension: diameter,
+      child: pigment.image != null
+          ? Image(
+              image: ResizeImage(
+                ExactAssetImage(pigment.image!),
+                width: cacheWidth,
+              ),
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.medium,
+              color:
+                  percent != null &&
+                      percent != pigment.defaultPercent &&
+                      pigment.shadeImageMask
                   ? pigment.colorAt(percent!)
-                  : pigment.color,
-              border: Border.all(color: IosColors.separator, width: .5),
+                  : null,
+              colorBlendMode: pigment.shadeImageMask ? BlendMode.srcIn : null,
+              errorBuilder: (_, _, _) =>
+                  const Icon(CupertinoIcons.exclamationmark_circle),
+            )
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: percent != null && pigment.supportsShade
+                    ? pigment.colorAt(percent!)
+                    : pigment.color,
+                border: Border.all(color: IosColors.separator, width: .5),
+              ),
             ),
-          ),
-  );
+    );
+  }
 }
 
 /// Interactive gradient shade slider owning transient drag state locally.
@@ -102,7 +111,11 @@ class NativePigmentShadeSlider extends StatefulWidget {
 }
 
 class _NativePigmentShadeSliderState extends State<NativePigmentShadeSlider> {
+  static const _previewThrottle = Duration(milliseconds: 33);
   late int _percent;
+  Timer? _previewTimer;
+  String? _pendingPreviewToken;
+  String? _lastDispatchedPreviewToken;
 
   @override
   void initState() {
@@ -116,12 +129,60 @@ class _NativePigmentShadeSliderState extends State<NativePigmentShadeSlider> {
   @override
   void didUpdateWidget(NativePigmentShadeSlider oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.onSelected == null ||
+        oldWidget.pigment != widget.pigment ||
+        oldWidget.selected != widget.selected) {
+      _cancelPreviewThrottle();
+    }
     if (oldWidget.selected != widget.selected || widget.onSelected == null) {
       _percent =
           widget.pigment.percentFor(widget.selected) ??
           widget.pigment.defaultPercent ??
           50;
     }
+  }
+
+  @override
+  void dispose() {
+    _cancelPreviewThrottle();
+    super.dispose();
+  }
+
+  void _emitPreview(String token) {
+    final cb = widget.onPreviewSelected;
+    if (cb == null) return;
+    if (_previewTimer == null) {
+      // Leading edge fires synchronously for instant feedback and test parity.
+      _lastDispatchedPreviewToken = token;
+      _pendingPreviewToken = null;
+      cb(token);
+      _previewTimer = Timer(_previewThrottle, _flushPendingPreview);
+    } else {
+      // Coalesce rapid drag ticks during the active 33 ms window.
+      _pendingPreviewToken = token;
+    }
+  }
+
+  void _flushPendingPreview() {
+    _previewTimer = null;
+    if (!mounted || widget.onSelected == null) {
+      _pendingPreviewToken = null;
+      return;
+    }
+    final pending = _pendingPreviewToken;
+    _pendingPreviewToken = null;
+    if (pending != null && pending != _lastDispatchedPreviewToken) {
+      _lastDispatchedPreviewToken = pending;
+      widget.onPreviewSelected?.call(pending);
+      _previewTimer = Timer(_previewThrottle, _flushPendingPreview);
+    }
+  }
+
+  void _cancelPreviewThrottle() {
+    _previewTimer?.cancel();
+    _previewTimer = null;
+    _pendingPreviewToken = null;
+    _lastDispatchedPreviewToken = null;
   }
 
   @override
@@ -161,16 +222,20 @@ class _NativePigmentShadeSliderState extends State<NativePigmentShadeSlider> {
                   onChanged: widget.onSelected == null
                       ? null
                       : (value) {
-                          setState(() => _percent = value.round());
-                          widget.onPreviewSelected?.call(
-                            widget.pigment.tokenAt(_percent),
-                          );
+                          final next = value.round();
+                          if (next != _percent) {
+                            setState(() => _percent = next);
+                          }
+                          _emitPreview(widget.pigment.tokenAt(next));
                         },
                   onChangeEnd: widget.onSelected == null
                       ? null
-                      : (value) => widget.onSelected!(
-                          widget.pigment.tokenAt(value.round()),
-                        ),
+                      : (value) {
+                          _cancelPreviewThrottle();
+                          widget.onSelected!(
+                            widget.pigment.tokenAt(value.round()),
+                          );
+                        },
                 ),
               ),
             ),

@@ -147,11 +147,13 @@ class CustomFaceStagePreview extends StatelessWidget {
       );
     }
 
-    return AppleWatchCaseFrame(
-      screenWidth: screenWidth,
-      finish: finish,
-      showBands: true,
-      child: screen,
+    return RepaintBoundary(
+      child: AppleWatchCaseFrame(
+        screenWidth: screenWidth,
+        finish: finish,
+        showBands: true,
+        child: screen,
+      ),
     );
   }
 
@@ -188,7 +190,8 @@ class CustomFaceStagePreview extends StatelessWidget {
         ? (NativeFaceGallery.profile('type:kaleidoscope') ??
               NativeFaceGallery.profile('type:kaleidoscope rich'))
         : NativeFaceGallery.profile('bundle:com.apple.NTKParmesanFaceBundle');
-    final slotFamilies = profile?.slotFamilies ??
+    final slotFamilies =
+        profile?.slotFamilies ??
         (isKaleido
             ? const {
                 'top left': [8],
@@ -262,27 +265,29 @@ class CustomFaceMiniPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final height = width * 1.22;
-    return Container(
-      width: width + 6,
-      height: height + 6,
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(width * 0.26),
-        border: Border.all(
-          color: selected ? IosColors.systemOrange : const Color(0xFF333338),
-          width: selected ? 2.0 : 1.0,
-        ),
-        color: const Color(0xFF0A0A0D),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(width * 0.22),
-        child: CustomPaint(
-          painter: CustomFaceStagePainter(
-            design: design,
-            userPhoto: userPhoto,
-            stickerImages: stickerImages,
+    return RepaintBoundary(
+      child: Container(
+        width: width + 6,
+        height: height + 6,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(width * 0.26),
+          border: Border.all(
+            color: selected ? IosColors.systemOrange : const Color(0xFF333338),
+            width: selected ? 2.0 : 1.0,
           ),
-          size: Size(width, height),
+          color: const Color(0xFF0A0A0D),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(width * 0.22),
+          child: CustomPaint(
+            painter: CustomFaceStagePainter(
+              design: design,
+              userPhoto: userPhoto,
+              stickerImages: stickerImages,
+            ),
+            size: Size(width, height),
+          ),
         ),
       ),
     );

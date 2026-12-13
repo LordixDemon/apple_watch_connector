@@ -6,8 +6,23 @@ import 'custom_face_layers.dart';
 /// Curated pro starter presets + harmonic "Surprise Me" randomizer showcasing
 /// every native watchOS 26.2 Pro Studio capability.
 abstract final class CustomFacePresets {
+  static List<CustomFaceDesign>? _enCache;
+  static List<CustomFaceDesign>? _ruCache;
+
   static List<CustomFaceDesign> all({String locale = 'en'}) {
     final ru = locale.toLowerCase().startsWith('ru');
+    final cached = ru ? _ruCache : _enCache;
+    if (cached != null) return cached;
+    final built = List<CustomFaceDesign>.unmodifiable(_buildAll(ru: ru));
+    if (ru) {
+      _ruCache = built;
+    } else {
+      _enCache = built;
+    }
+    return built;
+  }
+
+  static List<CustomFaceDesign> _buildAll({required bool ru}) {
     return [
       // 1. Ultra Alpine 3D Depth
       CustomFaceDesign(

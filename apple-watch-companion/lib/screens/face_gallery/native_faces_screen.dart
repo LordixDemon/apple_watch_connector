@@ -74,7 +74,9 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
   @override
   void initState() {
     super.initState();
-    unawaited(_loadProfiles());
+    if (!NativeFaceGallery.isLoaded) {
+      unawaited(_loadProfiles());
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final controller = context.read<WatchProvider>().nativeFaces;
@@ -189,13 +191,15 @@ class _NativeFacesScreenState extends State<NativeFacesScreen> {
                       leading: switch (NativeFaceOptions.profile(face)) {
                         final template? => NativeFacePreview(
                           template: template,
-                          configuration: face.configuration,
+                          configuration: face.cachedConfiguration,
+                          configurationKey: face.cachedConfigurationKey,
                           fallbackToDefault: false,
                           monogramText: context
                               .read<WatchProvider>()
                               .monogramSync
                               .text,
-                          complicationCatalog: collection.complicationCatalog,
+                          complicationCatalog:
+                              collection.cachedComplicationCatalog,
                         ),
                         _ => const Icon(CupertinoIcons.clock),
                       },
