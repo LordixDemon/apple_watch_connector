@@ -358,7 +358,7 @@ python3 tools/compare_watch_firmware.py \
   --component usr/libexec/terminusd \
   --component Applications/Setup.app/Setup
 
-python3 -m unittest discover -s tools -p 'test_compare_watch_firmware.py'
+python3 -m unittest discover -s tools/tests -p 'test_firmware_and_activation_tools.py'
 ```
 
 Для библиотек передать корни результатов `ipsw dyld split` и соответствующие

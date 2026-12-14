@@ -1,8 +1,19 @@
+"""Unit tests for the Windows native staging and bundling flow."""
+
+from __future__ import annotations
+
 import pathlib
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+
+try:
+    from ._support import ensure_tools_on_path
+except ImportError:
+    from _support import ensure_tools_on_path
+
+ensure_tools_on_path()
 
 import build
 

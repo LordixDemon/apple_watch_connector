@@ -1,12 +1,23 @@
+"""Unit tests for the Magisk module packager and boot hook."""
+
+from __future__ import annotations
+
 import os
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
-import zipfile
+
+try:
+    from ._support import ensure_tools_on_path
+except ImportError:
+    from _support import ensure_tools_on_path
+
+ensure_tools_on_path()
 
 import build_magisk_module as builder
 

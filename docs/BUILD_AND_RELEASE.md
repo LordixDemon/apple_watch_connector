@@ -133,7 +133,7 @@ cd apple-watch-bridge
 ./gradlew :core:test :protocol-runtime:test :core:researchJar :core:desktopRuntime
 cd ..
 python3 tools/build_linux_protocol.py --test
-python3 -m unittest discover -s tools -p 'test_release_build.py'
+python3 -m unittest discover -s tools/tests -p 'test_release_build.py'
 cd apple-watch-companion
 flutter analyze
 flutter test
@@ -181,7 +181,7 @@ export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$HOME=/build"
 bash apple-watch-bridge/tool/build_magisk_module.sh \
   apple-watch-bridge/app/build/outputs/apk/release/app-release.apk \
   apple-watch-bridge/build/apple-watch-bridge-magisk-0.2.431.zip
-python3 -m unittest discover -s tools -p 'test_magisk_module.py'
+python3 -m unittest discover -s tools/tests -p 'test_magisk_module.py'
 shasum -a 256 apple-watch-bridge/build/apple-watch-bridge-magisk-0.2.431.zip
 ```
 

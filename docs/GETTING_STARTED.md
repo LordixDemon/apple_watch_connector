@@ -231,7 +231,7 @@ flutter test --no-pub
 flutter build apk --release --no-pub
 ```
 
-Native captures/builders have `tools/test_native_*.py` checks and documented fixtures. Offline tests do not establish physical pairing, visual output, sound, or Watch-local application.
+Native captures/builders have `tools/tests/test_native_*.py` checks and documented fixtures. Offline tests do not establish physical pairing, visual output, sound, or Watch-local application.
 
 ### Build outputs
 

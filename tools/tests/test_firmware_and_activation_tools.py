@@ -1,6 +1,21 @@
+"""Consolidated unit tests for watch firmware comparison and synthetic activation fixture builders."""
+
+from __future__ import annotations
+
+import base64
+import json
+import plistlib
 import struct
 import unittest
 
+try:
+    from ._support import ensure_tools_on_path
+except ImportError:
+    from _support import ensure_tools_on_path
+
+ensure_tools_on_path()
+
+from build_synthetic_activation_fixtures import DESTINATION, fixtures
 from compare_watch_firmware import architecture_slice, compare, instruction_differences, sections
 
 
@@ -69,6 +84,26 @@ class FirmwareComparisonTest(unittest.TestCase):
         self.assertFalse(changed_opcode["address_encoding_candidates_only"])
         constant = instruction_differences(struct.pack("<I", 0x52800000), struct.pack("<I", 0x52800020))
         self.assertFalse(constant["address_encoding_candidates_only"])
+
+
+class SyntheticActivationTest(unittest.TestCase):
+    def test_checked_in_resources_are_exact_generator_output(self):
+        for name, data in fixtures().items():
+            self.assertEqual((DESTINATION / name).read_bytes(), data, name)
+
+    def test_wire_container_and_independent_binary_references_agree(self):
+        data = fixtures()
+        wire = plistlib.loads(data['activation-resolved-body-2202.bin'])
+        self.assertEqual(wire, plistlib.loads(data['activation-record-2202-canonical.bplist']))
+        self.assertEqual(wire['ActivationRecord'], plistlib.loads(data['activation-record-inner-2202.bplist']))
+
+    def test_token_and_certificates_are_deliberately_synthetic(self):
+        record = plistlib.loads(fixtures()['activation-record-inner-2202.bplist'])
+        token = json.loads(base64.b64decode(record['AccountToken']))
+        self.assertEqual(token['InternationalMobileEquipmentIdentity'], '000000000000000')
+        self.assertEqual(token['SerialNumber'], 'SYNTHETIC-TEST')
+        for key in ['AccountTokenCertificate', 'DeviceCertificate', 'UniqueDeviceCertificate']:
+            self.assertTrue(record[key].startswith(b'SYNTHETIC'))
 
 
 if __name__ == "__main__":

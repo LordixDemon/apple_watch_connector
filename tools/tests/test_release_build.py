@@ -1,13 +1,24 @@
+"""Unit tests for protocol runtime builds and release archive audits."""
+
+from __future__ import annotations
+
 import json
 import os
-from pathlib import Path
 import struct
 import subprocess
-import tempfile
 import tarfile
+import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+try:
+    from ._support import ensure_tools_on_path
+except ImportError:
+    from _support import ensure_tools_on_path
+
+ensure_tools_on_path()
 
 import build_linux_protocol as protocol
 import release
@@ -58,6 +69,48 @@ class ProtocolBuildTest(unittest.TestCase):
                 write_jar(jar, (name,))
                 with self.assertRaises(ValueError):
                     protocol.verify_runtime_jar(jar)
+
+    def test_run_tests_compiles_support_files_executes_only_test_classes_and_scopes_windows_helper(self):
+        for windows in (False, True):
+            with self.subTest(windows=windows), tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                for src_dir in ("src", "windows-watch-host/src"):
+                    p = root / src_dir / "Host.java"
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("class Host {}", encoding="utf-8")
+                test_dir = root / ("windows-watch-host/test" if windows else "linux-watch-host/test") / "dev/applewatchandroid/bridge"
+                test_dir.mkdir(parents=True)
+                support = test_dir / "DesktopTestSupport.java"
+                runner = test_dir / ("WindowsSecretStoreTest.java" if windows else "LinuxHealthSyncTest.java")
+                support.write_text("class DesktopTestSupport {}", encoding="utf-8")
+                runner.write_text("class Runner {}", encoding="utf-8")
+
+                deps = root / "deps"
+                deps.mkdir()
+                write_jar(deps / "dependency.jar")
+                output = root / "runtime"
+                commands = []
+
+                def fake_run(command, **kwargs):
+                    commands.append(list(command))
+                    if command[0] == "jar":
+                        extra = ("WindowsProtocolHost", "WindowsBluetoothController", "WindowsSecretStore") if windows else ()
+                        write_jar(Path(command[command.index("--file") + 1]), extra)
+
+                with patch.object(protocol, "ROOT", root), patch.object(protocol, "SOURCE_ROOTS", ("src",)):
+                    with patch.object(protocol.subprocess, "run", side_effect=fake_run):
+                        protocol.build(output, deps, run_tests=True, windows=windows)
+
+                test_javac = [c for c in commands if c[0] == "javac" and "-d" in c]
+                self.assertEqual(len(test_javac), 1)
+                self.assertIn(str(support), test_javac[0])
+                self.assertIn(str(runner), test_javac[0])
+
+                java_runs = [c for c in commands if c[0] == "java"]
+                self.assertEqual(len(java_runs), 1)
+                self.assertEqual(java_runs[0][-1], "dev.applewatchandroid.bridge." + runner.stem)
+                has_helper = any(arg.startswith("-Dwatch.test.helper=") for arg in java_runs[0])
+                self.assertEqual(has_helper, windows)
 
 
 class ReleaseAuditTest(unittest.TestCase):

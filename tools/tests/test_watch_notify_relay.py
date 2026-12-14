@@ -5,15 +5,17 @@ from __future__ import annotations
 
 import base64
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from ._support import ROOT
+except ImportError:
+    from _support import ROOT
+
 import watch_notify_relay as relay
 
-ROOT = Path(__file__).resolve().parent.parent
 PROTOCOL_CANDIDATES = (
     ROOT / "target/linux-protocol",
     ROOT / "apple-watch-companion/build/linux/x64/release/bundle/lib/protocol",
