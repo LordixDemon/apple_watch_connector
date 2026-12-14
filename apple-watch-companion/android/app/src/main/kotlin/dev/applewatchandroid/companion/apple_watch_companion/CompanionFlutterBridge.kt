@@ -20,8 +20,9 @@ internal object CompanionBridgeContract {
         "getCallsStatus", "setCallsEnabled", "getContactsStatus", "setContactsEnabled", "syncContacts",
         "getCallHistoryStatus", "setCallHistoryEnabled", "syncCallHistory",
         "getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled", "setSmsReceivingNumber", "syncSms",
-        "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction",
-        "querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate",
+        "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction", "clockAlarmAction",
+        "querySoftwareUpdate", "checkSoftwareUpdate", "acceptSoftwareUpdateTerms", "readSoftwareUpdateTerms", "downloadSoftwareUpdate", "installSoftwareUpdate",
+        "rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose",
         "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
         "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",
     )
@@ -30,13 +31,14 @@ internal object CompanionBridgeContract {
         "faceId", "sourceFaceId", "title", "message", "sectionId", "sectionDisplayName",
         "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256",
         "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid",
-        "password", "number", "timerId", "label",
+        "password", "security", "number", "timerId", "alarmId", "label",
     )
 
-    val booleanArgKeys: List<String> = listOf("clear", "enabled", "soundEnabled")
+    val booleanArgKeys: List<String> = listOf("clear", "enabled", "soundEnabled", "hidden")
 
     val intArgKeys: List<String> = listOf(
         "offset", "total", "challengeId", "screenOnMode", "alertLevel", "grouping",
+        "hour", "minute", "days",
     )
 
     sealed class ScalarValue {
@@ -246,7 +248,15 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 call.argument<ByteArray>(key)?.let { putByteArray(key, it) }
             }
             for (key in CompanionBridgeContract.intArgKeys) {
-                call.argument<Number>(key)?.toInt()?.let { putInt(key, it) }
+                val raw = if (rawArgs != null) rawArgs[key] else call.argument<Any>(key)
+                val intVal = when (raw) {
+                    is Byte -> raw.toInt()
+                    is Short -> raw.toInt()
+                    is Int -> raw
+                    is Long -> if (raw in Int.MIN_VALUE..Int.MAX_VALUE) raw.toInt() else null
+                    else -> null
+                }
+                intVal?.let { putInt(key, it) }
             }
             call.argument<Map<String, String>>("credentials")?.let { values ->
                 putBundle("credentials", Bundle().apply {

@@ -970,3 +970,208 @@ fn legacy_idsbtlink_per_frame_noise_is_filtered_while_proxy_and_ota_stay_in_jour
     assert_eq!(state.journal[0], proxy_line);
     assert_eq!(state.journal[1], ota_line);
 }
+
+#[test]
+fn desktop_device_properties_v1_parses_merges_rejects_invalid_clears_and_never_logs() {
+    let mut state = State::default();
+    let before_journal = state.journal.len();
+
+    // Ignored when not ready and never logged.
+    state.observe(r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"G99SECRET123"}"#);
+    state.observe(r#"WATCH_DEVICE_PROPERTIES_V1:{"serialNumber":"G99RAW123456"}"#);
+    assert!(state.serial_number.is_none());
+    assert_eq!(state.journal.len(), before_journal);
+
+    state.ready = true;
+    state.observe(r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"G99ABCD12345"}"#);
+    assert_eq!(state.serial_number.as_deref(), Some("G99ABCD12345"));
+    assert!(state.bluetooth_address.is_none());
+    assert!(state.wifi_address.is_none());
+
+    // Partial update merges cleanly without wiping serialNumber.
+    state.observe(
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"bluetoothAddress":"aa:bb:cc:dd:ee:ff","wifiAddress":"11:22:33:44:55:66"}"#,
+    );
+    assert_eq!(state.serial_number.as_deref(), Some("G99ABCD12345"));
+    assert_eq!(state.bluetooth_address.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+    assert_eq!(state.wifi_address.as_deref(), Some("11:22:33:44:55:66"));
+
+    // Updating one field retains siblings.
+    state.observe(r#"DESKTOP_DEVICE_PROPERTIES_V1:{"wifiAddress":"22:33:44:55:66:77"}"#);
+    assert_eq!(state.serial_number.as_deref(), Some("G99ABCD12345"));
+    assert_eq!(state.bluetooth_address.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+    assert_eq!(state.wifi_address.as_deref(), Some("22:33:44:55:66:77"));
+
+    // Reject control chars, oversized (>64), non-ASCII, empty, unknown keys, wrong types, and >1 KiB JSON.
+    let too_long_serial = "S".repeat(65);
+    let oversized_json = format!(
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{{"serialNumber":"{}"}}"#,
+        "X".repeat(1024)
+    );
+    for bad in [
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{}"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:not-json"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"seId":"NEVER"}"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"bad\nserial"}"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"bad\u0000serial"}"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"bluetoothAddress":"aa:bb\tcc"}"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"wifiAddress":"   "}"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"non-ascii-é"}"#.to_owned(),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":12345}"#.to_owned(),
+        format!(r#"DESKTOP_DEVICE_PROPERTIES_V1:{{"serialNumber":"{too_long_serial}"}}"#),
+        r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"OVERWRITE","wifiAddress":"bad\nmac"}"#
+            .to_owned(),
+        oversized_json,
+    ] {
+        state.observe(&bad);
+    }
+    assert_eq!(state.serial_number.as_deref(), Some("G99ABCD12345"));
+    assert_eq!(state.bluetooth_address.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+    assert_eq!(state.wifi_address.as_deref(), Some("22:33:44:55:66:77"));
+    assert_eq!(state.journal.len(), before_journal);
+    assert!(!state.journal.iter().any(|l| {
+        l.contains("G99ABCD12345")
+            || l.contains("aa:bb:cc:dd:ee:ff")
+            || l.contains("22:33:44:55:66:77")
+            || l.contains("G99SECRET123")
+            || l.contains("G99RAW123456")
+    }));
+
+    // Cleared on BRIDGE_TRANSPORT_V1:DOWN.
+    state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(state.serial_number.is_none());
+    assert!(state.bluetooth_address.is_none());
+    assert!(state.wifi_address.is_none());
+
+    // Cleared on begin_stop().
+    state.phase = "OPERATIONAL".into();
+    state.ready = true;
+    state.observe(r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"G99STOP12345"}"#);
+    assert_eq!(state.serial_number.as_deref(), Some("G99STOP12345"));
+    state.begin_stop();
+    assert!(state.serial_number.is_none());
+
+    // Cleared on fail().
+    state.phase = "OPERATIONAL".into();
+    state.ready = true;
+    state.observe(r#"DESKTOP_DEVICE_PROPERTIES_V1:{"bluetoothAddress":"aa:bb:cc:dd:ee:01"}"#);
+    assert_eq!(state.bluetooth_address.as_deref(), Some("aa:bb:cc:dd:ee:01"));
+    state.fail("transport error");
+    assert!(state.bluetooth_address.is_none());
+
+    // Cleared on LE ACL CONNECTED.
+    state.phase = "OPERATIONAL".into();
+    state.ready = true;
+    state.observe(r#"DESKTOP_DEVICE_PROPERTIES_V1:{"wifiAddress":"aa:bb:cc:dd:ee:02"}"#);
+    assert_eq!(state.wifi_address.as_deref(), Some("aa:bb:cc:dd:ee:02"));
+    state.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+    assert!(state.wifi_address.is_none());
+}
+
+#[test]
+fn sysdiagnose_inventory_v1_parses_caps_at_64_rejects_invalid_basenames_clears_and_never_logs() {
+    let mut state = State::default();
+    let before_journal = state.journal.len();
+
+    // Ignored when not ready and never logged.
+    state.observe(
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000000000,"correlated":true,"entryCount":1,"archives":["sysdiagnose_hidden.tar.gz"]}"#,
+    );
+    assert!(state.sysdiagnose_observed_at.is_none());
+    assert!(state.sysdiagnose_archives.is_empty());
+    assert_eq!(state.journal.len(), before_journal);
+
+    state.ready = true;
+
+    // Mix invalid basenames + 70 valid basenames -> filters bad names and caps cleanly at 64.
+    let mut raw_archives = vec![
+        "../sysdiagnose_evil.tar.gz".to_owned(),
+        "/var/mobile/sysdiagnose_abs.tar.gz".to_owned(),
+        "sysdiagnose_bad\\slash.tar.gz".to_owned(),
+        "sysdiagnose_bad\nname.tar.gz".to_owned(),
+        "sysdiagnose_bad..dots.tar.gz".to_owned(),
+        "not_a_sysdiagnose.zip".to_owned(),
+        "sysdiagnose_é.tar.gz".to_owned(),
+        format!("sysdiagnose_{}.tar.gz", "a".repeat(185)),
+    ];
+    for i in 1..=70 {
+        raw_archives.push(format!("sysdiagnose_2026.04.19_{i:02}.tar.gz"));
+    }
+    let payload = json!({
+        "observedAt": 1_750_000_005_000_i64,
+        "correlated": true,
+        "entryCount": 78,
+        "archives": raw_archives,
+    });
+    state.observe(&format!("SYSDIAGNOSE_INVENTORY_V1:{payload}"));
+    assert_eq!(state.sysdiagnose_observed_at, Some(1_750_000_005_000));
+    assert_eq!(state.sysdiagnose_entry_count, Some(78));
+    assert_eq!(state.sysdiagnose_archives.len(), SYSDIAGNOSE_MAX_ARCHIVES);
+    assert_eq!(
+        state.sysdiagnose_archives.first().map(String::as_str),
+        Some("sysdiagnose_2026.04.19_01.tar.gz")
+    );
+    assert_eq!(
+        state.sysdiagnose_archives.last().map(String::as_str),
+        Some("sysdiagnose_2026.04.19_64.tar.gz")
+    );
+    assert!(!state.sysdiagnose_archives.iter().any(|name| {
+        name.contains("evil") || name.contains("abs") || name.contains("..") || name.contains('/')
+    }));
+    assert_eq!(state.journal.len(), before_journal);
+    assert!(
+        !state
+            .journal
+            .iter()
+            .any(|line| line.contains("sysdiagnose_"))
+    );
+
+    // Malformed / out-of-bounds payloads fail closed without overwriting valid inventory.
+    for bad in [
+        r#"SYSDIAGNOSE_INVENTORY_V1:not-json"#,
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":-1,"correlated":true,"entryCount":0,"archives":[]}"#,
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000009000,"correlated":"yes","entryCount":0,"archives":[]}"#,
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000009000,"correlated":true,"entryCount":-2,"archives":[]}"#,
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000009000,"correlated":true,"entryCount":0,"archives":"bad"}"#,
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000009000,"correlated":true,"entryCount":0,"archives":[],"extra":1}"#,
+    ] {
+        state.observe(bad);
+    }
+    assert_eq!(state.sysdiagnose_observed_at, Some(1_750_000_005_000));
+    assert_eq!(state.sysdiagnose_archives.len(), 64);
+
+    // Empty inventory is valid and replaces previous list cleanly.
+    state.observe(
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000006000,"correlated":false,"entryCount":0,"archives":[]}"#,
+    );
+    assert_eq!(state.sysdiagnose_observed_at, Some(1_750_000_006_000));
+    assert_eq!(state.sysdiagnose_entry_count, Some(0));
+    assert!(state.sysdiagnose_archives.is_empty());
+
+    // Cleared on BRIDGE_TRANSPORT_V1:DOWN.
+    state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(state.sysdiagnose_observed_at.is_none());
+    assert!(state.sysdiagnose_entry_count.is_none());
+    assert!(state.sysdiagnose_archives.is_empty());
+
+    // Cleared on begin_stop() and fail().
+    state.phase = "OPERATIONAL".into();
+    state.ready = true;
+    state.observe(
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000007000,"correlated":true,"entryCount":1,"archives":["sysdiagnose_a.tar.gz"]}"#,
+    );
+    assert_eq!(state.sysdiagnose_archives.len(), 1);
+    state.begin_stop();
+    assert!(state.sysdiagnose_observed_at.is_none());
+    assert!(state.sysdiagnose_archives.is_empty());
+
+    state.phase = "OPERATIONAL".into();
+    state.ready = true;
+    state.observe(
+        r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000008000,"correlated":true,"entryCount":1,"archives":["sysdiagnose_b.tar.gz"]}"#,
+    );
+    state.fail("worker crashed");
+    assert!(state.sysdiagnose_observed_at.is_none());
+    assert!(state.sysdiagnose_entry_count.is_none());
+    assert!(state.sysdiagnose_archives.is_empty());
+}

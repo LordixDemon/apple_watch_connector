@@ -13,6 +13,11 @@ use std::{
 const JOURNAL_MAX_LINES: usize = 200;
 const NOTIFICATION_EVENT_MAX_ITEMS: usize = 20;
 const OPERATION_STATUS_MAX_ITEMS: usize = 64;
+const DEVICE_PROPERTIES_MAX_JSON_BYTES: usize = 1024;
+const DEVICE_PROPERTY_MAX_LEN: usize = 64;
+const SYSDIAGNOSE_INVENTORY_MAX_JSON_BYTES: usize = 16 * 1024;
+const SYSDIAGNOSE_MAX_ARCHIVES: usize = 64;
+const SYSDIAGNOSE_MAX_BASENAME_LEN: usize = 200;
 
 const OPERATION_STATUS_ALLOWLIST: [&str; 10] = [
     "HAL_ACCEPTED",
@@ -89,6 +94,12 @@ pub(crate) struct State {
     pub(crate) transport_epoch: Option<String>,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
+    pub(crate) serial_number: Option<String>,
+    pub(crate) bluetooth_address: Option<String>,
+    pub(crate) wifi_address: Option<String>,
+    pub(crate) sysdiagnose_observed_at: Option<i64>,
+    pub(crate) sysdiagnose_entry_count: Option<u32>,
+    pub(crate) sysdiagnose_archives: Vec<String>,
     pub(crate) watch_settings: BTreeMap<&'static str, StoredWatchSetting>,
     pub(crate) notification_diagnostics: Vec<Value>,
     pub(crate) last_lights_observed_ms: Option<i64>,
@@ -121,6 +132,12 @@ impl Default for State {
             transport_epoch: None,
             update: None,
             about: None,
+            serial_number: None,
+            bluetooth_address: None,
+            wifi_address: None,
+            sysdiagnose_observed_at: None,
+            sysdiagnose_entry_count: None,
+            sysdiagnose_archives: Vec::new(),
             watch_settings: BTreeMap::new(),
             notification_diagnostics: Vec::new(),
             last_lights_observed_ms: None,
@@ -169,6 +186,40 @@ fn optional_bounded_text(value: Option<&Value>, max_len: usize) -> Result<Option
         }
         _ => Err(()),
     }
+}
+
+fn parse_device_property(value: Option<&Value>) -> Result<Option<String>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            if !s.bytes().all(|b| (0x20..=0x7E).contains(&b)) {
+                return Err(());
+            }
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.len() > DEVICE_PROPERTY_MAX_LEN {
+                return Err(());
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn is_safe_sysdiagnose_basename(name: &str) -> bool {
+    if name.len() > SYSDIAGNOSE_MAX_BASENAME_LEN || name.contains("..") {
+        return false;
+    }
+    let Some(rest) = name.strip_prefix("sysdiagnose_") else {
+        return false;
+    };
+    let Some(middle) = rest.strip_suffix(".tar.gz") else {
+        return false;
+    };
+    !middle.is_empty()
+        && middle.len() <= 180
+        && middle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
 fn parse_discovered_v2(json: &str) -> Option<(String, Value)> {
@@ -307,6 +358,18 @@ impl State {
         self.operation_statuses.clear();
     }
 
+    pub(crate) fn clear_device_properties(&mut self) {
+        self.serial_number = None;
+        self.bluetooth_address = None;
+        self.wifi_address = None;
+    }
+
+    pub(crate) fn clear_sysdiagnose_inventory(&mut self) {
+        self.sysdiagnose_observed_at = None;
+        self.sysdiagnose_entry_count = None;
+        self.sysdiagnose_archives.clear();
+    }
+
     pub(crate) fn clear_watch_settings(&mut self) {
         self.watch_settings.clear();
     }
@@ -364,6 +427,8 @@ impl State {
         self.ready = false;
         self.ids_ready = false;
         self.about = None;
+        self.clear_device_properties();
+        self.clear_sysdiagnose_inventory();
         self.clear_notification_state();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
@@ -374,6 +439,8 @@ impl State {
         self.ready = false;
         self.ids_ready = false;
         self.about = None;
+        self.clear_device_properties();
+        self.clear_sysdiagnose_inventory();
         self.clear_notification_state();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
@@ -405,6 +472,8 @@ impl State {
         };
         if self.pair_id.as_deref().is_some_and(|prev| prev != id) {
             self.clear_watch_settings();
+            self.clear_device_properties();
+            self.clear_sysdiagnose_inventory();
         }
         self.pair_id = Some(id.into());
         self.pairing_strategy = match value.get("pairingStrategy") {
@@ -552,6 +621,77 @@ impl State {
                 self.about = Some(filtered);
             }
             return;
+        }
+        if line.starts_with("WATCH_DEVICE_PROPERTIES_V1:") {
+            return; // Defensive fence: raw hardware identity properties are never logged.
+        }
+        if let Some(json) = line.strip_prefix("DESKTOP_DEVICE_PROPERTIES_V1:") {
+            if json.len() <= DEVICE_PROPERTIES_MAX_JSON_BYTES
+                && self.ready
+                && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
+                && !map.is_empty()
+                && map.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "serialNumber" | "bluetoothAddress" | "wifiAddress"
+                    )
+                })
+                && let (Ok(serial), Ok(bt), Ok(wifi)) = (
+                    parse_device_property(map.get("serialNumber")),
+                    parse_device_property(map.get("bluetoothAddress")),
+                    parse_device_property(map.get("wifiAddress")),
+                )
+            {
+                if let Some(value) = serial {
+                    self.serial_number = Some(value);
+                }
+                if let Some(value) = bt {
+                    self.bluetooth_address = Some(value);
+                }
+                if let Some(value) = wifi {
+                    self.wifi_address = Some(value);
+                }
+            }
+            return; // Hardware identity values are never logged to the journal.
+        }
+        if let Some(json) = line.strip_prefix("SYSDIAGNOSE_INVENTORY_V1:") {
+            if json.len() <= SYSDIAGNOSE_INVENTORY_MAX_JSON_BYTES
+                && self.ready
+                && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json)
+                && map.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "observedAt" | "correlated" | "entryCount" | "archives"
+                    )
+                })
+                && map.get("correlated").is_none_or(Value::is_boolean)
+                && let Some(observed_at) = map
+                    .get("observedAt")
+                    .and_then(Value::as_i64)
+                    .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))
+                && let Some(entry_count) = map
+                    .get("entryCount")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                && let Some(raw_archives) = map.get("archives").and_then(Value::as_array)
+            {
+                let mut filtered =
+                    Vec::with_capacity(raw_archives.len().min(SYSDIAGNOSE_MAX_ARCHIVES));
+                for entry in raw_archives {
+                    if filtered.len() >= SYSDIAGNOSE_MAX_ARCHIVES {
+                        break;
+                    }
+                    if let Some(name) = entry.as_str().filter(|s| is_safe_sysdiagnose_basename(s))
+                        && !filtered.iter().any(|existing| existing == name)
+                    {
+                        filtered.push(name.to_owned());
+                    }
+                }
+                self.sysdiagnose_observed_at = Some(observed_at);
+                self.sysdiagnose_entry_count = Some(entry_count);
+                self.sysdiagnose_archives = filtered;
+            }
+            return; // Diagnostic archive names are never logged to the journal.
         }
         if let Some(json) = line.strip_prefix("DESKTOP_WATCH_SETTINGS_V1:") {
             if json.len() <= WATCH_SETTINGS_JSON_MAX_BYTES
@@ -829,6 +969,8 @@ impl State {
         if let Some(pair) = line.strip_prefix("LINUX_PAIR_ID_V1:").filter(|p| token(p)) {
             if self.pair_id.as_deref().is_some_and(|prev| prev != pair) {
                 self.clear_watch_settings();
+                self.clear_device_properties();
+                self.clear_sysdiagnose_inventory();
             }
             self.pair_id = Some(pair.into());
         }
@@ -881,6 +1023,8 @@ impl State {
             self.ready = false;
             self.ids_ready = false;
             self.about = None;
+            self.clear_device_properties();
+            self.clear_sysdiagnose_inventory();
             self.clear_notification_state();
             self.pending_initial_about_epoch = None;
             self.le_link_summary = None;
@@ -898,6 +1042,8 @@ impl State {
             self.transport_epoch = None;
             self.update = None;
             self.about = None;
+            self.clear_device_properties();
+            self.clear_sysdiagnose_inventory();
             self.clear_notification_state();
             self.activation_challenge = None;
             self.pending_initial_about_epoch = None;

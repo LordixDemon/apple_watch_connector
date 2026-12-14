@@ -46,10 +46,28 @@ internal object BridgeStateProjection {
     internal const val MAX_COMPANION_ICON_BYTES = 8 * 1024
     internal const val MAX_DIAGNOSTIC_ENTRIES = 200
     internal const val MAX_WATCH_SETTINGS = 128
+    internal const val MAX_DEVICE_PROPERTY_CHARS = 64
+    internal const val MAX_SYSDIAGNOSE_ARCHIVES = 64
+    internal const val MAX_SYSDIAGNOSE_FILENAME_CHARS = 200
+    internal const val MAX_SOFTWARE_UPDATE_TERMS_BYTES = 262_144
     private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
     private val WATCH_SETTING_NAME_PATTERN = Regex("^[A-Z][A-Z0-9_]{1,63}$")
     private val VALID_WATCH_SETTING_VALUE_TYPES = setOf("BOOLEAN", "INTEGER", "FLOAT", "DOUBLE", "STRING")
     private val VALID_WATCH_SETTING_ORIGINS = setOf("phone", "watch")
+
+    private fun sanitizeBoundedAscii(raw: String?, maxLen: Int): String? {
+        if (raw == null) return null
+        if (!raw.all { it in '\u0020'..'\u007E' }) return null
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > maxLen) return null
+        return trimmed
+    }
+
+    internal fun isSafeSysdiagnoseFilename(raw: String?): Boolean {
+        if (raw == null || raw.isEmpty() || raw.length > MAX_SYSDIAGNOSE_FILENAME_CHARS) return false
+        if (raw == "." || raw.contains("..") || raw.contains('/') || raw.contains('\\')) return false
+        return raw.all { it in '\u0021'..'\u007E' }
+    }
 
     /** Returns a `StandardMessageCodec`-safe scalar (`Boolean`, `Int`, `Long`, finite `Double`, `String`) or `null`. */
     internal fun sanitizeScalar(raw: Any?): Any? = when (raw) {
@@ -173,6 +191,12 @@ internal object BridgeStateProjection {
                 "savedWifiSsid")) {
             data.getString(key)?.let { put(key, it) }
         }
+        for (key in listOf("serialNumber", "bluetoothAddress", "wifiAddress", "wifiSavedSecurity")) {
+            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
+        }
+        if (data.containsKey("wifiSavedHidden")) {
+            put("wifiSavedHidden", data.getBoolean("wifiSavedHidden"))
+        }
         for (key in listOf("identityKnown", "hasPair", "operationalEligible", "activationConfirmed",
                 "setupRunning", "pinRequired", "bluetoothPermission")) put(key, data.getBoolean(key, false))
         if (data.containsKey("pairingStrategy")) put("pairingStrategy", data.getInt("pairingStrategy"))
@@ -226,6 +250,28 @@ internal object BridgeStateProjection {
         for (key in listOf("batteryObservedAt", "aboutObservedAt", "availableStorageBytes",
                 "numberOfApps", "numberOfSongs", "numberOfPhotos", "purgeableSpaceBytes", "userDeletableSpaceBytes")) {
             if (data.containsKey(key)) put(key, data.getLong(key))
+        }
+        if (data.containsKey("sysdiagnoseObservedAt")) {
+            val observedAt = data.getLong("sysdiagnoseObservedAt")
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put("sysdiagnoseObservedAt", observedAt)
+            }
+        }
+        if (data.containsKey("sysdiagnoseEntryCount")) {
+            val count = data.getInt("sysdiagnoseEntryCount")
+            if (count >= 0) {
+                put("sysdiagnoseEntryCount", count)
+            }
+        }
+        data.getStringArrayList("sysdiagnoseArchives")?.let { rawArchives ->
+            val safe = ArrayList<String>(minOf(rawArchives.size, MAX_SYSDIAGNOSE_ARCHIVES))
+            for (entry in rawArchives) {
+                if (safe.size >= MAX_SYSDIAGNOSE_ARCHIVES) break
+                if (isSafeSysdiagnoseFilename(entry) && entry !in safe) {
+                    safe.add(entry)
+                }
+            }
+            put("sysdiagnoseArchives", safe)
         }
         putAll(nativeFaces)
         for (key in listOf("monogramPreferencePair", "monogramPreferenceEpoch", "monogramPreferenceText")) {
@@ -355,6 +401,11 @@ internal object BridgeStateProjection {
             put("archive", data.getByteArray("archive"))
             put("uploadId", data.getString("uploadId"))
             put("sha256", data.getString("sha256"))
+            data.getByteArray("termsUtf8")?.let { terms ->
+                if (terms.isNotEmpty() && terms.size <= MAX_SOFTWARE_UPDATE_TERMS_BYTES) {
+                    put("termsUtf8", terms)
+                }
+            }
             for (key in listOf("featureStatus", "receivingNumber", "setting", "packageName")) {
                 data.getString(key)?.let { put(key, it) }
             }

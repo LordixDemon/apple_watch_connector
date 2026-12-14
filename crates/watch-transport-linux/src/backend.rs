@@ -32,6 +32,7 @@ const SET_SECTION_INFO_MAX_BYTES: usize = 131_072;
 const SET_SECTION_INFO_MAX_B64: usize = SET_SECTION_INFO_MAX_BYTES.div_ceil(3) * 4;
 const BULLETIN_SETTINGS_MAX_BYTES: usize = 4_096;
 const BULLETIN_SETTINGS_MAX_B64: usize = 8_192;
+const SOFTWARE_UPDATE_TERMS_MAX_BYTES: usize = 262_144;
 const DEFAULT_TEST_SECTION_ID: &str = "dev.applewatchandroid.companion.apple_watch_companion";
 const DEFAULT_TEST_SECTION_NAME: &str = "Watch Companion";
 const DEFAULT_TEST_TITLE: &str = "Test Notification";
@@ -229,6 +230,8 @@ impl LinuxBackend {
             state.ready = false;
             state.ids_ready = false;
             state.about = None;
+            state.clear_device_properties();
+            state.clear_sysdiagnose_inventory();
             state.clear_notification_state();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
@@ -489,6 +492,25 @@ impl LinuxBackend {
                         }
                     }
                 }
+                if let Some(serial) = state.serial_number.as_deref().filter(|s| !s.is_empty()) {
+                    obj.insert("serialNumber".into(), json!(serial));
+                }
+                if let Some(bt) = state.bluetooth_address.as_deref().filter(|s| !s.is_empty()) {
+                    obj.insert("bluetoothAddress".into(), json!(bt));
+                }
+                if let Some(wifi) = state.wifi_address.as_deref().filter(|s| !s.is_empty()) {
+                    obj.insert("wifiAddress".into(), json!(wifi));
+                }
+                if let Some(observed_at) = state.sysdiagnose_observed_at {
+                    obj.insert("sysdiagnoseObservedAt".into(), json!(observed_at));
+                    if let Some(count) = state.sysdiagnose_entry_count {
+                        obj.insert("sysdiagnoseEntryCount".into(), json!(count));
+                    }
+                    obj.insert(
+                        "sysdiagnoseArchives".into(),
+                        json!(state.sysdiagnose_archives),
+                    );
+                }
                 if let Some(ts) = state.last_lights_observed_ms {
                     obj.insert("lastLightsObservedMs".into(), json!(ts));
                 }
@@ -592,6 +614,85 @@ impl LinuxBackend {
                 let envelope = format!("WATCH_UPDATE_COMMAND_V1:{epoch}:{command}");
                 drop(state);
                 self.send(&envelope)
+            }
+            Some("readSoftwareUpdateTerms") => {
+                let Some(build) = request["build"]
+                    .as_str()
+                    .filter(|s| is_valid_update_build(s))
+                else {
+                    return json!({"status":"REJECTED"});
+                };
+                let Some(req_pair) = request["pairId"].as_str().filter(|s| token(s)) else {
+                    return json!({"status":"REJECTED"});
+                };
+                let Some(req_epoch) = request["epoch"].as_str().filter(|s| token(s)) else {
+                    return json!({"status":"REJECTED"});
+                };
+                {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref() else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if !state.ready {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    if state.pair_id.as_deref() != Some(req_pair) || epoch != req_epoch {
+                        return json!({"status":"REJECTED"});
+                    }
+                    let Some(update) = state.update.as_ref() else {
+                        return json!({"status":"REJECTED"});
+                    };
+                    if update.target_build.as_deref() != Some(build) || !update.terms_available {
+                        return json!({"status":"REJECTED"});
+                    }
+                }
+                read_software_update_terms_file(&self.state_dir, build)
+            }
+            Some(
+                method @ ("rebootWatch"
+                | "listWatchSysdiagnose"
+                | "collectWatchSysdiagnose"),
+            ) => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    if self.child.is_none() || !state.ready {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if let Some(raw_pair) = request.get("pairId").filter(|v| !v.is_null()) {
+                        let Some(pair) = raw_pair.as_str() else {
+                            return json!({"status":"REJECTED"});
+                        };
+                        if state.pair_id.as_deref() != Some(pair) {
+                            return json!({"status":"REJECTED"});
+                        }
+                    }
+                    if let Some(raw_epoch) = request.get("epoch").filter(|v| !v.is_null()) {
+                        let Some(expected_epoch) = raw_epoch.as_str() else {
+                            return json!({"status":"REJECTED"});
+                        };
+                        if expected_epoch != epoch {
+                            return json!({"status":"REJECTED"});
+                        }
+                    }
+                    epoch.to_owned()
+                };
+                let wire_cmd = match method {
+                    "rebootWatch" => "REBOOT_WATCH",
+                    "listWatchSysdiagnose" => "REQUEST_DIAGNOSTIC_ARCHIVES",
+                    "collectWatchSysdiagnose" => "COLLECT_WATCH_DIAGNOSTIC",
+                    _ => unreachable!(),
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!("DESKTOP_COMMAND_V1:{epoch}:{request_id}:{wire_cmd}");
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
             }
             Some("refreshAdapters") => {
                 if self.child.is_some() {
@@ -980,6 +1081,8 @@ impl LinuxBackend {
                 state.phase = "IDLE".into();
                 state.update = None;
                 state.about = None;
+                state.clear_device_properties();
+                state.clear_sysdiagnose_inventory();
                 state.clear_watch_settings();
                 state.clear_notification_state();
                 state.activation_challenge = None;
@@ -1129,6 +1232,89 @@ fn optional_notification_text(
         Some(_) => Err(()),
     }
 }
+fn is_valid_update_build(build: &str) -> bool {
+    let bytes = build.as_bytes();
+    let mut idx = 0;
+    let digits1_start = idx;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        idx += 1;
+    }
+    if !(1..=3).contains(&(idx - digits1_start)) {
+        return false;
+    }
+    if idx >= bytes.len() || !bytes[idx].is_ascii_alphabetic() {
+        return false;
+    }
+    idx += 1;
+    let digits2_start = idx;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        idx += 1;
+    }
+    if !(1..=6).contains(&(idx - digits2_start)) {
+        return false;
+    }
+    if idx == bytes.len() {
+        return true;
+    }
+    idx + 1 == bytes.len() && bytes[idx].is_ascii_lowercase()
+}
+
+fn read_software_update_terms_file(state_dir: &std::path::Path, build: &str) -> Value {
+    use std::io::Read;
+    if !is_valid_update_build(build) {
+        return json!({"status":"REJECTED"});
+    }
+    let path = state_dir.join(format!("watch-update-terms-{build}.txt"));
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(_) => return json!({"status":"UNAVAILABLE"}),
+    };
+    let ft = meta.file_type();
+    if ft.is_symlink() || !ft.is_file() || meta.len() > SOFTWARE_UPDATE_TERMS_MAX_BYTES as u64 {
+        return json!({"status":"REJECTED"});
+    }
+    if meta.len() == 0 {
+        return json!({"status":"UNAVAILABLE"});
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match opts.open(&path) {
+        Ok(file) => file,
+        #[cfg(target_os = "linux")]
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+            return json!({"status":"REJECTED"});
+        }
+        Err(_) => return json!({"status":"UNAVAILABLE"}),
+    };
+    if file.metadata().is_ok_and(|m| !m.file_type().is_file()) {
+        return json!({"status":"REJECTED"});
+    }
+    let cap = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    if file
+        .take((SOFTWARE_UPDATE_TERMS_MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return json!({"status":"UNAVAILABLE"});
+    }
+    if bytes.is_empty() {
+        return json!({"status":"UNAVAILABLE"});
+    }
+    if bytes.len() > SOFTWARE_UPDATE_TERMS_MAX_BYTES {
+        return json!({"status":"REJECTED"});
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return json!({"status":"REJECTED"});
+    };
+    json!({"status":"OK","terms":text})
+}
+
 fn unix_now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

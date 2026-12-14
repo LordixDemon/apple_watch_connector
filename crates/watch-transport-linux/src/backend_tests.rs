@@ -612,6 +612,10 @@ fn control_socket_allowlist_covers_section_info_and_bulletin_settings_only() {
         "setWatchSetting",
         "sendNotification",
         "installSoftwareUpdate",
+        "readSoftwareUpdateTerms",
+        "rebootWatch",
+        "listWatchSysdiagnose",
+        "collectWatchSysdiagnose",
         "backfillHealthHistory",
     ] {
         assert!(
@@ -1122,4 +1126,348 @@ fn resume_clears_watch_settings_on_pair_switch_or_missing_pair_and_snapshot_gate
     assert_eq!(restored_snap["watchSettings"], json!({}));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn snapshot_projects_device_properties_and_sysdiagnose_and_unpair_clears_them() {
+    let dir = std::env::temp_dir().join(format!(
+        "watch-quickwins-snapshot-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut backend = LinuxBackend::new();
+    backend.state_dir = dir.clone();
+    let pair = "11111111-1111-4111-8111-111111111111";
+    {
+        let mut state = backend.state.lock().unwrap();
+        state.pair_id = Some(pair.into());
+        state.ready = true;
+        state.observe(
+            r#"DESKTOP_DEVICE_PROPERTIES_V1:{"serialNumber":"G99ABCD12345","bluetoothAddress":"aa:bb:cc:dd:ee:ff","wifiAddress":"11:22:33:44:55:66"}"#,
+        );
+        state.observe(
+            r#"SYSDIAGNOSE_INVENTORY_V1:{"observedAt":1750000012345,"correlated":true,"entryCount":2,"archives":["sysdiagnose_one.tar.gz","sysdiagnose_two.tar.gz"]}"#,
+        );
+    }
+
+    let snap = backend.command(json!({"method": "snapshot"}));
+    assert_eq!(snap["serialNumber"], "G99ABCD12345");
+    assert_eq!(snap["bluetoothAddress"], "aa:bb:cc:dd:ee:ff");
+    assert_eq!(snap["wifiAddress"], "11:22:33:44:55:66");
+    assert_eq!(snap["sysdiagnoseObservedAt"], 1_750_000_012_345_i64);
+    assert_eq!(snap["sysdiagnoseEntryCount"], 2);
+    assert_eq!(
+        snap["sysdiagnoseArchives"],
+        json!(["sysdiagnose_one.tar.gz", "sysdiagnose_two.tar.gz"])
+    );
+    let journal = snap["journal"].as_str().unwrap_or("");
+    assert!(!journal.contains("G99ABCD12345"));
+    assert!(!journal.contains("aa:bb:cc:dd:ee:ff"));
+    assert!(!journal.contains("sysdiagnose_one.tar.gz"));
+
+    // When not ready, snapshot omits hardware properties and sysdiagnose fields.
+    backend.state.lock().unwrap().ready = false;
+    let offline = backend.command(json!({"method": "snapshot"}));
+    assert!(offline.get("serialNumber").is_none());
+    assert!(offline.get("bluetoothAddress").is_none());
+    assert!(offline.get("wifiAddress").is_none());
+    assert!(offline.get("sysdiagnoseObservedAt").is_none());
+    assert!(offline.get("sysdiagnoseEntryCount").is_none());
+    assert!(offline.get("sysdiagnoseArchives").is_none());
+
+    // Unpair clears the backing state fields completely.
+    assert_eq!(
+        backend.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    let state = backend.state.lock().unwrap();
+    assert!(state.serial_number.is_none());
+    assert!(state.bluetooth_address.is_none());
+    assert!(state.wifi_address.is_none());
+    assert!(state.sysdiagnose_observed_at.is_none());
+    assert!(state.sysdiagnose_entry_count.is_none());
+    assert!(state.sysdiagnose_archives.is_empty());
+    drop(state);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn read_software_update_terms_validates_context_bounds_symlinks_and_reads_utf8() {
+    let dir = std::env::temp_dir().join(format!(
+        "watch-update-terms-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let other_uuid = "33333333-3333-4333-8333-333333333333";
+
+    let mut backend = LinuxBackend::new();
+    backend.state_dir = dir.clone();
+    {
+        let mut state = backend.state.lock().unwrap();
+        state.ready = true;
+        state.pair_id = Some(pair.into());
+        state.transport_epoch = Some(epoch.into());
+        state.observe(&format!(
+            "WATCH_UPDATE_V1:{}",
+            json!({
+                "pairId": pair,
+                "epoch": epoch,
+                "known": true,
+                "phase": "AVAILABLE",
+                "observedAt": 100000,
+                "scanCompleted": true,
+                "installAttempted": false,
+                "installedVersion": "26.2",
+                "installedBuild": "23S303",
+                "targetVersion": "27.0.1",
+                "targetBuild": "24R365a",
+                "downloadBytes": 1024,
+                "requiredSpaceBytes": 2048,
+                "progress": null,
+                "stalled": false,
+                "termsAccepted": false,
+                "termsAvailable": true,
+                "termsRequests": 1,
+                "errorCode": null
+            })
+        ));
+    }
+
+    // Missing file -> UNAVAILABLE.
+    assert_eq!(
+        backend.command(json!({
+            "method": "readSoftwareUpdateTerms",
+            "pairId": pair,
+            "epoch": epoch,
+            "build": "24R365a"
+        }))["status"],
+        "UNAVAILABLE"
+    );
+
+    let terms_path = dir.join("watch-update-terms-24R365a.txt");
+
+    // Empty file -> UNAVAILABLE.
+    std::fs::write(&terms_path, b"").unwrap();
+    assert_eq!(
+        backend.command(json!({
+            "method": "readSoftwareUpdateTerms",
+            "pairId": pair,
+            "epoch": epoch,
+            "build": "24R365a"
+        }))["status"],
+        "UNAVAILABLE"
+    );
+
+    // Happy path with UTF-8 content.
+    let license_text = "Apple watchOS Software License Agreement © 2026™\nLine 2";
+    std::fs::write(&terms_path, license_text).unwrap();
+    let ok = backend.command(json!({
+        "method": "readSoftwareUpdateTerms",
+        "pairId": pair,
+        "epoch": epoch,
+        "build": "24R365a"
+    }));
+    assert_eq!(ok["status"], "OK");
+    assert_eq!(ok["terms"], license_text);
+
+    // Exact 256 KiB boundary succeeds.
+    let at_limit = "A".repeat(SOFTWARE_UPDATE_TERMS_MAX_BYTES);
+    std::fs::write(&terms_path, &at_limit).unwrap();
+    let boundary_ok = backend.command(json!({
+        "method": "readSoftwareUpdateTerms",
+        "pairId": pair,
+        "epoch": epoch,
+        "build": "24R365a"
+    }));
+    assert_eq!(boundary_ok["status"], "OK");
+    assert_eq!(boundary_ok["terms"].as_str().unwrap().len(), SOFTWARE_UPDATE_TERMS_MAX_BYTES);
+
+    // Oversized (>256 KiB) -> REJECTED.
+    std::fs::write(&terms_path, vec![b'A'; SOFTWARE_UPDATE_TERMS_MAX_BYTES + 1]).unwrap();
+    assert_eq!(
+        backend.command(json!({
+            "method": "readSoftwareUpdateTerms",
+            "pairId": pair,
+            "epoch": epoch,
+            "build": "24R365a"
+        }))["status"],
+        "REJECTED"
+    );
+
+    // Invalid UTF-8 -> REJECTED.
+    std::fs::write(&terms_path, [0xff_u8, 0xfe, 0xfd]).unwrap();
+    assert_eq!(
+        backend.command(json!({
+            "method": "readSoftwareUpdateTerms",
+            "pairId": pair,
+            "epoch": epoch,
+            "build": "24R365a"
+        }))["status"],
+        "REJECTED"
+    );
+
+    // Symlink -> REJECTED.
+    std::fs::remove_file(&terms_path).unwrap();
+    let outside = dir.join("outside.txt");
+    std::fs::write(&outside, "secret outside text").unwrap();
+    std::os::unix::fs::symlink(&outside, &terms_path).unwrap();
+    assert_eq!(
+        backend.command(json!({
+            "method": "readSoftwareUpdateTerms",
+            "pairId": pair,
+            "epoch": epoch,
+            "build": "24R365a"
+        }))["status"],
+        "REJECTED"
+    );
+    std::fs::remove_file(&terms_path).unwrap();
+    std::fs::write(&terms_path, license_text).unwrap();
+
+    // Path traversal, invalid build format, mismatched build, mismatched pairId/epoch -> REJECTED.
+    for bad_req in [
+        json!({"method":"readSoftwareUpdateTerms","pairId":pair,"epoch":epoch,"build":"../outside"}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":pair,"epoch":epoch,"build":"24R365A"}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":pair,"epoch":epoch,"build":"1234A1"}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":pair,"epoch":epoch,"build":"24R365ab"}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":pair,"epoch":epoch,"build":""}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":pair,"epoch":epoch,"build":"24R366"}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":other_uuid,"epoch":epoch,"build":"24R365a"}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":pair,"epoch":other_uuid,"build":"24R365a"}),
+        json!({"method":"readSoftwareUpdateTerms","pairId":"not-a-uuid","epoch":epoch,"build":"24R365a"}),
+    ] {
+        assert_eq!(
+            backend.command(bad_req.clone())["status"],
+            "REJECTED",
+            "expected REJECTED for {bad_req}"
+        );
+    }
+
+    // terms_available == false -> REJECTED.
+    backend.state.lock().unwrap().update.as_mut().unwrap().terms_available = false;
+    assert_eq!(
+        backend.command(json!({
+            "method": "readSoftwareUpdateTerms",
+            "pairId": pair,
+            "epoch": epoch,
+            "build": "24R365a"
+        }))["status"],
+        "REJECTED"
+    );
+    backend.state.lock().unwrap().update.as_mut().unwrap().terms_available = true;
+
+    // Disconnected -> UNAVAILABLE.
+    backend.state.lock().unwrap().ready = false;
+    assert_eq!(
+        backend.command(json!({
+            "method": "readSoftwareUpdateTerms",
+            "pairId": pair,
+            "epoch": epoch,
+            "build": "24R365a"
+        }))["status"],
+        "UNAVAILABLE"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reboot_and_sysdiagnose_commands_gate_readiness_emit_wire_format_and_stay_ffi_only() {
+    for method in [
+        "readSoftwareUpdateTerms",
+        "rebootWatch",
+        "listWatchSysdiagnose",
+        "collectWatchSysdiagnose",
+    ] {
+        assert!(
+            !is_control_socket_method(method),
+            "{method} must never be exposed on CONTROL_SOCKET_METHODS"
+        );
+    }
+
+    // Disconnected backend rejects all three as UNAVAILABLE.
+    let mut idle = LinuxBackend::new();
+    for method in ["rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose"] {
+        assert_eq!(
+            idle.command(json!({"method": method}))["status"],
+            "UNAVAILABLE",
+            "{method} must fail closed when disconnected"
+        );
+    }
+
+    let out_file = std::env::temp_dir().join(format!(
+        "watch-quickwins-cmd-{}.txt",
+        std::process::id()
+    ));
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > \"{}\"", out_file.display()),
+    ]));
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let wrong_uuid = "33333333-3333-4333-8333-333333333333";
+
+    // Ready without transport_epoch -> UNAVAILABLE.
+    for method in ["rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose"] {
+        assert_eq!(
+            backend.command(json!({"method": method}))["status"],
+            "UNAVAILABLE"
+        );
+    }
+
+    backend.state.lock().unwrap().transport_epoch = Some(epoch.into());
+
+    // Mismatched optional pairId / epoch -> REJECTED without writing stdin.
+    assert_eq!(
+        backend.command(json!({"method":"rebootWatch","pairId":wrong_uuid,"epoch":epoch}))["status"],
+        "REJECTED"
+    );
+    assert_eq!(
+        backend.command(json!({"method":"listWatchSysdiagnose","pairId":pair,"epoch":wrong_uuid}))["status"],
+        "REJECTED"
+    );
+    assert_eq!(
+        backend.command(json!({"method":"collectWatchSysdiagnose","pairId":123}))["status"],
+        "REJECTED"
+    );
+
+    // Happy paths: both without optional pairId/epoch and with matching pairId/epoch.
+    let reboot = backend.command(json!({"method":"rebootWatch","pairId":pair,"epoch":epoch}));
+    assert_eq!(reboot["status"], "QUEUED");
+    let reboot_id = reboot["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&reboot_id) && reboot_id == reboot_id.to_ascii_lowercase());
+
+    let list = backend.command(json!({"method":"listWatchSysdiagnose"}));
+    assert_eq!(list["status"], "QUEUED");
+    let list_id = list["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&list_id) && list_id == list_id.to_ascii_lowercase());
+
+    let collect = backend.command(json!({"method":"collectWatchSysdiagnose","pairId":pair,"epoch":epoch}));
+    assert_eq!(collect["status"], "QUEUED");
+    let collect_id = collect["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&collect_id) && collect_id == collect_id.to_ascii_lowercase());
+
+    backend.input = None;
+    let _ = crate::worker::finish_child(
+        &mut backend.child.take().unwrap(),
+        Duration::from_secs(2),
+    );
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    let _ = std::fs::remove_file(&out_file);
+
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{reboot_id}:REBOOT_WATCH\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{list_id}:REQUEST_DIAGNOSTIC_ARCHIVES\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{collect_id}:COLLECT_WATCH_DIAGNOSTIC\n"
+    )));
 }
