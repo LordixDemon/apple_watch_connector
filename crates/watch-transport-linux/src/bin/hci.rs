@@ -137,9 +137,23 @@ mod diagnostics {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn valid_packet(packet: &[u8], outgoing: bool) -> bool {
+    match packet.first() {
+        Some(1) if outgoing => packet.len() >= 4 && packet.len() == 4 + packet[3] as usize,
+        Some(2) => {
+            packet.len() >= 5
+                && packet.len() == 5 + u16::from_le_bytes([packet[3], packet[4]]) as usize
+        }
+        Some(4) if !outgoing => packet.len() >= 3 && packet.len() == 3 + packet[2] as usize,
+        _ => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::diagnostics::Trace;
+    use super::valid_packet;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
@@ -150,17 +164,6 @@ mod platform {
         channel: u16,
     }
 
-    fn valid_packet(packet: &[u8], outgoing: bool) -> bool {
-        match packet.first() {
-            Some(1) if outgoing => packet.len() >= 4 && packet.len() == 4 + packet[3] as usize,
-            Some(2) => {
-                packet.len() >= 5
-                    && packet.len() == 5 + u16::from_le_bytes([packet[3], packet[4]]) as usize
-            }
-            Some(4) if !outgoing => packet.len() >= 3 && packet.len() == 3 + packet[2] as usize,
-            _ => false,
-        }
-    }
     fn unbuffered_input(fd: i32) -> io::Result<std::fs::File> {
         // The duplicate is owned here; closing it never closes the caller's fd.
         let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
@@ -304,16 +307,6 @@ mod platform {
             input.read_exact(&mut second).unwrap();
             assert_eq!(first, second);
         }
-        #[test]
-        fn packet_boundary_rejects_truncation_and_wrong_direction() {
-            assert!(valid_packet(&[1, 3, 12, 0], true));
-            assert!(!valid_packet(&[1, 3, 12, 0], false));
-            assert!(valid_packet(&[2, 1, 0, 2, 0, 0xaa, 0xbb], true));
-            assert!(!valid_packet(&[2, 1, 0, 2, 0, 0xaa], true));
-            assert!(valid_packet(&[4, 14, 1, 0], false));
-            assert!(!valid_packet(&[4, 14, 1, 0], true));
-            assert!(!valid_packet(&[], true));
-        }
     }
 }
 
@@ -327,5 +320,21 @@ fn main() {
     {
         eprintln!("HCI user channel requires Linux");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use super::valid_packet;
+
+    #[test]
+    fn packet_boundary_rejects_truncation_and_wrong_direction() {
+        assert!(valid_packet(&[1, 3, 12, 0], true));
+        assert!(!valid_packet(&[1, 3, 12, 0], false));
+        assert!(valid_packet(&[2, 1, 0, 2, 0, 0xaa, 0xbb], true));
+        assert!(!valid_packet(&[2, 1, 0, 2, 0, 0xaa], true));
+        assert!(valid_packet(&[4, 14, 1, 0], false));
+        assert!(!valid_packet(&[4, 14, 1, 0], true));
+        assert!(!valid_packet(&[], true));
     }
 }

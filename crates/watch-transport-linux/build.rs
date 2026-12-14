@@ -6,12 +6,12 @@ fn main() {
     let head = git_dir.join("HEAD");
     if head.is_file() {
         println!("cargo:rerun-if-changed={}", head.display());
-        if let Ok(contents) = std::fs::read_to_string(&head) {
-            if let Some(reference) = contents.trim().strip_prefix("ref: ") {
-                let ref_path = git_dir.join(reference);
-                if ref_path.is_file() {
-                    println!("cargo:rerun-if-changed={}", ref_path.display());
-                }
+        if let Ok(contents) = std::fs::read_to_string(&head)
+            && let Some(reference) = contents.trim().strip_prefix("ref: ")
+        {
+            let ref_path = git_dir.join(reference);
+            if ref_path.is_file() {
+                println!("cargo:rerun-if-changed={}", ref_path.display());
             }
         }
     }

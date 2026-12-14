@@ -606,20 +606,69 @@ mod tests {
 
     #[test]
     fn slow_operation_is_cancelled_without_waiting_for_its_completion() {
+        use std::sync::{Condvar, atomic::AtomicBool};
+
+        struct GateState {
+            started: bool,
+            released: bool,
+        }
+        struct ReleaseGate(Arc<(Mutex<GateState>, Condvar)>);
+        impl Drop for ReleaseGate {
+            fn drop(&mut self) {
+                let (lock, cvar) = &*self.0;
+                if let Ok(mut state) = lock.lock() {
+                    state.released = true;
+                    cvar.notify_all();
+                }
+            }
+        }
+
         let generation = Arc::new(AtomicU64::new(1));
-        let operation = IAsyncOperation::<u32>::spawn(|| {
-            std::thread::sleep(Duration::from_millis(500));
+        let gate = Arc::new((
+            Mutex::new(GateState {
+                started: false,
+                released: false,
+            }),
+            Condvar::new(),
+        ));
+        let completed = Arc::new(AtomicBool::new(false));
+        let op_gate = gate.clone();
+        let op_completed = completed.clone();
+        let operation = IAsyncOperation::<u32>::spawn(move || {
+            let (lock, cvar) = &*op_gate;
+            let mut state = lock.lock().unwrap();
+            state.started = true;
+            cvar.notify_all();
+            let _ = cvar.wait_timeout_while(state, Duration::from_secs(2), |s| !s.released);
+            op_completed.store(true, Ordering::SeqCst);
             Ok(7)
         });
+        let release = ReleaseGate(gate.clone());
+        {
+            let (lock, cvar) = &*gate;
+            let state = lock.lock().unwrap();
+            let (state, _) = cvar
+                .wait_timeout_while(state, Duration::from_secs(2), |s| !s.started)
+                .unwrap();
+            assert!(state.started, "background operation did not start in time");
+        }
         let cancel = generation.clone();
         let cancellation = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(10));
             cancel.store(2, Ordering::SeqCst);
         });
-        let started = Instant::now();
-        let result = wait(operation, &generation, 1, started + Duration::from_secs(2));
+        let result = wait(
+            operation,
+            &generation,
+            1,
+            Instant::now() + Duration::from_secs(2),
+        );
         cancellation.join().unwrap();
         assert_eq!(result.unwrap_err().code(), HRESULT(0x80004004u32 as i32));
-        assert!(started.elapsed() < Duration::from_millis(400));
+        assert!(
+            !completed.load(Ordering::SeqCst),
+            "wait() returned only after the background operation finished"
+        );
+        drop(release);
     }
 }

@@ -109,9 +109,7 @@ def main():
             parser.error("embed-windows requires --lib-dir")
         embed_windows(args.lib_dir, args.rust_target)
     elif args.target == "core":
-        # Linux worker/adapter tests require Linux processes and file semantics.
-        host_tests = () if platform.system() == "Linux" else ("--exclude", "watch-transport-linux")
-        run("cargo", "test", "--workspace", "--locked", *host_tests)
+        run("cargo", "test", "--workspace", "--locked")
         run("cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings")
     elif args.target == "android":
         env = dict(os.environ)

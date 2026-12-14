@@ -2,8 +2,8 @@ package dev.applewatchandroid.bridge;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
-import java.util.Comparator;
+
+import static dev.applewatchandroid.bridge.DesktopTestSupport.*;
 
 /** Standalone regression tests for LinuxBulletinCli argument parsing and payload construction. */
 public final class LinuxBulletinCliTest {
@@ -54,8 +54,9 @@ public final class LinuxBulletinCliTest {
                 BridgeBase64.decode(sub.payloadBase64(), BridgeBase64.NO_WRAP));
         assertTrue(decodedSub.bulletin.includesSound && decodedSub.shouldPlayLightsAndSirens);
 
-        mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{"send"}));
-        mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{"send", "--unknown"}));
+        assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{"send"}));
+        assertThrows(IllegalArgumentException.class,
+                () -> LinuxBulletinCli.parseAndPrepare(new String[]{"send", "--unknown"}));
     }
 
     private static void testRemoveLegacyAndSubcommand() throws Exception {
@@ -85,7 +86,7 @@ public final class LinuxBulletinCliTest {
         assertEquals("bul-789", rm3.publisherBulletinId);
         assertEquals("com.apple.MobileSMS", rm3.sectionId);
 
-        mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{"remove"}));
+        assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{"remove"}));
     }
 
     private static void testStatusAndHelp() throws Exception {
@@ -99,7 +100,7 @@ public final class LinuxBulletinCliTest {
 
         assertTrue(LinuxBulletinCli.parseAndPrepare(new String[]{"--help"}).help());
         assertTrue(LinuxBulletinCli.parseAndPrepare(new String[]{"help"}).help());
-        mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{}));
+        assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{}));
     }
 
     private static void testSectionInfoWithAndWithoutIcons() throws Exception {
@@ -122,7 +123,7 @@ public final class LinuxBulletinCliTest {
                     BridgeBase64.decode(plain.payloadBase64(), BridgeBase64.NO_WRAP));
             assertEquals("com.example.app", decodedPlain.sectionInfo().sectionId());
             assertEquals("Example App", decodedPlain.sectionInfo().displayName());
-            assertTrue(!decodedPlain.sectionInfo().allowsNotifications());
+            assertFalse(decodedPlain.sectionInfo().allowsNotifications());
             assertTrue(decodedPlain.sectionInfo().iconsStripped());
             assertEquals(Integer.valueOf(BulletinDistributorCodec.GROUPING_BY_APP),
                     decodedPlain.sectionInfo().groupingSetting());
@@ -142,11 +143,11 @@ public final class LinuxBulletinCliTest {
                     BridgeBase64.decode(ultra.payloadBase64(), BridgeBase64.NO_WRAP));
             assertNotNull(decodedUltra.sectionInfo().icon());
             var variants = decodedUltra.sectionInfo().icon().variants();
-            assertEquals(Integer.valueOf(2), Integer.valueOf(variants.size()));
-            assertEquals(Integer.valueOf(30), Integer.valueOf(variants.get(0).format()));
-            assertEquals(Integer.valueOf(28), Integer.valueOf(variants.get(1).format()));
+            assertEquals(2, variants.size());
+            assertEquals(30, variants.get(0).format());
+            assertEquals(28, variants.get(1).format());
             assertTrue(!variants.get(0).precomposed() && !variants.get(1).precomposed());
-            assertTrue(Arrays.equals(MINIMAL_PNG, variants.get(0).imageData()));
+            assertArrayEquals(MINIMAL_PNG, variants.get(0).imageData());
 
             // With 45/46mm profile (formats 23 & 21)
             var large = LinuxBulletinCli.parseAndPrepare(new String[]{
@@ -159,8 +160,8 @@ public final class LinuxBulletinCliTest {
             var decodedLarge = BulletinDistributorCodec.SetSectionInfoRequest.decodeExact(
                     BridgeBase64.decode(large.payloadBase64(), BridgeBase64.NO_WRAP));
             var largeVariants = decodedLarge.sectionInfo().icon().variants();
-            assertEquals(Integer.valueOf(23), Integer.valueOf(largeVariants.get(0).format()));
-            assertEquals(Integer.valueOf(21), Integer.valueOf(largeVariants.get(1).format()));
+            assertEquals(23, largeVariants.get(0).format());
+            assertEquals(21, largeVariants.get(1).format());
 
             // Reject invalid PNG magic, oversized PNG, missing required flags, conflicting --icons-stripped
             Path badPng = tmp.resolve("bad.png");
@@ -170,29 +171,27 @@ public final class LinuxBulletinCliTest {
             System.arraycopy(MINIMAL_PNG, 0, huge, 0, MINIMAL_PNG.length);
             Files.write(hugePng, huge);
 
-            mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{
+            assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{
                     "section-info", "--section", "com.a"
             }));
-            mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{
+            assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{
                     "section-info", "--section", "com.a", "--display-name", "A",
                     "--icon-png", validPng.toString(), "--icons-stripped"
             }));
-            mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{
+            assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{
                     "section-info", "--section", "com.a", "--display-name", "A",
                     "--icon-png", badPng.toString()
             }));
-            mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{
+            assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{
                     "section-info", "--section", "com.a", "--display-name", "A",
                     "--icon-png", hugePng.toString()
             }));
-            mustThrow(() -> LinuxBulletinCli.parseAndPrepare(new String[]{
+            assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(new String[]{
                     "section-info", "--section", "com.a", "--display-name", "A",
                     "--icon-png", tmp.resolve("missing.png").toString()
             }));
         } finally {
-            try (var paths = Files.walk(tmp)) {
-                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
-            }
+            deleteRecursively(tmp);
         }
     }
 
@@ -216,8 +215,7 @@ public final class LinuxBulletinCliTest {
         assertEquals(Integer.valueOf(20), alert.protobufType());
         var decodedAlert = BulletinDistributorCodec.SetNotificationsAlertLevelRequest.decodeExact(
                 BridgeBase64.decode(alert.payloadBase64(), BridgeBase64.NO_WRAP));
-        assertEquals(Integer.valueOf(BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER),
-                Integer.valueOf(decodedAlert.level()));
+        assertEquals(BulletinDistributorCodec.ALERT_LEVEL_NOTIFICATION_CENTER, decodedAlert.level());
         assertEquals("com.whatsapp", decodedAlert.sectionId());
         assertTrue(decodedAlert.mirror());
 
@@ -228,8 +226,7 @@ public final class LinuxBulletinCliTest {
         assertEquals(Integer.valueOf(21), grouping.protobufType());
         var decodedGrouping = BulletinDistributorCodec.SetNotificationsGroupingRequest.decodeExact(
                 BridgeBase64.decode(grouping.payloadBase64(), BridgeBase64.NO_WRAP));
-        assertEquals(Integer.valueOf(BulletinDistributorCodec.GROUPING_BY_APP),
-                Integer.valueOf(decodedGrouping.grouping()));
+        assertEquals(BulletinDistributorCodec.GROUPING_BY_APP, decodedGrouping.grouping());
         assertEquals("com.whatsapp", decodedGrouping.sectionId());
 
         // Type 22: --sound
@@ -239,8 +236,7 @@ public final class LinuxBulletinCliTest {
         assertEquals(Integer.valueOf(22), sound.protobufType());
         var decodedSound = BulletinDistributorCodec.SetNotificationsSoundRequest.decodeExact(
                 BridgeBase64.decode(sound.payloadBase64(), BridgeBase64.NO_WRAP));
-        assertEquals(Integer.valueOf(BulletinDistributorCodec.SOUND_OFF),
-                Integer.valueOf(decodedSound.sound()));
+        assertEquals(BulletinDistributorCodec.SOUND_OFF, decodedSound.sound());
         assertEquals("com.whatsapp", decodedSound.sectionId());
 
         // Type 23: --critical-alert
@@ -250,8 +246,7 @@ public final class LinuxBulletinCliTest {
         assertEquals(Integer.valueOf(23), critical.protobufType());
         var decodedCritical = BulletinDistributorCodec.SetNotificationsCriticalAlertRequest.decodeExact(
                 BridgeBase64.decode(critical.payloadBase64(), BridgeBase64.NO_WRAP));
-        assertEquals(Integer.valueOf(BulletinDistributorCodec.CRITICAL_ALERT_ON),
-                Integer.valueOf(decodedCritical.criticalAlertSetting()));
+        assertEquals(BulletinDistributorCodec.CRITICAL_ALERT_ON, decodedCritical.criticalAlertSetting());
         assertEquals("com.med.alert", decodedCritical.sectionId());
 
         // Reject invalid combinations
@@ -265,34 +260,7 @@ public final class LinuxBulletinCliTest {
                 {"settings", "--section", "com.whatsapp", "--sound", "loud"},
                 {"settings", "--section", "com.whatsapp", "--critical-alert", "9"},
         }) {
-            mustThrow(() -> LinuxBulletinCli.parseAndPrepare(invalid));
-        }
-    }
-
-    private interface Action { void run() throws Exception; }
-
-    private static void mustThrow(Action action) {
-        try {
-            action.run();
-        } catch (IllegalArgumentException expected) {
-            return;
-        } catch (Exception other) {
-            throw new AssertionError("Unexpected exception type: " + other, other);
-        }
-        throw new AssertionError("Expected IllegalArgumentException");
-    }
-
-    private static void assertTrue(boolean condition) {
-        if (!condition) throw new AssertionError("Assertion failed");
-    }
-
-    private static void assertNotNull(Object value) {
-        if (value == null) throw new AssertionError("Expected non-null");
-    }
-
-    private static void assertEquals(Object expected, Object actual) {
-        if (!java.util.Objects.equals(expected, actual)) {
-            throw new AssertionError("Expected " + expected + " but got " + actual);
+            assertThrows(IllegalArgumentException.class, () -> LinuxBulletinCli.parseAndPrepare(invalid));
         }
     }
 }

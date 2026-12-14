@@ -1,9 +1,9 @@
 package dev.applewatchandroid.bridge;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
+
+import static dev.applewatchandroid.bridge.DesktopTestSupport.*;
 
 /** Standalone regression tests for desktop application event projection. */
 public final class DesktopApplicationEventProjectorTest {
@@ -17,7 +17,7 @@ public final class DesktopApplicationEventProjectorTest {
         System.out.println("Desktop application event projector: PASS");
     }
 
-    private static void testAboutProjectionAndSentinel() throws IOException {
+    private static void testAboutProjectionAndSentinel() {
         DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
         byte[] aboutPayload = encodeAbout(123456789L, 4L, 1L, 12L, 82L, true, 512L, 128L);
         String encoded = encodeFrame(
@@ -26,22 +26,17 @@ public final class DesktopApplicationEventProjectorTest {
                 true,
                 aboutPayload);
         DesktopApplicationEventProjector.Result result = projector.project(encoded, 1_750_000_000_123L);
-        if (result.wireLines().size() != 1) {
-            throw new AssertionError("Expected 1 ABOUT wire line");
-        }
+        assertEquals(1, result.wireLines().size(), "Expected 1 ABOUT wire line");
         String wire = result.wireLines().get(0);
-        if (!wire.startsWith("DESKTOP_ABOUT_V1:{")
-                || !wire.contains("\"observedAt\":1750000000123")
-                || !wire.contains("\"batteryLevel\":82")
-                || !wire.contains("\"isCharging\":true")
-                || !wire.contains("\"chargingObserved\":true")
-                || !wire.contains("\"availableStorageBytes\":123456789")
-                || !wire.contains("\"numberOfApps\":4")) {
-            throw new AssertionError("Unexpected ABOUT JSON: " + wire);
-        }
-        if (result.logSummary().contains(encoded)) {
-            throw new AssertionError("Raw base64 leaked into log summary");
-        }
+        assertTrue(wire.startsWith("DESKTOP_ABOUT_V1:{")
+                && wire.contains("\"observedAt\":1750000000123")
+                && wire.contains("\"batteryLevel\":82")
+                && wire.contains("\"isCharging\":true")
+                && wire.contains("\"chargingObserved\":true")
+                && wire.contains("\"availableStorageBytes\":123456789")
+                && wire.contains("\"numberOfApps\":4"),
+                "Unexpected ABOUT JSON: " + wire);
+        assertNotContains(result.logSummary(), encoded, "Raw base64 leaked into log summary");
 
         // Exact MobileGestalt sentinel 101 must map to null batteryLevel.
         String sentinelEncoded = encodeFrame(
@@ -51,9 +46,8 @@ public final class DesktopApplicationEventProjectorTest {
                 encodeAbout(999L, 0L, 0L, 0L, 101L, false, null, null));
         DesktopApplicationEventProjector.Result sentinelResult = projector.project(sentinelEncoded, 1_750_000_000_999L);
         String sentinelWire = sentinelResult.wireLines().get(0);
-        if (!sentinelWire.contains("\"batteryLevel\":null") || !sentinelWire.contains("\"isCharging\":false")) {
-            throw new AssertionError("Expected null batteryLevel for sentinel 101: " + sentinelWire);
-        }
+        assertTrue(sentinelWire.contains("\"batteryLevel\":null") && sentinelWire.contains("\"isCharging\":false"),
+                "Expected null batteryLevel for sentinel 101: " + sentinelWire);
     }
 
     private static void testWatchSettingsProjectionIncludingNotificationSettings() {
@@ -64,19 +58,14 @@ public final class DesktopApplicationEventProjectorTest {
                 now);
         String encoded = encodeFrame(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, false, payload);
         DesktopApplicationEventProjector.Result result = projector.project(encoded, now);
-        if (result.wireLines().size() != 1) {
-            throw new AssertionError("Expected 1 settings wire line");
-        }
+        assertEquals(1, result.wireLines().size(), "Expected 1 settings wire line");
         String wire = result.wireLines().get(0);
-        if (!wire.startsWith("DESKTOP_WATCH_SETTINGS_V1:{")
-                || !wire.contains("\"RIGHT_WRIST\":{\"value\":true,\"observedAt\":" + now + "}")) {
-            throw new AssertionError("Unexpected watch settings JSON: " + wire);
-        }
+        assertTrue(wire.startsWith("DESKTOP_WATCH_SETTINGS_V1:{")
+                && wire.contains("\"RIGHT_WRIST\":{\"value\":true,\"observedAt\":" + now + "}"),
+                "Unexpected watch settings JSON: " + wire);
         // Stale or duplicate report should not re-emit wire line.
         DesktopApplicationEventProjector.Result duplicate = projector.project(encoded, now);
-        if (!duplicate.wireLines().isEmpty()) {
-            throw new AssertionError("Expected duplicate setting observation to emit no wire lines");
-        }
+        assertTrue(duplicate.wireLines().isEmpty(), "Expected duplicate setting observation to emit no wire lines");
         // All 4 Watch notification settings must project cleanly too.
         for (WatchSettingsCodec.Setting setting : new WatchSettingsCodec.Setting[]{
                 WatchSettingsCodec.Setting.NOTIFICATION_INDICATOR,
@@ -86,16 +75,13 @@ public final class DesktopApplicationEventProjectorTest {
             byte[] notifPayload = WatchSettingsCodec.encode(new WatchSettingsCodec.Change(setting, false), now + 500L);
             String notifEncoded = encodeFrame(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, false, notifPayload);
             DesktopApplicationEventProjector.Result notifResult = projector.project(notifEncoded, now + 500L);
-            if (notifResult.wireLines().size() != 1
-                    || !notifResult.wireLines().get(0).contains("\"" + setting.name() + "\":{\"value\":false")) {
-                throw new AssertionError("Watch notification setting did not project: " + setting);
-            }
+            assertTrue(notifResult.wireLines().size() == 1
+                    && notifResult.wireLines().get(0).contains("\"" + setting.name() + "\":{\"value\":false"),
+                    "Watch notification setting did not project: " + setting);
         }
         projector.reset();
         DesktopApplicationEventProjector.Result afterReset = projector.project(encoded, now + 1000L);
-        if (afterReset.wireLines().size() != 1) {
-            throw new AssertionError("Expected setting observation after reset to emit wire line");
-        }
+        assertEquals(1, afterReset.wireLines().size(), "Expected setting observation after reset to emit wire line");
     }
 
     private static void testWatchSettingsProjectionTypedValuesAndPairedSyncTopic() {
@@ -107,63 +93,61 @@ public final class DesktopApplicationEventProjectorTest {
                 new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.RETURN_TO_CLOCK, -1L), now);
         var negRes = projector.project(
                 encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, negIntPayload), now);
-        if (negRes.wireLines().size() != 1
-                || !negRes.wireLines().get(0).contains("\"RETURN_TO_CLOCK\":{\"value\":-1,\"observedAt\":" + now + "}")) {
-            throw new AssertionError("Negative integer on PAIRED_SYNC_SERVICE did not project: " + negRes.wireLines());
-        }
+        assertTrue(negRes.wireLines().size() == 1
+                && negRes.wireLines().get(0).contains("\"RETURN_TO_CLOCK\":{\"value\":-1,\"observedAt\":" + now + "}"),
+                "Negative integer on PAIRED_SYNC_SERVICE did not project: " + negRes.wireLines());
 
         // 2) Float (0.75f and 0.6f) on PAIRED_SYNC_SERVICE
         byte[] floatPayload = WatchSettingsCodec.encode(
                 new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.TAPTIC_TIME_SPEED, 0.75f), now + 100L);
         var floatRes = projector.project(
                 encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, floatPayload), now + 100L);
-        if (floatRes.wireLines().size() != 1
-                || !floatRes.wireLines().get(0).contains("\"TAPTIC_TIME_SPEED\":{\"value\":0.75,\"observedAt\":" + (now + 100L) + "}")) {
-            throw new AssertionError("Float setting did not project cleanly: " + floatRes.wireLines());
-        }
+        assertTrue(floatRes.wireLines().size() == 1
+                && floatRes.wireLines().get(0).contains("\"TAPTIC_TIME_SPEED\":{\"value\":0.75,\"observedAt\":" + (now + 100L) + "}"),
+                "Float setting did not project cleanly: " + floatRes.wireLines());
 
         byte[] balancePayload = WatchSettingsCodec.encode(
                 new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.AUDIO_BALANCE, 0.6f), now + 150L);
         var balanceRes = projector.project(
                 encodeFrame(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, false, balancePayload), now + 150L);
-        if (balanceRes.wireLines().size() != 1
-                || !balanceRes.wireLines().get(0).contains("\"AUDIO_BALANCE\":{\"value\":0.6,\"observedAt\":" + (now + 150L) + "}")) {
-            throw new AssertionError("Non-dyadic float did not project cleanly: " + balanceRes.wireLines());
-        }
+        assertTrue(balanceRes.wireLines().size() == 1
+                && balanceRes.wireLines().get(0).contains("\"AUDIO_BALANCE\":{\"value\":0.6,\"observedAt\":" + (now + 150L) + "}"),
+                "Non-dyadic float did not project cleanly: " + balanceRes.wireLines());
 
         // 3) String (must be JSON-quoted!) and multi-key MEASUREMENT_SYSTEM ("UK")
         byte[] textPayload = WatchSettingsCodec.encode(
                 new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.TEXT_SIZE, "UICTContentSizeCategoryXL"), now + 200L);
         var textRes = projector.project(
                 encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, textPayload), now + 200L);
-        if (textRes.wireLines().size() != 1
-                || !textRes.wireLines().get(0).contains("\"TEXT_SIZE\":{\"value\":\"UICTContentSizeCategoryXL\",\"observedAt\":" + (now + 200L) + "}")
-                || textRes.logSummary().contains("UICTContentSizeCategoryXL")) {
-            throw new AssertionError("String setting did not project properly or leaked in log: " + textRes);
-        }
+        assertTrue(textRes.wireLines().size() == 1
+                && textRes.wireLines().get(0).contains("\"TEXT_SIZE\":{\"value\":\"UICTContentSizeCategoryXL\",\"observedAt\":" + (now + 200L) + "}")
+                && !textRes.logSummary().contains("UICTContentSizeCategoryXL"),
+                "String setting did not project properly or leaked in log: " + textRes);
 
         byte[] ukPayload = WatchSettingsCodec.encode(
                 new WatchSettingsCodec.Change(WatchSettingsCodec.Setting.MEASUREMENT_SYSTEM, "UK"), now + 300L);
         var ukRes = projector.project(
                 encodeFrame(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, 0, false, ukPayload), now + 300L);
-        if (ukRes.wireLines().size() != 1
-                || !ukRes.wireLines().get(0).contains("\"MEASUREMENT_SYSTEM\":{\"value\":\"UK\",\"observedAt\":" + (now + 300L) + "}")) {
-            throw new AssertionError("MEASUREMENT_SYSTEM UK did not project properly: " + ukRes.wireLines());
-        }
+        assertTrue(ukRes.wireLines().size() == 1
+                && ukRes.wireLines().get(0).contains("\"MEASUREMENT_SYSTEM\":{\"value\":\"UK\",\"observedAt\":" + (now + 300L) + "}"),
+                "MEASUREMENT_SYSTEM UK did not project properly: " + ukRes.wireLines());
 
         // 4) Tombstone deletion must serialize as JSON null.
         double refTs = (now + 400L) / 1000.0 - WatchSettingsCodec.APPLE_EPOCH_UNIX_SECONDS;
         var removedKey = new PairedSyncCodec.UserDefaultsKey("UIPreferredContentSizeCategoryName", null, true, refTs);
         var removedMsg = new PairedSyncCodec.UserDefaultsMessage(refTs, "com.apple.UIKit", List.of(removedKey), false);
         byte[] removedPayload;
-        try { removedPayload = PairedSyncCodec.encode(removedMsg); }
-        finally { removedKey.destroy(); removedMsg.destroy(); }
+        try {
+            removedPayload = PairedSyncCodec.encode(removedMsg);
+        } finally {
+            removedKey.destroy();
+            removedMsg.destroy();
+        }
         var removedRes = projector.project(
                 encodeFrame(IdsApplicationRoute.PAIRED_SYNC_SERVICE, 0, false, removedPayload), now + 400L);
-        if (removedRes.wireLines().size() != 1
-                || !removedRes.wireLines().get(0).contains("\"TEXT_SIZE\":{\"value\":null,\"observedAt\":" + (now + 400L) + "}")) {
-            throw new AssertionError("Tombstone did not serialize as null: " + removedRes.wireLines());
-        }
+        assertTrue(removedRes.wireLines().size() == 1
+                && removedRes.wireLines().get(0).contains("\"TEXT_SIZE\":{\"value\":null,\"observedAt\":" + (now + 400L) + "}"),
+                "Tombstone did not serialize as null: " + removedRes.wireLines());
     }
 
     private static void testInboundBulletinActionProjectionsAndZeroPiiLeakage() {
@@ -197,11 +181,9 @@ public final class DesktopApplicationEventProjectorTest {
                 t0 + 1000L);
         assertActionResult(replyRes, "REPLY", "com.whatsapp",
                 "REPLIED_FROM_WATCH", "watch_reply", List.of(secretReplyText, pubUuid, recUuid, "com.whatsapp.reply.0"));
-        if (!replyRes.wireLines().get(0).contains("\"hasReplyText\":true")
-                || replyRes.wireLines().get(0).contains(secretReplyText)) {
-            throw new AssertionError("REPLY wire event leaked reply text or omitted hasReplyText: "
-                    + replyRes.wireLines().get(0));
-        }
+        assertTrue(replyRes.wireLines().get(0).contains("\"hasReplyText\":true")
+                && !replyRes.wireLines().get(0).contains(secretReplyText),
+                "REPLY wire event leaked reply text or omitted hasReplyText: " + replyRes.wireLines().get(0));
 
         // 3) ACTION (supplementary non-reply button)
         byte[] actionWire = BulletinDistributorCodec.packWithTrailer(
@@ -258,12 +240,11 @@ public final class DesktopApplicationEventProjectorTest {
                 t0 + 6000L);
         assertActionResult(lightsPlayedRes, "LIGHTS_OBSERVED", "com.whatsapp",
                 "LIGHTS_PLAYED", "lights_played", List.of(pubUuid, replyTokenUuid));
-        if (!lightsPlayedRes.wireLines().get(0).contains("\"didPlay\":true")
-                || lightsPlayedRes.wireLines().get(0).contains(replyTokenUuid)
-                || projector.lastLightsObservedMs() != t0 + 6000L
-                || !Boolean.TRUE.equals(projector.lastLightsPlayed())) {
-            throw new AssertionError("LIGHTS_OBSERVED(true) state mismatch");
-        }
+        assertTrue(lightsPlayedRes.wireLines().get(0).contains("\"didPlay\":true")
+                && !lightsPlayedRes.wireLines().get(0).contains(replyTokenUuid)
+                && projector.lastLightsObservedMs() == t0 + 6000L
+                && Boolean.TRUE.equals(projector.lastLightsPlayed()),
+                "LIGHTS_OBSERVED(true) state mismatch");
 
         byte[] lightsSuppressedWire = BulletinDistributorCodec.packWithTrailer(
                 encodeDidPlayLights(false, pubUuid, "com.whatsapp", replyTokenUuid),
@@ -274,11 +255,10 @@ public final class DesktopApplicationEventProjectorTest {
                 t0 + 7000L);
         assertActionResult(lightsSuppressedRes, "LIGHTS_OBSERVED", "com.whatsapp",
                 "LIGHTS_SUPPRESSED", "lights_suppressed", List.of(pubUuid, replyTokenUuid));
-        if (!lightsSuppressedRes.wireLines().get(0).contains("\"didPlay\":false")
-                || projector.lastLightsObservedMs() != t0 + 7000L
-                || !Boolean.FALSE.equals(projector.lastLightsPlayed())) {
-            throw new AssertionError("LIGHTS_OBSERVED(false) state mismatch");
-        }
+        assertTrue(lightsSuppressedRes.wireLines().get(0).contains("\"didPlay\":false")
+                && projector.lastLightsObservedMs() == t0 + 7000L
+                && Boolean.FALSE.equals(projector.lastLightsPlayed()),
+                "LIGHTS_OBSERVED(false) state mismatch");
 
         // 8) Non-package / UUID sectionId must be sanitized to "unknown" everywhere!
         String rawUuidSection = "99999999-8888-4777-8666-555555555555";
@@ -292,10 +272,8 @@ public final class DesktopApplicationEventProjectorTest {
         assertActionResult(unsafeSectionRes, "DISMISS", "unknown",
                 "DISMISSED_FROM_WATCH", "watch_dismiss", List.of(pubUuid, recUuid, rawUuidSection));
 
-        if (projector.notificationDiagnosticsSnapshot().size() != 9) {
-            throw new AssertionError("Expected 9 diagnostic entries, got "
-                    + projector.notificationDiagnosticsSnapshot().size());
-        }
+        assertEquals(9, projector.notificationDiagnosticsSnapshot().size(),
+                "Expected 9 diagnostic entries, got " + projector.notificationDiagnosticsSnapshot().size());
 
         // Missing trailer must fail closed without adding diagnostics.
         byte[] missingTrailer = new BulletinDistributorCodec.DismissActionRequest(pubUuid, recUuid, "com.whatsapp").encode();
@@ -303,20 +281,16 @@ public final class DesktopApplicationEventProjectorTest {
                 encodeFrame(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
                         BulletinDistributorCodec.TYPE_DISMISS_ACTION, false, missingTrailer),
                 t0 + 8000L);
-        if (!badRes.wireLines().isEmpty() || !badRes.logSummary().contains("rejected")) {
-            throw new AssertionError("Missing trailer action should have been rejected");
-        }
-        if (projector.notificationDiagnosticsSnapshot().size() != 9) {
-            throw new AssertionError("Rejected action mutated diagnostics");
-        }
+        assertTrue(badRes.wireLines().isEmpty() && badRes.logSummary().contains("rejected"),
+                "Missing trailer action should have been rejected");
+        assertEquals(9, projector.notificationDiagnosticsSnapshot().size(), "Rejected action mutated diagnostics");
 
         // Reset clears diagnostics and lights telemetry.
         projector.reset();
-        if (!projector.notificationDiagnosticsSnapshot().isEmpty()
-                || projector.lastLightsObservedMs() != 0L
-                || projector.lastLightsPlayed() != null) {
-            throw new AssertionError("reset() did not clear notification diagnostics state");
-        }
+        assertTrue(projector.notificationDiagnosticsSnapshot().isEmpty()
+                && projector.lastLightsObservedMs() == 0L
+                && projector.lastLightsPlayed() == null,
+                "reset() did not clear notification diagnostics state");
     }
 
     private static void testInboundBulletinSettingsProjections() {
@@ -343,10 +317,8 @@ public final class DesktopApplicationEventProjectorTest {
                         BulletinDistributorCodec.TYPE_SET_SECTION_INFO, false, infoWire),
                 t0 + 100L);
         assertSettingsWire(infoRes, "SET_SECTION_INFO", "\"allowsNotifications\":false");
-        if (infoRes.wireLines().get(0).contains("Private App Name")
-                || infoRes.logSummary().contains("Private App Name")) {
-            throw new AssertionError("SET_SECTION_INFO leaked displayName");
-        }
+        assertNotContains(infoRes.wireLines().get(0), "Private App Name", "SET_SECTION_INFO leaked displayName");
+        assertNotContains(infoRes.logSummary(), "Private App Name", "SET_SECTION_INFO leaked displayName");
 
         // 3) REMOVE_SECTION
         byte[] remWire = BulletinDistributorCodec.packWithTrailer(
@@ -412,10 +384,10 @@ public final class DesktopApplicationEventProjectorTest {
                         BulletinDistributorCodec.TYPE_SET_NOTIFICATIONS_GROUPING, false, unsafeSettingsWire),
                 t0 + 650L);
         assertSettingsWire(unsafeSettingsRes, "SET_GROUPING", "\"sectionId\":\"unknown\"");
-        if (unsafeSettingsRes.wireLines().get(0).contains(unsafeSettingsSection)
-                || unsafeSettingsRes.logSummary().contains(unsafeSettingsSection)) {
-            throw new AssertionError("Raw UUID sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
-        }
+        assertNotContains(unsafeSettingsRes.wireLines().get(0), unsafeSettingsSection,
+                "Raw UUID sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
+        assertNotContains(unsafeSettingsRes.logSummary(), unsafeSettingsSection,
+                "Raw UUID sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
 
         String contactSection = "Alice Private Contact";
         byte[] contactSettingsWire = BulletinDistributorCodec.packWithTrailer(
@@ -426,10 +398,10 @@ public final class DesktopApplicationEventProjectorTest {
                         BulletinDistributorCodec.TYPE_REMOVE_SECTION, false, contactSettingsWire),
                 t0 + 675L);
         assertSettingsWire(contactSettingsRes, "REMOVE_SECTION", "\"sectionId\":\"unknown\"");
-        if (contactSettingsRes.wireLines().get(0).contains(contactSection)
-                || contactSettingsRes.logSummary().contains(contactSection)) {
-            throw new AssertionError("Unsanitized non-package sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
-        }
+        assertNotContains(contactSettingsRes.wireLines().get(0), contactSection,
+                "Unsanitized non-package sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
+        assertNotContains(contactSettingsRes.logSummary(), contactSection,
+                "Unsanitized non-package sectionId leaked in DESKTOP_BULLETIN_SETTINGS_V1");
 
         // Missing trailer must fail closed.
         byte[] noTrailer = new BulletinDistributorCodec.RemoveSectionRequest("com.bad").encode();
@@ -437,9 +409,8 @@ public final class DesktopApplicationEventProjectorTest {
                 encodeFrame(IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE,
                         BulletinDistributorCodec.TYPE_REMOVE_SECTION, false, noTrailer),
                 t0 + 700L);
-        if (!bad.wireLines().isEmpty() || !bad.logSummary().contains("rejected")) {
-            throw new AssertionError("Settings event without trailer was not rejected");
-        }
+        assertTrue(bad.wireLines().isEmpty() && bad.logSummary().contains("rejected"),
+                "Settings event without trailer was not rejected");
     }
 
     private static void assertActionResult(
@@ -449,36 +420,26 @@ public final class DesktopApplicationEventProjectorTest {
             String expectedDiagKind,
             String expectedDetailCode,
             List<String> forbiddenEverywhere) {
-        if (res.wireLines().size() != 2) {
-            throw new AssertionError("Expected 2 wire lines for " + expectedKind + ", got " + res.wireLines());
-        }
+        assertEquals(2, res.wireLines().size(),
+                "Expected 2 wire lines for " + expectedKind + ", got " + res.wireLines());
         String actionWire = res.wireLines().get(0);
         String diagWire = res.wireLines().get(1);
-        if (!actionWire.startsWith(DesktopApplicationEventProjector.BULLETIN_ACTION_PREFIX + "{")
-                || !actionWire.contains("\"kind\":\"" + expectedKind + "\"")
-                || !actionWire.contains("\"sectionId\":\"" + expectedSection + "\"")) {
-            throw new AssertionError("Unexpected action wire JSON: " + actionWire);
-        }
+        assertTrue(actionWire.startsWith(DesktopApplicationEventProjector.BULLETIN_ACTION_PREFIX + "{")
+                && actionWire.contains("\"kind\":\"" + expectedKind + "\"")
+                && actionWire.contains("\"sectionId\":\"" + expectedSection + "\""),
+                "Unexpected action wire JSON: " + actionWire);
         for (String forbiddenKey : new String[]{"\"publisherId\"", "\"recordId\"", "\"actionId\""}) {
-            if (actionWire.contains(forbiddenKey)) {
-                throw new AssertionError("Forbidden identifier key " + forbiddenKey + " in action wire JSON: " + actionWire);
-            }
+            assertNotContains(actionWire, forbiddenKey,
+                    "Forbidden identifier key " + forbiddenKey + " in action wire JSON: " + actionWire);
         }
-        if (!diagWire.startsWith(DesktopApplicationEventProjector.NOTIFICATION_DIAGNOSTICS_PREFIX + "{")
-                || !diagWire.contains("\"kind\":\"" + expectedDiagKind + "\"")
-                || !diagWire.contains("\"detailCode\":\"" + expectedDetailCode + "\"")) {
-            throw new AssertionError("Unexpected diagnostics wire JSON: " + diagWire);
-        }
+        assertTrue(diagWire.startsWith(DesktopApplicationEventProjector.NOTIFICATION_DIAGNOSTICS_PREFIX + "{")
+                && diagWire.contains("\"kind\":\"" + expectedDiagKind + "\"")
+                && diagWire.contains("\"detailCode\":\"" + expectedDetailCode + "\""),
+                "Unexpected diagnostics wire JSON: " + diagWire);
         for (String forbidden : forbiddenEverywhere) {
-            if (actionWire.contains(forbidden)) {
-                throw new AssertionError("Forbidden value leaked into action wire line: " + forbidden);
-            }
-            if (res.logSummary().contains(forbidden)) {
-                throw new AssertionError("Forbidden value leaked into logSummary: " + forbidden);
-            }
-            if (diagWire.contains(forbidden)) {
-                throw new AssertionError("Forbidden value leaked into diagnostics wire line: " + forbidden);
-            }
+            assertNotContains(actionWire, forbidden, "Forbidden value leaked into action wire line: " + forbidden);
+            assertNotContains(res.logSummary(), forbidden, "Forbidden value leaked into logSummary: " + forbidden);
+            assertNotContains(diagWire, forbidden, "Forbidden value leaked into diagnostics wire line: " + forbidden);
         }
     }
 
@@ -486,50 +447,35 @@ public final class DesktopApplicationEventProjectorTest {
             DesktopApplicationEventProjector.Result res,
             String expectedKind,
             String expectedFragment) {
-        if (res.wireLines().size() != 1) {
-            throw new AssertionError("Expected 1 wire line for " + expectedKind + ", got " + res.wireLines());
-        }
+        assertEquals(1, res.wireLines().size(),
+                "Expected 1 wire line for " + expectedKind + ", got " + res.wireLines());
         String wire = res.wireLines().get(0);
-        if (!wire.startsWith(DesktopApplicationEventProjector.BULLETIN_SETTINGS_PREFIX + "{")
-                || !wire.contains("\"kind\":\"" + expectedKind + "\"")
-                || !wire.contains(expectedFragment)) {
-            throw new AssertionError("Unexpected settings wire JSON: " + wire);
-        }
-        if (!res.logSummary().contains("DESKTOP BULLETIN SETTINGS RX: kind=" + expectedKind)
-                || !res.logSummary().contains("content/identifiers logged=false.")) {
-            throw new AssertionError("Unexpected settings log summary: " + res.logSummary());
-        }
+        assertTrue(wire.startsWith(DesktopApplicationEventProjector.BULLETIN_SETTINGS_PREFIX + "{")
+                && wire.contains("\"kind\":\"" + expectedKind + "\"")
+                && wire.contains(expectedFragment),
+                "Unexpected settings wire JSON: " + wire);
+        assertTrue(res.logSummary().contains("DESKTOP BULLETIN SETTINGS RX: kind=" + expectedKind)
+                && res.logSummary().contains("content/identifiers logged=false."),
+                "Unexpected settings log summary: " + res.logSummary());
     }
 
     private static byte[] encodeDidPlayLights(boolean didPlay, String pubMatchId, String sectionId, String replyToken) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeVarint(out, 1 << 3);
-        writeVarint(out, didPlay ? 1L : 0L);
-        writeStringField(out, 2, pubMatchId);
-        writeStringField(out, 3, sectionId);
-        writeStringField(out, 5, replyToken);
-        return out.toByteArray();
-    }
-
-    private static void writeStringField(ByteArrayOutputStream out, int field, String value) {
-        if (value == null) return;
-        byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        writeVarint(out, (field << 3) | 2);
-        writeVarint(out, bytes.length);
-        out.write(bytes, 0, bytes.length);
+        return concat(
+                fieldVarint(1, didPlay ? 1L : 0L),
+                fieldString(2, pubMatchId),
+                fieldString(3, sectionId),
+                fieldString(5, replyToken));
     }
 
     private static void testUnrelatedAndMalformedPayloads() {
         DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
         String other = encodeFrame(IdsApplicationRoute.HEALTH_SYNC_SERVICE, 1, false, new byte[]{1, 2, 3});
         DesktopApplicationEventProjector.Result otherResult = projector.project(other, 1_750_000_000_000L);
-        if (!otherResult.wireLines().isEmpty() || !otherResult.logSummary().contains("payload logged=false")) {
-            throw new AssertionError("Unexpected handling of non-projected topic");
-        }
+        assertTrue(otherResult.wireLines().isEmpty() && otherResult.logSummary().contains("payload logged=false"),
+                "Unexpected handling of non-projected topic");
         DesktopApplicationEventProjector.Result bad = projector.project("not-valid-base64!!!", 1_750_000_000_000L);
-        if (!bad.wireLines().isEmpty() || !bad.logSummary().contains("rejected")) {
-            throw new AssertionError("Malformed frame was not safely rejected");
-        }
+        assertTrue(bad.wireLines().isEmpty() && bad.logSummary().contains("rejected"),
+                "Malformed frame was not safely rejected");
     }
 
     private static String encodeFrame(String topic, int type, boolean response, byte[] payload) {
@@ -541,31 +487,15 @@ public final class DesktopApplicationEventProjectorTest {
 
     private static byte[] encodeAbout(
             Long storage, Long apps, Long songs, Long photos,
-            Long battery, Boolean charging, Long purgeable, Long deletable) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        writeVarintField(out, 1, storage);
-        writeVarintField(out, 2, apps);
-        writeVarintField(out, 3, songs);
-        writeVarintField(out, 4, photos);
-        writeVarintField(out, 5, battery);
-        if (charging != null) writeVarintField(out, 6, charging ? 1L : 0L);
-        writeVarintField(out, 7, purgeable);
-        writeVarintField(out, 8, deletable);
-        return out.toByteArray();
-    }
-
-    private static void writeVarintField(ByteArrayOutputStream out, int field, Long value) {
-        if (value == null) return;
-        writeVarint(out, field << 3);
-        writeVarint(out, value);
-    }
-
-    private static void writeVarint(ByteArrayOutputStream out, long value) {
-        long v = value;
-        while ((v & ~0x7FL) != 0L) {
-            out.write((int) ((v & 0x7F) | 0x80));
-            v >>>= 7;
-        }
-        out.write((int) v);
+            Long battery, Boolean charging, Long purgeable, Long deletable) {
+        return concat(
+                fieldVarint(1, storage),
+                fieldVarint(2, apps),
+                fieldVarint(3, songs),
+                fieldVarint(4, photos),
+                fieldVarint(5, battery),
+                charging == null ? new byte[0] : fieldVarint(6, charging ? 1L : 0L),
+                fieldVarint(7, purgeable),
+                fieldVarint(8, deletable));
     }
 }

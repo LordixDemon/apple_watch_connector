@@ -2,16 +2,16 @@ package dev.applewatchandroid.bridge;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+
+import static dev.applewatchandroid.bridge.DesktopTestSupport.*;
 
 /** Standalone tests for shared desktop CLI parsing and owner confirmation flow. */
 public final class DesktopProtocolHostTest {
@@ -24,37 +24,31 @@ public final class DesktopProtocolHostTest {
 
     private static void testParseArgs() {
         DesktopProtocolHost.ParsedArgs pair = DesktopProtocolHost.parseArgs(new String[]{"/bin/hci", "pair"});
-        if (pair.mode() != DesktopProtocolHost.Mode.PAIR || pair.experimentalLegacy() || pair.confirmPairId() != null) {
-            throw new AssertionError("pair parse mismatch");
-        }
+        assertTrue(pair.mode() == DesktopProtocolHost.Mode.PAIR && !pair.experimentalLegacy() && pair.confirmPairId() == null,
+                "pair parse mismatch");
         DesktopProtocolHost.ParsedArgs legacy = DesktopProtocolHost.parseArgs(
                 new String[]{"/bin/hci", "pair", "--experimental-legacy-pairing"});
-        if (legacy.mode() != DesktopProtocolHost.Mode.PAIR || !legacy.experimentalLegacy()
-                || !"4,3,2,1".equals(legacy.strategyPolicy().toCsv())) {
-            throw new AssertionError("legacy pair parse mismatch");
-        }
+        assertTrue(legacy.mode() == DesktopProtocolHost.Mode.PAIR && legacy.experimentalLegacy()
+                && "4,3,2,1".equals(legacy.strategyPolicy().toCsv()),
+                "legacy pair parse mismatch");
         DesktopProtocolHost.ParsedArgs custom = DesktopProtocolHost.parseArgs(
                 new String[]{"/bin/hci", "pair", "--strategies=4,1"});
-        if (custom.mode() != DesktopProtocolHost.Mode.PAIR || !custom.experimentalLegacy()
-                || !"4,1".equals(custom.strategyPolicy().toCsv())) {
-            throw new AssertionError("custom strategies parse mismatch");
-        }
+        assertTrue(custom.mode() == DesktopProtocolHost.Mode.PAIR && custom.experimentalLegacy()
+                && "4,1".equals(custom.strategyPolicy().toCsv()),
+                "custom strategies parse mismatch");
         DesktopProtocolHost.ParsedArgs s4Only = DesktopProtocolHost.parseArgs(
                 new String[]{"/bin/hci", "pair", "--strategies=4"});
-        if (s4Only.mode() != DesktopProtocolHost.Mode.PAIR || s4Only.experimentalLegacy()
-                || !"4".equals(s4Only.strategyPolicy().toCsv())) {
-            throw new AssertionError("s4-only strategies parse mismatch");
-        }
+        assertTrue(s4Only.mode() == DesktopProtocolHost.Mode.PAIR && !s4Only.experimentalLegacy()
+                && "4".equals(s4Only.strategyPolicy().toCsv()),
+                "s4-only strategies parse mismatch");
         DesktopProtocolHost.ParsedArgs resume = DesktopProtocolHost.parseArgs(new String[]{"/bin/hci", "resume"});
-        if (resume.mode() != DesktopProtocolHost.Mode.RESUME || resume.experimentalLegacy()) {
-            throw new AssertionError("resume parse mismatch");
-        }
+        assertTrue(resume.mode() == DesktopProtocolHost.Mode.RESUME && !resume.experimentalLegacy(),
+                "resume parse mismatch");
         String pairId = UUID.randomUUID().toString();
         DesktopProtocolHost.ParsedArgs confirm = DesktopProtocolHost.parseArgs(
                 new String[]{"/bin/hci", "confirm", pairId});
-        if (confirm.mode() != DesktopProtocolHost.Mode.CONFIRM || !pairId.equals(confirm.confirmPairId())) {
-            throw new AssertionError("confirm parse mismatch");
-        }
+        assertTrue(confirm.mode() == DesktopProtocolHost.Mode.CONFIRM && pairId.equals(confirm.confirmPairId()),
+                "confirm parse mismatch");
 
         for (String[] invalid : new String[][]{
                 {},
@@ -69,7 +63,7 @@ public final class DesktopProtocolHostTest {
                 {"/bin/hci", "pair", "--unknown-flag"},
                 {"/bin/hci", "pair", "--experimental-legacy-pairing", "extra"},
         }) {
-            mustThrow(() -> DesktopProtocolHost.parseArgs(invalid));
+            assertThrowsAny(() -> DesktopProtocolHost.parseArgs(invalid), "Expected rejection");
         }
     }
 
@@ -90,10 +84,9 @@ public final class DesktopProtocolHostTest {
                 Arrays.fill(sealed, (byte) 0);
             }
 
-            mustThrow(() -> DesktopProtocolHost.confirmPair(secrets, UUID.randomUUID().toString()));
-            if (secrets.contains("owner-confirmed.sealed")) {
-                throw new AssertionError("Mismatched pair wrote owner confirmation");
-            }
+            assertThrowsAny(() -> DesktopProtocolHost.confirmPair(secrets, UUID.randomUUID().toString()),
+                    "Expected rejection");
+            assertFalse(secrets.contains("owner-confirmed.sealed"), "Mismatched pair wrote owner confirmation");
 
             System.setOut(capture);
             DesktopProtocolHost.confirmPair(secrets, pairId);
@@ -101,95 +94,75 @@ public final class DesktopProtocolHostTest {
 
             byte[] confirmed = secrets.load("owner-confirmed.sealed");
             try {
-                if (!pairId.equals(new String(confirmed, StandardCharsets.US_ASCII))) {
-                    throw new AssertionError("owner-confirmed.sealed mismatch");
-                }
+                assertEquals(pairId, new String(confirmed, StandardCharsets.US_ASCII),
+                        "owner-confirmed.sealed mismatch");
             } finally {
                 Arrays.fill(confirmed, (byte) 0);
             }
             String pairJson = Files.readString(identityDir.resolve("pair-public.json"), StandardCharsets.UTF_8);
-            if (!pairJson.contains("\"pairId\":\"" + pairId + "\"")
-                    || !pairJson.contains("\"activationConfirmed\":true")
-                    || !pairJson.contains("\"ownerConfirmed\":true")
-                    || !pairJson.contains("\"pairingStrategy\":4")
-                    || !pairJson.contains("\"idsLinkKind\":1")) {
-                throw new AssertionError("pair-public.json incomplete: " + pairJson);
-            }
+            assertTrue(pairJson.contains("\"pairId\":\"" + pairId + "\"")
+                    && pairJson.contains("\"activationConfirmed\":true")
+                    && pairJson.contains("\"ownerConfirmed\":true")
+                    && pairJson.contains("\"pairingStrategy\":4")
+                    && pairJson.contains("\"idsLinkKind\":1"),
+                    "pair-public.json incomplete: " + pairJson);
             String stdout = captured.toString(StandardCharsets.UTF_8);
-            if (!stdout.contains("LINUX_OWNER_CONFIRMED_V1:" + pairId)) {
-                throw new AssertionError("Missing owner confirm wire line");
-            }
+            assertContains(stdout, "LINUX_OWNER_CONFIRMED_V1:" + pairId, "Missing owner confirm wire line");
         } finally {
             System.setOut(console);
-            try (var paths = Files.walk(root)) {
-                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
-            }
+            deleteRecursively(root);
         }
     }
 
     private static void testProtocolJarFingerprint() throws Exception {
         Path root = Files.createTempDirectory("watch-desktop-fp-test-");
         try {
-            if (!"unknown".equals(DesktopProtocolHost.protocolJarFingerprint(null))) {
-                throw new AssertionError("Null directory should return unknown");
-            }
-            if (!"unknown".equals(DesktopProtocolHost.protocolJarFingerprint(root))) {
-                throw new AssertionError("Missing manifest should return unknown");
-            }
+            assertEquals("unknown", DesktopProtocolHost.protocolJarFingerprint(null),
+                    "Null directory should return unknown");
+            assertEquals("unknown", DesktopProtocolHost.protocolJarFingerprint(root),
+                    "Missing manifest should return unknown");
             Path manifest = root.resolve("protocol-manifest.json");
             String windowsSha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
             Files.writeString(
                     manifest,
                     "{\n  \"artifacts\": {\n    \"watch-windows-protocol.jar\": \"" + windowsSha + "\"\n  }\n}\n",
                     StandardCharsets.UTF_8);
-            if (!"abcdef012345".equals(DesktopProtocolHost.protocolJarFingerprint(root))) {
-                throw new AssertionError("Windows manifest fingerprint mismatch");
-            }
+            assertEquals("abcdef012345", DesktopProtocolHost.protocolJarFingerprint(root),
+                    "Windows manifest fingerprint mismatch");
             String linuxSha = "99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa";
             Files.writeString(
                     manifest,
                     "{\"artifacts\":{\"watch-linux-protocol.jar\":\"" + linuxSha + "\"}}",
                     StandardCharsets.UTF_8);
-            if (!"998877665544".equals(DesktopProtocolHost.protocolJarFingerprint(root))) {
-                throw new AssertionError("Linux manifest fingerprint mismatch");
-            }
+            assertEquals("998877665544", DesktopProtocolHost.protocolJarFingerprint(root),
+                    "Linux manifest fingerprint mismatch");
             Files.writeString(
                     manifest,
                     "{\"artifacts\":{\"watch-windows-protocol.jar\":\"NOT_A_VALID_SHA\"}}",
                     StandardCharsets.UTF_8);
-            if (!"unknown".equals(DesktopProtocolHost.protocolJarFingerprint(root))) {
-                throw new AssertionError("Malformed manifest should return unknown");
-            }
-            if (!"unknown".equals(DesktopProtocolHost.protocolGitRevision(root))) {
-                throw new AssertionError("Manifest without gitRev should return unknown");
-            }
+            assertEquals("unknown", DesktopProtocolHost.protocolJarFingerprint(root),
+                    "Malformed manifest should return unknown");
+            assertEquals("unknown", DesktopProtocolHost.protocolGitRevision(root),
+                    "Manifest without gitRev should return unknown");
             Files.writeString(
                     manifest,
                     "{\"gitRev\":\"f2e1e167abcd\",\"artifacts\":{\"watch-windows-protocol.jar\":\"" + windowsSha + "\"}}",
                     StandardCharsets.UTF_8);
-            if (!"f2e1e167abcd".equals(DesktopProtocolHost.protocolGitRevision(root))) {
-                throw new AssertionError("Valid gitRev mismatch");
-            }
+            assertEquals("f2e1e167abcd", DesktopProtocolHost.protocolGitRevision(root), "Valid gitRev mismatch");
             Files.writeString(
                     manifest,
                     "{\"gitRev\":\"not-hex!\",\"artifacts\":{\"watch-windows-protocol.jar\":\"" + windowsSha + "\"}}",
                     StandardCharsets.UTF_8);
-            if (!"unknown".equals(DesktopProtocolHost.protocolGitRevision(root))) {
-                throw new AssertionError("Malformed gitRev should return unknown");
-            }
+            assertEquals("unknown", DesktopProtocolHost.protocolGitRevision(root),
+                    "Malformed gitRev should return unknown");
         } finally {
-            try (var paths = Files.walk(root)) {
-                for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
-            }
+            deleteRecursively(root);
         }
     }
 
     private static byte[] buildActivatedRecord(UUID uuid) throws Exception {
         SecureRandom random = new SecureRandom();
-        byte[] generation = ByteBuffer.allocate(16)
-                .putLong(uuid.getMostSignificantBits())
-                .putLong(uuid.getLeastSignificantBits())
-                .array();
+        byte[] generation = uuidBytes(uuid);
         var localOob = BleSecureConnectionsCrypto.generateLocalOob(random);
         var localMaterial = AppleNetworkRelayPairingMaterial.generate(random);
         var localAddresses = AppleNetworkRelayInnerAddresses.generate(random);
@@ -199,7 +172,9 @@ public final class DesktopProtocolHostTest {
         var peerSource = ApplePairingNotifyPayloads.createLocalBatch(
                 peerOob, peerMaterial, peerAddresses, "Apple Watch Ultra 2", "23U67", "ids-device");
         List<ApplePairingNotifyPayloads.PrivateNotify> notifies = new ArrayList<>(peerSource.notifies().subList(0, 10));
-        for (int i = 10; i < peerSource.notifies().size(); i++) peerSource.notifies().get(i).destroy();
+        for (int i = 10; i < peerSource.notifies().size(); i++) {
+            peerSource.notifies().get(i).destroy();
+        }
         var peer = ApplePairingNotifyPayloads.parsePeerBatch(notifies);
 
         byte[] bond = BluetoothBondSecretRecord.encode(
@@ -262,16 +237,5 @@ public final class DesktopProtocolHostTest {
             localMaterial.destroy();
             localOob.destroy();
         }
-    }
-
-    private interface Action { void run() throws Exception; }
-
-    private static void mustThrow(Action action) {
-        try {
-            action.run();
-        } catch (Exception expected) {
-            return;
-        }
-        throw new AssertionError("Expected rejection");
     }
 }

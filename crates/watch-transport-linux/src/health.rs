@@ -66,10 +66,11 @@ impl HealthSnapshotCache {
                 _ => None,
             }
         } else {
-            if let (Some(expected), Some(actual)) = (expected_pair_id, file_pair_id) {
-                if !expected.is_empty() && expected != actual {
-                    return None;
-                }
+            if let (Some(expected), Some(actual)) = (expected_pair_id, file_pair_id)
+                && !expected.is_empty()
+                && expected != actual
+            {
+                return None;
             }
             Some(value.clone())
         }

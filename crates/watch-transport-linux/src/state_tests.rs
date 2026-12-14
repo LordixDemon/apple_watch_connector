@@ -1,0 +1,972 @@
+#[test]
+fn accepts_every_field_the_protocol_publishes() {
+    let json = r#"{"pairId":"11111111-1111-4111-8111-111111111111","epoch":"22222222-2222-4222-8222-222222222222","known":true,"phase":"AVAILABLE","observedAt":1,"installAttempted":false,"scanCompleted":false,"targetVersion":"10.6.2","targetBuild":"21U594","installedVersion":"10.3.1","installedBuild":"21S651","downloadBytes":1,"requiredSpaceBytes":2,"progress":null,"stalled":false,"termsAccepted":false,"termsAvailable":true,"termsRequests":0,"errorCode":null,"errorDomain":null,"errorDiagnostic":null}"#;
+    let state: watch_core::update::Observation = serde_json::from_str(json).unwrap();
+    assert!(state.valid() && state.terms_available);
+}
+use super::*;
+#[test]
+fn ota_observations_are_owned_by_both_pair_and_transport_epoch() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let mut state = State {
+        ready: true,
+        verified: true,
+        activated: true,
+        pair_id: Some(pair.into()),
+        ..State::default()
+    };
+    state.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+    let observation = json!({"pairId":pair,"epoch":epoch,"known":true,"phase":"AVAILABLE",
+        "observedAt":100000,"scanCompleted":true,"installAttempted":false,
+        "installedVersion":"26.2","installedBuild":"23S303","targetVersion":"27.0.1",
+        "targetBuild":"24R365","downloadBytes":null,"requiredSpaceBytes":null,"progress":null,
+        "stalled":false,"termsAccepted":true,"errorCode":null});
+    let publish = |value: &Value| format!("WATCH_UPDATE_V1:{value}");
+    let before = state.journal.len();
+    state.observe(&publish(&observation));
+    assert_eq!(
+        state.update.as_ref().unwrap().phase,
+        watch_core::update::Phase::Available
+    );
+    assert_eq!(state.journal.len(), before);
+    for field in ["pairId", "epoch"] {
+        let mut foreign = observation.clone();
+        foreign[field] = json!("33333333-3333-4333-8333-333333333333");
+        foreign["targetBuild"] = json!("24R366");
+        state.observe(&publish(&foreign));
+        assert_eq!(
+            state.update.as_ref().unwrap().target_build.as_deref(),
+            Some("24R365")
+        );
+    }
+    state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(state.update.is_none());
+    state.observe(&publish(&observation));
+    assert!(state.update.is_none());
+}
+#[test]
+fn native_transport_failure_keeps_its_cause_after_worker_exit() {
+    let mut state = State::default();
+    state.observe(
+        "[WatchHal] [T+123ms] WINDOWS HCI FAILED: USB HCI ACL read endpoint 0x82: IO error",
+    );
+    state.observe("[WatchHal] WINDOWS SESSION FAILED: Broken pipe");
+    assert_eq!(state.phase, "FAILED");
+    assert!(state.error.as_deref().unwrap().contains("endpoint 0x82"));
+    assert!(!state.ready);
+}
+#[test]
+fn late_events_cannot_revive_stopped_or_failed_sessions() {
+    for failure in [false, true] {
+        let mut state = State {
+            ready: true,
+            ids_ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some("4a8c08cd-7bdb-5718-b9f6-316651d517b5".into()),
+            ..State::default()
+        };
+        if failure {
+            state.observe("LINUX_OUTPUT_FAILED");
+        } else {
+            state.begin_stop();
+        }
+        let phase = state.phase.clone();
+        state.observe("OPERATIONAL IDS READY: same activated pair;");
+        state.observe("EVENT:SETUP_COMPLETE:operational");
+        state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+        assert_eq!(state.phase, phase);
+        assert!(!state.ready && !state.ids_ready);
+        assert!(state.verified && state.activated);
+    }
+}
+#[test]
+fn setup_failure_clears_live_readiness() {
+    let mut state = State {
+        ready: true,
+        ids_ready: true,
+        ..State::default()
+    };
+    state.observe("WATCH_SETUP_PHASE_V1:FAILED");
+    assert_eq!(state.phase, "FAILED");
+    assert!(!state.ready && !state.ids_ready);
+    assert!(state.error.is_some());
+}
+#[test]
+fn stored_pair_is_visible_but_does_not_claim_a_live_connection() {
+    let directory =
+        std::env::temp_dir().join(format!("watch-public-pair-{}", std::process::id()));
+    std::fs::create_dir_all(directory.join("identity")).unwrap();
+    std::fs::write(directory.join("identity/pair-public.json"), br#"{"pairId":"4a8c08cd-7bdb-5718-b9f6-316651d517b5","productType":"Watch7,5","activationConfirmed":true,"protocolVerified":false}"#).unwrap();
+    let mut state = State::default();
+    state.restore_public_pair(&directory);
+    assert!(state.pair_id.is_some());
+    assert!(state.activated);
+    assert!(!state.verified);
+    assert!(!state.ready);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+#[test]
+fn packet_noise_does_not_erase_activation_rejection() {
+    let mut state = State::default();
+    state.observe("PBBRIDGE ACTIVATION FAILED RX: Invalid activation signature");
+    for _ in 0..100 {
+        state.observe("[ERTM TX] RR: reqSeq=11");
+    }
+    assert_eq!(state.phase, "ACTIVATION_REJECTED");
+    assert!(state.error.is_some());
+    assert_eq!(state.journal.len(), 1);
+    assert!(!state.ready);
+}
+#[test]
+fn operational_link_loss_clears_readiness_but_keeps_the_confirmed_pair() {
+    let mut state = State {
+        verified: true,
+        activated: true,
+        pair_id: Some("4a8c08cd-7bdb-5718-b9f6-316651d517b5".into()),
+        ..State::default()
+    };
+    state.observe(
+        "OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.",
+    );
+    assert!(state.ready);
+    state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(!state.ready);
+    assert!(state.verified);
+    assert!(state.pair_id.is_some());
+    assert_eq!(state.phase, "RECONNECTING");
+}
+#[test]
+fn sent_sync_and_activation_never_create_a_ready_watch() {
+    let mut state = State::default();
+    state.observe("WATCH_SETUP_PHASE_V1:ACTIVATED");
+    state.observe("WATCH_SETUP_PHASE_V1:WAITING_FOR_WATCH");
+    state.observe("EVENT:SETUP_COMPLETE:operational");
+    assert!(state.activated);
+    assert!(!state.ready);
+    state.observe("LINUX_PAIR_ID_V1:4a8c08cd-7bdb-5718-b9f6-316651d517b5");
+    state.observe("EVENT:SETUP_COMPLETE:operational");
+    assert!(state.ready);
+}
+#[test]
+fn stale_discovery_and_private_envelopes_are_rejected() {
+    let mut state = State::default();
+    state.observe("WATCH_DISCOVERED_V1:4a8c08cd-7bdb-5718-b9f6-316651d517b5:Watch7,5:26.2:-40");
+    assert!(state.devices.is_empty());
+    state.phase = "DISCOVERING".into();
+    state.observe("WATCH_DISCOVERED_V1:4a8c08cd-7bdb-5718-b9f6-316651d517b5:Watch7,5:26.2:-40");
+    assert_eq!(state.devices.len(), 1);
+    state.observe("BOND_SECRET_V1:private");
+    assert_eq!(state.phase, "FAILED");
+    assert!(!state.journal.iter().any(|line| line.contains("private")));
+}
+
+#[test]
+fn base64_codec_roundtrips_and_rejects_malformed_input() {
+    for sample in [b"".as_slice(), b"a", b"ab", b"abc", b"apple@icloud.com", b"\x00\xff\x7f"] {
+        let encoded = crate::b64::encode(sample);
+        assert_eq!(crate::b64::decode(&encoded).as_deref(), Some(sample));
+    }
+    for bad in ["abc", "ab=c", "====", "YWJj====", "Zm9*", "Z==="] {
+        assert!(crate::b64::decode(bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn activation_challenge_and_alert_update_phase_without_leaking_secrets() {
+    let mut state = State::default();
+    let account_b64 = crate::b64::encode(b"owner@example.com");
+    state.observe(&format!(
+        "ACTIVATION-CHALLENGE-V1:7:FMIPLock:{account_b64}:login,password:retry"
+    ));
+    assert_eq!(state.phase, "ACTIVATION_INPUT");
+    let ch = state.activation_challenge.as_ref().unwrap();
+    assert_eq!(ch.id, 7);
+    assert_eq!(ch.fields, vec!["login", "password"]);
+    assert!(ch.message.contains("rejected the previous attempt"));
+    assert!(!state.journal.iter().any(|l| l.contains(&account_b64)));
+
+    let title_b64 = crate::b64::encode("Activation Alert".as_bytes());
+    let msg_b64 = crate::b64::encode("Unlock on iCloud".as_bytes());
+    state.observe(&format!("ACTIVATION-ALERT-V1:9:{title_b64}:{msg_b64}"));
+    let alert = state.activation_challenge.as_ref().unwrap();
+    assert_eq!(alert.id, 9);
+    assert_eq!(alert.title, "Activation Alert");
+    assert_eq!(alert.message, "Unlock on iCloud");
+    assert!(alert.fields.is_empty());
+
+    state.observe("WATCH_SETUP_PHASE_V1:ACTIVATED");
+    assert!(state.activation_challenge.is_none());
+}
+
+#[test]
+fn desktop_about_and_settings_require_ready_and_settings_persist_until_pair_change() {
+    let mut state = State::default();
+    let about_line = r#"DESKTOP_ABOUT_V1:{"observedAt":1750000000123,"batteryLevel":84,"isCharging":true,"chargingObserved":true,"availableStorageBytes":123456,"numberOfApps":5,"numberOfSongs":2,"numberOfPhotos":10,"purgeableSpaceBytes":100,"userDeletableSpaceBytes":50}"#;
+    let settings_line = r#"DESKTOP_WATCH_SETTINGS_V1:{"RIGHT_WRIST":{"value":true,"observedAt":1750000000500}}"#;
+    state.observe(about_line);
+    state.observe(settings_line);
+    assert!(state.about.is_none() && state.watch_settings.is_empty());
+
+    state.pair_id = Some("11111111-1111-4111-8111-111111111111".into());
+    state.ready = true;
+    state.observe(about_line);
+    state.observe(settings_line);
+    assert_eq!(
+        state.about.as_ref().unwrap().get("batteryLevel").and_then(Value::as_i64),
+        Some(84)
+    );
+    assert_eq!(
+        state
+            .watch_settings
+            .get("RIGHT_WRIST")
+            .and_then(|s| s.value.as_ref())
+            .and_then(WatchSettingValue::as_bool),
+        Some(true)
+    );
+
+    // Transient link loss clears ephemeral About telemetry but preserves Watch settings.
+    state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(state.about.is_none());
+    assert_eq!(
+        state
+            .watch_settings
+            .get("RIGHT_WRIST")
+            .and_then(|s| s.value.as_ref())
+            .and_then(WatchSettingValue::as_bool),
+        Some(true)
+    );
+
+    // Switching to a different pairId clears previous pair's Watch settings.
+    state.observe("LINUX_PAIR_ID_V1:22222222-2222-4222-8222-222222222222");
+    assert!(state.watch_settings.is_empty());
+}
+
+#[test]
+fn journal_retains_200_lines_and_le_link_summary_survives_failure() {
+    let mut state = State::default();
+    state.observe(
+        "[WatchHal] [T+100ms] LE LINK NEGOTIATION DONE: handle=0x0040 phyObserved=true(status=0x00,tx=2,rx=2) dleObserved=true(tx=251B,rx=251B).",
+    );
+    assert_eq!(
+        state.le_link_summary.as_deref(),
+        Some(
+            "LE LINK NEGOTIATION DONE: handle=0x0040 phyObserved=true(status=0x00,tx=2,rx=2) dleObserved=true(tx=251B,rx=251B)."
+        )
+    );
+    for index in 0..240 {
+        state.observe(&format!("[WatchHal] diagnostic line {index}"));
+    }
+    assert_eq!(state.journal.len(), JOURNAL_MAX_LINES);
+    assert!(state.journal.back().unwrap().contains("diagnostic line 239"));
+    state.observe("[WatchHal] WINDOWS SESSION FAILED: SMP Pairing Response timed out after 20000 ms");
+    assert_eq!(state.phase, "FAILED");
+    assert!(
+        state
+            .le_link_summary
+            .as_deref()
+            .is_some_and(|summary| summary.contains("tx=251B,rx=251B"))
+    );
+
+    let mut skipped = State::default();
+    skipped.observe(
+        "[WatchHal] [T+50ms] LE LINK NEGOTIATION SKIPPED: handle=0x0040 localControllerEdl=false localController2mPhy=false.",
+    );
+    assert_eq!(
+        skipped.le_link_summary.as_deref(),
+        Some(
+            "LE LINK NEGOTIATION SKIPPED: handle=0x0040 localControllerEdl=false localController2mPhy=false."
+        )
+    );
+    skipped.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(skipped.le_link_summary.is_none());
+}
+
+#[test]
+fn discovery_v2_parses_s1_to_s4_including_legacy_without_product_type() {
+    let mut state = State {
+        phase: "DISCOVERING".into(),
+        ..State::default()
+    };
+    let t4 = "11111111-1111-4111-8111-111111111111";
+    let t3 = "22222222-2222-4222-8222-222222222222";
+    let t2 = "33333333-3333-4333-8333-333333333333";
+    let t1 = "44444444-4444-4444-8444-444444444444";
+
+    state.observe(&format!(
+        "[WatchHal] [T+00123ms|Δ0012ms] WATCH_DISCOVERED_V2:{{\"token\":\"{t4}\",\"productType\":\"Watch7,1\",\"displayName\":\"Watch7,1\",\"watchOs\":\"11.2\",\"rssi\":-48,\"strategy\":4,\"experimental\":false,\"authStyles\":[\"PIN\",\"OPTICAL\"]}}"
+    ));
+    state.observe(&format!(
+        "WATCH_DISCOVERED_V2:{{\"token\":\"{t3}\",\"displayName\":\"Apple Watch (Legacy S3)\",\"watchOs\":\"watchOS 6-9\",\"rssi\":-55,\"strategy\":3,\"authStyles\":[\"PIN\",\"OOB_KEY\"]}}"
+    ));
+    state.observe(&format!(
+        "WATCH_DISCOVERED_V2:{{\"token\":\"{t2}\",\"displayName\":\"Apple Watch (Legacy S2)\",\"rssi\":-60,\"strategy\":2,\"experimental\":true,\"authStyles\":[\"NUMERIC_COMPARISON\"]}}"
+    ));
+    state.observe(&format!(
+        "[WatchHal] [T+00200ms|Δ0015ms] WATCH_DISCOVERED_V2:{{\"token\":\"{t1}\",\"displayName\":\"Apple Watch (Legacy S1)\",\"rssi\":-65,\"strategy\":1}}"
+    ));
+
+    assert_eq!(state.devices.len(), 4);
+    assert_eq!(state.devices[0].value["id"], t4);
+    assert_eq!(state.devices[0].value["strategy"], 4);
+    assert_eq!(state.devices[0].value["experimental"], false);
+    assert_eq!(state.devices[0].value["authStyles"], json!(["PIN", "OPTICAL"]));
+    assert_eq!(state.devices[0].value["productType"], "Watch7,1");
+
+    assert_eq!(state.devices[1].value["strategy"], 3);
+    assert_eq!(state.devices[1].value["experimental"], true);
+    assert!(state.devices[1].value["productType"].is_null());
+    assert_eq!(state.devices[1].value["authStyles"], json!(["PIN", "OOB_KEY"]));
+
+    assert_eq!(state.devices[2].value["strategy"], 2);
+    assert_eq!(state.devices[2].value["experimental"], true);
+    assert_eq!(
+        state.devices[2].value["authStyles"],
+        json!(["NUMERIC_COMPARISON"])
+    );
+
+    assert_eq!(state.devices[3].value["id"], t1);
+    assert_eq!(state.devices[3].value["displayName"], "Apple Watch (Legacy S1)");
+    assert_eq!(state.devices[3].value["name"], "Apple Watch (Legacy S1)");
+    assert_eq!(state.devices[3].value["strategy"], 1);
+    assert_eq!(state.devices[3].value["experimental"], true);
+    assert_eq!(state.devices[3].value["authStyles"], json!(["PIN"]));
+    assert!(state.devices[3].value["productType"].is_null());
+    assert!(state.devices[3].value["watchOs"].is_null());
+}
+
+#[test]
+fn discovery_v1_and_v2_deduplicate_without_erasing_v2_metadata() {
+    let mut state = State {
+        phase: "DISCOVERING".into(),
+        ..State::default()
+    };
+    let t_v2_first = "11111111-1111-4111-8111-111111111111";
+    let t_v1_first = "22222222-2222-4222-8222-222222222222";
+
+    state.observe(&format!(
+        "WATCH_DISCOVERED_V2:{{\"token\":\"{t_v2_first}\",\"productType\":\"Watch7,5\",\"displayName\":\"Apple Watch Ultra 2\",\"watchOs\":\"11.4\",\"rssi\":-50,\"strategy\":4,\"experimental\":false,\"authStyles\":[\"PIN\",\"OPTICAL\"]}}"
+    ));
+    state.observe(&format!(
+        "[WatchHal] [T+10ms|Δ1ms] WATCH_DISCOVERED_V1:{t_v2_first}:Watch7,5:26.2:-37"
+    ));
+    assert_eq!(state.devices.len(), 1);
+    assert_eq!(state.devices[0].value["rssi"], -37);
+    assert_eq!(state.devices[0].value["displayName"], "Apple Watch Ultra 2");
+    assert_eq!(state.devices[0].value["strategy"], 4);
+    assert_eq!(state.devices[0].value["experimental"], false);
+    assert_eq!(state.devices[0].value["authStyles"], json!(["PIN", "OPTICAL"]));
+
+    state.observe(&format!(
+        "WATCH_DISCOVERED_V1:{t_v1_first}:Watch6,10:10.6:-58"
+    ));
+    assert_eq!(state.devices.len(), 2);
+    assert_eq!(state.devices[1].value["strategy"], 4);
+    assert_eq!(state.devices[1].value["experimental"], false);
+    assert_eq!(state.devices[1].value["displayName"], "Watch6,10");
+
+    state.observe(&format!(
+        "WATCH_DISCOVERED_V2:{{\"token\":\"{t_v1_first}\",\"productType\":\"Watch6,10\",\"displayName\":\"Apple Watch SE\",\"watchOs\":\"10.6\",\"rssi\":-44,\"strategy\":4,\"experimental\":false,\"authStyles\":[\"PIN\",\"OPTICAL\"]}}"
+    ));
+    assert_eq!(state.devices.len(), 2);
+    assert_eq!(state.devices[1].value["rssi"], -44);
+    assert_eq!(state.devices[1].value["displayName"], "Apple Watch SE");
+    assert_eq!(state.devices[1].value["authStyles"], json!(["PIN", "OPTICAL"]));
+}
+
+#[test]
+fn discovery_v2_rejects_oversized_malformed_and_invalid_fields() {
+    let valid = "11111111-1111-4111-8111-111111111111";
+    let mut idle = State::default();
+    idle.observe(&format!(
+        "WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"Watch7,5\",\"rssi\":-40,\"strategy\":4}}"
+    ));
+    assert!(idle.devices.is_empty());
+
+    let mut state = State {
+        phase: "DISCOVERING".into(),
+        ..State::default()
+    };
+    let oversized_name = "A".repeat(480);
+    let oversized_line = format!(
+        "WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"{oversized_name}\",\"rssi\":-40,\"strategy\":4}}"
+    );
+    assert!(oversized_line.len() - "WATCH_DISCOVERED_V2:".len() > 512);
+
+    let too_long_display = "A".repeat(81);
+    let too_long_meta = "Watch".to_string() + &"1".repeat(44);
+    assert_eq!(too_long_meta.len(), 49);
+
+    for invalid in [
+        oversized_line,
+        "WATCH_DISCOVERED_V2:not-json".to_owned(),
+        "WATCH_DISCOVERED_V2:[]".to_owned(),
+        "WATCH_DISCOVERED_V2:{\"token\":\"bad-uuid\",\"displayName\":\"W\",\"rssi\":-40,\"strategy\":4}".to_owned(),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"   \",\"rssi\":-40,\"strategy\":4}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"{too_long_display}\",\"rssi\":-40,\"strategy\":4}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"productType\":\"{too_long_meta}\",\"rssi\":-40,\"strategy\":4}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"watchOs\":\"{too_long_meta}\",\"rssi\":-40,\"strategy\":4}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"rssi\":-128,\"strategy\":4}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"rssi\":21,\"strategy\":4}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"rssi\":-40,\"strategy\":0}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"rssi\":-40,\"strategy\":5}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"rssi\":-40,\"strategy\":4,\"experimental\":\"no\"}}"),
+        format!("WATCH_DISCOVERED_V2:{{\"token\":\"{valid}\",\"displayName\":\"W\",\"rssi\":-40,\"strategy\":4,\"authStyles\":[\"BAD_STYLE\"]}}"),
+    ] {
+        state.observe(&invalid);
+        assert!(state.devices.is_empty(), "expected rejection for {invalid}");
+    }
+}
+
+#[test]
+fn restore_public_pair_reads_pairing_strategy_and_legacy_product_type() {
+    let dir = std::env::temp_dir().join(format!(
+        "watch-public-pair-strategy-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("identity")).unwrap();
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        format!(
+            r#"{{"pairId":"{pair}","productType":"Watch7,5","activationConfirmed":true,"protocolVerified":true}}"#
+        ),
+    )
+    .unwrap();
+    let mut defaulted = State::default();
+    defaulted.restore_public_pair(&dir);
+    assert_eq!(defaulted.pairing_strategy, Some(4));
+    assert_eq!(defaulted.product.as_deref(), Some("Watch7,5"));
+
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        format!(
+            r#"{{"pairId":"{pair}","productType":"Apple Watch (Legacy S1)","pairingStrategy":1,"activationConfirmed":true,"ownerConfirmed":true}}"#
+        ),
+    )
+    .unwrap();
+    let mut legacy = State::default();
+    legacy.restore_public_pair(&dir);
+    assert_eq!(legacy.pairing_strategy, Some(1));
+    assert_eq!(legacy.product.as_deref(), Some("Apple Watch (Legacy S1)"));
+    assert!(legacy.verified);
+
+    let too_long_product = "Apple Watch ".to_string() + &"X".repeat(37);
+    assert_eq!(too_long_product.len(), 49);
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        format!(
+            r#"{{"pairId":"{pair}","productType":"{too_long_product}","pairingStrategy":9}}"#
+        ),
+    )
+    .unwrap();
+    let mut invalid = State::default();
+    invalid.restore_public_pair(&dir);
+    assert_eq!(invalid.pair_id.as_deref(), Some(pair));
+    assert_eq!(invalid.pairing_strategy, None);
+    assert_eq!(invalid.product, None);
+
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        format!(
+            r#"{{"pairId":"{pair}","productType":"Series 2 Custom","pairingStrategy":2,"activationConfirmed":true,"ownerConfirmed":true}}"#
+        ),
+    )
+    .unwrap();
+    let mut custom_legacy = State::default();
+    custom_legacy.restore_public_pair(&dir);
+    assert_eq!(custom_legacy.pair_id.as_deref(), Some(pair));
+    assert_eq!(custom_legacy.pairing_strategy, Some(2));
+    assert_eq!(custom_legacy.product.as_deref(), Some("Series 2 Custom"));
+
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        format!(
+            r#"{{"pairId":"{pair}","pairingStrategy":1,"activationConfirmed":true,"ownerConfirmed":true}}"#
+        ),
+    )
+    .unwrap();
+    let mut absent_product = State::default();
+    absent_product.restore_public_pair(&dir);
+    assert_eq!(absent_product.pair_id.as_deref(), Some(pair));
+    assert_eq!(absent_product.pairing_strategy, Some(1));
+    assert_eq!(absent_product.product, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pairing_strategy_marker_and_legacy_pin_prompt_update_state() {
+    let mut state = State::default();
+    assert_eq!(state.pairing_strategy, None);
+
+    state.observe("PAIRING_STRATEGY_V1:3");
+    assert_eq!(state.pairing_strategy, Some(3));
+    state.observe("[WatchHal] [T+10ms|Δ1ms] PAIRING_STRATEGY_V1:2");
+    assert_eq!(state.pairing_strategy, Some(2));
+    state.observe("PAIRING_STRATEGY_V1:5");
+    state.observe("PAIRING_STRATEGY_V1:0");
+    assert_eq!(state.pairing_strategy, Some(2));
+
+    state.observe("PIN_REQUIRED: enter the six-digit code shown by the Watch");
+    assert_eq!(state.phase, "PIN_REQUIRED");
+    state.phase = "PAIRING_SECURITY".into();
+    state.observe("PIN_REQUIRED: [EXPERIMENTAL] enter Watch PIN");
+    assert_eq!(state.phase, "PIN_REQUIRED");
+    state.phase = "PAIRING_SECURITY".into();
+    state.observe("LEGACY_PIN_PROMPT_V1: [EXPERIMENTAL] Enter 6-digit passcode shown on Apple Watch via PIN:XXXXXX.");
+    assert_eq!(state.phase, "PIN_REQUIRED");
+}
+
+#[test]
+fn legacy_ids_bt_link_utun_milestones_advance_phase_and_model_without_faking_ready() {
+    let mut state = State {
+        phase: "PAIRING_SECURITY".into(),
+        ..State::default()
+    };
+    state.observe("PAIRING_STRATEGY_V1:2");
+    state.observe(
+        "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink HELLO RX: product=Watch OS version=4.3.1 build=15T567 model=Watch3,1 ctrlVer=1 pairingProto=6 compat=1..6; payload bytes logged=false.",
+    );
+    state.observe("WATCH_SETUP_PHASE_V1:CONFIGURING");
+    assert_eq!(state.pairing_strategy, Some(2));
+    assert_eq!(state.product.as_deref(), Some("Watch3,1"));
+    assert_eq!(state.phase, "CONFIGURING");
+    assert!(!state.ids_ready);
+    assert!(!state.ready);
+
+    state.observe(
+        "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink DATA CHANNEL READY: name=UTunDelivery-Default-Urgent-D localPort=1025 remotePort=4100 handshakeVer=1",
+    );
+    assert!(state.ids_ready);
+    assert_eq!(state.phase, "IDS");
+    assert!(!state.ready);
+    assert!(!state.activated);
+    assert!(!state.verified);
+
+    let mut reconnect = State {
+        phase: "CONNECTING".into(),
+        ..State::default()
+    };
+    reconnect.observe(
+        "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S2 localCID=0x0042 remoteCID=0x0104 fcs=false.",
+    );
+    assert_eq!(reconnect.phase, "CONFIGURING");
+    assert!(!reconnect.ready);
+}
+
+#[test]
+fn verified_operational_legacy_s2_reconnect_reaches_operational_and_supports_software_update() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let mut state = State {
+        phase: "RECONNECTING".into(),
+        pair_id: Some(pair.into()),
+        pairing_strategy: Some(2),
+        verified: true,
+        activated: true,
+        ..State::default()
+    };
+    state.observe("PAIRING_STRATEGY_V1:2");
+    state.observe(
+        "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink REOPENED: strategy=S2 localCID=0x0042 remoteCID=0x0404 fcs=false resumeSync=false.",
+    );
+    assert_eq!(state.phase, "CONFIGURING");
+    assert!(!state.ready);
+
+    state.observe(
+        "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink HELLO RX: product=Watch OS version=5.3 build=16U569 model=Watch3,4 ctrlVer=5 pairingProto=12 compat=0..12 capFlags=0xFF svcMin=7; payload bytes logged=false.",
+    );
+    assert_eq!(state.product.as_deref(), Some("Watch3,4"));
+    state.observe(
+        "[WatchHal] [EXPERIMENTAL LEGACY] IDSBTLink DATA CHANNEL READY: name=UTunDelivery-Default-Urgent localPort=1025 remotePort=4100 handshakeVer=1",
+    );
+    state.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+    state.observe(
+        "[WatchHal] OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.",
+    );
+    assert_eq!(state.phase, "OPERATIONAL");
+    assert!(state.ready);
+    assert!(state.ids_ready);
+    assert_eq!(state.transport_epoch.as_deref(), Some(epoch));
+
+    let ota_obs = json!({
+        "pairId": pair,
+        "epoch": epoch,
+        "known": true,
+        "phase": "AVAILABLE",
+        "observedAt": 100000,
+        "scanCompleted": true,
+        "installAttempted": false,
+        "installedVersion": "5.3",
+        "installedBuild": "16U569",
+        "targetVersion": "8.8.1",
+        "targetBuild": "19U512",
+        "downloadBytes": null,
+        "requiredSpaceBytes": null,
+        "progress": null,
+        "stalled": false,
+        "termsAccepted": false,
+        "errorCode": null
+    });
+    state.observe(&format!("WATCH_UPDATE_V1:{ota_obs}"));
+    assert_eq!(
+        state.update.as_ref().unwrap().installed_build.as_deref(),
+        Some("16U569")
+    );
+    assert_eq!(
+        state.update.as_ref().unwrap().target_version.as_deref(),
+        Some("8.8.1")
+    );
+
+    state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(!state.ready);
+    assert!(!state.ids_ready);
+    assert!(state.transport_epoch.is_none());
+    assert!(state.update.is_none());
+    assert_eq!(state.phase, "RECONNECTING");
+}
+
+#[test]
+fn desktop_notification_events_enforce_readiness_privacy_and_clear_on_disconnect() {
+    let mut state = State::default();
+    let diag_line = r#"DESKTOP_NOTIFICATION_DIAGNOSTICS_V1:{"lastLightsObservedMs":1750000010000,"lastLightsPlayed":true,"entries":[{"timestampMs":1750000010000,"sectionId":"11111111-2222-4333-8444-555555555555","kind":"REPLIED_FROM_WATCH","detailCode":"watch_reply"}]}"#;
+    let action_line = r#"DESKTOP_BULLETIN_ACTION_V1:{"kind":"REPLY","sectionId":"com.whatsapp","publisherId":"11111111-2222-4333-8444-555555555555","replyText":"SUPER SECRET","hasReplyText":true,"timestampMs":1750000010000}"#;
+    let settings_line = r#"DESKTOP_BULLETIN_SETTINGS_V1:{"kind":"SET_GROUPING","sectionId":"com.whatsapp","grouping":1,"timestampMs":1750000010000}"#;
+
+    // Must ignore while not ready.
+    state.observe(diag_line);
+    state.observe(action_line);
+    state.observe(settings_line);
+    assert!(state.notification_diagnostics.is_empty());
+    assert!(state.last_lights_observed_ms.is_none());
+    assert!(state.recent_bulletin_actions.is_empty());
+    assert!(state.recent_bulletin_settings.is_empty());
+
+    state.ready = true;
+    let before_journal = state.journal.len();
+    state.observe(diag_line);
+    state.observe(action_line);
+    state.observe(settings_line);
+    assert_eq!(state.journal.len(), before_journal);
+    assert_eq!(state.last_lights_observed_ms, Some(1750000010000));
+    assert_eq!(state.last_lights_played, Some(true));
+    // UUID sectionId must be sanitized to "unknown".
+    assert_eq!(state.notification_diagnostics[0]["sectionId"], "unknown");
+    assert_eq!(state.notification_diagnostics[0]["kind"], "REPLIED_FROM_WATCH");
+    // Action summary must strip replyText and publisherId UUID.
+    let action_json = state.recent_bulletin_actions[0].to_string();
+    assert!(!action_json.contains("SUPER SECRET"));
+    assert!(!action_json.contains("11111111-2222"));
+    assert_eq!(state.recent_bulletin_actions[0]["hasReplyText"], true);
+    assert_eq!(state.recent_bulletin_settings[0]["grouping"], 1);
+
+    state.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(state.notification_diagnostics.is_empty());
+    assert!(state.last_lights_observed_ms.is_none());
+    assert!(state.last_lights_played.is_none());
+    assert!(state.recent_bulletin_actions.is_empty());
+    assert!(state.recent_bulletin_settings.is_empty());
+}
+
+#[test]
+fn operation_statuses_validate_bound_ring_buffer_and_clear_on_le_acl_connected() {
+    let mut state = State {
+        ready: true,
+        ids_ready: true,
+        pending_initial_about_epoch: Some("22222222-2222-4222-8222-222222222222".into()),
+        ..State::default()
+    };
+    state.observe(
+        r#"DESKTOP_ABOUT_V1:{"observedAt":1750000000123,"batteryLevel":80}"#,
+    );
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"NOTIFICATION_INDICATOR":{"value":false,"observedAt":1750000000200}}"#,
+    );
+    state.observe(
+        r#"DESKTOP_NOTIFICATION_DIAGNOSTICS_V1:{"lastLightsObservedMs":1750000010000,"lastLightsPlayed":true,"entries":[{"timestampMs":1750000010000,"sectionId":"com.whatsapp","kind":"LIGHTS_PLAYED","detailCode":"lights_played"}]}"#,
+    );
+    state.observe(
+        r#"DESKTOP_BULLETIN_ACTION_V1:{"kind":"DISMISS","sectionId":"com.whatsapp","timestampMs":1750000010000}"#,
+    );
+    state.observe(
+        r#"DESKTOP_BULLETIN_SETTINGS_V1:{"kind":"SET_SOUND","sectionId":"com.whatsapp","sound":0,"timestampMs":1750000010000}"#,
+    );
+
+    let before_journal = state.journal.len();
+    // Reject malformed, uppercase UUID, unknown status, and oversized lines without polluting journal.
+    for bad in [
+        r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"BAD-UUID","status":"APP_ACK_RECEIVED"}"#,
+        r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"11111111-2222-4333-8444-55555555555A","status":"APP_ACK_RECEIVED"}"#,
+        r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"11111111-2222-4333-8444-555555555555","status":"BOGUS"}"#,
+        "DESKTOP_OPERATION_STATUS_V1:not-json",
+    ] {
+        state.observe(bad);
+    }
+    assert!(state.operation_statuses.is_empty());
+    assert_eq!(state.journal.len(), before_journal);
+
+    // Fill beyond 64-entry ring cap and verify oldest entries roll off with monotonic seq.
+    for i in 0..70u64 {
+        let id = format!("11111111-2222-4333-8444-{i:012x}");
+        state.observe(&format!(
+            r#"DESKTOP_OPERATION_STATUS_V1:{{"requestId":"{id}","status":"APP_ACK_RECEIVED"}}"#
+        ));
+    }
+    assert_eq!(state.journal.len(), before_journal);
+    assert_eq!(state.operation_statuses.len(), OPERATION_STATUS_MAX_ITEMS);
+    assert_eq!(state.operation_statuses.front().unwrap()["seq"], 7);
+    assert_eq!(state.operation_statuses.back().unwrap()["seq"], 70);
+    assert_eq!(
+        state.operation_statuses.back().unwrap()["status"],
+        "APP_ACK_RECEIVED"
+    );
+
+    // LE ACL CONNECTED: clears ephemeral telemetry/notification/operation state while preserving
+    // pair-scoped watch settings and monotonic operation seq.
+    state.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+    assert!(!state.ready);
+    assert!(!state.ids_ready);
+    assert_eq!(state.phase, "PAIRING_SECURITY");
+    assert!(state.about.is_none());
+    assert_eq!(
+        state
+            .watch_settings
+            .get("NOTIFICATION_INDICATOR")
+            .and_then(|s| s.value.as_ref())
+            .and_then(WatchSettingValue::as_bool),
+        Some(false)
+    );
+    assert!(state.pending_initial_about_epoch.is_none());
+    assert!(state.notification_diagnostics.is_empty());
+    assert!(state.last_lights_observed_ms.is_none());
+    assert!(state.last_lights_played.is_none());
+    assert!(state.recent_bulletin_actions.is_empty());
+    assert!(state.recent_bulletin_settings.is_empty());
+    assert!(state.operation_statuses.is_empty());
+
+    // Subsequent operation status gets seq 71 (monotonic, never colliding with pre-reconnect seqs).
+    state.observe(
+        r#"DESKTOP_OPERATION_STATUS_V1:{"requestId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","status":"FAILED"}"#,
+    );
+    assert_eq!(state.operation_statuses.len(), 1);
+    assert_eq!(state.operation_statuses[0]["seq"], 71);
+    assert_eq!(state.operation_statuses[0]["status"], "FAILED");
+}
+
+#[test]
+fn desktop_watch_settings_v1_accepts_all_71_settings_over_4kib_tombstones_and_precedence() {
+    let mut state = State {
+        ready: true,
+        pair_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        ..State::default()
+    };
+
+    // Build a full 71-setting payload (> 4096 bytes) covering every ValueType.
+    let mut full = serde_json::Map::new();
+    for (idx, spec) in crate::watch_settings::WATCH_SETTINGS.iter().enumerate() {
+        let val = match spec.value_type {
+            crate::watch_settings::WatchSettingValueType::Bool => json!(idx % 2 == 0),
+            crate::watch_settings::WatchSettingValueType::Int(allowed) => json!(allowed[0]),
+            crate::watch_settings::WatchSettingValueType::Float(min, _)
+            | crate::watch_settings::WatchSettingValueType::Double(min, _) => json!(min),
+            crate::watch_settings::WatchSettingValueType::String(allowed) => json!(allowed[0]),
+        };
+        full.insert(
+            spec.name.to_owned(),
+            json!({"value": val, "observedAt": 1_750_000_000_000_i64 + (idx as i64)}),
+        );
+    }
+    let full_json = Value::Object(full).to_string();
+    assert!(
+        full_json.len() > 4096 && full_json.len() <= WATCH_SETTINGS_JSON_MAX_BYTES,
+        "expected full 71-setting payload between 4096 and 32768 bytes, got {}",
+        full_json.len()
+    );
+    let before_journal = state.journal.len();
+    state.observe(&format!("DESKTOP_WATCH_SETTINGS_V1:{full_json}"));
+    assert_eq!(state.watch_settings.len(), 71);
+    assert_eq!(state.journal.len(), before_journal);
+    assert_eq!(
+        state.watch_settings["RETURN_TO_CLOCK"].value,
+        Some(WatchSettingValue::Int(-1))
+    );
+    assert_eq!(
+        state.watch_settings["TEXT_SIZE"].value,
+        Some(WatchSettingValue::String("UICTContentSizeCategoryXS".into()))
+    );
+    assert_eq!(
+        state.watch_settings["TAPTIC_TIME_SPEED"].value,
+        Some(WatchSettingValue::Float(0.5))
+    );
+
+    // Oversized (> 32768 bytes) payload is rejected cleanly without mutating state.
+    let padding = "A".repeat(WATCH_SETTINGS_JSON_MAX_BYTES);
+    state.observe(&format!(
+        "DESKTOP_WATCH_SETTINGS_V1:{{\"RIGHT_WRIST\":{{\"value\":false,\"observedAt\":1750000099999}},\"PAD\":\"{padding}\"}}"
+    ));
+    assert_eq!(
+        state.watch_settings["RIGHT_WRIST"].value,
+        Some(WatchSettingValue::Bool(true))
+    );
+
+    // Corrupt values fail closed per-entry without wiping valid siblings.
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":99,"observedAt":1750000005000},"DOUBLE_TAP_SMART_STACK_ACTION":{"value":0,"observedAt":1750000005000},"TEXT_SIZE":{"value":"UICTContentSizeCategoryM","observedAt":1750000005000},"WAKE_DURATION":{"value":70,"observedAt":1750000005000}}"#,
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].value,
+        Some(WatchSettingValue::Int(0))
+    );
+    assert_eq!(
+        state.watch_settings["DOUBLE_TAP_SMART_STACK_ACTION"].value,
+        Some(WatchSettingValue::Int(1))
+    );
+    assert_eq!(
+        state.watch_settings["TEXT_SIZE"].value,
+        Some(WatchSettingValue::String("UICTContentSizeCategoryXS".into()))
+    );
+    assert_eq!(
+        state.watch_settings["WAKE_DURATION"].value,
+        Some(WatchSettingValue::Int(70))
+    );
+
+    // Phone write precedence: stale watch echo (< phone_write_ms) is ignored, newer wins.
+    let brightness_spec = find_spec("BRIGHTNESS_LEVEL").unwrap();
+    state.record_phone_watch_setting(brightness_spec, WatchSettingValue::Int(2), 1_750_000_010_000);
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":1,"observedAt":1750000009999}}"#,
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].value,
+        Some(WatchSettingValue::Int(2))
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+        WatchSettingOrigin::Phone
+    );
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":1,"observedAt":1750000010500}}"#,
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].value,
+        Some(WatchSettingValue::Int(1))
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+        WatchSettingOrigin::Watch
+    );
+
+    // Tombstone (`"value": null`) clears value while keeping provenance and omits flat/legacy keys.
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"COVER_TO_MUTE":{"value":null,"observedAt":1750000020000}}"#,
+    );
+    let tomb = &state.watch_settings["COVER_TO_MUTE"];
+    assert!(tomb.value.is_none());
+    assert_eq!(tomb.origin, WatchSettingOrigin::Watch);
+    assert_eq!(tomb.observed_at_ms, 1_750_000_020_000);
+
+    let mut snap_obj = serde_json::Map::new();
+    state.append_watch_settings_to_snapshot(&mut snap_obj);
+    let nested = snap_obj["watchSettings"].as_object().unwrap();
+    assert_eq!(nested.len(), 71);
+    let nested_tomb = nested["COVER_TO_MUTE"].as_object().unwrap();
+    assert!(!nested_tomb.contains_key("value"));
+    assert_eq!(nested_tomb["valueType"], "BOOLEAN");
+    assert_eq!(nested_tomb["origin"], "watch");
+    assert_eq!(nested_tomb["observedAtMs"], 1_750_000_020_000_i64);
+    assert!(!snap_obj.contains_key("watchSetting_COVER_TO_MUTE"));
+    assert!(!snap_obj.contains_key("watchSetting_COVER_TO_MUTE_observedAt"));
+    assert!(!snap_obj.contains_key("watchCoverToMute"));
+}
+
+#[test]
+fn desktop_watch_settings_v1_rejects_invalid_and_overflowing_source_timestamps() {
+    let mut state = State {
+        ready: true,
+        pair_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        ..State::default()
+    };
+    let brightness = find_spec("BRIGHTNESS_LEVEL").unwrap();
+    state.record_phone_watch_setting(brightness, WatchSettingValue::Int(2), 1_750_000_010_000);
+
+    // Explicitly present invalid/overflowing/negative/non-numeric sourceTimestamp values must
+    // fail closed: neither overriding phone_write_ms nor poisoning StoredWatchSetting.
+    for bad_ts in ["1e30", "1e15", "-5.0", "0.0", "\"bad\"", "true", "{}"] {
+        state.observe(&format!(
+            r#"DESKTOP_WATCH_SETTINGS_V1:{{"BRIGHTNESS_LEVEL":{{"value":0,"observedAt":1750000099999,"sourceTimestamp":{bad_ts}}},"BOLD_TEXT":{{"value":true,"observedAt":1750000099999,"sourceTimestamp":{bad_ts}}}}}"#
+        ));
+        let stored = &state.watch_settings["BRIGHTNESS_LEVEL"];
+        assert_eq!(stored.value, Some(WatchSettingValue::Int(2)), "bad_ts={bad_ts}");
+        assert_eq!(stored.origin, WatchSettingOrigin::Phone, "bad_ts={bad_ts}");
+        assert_eq!(stored.source_timestamp, None, "bad_ts={bad_ts}");
+        assert!(
+            !state.watch_settings.contains_key("BOLD_TEXT"),
+            "untracked setting must not be poisoned for bad_ts={bad_ts}"
+        );
+    }
+
+    // Stale valid sourceTimestamp (< phone_write_ms) is rejected even when observedAt is newer.
+    // 771_692_805.0 Apple epoch s == 1_750_000_005_000 Unix ms < 1_750_000_010_000.
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":0,"observedAt":1750000099999,"sourceTimestamp":771692805.0}}"#,
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].value,
+        Some(WatchSettingValue::Int(2))
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+        WatchSettingOrigin::Phone
+    );
+
+    // Subsequent valid Watch report with newer sourceTimestamp succeeds (not poisoned).
+    // 771_692_815.0 Apple epoch s == 1_750_000_015_000 Unix ms >= 1_750_000_010_000.
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"BRIGHTNESS_LEVEL":{"value":1,"observedAt":1750000015500,"sourceTimestamp":771692815.0}}"#,
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].value,
+        Some(WatchSettingValue::Int(1))
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].origin,
+        WatchSettingOrigin::Watch
+    );
+    assert_eq!(
+        state.watch_settings["BRIGHTNESS_LEVEL"].source_timestamp,
+        Some(771_692_815.0)
+    );
+
+    // Omitted and explicit null sourceTimestamp remain valid (DesktopApplicationEventProjector path).
+    state.observe(
+        r#"DESKTOP_WATCH_SETTINGS_V1:{"BOLD_TEXT":{"value":true,"observedAt":1750000016000,"sourceTimestamp":null}}"#,
+    );
+    assert_eq!(
+        state.watch_settings["BOLD_TEXT"].value,
+        Some(WatchSettingValue::Bool(true))
+    );
+    assert_eq!(state.watch_settings["BOLD_TEXT"].source_timestamp, None);
+}
+
+#[test]
+fn legacy_idsbtlink_per_frame_noise_is_filtered_while_proxy_and_ota_stay_in_journal() {
+    let mut state = State::default();
+    state.observe("[EXPERIMENTAL LEGACY] IDSBTLink SOCKETPAIR_OTR_RX: cmd=0x18(OTRMessage) lane=UTunDelivery-Default-Default ver=1 enc=true");
+    state.observe("[EXPERIMENTAL LEGACY] IDSBTLink ALLOY_TRANSPORT_ACK_RX: lane=UTunDelivery-Default-Default seq=42 expired=false");
+    assert!(
+        state.journal.is_empty(),
+        "Routine per-frame IDSBTLink OTR/ACK lines must not crowd the 200-line UI journal"
+    );
+
+    let proxy_line = "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY RX: pbType=1 resp=false lane=UTunDelivery-Default-Default prio=200 protClass=2 corr=11223344 peerResp=none bytes=23; payload logged=false.";
+    let ota_line = "SOFTWARE UPDATE TX (legacy S2): command=UPDATE_SCAN bytes=64 corr=AABBCCDD; payload values logged=false.";
+    state.observe(proxy_line);
+    state.observe(ota_line);
+    assert_eq!(state.journal.len(), 2);
+    assert_eq!(state.journal[0], proxy_line);
+    assert_eq!(state.journal[1], ota_line);
+}

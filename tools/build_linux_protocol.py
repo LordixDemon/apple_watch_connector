@@ -91,14 +91,20 @@ def build(destination, dependencies, run_tests=False, windows=False):
                 raise ValueError("Dependency name collides with protocol worker")
             shutil.copy2(dependency, runtime / dependency.name)
         if run_tests:
-            tests = sorted((ROOT / ("windows-watch-host/test" if windows else "linux-watch-host/test")).rglob("*.java"))
+            test_root = ROOT / ("windows-watch-host/test" if windows else "linux-watch-host/test")
+            test_sources = sorted(test_root.rglob("*.java"))
+            test_runners = [path for path in test_sources if path.stem.endswith("Test")]
+            if not test_runners:
+                raise ValueError("No *Test.java runners found under " + str(test_root))
             test_classes = stage / "tests"
             test_classes.mkdir()
             test_classpath = str(jar) + os.pathsep + classpath
-            subprocess.run(["javac", "--release", "17", "-cp", test_classpath, "-d", str(test_classes),
-                            *map(str, tests)], check=True)
-            for test in tests:
-                subprocess.run(["java", "-Dwatch.test.helper=" + str(ROOT / "target/x86_64-pc-windows-msvc/release/watch-windows-hci.exe"), "-cp", str(test_classes) + os.pathsep + test_classpath,
+            subprocess.run(["javac", "--release", "17", "-encoding", "UTF-8", "-cp", test_classpath,
+                            "-d", str(test_classes), *map(str, test_sources)], check=True)
+            java_opts = (["-Dwatch.test.helper=" + str(ROOT / "target/x86_64-pc-windows-msvc/release/watch-windows-hci.exe")]
+                         if windows else [])
+            for test in test_runners:
+                subprocess.run(["java", *java_opts, "-cp", str(test_classes) + os.pathsep + test_classpath,
                                 "dev.applewatchandroid.bridge." + test.stem], check=True)
         manifest = {
             "schema": 1, "javaRelease": 17,

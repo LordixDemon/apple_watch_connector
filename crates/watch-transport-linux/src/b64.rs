@@ -27,7 +27,7 @@ pub(crate) fn encode(input: &[u8]) -> String {
 
 pub(crate) fn decode(input: &str) -> Option<Vec<u8>> {
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     if bytes.is_empty() {
@@ -45,7 +45,8 @@ pub(crate) fn decode(input: &str) -> Option<Vec<u8>> {
     };
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
     let last_idx = (bytes.len() / 4) - 1;
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+    let (chunks, _) = bytes.as_chunks::<4>();
+    for (idx, chunk) in chunks.iter().enumerate() {
         let pad = chunk.iter().rev().take_while(|&&b| b == b'=').count();
         if pad > 2 || (pad > 0 && idx != last_idx) {
             return None;
