@@ -162,6 +162,15 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                 11, true, false, false);
     }
 
+    /** Strategy 3 (watchOS 6–9): FE25, GATT NANO 0x03 0x02, LE SC 20-round Passkey, terminusLink. */
+    public static VirtualWatchPeer s3Passkey(byte[] peerAddr, byte[] fe25Ad, int passkey, byte[] peerIrk) {
+        byte[] idAddr = new byte[]{0x31, 0x32, 0x33, 0x34, 0x35, (byte) 0xC4};
+        return new VirtualWatchPeer(
+                PairingStrategyId.DIRECT_IPSEC_S3, peerAddr, idAddr, peerIrk, fe25Ad, -52,
+                true, false, null, passkey, 0, new byte[8], new byte[16],
+                11, true, false, false);
+    }
+
     /** Strategy 4 (watchOS 9/10+): modern FE25 advertising beacon for priority & isolation tests. */
     public static VirtualWatchPeer s4Beacon(byte[] peerAddr, byte[] modernFe25Ad, int rssi) {
         return new VirtualWatchPeer(
@@ -599,7 +608,9 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
             lastTerminusPreludeRemoteState = req.stateWireValue();
             int replyState = pairedReconnectMode
                     ? BridgeCoreCodecs.PRELUDE_STATE_HAS_COMPLETED_PAIRING
-                    : BridgeCoreCodecs.PRELUDE_STATE_PAIR_WITH_OOB_KEY;
+                    : (opticalOob
+                            ? BridgeCoreCodecs.PRELUDE_STATE_PAIR_WITH_OOB_KEY
+                            : BridgeCoreCodecs.PRELUDE_STATE_PAIR_WITH_IDS_KEYS);
             byte[] watchUuid = new byte[16];
             Arrays.fill(watchUuid, (byte) 0x55);
             byte[] reply = BridgeCoreCodecs.encodePrelude(

@@ -34,6 +34,7 @@ public final class FakeBluetoothController implements BluetoothController {
     }
 
     private final List<PeerHandler> peers = new CopyOnWriteArrayList<>();
+    private final List<byte[]> rawSentAcl = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final BridgeCoreCodecs.AclReassemblerHandle txReassembler = new BridgeCoreCodecs.AclReassemblerHandle();
     private final AtomicInteger disconnectCount = new AtomicInteger();
     private final AtomicInteger scanDisableCount = new AtomicInteger();
@@ -41,6 +42,7 @@ public final class FakeBluetoothController implements BluetoothController {
 
     private volatile Callbacks callbacks;
     private volatile boolean closed;
+    private volatile boolean recordRawSentAcl;
     private volatile int maxWatchAclLength = 251;
     private volatile byte[] localRandomAddress;
     private volatile int activeHandle = -1;
@@ -57,6 +59,23 @@ public final class FakeBluetoothController implements BluetoothController {
 
     public void setMaxWatchAclLength(int maxAclLength) {
         this.maxWatchAclLength = Math.max(9, maxAclLength);
+    }
+
+    public void attachCallbacks(Callbacks callbacks) {
+        this.callbacks = callbacks;
+        this.closed = false;
+    }
+
+    public Callbacks callbacks() {
+        return callbacks;
+    }
+
+    public void setRecordRawSentAcl(boolean enabled) {
+        this.recordRawSentAcl = enabled;
+    }
+
+    public List<byte[]> rawSentAcl() {
+        return rawSentAcl;
     }
 
     public byte[] localRandomAddress() {
@@ -216,6 +235,9 @@ public final class FakeBluetoothController implements BluetoothController {
     public void sendAclData(byte[] bytes) throws IOException {
         if (closed) {
             throw new IOException("FakeBluetoothController is closed");
+        }
+        if (recordRawSentAcl) {
+            rawSentAcl.add(bytes.clone());
         }
         int handle = ((bytes[0] & 0xFF) | ((bytes[1] & 0xFF) << 8)) & 0x0FFF;
         emitCompletedPackets(handle, 1);

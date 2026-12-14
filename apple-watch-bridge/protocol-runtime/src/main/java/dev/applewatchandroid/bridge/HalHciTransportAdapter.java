@@ -1031,7 +1031,8 @@ final class HalHciTransportAdapter implements HciTransport {
             byte[] queuedBundle = session.localIdsPublicRecords.poll();
             if (queuedBundle == null) {
                 try {
-                    queuedBundle = session.localIdsPublicRecords.poll(50, TimeUnit.MILLISECONDS);
+                    queuedBundle = session.localIdsPublicRecords.poll(
+                            session.localIdsPublicPollMs, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                 }
@@ -1071,6 +1072,11 @@ final class HalHciTransportAdapter implements HciTransport {
                 ProtocolHost.SMP_RESPONSE_TIMEOUT_MS,
                 ProtocolHost.PIN_INPUT_TIMEOUT_MS,
                 ProtocolHost.BT_CL_TIMEOUT_MS,
-                idsObserveTimeoutMs);
+                idsObserveTimeoutMs)
+                .withTimings(
+                        session.gattDefaultSettleMs,
+                        session.gattS2PasscodeSettleMs,
+                        session.preEncryptSettleMs,
+                        session.terminusPostPreludeWindowMs);
     }
 }

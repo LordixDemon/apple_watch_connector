@@ -297,13 +297,13 @@ public final class BtClControlPlaneTest {
         });
 
         try (L2capChannelMux mux = new L2capChannelMux(transport)) {
-            BtClControlPlane cp = new BtClControlPlane(mux);
+            BtClControlPlane cp = new BtClControlPlane(mux, 25L);
             cp.exchangeVersion(500);
             List<Integer> common = cp.negotiateServices(
                     List.of(BridgeCoreCodecs.terminusLinkService()),
-                    1600);
+                    250);
             assertEquals(List.of(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID), common);
-            assertTrue("Must have retransmitted REMOTE_SERVICES after 800ms slice", remoteServicesCount[0] >= 2);
+            assertTrue("Must have retransmitted REMOTE_SERVICES after retransmit interval", remoteServicesCount[0] >= 2);
 
             BtClControlPlane.OpenedChannel ch = cp.openChannel(
                     BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID,

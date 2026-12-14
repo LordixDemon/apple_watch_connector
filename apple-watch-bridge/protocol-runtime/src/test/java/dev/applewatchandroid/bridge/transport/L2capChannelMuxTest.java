@@ -9,11 +9,6 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -33,7 +28,9 @@ public final class L2capChannelMuxTest {
     @Test
     public void passesThroughAttClientResponsesViaRealFixedRouterWhileAnsweringWatchAttRequests()
             throws Exception {
-        BluetoothFixedChannelRouter fixedRouter = new BluetoothFixedChannelRouter();
+        TestHciTransport transport = new TestHciTransport();
+        transport.setMaxAclLength(9);
+        BluetoothFixedChannelRouter fixedRouter = transport.fixedRouter();
         List<byte[]> serverSeenRequests = new ArrayList<>();
         BluetoothLinkMaintenance.AttServer attServer = new BluetoothLinkMaintenance.AttServer(req -> {
             serverSeenRequests.add(req.clone());
@@ -45,97 +42,22 @@ public final class L2capChannelMuxTest {
             return null;
         });
 
-        List<TestHciTransport.SentFrame> sentFrames = new ArrayList<>();
-        BlockingQueue<HciTransport.Packet> inbound = new LinkedBlockingQueue<>();
-
-        HciTransport routerBackedTransport = new HciTransport() {
-            @Override
-            public int connectionHandle() {
-                return TestHciTransport.DEFAULT_HANDLE;
-            }
-
-            @Override
-            public int peerAddressType() {
-                return TestHciTransport.DEFAULT_PEER_ADDR_TYPE;
-            }
-
-            @Override
-            public byte[] peerAddress() {
-                return TestHciTransport.DEFAULT_PEER_ADDR.clone();
-            }
-
-            @Override
-            public dev.applewatchandroid.bridge.BluetoothLocalIdentity localIdentity() {
-                return TestHciTransport.defaultLocalIdentity();
-            }
-
-            @Override
-            public void checkStop() {
-            }
-
-            @Override
-            public void sendL2cap(int cid, byte[] payload, String label) {
-                sentFrames.add(new TestHciTransport.SentFrame(cid, payload.clone(), label));
-            }
-
-            @Override
-            public Packet nextPacket(long deadlineMs) throws Exception {
-                while (true) {
-                    long rem = deadlineMs - dev.applewatchandroid.bridge.BridgeClock.elapsedRealtime();
-                    if (rem <= 0) {
-                        throw new TimeoutException("deadline elapsed");
-                    }
-                    Packet pkt = inbound.poll(rem, TimeUnit.MILLISECONDS);
-                    if (pkt == null) {
-                        throw new TimeoutException("timed out");
-                    }
-                    if (pkt.kind() == PacketKind.ACL && fixedRouter.acceptFrames(
-                            pkt.bytes(),
-                            TestHciTransport.DEFAULT_HANDLE,
-                            (handle, cid, payload) -> {
-                                if (cid == BluetoothLinkMaintenance.ATT_CID) {
-                                    byte[] reply = attServer.accept(handle, payload);
-                                    if (reply != null && reply.length > 0) {
-                                        sendL2cap(BridgeCoreCodecs.ATT_FIXED_CID, reply, "FIXED ATT RSP");
-                                    }
-                                } else if (cid == BluetoothLinkMaintenance.LE_SIGNALING_CID) {
-                                    for (byte[] reply : BluetoothLinkMaintenance.leSignalingReplies(payload)) {
-                                        sendL2cap(BridgeCoreCodecs.LE_SIGNALING_CID, reply, "FIXED LE SIG");
-                                    }
+        transport.setInboundInterceptor(pkt -> pkt.kind() == HciTransport.PacketKind.ACL
+                && fixedRouter.acceptFrames(
+                        pkt.bytes(),
+                        TestHciTransport.DEFAULT_HANDLE,
+                        (handle, cid, payload) -> {
+                            if (cid == BluetoothLinkMaintenance.ATT_CID) {
+                                byte[] reply = attServer.accept(handle, payload);
+                                if (reply != null && reply.length > 0) {
+                                    transport.sendL2cap(BridgeCoreCodecs.ATT_FIXED_CID, reply, "FIXED ATT RSP");
                                 }
-                            })) {
-                        TestHciTransport.wipe(pkt.bytes());
-                        continue;
-                    }
-                    return pkt;
-                }
-            }
-
-            @Override
-            public void startLeEncryption(byte[] rand, int ediv, byte[] longTermKey) {
-            }
-
-            @Override
-            public AutoCloseable openAttClientScope() {
-                boolean prev = fixedRouter.isAttClientActive();
-                fixedRouter.setAttClientActive(true);
-                AtomicBoolean closed = new AtomicBoolean();
-                return () -> {
-                    if (closed.compareAndSet(false, true)) {
-                        fixedRouter.setAttClientActive(prev);
-                    }
-                };
-            }
-
-            @Override
-            public byte[] handlePeerAttRequest(byte[] request) {
-                return null;
-            }
-
-            @Override
-            public void log(String message) {
-            }
-        };
+                            } else if (cid == BluetoothLinkMaintenance.LE_SIGNALING_CID) {
+                                for (byte[] reply : BluetoothLinkMaintenance.leSignalingReplies(payload)) {
+                                    transport.sendL2cap(BridgeCoreCodecs.LE_SIGNALING_CID, reply, "FIXED LE SIG");
+                                }
+                            }
+                        }));
 
         // Enqueue fragmented ATT client response (READ_BY_GROUP_TYPE_RSP 0x11) interleaved with:
         // - Watch ATT_EXCHANGE_MTU_REQ (0x02)
@@ -148,31 +70,14 @@ public final class L2capChannelMuxTest {
         attClientGroupRsp[2] = 0x20;
         attClientGroupRsp[4] = 0x24;
 
-        for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(
-                TestHciTransport.DEFAULT_HANDLE, BridgeCoreCodecs.ATT_FIXED_CID,
-                new byte[]{0x02, (byte) 185, 0x00}, 9)) {
-            inbound.offer(new HciTransport.Packet(HciTransport.PacketKind.ACL, frag));
-        }
-        for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(
-                TestHciTransport.DEFAULT_HANDLE, BridgeCoreCodecs.ATT_FIXED_CID, attClientGroupRsp, 9)) {
-            inbound.offer(new HciTransport.Packet(HciTransport.PacketKind.ACL, frag));
-        }
-        for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(
-                TestHciTransport.DEFAULT_HANDLE, BridgeCoreCodecs.LE_SIGNALING_CID,
-                new byte[]{0x12, 0x07, 0x08, 0x00, 0x18, 0x00, 0x28, 0x00, 0x00, 0x00, (byte) 0x90, 0x01}, 9)) {
-            inbound.offer(new HciTransport.Packet(HciTransport.PacketKind.ACL, frag));
-        }
-        for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(
-                TestHciTransport.DEFAULT_HANDLE, BridgeCoreCodecs.ATT_FIXED_CID,
-                new byte[]{0x0A, 0x03, 0x00}, 9)) {
-            inbound.offer(new HciTransport.Packet(HciTransport.PacketKind.ACL, frag));
-        }
-        for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(
-                TestHciTransport.DEFAULT_HANDLE, BridgeCoreCodecs.ATT_FIXED_CID, new byte[]{0x13}, 9)) {
-            inbound.offer(new HciTransport.Packet(HciTransport.PacketKind.ACL, frag));
-        }
+        transport.pushWatchAcl(BridgeCoreCodecs.ATT_FIXED_CID, new byte[]{0x02, (byte) 185, 0x00});
+        transport.pushWatchAcl(BridgeCoreCodecs.ATT_FIXED_CID, attClientGroupRsp);
+        transport.pushWatchAcl(BridgeCoreCodecs.LE_SIGNALING_CID,
+                new byte[]{0x12, 0x07, 0x08, 0x00, 0x18, 0x00, 0x28, 0x00, 0x00, 0x00, (byte) 0x90, 0x01});
+        transport.pushWatchAcl(BridgeCoreCodecs.ATT_FIXED_CID, new byte[]{0x0A, 0x03, 0x00});
+        transport.pushWatchAcl(BridgeCoreCodecs.ATT_FIXED_CID, new byte[]{0x13});
 
-        try (L2capChannelMux mux = new L2capChannelMux(routerBackedTransport)) {
+        try (L2capChannelMux mux = new L2capChannelMux(transport)) {
             try (AutoCloseable scope = mux.transport().openAttClientScope()) {
                 assertTrue(fixedRouter.isAttClientActive());
                 assertArrayEquals(attClientGroupRsp, mux.awaitAttClientResponse(500, "ATT ReadByGroupType Rsp"));
@@ -182,8 +87,7 @@ public final class L2capChannelMuxTest {
 
             // Both Watch ATT server requests were answered concurrently while scope was open
             assertEquals(1, serverSeenRequests.size()); // EXCHANGE_MTU handled natively by AttServer; READ_REQ delegated
-            List<byte[]> attReplies = sentFrames.stream()
-                    .filter(f -> f.cid() == BridgeCoreCodecs.ATT_FIXED_CID)
+            List<byte[]> attReplies = transport.sentFramesForCid(BridgeCoreCodecs.ATT_FIXED_CID).stream()
                     .map(TestHciTransport.SentFrame::payload)
                     .toList();
             assertEquals(2, attReplies.size());
@@ -191,19 +95,15 @@ public final class L2capChannelMuxTest {
             assertArrayEquals(new byte[]{0x0B, 'i', 'P', 'h', 'o', 'n', 'e'}, attReplies.get(1));
 
             // LE signaling Connection Parameter Update Req (0x12) was rejected with 0x13
-            List<byte[]> leSigReplies = sentFrames.stream()
-                    .filter(f -> f.cid() == BridgeCoreCodecs.LE_SIGNALING_CID)
+            List<byte[]> leSigReplies = transport.sentFramesForCid(BridgeCoreCodecs.LE_SIGNALING_CID).stream()
                     .map(TestHciTransport.SentFrame::payload)
                     .toList();
             assertEquals(1, leSigReplies.size());
             assertArrayEquals(new byte[]{0x13, 0x07, 0x02, 0x00, 0x01, 0x00}, leSigReplies.get(0));
 
             // After scope closes, a stray late ATT response is swallowed by fixedRouter instead of reaching mux
-            for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(
-                    TestHciTransport.DEFAULT_HANDLE, BridgeCoreCodecs.ATT_FIXED_CID, new byte[]{0x13}, 9)) {
-                inbound.offer(new HciTransport.Packet(HciTransport.PacketKind.ACL, frag));
-            }
-            assertNull(mux.pollAttClientResponse(50, "stray late ATT rsp"));
+            transport.pushWatchAcl(BridgeCoreCodecs.ATT_FIXED_CID, new byte[]{0x13});
+            assertNull(mux.pollAttClientResponse(25, "stray late ATT rsp"));
             assertTrue(mux.deferredAttClientPdus.isEmpty());
         }
     }

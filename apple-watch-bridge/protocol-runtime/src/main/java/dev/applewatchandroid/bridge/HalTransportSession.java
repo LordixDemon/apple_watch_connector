@@ -102,6 +102,16 @@ final class HalTransportSession {
     volatile String legacyNanoRegistryProbeStatus;
     volatile boolean legacyWatchPropertiesObserved;
 
+    // Package-private test timing overrides; production always retains exact defaults below.
+    long restoredSessionPollMs = 300L;
+    long reconnectRetryDelayMs = 600L;
+    long localIdsPublicPollMs = 50L;
+    long scanResetSettleMs = 100L;
+    long gattDefaultSettleMs = dev.applewatchandroid.bridge.strategy.StrategySessionContext.DEFAULT_GATT_SETTLE_MS;
+    long gattS2PasscodeSettleMs = dev.applewatchandroid.bridge.strategy.StrategySessionContext.DEFAULT_GATT_S2_PASSCODE_SETTLE_MS;
+    long preEncryptSettleMs = dev.applewatchandroid.bridge.strategy.StrategySessionContext.DEFAULT_PRE_ENCRYPT_SETTLE_MS;
+    long terminusPostPreludeWindowMs = dev.applewatchandroid.bridge.strategy.StrategySessionContext.DEFAULT_TERMINUS_POST_PRELUDE_WINDOW_MS;
+
     /**
      * Configured idle link behaviour (battery). {@code files/link-power-mode} = {@code legacy} restores the
      * RR-every-slice / 3 s Poll keepalive and rejection of peer parameter updates; {@code ios-fixed-params}
@@ -289,7 +299,7 @@ final class HalTransportSession {
         configureLeScanParameters();
 
         byte[] restoredSession = restoredPairingSessionRecords.poll(
-                operationalPairingId != null ? 5000 : 300, TimeUnit.MILLISECONDS);
+                operationalPairingId != null ? 5000 : restoredSessionPollMs, TimeUnit.MILLISECONDS);
         if (restoredSession != null) {
             try {
                 PairingSessionRecord restored =
@@ -436,7 +446,7 @@ final class HalTransportSession {
                         }
                         if (attempt < 3) {
                             try {
-                                Thread.sleep(600);
+                                Thread.sleep(reconnectRetryDelayMs);
                             } catch (InterruptedException ignored) {
                             }
                         }
@@ -1419,7 +1429,7 @@ final class HalTransportSession {
         scanEnabled = false;
         createPending = false;
         if (settleDelay) {
-            BridgeClock.sleep(100);
+            BridgeClock.sleep(scanResetSettleMs);
         }
         byte[] randomAddress = null;
         try {
@@ -1963,6 +1973,19 @@ final class HalTransportSession {
 
     boolean legacyPairingCompleted() {
         return legacyPairingCompleted;
+    }
+
+    /** Compresses settle/retry windows for synthetic in-memory tests while keeping timeout logic live. */
+    void useFastTestTimings() {
+        this.restoredSessionPollMs = 5L;
+        this.reconnectRetryDelayMs = 15L;
+        this.localIdsPublicPollMs = 5L;
+        this.scanResetSettleMs = 5L;
+        this.gattDefaultSettleMs = 5L;
+        this.gattS2PasscodeSettleMs = 15L;
+        this.preEncryptSettleMs = 5L;
+        this.terminusPostPreludeWindowMs = 20L;
+        this.normalLink.normalFramePaceMs = 0L;
     }
 
     HciCodec.AdvertisingReport awaitTarget() throws Exception {

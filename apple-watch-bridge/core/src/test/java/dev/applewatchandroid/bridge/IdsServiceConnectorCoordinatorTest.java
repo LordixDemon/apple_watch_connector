@@ -6,38 +6,25 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import static dev.applewatchandroid.bridge.BridgeTestBytes.wipe;
+import static dev.applewatchandroid.bridge.BridgeTestBytes.wipeAll;
+import static dev.applewatchandroid.bridge.IdsModernTestRig.*;
+
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.List;
 
 import org.junit.Test;
 
 public final class IdsServiceConnectorCoordinatorTest {
-    private static final byte[] PHONE_D =
-            address(
-                    0x10);
-    private static final byte[] WATCH_D =
-            address(
-                    0x20);
-    private static final byte[] PHONE_C =
-            address(
-                    0x30);
-    private static final byte[] WATCH_C =
-            address(
-                    0x40);
-
     @Test
     public void normalRequestAdvertisesKeyListenerInsteadOfEphemeralTcpSource() {
         for (IdsIpsecServiceRoute route : List.of(IdsIpsecServiceRoute.control(),
                 NanoRegistryInitialIdsRoute.classDSetup().ipsecRoute,
                 NanoRegistryInitialIdsRoute.classCProperties().ipsecRoute)) {
-            try (Side phone = phone(); var opened = phone.coordinator.openService(route);
+            try (ConnectorSide phone = connectorPhone(); var opened = phone.coordinator.openService(route);
                  var tcp = Ipv6TcpPacketCodec.decode(opened.packet().clearIpv6Packet())) {
                 var request = NwServiceConnectorCodec.decode(tcp.payload);
                 try {
@@ -50,7 +37,7 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void staleEstablishedDataIsResetAndFreshKeyBootstrapStillWorks() {
-        try (Side phone = phone(); Side watch = watch()) {
+        try (ConnectorSide phone = connectorPhone(); ConnectorSide watch = connectorWatch()) {
             byte[] stale = Ipv6TcpPacketCodec.encode(WATCH_D, PHONE_D, 61315, 61315,
                     100, 200, Ipv6TcpPacketCodec.FLAG_ACK, Ipv6TcpStream.RECEIVE_WINDOW,
                     0, new byte[0], new byte[] {(byte) 0xff, (byte) 0xfe, 0, 42, 7});
@@ -70,7 +57,7 @@ public final class IdsServiceConnectorCoordinatorTest {
     @Test
     public void fragmentedIncomingNwscRequestRetainsItsPartialHeaderAndBody() {
         for (int split : new int[] {1, 2, 7, 42, 79}) {
-            try (Side phone = phone(); Side watch = watch();
+            try (ConnectorSide phone = connectorPhone(); ConnectorSide watch = connectorWatch();
                  IdsServiceConnectorCoordinator.OpenResult opened =
                          phone.coordinator.openService(IdsIpsecServiceRoute.control());
                  Ipv6TcpPacketCodec.Packet original =
@@ -118,14 +105,14 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void freshControlPeersBootstrapKeyThenCarryDirectIdsBytes() {
-        try (Side phone =
-                     phone();
-             Side watch =
-                     watch();
+        try (ConnectorSide phone =
+                     connectorPhone();
+             ConnectorSide watch =
+                     connectorWatch();
              IdsServiceConnectorCoordinator.OpenResult opened =
                      phone.coordinator.openService(
                              IdsIpsecServiceRoute.control());
-             PumpResult handshake =
+             ConnectorPumpResult handshake =
                      pump(
                              phone,
                              watch,
@@ -186,12 +173,12 @@ public final class IdsServiceConnectorCoordinatorTest {
                          phone.coordinator.sendApplication(
                                  opened.connectionId,
                                  directIds);
-                 PumpResult application =
+                 ConnectorPumpResult application =
                          pump(
                                  phone,
                                  watch,
                                  sent.packets())) {
-                ObservedEvent delivered =
+                ConnectorObservedEvent delivered =
                         application.first(
                                 "watch",
                                 IdsServiceConnectorCoordinator
@@ -215,8 +202,8 @@ public final class IdsServiceConnectorCoordinatorTest {
                 NanoRegistryInitialIdsRoute
                         .classDSetup()
                         .ipsecRoute;
-        try (Side phone =
-                     phone();
+        try (ConnectorSide phone =
+                     connectorPhone();
              IdsIpv6TcpRouter watchTcp =
                      new IdsIpv6TcpRouter(
                              new SecureRandom(),
@@ -417,8 +404,8 @@ public final class IdsServiceConnectorCoordinatorTest {
     public void reverseKeyProbeOnControlKeepsOutgoingUntilAcceptedFeedback() {
         IdsIpsecServiceRoute control =
                 IdsIpsecServiceRoute.control();
-        try (Side phone =
-                     phone();
+        try (ConnectorSide phone =
+                     connectorPhone();
              IdsIpv6TcpRouter watchTcp =
                      new IdsIpv6TcpRouter(
                              new SecureRandom(),
@@ -636,8 +623,8 @@ public final class IdsServiceConnectorCoordinatorTest {
                 NanoRegistryInitialIdsRoute
                         .classDSetup()
                         .ipsecRoute;
-        try (Side phone =
-                     phone();
+        try (ConnectorSide phone =
+                     connectorPhone();
              IdsIpv6TcpRouter watchTcp =
                      new IdsIpv6TcpRouter(
                              new SecureRandom(),
@@ -803,8 +790,8 @@ public final class IdsServiceConnectorCoordinatorTest {
                 NanoRegistryInitialIdsRoute
                         .classDSetup()
                         .ipsecRoute;
-        try (Side phone =
-                     phone();
+        try (ConnectorSide phone =
+                     connectorPhone();
              IdsIpv6TcpRouter watchTcp =
                      new IdsIpv6TcpRouter(
                              new SecureRandom(),
@@ -921,10 +908,10 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void normalConnectorKeepsClassCAndClassDStreamsSeparate() {
-        try (Side phone =
-                     phone();
-             Side watch =
-                     watch()) {
+        try (ConnectorSide phone =
+                     connectorPhone();
+             ConnectorSide watch =
+                     connectorWatch()) {
             IdsIpsecServiceRoute classC =
                     NanoRegistryInitialIdsRoute
                             .classCProperties()
@@ -932,7 +919,7 @@ public final class IdsServiceConnectorCoordinatorTest {
             try (IdsServiceConnectorCoordinator.OpenResult opened =
                          phone.coordinator.openService(
                                  classC);
-                 PumpResult exchange =
+                 ConnectorPumpResult exchange =
                          pump(
                                  phone,
                                  watch,
@@ -941,7 +928,7 @@ public final class IdsServiceConnectorCoordinatorTest {
                 assertTrue(
                         exchange.onlyDataClass(
                                 OrdinaryIkeAuth.DataClass.CLASS_C));
-                ObservedEvent atWatch =
+                ConnectorObservedEvent atWatch =
                         exchange.first(
                                 "watch",
                                 IdsServiceConnectorCoordinator
@@ -961,7 +948,7 @@ public final class IdsServiceConnectorCoordinatorTest {
             try (IdsServiceConnectorCoordinator.OpenResult opened =
                          phone.coordinator.openService(
                                  classD);
-                 PumpResult exchange =
+                 ConnectorPumpResult exchange =
                          pump(
                                  phone,
                                  watch,
@@ -976,7 +963,7 @@ public final class IdsServiceConnectorCoordinatorTest {
                                 "watch",
                                 IdsServiceConnectorCoordinator
                                         .EventType.KEY_PROBE_STARTED));
-                ObservedEvent atWatch =
+                ConnectorObservedEvent atWatch =
                         exchange.first(
                                 "watch",
                                 IdsServiceConnectorCoordinator
@@ -997,10 +984,10 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void classCAndClassDEndpointsUseIndependentKeyProbes() {
-        try (Side phone =
-                     phone();
-             Side watch =
-                     watch();
+        try (ConnectorSide phone =
+                     connectorPhone();
+             ConnectorSide watch =
+                     connectorWatch();
              IdsServiceConnectorCoordinator.OpenResult classC =
                      phone.coordinator.openService(
                              NanoRegistryInitialIdsRoute
@@ -1011,7 +998,7 @@ public final class IdsServiceConnectorCoordinatorTest {
                              NanoRegistryInitialIdsRoute
                                      .classDSetup()
                                      .ipsecRoute);
-             PumpResult exchange =
+             ConnectorPumpResult exchange =
                      pumpTransits(
                              List.of(
                                      transit(
@@ -1069,14 +1056,14 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void cloudBootstrapDoesNotAuthorizeNormalConnector() {
-        try (Side phone =
-                     phone();
-             Side watch =
-                     watch();
+        try (ConnectorSide phone =
+                     connectorPhone();
+             ConnectorSide watch =
+                     connectorWatch();
              IdsServiceConnectorCoordinator.OpenResult control =
                      phone.coordinator.openService(
                              IdsIpsecServiceRoute.control());
-             PumpResult controlExchange =
+             ConnectorPumpResult controlExchange =
                      pump(
                              phone,
                              watch,
@@ -1094,7 +1081,7 @@ public final class IdsServiceConnectorCoordinatorTest {
                                  NanoRegistryInitialIdsRoute
                                          .classCProperties()
                                          .ipsecRoute);
-                 PumpResult dataExchange =
+                 ConnectorPumpResult dataExchange =
                          pump(
                                  phone,
                                  watch,
@@ -1203,17 +1190,17 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void simultaneousSameServiceOpenLeavesExactlyOneConnection() {
-        try (Side phone =
-                     phone();
-             Side watch =
-                     watch();
+        try (ConnectorSide phone =
+                     connectorPhone();
+             ConnectorSide watch =
+                     connectorWatch();
              IdsServiceConnectorCoordinator.OpenResult phoneOpen =
                      phone.coordinator.openService(
                              IdsIpsecServiceRoute.control());
              IdsServiceConnectorCoordinator.OpenResult watchOpen =
                      watch.coordinator.openService(
                              IdsIpsecServiceRoute.control());
-             PumpResult exchange =
+             ConnectorPumpResult exchange =
                      pumpTransits(
                              List.of(
                                      transit(
@@ -1256,7 +1243,7 @@ public final class IdsServiceConnectorCoordinatorTest {
                     phone.coordinator.dynamicPortCount()
                             + watch.coordinator.dynamicPortCount());
 
-            ObservedEvent phoneAccepted =
+            ConnectorObservedEvent phoneAccepted =
                     exchange.first(
                             "phone",
                             IdsServiceConnectorCoordinator
@@ -1271,7 +1258,7 @@ public final class IdsServiceConnectorCoordinatorTest {
                          phone.coordinator.sendApplication(
                                  phoneAccepted.connectionId,
                                  application);
-                 PumpResult delivered =
+                 ConnectorPumpResult delivered =
                          pump(
                                  phone,
                                  watch,
@@ -1294,7 +1281,7 @@ public final class IdsServiceConnectorCoordinatorTest {
     @Test
     public void malformedFirstFrameFailsClosedAndReleasesState() {
         try (IdsServiceConnectorCoordinator watch =
-                     watch().coordinator;
+                     connectorWatch().coordinator;
              IdsIpv6TcpRouter rawPhone =
                      rawPhone()) {
             byte[] invalidPrelude =
@@ -1383,8 +1370,8 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void staleFinPayloadOnClosedTupleYieldsRstWithoutRetry() {
-        try (Side phone =
-                     phone()) {
+        try (ConnectorSide phone =
+                     connectorPhone()) {
             byte[] payload =
                     new byte[88];
             Arrays.fill(
@@ -1459,8 +1446,8 @@ public final class IdsServiceConnectorCoordinatorTest {
 
     @Test
     public void staleFinOnClosedTupleIsWithheld() {
-        try (Side phone =
-                     phone()) {
+        try (ConnectorSide phone =
+                     connectorPhone()) {
             byte[] staleFinAck =
                     Ipv6TcpPacketCodec.encode(
                             WATCH_D,
@@ -1553,460 +1540,5 @@ public final class IdsServiceConnectorCoordinatorTest {
         idsHandshake[3] = 0;
         idsHandshake[4] = 4;
         assertTrue(IdsServiceConnectorCoordinator.isRawIdsSocketPairFrame(idsHandshake));
-    }
-
-    private static PumpResult pump(
-            Side source,
-            Side target,
-            List<IdsServiceConnectorCoordinator.RoutedPacket> packets) {
-        List<Transit> initial =
-                new ArrayList<>(
-                        packets.size());
-        try {
-            for (IdsServiceConnectorCoordinator.RoutedPacket packet :
-                    packets) {
-                initial.add(
-                        transit(
-                                source,
-                                target,
-                                packet));
-            }
-            return pumpTransits(
-                    initial,
-                    false);
-        } finally {
-            for (Transit transit : initial) {
-                transit.close();
-            }
-            closePackets(
-                    packets);
-        }
-    }
-
-    private static PumpResult pumpTransits(
-            List<Transit> initial) {
-        return pumpTransits(
-                initial,
-                false);
-    }
-
-    private static PumpResult pumpTransits(
-            List<Transit> initial,
-            boolean dropStaleCollisionPackets) {
-        Deque<Transit> queue =
-                new ArrayDeque<>();
-        for (Transit transit : initial) {
-            queue.addLast(
-                    transit.copy());
-            transit.close();
-        }
-        List<ObservedEvent> events =
-                new ArrayList<>();
-        List<OrdinaryIkeAuth.DataClass> dataClasses =
-                new ArrayList<>();
-        int steps = 0;
-        try {
-            while (!queue.isEmpty()) {
-                if (++steps > 512) {
-                    throw new IllegalStateException(
-                            "IDS coordinator packet pump did not quiesce");
-                }
-                Transit transit =
-                        queue.removeFirst();
-                dataClasses.add(
-                        transit.dataClass);
-                try (IdsServiceConnectorCoordinator.AcceptResult result =
-                             acceptOrDropStale(
-                                     transit,
-                                     dropStaleCollisionPackets)) {
-                    if (result == null) {
-                        continue;
-                    }
-                    for (IdsServiceConnectorCoordinator.ConnectionEvent event :
-                            result.events()) {
-                        events.add(
-                                new ObservedEvent(
-                                        transit.target.name,
-                                        event));
-                    }
-                    List<IdsServiceConnectorCoordinator.RoutedPacket>
-                            outbound =
-                            result.outboundPackets();
-                    try {
-                        for (IdsServiceConnectorCoordinator.RoutedPacket packet :
-                                outbound) {
-                            queue.addLast(
-                                    transit(
-                                            transit.target,
-                                            transit.source,
-                                            packet));
-                        }
-                    } finally {
-                        closePackets(
-                                outbound);
-                    }
-                } finally {
-                    transit.close();
-                }
-            }
-            return new PumpResult(
-                    events,
-                    dataClasses);
-        } catch (RuntimeException failure) {
-            closeObserved(
-                    events);
-            throw failure;
-        } finally {
-            while (!queue.isEmpty()) {
-                queue.removeFirst()
-                        .close();
-            }
-        }
-    }
-
-    private static IdsServiceConnectorCoordinator.AcceptResult
-            acceptOrDropStale(
-                    Transit transit,
-                    boolean dropStaleCollisionPackets) {
-        try {
-            return transit.target.coordinator.accept(
-                    transit.dataClass,
-                    transit.packet);
-        } catch (IllegalArgumentException failure) {
-            boolean stale =
-                    "Inbound IDS TCP SYN targets no listener"
-                            .equals(
-                                    failure.getMessage())
-                            || "Unknown IDS TCP tuple did not start with a SYN"
-                            .equals(
-                                    failure.getMessage());
-            if (dropStaleCollisionPackets
-                    && stale) {
-                return null;
-            }
-            throw failure;
-        }
-    }
-
-    private static Transit transit(
-            Side source,
-            Side target,
-            IdsServiceConnectorCoordinator.RoutedPacket packet) {
-        byte[] bytes =
-                packet.clearIpv6Packet();
-        try {
-            return new Transit(
-                    source,
-                    target,
-                    packet.dataClass,
-                    bytes);
-        } finally {
-            wipe(
-                    bytes);
-            packet.close();
-        }
-    }
-
-    private static Side phone() {
-        return new Side(
-                "phone",
-                new IdsServiceConnectorCoordinator(
-                        new SecureRandom(),
-                        100,
-                        PHONE_D,
-                        WATCH_D,
-                        PHONE_C,
-                        WATCH_C));
-    }
-
-    private static Side watch() {
-        return new Side(
-                "watch",
-                new IdsServiceConnectorCoordinator(
-                        new SecureRandom(),
-                        300,
-                        WATCH_D,
-                        PHONE_D,
-                        WATCH_C,
-                        PHONE_C));
-    }
-
-    private static IdsIpv6TcpRouter rawPhone() {
-        return new IdsIpv6TcpRouter(
-                new SecureRandom(),
-                PHONE_D,
-                WATCH_D,
-                PHONE_C,
-                WATCH_C);
-    }
-
-    private static byte[] address(
-            int suffix) {
-        byte[] value =
-                new byte[16];
-        value[0] =
-                (byte) 0xfd;
-        value[1] =
-                0x74;
-        value[2] =
-                0x65;
-        value[3] =
-                0x72;
-        value[4] =
-                0x6d;
-        value[5] =
-                0x6e;
-        value[6] =
-                0x75;
-        value[7] =
-                0x73;
-        value[15] =
-                (byte) suffix;
-        return value;
-    }
-
-    private static byte[] copySynToPort(
-            List<IdsServiceConnectorCoordinator.RoutedPacket> packets,
-            int destinationPort) {
-        for (IdsServiceConnectorCoordinator.RoutedPacket packet : packets) {
-            Ipv6TcpPacketCodec.Packet decoded =
-                    Ipv6TcpPacketCodec.decode(
-                            packet.clearIpv6Packet());
-            try {
-                if (decoded.hasFlag(
-                        Ipv6TcpPacketCodec.FLAG_SYN)
-                        && decoded.destinationPort == destinationPort) {
-                    return packet.clearIpv6Packet();
-                }
-            } finally {
-                decoded.close();
-            }
-        }
-        return null;
-    }
-
-    private static int countCoordinatorEvents(
-            IdsServiceConnectorCoordinator.AcceptResult result,
-            IdsServiceConnectorCoordinator.EventType type) {
-        int count = 0;
-        for (IdsServiceConnectorCoordinator.ConnectionEvent event :
-                result.events()) {
-            if (event.type == type) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private static byte[] classDPrivateKey(
-            byte[] address) {
-        try {
-            MessageDigest digest =
-                    MessageDigest.getInstance("SHA-256");
-            digest.update(
-                    "IDS-CLASS-D".getBytes(StandardCharsets.UTF_8));
-            digest.update(address);
-            return digest.digest();
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
-        }
-    }
-
-    private static void closePackets(
-            List<IdsServiceConnectorCoordinator.RoutedPacket> packets) {
-        for (IdsServiceConnectorCoordinator.RoutedPacket packet : packets) {
-            packet.close();
-        }
-    }
-
-    private static void closeObserved(
-            List<ObservedEvent> events) {
-        for (ObservedEvent event : events) {
-            event.close();
-        }
-    }
-
-    private static void wipe(
-            byte[] value) {
-        if (value != null) {
-            Arrays.fill(
-                    value,
-                    (byte) 0);
-        }
-    }
-
-    private static void wipeAll(
-            List<byte[]> values) {
-        for (byte[] value : values) {
-            wipe(
-                    value);
-        }
-        values.clear();
-    }
-
-    private static final class Side
-            implements AutoCloseable {
-        final String name;
-        final IdsServiceConnectorCoordinator coordinator;
-
-        private Side(
-                String name,
-                IdsServiceConnectorCoordinator coordinator) {
-            this.name = name;
-            this.coordinator =
-                    coordinator;
-        }
-
-        @Override
-        public void close() {
-            coordinator.close();
-        }
-    }
-
-    private static final class Transit
-            implements AutoCloseable {
-        final Side source;
-        final Side target;
-        final OrdinaryIkeAuth.DataClass dataClass;
-        byte[] packet;
-        boolean closed;
-
-        private Transit(
-                Side source,
-                Side target,
-                OrdinaryIkeAuth.DataClass dataClass,
-                byte[] packet) {
-            this.source = source;
-            this.target = target;
-            this.dataClass =
-                    dataClass;
-            this.packet =
-                    packet.clone();
-        }
-
-        private Transit copy() {
-            return new Transit(
-                    source,
-                    target,
-                    dataClass,
-                    packet);
-        }
-
-        @Override
-        public void close() {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            wipe(
-                    packet);
-            packet =
-                    new byte[0];
-        }
-    }
-
-    private static final class ObservedEvent
-            implements AutoCloseable {
-        final String owner;
-        final IdsServiceConnectorCoordinator.EventType type;
-        final long connectionId;
-        final long relatedConnectionId;
-        final String serviceName;
-        final IdsIpsecServiceRoute route;
-        byte[] applicationBytes;
-
-        private ObservedEvent(
-                String owner,
-                IdsServiceConnectorCoordinator.ConnectionEvent event) {
-            this.owner = owner;
-            type =
-                    event.type;
-            connectionId =
-                    event.connectionId;
-            relatedConnectionId =
-                    event.relatedConnectionId;
-            serviceName =
-                    event.serviceName;
-            route =
-                    event.route;
-            applicationBytes =
-                    event.applicationBytes();
-        }
-
-        @Override
-        public void close() {
-            wipe(
-                    applicationBytes);
-            applicationBytes =
-                    new byte[0];
-        }
-    }
-
-    private static final class PumpResult
-            implements AutoCloseable {
-        final List<ObservedEvent> events;
-        final List<OrdinaryIkeAuth.DataClass> dataClasses;
-
-        private PumpResult(
-                List<ObservedEvent> events,
-                List<OrdinaryIkeAuth.DataClass> dataClasses) {
-            this.events =
-                    new ArrayList<>(
-                            events);
-            this.dataClasses =
-                    List.copyOf(
-                            dataClasses);
-        }
-
-        int count(
-                String owner,
-                IdsServiceConnectorCoordinator.EventType type) {
-            int count = 0;
-            for (ObservedEvent event : events) {
-                if ((owner == null
-                        || owner.equals(
-                                event.owner))
-                        && type == event.type) {
-                    count++;
-                }
-            }
-            return count;
-        }
-
-        ObservedEvent first(
-                String owner,
-                IdsServiceConnectorCoordinator.EventType type) {
-            for (ObservedEvent event : events) {
-                if ((owner == null
-                        || owner.equals(
-                                event.owner))
-                        && type == event.type) {
-                    return event;
-                }
-            }
-            throw new AssertionError(
-                    "Missing event "
-                            + owner
-                            + "/"
-                            + type);
-        }
-
-        boolean onlyDataClass(
-                OrdinaryIkeAuth.DataClass dataClass) {
-            assertFalse(
-                    dataClasses.isEmpty());
-            for (OrdinaryIkeAuth.DataClass seen : dataClasses) {
-                if (seen != dataClass) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        @Override
-        public void close() {
-            closeObserved(
-                    events);
-        }
     }
 }

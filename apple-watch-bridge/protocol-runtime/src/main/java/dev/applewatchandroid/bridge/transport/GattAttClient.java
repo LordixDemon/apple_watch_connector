@@ -19,6 +19,8 @@ import java.util.Objects;
  */
 public final class GattAttClient {
     public static final int DEFAULT_CLIENT_RX_MTU = 185;
+    public static final long DEFAULT_SETTLE_MS = 150L;
+    public static final long DEFAULT_LEGACY_S2_PASSCODE_SETTLE_MS = 550L;
     private static final int ATT_MIN_MTU = 23;
     private static final int ATT_OPCODE_NOTIFICATION = 0x1B;
     private static final int ATT_OPCODE_CONFIRMATION = 0x1E;
@@ -28,11 +30,20 @@ public final class GattAttClient {
     private static final int DEFAULT_METADATA_HANDLE = 0x001E;
 
     private final L2capChannelMux mux;
+    private final long defaultSettleMs;
+    private final long legacyS2PasscodeSettleMs;
     private volatile int discoveredMetadataHandle = DEFAULT_METADATA_HANDLE;
     private volatile boolean discoveredMetadataHandlePresent;
 
     public GattAttClient(L2capChannelMux mux) {
+        this(mux, DEFAULT_SETTLE_MS, DEFAULT_LEGACY_S2_PASSCODE_SETTLE_MS);
+    }
+
+    public GattAttClient(L2capChannelMux mux, long defaultSettleMs, long legacyS2PasscodeSettleMs) {
         this.mux = Objects.requireNonNull(mux, "mux");
+        this.defaultSettleMs = defaultSettleMs >= 0L ? defaultSettleMs : DEFAULT_SETTLE_MS;
+        this.legacyS2PasscodeSettleMs = legacyS2PasscodeSettleMs >= 0L
+                ? legacyS2PasscodeSettleMs : DEFAULT_LEGACY_S2_PASSCODE_SETTLE_MS;
     }
 
     public int exchangeMtu(int clientRxMtu, long timeoutMs) throws Exception {
@@ -121,7 +132,7 @@ public final class GattAttClient {
             writeCharacteristicScoped(controlHandle, nanoPayload, deadline);
             boolean legacyS2Passcode = strategyWireId == 2
                     && style == BridgeCoreCodecs.LEGACY_STYLE_PASSCODE;
-            long settleMs = legacyS2Passcode ? 550L : 150L;
+            long settleMs = legacyS2Passcode ? legacyS2PasscodeSettleMs : defaultSettleMs;
             drainNotificationsBestEffort(settleMs, legacyS2Passcode);
             mux.transport().log(String.format(
                     Locale.US,

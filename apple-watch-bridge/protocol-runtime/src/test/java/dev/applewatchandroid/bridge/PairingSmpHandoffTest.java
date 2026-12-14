@@ -51,6 +51,7 @@ public final class PairingSmpHandoffTest {
                 new LinkedBlockingQueue<>(), new LinkedBlockingQueue<>(),
                 new LinkedBlockingQueue<>(), new LinkedBlockingQueue<>(),
                 new LinkedBlockingQueue<>(), false, null);
+        session.useFastTestTimings();
         field("connectionHandle").set(session, HANDLE);
         HciAclCreditWindow credits = (HciAclCreditWindow) field("aclCredits").get(session);
         credits.configure(16);

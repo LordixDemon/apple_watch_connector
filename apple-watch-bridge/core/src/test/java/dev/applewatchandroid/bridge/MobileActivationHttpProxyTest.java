@@ -362,7 +362,7 @@ public final class MobileActivationHttpProxyTest {
 
     private static byte[] foundationRequest() {
         return Base64.getMimeDecoder().decode(
-                ActivationArchiveCodecTest.FOUNDATION_REQUEST_ARCHIVE);
+                ActivationCodecsTest.FOUNDATION_REQUEST_ARCHIVE);
     }
 
     private static String header(

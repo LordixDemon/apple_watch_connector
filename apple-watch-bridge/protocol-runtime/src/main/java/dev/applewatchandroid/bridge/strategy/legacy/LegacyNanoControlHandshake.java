@@ -23,7 +23,8 @@ public final class LegacyNanoControlHandshake {
         int style = ctx.hasOpticalOobKey()
                 ? BridgeCoreCodecs.LEGACY_STYLE_OOB
                 : BridgeCoreCodecs.LEGACY_STYLE_PASSCODE;
-        GattAttClient client = new GattAttClient(ctx.mux());
+        GattAttClient client = new GattAttClient(
+                ctx.mux(), ctx.gattDefaultSettleMs(), ctx.gattS2PasscodeSettleMs());
         int handle = client.writeNanoControl(strategyId.wireId(), style, ctx.gattTimeoutMs());
         ctx.ui().log("[EXPERIMENTAL LEGACY] GATT NANO control write complete: strategy="
                 + strategyId.wireId() + " style=" + style + " handle=0x" + Integer.toHexString(handle));

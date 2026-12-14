@@ -671,39 +671,18 @@ public final class HealthDashboardProjectorTest {
     }
 
     private static byte[] encodeVarintField(int field, long value) {
-        return concat(encodeVarint((long) field << 3), encodeVarint(value));
+        return BridgeTestProto.fieldVarint(field, value);
     }
 
     private static byte[] encodeBytesField(int field, byte[] bytes) {
-        return concat(encodeVarint(((long) field << 3) | 2), encodeVarint(bytes.length), bytes);
+        return BridgeTestProto.fieldBytes(field, bytes);
     }
 
     private static byte[] encodeDoubleField(int field, double value) {
-        byte[] raw = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putDouble(value).array();
-        return concat(encodeVarint(((long) field << 3) | 1), raw);
-    }
-
-    private static byte[] encodeVarint(long value) {
-        byte[] tmp = new byte[10];
-        int pos = 0;
-        long v = value;
-        while ((v & ~0x7FL) != 0) {
-            tmp[pos++] = (byte) ((v & 0x7F) | 0x80);
-            v >>>= 7;
-        }
-        tmp[pos++] = (byte) v;
-        return Arrays.copyOf(tmp, pos);
+        return BridgeTestProto.fieldDouble(field, value);
     }
 
     private static byte[] concat(byte[]... parts) {
-        int len = 0;
-        for (byte[] p : parts) len += p.length;
-        byte[] out = new byte[len];
-        int pos = 0;
-        for (byte[] p : parts) {
-            System.arraycopy(p, 0, out, pos, p.length);
-            pos += p.length;
-        }
-        return out;
+        return BridgeTestBytes.concat(parts);
     }
 }

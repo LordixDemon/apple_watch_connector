@@ -27,6 +27,7 @@ final class NormalLinkLifecycleManager {
     /** Peer addresses that answered BT_CL but published no terminusPairing. */
     final java.util.Set<String> rejectedSetupCandidates = new java.util.HashSet<>();
     long modernRegistrationDeadlineMs = -1;
+    long normalFramePaceMs = 15L;
     int normalBtClVersion = HciCodec.BT_CL_CURRENT_VERSION;
     long normalBtClFeatures;
     final BluetoothLinkMaintenance.AttServer normalAttServer =
@@ -634,9 +635,9 @@ final class NormalLinkLifecycleManager {
             for (int index = 0;
                     index < frames.size();
                     index++) {
-                if (index > 0) {
+                if (index > 0 && normalFramePaceMs > 0L) {
                     try {
-                        Thread.sleep(15);
+                        Thread.sleep(normalFramePaceMs);
                     } catch (InterruptedException ignored) {
                         Thread.currentThread().interrupt();
                     }
@@ -664,7 +665,7 @@ final class NormalLinkLifecycleManager {
             discardStaleNormalFrames();
             if(pendingNormalFrames.isEmpty())return;
             var frame=pendingNormalFrames.peekFirst();
-            if(frame.paced())Thread.sleep(15);
+            if(frame.paced() && normalFramePaceMs > 0L)Thread.sleep(normalFramePaceMs);
             discardStaleNormalFrames();
             if(pendingNormalFrames.isEmpty())return;
             session.sendL2cap(frame.cid(),frame.bytes(),frame.label());

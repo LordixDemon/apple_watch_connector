@@ -35,11 +35,12 @@ public final class BtClControlPlane {
 
     private record ServiceNegotiation(boolean ertm, boolean fcs) {}
 
-    private static final long RETRANSMIT_INTERVAL_MS = 800L;
+    public static final long DEFAULT_RETRANSMIT_INTERVAL_MS = 800L;
     private static final int SIGNALING_ERR_RETRY_CODE = 0x05;
     private static final int MAX_PLAUSIBLE_BT_CL_VERSION = 0x40;
 
     private final L2capChannelMux mux;
+    private final long retransmitIntervalMs;
     private final Map<Integer, ServiceNegotiation> peerNegotiatedServices = new HashMap<>();
     private final Set<Integer> removedPeerServices = new HashSet<>();
 
@@ -47,7 +48,13 @@ public final class BtClControlPlane {
     private long peerFeatures;
 
     public BtClControlPlane(L2capChannelMux mux) {
+        this(mux, DEFAULT_RETRANSMIT_INTERVAL_MS);
+    }
+
+    BtClControlPlane(L2capChannelMux mux, long retransmitIntervalMs) {
         this.mux = Objects.requireNonNull(mux, "mux");
+        this.retransmitIntervalMs = retransmitIntervalMs > 0L
+                ? retransmitIntervalMs : DEFAULT_RETRANSMIT_INTERVAL_MS;
     }
 
     public int peerVersion() {
@@ -68,7 +75,7 @@ public final class BtClControlPlane {
         try {
             mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, versionTx, "BT_CL VERSION");
             long deadline = BridgeClock.elapsedRealtime() + Math.max(0L, timeoutMs);
-            long nextRetransmitAt = BridgeClock.elapsedRealtime() + RETRANSMIT_INTERVAL_MS;
+            long nextRetransmitAt = BridgeClock.elapsedRealtime() + retransmitIntervalMs;
             while (true) {
                 long now = BridgeClock.elapsedRealtime();
                 if (now >= deadline) {
@@ -76,7 +83,7 @@ public final class BtClControlPlane {
                 }
                 if (now >= nextRetransmitAt) {
                     mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, versionTx, "BT_CL VERSION RETRANSMIT");
-                    nextRetransmitAt = now + RETRANSMIT_INTERVAL_MS;
+                    nextRetransmitAt = now + retransmitIntervalMs;
                 }
                 long waitMs = Math.max(1L, Math.min(deadline, nextRetransmitAt) - now);
                 BridgeCoreCodecs.BtClFrame frame = awaitBtClFrame(waitMs, "BT_CL VERSION_INFO");
@@ -85,7 +92,7 @@ public final class BtClControlPlane {
                 }
                 if (isSignalingRetryError(frame)) {
                     mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, versionTx, "BT_CL VERSION RETRY");
-                    nextRetransmitAt = BridgeClock.elapsedRealtime() + RETRANSMIT_INTERVAL_MS;
+                    nextRetransmitAt = BridgeClock.elapsedRealtime() + retransmitIntervalMs;
                     continue;
                 }
                 if (handleControlSideChannel(frame)) {
@@ -125,7 +132,7 @@ public final class BtClControlPlane {
         try {
             mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, remoteServicesTx, "BT_CL REMOTE_SERVICES");
             long deadline = BridgeClock.elapsedRealtime() + Math.max(0L, timeoutMs);
-            long nextRetransmitAt = BridgeClock.elapsedRealtime() + RETRANSMIT_INTERVAL_MS;
+            long nextRetransmitAt = BridgeClock.elapsedRealtime() + retransmitIntervalMs;
             while (true) {
                 long now = BridgeClock.elapsedRealtime();
                 if (now >= deadline) {
@@ -136,7 +143,7 @@ public final class BtClControlPlane {
                             BridgeCoreCodecs.BT_CL_SIGNALING_CID,
                             remoteServicesTx,
                             "BT_CL REMOTE_SERVICES RETRANSMIT");
-                    nextRetransmitAt = now + RETRANSMIT_INTERVAL_MS;
+                    nextRetransmitAt = now + retransmitIntervalMs;
                 }
                 long waitMs = Math.max(1L, Math.min(deadline, nextRetransmitAt) - now);
                 BridgeCoreCodecs.BtClFrame frame = awaitBtClFrame(waitMs, "BT_CL COMMON_SERVICES");
@@ -148,7 +155,7 @@ public final class BtClControlPlane {
                             BridgeCoreCodecs.BT_CL_SIGNALING_CID,
                             remoteServicesTx,
                             "BT_CL REMOTE_SERVICES ERROR RETRY");
-                    nextRetransmitAt = BridgeClock.elapsedRealtime() + RETRANSMIT_INTERVAL_MS;
+                    nextRetransmitAt = BridgeClock.elapsedRealtime() + retransmitIntervalMs;
                     continue;
                 }
                 if (handleControlSideChannel(frame)) {

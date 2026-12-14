@@ -4,21 +4,14 @@ import dev.applewatchandroid.bridge.BleSecureConnectionsCrypto;
 import dev.applewatchandroid.bridge.BluetoothBondSecretRecord;
 import dev.applewatchandroid.bridge.BluetoothLocalIdentity;
 import dev.applewatchandroid.bridge.BluetoothSmpCodec;
-import dev.applewatchandroid.bridge.BridgeClock;
 import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.HostException;
 import org.junit.Test;
 
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -43,7 +36,7 @@ public final class SmpEngineContractTest {
     @Test
     public void leScPasskey20RoundWithZeroSecretLogs() throws Exception {
         SyntheticSmpWatch watch = SyntheticSmpWatch.forScPasskey(482913, true);
-        try (L2capChannelMux mux = new L2capChannelMux(watch)) {
+        try (L2capChannelMux mux = new L2capChannelMux(watch.transport())) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             AtomicInteger commits = new AtomicInteger();
             try (SmpBondResult result = engine.pair(
@@ -83,7 +76,7 @@ public final class SmpEngineContractTest {
                 assertEquals(1, commits.get());
                 assertTrue(watch.localIdentitySentCount > 0);
 
-                String allLogs = String.join("\n", watch.logs);
+                String allLogs = watch.joinedLogs();
                 assertZeroSecretText(allLogs, watch, result, null, "482913");
                 assertZeroSecretText(result.toString(), watch, result, null, "482913");
             }
@@ -93,7 +86,7 @@ public final class SmpEngineContractTest {
     @Test
     public void legacyS1S2PasskeyModeUsesKeyboardOnlyWithoutCt2OrGattPush() throws Exception {
         SyntheticSmpWatch watch = SyntheticSmpWatch.forScPasskey(482913, true);
-        try (L2capChannelMux mux = new L2capChannelMux(watch)) {
+        try (L2capChannelMux mux = new L2capChannelMux(watch.transport())) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             try (SmpBondResult result = engine.pair(
                     new SmpAuthMode.LeScPasskey(false),
@@ -117,7 +110,7 @@ public final class SmpEngineContractTest {
 
         // 1) One-way optical OOB: init.oob=1, resp.oob=0 -> ra=0[16], rb=peerOobKey
         SyntheticSmpWatch oneWayWatch = SyntheticSmpWatch.forScOob(peerOobKey, false);
-        try (L2capChannelMux mux = new L2capChannelMux(oneWayWatch);
+        try (L2capChannelMux mux = new L2capChannelMux(oneWayWatch.transport());
              SmpAuthMode.LeScOob mode = new SmpAuthMode.LeScOob(peerOobKey)) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             try (SmpBondResult result = engine.pair(mode, null, null, (b, sc, e, r) -> { }, 3_000L, 3_000L)) {
@@ -125,7 +118,7 @@ public final class SmpEngineContractTest {
                 assertTrue(result.secureConnections());
                 assertTrue(result.bondPersisted());
                 assertArrayEquals(oneWayWatch.expectedScLtk, result.longTermKey());
-                assertZeroSecretText(String.join("\n", oneWayWatch.logs), oneWayWatch, result, peerOobKey, null);
+                assertZeroSecretText(oneWayWatch.joinedLogs(), oneWayWatch, result, peerOobKey, null);
             }
             mode.close();
             assertTrue("LeScOob.close() must wipe key", TestHciTransport.isZeroed(mode.opticalOobKey16()));
@@ -133,7 +126,7 @@ public final class SmpEngineContractTest {
 
         // 2) Mutual OOB: init.oob=1, resp.oob=1 -> ra=rb=peerOobKey
         SyntheticSmpWatch mutualWatch = SyntheticSmpWatch.forScOob(peerOobKey, true);
-        try (L2capChannelMux mux = new L2capChannelMux(mutualWatch);
+        try (L2capChannelMux mux = new L2capChannelMux(mutualWatch.transport());
              SmpAuthMode.LeScOob mode = new SmpAuthMode.LeScOob(peerOobKey)) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             try (SmpBondResult result = engine.pair(mode, null, null, (b, sc, e, r) -> { }, 3_000L, 3_000L)) {
@@ -141,7 +134,7 @@ public final class SmpEngineContractTest {
                 assertTrue(result.secureConnections());
                 assertTrue(result.bondPersisted());
                 assertArrayEquals(mutualWatch.expectedScLtk, result.longTermKey());
-                assertZeroSecretText(String.join("\n", mutualWatch.logs), mutualWatch, result, peerOobKey, null);
+                assertZeroSecretText(mutualWatch.joinedLogs(), mutualWatch, result, peerOobKey, null);
             }
         }
     }
@@ -151,7 +144,7 @@ public final class SmpEngineContractTest {
         // Confirmed
         SyntheticSmpWatch watch = SyntheticSmpWatch.forNumericComparison();
         AtomicInteger uiDigits = new AtomicInteger(-1);
-        try (L2capChannelMux mux = new L2capChannelMux(watch)) {
+        try (L2capChannelMux mux = new L2capChannelMux(watch.transport())) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             try (SmpBondResult result = engine.pair(
                     new SmpAuthMode.LeScNumericComparison(),
@@ -167,14 +160,14 @@ public final class SmpEngineContractTest {
                 assertTrue(result.bondPersisted());
                 assertArrayEquals(watch.expectedScLtk, result.longTermKey());
                 String paddedCode = String.format(Locale.US, "%06d", watch.expectedNumericCode);
-                assertZeroSecretText(String.join("\n", watch.logs), watch, result, null, paddedCode);
+                assertZeroSecretText(watch.joinedLogs(), watch, result, null, paddedCode);
             }
         }
 
         // Rejected -> FAILURE_NUMERIC_COMPARISON_FAILED (0x0C), no bond
         SyntheticSmpWatch rejectWatch = SyntheticSmpWatch.forNumericComparison();
         AtomicInteger commits = new AtomicInteger();
-        try (L2capChannelMux mux = new L2capChannelMux(rejectWatch)) {
+        try (L2capChannelMux mux = new L2capChannelMux(rejectWatch.transport())) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             HostException rejectedErr = assertThrows(HostException.class, () -> engine.pair(
                     new SmpAuthMode.LeScNumericComparison(),
@@ -198,7 +191,7 @@ public final class SmpEngineContractTest {
         byte[][] hookedRand = new byte[1][];
 
         SmpBondResult result;
-        try (L2capChannelMux mux = new L2capChannelMux(watch);
+        try (L2capChannelMux mux = new L2capChannelMux(watch.transport());
              SmpAuthMode.LeLegacy mode = new SmpAuthMode.LeLegacy(null)) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             result = engine.pair(
@@ -227,7 +220,7 @@ public final class SmpEngineContractTest {
             assertTrue(watch.localCentralIdSent);
             assertEquals(2, watch.localIdentitySentCount);
             assertTrue(watch.localSigningInfoSent);
-            assertZeroSecretText(String.join("\n", watch.logs), watch, result, null, "120394");
+            assertZeroSecretText(watch.joinedLogs(), watch, result, null, "120394");
             assertZeroSecretText(result.toString(), watch, result, null, "120394");
         } finally {
             result.close();
@@ -246,7 +239,7 @@ public final class SmpEngineContractTest {
         watch.overrideResponseIo = BluetoothSmpCodec.IO_CAPABILITY_NO_INPUT_NO_OUTPUT;
         AtomicInteger pinPrompts = new AtomicInteger();
         AtomicInteger commits = new AtomicInteger();
-        try (L2capChannelMux mux = new L2capChannelMux(watch)) {
+        try (L2capChannelMux mux = new L2capChannelMux(watch.transport())) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             HostException err = assertThrows(HostException.class, () -> engine.pair(
                     new SmpAuthMode.LeScPasskey(false),
@@ -261,7 +254,7 @@ public final class SmpEngineContractTest {
             assertEquals("Must not prompt owner for PIN when Watch cannot display a code", 0, pinPrompts.get());
             assertEquals(0, commits.get());
             assertEquals(0x03, watch.pairingFailedReason);
-            assertTrue(String.join("\n", watch.logs).contains("SMP PASSKEY DISPLAY GUARD"));
+            assertTrue(watch.joinedLogs().contains("SMP PASSKEY DISPLAY GUARD"));
         }
     }
 
@@ -270,7 +263,7 @@ public final class SmpEngineContractTest {
         // 1) Wrong passkey -> FAILURE_CONFIRM_VALUE (0x04), bondCommitHook NOT called
         SyntheticSmpWatch wrongPinWatch = SyntheticSmpWatch.forScPasskey(999999, false);
         AtomicInteger commits = new AtomicInteger();
-        try (L2capChannelMux mux = new L2capChannelMux(wrongPinWatch)) {
+        try (L2capChannelMux mux = new L2capChannelMux(wrongPinWatch.transport())) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             assertThrows(HostException.class, () -> engine.pair(
                     new SmpAuthMode.LeScPasskey(),
@@ -281,13 +274,13 @@ public final class SmpEngineContractTest {
             assertEquals(BluetoothSmpCodec.FAILURE_CONFIRM_VALUE, wrongPinWatch.pairingFailedReason);
             assertEquals(0, commits.get());
             assertFalse(wrongPinWatch.encryptionStarted);
-            assertFalse(String.join("\n", wrongPinWatch.logs).contains("111111"));
+            assertFalse(wrongPinWatch.joinedLogs().contains("111111"));
         }
 
         // 2) Failing bondCommitHook -> PAIRING_FAILED(0x08), local keys NOT sent (tested on Legacy SC=0 so all 5 key PDUs would otherwise be sent)
         SyntheticSmpWatch commitFailWatch = SyntheticSmpWatch.forLegacySc0(
                 654321, 0x4242, new byte[]{9, 8, 7, 6, 5, 4, 3, 2});
-        try (L2capChannelMux mux = new L2capChannelMux(commitFailWatch);
+        try (L2capChannelMux mux = new L2capChannelMux(commitFailWatch.transport());
              SmpAuthMode.LeLegacy mode = new SmpAuthMode.LeLegacy(null)) {
             SmpEngine engine = new SmpEngine(mux, new SecureRandom());
             HostException err = assertThrows(HostException.class, () -> engine.pair(
@@ -356,7 +349,7 @@ public final class SmpEngineContractTest {
         return sb.toString();
     }
 
-    private static final class SyntheticSmpWatch implements HciTransport {
+    private static final class SyntheticSmpWatch {
         enum Kind { SC_PASSKEY, SC_OOB, SC_NUMERIC_COMPARISON, LEGACY_SC0 }
 
         private final Kind kind;
@@ -370,10 +363,10 @@ public final class SmpEngineContractTest {
         private final SecureRandom rng = new SecureRandom();
         private final BluetoothLocalIdentity localId =
                 BluetoothLocalIdentity.create(LOCAL_ADDR, randomBytes(16));
+        private final TestHciTransport transport =
+                new TestHciTransport(HANDLE, 1, PEER_ADDR, localId);
         private final byte[] peerIrk = randomBytes(16);
         private final byte[] distributedLtk = randomBytes(16);
-        private final BlockingQueue<Packet> inbound = new LinkedBlockingQueue<>();
-        private final List<String> logs = new ArrayList<>();
 
         private BleSecureConnectionsCrypto.LocalOobMaterial watchEc;
         private byte[] preq;
@@ -426,6 +419,16 @@ public final class SmpEngineContractTest {
             this.legacyEdiv = legacyEdiv;
             this.legacyRand = legacyRand == null ? null : legacyRand.clone();
             this.sendSecurityRequestFirst = sendSecurityRequestFirst;
+            this.transport.setOutboundHandler(this::onSendL2cap);
+            this.transport.setEncryptionHandler(this::onStartLeEncryption);
+        }
+
+        TestHciTransport transport() {
+            return transport;
+        }
+
+        String joinedLogs() {
+            return transport.joinedLogs();
         }
 
         private byte[] randomBytes(int len) {
@@ -435,20 +438,10 @@ public final class SmpEngineContractTest {
         }
 
         private void pushSmp(byte[] pdu) {
-            for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(
-                    HANDLE, BridgeCoreCodecs.SMP_FIXED_CID, pdu, 251)) {
-                inbound.offer(new Packet(PacketKind.ACL, frag));
-            }
+            transport.pushWatchAcl(BridgeCoreCodecs.SMP_FIXED_CID, pdu);
         }
 
-        @Override public int connectionHandle() { return HANDLE; }
-        @Override public int peerAddressType() { return 1; }
-        @Override public byte[] peerAddress() { return PEER_ADDR.clone(); }
-        @Override public BluetoothLocalIdentity localIdentity() { return localId; }
-        @Override public void checkStop() { }
-
-        @Override
-        public void sendL2cap(int cid, byte[] payload, String label) {
+        private void onSendL2cap(int cid, byte[] payload, String label) {
             if (cid != BridgeCoreCodecs.SMP_FIXED_CID) {
                 return;
             }
@@ -566,8 +559,7 @@ public final class SmpEngineContractTest {
             }
         }
 
-        @Override
-        public void startLeEncryption(byte[] rand, int ediv, byte[] longTermKey) {
+        private void onStartLeEncryption(byte[] rand, int ediv, byte[] longTermKey) {
             encryptionStarted = true;
             if (kind == Kind.LEGACY_SC0) {
                 assertArrayEquals(expectedLegacyStk, longTermKey);
@@ -580,20 +572,6 @@ public final class SmpEngineContractTest {
             pushSmp(BluetoothSmpCodec.identityAddressInformation(1, PEER_ID_ADDR));
             pushSmp(BluetoothSmpCodec.signingInformation(new byte[16]));
         }
-
-        @Override
-        public Packet nextPacket(long deadlineMs) throws Exception {
-            long rem = Math.max(1L, deadlineMs - BridgeClock.elapsedRealtime());
-            Packet pkt = inbound.poll(rem, TimeUnit.MILLISECONDS);
-            if (pkt == null) {
-                throw new TimeoutException("timeout");
-            }
-            return pkt;
-        }
-
-        @Override public AutoCloseable openAttClientScope() { return () -> { }; }
-        @Override public byte[] handlePeerAttRequest(byte[] request) { return null; }
-        @Override public void log(String message) { logs.add(message); }
 
         private static byte[] typed(byte[] addr, int type) {
             byte[] out = new byte[7];

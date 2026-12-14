@@ -1,6 +1,5 @@
 package dev.applewatchandroid.bridge;
 
-import android.content.SharedPreferences;
 import android.os.Bundle;
 import org.junit.Test;
 import static org.mockito.ArgumentMatchers.any;
@@ -10,8 +9,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -916,80 +913,5 @@ public final class NotificationRelaySettingsTest {
         verify(state).putInt("notificationBlockedCount", catalog.blockedCount());
         verify(state).putInt("notificationQuietCount", catalog.quietCount());
         verify(state).putLong("lastLightsObservedMs", AppleWatchNotificationListenerService.lastLightsObservedMs());
-    }
-
-    /** Minimal pure-JVM SharedPreferences fake for fast unit testing without Robolectric. */
-    private static final class InMemorySharedPreferences implements SharedPreferences {
-        private final Map<String, Object> values = new HashMap<>();
-        private final boolean yieldOnAccess;
-
-        InMemorySharedPreferences() {
-            this(false);
-        }
-
-        InMemorySharedPreferences(boolean yieldOnAccess) {
-            this.yieldOnAccess = yieldOnAccess;
-        }
-
-        @Override public synchronized Map<String, ?> getAll() { return new HashMap<>(values); }
-        @Override public synchronized String getString(String key, String defValue) {
-            return values.get(key) instanceof String s ? s : defValue;
-        }
-        @Override
-        @SuppressWarnings("unchecked")
-        public Set<String> getStringSet(String key, Set<String> defValues) {
-            Set<String> result;
-            synchronized (this) {
-                result = values.get(key) instanceof Set<?> set ? new HashSet<>((Set<String>) set) : defValues;
-            }
-            if (yieldOnAccess) Thread.yield();
-            return result;
-        }
-        @Override public synchronized int getInt(String key, int defValue) {
-            return values.get(key) instanceof Integer i ? i : defValue;
-        }
-        @Override public synchronized long getLong(String key, long defValue) {
-            return values.get(key) instanceof Long l ? l : defValue;
-        }
-        @Override public synchronized float getFloat(String key, float defValue) {
-            return values.get(key) instanceof Float f ? f : defValue;
-        }
-        @Override public synchronized boolean getBoolean(String key, boolean defValue) {
-            return values.get(key) instanceof Boolean b ? b : defValue;
-        }
-        @Override public synchronized boolean contains(String key) { return values.containsKey(key); }
-        @Override public Editor edit() { return new InMemoryEditor(); }
-        @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { }
-        @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { }
-
-        private final class InMemoryEditor implements Editor {
-            private final Map<String, Object> staged = new HashMap<>();
-            private final Set<String> removals = new HashSet<>();
-            private boolean clearAll;
-
-            @Override public Editor putString(String key, String value) { staged.put(key, value); return this; }
-            @Override public Editor putStringSet(String key, Set<String> v) {
-                staged.put(key, v == null ? null : new HashSet<>(v));
-                return this;
-            }
-            @Override public Editor putInt(String key, int value) { staged.put(key, value); return this; }
-            @Override public Editor putLong(String key, long value) { staged.put(key, value); return this; }
-            @Override public Editor putFloat(String key, float value) { staged.put(key, value); return this; }
-            @Override public Editor putBoolean(String key, boolean value) { staged.put(key, value); return this; }
-            @Override public Editor remove(String key) { removals.add(key); return this; }
-            @Override public Editor clear() { clearAll = true; return this; }
-            @Override public boolean commit() { apply(); return true; }
-            @Override public void apply() {
-                if (yieldOnAccess) Thread.yield();
-                synchronized (InMemorySharedPreferences.this) {
-                    if (clearAll) values.clear();
-                    for (String key : removals) values.remove(key);
-                    for (Map.Entry<String, Object> e : staged.entrySet()) {
-                        if (e.getValue() == null) values.remove(e.getKey());
-                        else values.put(e.getKey(), e.getValue());
-                    }
-                }
-            }
-        }
     }
 }

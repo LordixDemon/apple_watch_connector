@@ -131,7 +131,8 @@ public final class LegacyOobkIkeHandshake {
                 try (BridgeCoreCodecs.LegacyTerminusIkeResponder.OobkMaterial oobkMaterial =
                              buildOobkMaterial(ctx, bond)) {
                     observePostPreludeFrames(
-                            ctx, channel, ertm, prelude, remotePreludeBytes, 10_000L, oobkMaterial);
+                            ctx, channel, ertm, prelude, remotePreludeBytes,
+                            ctx.terminusPostPreludeWindowMs(), oobkMaterial);
                 }
                 return new PreludeOutcome(reconciledWire, reconciledName, role);
             } finally {

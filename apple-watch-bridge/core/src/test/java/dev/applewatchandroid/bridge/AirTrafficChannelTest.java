@@ -4,20 +4,16 @@ import static org.junit.Assert.*;
 
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
-import java.util.ArrayDeque;
+import static dev.applewatchandroid.bridge.IdsModernTestRig.*;
+
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.Test;
 
 public final class AirTrafficChannelTest {
-    private static final byte[] PHONE_D = address(0x10);
-    private static final byte[] WATCH_D = address(0x20);
-    private static final byte[] PHONE_C = address(0x30);
-    private static final byte[] WATCH_C = address(0x40);
     // Deliberately ends in "-d" to verify raw-stream isolation against the "-d" UTun suffix trap.
     private static final String AIRTRAFFIC_ACCOUNT = "acct-airtraffic";
     private static final String AIRTRAFFIC_SERVICE = IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE;
@@ -128,16 +124,16 @@ public final class AirTrafficChannelTest {
             assertThrows(IllegalArgumentException.class,
                     () -> IdsEncryptedDataChannelSession.respondToInitialRequest(new IdsSsrcMap(), random, setup));
 
-            try (IdsModernSessionCoordinator phone = coordinator(100, PHONE_D, WATCH_D, PHONE_C, WATCH_C,
+            try (IdsModernSessionCoordinator phone = modernCoordinator(100, PHONE_D, WATCH_D, PHONE_C, WATCH_C,
                     "00000000-0000-4000-8000-000000000001");
-                 IdsModernSessionCoordinator watch = coordinator(300, WATCH_D, PHONE_D, WATCH_C, PHONE_C,
+                 IdsModernSessionCoordinator watch = modernCoordinator(300, WATCH_D, PHONE_D, WATCH_C, PHONE_C,
                          "00000000-0000-4000-8000-000000000002")) {
                 establishControl(phone, watch);
 
                 // Send Type-6 AirTraffic Setup over Watch control channel while phone is on PRODUCTION_DEFAULT.
                 byte[] setupFrame = IdsControlChannelCodec.encodeFramed(setup);
                 try (var sent = sendControlFrame(watch, setupFrame);
-                     var pumped = pump(phone, watch, sent)) {
+                     var pumped = pumpByIpv6(phone, watch, sent)) {
                     assertEquals(0, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_SETUP_REPLIED));
                     assertEquals(0, pumped.count("phone", IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED));
                     assertFalse(phone.dataByService.containsKey(AIRTRAFFIC_CONNECTOR));
@@ -152,9 +148,9 @@ public final class AirTrafficChannelTest {
     public void optedInAirTrafficRunsRawStreamAndCleanlySupersedesSecondSetupWithoutSpoofingNanoRegistry()
             throws Exception {
         SecureRandom random = new SecureRandom();
-        try (IdsModernSessionCoordinator phone = coordinator(100, PHONE_D, WATCH_D, PHONE_C, WATCH_C,
+        try (IdsModernSessionCoordinator phone = modernCoordinator(100, PHONE_D, WATCH_D, PHONE_C, WATCH_C,
                 "00000000-0000-4000-8000-000000000001");
-             IdsModernSessionCoordinator watch = coordinator(300, WATCH_D, PHONE_D, WATCH_C, PHONE_C,
+             IdsModernSessionCoordinator watch = modernCoordinator(300, WATCH_D, PHONE_D, WATCH_C, PHONE_C,
                      "00000000-0000-4000-8000-000000000002");
              AirTrafficSessionController phoneAt = new AirTrafficSessionController()) {
 
@@ -176,7 +172,7 @@ public final class AirTrafficChannelTest {
             try {
                 byte[] frame1 = IdsControlChannelCodec.encodeFramed(setup1);
                 try (var sent = sendControlFrame(watch, frame1);
-                     var pumped = pump(phone, watch, sent)) {
+                     var pumped = pumpByIpv6(phone, watch, sent)) {
                     assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_SETUP_REPLIED));
                     assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_SETUP_ESTABLISHED));
                 }
@@ -243,7 +239,7 @@ public final class AirTrafficChannelTest {
             try (var sent = watch.transport.sendApplication(watchConn1, burst1);
                  var pumped = pumpTransportBatch(phone, watch, sent)) {
                 assertTrue(pumped.count("phone", IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) >= 1);
-                for (ObservedEvent ev : pumped.events) {
+                for (ModernObservedEvent ev : pumped.events) {
                     if ("phone".equals(ev.owner)
                             && ev.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) {
                         phoneReplies.addAll(phoneAt.onRawBytes(ev.service, ev.payload));
@@ -257,7 +253,7 @@ public final class AirTrafficChannelTest {
                 List<AirTrafficWireCodec.ATMessage> receivedByWatch = new ArrayList<>();
                 for (byte[] reply : phoneReplies) {
                     try (var out = phone.sendRawStreamBytes(AIRTRAFFIC_CONNECTOR, reply);
-                         var pumped = pump(phone, watch, out)) {
+                         var pumped = pumpByIpv6(phone, watch, out)) {
                         assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT));
                     }
                 }
@@ -285,7 +281,7 @@ public final class AirTrafficChannelTest {
             try {
                 byte[] frame2 = IdsControlChannelCodec.encodeFramed(setup2);
                 try (var sent = sendControlFrame(watch, frame2);
-                     var pumped = pump(phone, watch, sent)) {
+                     var pumped = pumpByIpv6(phone, watch, sent)) {
                     assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED));
                     assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_SETUP_REPLIED));
                     assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_SETUP_ESTABLISHED));
@@ -314,7 +310,7 @@ public final class AirTrafficChannelTest {
             List<byte[]> endReplies = new ArrayList<>();
             try (var sent = watch.transport.sendApplication(watchConn2, endBytes);
                  var pumped = pumpTransportBatch(phone, watch, sent)) {
-                for (ObservedEvent ev : pumped.events) {
+                for (ModernObservedEvent ev : pumped.events) {
                     if ("phone".equals(ev.owner)
                             && ev.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) {
                         endReplies.addAll(phoneAt.onRawBytes(ev.service, ev.payload));
@@ -365,134 +361,5 @@ public final class AirTrafficChannelTest {
         } finally {
             Arrays.fill(keyMaterial, (byte) 0);
         }
-    }
-
-    private static IdsModernSessionCoordinator coordinator(
-            int seqStart, byte[] localD, byte[] remoteD, byte[] localC, byte[] remoteC, String deviceUuid) {
-        return new IdsModernSessionCoordinator(
-                new SecureRandom(), seqStart, localD, remoteD, localC, remoteC, deviceUuid, true);
-    }
-
-    private static void establishControl(
-            IdsModernSessionCoordinator phone, IdsModernSessionCoordinator watch) {
-        try (var start = phone.startControl();
-             var pumped = pump(phone, watch, start)) {
-            assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.CONTROL_READY));
-            assertEquals(1, pumped.count("watch", IdsModernSessionCoordinator.EventType.CONTROL_READY));
-        }
-    }
-
-    private static IdsModernSessionCoordinator.Output sendControlFrame(
-            IdsModernSessionCoordinator sender, byte[] framed) {
-        try (var batch = sender.transport.sendApplication(sender.controlConnectionId, framed)) {
-            IdsModernSessionCoordinator.OutputBuilder builder = new IdsModernSessionCoordinator.OutputBuilder();
-            for (IdsServiceConnectorCoordinator.RoutedPacket pkt : batch.packets()) {
-                builder.packets.add(IdsModernSessionCoordinator.routedPacket(pkt));
-            }
-            return builder.build();
-        }
-    }
-
-    private record ObservedEvent(String owner, IdsModernSessionCoordinator.EventType type,
-                                 String service, String topic, byte[] payload) { }
-
-    private record PumpResult(List<ObservedEvent> events) implements AutoCloseable {
-        int count(String owner, IdsModernSessionCoordinator.EventType type) {
-            int c = 0;
-            for (ObservedEvent e : events) {
-                if (owner.equals(e.owner) && type == e.type) c++;
-            }
-            return c;
-        }
-        @Override public void close() { }
-    }
-
-    private record WirePacket(String target, OrdinaryIkeAuth.DataClass dataClass, byte[] ipPacket) { }
-
-    private static PumpResult pump(
-            IdsModernSessionCoordinator phone,
-            IdsModernSessionCoordinator watch,
-            IdsModernSessionCoordinator.Output initialFromSource) {
-        Deque<WirePacket> queue = new ArrayDeque<>();
-        List<ObservedEvent> observed = new ArrayList<>();
-        // Determine whether initial output originated from phone or watch by checking packet src IPv6.
-        for (IdsModernSessionCoordinator.RoutedPacket p : initialFromSource.packets()) {
-            byte[] raw = p.clearIpv6Packet();
-            String target = isFromPhone(raw) ? "watch" : "phone";
-            queue.add(new WirePacket(target, p.dataClass, raw));
-        }
-        for (IdsModernSessionCoordinator.SessionEvent e : initialFromSource.events()) {
-            String owner = e.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT
-                    || e.type == IdsModernSessionCoordinator.EventType.CONTROL_CONNECT_STARTED
-                    ? "phone" : "source";
-            observed.add(new ObservedEvent(owner, e.type, e.service, e.topic, e.payload()));
-        }
-        return drainQueue(phone, watch, queue, observed);
-    }
-
-    private static PumpResult pumpTransportPacket(
-            IdsModernSessionCoordinator phone,
-            IdsModernSessionCoordinator watch,
-            IdsServiceConnectorCoordinator.RoutedPacket packet) {
-        Deque<WirePacket> queue = new ArrayDeque<>();
-        byte[] raw = packet.clearIpv6Packet();
-        queue.add(new WirePacket(isFromPhone(raw) ? "watch" : "phone", packet.dataClass, raw));
-        return drainQueue(phone, watch, queue, new ArrayList<>());
-    }
-
-    private static PumpResult pumpTransportBatch(
-            IdsModernSessionCoordinator phone,
-            IdsModernSessionCoordinator watch,
-            IdsServiceConnectorCoordinator.PacketBatch batch) {
-        Deque<WirePacket> queue = new ArrayDeque<>();
-        for (IdsServiceConnectorCoordinator.RoutedPacket p : batch.packets()) {
-            byte[] raw = p.clearIpv6Packet();
-            queue.add(new WirePacket(isFromPhone(raw) ? "watch" : "phone", p.dataClass, raw));
-        }
-        return drainQueue(phone, watch, queue, new ArrayList<>());
-    }
-
-    private static PumpResult drainQueue(
-            IdsModernSessionCoordinator phone,
-            IdsModernSessionCoordinator watch,
-            Deque<WirePacket> queue,
-            List<ObservedEvent> observed) {
-        int steps = 0;
-        while (!queue.isEmpty()) {
-            if (++steps > 512) throw new AssertionError("IDS pump exceeded 512 packet budget");
-            WirePacket next = queue.removeFirst();
-            IdsModernSessionCoordinator receiver = "phone".equals(next.target) ? phone : watch;
-            String receiverName = next.target;
-            String otherName = "phone".equals(next.target) ? "watch" : "phone";
-            try (IdsModernSessionCoordinator.Output out = receiver.accept(next.dataClass, next.ipPacket)) {
-                for (IdsModernSessionCoordinator.SessionEvent ev : out.events()) {
-                    observed.add(new ObservedEvent(receiverName, ev.type, ev.service, ev.topic, ev.payload()));
-                }
-                for (IdsModernSessionCoordinator.RoutedPacket p : out.packets()) {
-                    queue.add(new WirePacket(otherName, p.dataClass, p.clearIpv6Packet()));
-                }
-            }
-        }
-        return new PumpResult(observed);
-    }
-
-    private static boolean isFromPhone(byte[] ipv6) {
-        if (ipv6.length < 24) return false;
-        int lastByte = ipv6[23] & 0xff;
-        return lastByte == 0x10 || lastByte == 0x30;
-    }
-
-    private static byte[] address(int suffix) {
-        byte[] value = new byte[16];
-        value[0] = (byte) 0xfd;
-        value[1] = 0x74;
-        value[2] = 0x65;
-        value[3] = 0x72;
-        value[4] = 0x6d;
-        value[5] = 0x6e;
-        value[6] = 0x75;
-        value[7] = 0x73;
-        value[15] = (byte) suffix;
-        return value;
     }
 }

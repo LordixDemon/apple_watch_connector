@@ -26,6 +26,8 @@ public final class ClockFaceSyncReceiverTest {
     private static final String FACE = "3122508d-c08f-536e-bc37-d7f82cb8675d";
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
+    private static volatile List<byte[]> cachedFullSession;
+
     @Test public void warmReceiptCacheStillChecksBytesAndNeverSharesMutableProjection() throws Exception {
         Path root = temporary.newFolder().toPath();
         ClockFaceSyncReceiver receiver = completeSmallSession(root);
@@ -159,23 +161,27 @@ public final class ClockFaceSyncReceiverTest {
 
     @Test public void knownRefusedGapPersistsAndEndCannotPublishPrefixButRetransmissionCanRepair() throws Exception {
         Path root = temporary.newFolder().toPath();
-        List<byte[]> frames = actualFullSession();
+        List<byte[]> frames = compactCompleteSession("compact-gap-session");
         receiver(root).accept(frames.get(0), 1000);
-        for (int i = 1; i <= 67; i++) receiver(root).accept(frames.get(i), 1000 + i);
-        // Skip actual batch67, observe68; then END must refuse even after process reload.
-        assertThrows(IllegalArgumentException.class, () -> receiver(root).accept(frames.get(69), 1100));
+        receiver(root).accept(frames.get(1), 1001);
+        receiver(root).accept(frames.get(2), 1002);
+        // Skip batch 2 (index 3), observe batch 3 (index 4); then END must refuse even after process reload.
+        assertThrows(IllegalArgumentException.class, () -> receiver(root).accept(frames.get(4), 1100));
         assertThrows(IllegalArgumentException.class, () -> receiver(root).accept(frames.get(frames.size() - 1), 1101));
         assertEquals(0, receiver(root).snapshot().configurations.size());
-        for (int i = 68; i < frames.size() - 1; i++) receiver(root).accept(frames.get(i), 1200 + i);
+        for (int i = 3; i < frames.size() - 1; i++) receiver(root).accept(frames.get(i), 1200 + i);
         assertTrue(receiver(root).accept(frames.get(frames.size() - 1), 2000).complete());
     }
 
     private List<byte[]> actualFullSession() throws Exception {
+        List<byte[]> cached = cachedFullSession;
+        if (cached != null) {
+            return cached;
+        }
         List<byte[]> result = new ArrayList<>();
         for (String folder : List.of("clockface-355-session", "clockface-355-descriptors")) {
-            Path path = Path.of(getClass().getResource("/" + folder).toURI());
-            try (var files = Files.list(path)) {
-                for (Path file : files.toList()) result.add(Files.readAllBytes(file));
+            for (Path file : BridgeTestResources.listDirectory(folder)) {
+                result.add(Files.readAllBytes(file));
             }
         }
         result.sort(java.util.Comparator.comparingLong(bytes -> {
@@ -185,12 +191,25 @@ public final class ClockFaceSyncReceiverTest {
             }
         }));
         assertEquals(211, result.size());
-        return result;
+        List<byte[]> immutable = List.copyOf(result);
+        cachedFullSession = immutable;
+        return immutable;
+    }
+
+    private static List<byte[]> compactCompleteSession(String sessionId) throws Exception {
+        byte[] order = ("[\"" + FACE + "\"]").getBytes(StandardCharsets.UTF_8);
+        return List.of(
+                withSession(start(true), sessionId),
+                withSession(batch(0, change(-1, null, 0, 0, 0)), sessionId),
+                withSession(batch(1, change(0, zip(config(), "face.json"), 0, 0, 0)), sessionId),
+                withSession(batch(2, change(5, order, 0, 0, 0)), sessionId),
+                withSession(batch(3, change(4, FACE.getBytes(StandardCharsets.UTF_8), 0, 0, 0)), sessionId),
+                withSession(fixture("end"), sessionId));
     }
 
     @Test public void pendingPayloadCannotPublishAfterRestartAndExactRetransmissionRepairsIt() throws Exception {
         Path root = temporary.newFolder().toPath();
-        List<byte[]> frames = actualFullSession();
+        List<byte[]> frames = compactCompleteSession("compact-retransmit-session");
         receiver(root).accept(frames.get(0), 1000);
         receiver(root).accept(frames.get(1), 1001);
         Path record = root.resolve("journal").resolve(PAIR)
@@ -221,7 +240,7 @@ public final class ClockFaceSyncReceiverTest {
 
     @Test public void failedJournalWriteHasNoReceiptAndItsPendingBatchCanBeRetried() throws Exception {
         Path root = temporary.newFolder().toPath();
-        List<byte[]> frames = actualFullSession();
+        List<byte[]> frames = compactCompleteSession("compact-journal-retry-session");
         receiver(root).accept(frames.get(0), 1000);
         Path record = root.resolve("journal").resolve(PAIR)
                 .resolve(ClockFaceSyncJournal.sha256(frames.get(1)) + ".sydata");
@@ -257,7 +276,7 @@ public final class ClockFaceSyncReceiverTest {
         Files.write(state, AppleBinaryPropertyList.encode(saved));
         assertThrows(IllegalArgumentException.class, () -> receiver(root).accept(fixture("end"), 1002));
         assertEquals(0, receiver(root).snapshot().configurations.size());
-        List<byte[]> frames = actualFullSession();
+        List<byte[]> frames = compactCompleteSession("compact-legacy-recovery-session");
         receiver(root).accept(frames.get(0), 2000);
         for (int i = 1; i < frames.size(); i++) receiver(root).accept(frames.get(i), 2000 + i);
         assertTrue(receiver(root).snapshot().complete());
@@ -266,7 +285,7 @@ public final class ClockFaceSyncReceiverTest {
     @Test public void recoveryIdentifierComesOnlyFromDurableUnfinishedSessionOfTheSamePair() throws Exception {
         Path root = temporary.newFolder().toPath();
         assertNull(receiver(root).unfinishedSessionForRecovery());
-        List<byte[]> frames = actualFullSession();
+        List<byte[]> frames = compactCompleteSession("compact-recovery-id-session");
         receiver(root).accept(frames.get(0), 1000);
         String expected;
         try (ClockFaceSyncFrame start = ClockFaceSyncFrame.parse(frames.get(0))) { expected = start.sessionText(); }
@@ -422,10 +441,10 @@ public final class ClockFaceSyncReceiverTest {
         return new ClockFaceSyncReceiver(root.resolve("journal"), root.resolve("state"), PAIR);
     }
     private static byte[] fixture(String name) throws IOException {
-        return Files.readAllBytes(Path.of("src/test/resources/clockface-353-" + name + ".bin"));
+        return BridgeTestResources.readBytes("clockface-353-" + name + ".bin");
     }
     private static byte[] actualChange() throws IOException {
-        try (ClockFaceSyncFrame frame = ClockFaceSyncFrame.parse(Files.readAllBytes(Path.of("src/test/resources/clockface-352-config.bin")))) {
+        try (ClockFaceSyncFrame frame = ClockFaceSyncFrame.parse(BridgeTestResources.readBytes("clockface-352-config.bin"))) {
             return frame.changes.get(0).clone();
         }
     }

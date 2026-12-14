@@ -3,17 +3,13 @@ package dev.applewatchandroid.bridge;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.*;
 
@@ -24,33 +20,13 @@ import static org.junit.Assert.*;
  * and inbound BULLETIN_SETTINGS_SERVICE forwarding via BRIDGE_APPLICATION_V1: to BridgeIpcDispatcher.
  */
 public final class NotificationProtocolRuntimeTest {
-    private static final String LOCAL_IDS_UUID = "20314253-6475-8697-a8b9-cadbecfd0e1f";
-    private static final String PEER_IDS_UUID = "11111111-2222-4333-8444-555555555555";
-
     private static HalTransportSession newSession(LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound) {
-        BluetoothController noop = new BluetoothController() {
-            @Override public void initialize(Callbacks callbacks) {}
-            @Override public void sendHciCommand(byte[] command) {}
-            @Override public void sendAclData(byte[] packet) {}
-            @Override public void close() throws IOException {}
-        };
-        return new HalTransportSession(
-                noop,
-                new AtomicBoolean(),
-                new LinkedBlockingQueue<>(),
-                new LinkedBlockingQueue<>(),
-                new LinkedBlockingQueue<>(),
-                new LinkedBlockingQueue<>(),
-                new LinkedBlockingQueue<>(),
-                new LinkedBlockingQueue<>(),
-                outbound,
-                false,
-                null);
+        return IdsRuntimeTestPair.newSession(outbound, false);
     }
 
     @Test
     public void bulletinSettingsCompat21AliasedAppAckCompletesOperationalTracker() throws Exception {
-        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_LEGACY_S3)) {
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_LEGACY_S3, true)) {
             List<BridgeCommandCodec.Status> statuses = new ArrayList<>();
             var tracker = new OperationalRequestTracker(16, statuses::add);
             UUID epoch = tracker.newEpoch();
@@ -100,7 +76,7 @@ public final class NotificationProtocolRuntimeTest {
         HalTransportSession session = newSession(regularQueue);
         session.connectionHandle = 0x0040;
         session.aclCredits.configure(256);
-        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_26_6, true)) {
             session.idsSession.activeIdsBridge = pair.phoneBridge;
             List<String> sentOrder = new ArrayList<>();
             List<byte[]> sentFrames = new ArrayList<>();
@@ -297,7 +273,7 @@ public final class NotificationProtocolRuntimeTest {
         session.aclCredits.connected(0x0040);
 
         UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
-        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_26_6, true)) {
             session.idsSession.activeIdsBridge = pair.phoneBridge;
             List<Integer> sentTypes = new ArrayList<>();
             List<String> sentTopics = new ArrayList<>();
@@ -423,7 +399,7 @@ public final class NotificationProtocolRuntimeTest {
         session.aclCredits.connected(0x0040);
 
         UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
-        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_26_6, true)) {
             session.idsSession.activeIdsBridge = pair.phoneBridge;
             List<byte[]> sentPayloads = new ArrayList<>();
             List<String> sentTopics = new ArrayList<>();
@@ -489,7 +465,7 @@ public final class NotificationProtocolRuntimeTest {
         session.aclCredits.connected(0x0040);
 
         UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
-        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_26_6, true)) {
             session.idsSession.activeIdsBridge = pair.phoneBridge;
             List<String> sentMessageUuids = new ArrayList<>();
             List<byte[]> sentPayloads = new ArrayList<>();
@@ -772,7 +748,7 @@ public final class NotificationProtocolRuntimeTest {
 
         PrintStream originalOut = System.out;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
-        try (IdsPair pair = createReadyIdsPair(CompanionProtocolProfile.IOS_26_6)) {
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_26_6, true)) {
             session.idsSession.activeIdsBridge = pair.phoneBridge;
             List<String> sentMessageUuids = new ArrayList<>();
             pair.phoneBridge.ids().setOutgoingFrameObserver((kind, topic, type, response, frame) -> {
@@ -902,238 +878,5 @@ public final class NotificationProtocolRuntimeTest {
         var build = builderClass.getDeclaredMethod("build");
         build.setAccessible(true);
         return (IdsModernSessionCoordinator.Output) build.invoke(builder);
-    }
-
-    private static final class IdsPair implements AutoCloseable {
-        final NormalLinkIdsSessionBridge phoneBridge;
-        final IdsModernSessionCoordinator watchIds;
-
-        IdsPair(NormalLinkIdsSessionBridge phoneBridge, IdsModernSessionCoordinator watchIds) {
-            this.phoneBridge = phoneBridge;
-            this.watchIds = watchIds;
-        }
-
-        @Override
-        public void close() {
-            phoneBridge.close();
-            watchIds.close();
-        }
-    }
-
-    private static IdsPair createReadyIdsPair(CompanionProtocolProfile profile) {
-        SecureRandom random = new SecureRandom();
-        AppleNetworkRelayInnerAddresses addresses = AppleNetworkRelayInnerAddresses.generate(random);
-        byte[] localD = addresses.initiatorClassD();
-        byte[] remoteD = addresses.responderClassD();
-        byte[] localC = addresses.initiatorClassC();
-        byte[] remoteC = addresses.responderClassC();
-        NormalLinkPipeSession pipe = null;
-        IdsModernSessionCoordinator phoneIds = null;
-        IdsModernSessionCoordinator watchIds = null;
-        try {
-            pipe = createEstablishedPipe(random, addresses);
-            phoneIds = new IdsModernSessionCoordinator(
-                    random, 100L, localD, remoteD, localC, remoteC, LOCAL_IDS_UUID, true);
-            phoneIds.useProfile(profile);
-            watchIds = new IdsModernSessionCoordinator(
-                    random, 300L, remoteD, localD, remoteC, localC, PEER_IDS_UUID, true);
-            watchIds.useProfile(profile);
-
-            try (IdsModernSessionCoordinator.Output start = phoneIds.startControl()) {
-                pumpIds(phoneIds, watchIds, start);
-            }
-            try (IdsModernSessionCoordinator.Output classD = phoneIds.startInitialLane(
-                    NanoRegistryPropertyCodec.CLASS_D_SERVICE)) {
-                pumpIds(phoneIds, watchIds, classD);
-            }
-            try (IdsModernSessionCoordinator.Output classC = phoneIds.startInitialLane(
-                    NanoRegistryPropertyCodec.CLASS_C_SERVICE)) {
-                pumpIds(phoneIds, watchIds, classC);
-            }
-            assertTrue(phoneIds.dataLanesReadyForApplication());
-            NormalLinkIdsSessionBridge bridge = new NormalLinkIdsSessionBridge(pipe, phoneIds);
-            pipe = null;
-            phoneIds = null;
-            IdsModernSessionCoordinator watch = watchIds;
-            watchIds = null;
-            return new IdsPair(bridge, watch);
-        } finally {
-            addresses.destroy();
-            Arrays.fill(localD, (byte) 0);
-            Arrays.fill(remoteD, (byte) 0);
-            Arrays.fill(localC, (byte) 0);
-            Arrays.fill(remoteC, (byte) 0);
-            if (pipe != null) pipe.close();
-            if (phoneIds != null) phoneIds.close();
-            if (watchIds != null) watchIds.close();
-        }
-    }
-
-    private static void pumpIds(
-            IdsModernSessionCoordinator phone,
-            IdsModernSessionCoordinator watch,
-            IdsModernSessionCoordinator.Output initial) {
-        ArrayDeque<Packet> queue = new ArrayDeque<>();
-        enqueue(queue, true, initial);
-        int steps = 0;
-        while (!queue.isEmpty()) {
-            if (++steps > 500) {
-                throw new AssertionError("IDS loopback did not converge");
-            }
-            Packet next = queue.removeFirst();
-            IdsModernSessionCoordinator receiver = next.toWatch ? watch : phone;
-            try (IdsModernSessionCoordinator.Output reply = receiver.accept(next.dataClass, next.packet)) {
-                enqueue(queue, !next.toWatch, reply);
-            } finally {
-                Arrays.fill(next.packet, (byte) 0);
-            }
-        }
-    }
-
-    private static void enqueue(
-            ArrayDeque<Packet> queue,
-            boolean toWatch,
-            IdsModernSessionCoordinator.Output output) {
-        for (IdsModernSessionCoordinator.RoutedPacket routed : output.packets()) {
-            queue.addLast(new Packet(toWatch, routed.dataClass, routed.clearIpv6Packet()));
-        }
-    }
-
-    private record Packet(boolean toWatch, OrdinaryIkeAuth.DataClass dataClass, byte[] packet) {}
-
-    private static NormalLinkPipeSession createEstablishedPipe(
-            SecureRandom random,
-            AppleNetworkRelayInnerAddresses addresses) {
-        AppleNetworkRelayPairingMaterial localMat = AppleNetworkRelayPairingMaterial.generate(random);
-        AppleNetworkRelayPairingMaterial peerMat = AppleNetworkRelayPairingMaterial.generate(random);
-        byte[] localSnapshot = localMat.privateSnapshot();
-        byte[] peerSnapshot = peerMat.privateSnapshot();
-        byte[] localIdentity = localMat.identityPayload();
-        byte[] localClassDPub = localMat.classDPublicKeysPayload();
-        byte[] localClassCPub = localMat.classCPublicKeysPayload();
-        byte[] peerIdentity = peerMat.identityPayload();
-        byte[] peerClassDPub = peerMat.classDPublicKeysPayload();
-        byte[] peerClassCPub = peerMat.classCPublicKeysPayload();
-        byte[] localUuid = sequence(40, 16);
-        byte[] remoteUuid = sequence(60, 16);
-        byte[] localPrelude = NrLinkBluetoothPrelude.encodeFreshModern(localUuid, false, false);
-        byte[] remotePrelude = NrLinkBluetoothPrelude.encodeFreshModern(remoteUuid, false, false);
-        OrdinaryIkeAuth.PeerMaterial peerForInitiator =
-                OrdinaryIkeAuth.PeerMaterial.fromPairingPayloads(peerIdentity, peerClassDPub, peerClassCPub);
-        OrdinaryIkeAuth.PeerMaterial peerForResponder =
-                OrdinaryIkeAuth.PeerMaterial.fromPairingPayloads(localIdentity, localClassDPub, localClassCPub);
-        AppleNetworkRelayPairingMaterial classDInitMat = null, classDRespMat = null;
-        AppleNetworkRelayPairingMaterial classCInitMat = null, classCRespMat = null;
-        OrdinaryClassDSession classD = null, classDResp = null;
-        OrdinaryClassDSession classC = null, classCResp = null;
-        AppleNetworkRelayInnerAddresses copy = null;
-        try {
-            classDInitMat = AppleNetworkRelayPairingMaterial.restorePrivateSnapshot(localSnapshot);
-            classDRespMat = AppleNetworkRelayPairingMaterial.restorePrivateSnapshot(peerSnapshot);
-            classCInitMat = AppleNetworkRelayPairingMaterial.restorePrivateSnapshot(localSnapshot);
-            classCRespMat = AppleNetworkRelayPairingMaterial.restorePrivateSnapshot(peerSnapshot);
-            OrdinaryIkeAuth.ResponderProfile initProfile = new OrdinaryIkeAuth.ResponderProfile(
-                    addresses, localPrelude, "iPhone", "23C54", LOCAL_IDS_UUID, 1, true, true);
-            OrdinaryIkeAuth.ResponderProfile respProfile = new OrdinaryIkeAuth.ResponderProfile(
-                    addresses, remotePrelude, "Apple Watch", "23S303", PEER_IDS_UUID, 1, true, true);
-            classD = OrdinaryClassDSession.create(
-                    random, NrLinkBluetoothPrelude.LocalRole.INITIATOR,
-                    classDInitMat, peerForInitiator.copy(), localPrelude, remotePrelude, initProfile);
-            classDInitMat = null;
-            classDResp = OrdinaryClassDSession.create(
-                    random, NrLinkBluetoothPrelude.LocalRole.RESPONDER,
-                    classDRespMat, peerForResponder.copy(), remotePrelude, localPrelude, respProfile);
-            classDRespMat = null;
-            completeIkeHandshake(classD, classDResp);
-
-            classC = OrdinaryClassDSession.createClassC(
-                    random, NrLinkBluetoothPrelude.LocalRole.INITIATOR,
-                    classCInitMat, peerForInitiator.copy(), localPrelude, remotePrelude, initProfile);
-            classCInitMat = null;
-            classCResp = OrdinaryClassDSession.createClassC(
-                    random, NrLinkBluetoothPrelude.LocalRole.RESPONDER,
-                    classCRespMat, peerForResponder.copy(), remotePrelude, localPrelude, respProfile);
-            classCRespMat = null;
-            completeIkeHandshake(classC, classCResp);
-
-            byte[] id = addresses.initiatorClassD();
-            byte[] rd = addresses.responderClassD();
-            byte[] ic = addresses.initiatorClassC();
-            byte[] rc = addresses.responderClassC();
-            try {
-                copy = AppleNetworkRelayInnerAddresses.fromAuthoritative(id, rd, ic, rc);
-            } finally {
-                Arrays.fill(id, (byte) 0);
-                Arrays.fill(rd, (byte) 0);
-                Arrays.fill(ic, (byte) 0);
-                Arrays.fill(rc, (byte) 0);
-            }
-            NormalLinkPipeSession pipe = new NormalLinkPipeSession(
-                    new L2capErtmSession(0x40, 0x41, false),
-                    NrLinkBluetoothPrelude.LocalRole.INITIATOR,
-                    localPrelude,
-                    remotePrelude,
-                    copy,
-                    classD,
-                    classC);
-            copy = null;
-            classD = null;
-            classC = null;
-            return pipe;
-        } finally {
-            peerForInitiator.destroy();
-            peerForResponder.destroy();
-            localMat.destroy();
-            peerMat.destroy();
-            Arrays.fill(localSnapshot, (byte) 0);
-            Arrays.fill(peerSnapshot, (byte) 0);
-            Arrays.fill(localIdentity, (byte) 0);
-            Arrays.fill(localClassDPub, (byte) 0);
-            Arrays.fill(localClassCPub, (byte) 0);
-            Arrays.fill(peerIdentity, (byte) 0);
-            Arrays.fill(peerClassDPub, (byte) 0);
-            Arrays.fill(peerClassCPub, (byte) 0);
-            Arrays.fill(localUuid, (byte) 0);
-            Arrays.fill(remoteUuid, (byte) 0);
-            Arrays.fill(localPrelude, (byte) 0);
-            Arrays.fill(remotePrelude, (byte) 0);
-            if (classDInitMat != null) classDInitMat.destroy();
-            if (classDRespMat != null) classDRespMat.destroy();
-            if (classCInitMat != null) classCInitMat.destroy();
-            if (classCRespMat != null) classCRespMat.destroy();
-            if (copy != null) copy.destroy();
-            if (classD != null) classD.close();
-            if (classDResp != null) classDResp.close();
-            if (classC != null) classC.close();
-            if (classCResp != null) classCResp.close();
-        }
-    }
-
-    private static void completeIkeHandshake(OrdinaryClassDSession initiator, OrdinaryClassDSession responder) {
-        OrdinaryClassDSession.Outbound out = initiator.start();
-        boolean toResponder = true;
-        int steps = 0;
-        try {
-            while (out != null) {
-                if (++steps > 10) throw new AssertionError("IKE handshake did not converge");
-                OrdinaryClassDSession receiver = toResponder ? responder : initiator;
-                OrdinaryClassDSession.Outbound next = receiver.acceptInboundIke(out.ikePacket);
-                out.destroy();
-                out = next;
-                toResponder = !toResponder;
-            }
-            assertTrue(initiator.established());
-            assertTrue(responder.established());
-        } finally {
-            if (out != null) out.destroy();
-        }
-    }
-
-    private static byte[] sequence(int first, int length) {
-        byte[] output = new byte[length];
-        for (int i = 0; i < output.length; i++) {
-            output[i] = (byte) (first + i);
-        }
-        return output;
     }
 }

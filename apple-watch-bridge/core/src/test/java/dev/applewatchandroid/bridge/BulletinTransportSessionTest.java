@@ -89,7 +89,7 @@ public class BulletinTransportSessionTest {
         assertEquals(session.localId(), trailer.sessionId);
     }
     @Test public void ackSchemaAndMalformedFieldsDoNotMutateState() {
-        byte[] id = java.util.HexFormat.of().parseHex("08011210000000000000000000000000000000011802");
+        byte[] id = BridgeTestBytes.hex("08011210000000000000000000000000000000011802");
         var ack = BulletinDistributorCodec.InitialSequenceAck.decode(id);
         assertEquals(Boolean.TRUE, ack.assertion());
         assertEquals(new UUID(0, 1), ack.sessionId());
@@ -98,7 +98,7 @@ public class BulletinTransportSessionTest {
         var session = new BulletinTransportSession();
         UUID watch = UUID.randomUUID();
         for (String invalid : new String[]{"0802", "1803", "120100", "08010800", "1a0101", "80"}) {
-            byte[] body = java.util.HexFormat.of().parseHex(invalid);
+            byte[] body = BridgeTestBytes.hex(invalid);
             assertThrows(IllegalArgumentException.class, () -> session.receive(12, false, peer(body, watch, 1, 1)));
             assertEquals(1, session.state());
         }
@@ -107,7 +107,7 @@ public class BulletinTransportSessionTest {
     }
     @Test public void nativeTextInputActionContainsMandatoryAppearanceAndBehavior() {
         byte[] bytes = new BulletinDistributorCodec.TextInputAction("reply", "Reply").encode();
-        String hex = java.util.HexFormat.of().formatHex(bytes);
+        String hex = BridgeTestBytes.toHex(bytes);
         assertTrue(hex.startsWith("0a057265706c7912070a055265706c791801280132"));
         assertTrue(new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1).contains("bplist00"));
         assertThrows(IllegalArgumentException.class, () -> new BulletinDistributorCodec.TextInputAction("", "Reply").encode());

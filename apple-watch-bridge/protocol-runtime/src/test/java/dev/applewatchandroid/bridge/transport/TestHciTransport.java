@@ -42,6 +42,11 @@ final class TestHciTransport implements HciTransport {
         void onStartEncryption(byte[] rand, int ediv, byte[] longTermKey) throws Exception;
     }
 
+    @FunctionalInterface
+    interface InboundInterceptor {
+        boolean intercept(Packet packet) throws Exception;
+    }
+
     record SentFrame(int cid, byte[] payload, String label) {}
 
     static final class StopException extends RuntimeException {
@@ -65,6 +70,7 @@ final class TestHciTransport implements HciTransport {
     private volatile OutboundHandler outboundHandler;
     private volatile PeerAttHandler peerAttHandler;
     private volatile EncryptionHandler encryptionHandler;
+    private volatile InboundInterceptor inboundInterceptor;
     private volatile int maxAclLength = 251;
 
     TestHciTransport() {
@@ -100,6 +106,14 @@ final class TestHciTransport implements HciTransport {
 
     void setEncryptionHandler(EncryptionHandler handler) {
         this.encryptionHandler = handler;
+    }
+
+    void setInboundInterceptor(InboundInterceptor interceptor) {
+        this.inboundInterceptor = interceptor;
+    }
+
+    BluetoothFixedChannelRouter fixedRouter() {
+        return fixedRouter;
     }
 
     void setMaxAclLength(int maxAclLength) {
@@ -207,15 +221,22 @@ final class TestHciTransport implements HciTransport {
 
     @Override
     public Packet nextPacket(long deadlineMs) throws Exception {
-        long rem = deadlineMs - BridgeClock.elapsedRealtime();
-        if (rem <= 0) {
-            throw new TimeoutException("deadline elapsed");
+        while (true) {
+            long rem = deadlineMs - BridgeClock.elapsedRealtime();
+            if (rem <= 0) {
+                throw new TimeoutException("deadline elapsed");
+            }
+            Packet pkt = inbound.poll(rem, TimeUnit.MILLISECONDS);
+            if (pkt == null) {
+                throw new TimeoutException("timed out");
+            }
+            InboundInterceptor interceptor = inboundInterceptor;
+            if (interceptor != null && interceptor.intercept(pkt)) {
+                wipe(pkt.bytes());
+                continue;
+            }
+            return pkt;
         }
-        Packet pkt = inbound.poll(rem, TimeUnit.MILLISECONDS);
-        if (pkt == null) {
-            throw new TimeoutException("timed out");
-        }
-        return pkt;
     }
 
     @Override
@@ -231,12 +252,13 @@ final class TestHciTransport implements HciTransport {
 
     @Override
     public AutoCloseable openAttClientScope() {
+        boolean prev = fixedRouter.isAttClientActive();
         fixedRouter.setAttClientActive(true);
         attScopeOpenCount.incrementAndGet();
         AtomicBoolean closed = new AtomicBoolean();
         return () -> {
             if (closed.compareAndSet(false, true)) {
-                fixedRouter.setAttClientActive(false);
+                fixedRouter.setAttClientActive(prev);
                 attScopeCloseCount.incrementAndGet();
             }
         };

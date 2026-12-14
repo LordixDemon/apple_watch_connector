@@ -23,6 +23,10 @@ public final class StrategySessionContext implements AutoCloseable {
     public static final long DEFAULT_PIN_INPUT_TIMEOUT_MS = 600_000L;
     public static final long DEFAULT_BT_CL_TIMEOUT_MS = 5_000L;
     public static final long DEFAULT_POST_SMP_WINDOW_MS = 5_000L;
+    public static final long DEFAULT_GATT_SETTLE_MS = 150L;
+    public static final long DEFAULT_GATT_S2_PASSCODE_SETTLE_MS = 550L;
+    public static final long DEFAULT_PRE_ENCRYPT_SETTLE_MS = 150L;
+    public static final long DEFAULT_TERMINUS_POST_PRELUDE_WINDOW_MS = 10_000L;
 
     private final PairingStrategyId requestedStrategy;
     private final HciTransport transport;
@@ -41,6 +45,10 @@ public final class StrategySessionContext implements AutoCloseable {
     private final long pinInputTimeoutMs;
     private final long btClTimeoutMs;
     private final long postSmpWindowMs;
+    private long gattDefaultSettleMs = DEFAULT_GATT_SETTLE_MS;
+    private long gattS2PasscodeSettleMs = DEFAULT_GATT_S2_PASSCODE_SETTLE_MS;
+    private long preEncryptSettleMs = DEFAULT_PRE_ENCRYPT_SETTLE_MS;
+    private long terminusPostPreludeWindowMs = DEFAULT_TERMINUS_POST_PRELUDE_WINDOW_MS;
     private byte[] opticalOobKey16;
     private byte[] localIdsPublicBundle;
     private final IdsControlChannelCrypto controlChannelCrypto;
@@ -272,6 +280,42 @@ public final class StrategySessionContext implements AutoCloseable {
 
     public long postSmpWindowMs() {
         return postSmpWindowMs;
+    }
+
+    public long gattDefaultSettleMs() {
+        return gattDefaultSettleMs;
+    }
+
+    public long gattS2PasscodeSettleMs() {
+        return gattS2PasscodeSettleMs;
+    }
+
+    public long preEncryptSettleMs() {
+        return preEncryptSettleMs;
+    }
+
+    public long terminusPostPreludeWindowMs() {
+        return terminusPostPreludeWindowMs;
+    }
+
+    public StrategySessionContext withTimings(
+            long gattDefaultSettleMs,
+            long gattS2PasscodeSettleMs,
+            long preEncryptSettleMs,
+            long terminusPostPreludeWindowMs) {
+        if (gattDefaultSettleMs >= 0L) {
+            this.gattDefaultSettleMs = gattDefaultSettleMs;
+        }
+        if (gattS2PasscodeSettleMs >= 0L) {
+            this.gattS2PasscodeSettleMs = gattS2PasscodeSettleMs;
+        }
+        if (preEncryptSettleMs >= 0L) {
+            this.preEncryptSettleMs = preEncryptSettleMs;
+        }
+        if (terminusPostPreludeWindowMs >= 0L) {
+            this.terminusPostPreludeWindowMs = terminusPostPreludeWindowMs;
+        }
+        return this;
     }
 
     public void setLegacyS3NormalLinkHandoff(BridgeCoreCodecs.LegacyS3NormalLinkHandoff handoff) {

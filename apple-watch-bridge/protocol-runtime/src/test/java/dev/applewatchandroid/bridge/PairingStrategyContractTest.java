@@ -53,6 +53,99 @@ public final class PairingStrategyContractTest {
     }
 
     @Test
+    public void defaultModeIgnoresLegacyAdvertisementsAndSelectsModernStrategy4() throws Exception {
+        assertFalse(ProtocolHost.EXPERIMENTAL_LEGACY_PAIRING.get());
+        assertFalse(ProtocolHost.effectiveStrategyPolicy().includesExperimental());
+
+        FakeBluetoothController controller = new FakeBluetoothController();
+        HalTransportSession session = new HalTransportSession(
+                controller, new AtomicBoolean(),
+                new LinkedBlockingQueue<>(), new LinkedBlockingQueue<>(),
+                new LinkedBlockingQueue<>(), new LinkedBlockingQueue<>(),
+                new LinkedBlockingQueue<>(), new LinkedBlockingQueue<>(),
+                new LinkedBlockingQueue<>(), false, null);
+        session.useFastTestTimings();
+        try {
+            session.initialize();
+            byte[] legacyAd = new byte[]{
+                    17, 0x06,
+                    (byte) 0x96, (byte) 0xC1, (byte) 0x9F, (byte) 0x55,
+                    0x31, (byte) 0xC9, 0x21, (byte) 0xB8,
+                    (byte) 0xC3, 0x4C, 0x5C, (byte) 0xB2,
+                    0x0F, 0x73, (byte) 0xA4, (byte) 0x9A,
+                    9, 0x09, '1', '2', '3', '4', '5', 'D', 'A', 'B'
+            };
+            byte[] modernId = WatchSetupMetadataCodec.encodeIdentifier(4, 12345, 1, 0);
+            byte[] modernMeta = WatchSetupMetadataCodec.encodeExtendedMetadata(25, 7, 5, false, 0x001A0200L, new byte[0]);
+            byte[] modernFullAd = buildFe25SetupAd(modernId, modernMeta);
+
+            byte[] legacyMac = new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, 0x41};
+            byte[] modernMac = new byte[]{0x09, 0x08, 0x07, 0x06, 0x05, 0x42};
+            controller.emitAdvertisingReport(0, 1, legacyMac, -40, legacyAd);
+            controller.emitAdvertisingReport(0, 1, modernMac, -55, modernFullAd);
+
+            HciCodec.AdvertisingReport selected = session.awaitTarget();
+            assertNotNull(selected);
+            assertTrue(selected.isExpectedTarget());
+            assertArrayEquals(modernMac, selected.address);
+        } finally {
+            session.cleanup();
+        }
+    }
+
+    @Test
+    public void strategy3PasskeyEndToEndWithTerminusLinkPreludeAndZeroSecretLogs() throws Exception {
+        byte[] peerAddr = new byte[]{0x13, 0x24, 0x35, 0x46, 0x57, (byte) 0xC6};
+        byte[] peerIrk = randomBytes(16);
+        int passkey = 482913;
+        byte[] id3 = WatchSetupMetadataCodec.encodeIdentifier(3, 12345, 1, 0);
+        byte[] fe25Ad = buildFe25SetupAd(id3, new byte[7]);
+        VirtualWatchPeer watch = VirtualWatchPeer.s3Passkey(peerAddr, fe25Ad, passkey, peerIrk);
+        byte[] localIdentityBytes = createLocalIdentityBytes();
+
+        ProtocolHost.setStrategyPolicy(StrategyPolicy.parseCsv("4,3"));
+        SessionHarness fresh = new SessionHarness(watch, "482913", true, false);
+        byte[] persistedAwp2 = null;
+        try {
+            fresh.localIdentityRecords.offer(localIdentityBytes.clone());
+            fresh.session.initialize();
+            fresh.session.runTransportHandshake(false);
+
+            assertTrue(fresh.session.legacyPairingCompleted());
+            assertArrayEquals("Strategy 3 passkey must write NANO 0x03 0x02",
+                    new byte[]{'N', 'A', 'N', 'O', 0x03, 0x02}, watch.writtenNanoPayload);
+            assertEquals(1, watch.terminusPreludeRepliedCount);
+            assertEquals(BridgeCoreCodecs.PRELUDE_STATE_PAIR_WITH_OOB_KEY_OR_IDS_KEYS,
+                    watch.lastTerminusPreludeRemoteState);
+
+            String logs = fresh.logs();
+            assertTrue("Must emit unified PIN_REQUIRED marker", logs.contains("PIN_REQUIRED:"));
+            assertTrue("Must emit PAIRING_STRATEGY_V1:3", logs.contains("PAIRING_STRATEGY_V1:3"));
+            assertTrue("Must log terminusLink prelude pass",
+                    logs.contains("[EXPERIMENTAL LEGACY] TERMINUS PRELUDE PASS"));
+            assertTrue("Must reconcile to PAIR_WITH_IDS_KEYS", logs.contains("reconciled=PAIR_WITH_IDS_KEYS"));
+            assertNoSecretsLeaked(logs, "482913", watch.expectedLtk(), peerIrk, peerAddr, null, null);
+
+            persistedAwp2 = fresh.lastPairingSessionRecordBytes.get();
+            assertNotNull(persistedAwp2);
+            PairingSessionRecord parsed = PairingSessionRecord.parse(persistedAwp2);
+            try {
+                assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, parsed.pairingStrategy());
+                assertEquals(IdsLinkKind.DIRECT_IPSEC_OOBK, parsed.idsLinkKind());
+                assertTrue(parsed.smpSecureConnections());
+                assertTrue(parsed.isLegacyStrategy());
+            } finally {
+                parsed.destroy();
+            }
+        } finally {
+            fresh.session.cleanup();
+            fresh.restoreOut();
+            if (persistedAwp2 != null) Arrays.fill(persistedAwp2, (byte) 0);
+            Arrays.fill(localIdentityBytes, (byte) 0);
+        }
+    }
+
+    @Test
     public void strategy1FullPairPersistAndReconnectPreservingSc0EdivAndRandWithoutLegacyFlag() throws Exception {
         byte[] peerAddr = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC6};
         byte[] peerIrk = randomBytes(16);
@@ -1153,6 +1246,7 @@ public final class PairingStrategyContractTest {
                     outboundAppMessages,
                     true,
                     null);
+            session.useFastTestTimings();
             System.setOut(new PrintStream(new LineDispatchOutputStream(line -> {
                 synchronized (capturedLogs) {
                     capturedLogs.append(line).append('\n');

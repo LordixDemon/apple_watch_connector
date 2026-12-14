@@ -74,7 +74,7 @@ public final class GattAttClientTest {
             });
 
             try (L2capChannelMux mux = new L2capChannelMux(transport)) {
-                GattAttClient client = new GattAttClient(mux);
+                GattAttClient client = new GattAttClient(mux, 5L, 15L);
                 int controlHandle = client.writeNanoControl(0x03, style, 1000);
                 assertEquals(0x0022, controlHandle);
                 assertArrayEquals(new byte[]{'N', 'A', 'N', 'O', 0x03, (byte) style}, writtenByHandle.get(0x0022));
@@ -157,7 +157,7 @@ public final class GattAttClientTest {
             });
 
             try (L2capChannelMux mux = new L2capChannelMux(transport)) {
-                GattAttClient client = new GattAttClient(mux);
+                GattAttClient client = new GattAttClient(mux, 5L, 15L);
                 int handle = client.writeNanoControl(0x02, BridgeCoreCodecs.LEGACY_STYLE_OOB, 1000);
                 assertEquals(0x0014, handle);
                 assertEquals(2, groupPages[0]);
@@ -231,7 +231,7 @@ public final class GattAttClientTest {
 
             HostException charMissing = assertThrows(HostException.class,
                     () -> client.discoverExtensiblePairControlHandle(
-                            new BridgeCoreCodecs.AttHandleRange(0x20, 0x24), 500));
+                            new BridgeCoreCodecs.AttHandleRange(0x20, 0x24), 25));
             assertTrue(charMissing.getMessage().contains("5F6C6A23"));
             assertFalse(transport.isAttScopeActive());
             assertEquals(3, transport.attScopeOpenCount());
@@ -311,7 +311,7 @@ public final class GattAttClientTest {
         });
 
         try (L2capChannelMux mux = new L2capChannelMux(transport)) {
-            GattAttClient first = new GattAttClient(mux);
+            GattAttClient first = new GattAttClient(mux, 5L, 15L);
             assertEquals(0x002C, first.writeNanoControl(3, 2, 1000));
             // Simulate SmpEngine calling writePushTrigger on a new GattAttClient(mux)
             new GattAttClient(mux).writePushTrigger(1000);

@@ -24,8 +24,6 @@ import java.util.Locale;
  * ({@code 0x0003}) with the full UTun TCP + IDS session or {@code terminusLink} ({@code 0x0002}).</p>
  */
 public final class LegacyReconnectSupport {
-    private static final long PRE_ENCRYPT_SETTLE_MS = 150L;
-
     private LegacyReconnectSupport() {
     }
 
@@ -45,7 +43,7 @@ public final class LegacyReconnectSupport {
             boolean sc = restored.smpSecureConnections();
             int ediv = sc ? 0 : restored.smpEdiv();
             rand = sc ? new byte[8] : restored.smpRand();
-            BridgeClock.sleep(PRE_ENCRYPT_SETTLE_MS);
+            BridgeClock.sleep(ctx.preEncryptSettleMs());
             ctx.transport().checkStop();
             ctx.ui().log(String.format(
                     Locale.US,

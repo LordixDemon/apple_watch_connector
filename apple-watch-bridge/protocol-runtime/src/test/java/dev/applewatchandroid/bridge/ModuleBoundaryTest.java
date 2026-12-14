@@ -33,11 +33,11 @@ public final class ModuleBoundaryTest {
                 ".transport.", ".strategy.", "HalTransportSession"));
 
         assertNoForbiddenImports(runtimeMain.resolve("transport"), List.of(
-                ".strategy.", "HalTransportSession", "LegacyPairingRunner"));
+                ".strategy.", "HalTransportSession"));
 
         assertNoForbiddenImports(runtimeMain.resolve("strategy/s4"), List.of(
                 ".strategy.s1.", ".strategy.s2.", ".strategy.s3.", ".strategy.legacy.",
-                "LegacyWatchPairingCodec", "LegacyPairingRunner"));
+                "LegacyWatchPairingCodec"));
 
         for (String legacyDir : List.of("strategy/s1", "strategy/s2", "strategy/s3", "strategy/legacy")) {
             assertNoForbiddenImports(runtimeMain.resolve(legacyDir), List.of(

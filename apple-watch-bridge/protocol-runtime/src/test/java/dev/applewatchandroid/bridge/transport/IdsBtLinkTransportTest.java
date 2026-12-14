@@ -1,7 +1,6 @@
 package dev.applewatchandroid.bridge.transport;
 
 import dev.applewatchandroid.bridge.BluetoothLocalIdentity;
-import dev.applewatchandroid.bridge.BridgeClock;
 import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.HostException;
 import dev.applewatchandroid.bridge.IdsControlChannelCodec;
@@ -14,10 +13,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -55,7 +50,7 @@ public final class IdsBtLinkTransportTest {
                 fcsEnabled,
                 11,
                 0L);
-        try (L2capChannelMux mux = new L2capChannelMux(hci);
+        try (L2capChannelMux mux = new L2capChannelMux(hci.transport());
              IdsBtLinkTransport link = new IdsBtLinkTransport(mux, channel)) {
             assertEquals(IdsLinkKind.IDS_BT_LINK, link.kind());
             assertEquals(LOCAL_CID, link.localCid());
@@ -95,7 +90,7 @@ public final class IdsBtLinkTransportTest {
     @Test
     public void multiFrameStreamDecodingAndSupervisoryRrRejHandling() throws Exception {
         SyntheticIdsBtLinkTransport hci = new SyntheticIdsBtLinkTransport(false);
-        try (L2capChannelMux mux = new L2capChannelMux(hci);
+        try (L2capChannelMux mux = new L2capChannelMux(hci.transport());
              IdsBtLinkTransport link = new IdsBtLinkTransport(mux, LOCAL_CID, REMOTE_CID, false)) {
 
             // Send outbound frame (TxSeq=0), then Watch sends REJ(reqSeq=0) asking for retransmit!
@@ -173,7 +168,7 @@ public final class IdsBtLinkTransportTest {
 
         // 2) Full over-the-wire ERTM receive -> tryDecodeLegacyHello + lastPeerHello()
         SyntheticIdsBtLinkTransport hci = new SyntheticIdsBtLinkTransport(false);
-        try (L2capChannelMux mux = new L2capChannelMux(hci);
+        try (L2capChannelMux mux = new L2capChannelMux(hci.transport());
              IdsBtLinkTransport link = new IdsBtLinkTransport(mux, LOCAL_CID, REMOTE_CID, false)) {
             assertFalse(link.lastPeerHello().isPresent());
 
@@ -192,7 +187,7 @@ public final class IdsBtLinkTransportTest {
             assertEquals(3L, hello.maxCompatibilityVersion);
             assertEquals(instanceUuid, hello.instanceId);
 
-            String allLogs = String.join("\n", hci.logs);
+            String allLogs = hci.transport().joinedLogs();
             assertFalse("Payload bytes must never appear in logs",
                     allLogs.contains(BridgeCoreCodecs.toHex(legacyHelloPayload)));
         }
@@ -201,7 +196,7 @@ public final class IdsBtLinkTransportTest {
     @Test
     public void fullErtmWindowSetsTransmitBlockedAndThrowsHostExceptionInsteadOfIllegalState() throws Exception {
         SyntheticIdsBtLinkTransport hci = new SyntheticIdsBtLinkTransport(false);
-        try (L2capChannelMux mux = new L2capChannelMux(hci);
+        try (L2capChannelMux mux = new L2capChannelMux(hci.transport());
              IdsBtLinkTransport link = new IdsBtLinkTransport(mux, LOCAL_CID, REMOTE_CID, false)) {
             assertFalse(link.isTransmitBlocked());
             // Fill the 32-frame ERTM window without peer RR acknowledgements
@@ -265,14 +260,13 @@ public final class IdsBtLinkTransportTest {
         }
     }
 
-    private static final class SyntheticIdsBtLinkTransport implements HciTransport {
+    private static final class SyntheticIdsBtLinkTransport {
         private final BridgeCoreCodecs.ErtmLink watchPeerErtm;
-        private final BluetoothLocalIdentity localId = BluetoothLocalIdentity.create(
-                new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, (byte) 0xC1}, new byte[16]);
-        private final BlockingQueue<Packet> inbound = new LinkedBlockingQueue<>();
+        private final TestHciTransport transport = new TestHciTransport(
+                HANDLE, 1, new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC2},
+                BluetoothLocalIdentity.create(new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, (byte) 0xC1}, new byte[16]));
 
         final List<byte[]> txIFramePayloads = new ArrayList<>();
-        final List<String> logs = new ArrayList<>();
         int txWireIFrameCount;
         int rxRrCount;
         int txRejCount;
@@ -280,17 +274,19 @@ public final class IdsBtLinkTransportTest {
 
         SyntheticIdsBtLinkTransport(boolean fcsEnabled) {
             this.watchPeerErtm = new BridgeCoreCodecs.ErtmLink(REMOTE_CID, LOCAL_CID, fcsEnabled);
+            this.transport.setOutboundHandler(this::onSendL2cap);
+        }
+
+        TestHciTransport transport() {
+            return transport;
         }
 
         void pushWatchInformationFrame(byte[] sdu) {
-            byte[] ertmFrame = watchPeerErtm.sendInformation(sdu);
-            pushWatchRawErtmFrame(ertmFrame);
+            pushWatchRawErtmFrame(watchPeerErtm.sendInformation(sdu));
         }
 
         void pushWatchRawErtmFrame(byte[] ertmPayload) {
-            for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(HANDLE, LOCAL_CID, ertmPayload, 251)) {
-                inbound.offer(new Packet(PacketKind.ACL, frag));
-            }
+            transport.pushWatchAcl(LOCAL_CID, ertmPayload);
         }
 
         byte[] reassembleTxIdsPacket() {
@@ -303,14 +299,7 @@ public final class IdsBtLinkTransportTest {
             return pkts.get(0).payload().clone();
         }
 
-        @Override public int connectionHandle() { return HANDLE; }
-        @Override public int peerAddressType() { return 1; }
-        @Override public byte[] peerAddress() { return new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, (byte) 0xC2}; }
-        @Override public BluetoothLocalIdentity localIdentity() { return localId; }
-        @Override public void checkStop() { }
-
-        @Override
-        public void sendL2cap(int cid, byte[] payload, String label) {
+        private void onSendL2cap(int cid, byte[] payload, String label) {
             if (cid != REMOTE_CID) {
                 return;
             }
@@ -332,20 +321,5 @@ public final class IdsBtLinkTransportTest {
                 txIFramePayloads.addAll(in.deliveredSdus());
             }
         }
-
-        @Override
-        public Packet nextPacket(long deadlineMs) throws Exception {
-            long rem = Math.max(1L, deadlineMs - BridgeClock.elapsedRealtime());
-            Packet pkt = inbound.poll(rem, TimeUnit.MILLISECONDS);
-            if (pkt == null) {
-                throw new TimeoutException("timeout");
-            }
-            return pkt;
-        }
-
-        @Override public void startLeEncryption(byte[] rand, int ediv, byte[] longTermKey) { }
-        @Override public AutoCloseable openAttClientScope() { return () -> { }; }
-        @Override public byte[] handlePeerAttRequest(byte[] request) { return null; }
-        @Override public void log(String message) { logs.add(message); }
     }
 }
