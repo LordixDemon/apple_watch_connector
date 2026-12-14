@@ -2272,7 +2272,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get wifiCredentialsHint =>
-      '输入 WPA2 Wi-Fi 名称和密码。Bridge 会将其加密保存在 Android Keystore 中，并在配对设置和同步时发送给手表。';
+      '输入 WPA2 或 WPA3 Wi-Fi 名称和密码。Bridge 会将其加密保存在 Android Keystore 中，并在配对设置和同步时发送给手表。';
 
   @override
   String get wifiSsidPlaceholder => 'Wi-Fi 名称 (SSID)';
@@ -2304,8 +2304,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get wifiClearedHint => '已从 Bridge 中删除保存的 Wi-Fi 凭据。';
 
   @override
-  String get wifiInvalidPasswordHint =>
-      '请输入网络名称（1–32 字节）和 ASCII WPA2 密码（8–63 位字符）。';
+  String get wifiInvalidPasswordHint => '请输入网络名称（1–32 字节）和 ASCII 密码（8–63 位字符）。';
 
   @override
   String get searchSettings => '搜索设置';
@@ -3376,4 +3375,154 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get privacyShowComplicationsLockedFooter =>
       '关闭后，Apple Watch 处于锁定状态时将隐藏表盘复杂功能中的个人数据。';
+
+  @override
+  String get updateTermsTitle => '条款与条件';
+
+  @override
+  String get updateReadTerms => '阅读条款与条件';
+
+  @override
+  String get updateTermsAgree => '同意';
+
+  @override
+  String get updateTermsLoadFailed => '无法加载更新协议。请刷新状态后重试。';
+
+  @override
+  String get pingWatchTitle => '呼叫 Apple Watch';
+
+  @override
+  String get pingWatchQueued => '已向 Apple Watch 发送呼叫信号。';
+
+  @override
+  String get pingWatchFailed => '无法呼叫 Apple Watch。';
+
+  @override
+  String get restartWatchTitle => '重新启动 Apple Watch';
+
+  @override
+  String get restartWatchConfirmDetail =>
+      '此操作仅对 Apple Watch 执行常规重启，不会抹掉任何数据。每次连接会话仅可请求一次，且在编辑表盘期间不可用。';
+
+  @override
+  String get restartWatchAction => '重新启动';
+
+  @override
+  String get restartWatchQueued => '已请求重新启动。Apple Watch 即将重启。';
+
+  @override
+  String get restartWatchRejected => '重启请求被拒绝。请等待表盘编辑完成或重新连接。';
+
+  @override
+  String get restartWatchUnavailable => '当前无法重新启动。';
+
+  @override
+  String get sysdiagnoseSectionTitle => '手表系统诊断 (Sysdiagnose)';
+
+  @override
+  String get sysdiagnoseListArchives => '列出手表 Sysdiagnose 归档';
+
+  @override
+  String get sysdiagnoseCollect => '收集手表 Sysdiagnose';
+
+  @override
+  String get sysdiagnoseCollectConfirmTitle => '收集手表 Sysdiagnose？';
+
+  @override
+  String get sysdiagnoseCollectConfirmDetail =>
+      '这将在 Apple Watch 上启动非破坏性诊断日志收集。整个过程需要几分钟，不会抹掉任何数据。';
+
+  @override
+  String get sysdiagnoseCollectAction => '收集';
+
+  @override
+  String get sysdiagnoseRequestQueued => '请求已排队，正在等待手表回复。';
+
+  @override
+  String get sysdiagnoseRequestFailed => '无法发送 Sysdiagnose 请求。';
+
+  @override
+  String sysdiagnoseArchivesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Apple Watch 上有 $count 个归档',
+      zero: 'Apple Watch 上没有 Sysdiagnose 归档',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get clockNewAlarm => '新建手表闹钟';
+
+  @override
+  String get clockEditAlarm => '编辑手表闹钟';
+
+  @override
+  String get clockAlarmEditAction => '编辑';
+
+  @override
+  String get clockAlarmDeleteAction => '删除';
+
+  @override
+  String get clockAlarmSaveAction => '存储';
+
+  @override
+  String get clockRepeatNever => '永不';
+
+  @override
+  String get clockRepeatEveryDay => '每天';
+
+  @override
+  String get clockRepeatWeekdays => '工作日';
+
+  @override
+  String get clockRepeatWeekends => '周末';
+
+  @override
+  String get weekdayMonShort => '周一';
+
+  @override
+  String get weekdayTueShort => '周二';
+
+  @override
+  String get weekdayWedShort => '周三';
+
+  @override
+  String get weekdayThuShort => '周四';
+
+  @override
+  String get weekdayFriShort => '周五';
+
+  @override
+  String get weekdaySatShort => '周六';
+
+  @override
+  String get weekdaySunShort => '周日';
+
+  @override
+  String get clockAppUnavailableDirectOk =>
+      '与 Android 时钟同步需要 AOSP 时钟。无需它即可直接管理手表闹钟和计时器。';
+
+  @override
+  String get clockRootRequiredDirectOk =>
+      '与 Android 时钟同步需要具备 root 权限的 Bridge 连接。无需 root 即可直接管理手表闹钟和计时器。';
+
+  @override
+  String get wifiSecurityLabel => '安全性';
+
+  @override
+  String get wifiSecurityWpa2 => 'WPA2';
+
+  @override
+  String get wifiSecurityWpa2Wpa3 => 'WPA2/3';
+
+  @override
+  String get wifiSecurityWpa3 => 'WPA3';
+
+  @override
+  String get wifiHiddenNetwork => '隐藏网络';
+
+  @override
+  String get healthConnectNewPermissionsHint => '有新的 Health Connect 权限可供授予。';
 }

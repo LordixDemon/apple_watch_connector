@@ -2317,7 +2317,7 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get wifiCredentialsHint =>
-      'WPA2 Wi-Fi 이름과 비밀번호를 입력하세요. Bridge가 Android Keystore에 암호화하여 저장하고 설정 및 동기화 시 워치로 전송합니다.';
+      'WPA2 또는 WPA3 Wi-Fi 이름과 비밀번호를 입력하세요. Bridge가 Android Keystore에 암호화하여 저장하고 설정 및 동기화 시 워치로 전송합니다.';
 
   @override
   String get wifiSsidPlaceholder => 'Wi-Fi 이름 (SSID)';
@@ -2351,7 +2351,7 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get wifiInvalidPasswordHint =>
-      '네트워크 이름(1–32바이트)과 ASCII WPA2 비밀번호(8–63자)를 입력하세요.';
+      '네트워크 이름(1–32바이트)과 ASCII 비밀번호(8–63자)를 입력하세요.';
 
   @override
   String get searchSettings => '설정 검색';
@@ -3444,4 +3444,156 @@ class AppLocalizationsKo extends AppLocalizations {
   @override
   String get privacyShowComplicationsLockedFooter =>
       '끄면 Apple Watch가 잠겨 있을 때 시계 페이스 컴플리케이션의 개인 데이터가 가려집니다.';
+
+  @override
+  String get updateTermsTitle => '이용 약관';
+
+  @override
+  String get updateReadTerms => '이용 약관 읽기';
+
+  @override
+  String get updateTermsAgree => '동의';
+
+  @override
+  String get updateTermsLoadFailed =>
+      '업데이트 약관을 불러올 수 없습니다. 상태를 새로고침한 후 다시 시도하세요.';
+
+  @override
+  String get pingWatchTitle => 'Apple Watch 핑';
+
+  @override
+  String get pingWatchQueued => 'Apple Watch로 핑을 보냈습니다.';
+
+  @override
+  String get pingWatchFailed => 'Apple Watch에 핑을 보낼 수 없습니다.';
+
+  @override
+  String get restartWatchTitle => 'Apple Watch 재시동';
+
+  @override
+  String get restartWatchConfirmDetail =>
+      '데이터를 지우지 않고 Apple Watch를 일반 재시동합니다. 연결 세션당 한 번만 요청할 수 있으며 시계 페이스를 편집하는 동안에는 사용할 수 없습니다.';
+
+  @override
+  String get restartWatchAction => '재시동';
+
+  @override
+  String get restartWatchQueued => '재시동을 요청했습니다. Apple Watch가 곧 재시동됩니다.';
+
+  @override
+  String get restartWatchRejected =>
+      '재시동 요청이 거부되었습니다. 시계 페이스 편집이 끝날 때까지 기다리거나 다시 연결하세요.';
+
+  @override
+  String get restartWatchUnavailable => '지금은 재시동할 수 없습니다.';
+
+  @override
+  String get sysdiagnoseSectionTitle => '워치 Sysdiagnose';
+
+  @override
+  String get sysdiagnoseListArchives => '워치 Sysdiagnose 아카이브 목록';
+
+  @override
+  String get sysdiagnoseCollect => '워치 Sysdiagnose 수집';
+
+  @override
+  String get sysdiagnoseCollectConfirmTitle => '워치 Sysdiagnose를 수집하시겠습니까?';
+
+  @override
+  String get sysdiagnoseCollectConfirmDetail =>
+      'Apple Watch에서 데이터를 지우지 않는 진단 수집을 시작합니다. 완료까지 몇 분이 소요됩니다.';
+
+  @override
+  String get sysdiagnoseCollectAction => '수집';
+
+  @override
+  String get sysdiagnoseRequestQueued => '요청이 대기열에 추가되었습니다. 워치 응답을 기다리는 중입니다.';
+
+  @override
+  String get sysdiagnoseRequestFailed => 'Sysdiagnose 요청을 보낼 수 없습니다.';
+
+  @override
+  String sysdiagnoseArchivesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Apple Watch에 아카이브 $count개',
+      zero: 'Apple Watch에 Sysdiagnose 아카이브가 없습니다',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get clockNewAlarm => '새 워치 알람';
+
+  @override
+  String get clockEditAlarm => '워치 알람 편집';
+
+  @override
+  String get clockAlarmEditAction => '편집';
+
+  @override
+  String get clockAlarmDeleteAction => '삭제';
+
+  @override
+  String get clockAlarmSaveAction => '저장';
+
+  @override
+  String get clockRepeatNever => '안 함';
+
+  @override
+  String get clockRepeatEveryDay => '매일';
+
+  @override
+  String get clockRepeatWeekdays => '주중';
+
+  @override
+  String get clockRepeatWeekends => '주말';
+
+  @override
+  String get weekdayMonShort => '월';
+
+  @override
+  String get weekdayTueShort => '화';
+
+  @override
+  String get weekdayWedShort => '수';
+
+  @override
+  String get weekdayThuShort => '목';
+
+  @override
+  String get weekdayFriShort => '금';
+
+  @override
+  String get weekdaySatShort => '토';
+
+  @override
+  String get weekdaySunShort => '일';
+
+  @override
+  String get clockAppUnavailableDirectOk =>
+      'Android 시계 미러링에는 AOSP 시계가 필요합니다. 워치 알람 및 타이머 직접 제어는 바로 사용할 수 있습니다.';
+
+  @override
+  String get clockRootRequiredDirectOk =>
+      'Android 시계 미러링에는 루트 권한이 있는 Bridge 연결이 필요합니다. 워치 알람 및 타이머 직접 제어는 루트 없이 작동합니다.';
+
+  @override
+  String get wifiSecurityLabel => '보안';
+
+  @override
+  String get wifiSecurityWpa2 => 'WPA2';
+
+  @override
+  String get wifiSecurityWpa2Wpa3 => 'WPA2/3';
+
+  @override
+  String get wifiSecurityWpa3 => 'WPA3';
+
+  @override
+  String get wifiHiddenNetwork => '가려진 네트워크';
+
+  @override
+  String get healthConnectNewPermissionsHint => '허용할 수 있는 새 헬스 커넥트 권한이 있습니다.';
 }

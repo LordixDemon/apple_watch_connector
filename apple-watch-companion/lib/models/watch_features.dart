@@ -75,7 +75,14 @@ final class WatchFeatures {
     'checkSoftwareUpdate' ||
     'downloadSoftwareUpdate' ||
     'installSoftwareUpdate' ||
-    'acceptSoftwareUpdateTerms' => 'softwareUpdates',
+    'acceptSoftwareUpdateTerms' ||
+    'readSoftwareUpdateTerms' => 'softwareUpdates',
+    'pingWatch' ||
+    'rebootWatch' ||
+    'listWatchSysdiagnose' ||
+    'collectWatchSysdiagnose' ||
+    'clockTimerAction' ||
+    'clockAlarmAction' => null,
     'stopPhonePing' || 'requestPhoneFlashPermission' => 'phoneFind',
     'sendNotification' ||
     'setNotificationRelay' ||

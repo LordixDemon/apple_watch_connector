@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
@@ -46,6 +47,9 @@ mixin BridgeCommands {
   NativeMonogramMirror? get monogramMirror;
   String? nativeFaceRequestId;
 
+  String? get sessionPairId => faceCollection.pair ?? softwareUpdate.pair;
+  String? get sessionEpoch => faceCollection.epoch ?? softwareUpdate.epoch;
+
   Future<dynamic> invokeBridgeMethod(
     String method, [
     Map<String, dynamic>? args,
@@ -82,10 +86,7 @@ mixin BridgeCommands {
     }
   }
 
-  Future<bool> _invokeConfirmed(
-    String method, [
-    Map<String, dynamic>? args,
-  ]) =>
+  Future<bool> _invokeConfirmed(String method, [Map<String, dynamic>? args]) =>
       // A Binder queue receipt or an IDS ACK does not establish Watch-local effect.
       _invokeExpectedStatus(method, 'APPLIED', args);
 
@@ -160,6 +161,48 @@ mixin BridgeCommands {
     } on MissingPluginException {
       return 'UNAVAILABLE';
     }
+  }
+
+  /// Reads the pending software update terms text from Bridge (`termsUtf8`) or
+  /// desktop Rust (`terms`) bound to the observed pair, epoch, and target build.
+  Future<String?> readSoftwareUpdateTerms(SoftwareUpdateState baseline) async {
+    if (!baseline.canQuery ||
+        baseline.targetBuild == null ||
+        !softwareUpdate.canQuery ||
+        baseline.pair != softwareUpdate.pair ||
+        baseline.epoch != softwareUpdate.epoch) {
+      return null;
+    }
+    try {
+      final receipt = await invokeBridgeMethod('readSoftwareUpdateTerms', {
+        'pairId': baseline.pair,
+        'epoch': baseline.epoch,
+        'build': baseline.targetBuild,
+      });
+      if (!softwareUpdate.canQuery ||
+          baseline.pair != softwareUpdate.pair ||
+          baseline.epoch != softwareUpdate.epoch ||
+          receipt is! Map ||
+          receipt['status'] != 'OK') {
+        return null;
+      }
+      final rawBytes = receipt['termsUtf8'];
+      if (rawBytes is Uint8List) {
+        if (rawBytes.isEmpty) return null;
+        return utf8.decode(rawBytes, allowMalformed: false);
+      }
+      final rawText = receipt['terms'];
+      if (rawText is String && rawText.isNotEmpty) {
+        return rawText;
+      }
+    } on FormatException {
+      return null;
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+    return null;
   }
 
   Future<({String status, String? requestId})> setNativeMonogram(
@@ -488,10 +531,83 @@ mixin BridgeCommands {
     });
   }
 
-  /// Triggers a test vibration / ping on the watch.
-  Future<void> pingWatch() async {
-    await _invokeReceiptStatus('pingWatch');
+  Map<String, dynamic> _sessionArgs() {
+    final pairId = sessionPairId;
+    final epoch = sessionEpoch;
+    return {
+      if (pairId != null && pairId.isNotEmpty) 'pairId': pairId,
+      if (epoch != null && epoch.isNotEmpty) 'epoch': epoch,
+    };
   }
+
+  /// Triggers a test vibration / ping on the watch and returns the queue receipt.
+  Future<String> pingWatch() => _invokeReceiptStatus('pingWatch');
+
+  /// Requests an ordinary non-destructive Apple Watch restart.
+  Future<String> rebootWatch() =>
+      _invokeReceiptStatus('rebootWatch', _sessionArgs());
+
+  /// Requests the Watch's current sysdiagnose archive inventory.
+  Future<String> listWatchSysdiagnose() =>
+      _invokeReceiptStatus('listWatchSysdiagnose', _sessionArgs());
+
+  /// Starts a non-destructive Watch sysdiagnose diagnostic capture.
+  Future<String> collectWatchSysdiagnose() =>
+      _invokeReceiptStatus('collectWatchSysdiagnose', _sessionArgs());
+
+  /// Direct Watch alarm CRUD (`create`, `enable`, `disable`, `update`, `delete`).
+  Future<String> clockAlarmAction({
+    required String pairId,
+    required String epoch,
+    required String action,
+    String? alarmId,
+    int? hour,
+    int? minute,
+    int? days,
+    bool? enabled,
+    String? label,
+  }) => _invokeReceiptStatus('clockAlarmAction', {
+    'pairId': pairId,
+    'epoch': epoch,
+    'action': action,
+    'alarmId': ?alarmId,
+    'hour': ?hour,
+    'minute': ?minute,
+    'days': ?days,
+    'enabled': ?enabled,
+    'label': ?label,
+  });
+
+  /// Stores encrypted Wi-Fi credentials in Bridge for watch setup / sync.
+  Future<String> saveWifiCredentials({
+    required String ssid,
+    required String password,
+    String? security,
+    bool? hidden,
+  }) => _invokeReceiptStatus('saveWifiCredentials', {
+    'ssid': ssid,
+    'password': password,
+    'security': ?security,
+    'hidden': ?hidden,
+  });
+
+  /// Queues Wi-Fi credentials sync to the connected Watch (inline or saved).
+  Future<String> syncWifi({
+    String? ssid,
+    String? password,
+    String? security,
+    bool? hidden,
+  }) => _invokeReceiptStatus(
+    'syncWifi',
+    ssid != null && password != null
+        ? {
+            'ssid': ssid,
+            'password': password,
+            'security': ?security,
+            'hidden': ?hidden,
+          }
+        : null,
+  );
 
   Future<bool> stopPhonePing() =>
       _invokeExpectedStatus('stopPhonePing', 'STOPPED');
@@ -525,12 +641,10 @@ mixin BridgeCommands {
         'screenOnMode': mode.code,
       });
 
-  Future<String> setNotificationMirrorDnd(bool enabled) =>
-      _invokeReceiptStatus('setNotificationRelay', {
-        'mode': 'mirrorDnd',
-        'enabled': enabled,
-        'value': enabled,
-      });
+  Future<String> setNotificationMirrorDnd(bool enabled) => _invokeReceiptStatus(
+    'setNotificationRelay',
+    {'mode': 'mirrorDnd', 'enabled': enabled, 'value': enabled},
+  );
 
   Future<String> setWatchNotificationSetting(String setting, bool enabled) =>
       _invokeReceiptStatus('setNotificationRelay', {
@@ -676,11 +790,11 @@ mixin BridgeCommands {
     String? sectionId,
   }) async =>
       (await queueNotificationTest(
-            title,
-            message,
-            sectionDisplayName: sectionDisplayName,
-            sectionId: sectionId,
-          )).status ==
+        title,
+        message,
+        sectionDisplayName: sectionDisplayName,
+        sectionId: sectionId,
+      )).status ==
       'QUEUED';
 
   /// Sends incoming call notification to Apple Watch (com.apple.private.alloy.telephony).

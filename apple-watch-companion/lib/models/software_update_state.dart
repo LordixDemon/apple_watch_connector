@@ -3,7 +3,7 @@ import 'dart:convert';
 /// Native observations only. A queued command never advances this state.
 final class SoftwareUpdateState {
   final bool available, connected, known, scanCompleted, installAttempted;
-  final bool stalled, termsAccepted;
+  final bool stalled, termsAccepted, termsAvailable;
   final String? pair,
       epoch,
       installedVersion,
@@ -22,6 +22,7 @@ final class SoftwareUpdateState {
     this.installAttempted = false,
     this.stalled = false,
     this.termsAccepted = false,
+    this.termsAvailable = false,
     this.pair,
     this.epoch,
     this.installedVersion,
@@ -139,6 +140,7 @@ final class SoftwareUpdateState {
         installAttempted: value['installAttempted'] as bool,
         stalled: value['stalled'] as bool,
         termsAccepted: value['termsAccepted'] as bool,
+        termsAvailable: value['termsAvailable'] == true,
         installedVersion: value['installedVersion'] as String?,
         installedBuild: value['installedBuild'] as String?,
         targetVersion: value['targetVersion'] as String?,
@@ -181,6 +183,7 @@ final class SoftwareUpdateState {
           installAttempted == other.installAttempted &&
           stalled == other.stalled &&
           termsAccepted == other.termsAccepted &&
+          termsAvailable == other.termsAvailable &&
           pair == other.pair &&
           epoch == other.epoch &&
           installedVersion == other.installedVersion &&
@@ -203,6 +206,7 @@ final class SoftwareUpdateState {
     installAttempted,
     stalled,
     termsAccepted,
+    termsAvailable,
     pair,
     epoch,
     installedVersion,

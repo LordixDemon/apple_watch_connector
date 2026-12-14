@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_connection_state.dart';
 import '../../providers/watch_connection_provider.dart';
+import '../../providers/watch_provider.dart';
+import '../../services/bridge_observation.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
@@ -77,15 +79,58 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
     );
   }
 
+  WatchSysdiagnoseInventory _sysdiagnoseInventory(
+    BuildContext context,
+    WatchConnectionProvider connection,
+  ) {
+    try {
+      return context.select<WatchProvider, WatchSysdiagnoseInventory>(
+        (p) => p.sysdiagnose,
+      );
+    } on ProviderNotFoundException {
+      return connection.sysdiagnose;
+    }
+  }
+
+  Future<String> _listSysdiagnose(
+    BuildContext context,
+    WatchConnectionProvider connection,
+  ) async {
+    try {
+      return await context.read<WatchProvider>().listWatchSysdiagnose();
+    } on ProviderNotFoundException {
+      return connection.listWatchSysdiagnose();
+    }
+  }
+
+  Future<String> _collectSysdiagnose(
+    BuildContext context,
+    WatchConnectionProvider connection,
+  ) async {
+    try {
+      return await context.read<WatchProvider>().collectWatchSysdiagnose();
+    } on ProviderNotFoundException {
+      return connection.collectWatchSysdiagnose();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final slice = context
         .select<
           WatchConnectionProvider,
-          ({WatchConnectionState state, bool sending})
-        >((c) => (state: c.state, sending: c.sending));
+          ({
+            WatchConnectionState state,
+            bool sending,
+            WatchSysdiagnoseInventory sysdiagnose,
+          })
+        >(
+          (c) =>
+              (state: c.state, sending: c.sending, sysdiagnose: c.sysdiagnose),
+        );
     final connection = context.read<WatchConnectionProvider>();
     final state = slice.state;
+    final sysdiagnose = _sysdiagnoseInventory(context, connection);
     final s = Strings.of(context);
     final tools = {
       'auditStockBond': s.stockBondAudit,
@@ -108,6 +153,12 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
           children: [
             const SizedBox(height: 8),
             WatchFeaturesPanel(state: state),
+            _WatchSysdiagnoseSection(
+              connected: state.connected,
+              inventory: sysdiagnose,
+              onListArchives: () => _listSysdiagnose(context, connection),
+              onCollect: () => _collectSysdiagnose(context, connection),
+            ),
             if (connection.platform.opticalPairing)
               IosListSection(
                 children: [
@@ -115,11 +166,12 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
                     icon: CupertinoIcons.viewfinder,
                     iconBackgroundColor: IosColors.systemOrange,
                     title: s.opticalPairingLab,
-                    onTap: () => Navigator.of(context, rootNavigator: true).push(
-                      CupertinoPageRoute<void>(
-                        builder: (_) => const OpticalPairingLabScreen(),
-                      ),
-                    ),
+                    onTap: () =>
+                        Navigator.of(context, rootNavigator: true).push(
+                          CupertinoPageRoute<void>(
+                            builder: (_) => const OpticalPairingLabScreen(),
+                          ),
+                        ),
                   ),
                 ],
               ),
@@ -278,6 +330,162 @@ class _WatchDiagnosticsScreenState extends State<WatchDiagnosticsScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _WatchSysdiagnoseSection extends StatefulWidget {
+  final bool connected;
+  final WatchSysdiagnoseInventory inventory;
+  final Future<String> Function() onListArchives;
+  final Future<String> Function() onCollect;
+
+  const _WatchSysdiagnoseSection({
+    required this.connected,
+    required this.inventory,
+    required this.onListArchives,
+    required this.onCollect,
+  });
+
+  @override
+  State<_WatchSysdiagnoseSection> createState() =>
+      _WatchSysdiagnoseSectionState();
+}
+
+class _WatchSysdiagnoseSectionState extends State<_WatchSysdiagnoseSection> {
+  bool _listing = false;
+  bool _collecting = false;
+  String? _listStatus;
+  String? _collectStatus;
+
+  @override
+  void didUpdateWidget(covariant _WatchSysdiagnoseSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.connected && oldWidget.connected) {
+      _listStatus = null;
+      _collectStatus = null;
+    }
+  }
+
+  Future<void> _handleList() async {
+    if (_listing || _collecting || !widget.connected) return;
+    setState(() {
+      _listing = true;
+      _listStatus = null;
+    });
+    String status;
+    try {
+      status = await widget.onListArchives();
+    } catch (_) {
+      status = 'UNAVAILABLE';
+    }
+    if (!mounted) return;
+    setState(() {
+      _listing = false;
+      _listStatus = widget.connected ? status : null;
+    });
+  }
+
+  Future<void> _handleCollect() async {
+    if (_listing || _collecting || !widget.connected) return;
+    final s = Strings.of(context);
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(s.sysdiagnoseCollectConfirmTitle),
+        content: Text(s.sysdiagnoseCollectConfirmDetail),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.sysdiagnoseCollectAction),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || !widget.connected) return;
+    setState(() {
+      _collecting = true;
+      _collectStatus = null;
+    });
+    String status;
+    try {
+      status = await widget.onCollect();
+    } catch (_) {
+      status = 'UNAVAILABLE';
+    }
+    if (!mounted) return;
+    setState(() {
+      _collecting = false;
+      _collectStatus = widget.connected ? status : null;
+    });
+  }
+
+  String? _receiptText(AppLocalizations s, String? status) => switch (status) {
+    null => null,
+    'QUEUED' => s.sysdiagnoseRequestQueued,
+    _ => s.sysdiagnoseRequestFailed,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    final busy = _listing || _collecting;
+    final canAct = widget.connected && !busy;
+    final listSubtitle = _receiptText(s, _listStatus);
+    final collectSubtitle = _receiptText(s, _collectStatus);
+    final observedCount =
+        widget.inventory.entryCount ?? widget.inventory.archives.length;
+
+    return IosListSection(
+      header: s.sysdiagnoseSectionTitle,
+      children: [
+        IosListTile(
+          key: const ValueKey('sysdiagnose-list-tile'),
+          icon: CupertinoIcons.doc_text_search,
+          iconBackgroundColor: IosColors.systemBlue,
+          title: s.sysdiagnoseListArchives,
+          subtitle: listSubtitle,
+          subtitleColor: listSubtitle == null
+              ? null
+              : (_listStatus == 'QUEUED'
+                    ? IosColors.systemGreen
+                    : IosColors.systemRed),
+          trailing: _listing ? const CupertinoActivityIndicator() : null,
+          showChevron: false,
+          enabled: canAct,
+          onTap: canAct ? _handleList : null,
+        ),
+        if (widget.inventory.observed) ...[
+          IosListTile(
+            key: const ValueKey('sysdiagnose-count-tile'),
+            title: s.sysdiagnoseArchivesCount(observedCount),
+            showChevron: false,
+          ),
+          for (final archive in widget.inventory.archives)
+            IosListTile(title: archive, showChevron: false),
+        ],
+        IosListTile(
+          key: const ValueKey('sysdiagnose-collect-tile'),
+          icon: CupertinoIcons.arrow_down_doc_fill,
+          iconBackgroundColor: IosColors.systemOrange,
+          title: s.sysdiagnoseCollect,
+          subtitle: collectSubtitle,
+          subtitleColor: collectSubtitle == null
+              ? null
+              : (_collectStatus == 'QUEUED'
+                    ? IosColors.systemGreen
+                    : IosColors.systemRed),
+          trailing: _collecting ? const CupertinoActivityIndicator() : null,
+          showChevron: false,
+          enabled: canAct,
+          onTap: canAct ? _handleCollect : null,
+        ),
+      ],
     );
   }
 }

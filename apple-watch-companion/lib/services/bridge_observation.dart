@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import '../models/native_face_collection.dart';
 import '../models/native_watch_settings.dart';
 import '../models/native_pigment_preferences.dart';
@@ -43,6 +44,95 @@ int _nonNegativeInt(Object? value) {
   return 0;
 }
 
+String _deviceHardwareProperty(Map data, String key) {
+  final raw = data[key];
+  if (raw is! String) return '—';
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.length > 64) return '—';
+  for (var i = 0; i < trimmed.length; i++) {
+    final unit = trimmed.codeUnitAt(i);
+    if (unit < 0x20 || unit > 0x7E) return '—';
+  }
+  return trimmed;
+}
+
+/// Sanitized Watch sysdiagnose archive inventory observed from Bridge or Rust.
+final class WatchSysdiagnoseInventory {
+  static const int maxArchives = 64;
+  static const int maxFilenameChars = 200;
+  static const int _maxEpochMs = 8640000000000000;
+
+  final int? observedAt;
+  final int? entryCount;
+  final List<String> archives;
+
+  const WatchSysdiagnoseInventory({
+    this.observedAt,
+    this.entryCount,
+    this.archives = const [],
+  });
+
+  bool get observed => observedAt != null;
+
+  static bool isSafeFilename(String value) {
+    if (value.isEmpty || value.length > maxFilenameChars) return false;
+    if (value == '.' ||
+        value.contains('..') ||
+        value.contains('/') ||
+        value.contains(r'\')) {
+      return false;
+    }
+    for (var i = 0; i < value.length; i++) {
+      final unit = value.codeUnitAt(i);
+      if (unit < 0x21 || unit > 0x7E) return false;
+    }
+    return true;
+  }
+
+  factory WatchSysdiagnoseInventory.fromBridge(Map data) {
+    if (data['connected'] != true) {
+      return const WatchSysdiagnoseInventory();
+    }
+    final rawObservedAt = data['sysdiagnoseObservedAt'];
+    if (rawObservedAt is! int ||
+        rawObservedAt < 0 ||
+        rawObservedAt > _maxEpochMs) {
+      return const WatchSysdiagnoseInventory();
+    }
+    final rawCount = data['sysdiagnoseEntryCount'];
+    final int? count = rawCount is int && rawCount >= 0 ? rawCount : null;
+    final rawArchives = data['sysdiagnoseArchives'];
+    final safeArchives = <String>[];
+    if (rawArchives is List) {
+      for (final item in rawArchives) {
+        if (safeArchives.length >= maxArchives) break;
+        if (item is String &&
+            isSafeFilename(item) &&
+            !safeArchives.contains(item)) {
+          safeArchives.add(item);
+        }
+      }
+    }
+    return WatchSysdiagnoseInventory(
+      observedAt: rawObservedAt,
+      entryCount: count ?? safeArchives.length,
+      archives: List<String>.unmodifiable(safeArchives),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WatchSysdiagnoseInventory &&
+          observedAt == other.observedAt &&
+          entryCount == other.entryCount &&
+          listEquals(archives, other.archives);
+
+  @override
+  int get hashCode =>
+      Object.hash(observedAt, entryCount, Object.hashAll(archives));
+}
+
 /// One connection publication decoded before any of its projections are emitted.
 final class BridgeObservation {
   final WatchDevice device;
@@ -62,6 +152,11 @@ final class BridgeObservation {
   final HealthSharingState healthSharing;
   final WatchFeatures features;
   final bool hasPair;
+  final WatchSysdiagnoseInventory sysdiagnose;
+
+  int? get sysdiagnoseObservedAt => sysdiagnose.observedAt;
+  int? get sysdiagnoseEntryCount => sysdiagnose.entryCount;
+  List<String> get sysdiagnoseArchives => sysdiagnose.archives;
 
   const BridgeObservation(
     this.device,
@@ -81,6 +176,7 @@ final class BridgeObservation {
     this.healthSharing = unavailableHealthSharing,
     this.features = const WatchFeatures.unknown(),
     this.hasPair = false,
+    this.sysdiagnose = const WatchSysdiagnoseInventory(),
   ]);
 
   factory BridgeObservation.decode(
@@ -129,6 +225,15 @@ final class BridgeObservation {
         modelIdentifier: hasProduct ? rawProduct : '—',
         caseSize: WatchModelCatalog.caseSizeForProduct(rawProduct),
         watchOsVersion: watchOsVersion,
+        serialNumber: connected
+            ? _deviceHardwareProperty(data, 'serialNumber')
+            : '—',
+        bluetoothAddress: connected
+            ? _deviceHardwareProperty(data, 'bluetoothAddress')
+            : '—',
+        wifiAddress: connected
+            ? _deviceHardwareProperty(data, 'wifiAddress')
+            : '—',
         batteryLevel: connected ? data['batteryLevel'] as int? ?? -1 : -1,
         isCharging: connected && data['isCharging'] == true,
         telemetry: WatchTelemetry.fromBridge(data),
@@ -164,6 +269,7 @@ final class BridgeObservation {
         data['features'] is Map ? data['features'] as Map : null,
       ),
       hasPair,
+      WatchSysdiagnoseInventory.fromBridge(data),
     );
   }
 }

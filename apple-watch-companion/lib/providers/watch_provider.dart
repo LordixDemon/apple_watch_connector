@@ -347,6 +347,36 @@ class WatchProvider extends ChangeNotifier {
   SoftwareUpdateState get softwareUpdate => _observations.softwareUpdate;
   Future<String> updateSoftware(String method, SoftwareUpdateState baseline) =>
       _bridge.updateSoftware(method, baseline);
+  Future<String?> readSoftwareUpdateTerms(SoftwareUpdateState baseline) =>
+      _bridge.readSoftwareUpdateTerms(baseline);
+  WatchSysdiagnoseInventory get sysdiagnose => _observations.sysdiagnose;
+  int? get sysdiagnoseObservedAt => _observations.sysdiagnose.observedAt;
+  int? get sysdiagnoseEntryCount => _observations.sysdiagnose.entryCount;
+  List<String> get sysdiagnoseArchives => _observations.sysdiagnose.archives;
+  Future<String> rebootWatch() => _bridge.rebootWatch();
+  Future<String> listWatchSysdiagnose() => _bridge.listWatchSysdiagnose();
+  Future<String> collectWatchSysdiagnose() => _bridge.collectWatchSysdiagnose();
+  Future<String> clockAlarmAction({
+    required String pairId,
+    required String epoch,
+    required String action,
+    String? alarmId,
+    int? hour,
+    int? minute,
+    int? days,
+    bool? enabled,
+    String? label,
+  }) => _bridge.clockAlarmAction(
+    pairId: pairId,
+    epoch: epoch,
+    action: action,
+    alarmId: alarmId,
+    hour: hour,
+    minute: minute,
+    days: days,
+    enabled: enabled,
+    label: label,
+  );
   Future<Map<String, dynamic>> phoneServicesCommand(
     String method, [
     Map<String, dynamic>? arguments,
@@ -496,7 +526,9 @@ class WatchProvider extends ChangeNotifier {
               for (final entry in batch.icons.entries) {
                 if (_notificationAppIcons.length >= _maxIconCacheEntries &&
                     !_notificationAppIcons.containsKey(entry.key)) {
-                  _notificationAppIcons.remove(_notificationAppIcons.keys.first);
+                  _notificationAppIcons.remove(
+                    _notificationAppIcons.keys.first,
+                  );
                 }
                 _notificationAppIcons[entry.key] = entry.value;
                 _missingNotificationAppIcons.remove(entry.key);
@@ -608,9 +640,7 @@ class WatchProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   Future<String> refreshDeviceInfo() => _bridge.refreshDeviceInfo();
 
-  Future<void> pingWatch() async {
-    await _bridge.pingWatch();
-  }
+  Future<String> pingWatch() => _bridge.pingWatch();
 
   Future<bool> sendTestNotification(
     String title,

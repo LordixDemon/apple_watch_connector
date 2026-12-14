@@ -27,6 +27,33 @@ typedef _ClockSettingsSlice = ({
 class ClockSyncScreen extends StatefulWidget {
   const ClockSyncScreen({super.key});
 
+  /// Formats a 7-bit Watch weekday repeat mask (bits 0..6 = Mon..Sun) into a
+  /// concise localized summary (`Never` / `Every day` / `Weekdays` / `Weekends`
+  /// / comma-separated short weekdays).
+  static String formatAlarmRepeat(AppLocalizations s, int days) {
+    final mask = days & 0x7F;
+    if (mask == 0) return s.clockRepeatNever;
+    if (mask == 0x7F) return s.clockRepeatEveryDay;
+    if (mask == 0x1F) return s.clockRepeatWeekdays;
+    if (mask == 0x60) return s.clockRepeatWeekends;
+    final labels = [
+      s.weekdayMonShort,
+      s.weekdayTueShort,
+      s.weekdayWedShort,
+      s.weekdayThuShort,
+      s.weekdayFriShort,
+      s.weekdaySatShort,
+      s.weekdaySunShort,
+    ];
+    final selected = <String>[];
+    for (var i = 0; i < 7; i++) {
+      if ((mask & (1 << i)) != 0) {
+        selected.add(labels[i]);
+      }
+    }
+    return selected.join(', ');
+  }
+
   @override
   State<ClockSyncScreen> createState() => _ClockSyncScreenState();
 }
@@ -135,12 +162,139 @@ class _ClockSyncScreenState extends State<ClockSyncScreen>
     }
   }
 
+  Future<void> _alarmAction({
+    required String action,
+    String? alarmId,
+    int? hour,
+    int? minute,
+    int? days,
+    bool? enabled,
+    String? label,
+  }) async {
+    final pairId = _data['pairId'];
+    final epoch = _data['epoch'];
+    if (_busy || pairId is! String || epoch is! String) return;
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      final status = await context.read<WatchProvider>().clockAlarmAction(
+        pairId: pairId,
+        epoch: epoch,
+        action: action,
+        alarmId: alarmId,
+        hour: hour,
+        minute: minute,
+        days: days,
+        enabled: enabled,
+        label: label,
+      );
+      _failed = !const {'QUEUED', 'SAVED'}.contains(status);
+    } catch (_) {
+      _failed = true;
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+        await _refresh();
+      }
+    }
+  }
+
+  Future<void> _createAlarm() async {
+    final input = await showCupertinoDialog<_AlarmEditorResult>(
+      context: context,
+      builder: (_) => const _AlarmEditorDialog(),
+    );
+    if (mounted && input != null) {
+      unawaited(
+        _alarmAction(
+          action: 'create',
+          hour: input.hour,
+          minute: input.minute,
+          days: input.days,
+          enabled: true,
+          label: input.label,
+        ),
+      );
+    }
+  }
+
+  Future<void> _editAlarm(Map<Object?, Object?> alarm, String id) async {
+    final hour = (alarm['hour'] as int? ?? 7).clamp(0, 23);
+    final minute = (alarm['minute'] as int? ?? 0).clamp(0, 59);
+    final days = (alarm['days'] as int? ?? 0) & 0x7F;
+    final enabled = alarm['enabled'] == true;
+    final label = (alarm['label'] as String?) ?? '';
+    final input = await showCupertinoDialog<_AlarmEditorResult>(
+      context: context,
+      builder: (_) => _AlarmEditorDialog(
+        isEditing: true,
+        initialHour: hour,
+        initialMinute: minute,
+        initialDays: days,
+        initialLabel: label,
+      ),
+    );
+    if (mounted && input != null) {
+      unawaited(
+        _alarmAction(
+          action: 'update',
+          alarmId: id,
+          hour: input.hour,
+          minute: input.minute,
+          days: input.days,
+          enabled: enabled,
+          label: input.label,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showAlarmActions(Map<Object?, Object?> alarm, String id) async {
+    final s = Strings.of(context);
+    final action = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (ctx) => CupertinoActionSheet(
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () => Navigator.pop(ctx, 'edit'),
+            child: Text(s.clockAlarmEditAction),
+          ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, 'delete'),
+            child: Text(s.clockAlarmDeleteAction),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(s.cancel),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'edit') {
+      await _editAlarm(alarm, id);
+    } else if (action == 'delete') {
+      unawaited(_alarmAction(action: 'delete', alarmId: id));
+    }
+  }
+
   String? _status(AppLocalizations s, Map<Object?, Object?> section) {
     if (_failed) return s.clockRequestFailed;
     if (_data.isEmpty) return s.clockBridgeUnavailable;
-    if (_data['clockAppAvailable'] == false) return s.clockAppUnavailable;
+    final directSupported =
+        _tab == _ClockTab.alarms || _tab == _ClockTab.timers;
+    if (_data['clockAppAvailable'] == false) {
+      return directSupported
+          ? s.clockAppUnavailableDirectOk
+          : s.clockAppUnavailable;
+    }
     if (_data['epoch'] is String && _data['clockRootAvailable'] == false) {
-      return s.clockRootRequired;
+      return directSupported
+          ? s.clockRootRequiredDirectOk
+          : s.clockRootRequired;
     }
     return switch (section['status']) {
       'ALARM_CLOCK_UNSUPPORTED' => s.clockAlarmAppUnsupported,
@@ -516,6 +670,7 @@ class _ClockSyncScreenState extends State<ClockSyncScreen>
                         : s.clockShareWithAndroid,
                     showChevron: false,
                     trailing: CupertinoSwitch(
+                      key: const ValueKey('clock_share_switch'),
                       value: enabled,
                       onChanged:
                           _busy || (!enabled && (!available || !supported))
@@ -538,6 +693,14 @@ class _ClockSyncScreenState extends State<ClockSyncScreen>
                         ? () => _run('refreshClockSync', {'mode': _tab.name})
                         : null,
                   ),
+                  if (_tab == _ClockTab.alarms)
+                    IosListTile(
+                      key: const ValueKey('clock_new_alarm_tile'),
+                      title: s.clockNewAlarm,
+                      showChevron: false,
+                      enabled: connected && !pending,
+                      onTap: connected && !pending ? _createAlarm : null,
+                    ),
                   if (_tab == _ClockTab.timers)
                     IosListTile(
                       title: s.clockNewTimer,
@@ -556,13 +719,11 @@ class _ClockSyncScreenState extends State<ClockSyncScreen>
                   ),
                   children: [
                     for (final alarm in _rows(section))
-                      IosListTile(
-                        title: _alarmTime(alarm),
-                        subtitle: alarm['label'] as String?,
-                        trailingText: alarm['enabled'] == true
-                            ? s.clockOn
-                            : s.clockOff,
-                        showChevron: false,
+                      _buildAlarmRow(
+                        s,
+                        alarm,
+                        connected: connected,
+                        pending: pending,
                       ),
                   ],
                 ),
@@ -592,6 +753,47 @@ class _ClockSyncScreenState extends State<ClockSyncScreen>
           ],
         ),
       ),
+    );
+  }
+
+  String? _alarmId(Map<Object?, Object?> alarm) {
+    final raw = alarm['id'] ?? alarm['alarmId'];
+    return raw is String && raw.isNotEmpty ? raw : null;
+  }
+
+  String _alarmSubtitle(AppLocalizations s, Map<Object?, Object?> alarm) {
+    final label = (alarm['label'] as String?)?.trim() ?? '';
+    final days = (alarm['days'] is int ? alarm['days'] as int : 0) & 0x7F;
+    if (label.isNotEmpty && days != 0) {
+      return '$label · ${ClockSyncScreen.formatAlarmRepeat(s, days)}';
+    }
+    if (label.isNotEmpty) return label;
+    return ClockSyncScreen.formatAlarmRepeat(s, days);
+  }
+
+  Widget _buildAlarmRow(
+    AppLocalizations s,
+    Map<Object?, Object?> alarm, {
+    required bool connected,
+    required bool pending,
+  }) {
+    final id = _alarmId(alarm);
+    final isEnabled = alarm['enabled'] == true;
+    final interactive = connected && !pending && id != null;
+    return IosListTile(
+      key: id != null ? ValueKey('clock_alarm_row_$id') : null,
+      title: _alarmTime(alarm),
+      subtitle: _alarmSubtitle(s, alarm),
+      trailing: CupertinoSwitch(
+        key: id != null ? ValueKey('clock_alarm_switch_$id') : null,
+        value: isEnabled,
+        activeTrackColor: IosColors.systemGreen,
+        onChanged: interactive
+            ? (v) => _alarmAction(action: v ? 'enable' : 'disable', alarmId: id)
+            : null,
+      ),
+      showChevron: false,
+      onTap: interactive ? () => _showAlarmActions(alarm, id) : null,
     );
   }
 
@@ -705,6 +907,211 @@ class _NewTimerDialogState extends State<_NewTimerDialog> {
                 ))
               : null,
           child: Text(s.clockStart),
+        ),
+      ],
+    );
+  }
+}
+
+typedef _AlarmEditorResult = ({int hour, int minute, int days, String label});
+
+class _AlarmEditorDialog extends StatefulWidget {
+  final bool isEditing;
+  final int initialHour;
+  final int initialMinute;
+  final int initialDays;
+  final String initialLabel;
+
+  const _AlarmEditorDialog({
+    this.isEditing = false,
+    this.initialHour = 7,
+    this.initialMinute = 0,
+    this.initialDays = 0,
+    this.initialLabel = '',
+  });
+
+  @override
+  State<_AlarmEditorDialog> createState() => _AlarmEditorDialogState();
+}
+
+class _AlarmEditorDialogState extends State<_AlarmEditorDialog> {
+  late int _hour;
+  late int _minute;
+  late int _days;
+  late final TextEditingController _label;
+  late final FixedExtentScrollController _hourController;
+  late final FixedExtentScrollController _minuteController;
+
+  @override
+  void initState() {
+    super.initState();
+    _hour = widget.initialHour.clamp(0, 23);
+    _minute = widget.initialMinute.clamp(0, 59);
+    _days = widget.initialDays & 0x7F;
+    _label = TextEditingController(text: widget.initialLabel);
+    _hourController = FixedExtentScrollController(initialItem: _hour);
+    _minuteController = FixedExtentScrollController(initialItem: _minute);
+  }
+
+  @override
+  void dispose() {
+    _label.dispose();
+    _hourController.dispose();
+    _minuteController.dispose();
+    super.dispose();
+  }
+
+  void _toggleDay(int index) {
+    setState(() {
+      _days ^= (1 << index);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    final weekdayLabels = [
+      s.weekdayMonShort,
+      s.weekdayTueShort,
+      s.weekdayWedShort,
+      s.weekdayThuShort,
+      s.weekdayFriShort,
+      s.weekdaySatShort,
+      s.weekdaySunShort,
+    ];
+    return CupertinoAlertDialog(
+      title: Text(widget.isEditing ? s.clockEditAlarm : s.clockNewAlarm),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 112,
+            child: Row(
+              children: [
+                Expanded(
+                  child: CupertinoPicker(
+                    key: const ValueKey('alarm_hour_picker'),
+                    scrollController: _hourController,
+                    itemExtent: 32,
+                    looping: true,
+                    onSelectedItemChanged: (value) =>
+                        setState(() => _hour = value),
+                    children: [
+                      for (var h = 0; h < 24; h++)
+                        Center(
+                          child: Text(
+                            h.toString().padLeft(2, '0'),
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const Text(
+                  ':',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                ),
+                Expanded(
+                  child: CupertinoPicker(
+                    key: const ValueKey('alarm_minute_picker'),
+                    scrollController: _minuteController,
+                    itemExtent: 32,
+                    looping: true,
+                    onSelectedItemChanged: (value) =>
+                        setState(() => _minute = value),
+                    children: [
+                      for (var m = 0; m < 60; m++)
+                        Center(
+                          child: Text(
+                            m.toString().padLeft(2, '0'),
+                            style: const TextStyle(
+                              fontSize: 20,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            alignment: WrapAlignment.center,
+            children: [
+              for (var i = 0; i < 7; i++)
+                Builder(
+                  builder: (context) {
+                    final selected = (_days & (1 << i)) != 0;
+                    return GestureDetector(
+                      key: ValueKey('alarm_day_$i'),
+                      onTap: () => _toggleDay(i),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? IosColors.systemOrange
+                              : IosColors.tertiarySystemBackground,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          weekdayLabels[i],
+                          style: TextStyle(
+                            color: selected
+                                ? CupertinoColors.white
+                                : IosColors.secondaryLabel,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            ClockSyncScreen.formatAlarmRepeat(s, _days),
+            style: const TextStyle(
+              color: IosColors.secondaryLabel,
+              fontSize: 12,
+            ),
+          ),
+          const SizedBox(height: 8),
+          CupertinoTextField(
+            key: const ValueKey('alarm_label_field'),
+            controller: _label,
+            placeholder: s.clockTimerLabel,
+            maxLength: 256,
+            autocorrect: false,
+          ),
+        ],
+      ),
+      actions: [
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(context),
+          child: Text(s.cancel),
+        ),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop<_AlarmEditorResult>(context, (
+            hour: _hour,
+            minute: _minute,
+            days: _days,
+            label: _label.text.trim(),
+          )),
+          child: Text(s.clockAlarmSaveAction),
         ),
       ],
     );

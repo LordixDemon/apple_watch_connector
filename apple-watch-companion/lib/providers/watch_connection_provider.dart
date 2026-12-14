@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/pairing_strategy.dart';
 import '../models/watch_connection_state.dart';
+import '../services/bridge_observation.dart';
 import '../services/settings_storage.dart';
 import '../services/watch_bridge_service.dart';
 import '../services/companion_platform.dart';
@@ -18,6 +19,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
   final SettingsStorage? _storage;
   late final StreamSubscription<WatchConnectionState> _subscription;
   late WatchConnectionState _state;
+  late WatchSysdiagnoseInventory _sysdiagnose;
   late final ValueNotifier<String> _journal;
   bool _disposed = false, _sending = false;
   bool _includeLegacyStrategies;
@@ -35,6 +37,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
            storage?.loadIncludeLegacyStrategies() ??
            false {
     _state = bridge.connectionState;
+    _sysdiagnose = bridge.sysdiagnose;
     _journal = ValueNotifier<String>(_state.journal);
     _subscription = bridge.connectionStream.listen((value) {
       if (_disposed) return;
@@ -49,13 +52,16 @@ final class WatchConnectionProvider extends ChangeNotifier {
         _progressRevision++;
       }
       final uiChanged = !value.sameUiState(_state);
+      final sysdiagnoseChanged = _bridge.sysdiagnose != _sysdiagnose;
       _state = value;
+      _sysdiagnose = _bridge.sysdiagnose;
       _journal.value = value.journal;
-      if (uiChanged && !_disposed) notifyListeners();
+      if ((uiChanged || sysdiagnoseChanged) && !_disposed) notifyListeners();
     });
   }
 
   WatchConnectionState get state => _state;
+  WatchSysdiagnoseInventory get sysdiagnose => _sysdiagnose;
   ValueListenable<String> get journalListenable => _journal;
   CompanionPlatform get platform => _bridge.platform;
   bool get sending => _sending;
@@ -178,6 +184,42 @@ final class WatchConnectionProvider extends ChangeNotifier {
         'action': action,
         'credentials': credentials,
       });
+
+  Future<String> saveWifiCredentials({
+    required String ssid,
+    required String password,
+    String? security,
+    bool? hidden,
+  }) => command('saveWifiCredentials', {
+    'ssid': ssid,
+    'password': password,
+    'security': ?security,
+    'hidden': ?hidden,
+  });
+
+  Future<String> clearWifiCredentials() =>
+      command('saveWifiCredentials', {'clear': true});
+
+  Future<String> syncWifi({
+    String? ssid,
+    String? password,
+    String? security,
+    bool? hidden,
+  }) => command(
+    'syncWifi',
+    ssid != null && password != null
+        ? {
+            'ssid': ssid,
+            'password': password,
+            'security': ?security,
+            'hidden': ?hidden,
+          }
+        : null,
+  );
+
+  Future<String> pingWatch() => _bridge.pingWatch();
+  Future<String> listWatchSysdiagnose() => _bridge.listWatchSysdiagnose();
+  Future<String> collectWatchSysdiagnose() => _bridge.collectWatchSysdiagnose();
 
   @override
   void dispose() {

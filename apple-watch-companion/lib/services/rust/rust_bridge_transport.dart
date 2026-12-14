@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../bridge_observation.dart';
 import '../bridge_transport.dart';
 import '../../l10n/strings.dart';
 import '../../models/native_watch_settings.dart';
@@ -191,7 +192,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       final healthFeatureEnabled =
           (capabilities['features'] as Map?)?['health'] == true;
       final desktopHistoryStatus =
-          desktopHealth != null && desktopHealth['healthHistoryStatus'] is String
+          desktopHealth != null &&
+              desktopHealth['healthHistoryStatus'] is String
           ? desktopHealth['healthHistoryStatus'] as String
           : (ready && healthFeatureEnabled ? 'IDLE' : null);
       final desktopSyncCompletedAtMs =
@@ -345,6 +347,30 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           'purgeableSpaceBytes': snapshot['purgeableSpaceBytes'],
         if (snapshot.containsKey('userDeletableSpaceBytes'))
           'userDeletableSpaceBytes': snapshot['userDeletableSpaceBytes'],
+        if (ready &&
+            snapshot['serialNumber'] is String &&
+            (snapshot['serialNumber'] as String).trim().isNotEmpty)
+          'serialNumber': (snapshot['serialNumber'] as String).trim(),
+        if (ready &&
+            snapshot['bluetoothAddress'] is String &&
+            (snapshot['bluetoothAddress'] as String).trim().isNotEmpty)
+          'bluetoothAddress': (snapshot['bluetoothAddress'] as String).trim(),
+        if (ready &&
+            snapshot['wifiAddress'] is String &&
+            (snapshot['wifiAddress'] as String).trim().isNotEmpty)
+          'wifiAddress': (snapshot['wifiAddress'] as String).trim(),
+        if (ready && snapshot['sysdiagnoseObservedAt'] is int) ...{
+          'sysdiagnoseObservedAt': snapshot['sysdiagnoseObservedAt'],
+          if (snapshot['sysdiagnoseEntryCount'] is int)
+            'sysdiagnoseEntryCount': snapshot['sysdiagnoseEntryCount'],
+          if (snapshot['sysdiagnoseArchives'] is List)
+            'sysdiagnoseArchives': List<String>.unmodifiable(
+              (snapshot['sysdiagnoseArchives'] as List)
+                  .whereType<String>()
+                  .where(WatchSysdiagnoseInventory.isSafeFilename)
+                  .take(WatchSysdiagnoseInventory.maxArchives),
+            ),
+        },
         'watchSettings': ?desktopWatchSettings,
         ...flatWatchSettings,
         'watchNotificationIndicator': ?watchNotificationIndicator,
@@ -599,6 +625,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       case 'downloadSoftwareUpdate':
       case 'installSoftwareUpdate':
       case 'acceptSoftwareUpdateTerms':
+      case 'readSoftwareUpdateTerms':
         if (_connection['connected'] != true ||
             (_connection['features'] as Map?)?['softwareUpdates'] != true) {
           return {'status': 'UNAVAILABLE'};
@@ -708,6 +735,17 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           return {'status': 'UNAVAILABLE'};
         }
         request = {'method': 'pingWatch'};
+      case 'rebootWatch':
+      case 'listWatchSysdiagnose':
+      case 'collectWatchSysdiagnose':
+        if (_connection['connected'] != true) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        request = {
+          'method': method,
+          if (arguments?['pairId'] is String) 'pairId': arguments!['pairId'],
+          if (arguments?['epoch'] is String) 'epoch': arguments!['epoch'],
+        };
       case 'activationResponse':
         final challengeId = arguments?['challengeId'];
         final action = arguments?['action'];

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
@@ -25,6 +24,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
   Timer? _poll;
   bool _sending = false;
   String? _receipt;
+  String? _termsError;
   static const _activePhases = {
     'CHECKING',
     'DOWNLOADING_PREPARING',
@@ -57,6 +57,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
   }
 
   void _refresh() {
+    if (!mounted) return;
     final provider = context.read<WatchProvider>();
     if (provider.softwareUpdate.canQuery) {
       unawaited(
@@ -102,6 +103,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
     setState(() {
       _sending = true;
       _receipt = null;
+      _termsError = null;
     });
     String receipt;
     try {
@@ -119,62 +121,79 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
     });
   }
 
-  /// Linux only: the protocol host saves the Watch's agreement text here.
-  File? _termsFile(String? build) {
-    if (!Platform.isLinux || build == null) return null;
-    if (!RegExp(r'^[0-9A-Za-z]{1,32}$').hasMatch(build)) return null;
-    final env = Platform.environment;
-    final xdg = env['XDG_STATE_HOME'];
-    final home = env['HOME'];
-    final base = (xdg != null && xdg.isNotEmpty)
-        ? xdg
-        : (home != null && home.isNotEmpty ? '$home/.local/state' : null);
-    if (base == null) return null;
-    final file = File('$base/watch-companion/watch-update-terms-$build.txt');
-    return file.existsSync() ? file : null;
-  }
-
-  Future<void> _readTerms(File file) async {
-    final String text;
+  Future<void> _readTerms(SoftwareUpdateState baseline) async {
+    if (_sending) return;
+    final s = Strings.of(context);
+    setState(() {
+      _sending = true;
+      _receipt = null;
+      _termsError = null;
+    });
+    String? text;
     try {
-      text = await file.readAsString();
-    } catch (_) {
-      return;
+      text = await context
+          .read<WatchProvider>()
+          .readSoftwareUpdateTerms(baseline)
+          .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      text = null;
     }
     if (!mounted) return;
+    if (text == null || text.isEmpty) {
+      setState(() {
+        _sending = false;
+        _termsError = s.updateTermsLoadFailed;
+      });
+      return;
+    }
+    setState(() => _sending = false);
     final agreed = await Navigator.of(context).push<bool>(
       CupertinoPageRoute(
-        builder: (context) => CupertinoPageScaffold(
-          navigationBar: const CupertinoNavigationBar(
-            middle: Text('Terms and Conditions'),
-          ),
-          child: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: Text(text),
-                  ),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    CupertinoButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('Cancel'),
-                    ),
-                    CupertinoButton.filled(
-                      onPressed: () => Navigator.pop(context, true),
-                      child: const Text('Agree'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-              ],
+        builder: (routeContext) {
+          final rs = Strings.of(routeContext);
+          return CupertinoPageScaffold(
+            backgroundColor: IosColors.systemBackground,
+            navigationBar: iosNavigationBar(
+              title: rs.updateTermsTitle,
+              previousPageTitle: rs.softwareUpdate,
             ),
-          ),
-        ),
+            child: SafeArea(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        text!,
+                        style: const TextStyle(
+                          color: IosColors.label,
+                          fontSize: 14,
+                          height: 1.45,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        CupertinoButton(
+                          onPressed: () => Navigator.pop(routeContext, false),
+                          child: Text(rs.cancel),
+                        ),
+                        CupertinoButton.filled(
+                          onPressed: () => Navigator.pop(routeContext, true),
+                          child: Text(rs.updateTermsAgree),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
     if (agreed != true || !mounted) return;
@@ -183,6 +202,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
       'acceptSoftwareUpdateTerms',
       context.read<WatchProvider>().softwareUpdate,
     );
+    if (!mounted) return;
     _refresh();
   }
 
@@ -292,308 +312,327 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
           bottom: bottomClearance,
         ),
         children: [
-            Center(
-              child: AppleWatchCaseFrame(
-                screenWidth: 52,
-                finish: finish,
-                showBands: true,
-                child: _buildWatchEmblem(state, active),
+          Center(
+            child: AppleWatchCaseFrame(
+              screenWidth: 52,
+              finish: finish,
+              showBands: true,
+              child: _buildWatchEmblem(state, active),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Text(
+              _status(s, state),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: IosColors.label,
+                fontSize: 20,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.45,
               ),
             ),
-            const SizedBox(height: 18),
+          ),
+          if (state.installedVersion != null)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
+              padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
               child: Text(
-                _status(s, state),
+                _formatVersion(state.installedVersion!, state.installedBuild),
                 textAlign: TextAlign.center,
                 style: const TextStyle(
-                  color: IosColors.label,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.45,
+                  color: IosColors.secondaryLabel,
+                  fontSize: 15,
                 ),
               ),
             ),
-            if (state.installedVersion != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
-                child: Text(
-                  _formatVersion(state.installedVersion!, state.installedBuild),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 15,
-                  ),
-                ),
+          if (hasUpdateDetails)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                CompanionSpacing.pageInset,
+                20,
+                CompanionSpacing.pageInset,
+                0,
               ),
-            if (hasUpdateDetails)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  CompanionSpacing.pageInset,
-                  20,
-                  CompanionSpacing.pageInset,
-                  0,
-                ),
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: IosColors.secondaryGroupedBackground,
-                    borderRadius: BorderRadius.circular(
-                      CompanionSpacing.cardRadius,
-                    ),
-                    border: Border.all(
-                      color: IosColors.cardSpecularBorder,
-                      width: 0.5,
-                    ),
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: IosColors.secondaryGroupedBackground,
+                  borderRadius: BorderRadius.circular(
+                    CompanionSpacing.cardRadius,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (state.targetVersion != null)
-                        Text(
-                          _formatVersion(
-                            state.targetVersion!,
-                            state.targetBuild,
+                  border: Border.all(
+                    color: IosColors.cardSpecularBorder,
+                    width: 0.5,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (state.targetVersion != null)
+                      Text(
+                        _formatVersion(state.targetVersion!, state.targetBuild),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: IosColors.label,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.41,
+                        ),
+                      ),
+                    if (state.progress != null) ...[
+                      const SizedBox(height: 12),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: SizedBox(
+                          height: 6,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              const ColoredBox(
+                                color: IosColors.tertiarySystemBackground,
+                              ),
+                              FractionallySizedBox(
+                                alignment: Alignment.centerLeft,
+                                widthFactor: state.progress!.clamp(0.0, 1.0),
+                                child: const ColoredBox(
+                                  color: IosColors.systemOrange,
+                                ),
+                              ),
+                            ],
                           ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        s.updateStageProgress(
+                          (state.progress! * 100).toStringAsFixed(0),
+                        ),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: IosColors.secondaryLabel,
+                          fontSize: 13,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                    if (state.downloadBytes != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          s.updateDownloadSize(_size(state.downloadBytes!)),
+                          style: const TextStyle(
+                            color: IosColors.secondaryLabel,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    if (state.requiredSpaceBytes != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          s.updateRequiredSpace(
+                            _size(state.requiredSpaceBytes!),
+                          ),
+                          style: const TextStyle(
+                            color: IosColors.secondaryLabel,
+                            fontSize: 14,
+                          ),
+                        ),
+                      ),
+                    if (state.stalled)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          s.updateStalled,
                           textAlign: TextAlign.center,
                           style: const TextStyle(
-                            color: IosColors.label,
-                            fontSize: 17,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.41,
+                            color: IosColors.systemOrange,
+                            fontSize: 13,
                           ),
                         ),
-                      if (state.progress != null) ...[
-                        const SizedBox(height: 12),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: SizedBox(
-                            height: 6,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                const ColoredBox(
-                                  color: IosColors.tertiarySystemBackground,
-                                ),
-                                FractionallySizedBox(
-                                  alignment: Alignment.centerLeft,
-                                  widthFactor: state.progress!.clamp(0.0, 1.0),
-                                  child: const ColoredBox(
-                                    color: IosColors.systemOrange,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          s.updateStageProgress(
-                            (state.progress! * 100).toStringAsFixed(0),
-                          ),
+                      ),
+                    if (state.errorCode != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          '${state.errorCode}',
                           textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: IosColors.systemRed,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    if (state.installAttempted &&
+                        const {
+                          'PREPARED',
+                          'IDLE',
+                          'AVAILABLE',
+                          'FAILED',
+                        }.contains(state.phase))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Text(
+                          s.updateInstallUnconfirmed,
+                          style: const TextStyle(
+                            color: IosColors.systemOrange,
+                            fontSize: 13,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    if (state.targetBuild != null &&
+                        !state.termsAccepted &&
+                        state.phase == 'AVAILABLE')
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Text(
+                          s.updateTerms,
                           style: const TextStyle(
                             color: IosColors.secondaryLabel,
                             fontSize: 13,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                            height: 1.38,
                           ),
                         ),
-                      ],
-                      if (state.downloadBytes != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 10),
-                          child: Text(
-                            s.updateDownloadSize(_size(state.downloadBytes!)),
-                            style: const TextStyle(
-                              color: IosColors.secondaryLabel,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ),
-                      if (state.requiredSpaceBytes != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text(
-                            s.updateRequiredSpace(
-                              _size(state.requiredSpaceBytes!),
-                            ),
-                            style: const TextStyle(
-                              color: IosColors.secondaryLabel,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ),
-                      if (state.stalled)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 10),
-                          child: Text(
-                            s.updateStalled,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: IosColors.systemOrange,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      if (state.errorCode != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: Text(
-                            '${state.errorCode}',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: IosColors.systemRed,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                      if (state.installAttempted &&
-                          const {
-                            'PREPARED',
-                            'IDLE',
-                            'AVAILABLE',
-                            'FAILED',
-                          }.contains(state.phase))
-                        Padding(
-                          padding: const EdgeInsets.only(top: 10),
-                          child: Text(
-                            s.updateInstallUnconfirmed,
-                            style: const TextStyle(
-                              color: IosColors.systemOrange,
-                              fontSize: 13,
-                              height: 1.35,
-                            ),
-                          ),
-                        ),
-                      if (state.targetBuild != null &&
-                          !state.termsAccepted &&
-                          state.phase == 'AVAILABLE')
-                        Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: Text(
-                            s.updateTerms,
-                            style: const TextStyle(
-                              color: IosColors.secondaryLabel,
-                              fontSize: 13,
-                              height: 1.38,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
               ),
-            if (state.phase == 'AVAILABLE' && !state.termsAccepted)
-              Builder(
-                builder: (context) {
-                  final termsFile = _termsFile(state.targetBuild);
-                  if (termsFile == null) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                    child: CupertinoButton.filled(
-                      onPressed: !_sending ? () => _readTerms(termsFile) : null,
-                      child: const Text('Read Terms and Conditions'),
-                    ),
-                  );
-                },
-              ),
-            if (state.phase == 'AVAILABLE')
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                child: CupertinoButton.filled(
-                  borderRadius: BorderRadius.circular(14),
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 15,
-                    horizontal: 20,
-                  ),
-                  onPressed: !_sending && state.canDownload(now)
-                      ? () => _send('downloadSoftwareUpdate', state)
-                      : null,
-                  child: Text(
-                    s.updateDownload,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.41,
-                    ),
-                  ),
-                ),
-              ),
-            if (state.phase == 'PREPARED')
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                child: CupertinoButton.filled(
-                  borderRadius: BorderRadius.circular(14),
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 15,
-                    horizontal: 20,
-                  ),
-                  onPressed: !_sending && state.canInstall(now)
-                      ? () => _send('installSoftwareUpdate', state)
-                      : null,
-                  child: Text(
-                    s.updateInstall,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.41,
-                    ),
-                  ),
-                ),
-              ),
-            IosListSection(
-              footer: state.available ? s.updateRequirements : null,
-              children: [
-                IosListTile(
-                  icon: CupertinoIcons.arrow_clockwise,
-                  iconBackgroundColor: IosColors.systemOrange,
-                  title: s.updateRefresh,
-                  showChevron: false,
-                  enabled: !_sending && state.canQuery,
-                  onTap: !_sending && state.canQuery
-                      ? () => _send('querySoftwareUpdate', state)
-                      : null,
-                ),
-                IosListTile(
-                  icon: CupertinoIcons.search,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.checkAgain,
-                  showChevron: false,
-                  enabled: !_sending && state.canQuery && !active,
-                  onTap: !_sending && state.canQuery && !active
-                      ? () => _send('checkSoftwareUpdate', state)
-                      : null,
-                ),
-              ],
             ),
-            if (_sending)
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: CupertinoActivityIndicator(),
-              ),
-            if (_receipt != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          if (state.phase == 'AVAILABLE' &&
+              !state.termsAccepted &&
+              state.termsAvailable &&
+              state.targetBuild != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+              child: CupertinoButton.filled(
+                borderRadius: BorderRadius.circular(14),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 15,
+                  horizontal: 20,
+                ),
+                onPressed: !_sending ? () => _readTerms(state) : null,
                 child: Text(
-                  _receipt == 'QUEUED'
-                      ? s.updateQueued
-                      : _receipt == 'UNKNOWN'
-                      ? s.updateUnconfirmed
-                      : s.updateNotQueued,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 13,
+                  s.updateReadTerms,
+                  style: const TextStyle(
+                    fontSize: 17,
                     fontWeight: FontWeight.w600,
-                    color: _receipt == 'QUEUED'
-                        ? IosColors.systemGreen
-                        : _receipt == 'UNKNOWN'
-                        ? IosColors.systemOrange
-                        : IosColors.systemRed,
+                    letterSpacing: -0.41,
                   ),
                 ),
               ),
-          ],
-        ),
-      );
+            ),
+          if (state.phase == 'AVAILABLE')
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+              child: CupertinoButton.filled(
+                borderRadius: BorderRadius.circular(14),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 15,
+                  horizontal: 20,
+                ),
+                onPressed: !_sending && state.canDownload(now)
+                    ? () => _send('downloadSoftwareUpdate', state)
+                    : null,
+                child: Text(
+                  s.updateDownload,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.41,
+                  ),
+                ),
+              ),
+            ),
+          if (state.phase == 'PREPARED')
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+              child: CupertinoButton.filled(
+                borderRadius: BorderRadius.circular(14),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 15,
+                  horizontal: 20,
+                ),
+                onPressed: !_sending && state.canInstall(now)
+                    ? () => _send('installSoftwareUpdate', state)
+                    : null,
+                child: Text(
+                  s.updateInstall,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.41,
+                  ),
+                ),
+              ),
+            ),
+          IosListSection(
+            footer: state.available ? s.updateRequirements : null,
+            children: [
+              IosListTile(
+                icon: CupertinoIcons.arrow_clockwise,
+                iconBackgroundColor: IosColors.systemOrange,
+                title: s.updateRefresh,
+                showChevron: false,
+                enabled: !_sending && state.canQuery,
+                onTap: !_sending && state.canQuery
+                    ? () => _send('querySoftwareUpdate', state)
+                    : null,
+              ),
+              IosListTile(
+                icon: CupertinoIcons.search,
+                iconBackgroundColor: IosColors.systemBlue,
+                title: s.checkAgain,
+                showChevron: false,
+                enabled: !_sending && state.canQuery && !active,
+                onTap: !_sending && state.canQuery && !active
+                    ? () => _send('checkSoftwareUpdate', state)
+                    : null,
+              ),
+            ],
+          ),
+          if (_sending)
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: CupertinoActivityIndicator(),
+            ),
+          if (_termsError != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              child: Text(
+                _termsError!,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: IosColors.systemRed,
+                ),
+              ),
+            ),
+          if (_receipt != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+              child: Text(
+                _receipt == 'QUEUED'
+                    ? s.updateQueued
+                    : _receipt == 'UNKNOWN'
+                    ? s.updateUnconfirmed
+                    : s.updateNotQueued,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: _receipt == 'QUEUED'
+                      ? IosColors.systemGreen
+                      : _receipt == 'UNKNOWN'
+                      ? IosColors.systemOrange
+                      : IosColors.systemRed,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }

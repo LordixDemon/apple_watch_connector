@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/cupertino.dart';
 import '../../../l10n/strings.dart';
+import '../../../models/watch_connection_state.dart';
 import '../../../theme/ios_colors.dart';
 
 /// Shared confirmation and feedback dialogs for WatchConnectionScreen.
@@ -114,7 +115,14 @@ sealed class WifiCredentialsDialogResult {
 final class WifiCredentialsSaveAndSend extends WifiCredentialsDialogResult {
   final String ssid;
   final String password;
-  const WifiCredentialsSaveAndSend({required this.ssid, required this.password});
+  final String security;
+  final bool hidden;
+  const WifiCredentialsSaveAndSend({
+    required this.ssid,
+    required this.password,
+    this.security = 'WPA2_PSK',
+    this.hidden = false,
+  });
 }
 
 final class WifiCredentialsSendExisting extends WifiCredentialsDialogResult {
@@ -130,6 +138,8 @@ Future<WifiCredentialsDialogResult?> showWifiCredentialsDialog(
   required String initialSsid,
   required bool canSendNow,
   required bool hasSaved,
+  String initialSecurity = 'WPA2_PSK',
+  bool initialHidden = false,
 }) {
   return showCupertinoDialog<WifiCredentialsDialogResult>(
     context: context,
@@ -137,6 +147,8 @@ Future<WifiCredentialsDialogResult?> showWifiCredentialsDialog(
       initialSsid: initialSsid,
       canSendNow: canSendNow,
       hasSaved: hasSaved,
+      initialSecurity: initialSecurity,
+      initialHidden: initialHidden,
     ),
   );
 }
@@ -145,11 +157,15 @@ class _WifiCredentialsDialog extends StatefulWidget {
   final String initialSsid;
   final bool canSendNow;
   final bool hasSaved;
+  final String initialSecurity;
+  final bool initialHidden;
 
   const _WifiCredentialsDialog({
     required this.initialSsid,
     required this.canSendNow,
     required this.hasSaved,
+    required this.initialSecurity,
+    required this.initialHidden,
   });
 
   @override
@@ -160,12 +176,21 @@ class _WifiCredentialsDialogState extends State<_WifiCredentialsDialog> {
   late final TextEditingController _ssidController;
   final TextEditingController _passwordController = TextEditingController();
   bool _obscurePassword = true;
+  late String _security;
+  late bool _hidden;
   String? _error;
 
   @override
   void initState() {
     super.initState();
     _ssidController = TextEditingController(text: widget.initialSsid);
+    _security =
+        WatchConnectionState.validWifiSecurityModes.contains(
+          widget.initialSecurity,
+        )
+        ? widget.initialSecurity
+        : 'WPA2_PSK';
+    _hidden = widget.initialHidden;
   }
 
   @override
@@ -200,7 +225,12 @@ class _WifiCredentialsDialogState extends State<_WifiCredentialsDialog> {
     }
     Navigator.pop(
       context,
-      WifiCredentialsSaveAndSend(ssid: ssid, password: password),
+      WifiCredentialsSaveAndSend(
+        ssid: ssid,
+        password: password,
+        security: _security,
+        hidden: _hidden,
+      ),
     );
   }
 
@@ -249,6 +279,62 @@ class _WifiCredentialsDialogState extends State<_WifiCredentialsDialog> {
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              s.wifiSecurityLabel,
+              style: const TextStyle(
+                color: IosColors.secondaryLabel,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            width: double.infinity,
+            child: CupertinoSlidingSegmentedControl<String>(
+              key: const ValueKey('wifi-security-selector'),
+              groupValue: _security,
+              children: {
+                'WPA2_PSK': Text(
+                  s.wifiSecurityWpa2,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                'WPA2_WPA3_TRANSITION': Text(
+                  s.wifiSecurityWpa2Wpa3,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                'WPA3_SAE': Text(
+                  s.wifiSecurityWpa3,
+                  style: const TextStyle(fontSize: 12),
+                ),
+              },
+              onValueChanged: (value) {
+                if (value == null) return;
+                setState(() => _security = value);
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s.wifiHiddenNetwork,
+                  textAlign: TextAlign.start,
+                  style: const TextStyle(color: IosColors.label, fontSize: 13),
+                ),
+              ),
+              CupertinoSwitch(
+                key: const ValueKey('wifi-hidden-switch'),
+                value: _hidden,
+                activeTrackColor: IosColors.systemGreen,
+                onChanged: (value) => setState(() => _hidden = value),
+              ),
+            ],
+          ),
           if (_error != null) ...[
             const SizedBox(height: 8),
             Text(
@@ -262,7 +348,9 @@ class _WifiCredentialsDialogState extends State<_WifiCredentialsDialog> {
         CupertinoDialogAction(
           isDefaultAction: true,
           onPressed: _submit,
-          child: Text(widget.canSendNow ? s.wifiSendToWatch : s.wifiSaveForSetup),
+          child: Text(
+            widget.canSendNow ? s.wifiSendToWatch : s.wifiSaveForSetup,
+          ),
         ),
         if (widget.canSendNow)
           CupertinoDialogAction(

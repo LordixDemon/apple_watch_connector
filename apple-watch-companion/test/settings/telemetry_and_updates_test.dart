@@ -387,6 +387,92 @@ void main() {
           WatchFeatures.featureForCommand('installSoftwareUpdate'),
           'softwareUpdates',
         );
+        expect(
+          WatchFeatures.featureForCommand('readSoftwareUpdateTerms'),
+          'softwareUpdates',
+        );
+      },
+    );
+
+    test(
+      'readSoftwareUpdateTerms decodes Android termsUtf8, Desktop terms, and rejects invalid UTF-8 or stale baseline',
+      tags: ['unit'],
+      () async {
+        var nextReceipt = <String, dynamic>{
+          'status': 'OK',
+          'termsUtf8': Uint8List.fromList(utf8.encode('Apple watchOS Terms')),
+        };
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async => nextReceipt,
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'AVAILABLE'),
+            'termsAccepted': false,
+            'termsAvailable': true,
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final baseline = bridge.softwareUpdate;
+        expect(baseline.termsAvailable, isTrue);
+        expect(
+          baseline ==
+              SoftwareUpdateState.fromBridge(
+                _updateBridgePayload({
+                  ..._nativeUpdate(phase: 'AVAILABLE'),
+                  'termsAccepted': false,
+                  'termsAvailable': false,
+                }),
+              ),
+          isFalse,
+        );
+
+        // Android Uint8List termsUtf8 path.
+        expect(
+          await bridge.readSoftwareUpdateTerms(baseline),
+          'Apple watchOS Terms',
+        );
+        expect(transport.calls.last.method, 'readSoftwareUpdateTerms');
+        expect(transport.calls.last.arguments, {
+          'pairId': _pair,
+          'epoch': _epoch,
+          'build': '24R365',
+        });
+
+        // Malformed UTF-8 must fail closed -> null.
+        nextReceipt = {
+          'status': 'OK',
+          'termsUtf8': Uint8List.fromList([0xFF, 0xFE, 0xFD]),
+        };
+        expect(await bridge.readSoftwareUpdateTerms(baseline), isNull);
+
+        // Desktop String terms path.
+        nextReceipt = {'status': 'OK', 'terms': 'Desktop watchOS Terms'};
+        expect(
+          await bridge.readSoftwareUpdateTerms(baseline),
+          'Desktop watchOS Terms',
+        );
+
+        // Non-OK status -> null.
+        nextReceipt = {'status': 'UNAVAILABLE'};
+        expect(await bridge.readSoftwareUpdateTerms(baseline), isNull);
+
+        // Mismatched baseline epoch -> never invokes transport.
+        final callsBeforeStale = transport.calls.length;
+        final stale = SoftwareUpdateState(
+          available: true,
+          connected: true,
+          pair: _pair,
+          epoch: '33333333-3333-4333-8333-333333333333',
+          targetBuild: '24R365',
+        );
+        expect(await bridge.readSoftwareUpdateTerms(stale), isNull);
+        expect(transport.calls.length, callsBeforeStale);
+
+        bridge.dispose();
+        await transport.close();
       },
     );
   });
@@ -705,6 +791,139 @@ void main() {
           find.byType(Ios26NavigationBar),
         );
         expect(navBar.previousPageTitle, 'Discover');
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'AboutDeviceScreen displays real serialNumber, bluetoothAddress, and wifiAddress from BridgeObservation',
+      tags: ['widget'],
+      (tester) async {
+        final transport = FakeBridgeTransport();
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        transport.publishConnection({
+          'bridgeAvailable': true,
+          'connected': true,
+          'pairId': _pair,
+          'productType': 'Watch7,5',
+          'buildVersion': '23S303',
+          'serialNumber': 'G99XY12345',
+          'bluetoothAddress': 'AA:BB:CC:DD:EE:01',
+          'wifiAddress': 'AA:BB:CC:DD:EE:02',
+        });
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: AboutDeviceScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('Serial Number'), findsOneWidget);
+        expect(find.text('G99XY12345'), findsOneWidget);
+        expect(find.text('Network Addresses'), findsOneWidget);
+        expect(find.text('AA:BB:CC:DD:EE:01'), findsOneWidget);
+        expect(find.text('AA:BB:CC:DD:EE:02'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'SoftwareUpdateScreen reads terms via IPC, displays viewer, and queues acceptSoftwareUpdateTerms on Agree',
+      tags: ['widget'],
+      (tester) async {
+        String? termsResponse = 'Apple Watch Software License Agreement';
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async {
+            if (method == 'readSoftwareUpdateTerms') {
+              final text = termsResponse;
+              if (text == null) return {'status': 'UNAVAILABLE'};
+              return {
+                'status': 'OK',
+                'termsUtf8': Uint8List.fromList(utf8.encode(text)),
+              };
+            }
+            return {'status': 'QUEUED'};
+          },
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'AVAILABLE'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+            'termsAccepted': false,
+            'termsAvailable': true,
+          }),
+        );
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: SoftwareUpdateScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Read Terms and Conditions'), findsOneWidget);
+
+        // First test failure path -> shows localized error.
+        termsResponse = null;
+        await tester.ensureVisible(find.text('Read Terms and Conditions'));
+        await tester.tap(find.text('Read Terms and Conditions'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'Could not load the update agreement. Refresh status and try again.',
+          ),
+          findsOneWidget,
+        );
+
+        // Now return real terms -> opens viewer -> tap Agree -> invokes acceptSoftwareUpdateTerms.
+        termsResponse = 'Apple Watch Software License Agreement';
+        await tester.tap(find.text('Read Terms and Conditions'));
+        await tester.pumpAndSettle();
+        expect(find.text('Terms and Conditions'), findsOneWidget);
+        expect(
+          find.text('Apple Watch Software License Agreement'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Agree'));
+        await tester.pumpAndSettle();
+        expect(
+          transport.calls.any(
+            (c) =>
+                c.method == 'acceptSoftwareUpdateTerms' &&
+                c.arguments?['build'] == '24R365',
+          ),
+          isTrue,
+        );
 
         await tester.pumpWidget(const SizedBox());
         await tester.pump();

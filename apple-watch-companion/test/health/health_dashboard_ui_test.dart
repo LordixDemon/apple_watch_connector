@@ -209,6 +209,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Manage permissions'), findsOneWidget);
         expect(find.text('14 / 23'), findsOneWidget);
+        expect(
+          find.text('New Health Connect permissions are available to grant.'),
+          findsOneWidget,
+        );
 
         // Full grant still shows Manage permissions with 23 / 23 and opens permission manager on tap
         transport.publishConnection({
@@ -225,6 +229,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Manage permissions'), findsOneWidget);
         expect(find.text('23 / 23'), findsOneWidget);
+        expect(
+          find.text('New Health Connect permissions are available to grant.'),
+          findsNothing,
+        );
         await tester.tap(find.text('Manage permissions'));
         await tester.pumpAndSettle();
         expect(

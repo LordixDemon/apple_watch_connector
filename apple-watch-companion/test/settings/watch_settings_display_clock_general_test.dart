@@ -19,9 +19,15 @@ import '../support/test_app.dart';
 const _clockPair = '00000000-0000-0000-0000-000000000001';
 const _clockEpoch = '00000000-0000-0000-0000-000000000002';
 const _clockTimer = '00000000-0000-0000-0000-000000000003';
+const _clockAlarm = '00000000-0000-0000-0000-000000000004';
 
 Future<({FakeBridgeTransport transport, void Function(String) setTimerStatus})>
-_openAndroidClockSync(WidgetTester tester, {bool supported = true}) async {
+_openAndroidClockSync(
+  WidgetTester tester, {
+  bool supported = true,
+  bool rootAvailable = true,
+  List<Map<String, Object?>>? alarms,
+}) async {
   final enabled = <String, bool>{};
   var timerStatus = 'READY';
   final transport = FakeBridgeTransport(
@@ -30,19 +36,31 @@ _openAndroidClockSync(WidgetTester tester, {bool supported = true}) async {
         enabled[args!['mode'] as String] = args['value'] == true;
         return {'status': 'SAVED'};
       }
-      if (method == 'clockTimerAction') return {'status': 'QUEUED'};
+      if (method == 'clockTimerAction' || method == 'clockAlarmAction') {
+        return {'status': 'QUEUED'};
+      }
       if (method != 'getClockSync') return <String, dynamic>{};
       return {
         'status': 'CLOCK_STATUS',
         'clockAppAvailable': supported,
+        'clockRootAvailable': rootAvailable,
         'pairId': _clockPair,
         'epoch': _clockEpoch,
         'alarms': {
           'status': 'READY',
           'alarmsEnabled': enabled['alarms'] ?? false,
-          'alarms': [
-            {'label': 'Test alarm', 'hour': 23, 'minute': 17, 'enabled': false},
-          ],
+          'alarms':
+              alarms ??
+              [
+                {
+                  'id': _clockAlarm,
+                  'label': 'Test alarm',
+                  'hour': 23,
+                  'minute': 17,
+                  'days': 0,
+                  'enabled': false,
+                },
+              ],
         },
         'timers': {
           'status': timerStatus,
@@ -365,6 +383,74 @@ void main() {
           'setting': 'MEASUREMENT_SYSTEM',
           'value': 'UK',
         });
+      },
+    );
+
+    testWidgets(
+      'GeneralSettingsScreen Restart Apple Watch requires confirmation and displays receipt feedback',
+      tags: ['widget'],
+      (tester) async {
+        var rebootStatus = 'QUEUED';
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async {
+            if (method == 'rebootWatch') return {'status': rebootStatus};
+            return {'status': 'QUEUED'};
+          },
+        );
+        await pumpWithWatchProviders(
+          tester,
+          const GeneralSettingsScreen(),
+          transport: transport,
+          initialConnection: {
+            ...watchSettingsConnectionPayload(),
+            'faceCollectionPair': _clockPair,
+            'faceCollectionEpoch': _clockEpoch,
+          },
+        );
+
+        final tile = find.byKey(const ValueKey('restart-watch-tile'));
+        await scrollIntoView(tester, tile);
+        expect(find.text('Restart Apple Watch'), findsOneWidget);
+
+        // Cancel does not send rebootWatch.
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        expect(find.byType(CupertinoAlertDialog), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(
+          transport.calls.where((c) => c.method == 'rebootWatch'),
+          isEmpty,
+        );
+
+        // Confirm sends rebootWatch with pairId & epoch and shows green queued receipt.
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(CupertinoDialogAction, 'Restart'));
+        await tester.pumpAndSettle();
+        final call = transport.calls.lastWhere(
+          (c) => c.method == 'rebootWatch',
+        );
+        expect(call.arguments, {'pairId': _clockPair, 'epoch': _clockEpoch});
+        expect(
+          find.text('Restart requested. Your Apple Watch will reboot shortly.'),
+          findsOneWidget,
+        );
+
+        // REJECTED receipt renders rejection message.
+        rebootStatus = 'REJECTED';
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(CupertinoDialogAction, 'Restart'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'Restart request rejected. Wait for watch face edits to finish or reconnect.',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(const SizedBox());
       },
     );
 
@@ -753,11 +839,9 @@ void main() {
         final h = await _openAndroidClockSync(tester);
         expect(find.text('23:17'), findsOneWidget);
         expect(find.text('Test alarm'), findsOneWidget);
-        expect(
-          tester.widget<CupertinoSwitch>(find.byType(CupertinoSwitch)).value,
-          isFalse,
-        );
-        await tester.tap(find.byType(CupertinoSwitch));
+        final shareSwitch = find.byKey(const ValueKey('clock_share_switch'));
+        expect(tester.widget<CupertinoSwitch>(shareSwitch).value, isFalse);
+        await tester.tap(shareSwitch);
         await tester.pumpAndSettle();
         expect(
           h.transport.calls
@@ -809,18 +893,157 @@ void main() {
     );
 
     testWidgets(
-      'missing Android Clock disables the sharing switch',
+      'missing Android Clock disables the sharing switch while direct Watch alarms work without root',
       tags: ['widget'],
       (tester) async {
-        final h = await _openAndroidClockSync(tester, supported: false);
-        expect(find.text('Phone sharing requires AOSP Clock.'), findsOneWidget);
-        await tester.tap(find.byType(CupertinoSwitch));
+        final h = await _openAndroidClockSync(
+          tester,
+          supported: false,
+          rootAvailable: false,
+          alarms: [
+            {
+              'id': _clockAlarm,
+              'label': 'Stand up',
+              'hour': 8,
+              'minute': 15,
+              'days': 0x15, // Mon, Wed, Fri
+              'enabled': false,
+            },
+          ],
+        );
+        expect(
+          find.text(
+            'Android Clock mirroring requires AOSP Clock. Direct Watch alarms and timers work without it.',
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('clock_share_switch')));
         await tester.pumpAndSettle();
         expect(
           h.transport.calls.where((call) => call.method == 'setClockSync'),
           isEmpty,
         );
+
+        // Watch alarm row renders formatted time + label + repeat summary.
+        await scrollIntoView(tester, find.text('08:15'));
+        expect(find.text('08:15'), findsOneWidget);
+        expect(find.text('Stand up · Mon, Wed, Fri'), findsOneWidget);
+
+        // 1) Toggle alarm switch -> clockAlarmAction(enable).
+        final alarmSwitch = find.byKey(
+          const ValueKey('clock_alarm_switch_$_clockAlarm'),
+        );
+        await scrollIntoView(tester, alarmSwitch);
+        await tester.tap(alarmSwitch);
+        await tester.pumpAndSettle();
+        expect(
+          h.transport.calls
+              .lastWhere((c) => c.method == 'clockAlarmAction')
+              .arguments,
+          {
+            'pairId': _clockPair,
+            'epoch': _clockEpoch,
+            'action': 'enable',
+            'alarmId': _clockAlarm,
+          },
+        );
+
+        // 2) Tap New Watch Alarm -> select Mon+Wed+Fri + label -> Save -> clockAlarmAction(create).
+        final newAlarmTile = find.byKey(const ValueKey('clock_new_alarm_tile'));
+        await scrollIntoView(tester, newAlarmTile);
+        await tester.tap(newAlarmTile);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('alarm_day_0')));
+        await tester.tap(find.byKey(const ValueKey('alarm_day_2')));
+        await tester.tap(find.byKey(const ValueKey('alarm_day_4')));
+        await tester.enterText(
+          find.byKey(const ValueKey('alarm_label_field')),
+          'Workout',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(CupertinoDialogAction, 'Save'));
+        await tester.pumpAndSettle();
+        expect(
+          h.transport.calls
+              .lastWhere((c) => c.method == 'clockAlarmAction')
+              .arguments,
+          {
+            'pairId': _clockPair,
+            'epoch': _clockEpoch,
+            'action': 'create',
+            'hour': 7,
+            'minute': 0,
+            'days': 0x15,
+            'enabled': true,
+            'label': 'Workout',
+          },
+        );
+
+        // 3) Tap alarm row -> Edit -> Save -> clockAlarmAction(update).
+        final alarmRow = find.byKey(
+          const ValueKey('clock_alarm_row_$_clockAlarm'),
+        );
+        await scrollIntoView(tester, alarmRow);
+        await tester.tap(find.text('08:15'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Edit'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('alarm_label_field')),
+          'Stand up updated',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(CupertinoDialogAction, 'Save'));
+        await tester.pumpAndSettle();
+        expect(
+          h.transport.calls
+              .lastWhere((c) => c.method == 'clockAlarmAction')
+              .arguments,
+          {
+            'pairId': _clockPair,
+            'epoch': _clockEpoch,
+            'action': 'update',
+            'alarmId': _clockAlarm,
+            'hour': 8,
+            'minute': 15,
+            'days': 0x15,
+            'enabled': false,
+            'label': 'Stand up updated',
+          },
+        );
+
+        // 4) Tap alarm row -> Delete -> clockAlarmAction(delete).
+        await scrollIntoView(tester, alarmRow);
+        await tester.tap(find.text('08:15'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Delete'));
+        await tester.pumpAndSettle();
+        expect(
+          h.transport.calls
+              .lastWhere((c) => c.method == 'clockAlarmAction')
+              .arguments,
+          {
+            'pairId': _clockPair,
+            'epoch': _clockEpoch,
+            'action': 'delete',
+            'alarmId': _clockAlarm,
+          },
+        );
+
         await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    test(
+      'formatAlarmRepeat formats 7-bit Mon..Sun weekday masks cleanly',
+      tags: ['unit'],
+      () {
+        final en = lookupAppLocalizations(const Locale('en'));
+        expect(ClockSyncScreen.formatAlarmRepeat(en, 0x00), 'Never');
+        expect(ClockSyncScreen.formatAlarmRepeat(en, 0x7F), 'Every day');
+        expect(ClockSyncScreen.formatAlarmRepeat(en, 0x1F), 'Weekdays');
+        expect(ClockSyncScreen.formatAlarmRepeat(en, 0x60), 'Weekends');
+        expect(ClockSyncScreen.formatAlarmRepeat(en, 0x15), 'Mon, Wed, Fri');
       },
     );
   });

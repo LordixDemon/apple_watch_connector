@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter_test/flutter_test.dart';
@@ -103,6 +105,44 @@ void main() {
         expect(lookupAppLocalizations(const Locale('ko')).localeName, 'ko');
         final en = lookupAppLocalizations(const Locale('en'));
         expect(en.myWatch, 'My Watch');
+      },
+    );
+
+    test(
+      'All 4 ARB locale files share the exact same key set and resolve parity pack strings',
+      tags: ['unit'],
+      () {
+        final locales = ['en', 'ru', 'ko', 'zh'];
+        final keySets = <String, Set<String>>{};
+        for (final code in locales) {
+          final raw =
+              jsonDecode(File('lib/l10n/app_$code.arb').readAsStringSync())
+                  as Map<String, dynamic>;
+          keySets[code] = raw.keys.where((k) => !k.startsWith('@')).toSet();
+          final l10n = lookupAppLocalizations(Locale(code));
+          expect(l10n.updateReadTerms, isNotEmpty);
+          expect(l10n.updateTermsTitle, isNotEmpty);
+          expect(l10n.updateTermsAgree, isNotEmpty);
+          expect(l10n.pingWatchTitle, isNotEmpty);
+          expect(l10n.restartWatchTitle, isNotEmpty);
+          expect(l10n.sysdiagnoseSectionTitle, isNotEmpty);
+          expect(l10n.sysdiagnoseArchivesCount(0), isNotEmpty);
+          expect(l10n.sysdiagnoseArchivesCount(2), contains('2'));
+          expect(l10n.clockNewAlarm, isNotEmpty);
+          expect(l10n.clockAppUnavailableDirectOk, isNotEmpty);
+          expect(l10n.clockRootRequiredDirectOk, isNotEmpty);
+          expect(l10n.wifiSecurityLabel, isNotEmpty);
+          expect(l10n.wifiHiddenNetwork, isNotEmpty);
+          expect(l10n.healthConnectNewPermissionsHint, isNotEmpty);
+        }
+        final baseline = keySets['en']!;
+        for (final code in locales.skip(1)) {
+          expect(
+            keySets[code],
+            equals(baseline),
+            reason: 'app_$code.arb key set must match app_en.arb',
+          );
+        }
       },
     );
   });
@@ -337,6 +377,16 @@ void main() {
         );
         await tester.pump();
         expect(find.text('Connection diagnostics'), findsOneWidget);
+
+        // Ping Watch search works across 4-locale keywords.
+        for (final query in ['ping', 'найти часы', '워치 찾기', '查找手表']) {
+          await tester.enterText(
+            find.byType(CupertinoSearchTextField).first,
+            query,
+          );
+          await tester.pump();
+          expect(find.text('Ping Apple Watch'), findsOneWidget, reason: query);
+        }
 
         await tester.enterText(find.byType(CupertinoSearchTextField).first, '');
         await tester.pump();

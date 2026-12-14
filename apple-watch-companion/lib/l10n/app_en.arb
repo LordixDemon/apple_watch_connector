@@ -2216,7 +2216,7 @@
   "@wifiCredentialsTitle": {
     "description": "Dialog title for entering or managing WPA2 Wi-Fi credentials sent to the watch."
   },
-  "wifiCredentialsHint": "Enter your WPA2 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.",
+  "wifiCredentialsHint": "Enter your WPA2 or WPA3 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.",
   "@wifiCredentialsHint": {
     "description": "Explanation shown in the Wi-Fi credentials dialog."
   },
@@ -2261,7 +2261,7 @@
   "@wifiClearedHint": {
     "description": "Confirmation message after clearing saved Wi-Fi credentials."
   },
-  "wifiInvalidPasswordHint": "Enter a network name (1–32 bytes) and an ASCII WPA2 password (8–63 characters).",
+  "wifiInvalidPasswordHint": "Enter a network name (1–32 bytes) and an ASCII password (8–63 characters).",
   "@wifiInvalidPasswordHint": {
     "description": "Validation message shown when Wi-Fi SSID or password fails WPA2 rules."
   },
@@ -2772,5 +2772,58 @@
   "privacyBloodOxygenFooter": "Allow background Blood Oxygen measurements during Sleep Focus or Theater Mode. The bright red sensor light may be visible in dark rooms.",
   "privacyLockScreenSection": "Lock Screen Privacy",
   "privacyShowComplicationsWhenLocked": "Show Complication Data When Locked",
-  "privacyShowComplicationsLockedFooter": "When off, personal data inside watch face complications is hidden whenever Apple Watch is locked."
+  "privacyShowComplicationsLockedFooter": "When off, personal data inside watch face complications is hidden whenever Apple Watch is locked.",
+  "updateTermsTitle": "Terms and Conditions",
+  "updateReadTerms": "Read Terms and Conditions",
+  "updateTermsAgree": "Agree",
+  "updateTermsLoadFailed": "Could not load the update agreement. Refresh status and try again.",
+  "pingWatchTitle": "Ping Apple Watch",
+  "pingWatchQueued": "Ping sent to Apple Watch.",
+  "pingWatchFailed": "Could not ping Apple Watch.",
+  "restartWatchTitle": "Restart Apple Watch",
+  "restartWatchConfirmDetail": "This performs an ordinary restart of your Apple Watch and does not erase any data. Only one restart can be requested per connection session, and it is unavailable while editing watch faces.",
+  "restartWatchAction": "Restart",
+  "restartWatchQueued": "Restart requested. Your Apple Watch will reboot shortly.",
+  "restartWatchRejected": "Restart request rejected. Wait for watch face edits to finish or reconnect.",
+  "restartWatchUnavailable": "Restart is unavailable right now.",
+  "sysdiagnoseSectionTitle": "Watch Sysdiagnose",
+  "sysdiagnoseListArchives": "List Watch Sysdiagnose Archives",
+  "sysdiagnoseCollect": "Collect Watch Sysdiagnose",
+  "sysdiagnoseCollectConfirmTitle": "Collect Watch Sysdiagnose?",
+  "sysdiagnoseCollectConfirmDetail": "This starts a non-destructive diagnostic capture on your Apple Watch. It takes several minutes and does not erase any data.",
+  "sysdiagnoseCollectAction": "Collect",
+  "sysdiagnoseRequestQueued": "Request queued. Waiting for Watch reply.",
+  "sysdiagnoseRequestFailed": "Sysdiagnose request could not be sent.",
+  "sysdiagnoseArchivesCount": "{count, plural, =0{No sysdiagnose archives on Apple Watch} one{1 archive on Apple Watch} other{{count} archives on Apple Watch}}",
+  "@sysdiagnoseArchivesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "clockNewAlarm": "New Watch Alarm",
+  "clockEditAlarm": "Edit Watch Alarm",
+  "clockAlarmEditAction": "Edit",
+  "clockAlarmDeleteAction": "Delete",
+  "clockAlarmSaveAction": "Save",
+  "clockRepeatNever": "Never",
+  "clockRepeatEveryDay": "Every day",
+  "clockRepeatWeekdays": "Weekdays",
+  "clockRepeatWeekends": "Weekends",
+  "weekdayMonShort": "Mon",
+  "weekdayTueShort": "Tue",
+  "weekdayWedShort": "Wed",
+  "weekdayThuShort": "Thu",
+  "weekdayFriShort": "Fri",
+  "weekdaySatShort": "Sat",
+  "weekdaySunShort": "Sun",
+  "clockAppUnavailableDirectOk": "Android Clock mirroring requires AOSP Clock. Direct Watch alarms and timers work without it.",
+  "clockRootRequiredDirectOk": "Android Clock mirroring requires a rooted Bridge connection. Direct Watch alarms and timers work without root.",
+  "wifiSecurityLabel": "Security",
+  "wifiSecurityWpa2": "WPA2",
+  "wifiSecurityWpa2Wpa3": "WPA2/3",
+  "wifiSecurityWpa3": "WPA3",
+  "wifiHiddenNetwork": "Hidden Network",
+  "healthConnectNewPermissionsHint": "New Health Connect permissions are available to grant."
 }

@@ -4370,7 +4370,7 @@ abstract class AppLocalizations {
   /// Explanation shown in the Wi-Fi credentials dialog.
   ///
   /// In en, this message translates to:
-  /// **'Enter your WPA2 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.'**
+  /// **'Enter your WPA2 or WPA3 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.'**
   String get wifiCredentialsHint;
 
   /// Placeholder for Wi-Fi SSID input field.
@@ -4430,7 +4430,7 @@ abstract class AppLocalizations {
   /// Validation message shown when Wi-Fi SSID or password fails WPA2 rules.
   ///
   /// In en, this message translates to:
-  /// **'Enter a network name (1–32 bytes) and an ASCII WPA2 password (8–63 characters).'**
+  /// **'Enter a network name (1–32 bytes) and an ASCII password (8–63 characters).'**
   String get wifiInvalidPasswordHint;
 
   /// Placeholder text in the My Watch inline settings search bar.
@@ -6490,6 +6490,282 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'When off, personal data inside watch face complications is hidden whenever Apple Watch is locked.'**
   String get privacyShowComplicationsLockedFooter;
+
+  /// No description provided for @updateTermsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Terms and Conditions'**
+  String get updateTermsTitle;
+
+  /// No description provided for @updateReadTerms.
+  ///
+  /// In en, this message translates to:
+  /// **'Read Terms and Conditions'**
+  String get updateReadTerms;
+
+  /// No description provided for @updateTermsAgree.
+  ///
+  /// In en, this message translates to:
+  /// **'Agree'**
+  String get updateTermsAgree;
+
+  /// No description provided for @updateTermsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load the update agreement. Refresh status and try again.'**
+  String get updateTermsLoadFailed;
+
+  /// No description provided for @pingWatchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Ping Apple Watch'**
+  String get pingWatchTitle;
+
+  /// No description provided for @pingWatchQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Ping sent to Apple Watch.'**
+  String get pingWatchQueued;
+
+  /// No description provided for @pingWatchFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not ping Apple Watch.'**
+  String get pingWatchFailed;
+
+  /// No description provided for @restartWatchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart Apple Watch'**
+  String get restartWatchTitle;
+
+  /// No description provided for @restartWatchConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This performs an ordinary restart of your Apple Watch and does not erase any data. Only one restart can be requested per connection session, and it is unavailable while editing watch faces.'**
+  String get restartWatchConfirmDetail;
+
+  /// No description provided for @restartWatchAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart'**
+  String get restartWatchAction;
+
+  /// No description provided for @restartWatchQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart requested. Your Apple Watch will reboot shortly.'**
+  String get restartWatchQueued;
+
+  /// No description provided for @restartWatchRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart request rejected. Wait for watch face edits to finish or reconnect.'**
+  String get restartWatchRejected;
+
+  /// No description provided for @restartWatchUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart is unavailable right now.'**
+  String get restartWatchUnavailable;
+
+  /// No description provided for @sysdiagnoseSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Sysdiagnose'**
+  String get sysdiagnoseSectionTitle;
+
+  /// No description provided for @sysdiagnoseListArchives.
+  ///
+  /// In en, this message translates to:
+  /// **'List Watch Sysdiagnose Archives'**
+  String get sysdiagnoseListArchives;
+
+  /// No description provided for @sysdiagnoseCollect.
+  ///
+  /// In en, this message translates to:
+  /// **'Collect Watch Sysdiagnose'**
+  String get sysdiagnoseCollect;
+
+  /// No description provided for @sysdiagnoseCollectConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Collect Watch Sysdiagnose?'**
+  String get sysdiagnoseCollectConfirmTitle;
+
+  /// No description provided for @sysdiagnoseCollectConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This starts a non-destructive diagnostic capture on your Apple Watch. It takes several minutes and does not erase any data.'**
+  String get sysdiagnoseCollectConfirmDetail;
+
+  /// No description provided for @sysdiagnoseCollectAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Collect'**
+  String get sysdiagnoseCollectAction;
+
+  /// No description provided for @sysdiagnoseRequestQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Request queued. Waiting for Watch reply.'**
+  String get sysdiagnoseRequestQueued;
+
+  /// No description provided for @sysdiagnoseRequestFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sysdiagnose request could not be sent.'**
+  String get sysdiagnoseRequestFailed;
+
+  /// No description provided for @sysdiagnoseArchivesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =0{No sysdiagnose archives on Apple Watch} one{1 archive on Apple Watch} other{{count} archives on Apple Watch}}'**
+  String sysdiagnoseArchivesCount(int count);
+
+  /// No description provided for @clockNewAlarm.
+  ///
+  /// In en, this message translates to:
+  /// **'New Watch Alarm'**
+  String get clockNewAlarm;
+
+  /// No description provided for @clockEditAlarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Watch Alarm'**
+  String get clockEditAlarm;
+
+  /// No description provided for @clockAlarmEditAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get clockAlarmEditAction;
+
+  /// No description provided for @clockAlarmDeleteAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get clockAlarmDeleteAction;
+
+  /// No description provided for @clockAlarmSaveAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get clockAlarmSaveAction;
+
+  /// No description provided for @clockRepeatNever.
+  ///
+  /// In en, this message translates to:
+  /// **'Never'**
+  String get clockRepeatNever;
+
+  /// No description provided for @clockRepeatEveryDay.
+  ///
+  /// In en, this message translates to:
+  /// **'Every day'**
+  String get clockRepeatEveryDay;
+
+  /// No description provided for @clockRepeatWeekdays.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekdays'**
+  String get clockRepeatWeekdays;
+
+  /// No description provided for @clockRepeatWeekends.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekends'**
+  String get clockRepeatWeekends;
+
+  /// No description provided for @weekdayMonShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Mon'**
+  String get weekdayMonShort;
+
+  /// No description provided for @weekdayTueShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Tue'**
+  String get weekdayTueShort;
+
+  /// No description provided for @weekdayWedShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Wed'**
+  String get weekdayWedShort;
+
+  /// No description provided for @weekdayThuShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Thu'**
+  String get weekdayThuShort;
+
+  /// No description provided for @weekdayFriShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Fri'**
+  String get weekdayFriShort;
+
+  /// No description provided for @weekdaySatShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Sat'**
+  String get weekdaySatShort;
+
+  /// No description provided for @weekdaySunShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Sun'**
+  String get weekdaySunShort;
+
+  /// No description provided for @clockAppUnavailableDirectOk.
+  ///
+  /// In en, this message translates to:
+  /// **'Android Clock mirroring requires AOSP Clock. Direct Watch alarms and timers work without it.'**
+  String get clockAppUnavailableDirectOk;
+
+  /// No description provided for @clockRootRequiredDirectOk.
+  ///
+  /// In en, this message translates to:
+  /// **'Android Clock mirroring requires a rooted Bridge connection. Direct Watch alarms and timers work without root.'**
+  String get clockRootRequiredDirectOk;
+
+  /// No description provided for @wifiSecurityLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Security'**
+  String get wifiSecurityLabel;
+
+  /// No description provided for @wifiSecurityWpa2.
+  ///
+  /// In en, this message translates to:
+  /// **'WPA2'**
+  String get wifiSecurityWpa2;
+
+  /// No description provided for @wifiSecurityWpa2Wpa3.
+  ///
+  /// In en, this message translates to:
+  /// **'WPA2/3'**
+  String get wifiSecurityWpa2Wpa3;
+
+  /// No description provided for @wifiSecurityWpa3.
+  ///
+  /// In en, this message translates to:
+  /// **'WPA3'**
+  String get wifiSecurityWpa3;
+
+  /// No description provided for @wifiHiddenNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Hidden Network'**
+  String get wifiHiddenNetwork;
+
+  /// No description provided for @healthConnectNewPermissionsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'New Health Connect permissions are available to grant.'**
+  String get healthConnectNewPermissionsHint;
 }
 
 class _AppLocalizationsDelegate

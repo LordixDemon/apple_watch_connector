@@ -9,8 +9,10 @@ import 'package:apple_watch_companion/models/watch_connection_state.dart';
 import 'package:apple_watch_companion/providers/watch_connection_provider.dart';
 import 'package:apple_watch_companion/providers/watch_provider.dart';
 import 'package:apple_watch_companion/screens/connection/watch_connection_screen.dart';
+import 'package:apple_watch_companion/screens/connection/watch_diagnostics_screen.dart';
 import 'package:apple_watch_companion/screens/connection/widgets/connection_action_section.dart';
 import 'package:apple_watch_companion/screens/connection/widgets/saved_watch_section.dart';
+import 'package:apple_watch_companion/services/companion_platform.dart';
 import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/theme/ios_theme.dart';
@@ -923,6 +925,259 @@ void main() {
         expect(find.text('Remove Saved Watch'), findsOneWidget);
         await tester.tap(find.text('Remove Saved Watch'));
         expect(forgetTapped, isTrue);
+      },
+    );
+
+    testWidgets(
+      'PingWatchListTile enforces 3s cooldown after QUEUED, reports errors, and clears on disconnect',
+      tags: ['widget'],
+      (tester) async {
+        var calls = 0;
+        var nextStatus = 'QUEUED';
+        var connected = true;
+
+        Widget buildTile() => CupertinoApp(
+          home: CupertinoPageScaffold(
+            child: PingWatchListTile(
+              enabled: true,
+              connected: connected,
+              onPing: () async {
+                calls++;
+                return nextStatus;
+              },
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildTile());
+        expect(find.text('Ping Apple Watch'), findsOneWidget);
+
+        // Tap -> QUEUED -> shows green receipt and blocks repeat taps during 3s cooldown.
+        await tester.tap(find.byKey(const ValueKey('ping-watch-tile')));
+        await tester.pump();
+        expect(calls, 1);
+        expect(find.text('Ping sent to Apple Watch.'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('ping-watch-tile')));
+        await tester.pump();
+        expect(calls, 1);
+
+        // After 3s cooldown expires, tile re-enables and can report an error receipt.
+        await tester.pump(const Duration(seconds: 3));
+        nextStatus = 'UNAVAILABLE';
+        await tester.tap(find.byKey(const ValueKey('ping-watch-tile')));
+        await tester.pump();
+        expect(calls, 2);
+        expect(find.text('Could not ping Apple Watch.'), findsOneWidget);
+
+        // Disconnect clears inline receipt.
+        connected = false;
+        await tester.pumpWidget(buildTile());
+        expect(find.text('Could not ping Apple Watch.'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Wi-Fi credentials dialog initializes saved security/hidden and forwards WPA3 + hidden on submit',
+      tags: ['widget'],
+      (tester) async {
+        await tester.runAsync(
+          () => observe({
+            'hasPair': true,
+            'pairId': token,
+            'connected': true,
+            'operationalEligible': true,
+            'wifiAvailable': true,
+            'savedWifiSsid': 'HomeNet',
+            'wifiSavedSecurity': 'WPA2_WPA3_TRANSITION',
+            'wifiSavedHidden': true,
+          }),
+        );
+        expect(connection.state.wifiSavedSecurity, 'WPA2_WPA3_TRANSITION');
+        expect(connection.state.wifiSavedHidden, isTrue);
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchConnectionProvider>.value(
+            value: connection,
+            child: const CupertinoApp(home: WatchConnectionScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final wifiTile = find.text('Send phone Wi-Fi network');
+        await tester.ensureVisible(wifiTile);
+        await tester.tap(wifiTile);
+        await tester.pumpAndSettle();
+
+        // Initialized from WatchConnectionState.
+        final selector = tester
+            .widget<CupertinoSlidingSegmentedControl<String>>(
+              find.byKey(const ValueKey('wifi-security-selector')),
+            );
+        expect(selector.groupValue, 'WPA2_WPA3_TRANSITION');
+        expect(
+          tester
+              .widget<CupertinoSwitch>(
+                find.byKey(const ValueKey('wifi-hidden-switch')),
+              )
+              .value,
+          isTrue,
+        );
+
+        // Switch security to WPA3_SAE, keep hidden true, enter valid password, and send.
+        await tester.tap(find.text('WPA3'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('wifi-password-field')),
+          'CorrectHorse123',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save & Send to Watch'));
+        await tester.pumpAndSettle();
+
+        final syncCall = transport.calls.lastWhere(
+          (c) => c.method == 'syncWifi',
+        );
+        expect(syncCall.arguments?['ssid'], 'HomeNet');
+        expect(syncCall.arguments?['password'], 'CorrectHorse123');
+        expect(syncCall.arguments?['security'], 'WPA3_SAE');
+        expect(syncCall.arguments?['hidden'], isTrue);
+
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'WatchDiagnosticsScreen exposes cross-platform Sysdiagnose inventory and collect confirmation on Desktop',
+      tags: ['widget'],
+      (tester) async {
+        const pair = '11111111-1111-4111-8111-111111111111';
+        const epoch = '22222222-2222-4222-8222-222222222222';
+        final diagTransport = FakeBridgeTransport(
+          onInvoke: (method, args) async => {'status': 'QUEUED'},
+        );
+        final diagBridge = WatchBridgeService(
+          transport: diagTransport,
+          platform: CompanionPlatform.desktop,
+        );
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final diagProvider = WatchProvider(
+          storage: storage,
+          bridge: diagBridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+        final diagConn = WatchConnectionProvider(bridge: diagBridge);
+
+        diagTransport.publishConnection({
+          'bridgeAvailable': true,
+          'identityKnown': true,
+          'hasPair': true,
+          'connected': true,
+          'pairId': pair,
+          'faceCollectionPair': pair,
+          'faceCollectionEpoch': epoch,
+          'sysdiagnoseObservedAt': 1750000001000,
+          'sysdiagnoseEntryCount': 2,
+          'sysdiagnoseArchives': [
+            'sysdiagnose_2026_watch.tar.gz',
+            '../bad-traversal.tar.gz',
+            'sysdiagnose_2026_second.tar.gz',
+          ],
+        });
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<WatchProvider>.value(value: diagProvider),
+              ChangeNotifierProvider<WatchConnectionProvider>.value(
+                value: diagConn,
+              ),
+            ],
+            child: const CupertinoApp(home: WatchDiagnosticsScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Visible on desktop (outside androidDiagnostics guard).
+        await tester.scrollUntilVisible(
+          find.text('Watch Sysdiagnose'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Watch Sysdiagnose'), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('sysdiagnose_2026_second.tar.gz'),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('2 archives on Apple Watch'), findsOneWidget);
+        expect(find.text('sysdiagnose_2026_watch.tar.gz'), findsOneWidget);
+        expect(find.text('sysdiagnose_2026_second.tar.gz'), findsOneWidget);
+        expect(find.text('../bad-traversal.tar.gz'), findsNothing);
+
+        // Tap List Archives -> sends listWatchSysdiagnose with pairId/epoch.
+        final listTile = find.byKey(const ValueKey('sysdiagnose-list-tile'));
+        await tester.ensureVisible(listTile);
+        await tester.tap(listTile);
+        await tester.pumpAndSettle();
+        expect(
+          diagTransport.calls
+              .lastWhere((c) => c.method == 'listWatchSysdiagnose')
+              .arguments,
+          {'pairId': pair, 'epoch': epoch},
+        );
+
+        // Tap Collect -> confirmation dialog -> Collect -> sends collectWatchSysdiagnose.
+        final collectTile = find.byKey(
+          const ValueKey('sysdiagnose-collect-tile'),
+        );
+        await tester.scrollUntilVisible(
+          collectTile,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(collectTile);
+        await tester.pumpAndSettle();
+        expect(find.text('Collect Watch Sysdiagnose?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(CupertinoDialogAction, 'Collect'));
+        await tester.pumpAndSettle();
+        expect(
+          diagTransport.calls
+              .lastWhere((c) => c.method == 'collectWatchSysdiagnose')
+              .arguments,
+          {'pairId': pair, 'epoch': epoch},
+        );
+
+        // Empty inventory (entryCount: 0) renders localized empty message.
+        diagTransport.publishConnection({
+          'bridgeAvailable': true,
+          'identityKnown': true,
+          'hasPair': true,
+          'connected': true,
+          'pairId': pair,
+          'faceCollectionPair': pair,
+          'faceCollectionEpoch': epoch,
+          'sysdiagnoseObservedAt': 1750000002000,
+          'sysdiagnoseEntryCount': 0,
+          'sysdiagnoseArchives': <String>[],
+        });
+        await tester.pumpAndSettle();
+        expect(
+          find.text('No sysdiagnose archives on Apple Watch'),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        diagConn.dispose();
+        diagProvider.dispose();
+        diagBridge.dispose();
+        await diagTransport.close();
       },
     );
   });

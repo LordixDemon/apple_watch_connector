@@ -53,6 +53,8 @@ class WatchBridgeService with BridgeCommands {
   LiveHeartRateState get liveHeartRate => _liveHeartRate;
   HealthSharingState _healthSharing = unavailableHealthSharing;
   HealthSharingState get healthSharing => _healthSharing;
+  WatchSysdiagnoseInventory _sysdiagnose = const WatchSysdiagnoseInventory();
+  WatchSysdiagnoseInventory get sysdiagnose => _sysdiagnose;
   String? _rawHealthDashboardJson;
   String? get rawHealthDashboardJson => _rawHealthDashboardJson;
   final StreamController<NativeWatchSettings> _nativeSettingsController =
@@ -76,6 +78,18 @@ class WatchBridgeService with BridgeCommands {
   final _softwareUpdateObservationCache = SoftwareUpdateObservationCache();
   @override
   NativeFaceCollection get faceCollection => _faceCollection;
+  @override
+  String? get sessionPairId => _connectionState.connected
+      ? (faceCollection.pair ??
+            softwareUpdate.pair ??
+            (_connectionState.pairId.isNotEmpty
+                ? _connectionState.pairId
+                : null))
+      : null;
+  @override
+  String? get sessionEpoch => _connectionState.connected
+      ? (faceCollection.epoch ?? softwareUpdate.epoch)
+      : null;
   Stream<NativeFaceCollection> get faceCollectionStream =>
       _faceCollectionController.stream;
   NativeWatchSettings get nativeSettings => _nativeSettings;
@@ -181,6 +195,7 @@ class WatchBridgeService with BridgeCommands {
     _liveHeartRate = observation.liveHeartRate;
     _rawHealthDashboardJson = observation.rawHealthDashboardJson;
     _healthSharing = observation.healthSharing;
+    _sysdiagnose = observation.sysdiagnose;
     if (pigmentsChanged) _pigmentPreferences = observation.pigments;
     _pigmentMirror = observation.pigmentMirror;
     _connectionController.add(_connectionState);

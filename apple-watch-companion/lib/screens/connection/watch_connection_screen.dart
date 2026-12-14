@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
@@ -111,29 +112,48 @@ class WatchConnectionScreen extends StatelessWidget {
     final choice = await showWifiCredentialsDialog(
       context,
       initialSsid: state.savedWifiSsid,
+      initialSecurity: state.wifiSavedSecurity,
+      initialHidden: state.wifiSavedHidden,
       canSendNow: canSendNow,
       hasSaved: state.savedWifiSsid.isNotEmpty,
     );
     if (choice == null || !context.mounted) return;
     final status = switch (choice) {
-      WifiCredentialsSaveAndSend(:final ssid, :final password) =>
+      WifiCredentialsSaveAndSend(
+        :final ssid,
+        :final password,
+        :final security,
+        :final hidden,
+      ) =>
         canSendNow
-            ? await connection.command('syncWifi', {
-                'ssid': ssid,
-                'password': password,
-              })
-            : await connection.command('saveWifiCredentials', {
-                'ssid': ssid,
-                'password': password,
-              }),
-      WifiCredentialsSendExisting() => await connection.command('syncWifi'),
-      WifiCredentialsClear() => await connection.command(
-        'saveWifiCredentials',
-        {'clear': true},
-      ),
+            ? await connection.syncWifi(
+                ssid: ssid,
+                password: password,
+                security: security,
+                hidden: hidden,
+              )
+            : await connection.saveWifiCredentials(
+                ssid: ssid,
+                password: password,
+                security: security,
+                hidden: hidden,
+              ),
+      WifiCredentialsSendExisting() => await connection.syncWifi(),
+      WifiCredentialsClear() => await connection.clearWifiCredentials(),
     };
     if (context.mounted) {
       await showWifiSyncReceiptDialog(context, status: status);
+    }
+  }
+
+  Future<String> _pingWatch(
+    BuildContext context,
+    WatchConnectionProvider connection,
+  ) async {
+    try {
+      return await context.read<WatchProvider>().pingWatch();
+    } on ProviderNotFoundException {
+      return connection.pingWatch();
     }
   }
 
@@ -145,31 +165,31 @@ class WatchConnectionScreen extends StatelessWidget {
   })
   _optionalWatchVisuals(BuildContext context) {
     try {
-      final slice = context.select<
-        WatchProvider,
-        ({
-          int? batteryLevel,
-          bool? isCharging,
-          String? selectedId,
-          Object? selectedFace,
-        })
-      >((p) {
-        final selectedId = p.faceCollection.selected;
-        return (
-          batteryLevel: p.device.telemetry.batteryLevel,
-          isCharging: p.device.telemetry.isCharging,
-          selectedId: selectedId,
-          selectedFace: selectedId == null
-              ? null
-              : p.faceCollection.face(selectedId),
-        );
-      });
+      final slice = context
+          .select<
+            WatchProvider,
+            ({
+              int? batteryLevel,
+              bool? isCharging,
+              String? selectedId,
+              Object? selectedFace,
+            })
+          >((p) {
+            final selectedId = p.faceCollection.selected;
+            return (
+              batteryLevel: p.device.telemetry.batteryLevel,
+              isCharging: p.device.telemetry.isCharging,
+              selectedId: selectedId,
+              selectedFace: selectedId == null
+                  ? null
+                  : p.faceCollection.face(selectedId),
+            );
+          });
       Widget? preview;
       if (slice.selectedId != null) {
-        final selectedFace = context
-            .read<WatchProvider>()
-            .faceCollection
-            .face(slice.selectedId!);
+        final selectedFace = context.read<WatchProvider>().faceCollection.face(
+          slice.selectedId!,
+        );
         final profile = selectedFace == null
             ? null
             : NativeFaceOptions.profile(selectedFace);
@@ -200,22 +220,23 @@ class WatchConnectionScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final connSlice = context.select<
-      WatchConnectionProvider,
-      ({
-        Object state,
-        bool sending,
-        String? receipt,
-        bool includeLegacyStrategies,
-      })
-    >(
-      (c) => (
-        state: c.state,
-        sending: c.sending,
-        receipt: c.receipt,
-        includeLegacyStrategies: c.includeLegacyStrategies,
-      ),
-    );
+    final connSlice = context
+        .select<
+          WatchConnectionProvider,
+          ({
+            Object state,
+            bool sending,
+            String? receipt,
+            bool includeLegacyStrategies,
+          })
+        >(
+          (c) => (
+            state: c.state,
+            sending: c.sending,
+            receipt: c.receipt,
+            includeLegacyStrategies: c.includeLegacyStrategies,
+          ),
+        );
     final connection = context.read<WatchConnectionProvider>();
     final state = connection.state;
     final s = Strings.of(context);
@@ -249,14 +270,14 @@ class WatchConnectionScreen extends StatelessWidget {
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
       navigationBar: iosNavigationBar(title: s.allWatches),
-      child: CustomScrollView(
-        physics: const BouncingScrollPhysics(
-          parent: AlwaysScrollableScrollPhysics(),
-        ),
-        slivers: [
-          SliverSafeArea(
-            bottom: false,
-            sliver: SliverToBoxAdapter(
+      child: SafeArea(
+        bottom: false,
+        child: CustomScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
+          slivers: [
+            SliverToBoxAdapter(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -323,6 +344,12 @@ class WatchConnectionScreen extends StatelessWidget {
                     ),
                   IosListSection(
                     children: [
+                      if (state.hasPair)
+                        PingWatchListTile(
+                          enabled: enabled,
+                          connected: state.connected,
+                          onPing: () => _pingWatch(context, connection),
+                        ),
                       if (connection.platform.opticalPairing)
                         IosListTile(
                           icon: CupertinoIcons.camera_fill,
@@ -364,13 +391,121 @@ class WatchConnectionScreen extends StatelessWidget {
                 ],
               ),
             ),
-          ),
-          const SliverSafeArea(
-            top: false,
-            sliver: SliverToBoxAdapter(child: SizedBox(height: 36)),
-          ),
-        ],
+            const SliverSafeArea(
+              top: false,
+              sliver: SliverToBoxAdapter(child: SizedBox(height: 36)),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+/// Action tile that rings the connected Apple Watch with a 3-second local
+/// cooldown after a `QUEUED` receipt and clears inline status on disconnect.
+class PingWatchListTile extends StatefulWidget {
+  final bool enabled;
+  final bool connected;
+  final Future<String> Function() onPing;
+
+  const PingWatchListTile({
+    super.key,
+    required this.enabled,
+    required this.connected,
+    required this.onPing,
+  });
+
+  @override
+  State<PingWatchListTile> createState() => _PingWatchListTileState();
+}
+
+class _PingWatchListTileState extends State<PingWatchListTile> {
+  Timer? _cooldownTimer;
+  bool _sending = false;
+  bool _cooldownActive = false;
+  String? _receipt;
+  bool _receiptSuccess = false;
+
+  @override
+  void didUpdateWidget(covariant PingWatchListTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.connected && oldWidget.connected) {
+      _cooldownTimer?.cancel();
+      _cooldownTimer = null;
+      _cooldownActive = false;
+      _receipt = null;
+      _receiptSuccess = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _handleTap() async {
+    if (_sending || _cooldownActive || !widget.enabled || !widget.connected) {
+      return;
+    }
+    setState(() {
+      _sending = true;
+      _receipt = null;
+      _receiptSuccess = false;
+    });
+    String status;
+    try {
+      status = await widget.onPing();
+    } catch (_) {
+      status = 'UNAVAILABLE';
+    }
+    if (!mounted) return;
+    if (!widget.connected) {
+      setState(() {
+        _sending = false;
+        _cooldownActive = false;
+        _receipt = null;
+        _receiptSuccess = false;
+      });
+      return;
+    }
+    final queued = status == 'QUEUED';
+    _cooldownTimer?.cancel();
+    if (queued) {
+      _cooldownTimer = Timer(const Duration(seconds: 3), () {
+        if (!mounted) return;
+        setState(() => _cooldownActive = false);
+      });
+    }
+    setState(() {
+      _sending = false;
+      _cooldownActive = queued;
+      _receiptSuccess = queued;
+      _receipt = queued
+          ? Strings.of(context).pingWatchQueued
+          : Strings.of(context).pingWatchFailed;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    final canTap =
+        widget.enabled && widget.connected && !_sending && !_cooldownActive;
+    return IosListTile(
+      key: const ValueKey('ping-watch-tile'),
+      icon: CupertinoIcons.bell_fill,
+      iconBackgroundColor: IosColors.systemGreen,
+      title: s.pingWatchTitle,
+      subtitle: _receipt,
+      subtitleColor: _receipt == null
+          ? null
+          : (_receiptSuccess ? IosColors.systemGreen : IosColors.systemRed),
+      trailing: _sending ? const CupertinoActivityIndicator() : null,
+      showChevron: false,
+      enabled: canTap,
+      onTap: canTap ? _handleTap : null,
     );
   }
 }

@@ -2383,7 +2383,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get wifiCredentialsHint =>
-      'Enter your WPA2 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.';
+      'Enter your WPA2 or WPA3 Wi-Fi name and password. Bridge stores them encrypted in Android Keystore and sends them to your watch during setup and sync.';
 
   @override
   String get wifiSsidPlaceholder => 'Wi-Fi name (SSID)';
@@ -2418,7 +2418,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get wifiInvalidPasswordHint =>
-      'Enter a network name (1–32 bytes) and an ASCII WPA2 password (8–63 characters).';
+      'Enter a network name (1–32 bytes) and an ASCII password (8–63 characters).';
 
   @override
   String get searchSettings => 'Search Settings';
@@ -3530,4 +3530,161 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get privacyShowComplicationsLockedFooter =>
       'When off, personal data inside watch face complications is hidden whenever Apple Watch is locked.';
+
+  @override
+  String get updateTermsTitle => 'Terms and Conditions';
+
+  @override
+  String get updateReadTerms => 'Read Terms and Conditions';
+
+  @override
+  String get updateTermsAgree => 'Agree';
+
+  @override
+  String get updateTermsLoadFailed =>
+      'Could not load the update agreement. Refresh status and try again.';
+
+  @override
+  String get pingWatchTitle => 'Ping Apple Watch';
+
+  @override
+  String get pingWatchQueued => 'Ping sent to Apple Watch.';
+
+  @override
+  String get pingWatchFailed => 'Could not ping Apple Watch.';
+
+  @override
+  String get restartWatchTitle => 'Restart Apple Watch';
+
+  @override
+  String get restartWatchConfirmDetail =>
+      'This performs an ordinary restart of your Apple Watch and does not erase any data. Only one restart can be requested per connection session, and it is unavailable while editing watch faces.';
+
+  @override
+  String get restartWatchAction => 'Restart';
+
+  @override
+  String get restartWatchQueued =>
+      'Restart requested. Your Apple Watch will reboot shortly.';
+
+  @override
+  String get restartWatchRejected =>
+      'Restart request rejected. Wait for watch face edits to finish or reconnect.';
+
+  @override
+  String get restartWatchUnavailable => 'Restart is unavailable right now.';
+
+  @override
+  String get sysdiagnoseSectionTitle => 'Watch Sysdiagnose';
+
+  @override
+  String get sysdiagnoseListArchives => 'List Watch Sysdiagnose Archives';
+
+  @override
+  String get sysdiagnoseCollect => 'Collect Watch Sysdiagnose';
+
+  @override
+  String get sysdiagnoseCollectConfirmTitle => 'Collect Watch Sysdiagnose?';
+
+  @override
+  String get sysdiagnoseCollectConfirmDetail =>
+      'This starts a non-destructive diagnostic capture on your Apple Watch. It takes several minutes and does not erase any data.';
+
+  @override
+  String get sysdiagnoseCollectAction => 'Collect';
+
+  @override
+  String get sysdiagnoseRequestQueued =>
+      'Request queued. Waiting for Watch reply.';
+
+  @override
+  String get sysdiagnoseRequestFailed =>
+      'Sysdiagnose request could not be sent.';
+
+  @override
+  String sysdiagnoseArchivesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count archives on Apple Watch',
+      one: '1 archive on Apple Watch',
+      zero: 'No sysdiagnose archives on Apple Watch',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get clockNewAlarm => 'New Watch Alarm';
+
+  @override
+  String get clockEditAlarm => 'Edit Watch Alarm';
+
+  @override
+  String get clockAlarmEditAction => 'Edit';
+
+  @override
+  String get clockAlarmDeleteAction => 'Delete';
+
+  @override
+  String get clockAlarmSaveAction => 'Save';
+
+  @override
+  String get clockRepeatNever => 'Never';
+
+  @override
+  String get clockRepeatEveryDay => 'Every day';
+
+  @override
+  String get clockRepeatWeekdays => 'Weekdays';
+
+  @override
+  String get clockRepeatWeekends => 'Weekends';
+
+  @override
+  String get weekdayMonShort => 'Mon';
+
+  @override
+  String get weekdayTueShort => 'Tue';
+
+  @override
+  String get weekdayWedShort => 'Wed';
+
+  @override
+  String get weekdayThuShort => 'Thu';
+
+  @override
+  String get weekdayFriShort => 'Fri';
+
+  @override
+  String get weekdaySatShort => 'Sat';
+
+  @override
+  String get weekdaySunShort => 'Sun';
+
+  @override
+  String get clockAppUnavailableDirectOk =>
+      'Android Clock mirroring requires AOSP Clock. Direct Watch alarms and timers work without it.';
+
+  @override
+  String get clockRootRequiredDirectOk =>
+      'Android Clock mirroring requires a rooted Bridge connection. Direct Watch alarms and timers work without root.';
+
+  @override
+  String get wifiSecurityLabel => 'Security';
+
+  @override
+  String get wifiSecurityWpa2 => 'WPA2';
+
+  @override
+  String get wifiSecurityWpa2Wpa3 => 'WPA2/3';
+
+  @override
+  String get wifiSecurityWpa3 => 'WPA3';
+
+  @override
+  String get wifiHiddenNetwork => 'Hidden Network';
+
+  @override
+  String get healthConnectNewPermissionsHint =>
+      'New Health Connect permissions are available to grant.';
 }

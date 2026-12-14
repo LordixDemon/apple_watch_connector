@@ -130,6 +130,7 @@ final class WatchConnectionState {
       pairingAvailable,
       discoveryAvailable,
       wifiAvailable,
+      wifiSavedHidden,
       bluetoothLink;
   final String pairId,
       productType,
@@ -140,7 +141,8 @@ final class WatchConnectionState {
       discoveredWatchOs,
       journal,
       backendError,
-      savedWifiSsid;
+      savedWifiSsid,
+      wifiSavedSecurity;
   final int? challengeId;
   final String challengeTitle, challengeMessage;
   final List<String> challengeFields;
@@ -168,6 +170,8 @@ final class WatchConnectionState {
     this.discoveryAvailable = false,
     this.wifiAvailable = true,
     this.savedWifiSsid = '',
+    this.wifiSavedSecurity = 'WPA2_PSK',
+    this.wifiSavedHidden = false,
     this.bluetoothLink = false,
     this.backendError = '',
     this.pairId = '',
@@ -207,6 +211,17 @@ final class WatchConnectionState {
     );
   }
 
+  static const Set<String> validWifiSecurityModes = {
+    'WPA2_PSK',
+    'WPA2_WPA3_TRANSITION',
+    'WPA3_SAE',
+  };
+
+  static String _parseWifiSecurity(dynamic value) =>
+      value is String && validWifiSecurityModes.contains(value)
+      ? value
+      : 'WPA2_PSK';
+
   static int? _parsePairingStrategy(dynamic value) =>
       value is int && value >= 1 && value <= 4 ? value : null;
 
@@ -227,6 +242,8 @@ final class WatchConnectionState {
     discoveryAvailable: data['discoveryAvailable'] == true,
     wifiAvailable: data['wifiAvailable'] != false,
     savedWifiSsid: data['savedWifiSsid'] as String? ?? '',
+    wifiSavedSecurity: _parseWifiSecurity(data['wifiSavedSecurity']),
+    wifiSavedHidden: data['wifiSavedHidden'] == true,
     bluetoothLink: data['bluetoothLink'] == true,
     adapterSelectionAvailable: data['adapterSelectionAvailable'] == true,
     adapterSelectionBusy: data['adapterSelectionBusy'] == true,
@@ -306,8 +323,9 @@ final class WatchConnectionState {
         'STOPPED',
         'BLUETOOTH_LINK',
       }.contains(effectiveSetupPhase);
-  bool get bluetoothReady =>
-      adapterSelectionAvailable ? adapterConnectionAllowed : bluetoothPermission;
+  bool get bluetoothReady => adapterSelectionAvailable
+      ? adapterConnectionAllowed
+      : bluetoothPermission;
   bool get needsWatchConfirmation =>
       hasPair && activationConfirmed && !operationalEligible;
   bool get canConfirmSetup =>
@@ -381,6 +399,8 @@ final class WatchConnectionState {
           discoveryAvailable == other.discoveryAvailable &&
           wifiAvailable == other.wifiAvailable &&
           savedWifiSsid == other.savedWifiSsid &&
+          wifiSavedSecurity == other.wifiSavedSecurity &&
+          wifiSavedHidden == other.wifiSavedHidden &&
           bluetoothLink == other.bluetoothLink &&
           pairId == other.pairId &&
           productType == other.productType &&

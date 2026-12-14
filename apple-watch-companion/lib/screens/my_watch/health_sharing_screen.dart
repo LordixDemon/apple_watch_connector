@@ -97,6 +97,10 @@ class _HealthSharingScreenState extends State<HealthSharingScreen> {
                     (state.needsPermissions || hasPermissionCounts))
                   IosListTile(
                     title: s.healthConnectPermissions,
+                    subtitle:
+                        state.needsPermissions && state.grantedPermissions > 0
+                        ? s.healthConnectNewPermissionsHint
+                        : null,
                     trailingText: permissionProgress,
                     onTap: _busy
                         ? null

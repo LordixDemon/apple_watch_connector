@@ -1021,6 +1021,129 @@ void main() {
         expect(api.commands.length, commandsBeforeAndroidOnly);
       },
     );
+
+    test(
+      'Desktop RustBridgeTransport forwards hardware properties, sysdiagnose inventory, OTA terms, rebootWatch, and sysdiagnose commands',
+      tags: ['unit'],
+      () async {
+        const epoch = '22222222-2222-4222-8222-222222222222';
+        api.onCommand = (request) {
+          if (request['method'] == 'readSoftwareUpdateTerms') {
+            return {'status': 'OK', 'terms': 'Desktop OTA License Text'};
+          }
+          return null;
+        };
+
+        // Disconnected state blocks rebootWatch, sysdiagnose, and OTA terms.
+        api.state.addAll({
+          'phase': 'IDLE',
+          'watchReady': false,
+          'pairId': _token,
+          'capabilities': {
+            'platform': 'linux',
+            'operationalIds': true,
+            'features': {'softwareUpdates': true, 'telemetry': true},
+          },
+        });
+        await observe();
+        expect(await transport.invoke('rebootWatch'), {
+          'status': 'UNAVAILABLE',
+        });
+        expect(await transport.invoke('listWatchSysdiagnose'), {
+          'status': 'UNAVAILABLE',
+        });
+        expect(await transport.invoke('collectWatchSysdiagnose'), {
+          'status': 'UNAVAILABLE',
+        });
+        expect(await transport.invoke('readSoftwareUpdateTerms'), {
+          'status': 'UNAVAILABLE',
+        });
+
+        // Connected snapshot forwards serialNumber, bluetoothAddress, wifiAddress, and sysdiagnose inventory.
+        api.state.addAll({
+          'phase': 'OPERATIONAL',
+          'watchReady': true,
+          'pairId': _token,
+          'serialNumber': 'G99DESK123',
+          'bluetoothAddress': '11:22:33:44:55:66',
+          'wifiAddress': 'AA:BB:CC:DD:EE:FF',
+          'sysdiagnoseObservedAt': 1750000005000,
+          'sysdiagnoseEntryCount': 2,
+          'sysdiagnoseArchives': [
+            'sysdiagnose_desktop_1.tar.gz',
+            '../evil.tar.gz',
+            'sysdiagnose_desktop_2.tar.gz',
+          ],
+          'softwareUpdate': {
+            'pairId': _token,
+            'epoch': epoch,
+            'known': true,
+            'phase': 'AVAILABLE',
+            'observedAt': 1750000005000,
+            'scanCompleted': true,
+            'installAttempted': false,
+            'stalled': false,
+            'termsAccepted': false,
+            'termsAvailable': true,
+            'targetVersion': '27.0.1',
+            'targetBuild': '24R365',
+          },
+        });
+        await observe();
+
+        expect(bridge.currentDevice.serialNumber, 'G99DESK123');
+        expect(bridge.currentDevice.bluetoothAddress, '11:22:33:44:55:66');
+        expect(bridge.currentDevice.wifiAddress, 'AA:BB:CC:DD:EE:FF');
+        expect(bridge.sysdiagnose.observedAt, 1750000005000);
+        expect(bridge.sysdiagnose.entryCount, 2);
+        expect(bridge.sysdiagnose.archives, [
+          'sysdiagnose_desktop_1.tar.gz',
+          'sysdiagnose_desktop_2.tar.gz',
+        ]);
+        expect(bridge.softwareUpdate.termsAvailable, isTrue);
+
+        // readSoftwareUpdateTerms reaches Rust CoreApi and decodes terms String.
+        expect(
+          await bridge.readSoftwareUpdateTerms(bridge.softwareUpdate),
+          'Desktop OTA License Text',
+        );
+        expect(api.commands.last, {
+          'method': 'readSoftwareUpdateTerms',
+          'pairId': _token,
+          'epoch': epoch,
+          'build': '24R365',
+        });
+
+        // rebootWatch, listWatchSysdiagnose, collectWatchSysdiagnose forward pairId & epoch.
+        expect(await bridge.rebootWatch(), 'QUEUED');
+        expect(api.commands.last, {
+          'method': 'rebootWatch',
+          'pairId': _token,
+          'epoch': epoch,
+        });
+        expect(await bridge.listWatchSysdiagnose(), 'QUEUED');
+        expect(api.commands.last, {
+          'method': 'listWatchSysdiagnose',
+          'pairId': _token,
+          'epoch': epoch,
+        });
+        expect(await bridge.collectWatchSysdiagnose(), 'QUEUED');
+        expect(api.commands.last, {
+          'method': 'collectWatchSysdiagnose',
+          'pairId': _token,
+          'epoch': epoch,
+        });
+
+        // Disconnect clears hardware properties and sysdiagnose inventory.
+        api.state.addAll({'phase': 'IDLE', 'watchReady': false});
+        await observe();
+        expect(bridge.currentDevice.serialNumber, '—');
+        expect(bridge.currentDevice.bluetoothAddress, '—');
+        expect(bridge.currentDevice.wifiAddress, '—');
+        expect(bridge.sysdiagnose.observed, isFalse);
+        expect(bridge.sysdiagnose.archives, isEmpty);
+      },
+    );
   });
 
   group('Desktop connection and notification UI', () {

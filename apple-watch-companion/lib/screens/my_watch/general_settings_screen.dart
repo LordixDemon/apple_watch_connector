@@ -20,6 +20,7 @@ import 'storage_screen.dart';
 typedef _GeneralSlice = ({
   NativeWatchSettings settings,
   bool hasPair,
+  bool connected,
   bool updateAvailable,
   NotificationRelayState notifications,
   WatchFeatures features,
@@ -42,6 +43,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
       return (
         settings: p.nativeSettings,
         hasPair: p.hasPair,
+        connected: p.device.isConnected,
         updateAvailable:
             p.softwareUpdate.connected &&
             (phase == 'AVAILABLE' || phase == 'PREPARED'),
@@ -313,6 +315,10 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
           ],
           IosListSection(
             children: [
+              _RestartWatchListTile(
+                connected: slice.connected,
+                onReboot: provider.rebootWatch,
+              ),
               IosListTile(
                 title: s.watchDiagnostics,
                 onTap: () {
@@ -421,6 +427,99 @@ class _CompanionServicesSectionState extends State<CompanionServicesSection> {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _RestartWatchListTile extends StatefulWidget {
+  final bool connected;
+  final Future<String> Function() onReboot;
+
+  const _RestartWatchListTile({
+    required this.connected,
+    required this.onReboot,
+  });
+
+  @override
+  State<_RestartWatchListTile> createState() => _RestartWatchListTileState();
+}
+
+class _RestartWatchListTileState extends State<_RestartWatchListTile> {
+  bool _rebooting = false;
+  String? _receiptStatus;
+
+  @override
+  void didUpdateWidget(covariant _RestartWatchListTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.connected && oldWidget.connected) {
+      _receiptStatus = null;
+    }
+  }
+
+  Future<void> _confirmAndReboot() async {
+    if (_rebooting || !widget.connected) return;
+    final s = Strings.of(context);
+    final confirmed = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (ctx) => CupertinoAlertDialog(
+        title: Text(s.restartWatchTitle),
+        content: Text(s.restartWatchConfirmDetail),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.restartWatchAction),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || !widget.connected) return;
+    setState(() {
+      _rebooting = true;
+      _receiptStatus = null;
+    });
+    String status;
+    try {
+      status = await widget.onReboot();
+    } catch (_) {
+      status = 'UNAVAILABLE';
+    }
+    if (!mounted) return;
+    setState(() {
+      _rebooting = false;
+      _receiptStatus = widget.connected ? status : null;
+    });
+  }
+
+  String? _receiptMessage(AppLocalizations s) => switch (_receiptStatus) {
+    null => null,
+    'QUEUED' => s.restartWatchQueued,
+    'REJECTED' => s.restartWatchRejected,
+    _ => s.restartWatchUnavailable,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings.of(context);
+    final canTap = widget.connected && !_rebooting;
+    final subtitle = _receiptMessage(s);
+    return IosListTile(
+      key: const ValueKey('restart-watch-tile'),
+      title: s.restartWatchTitle,
+      subtitle: subtitle,
+      subtitleColor: subtitle == null
+          ? null
+          : (_receiptStatus == 'QUEUED'
+                ? IosColors.systemGreen
+                : IosColors.systemRed),
+      trailing: _rebooting ? const CupertinoActivityIndicator() : null,
+      showChevron: false,
+      enabled: canTap,
+      onTap: canTap ? _confirmAndReboot : null,
     );
   }
 }

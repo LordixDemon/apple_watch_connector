@@ -42,6 +42,7 @@ class WatchObservationController extends ChangeNotifier {
   NativeMonogramMirror? _monogramMirror;
   WatchFeatures _features = const WatchFeatures.unknown();
   bool _hasPair = false;
+  WatchSysdiagnoseInventory _sysdiagnose = const WatchSysdiagnoseInventory();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   WatchObservationController({required WatchBridgeService bridge})
@@ -64,6 +65,7 @@ class WatchObservationController extends ChangeNotifier {
     _features = bridge.connectionState.features;
     _hasPair =
         bridge.connectionState.hasPair || bridge.connectionState.connected;
+    _sysdiagnose = bridge.sysdiagnose;
     _initBridgeListeners();
   }
   WatchDevice get device => _device;
@@ -87,12 +89,18 @@ class WatchObservationController extends ChangeNotifier {
   NativeFaceCollection get faceCollection => _faceCollection;
   WatchFeatures get features => _features;
   bool get hasPair => _hasPair;
+  WatchSysdiagnoseInventory get sysdiagnose => _sysdiagnose;
   void _changed() {
     if (!_disposed) notifyListeners();
   }
 
   void disconnectLocally() {
-    _device = _device.copyWith(isConnected: false);
+    _device = _device.copyWith(
+      isConnected: false,
+      serialNumber: '—',
+      bluetoothAddress: '—',
+      wifiAddress: '—',
+    );
     _health = HealthMetrics.initial();
     _hasHealthObservation = false;
     _faceCollection = const NativeFaceCollection();
@@ -109,6 +117,7 @@ class WatchObservationController extends ChangeNotifier {
     _pigmentMirror = null;
     _monogramMirror = null;
     _hasPair = false;
+    _sysdiagnose = const WatchSysdiagnoseInventory();
     _changed();
   }
 
@@ -138,7 +147,8 @@ class WatchObservationController extends ChangeNotifier {
             _rawHealthDashboardJson != state.rawHealthDashboardJson ||
             _healthSharing != state.healthSharing ||
             _features != state.features ||
-            _hasPair != state.hasPair;
+            _hasPair != state.hasPair ||
+            _sysdiagnose != state.sysdiagnose;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -162,6 +172,7 @@ class WatchObservationController extends ChangeNotifier {
         _healthSharing = state.healthSharing;
         _features = state.features;
         _hasPair = state.hasPair;
+        _sysdiagnose = state.sysdiagnose;
         _changed();
       }),
     );

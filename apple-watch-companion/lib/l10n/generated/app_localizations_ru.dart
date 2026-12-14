@@ -2385,7 +2385,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get wifiCredentialsHint =>
-      'Введите имя и пароль сети Wi-Fi (WPA2). Bridge сохранит их в зашифрованном виде в Android Keystore и передаст часам при настройке и подключении.';
+      'Введите имя и пароль сети Wi-Fi (WPA2 или WPA3). Bridge сохранит их в зашифрованном виде в Android Keystore и передаст часам при настройке и подключении.';
 
   @override
   String get wifiSsidPlaceholder => 'Имя сети Wi-Fi (SSID)';
@@ -2419,7 +2419,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get wifiInvalidPasswordHint =>
-      'Введите имя сети (1–32 байта) и ASCII-пароль WPA2 (8–63 символа).';
+      'Введите имя сети (1–32 байта) и ASCII-пароль (8–63 символа).';
 
   @override
   String get searchSettings => 'Поиск в Настройках';
@@ -3533,4 +3533,163 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get privacyShowComplicationsLockedFooter =>
       'Если параметр выключен, личные данные в расширениях циферблата скрываются, пока Apple Watch заблокированы.';
+
+  @override
+  String get updateTermsTitle => 'Условия и положения';
+
+  @override
+  String get updateReadTerms => 'Прочитать условия и положения';
+
+  @override
+  String get updateTermsAgree => 'Принять';
+
+  @override
+  String get updateTermsLoadFailed =>
+      'Не удалось загрузить текст соглашения. Обновите статус и попробуйте снова.';
+
+  @override
+  String get pingWatchTitle => 'Найти часы';
+
+  @override
+  String get pingWatchQueued => 'Сигнал отправлен на Apple Watch.';
+
+  @override
+  String get pingWatchFailed => 'Не удалось отправить сигнал на Apple Watch.';
+
+  @override
+  String get restartWatchTitle => 'Перезагрузить Apple Watch';
+
+  @override
+  String get restartWatchConfirmDetail =>
+      'Выполняется обычная перезагрузка Apple Watch без удаления данных. За один сеанс подключения можно отправить только один запрос, и функция недоступна во время редактирования циферблатов.';
+
+  @override
+  String get restartWatchAction => 'Перезагрузить';
+
+  @override
+  String get restartWatchQueued =>
+      'Запрос на перезагрузку отправлен. Apple Watch скоро перезагрузятся.';
+
+  @override
+  String get restartWatchRejected =>
+      'Запрос на перезагрузку отклонён. Завершите редактирование циферблатов или переподключитесь.';
+
+  @override
+  String get restartWatchUnavailable => 'Перезагрузка сейчас недоступна.';
+
+  @override
+  String get sysdiagnoseSectionTitle => 'Системная диагностика часов';
+
+  @override
+  String get sysdiagnoseListArchives => 'Список архивов Sysdiagnose';
+
+  @override
+  String get sysdiagnoseCollect => 'Собрать Sysdiagnose на часах';
+
+  @override
+  String get sysdiagnoseCollectConfirmTitle => 'Собрать Sysdiagnose на часах?';
+
+  @override
+  String get sysdiagnoseCollectConfirmDetail =>
+      'На Apple Watch запустится безопасный сбор системной диагностики. Процесс занимает несколько минут и не удаляет данные.';
+
+  @override
+  String get sysdiagnoseCollectAction => 'Собрать';
+
+  @override
+  String get sysdiagnoseRequestQueued =>
+      'Запрос поставлен в очередь. Ожидание ответа от часов.';
+
+  @override
+  String get sysdiagnoseRequestFailed =>
+      'Не удалось отправить запрос Sysdiagnose.';
+
+  @override
+  String sysdiagnoseArchivesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count архива на Apple Watch',
+      many: '$count архивов на Apple Watch',
+      few: '$count архива на Apple Watch',
+      one: '$count архив на Apple Watch',
+      zero: 'На Apple Watch нет архивов Sysdiagnose',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get clockNewAlarm => 'Новый будильник на часах';
+
+  @override
+  String get clockEditAlarm => 'Изменить будильник';
+
+  @override
+  String get clockAlarmEditAction => 'Изменить';
+
+  @override
+  String get clockAlarmDeleteAction => 'Удалить';
+
+  @override
+  String get clockAlarmSaveAction => 'Сохранить';
+
+  @override
+  String get clockRepeatNever => 'Никогда';
+
+  @override
+  String get clockRepeatEveryDay => 'Каждый день';
+
+  @override
+  String get clockRepeatWeekdays => 'По будням';
+
+  @override
+  String get clockRepeatWeekends => 'По выходным';
+
+  @override
+  String get weekdayMonShort => 'Пн';
+
+  @override
+  String get weekdayTueShort => 'Вт';
+
+  @override
+  String get weekdayWedShort => 'Ср';
+
+  @override
+  String get weekdayThuShort => 'Чт';
+
+  @override
+  String get weekdayFriShort => 'Пт';
+
+  @override
+  String get weekdaySatShort => 'Сб';
+
+  @override
+  String get weekdaySunShort => 'Вс';
+
+  @override
+  String get clockAppUnavailableDirectOk =>
+      'Зеркалирование с будильником телефона требует AOSP Clock. Прямое управление будильниками и таймерами на часах работает сразу.';
+
+  @override
+  String get clockRootRequiredDirectOk =>
+      'Зеркалирование с будильником телефона требует Bridge с root-доступом. Прямое управление будильниками и таймерами на часах работает без root.';
+
+  @override
+  String get wifiSecurityLabel => 'Защита';
+
+  @override
+  String get wifiSecurityWpa2 => 'WPA2';
+
+  @override
+  String get wifiSecurityWpa2Wpa3 => 'WPA2/3';
+
+  @override
+  String get wifiSecurityWpa3 => 'WPA3';
+
+  @override
+  String get wifiHiddenNetwork => 'Скрытая сеть';
+
+  @override
+  String get healthConnectNewPermissionsHint =>
+      'Доступны новые разрешения Health Connect для предоставления.';
 }

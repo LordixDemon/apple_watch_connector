@@ -20,6 +20,7 @@ typedef _IosListTileFitKey = ({
 class IosListTile extends StatefulWidget {
   final String title;
   final String? subtitle;
+  final Color? subtitleColor;
   final Widget? leading;
   final IconData? icon;
   final Color? iconColor;
@@ -39,6 +40,7 @@ class IosListTile extends StatefulWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.subtitleColor,
     this.leading,
     this.icon,
     this.iconColor = CupertinoColors.white,
@@ -225,8 +227,8 @@ class _IosListTileState extends State<IosListTile> {
           const SizedBox(height: 2),
           Text(
             widget.subtitle!,
-            style: const TextStyle(
-              color: IosColors.secondaryLabel,
+            style: TextStyle(
+              color: widget.subtitleColor ?? IosColors.secondaryLabel,
               fontSize: 13,
               letterSpacing: -0.08,
               height: 1.3,
