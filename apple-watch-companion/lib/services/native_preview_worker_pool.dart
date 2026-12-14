@@ -366,10 +366,11 @@ final class _PixelWorker {
 
   Future<SendPort> _ensureStarted() {
     if (_ready != null) return _ready!;
-    final completer = Completer<SendPort>();
+    // Create the shared readiness completer and run port setup/idle timers in
+    // Zone.root so widget tests running inside FakeAsync never trap `_ready`
+    // in a dead test zone or observe background isolate timers as pending UI timers.
+    final completer = Zone.root.run(Completer<SendPort>.new);
     _ready = completer.future;
-    // Run port setup and idle timer in Zone.root so widget tests running inside
-    // FakeAsync never see background isolate lifecycle timers as pending UI timers.
     Zone.root.run(() async {
       try {
         final receive = ReceivePort();
@@ -585,7 +586,7 @@ final class _ShardWorker {
 
   Future<SendPort> _ensureStarted() {
     if (_ready != null) return _ready!;
-    final completer = Completer<SendPort>();
+    final completer = Zone.root.run(Completer<SendPort>.new);
     _ready = completer.future;
     Zone.root.run(() async {
       try {

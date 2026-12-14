@@ -1,0 +1,13 @@
+tags:
+  unit:
+  widget:
+  assets:
+  slow:
+    timeout: 4x
+
+presets:
+  fast:
+    exclude_tags: "slow"
+  ci-unit:
+    include_tags: "unit"
+    exclude_tags: "slow || assets"
