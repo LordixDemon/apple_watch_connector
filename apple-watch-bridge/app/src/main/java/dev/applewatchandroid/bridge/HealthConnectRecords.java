@@ -4,6 +4,7 @@ import android.annotation.TargetApi;
 import android.health.connect.datatypes.ActiveCaloriesBurnedRecord;
 import android.health.connect.datatypes.BasalBodyTemperatureRecord;
 import android.health.connect.datatypes.BloodGlucoseRecord;
+import android.health.connect.datatypes.BloodPressureRecord;
 import android.health.connect.datatypes.BodyFatRecord;
 import android.health.connect.datatypes.BodyTemperatureMeasurementLocation;
 import android.health.connect.datatypes.BodyTemperatureRecord;
@@ -19,6 +20,7 @@ import android.health.connect.datatypes.HeightRecord;
 import android.health.connect.datatypes.HydrationRecord;
 import android.health.connect.datatypes.LeanBodyMassRecord;
 import android.health.connect.datatypes.MealType;
+import android.health.connect.datatypes.MenstruationFlowRecord;
 import android.health.connect.datatypes.Metadata;
 import android.health.connect.datatypes.OxygenSaturationRecord;
 import android.health.connect.datatypes.PowerRecord;
@@ -37,6 +39,7 @@ import android.health.connect.datatypes.units.Length;
 import android.health.connect.datatypes.units.Mass;
 import android.health.connect.datatypes.units.Percentage;
 import android.health.connect.datatypes.units.Power;
+import android.health.connect.datatypes.units.Pressure;
 import android.health.connect.datatypes.units.Temperature;
 import android.health.connect.datatypes.units.Velocity;
 import android.health.connect.datatypes.units.Volume;
@@ -300,6 +303,52 @@ final class HealthConnectRecords {
         double fallback = sample.value();
         if (!Double.isFinite(fallback) || fallback < minInclusive || fallback > maxInclusive) return List.of();
         return List.of(new HealthSampleProjection.SeriesPoint(sample.end(), fallback));
+    }
+
+    static void validateBloodPressure(HealthSampleProjection.BloodPressure bp) {
+        if (bp == null || bp.end() < bp.start()) {
+            throw new IllegalArgumentException("Invalid blood pressure interval");
+        }
+        requireClosedRange(bp.systolic(), 20.0, 300.0, "Blood pressure systolic");
+        requireClosedRange(bp.diastolic(), 10.0, 200.0, "Blood pressure diastolic");
+        if (bp.systolic() <= bp.diastolic()) {
+            throw new IllegalArgumentException("Blood pressure systolic must exceed diastolic");
+        }
+    }
+
+    static Record bloodPressure(String id, long version, HealthSampleProjection.BloodPressure bp) {
+        validateBloodPressure(bp);
+        var metadata = watchMetadata(id, version, false);
+        return new BloodPressureRecord.Builder(
+                metadata,
+                at(bp.end()),
+                BloodPressureRecord.BloodPressureMeasurementLocation.BLOOD_PRESSURE_MEASUREMENT_LOCATION_UNKNOWN,
+                Pressure.fromMillimetersOfMercury(bp.systolic()),
+                Pressure.fromMillimetersOfMercury(bp.diastolic()),
+                BloodPressureRecord.BodyPosition.BODY_POSITION_UNKNOWN)
+                .clearZoneOffset().build();
+    }
+
+    static void validateMenstruationFlow(HealthSessionProjection.MenstruationFlow flow) {
+        if (flow == null
+                || flow.flow() < HealthSessionProjection.FLOW_UNKNOWN
+                || flow.flow() > HealthSessionProjection.FLOW_HEAVY) {
+            throw new IllegalArgumentException("Unmapped menstruation flow");
+        }
+    }
+
+    static Record menstruationFlow(String id, long version, HealthSessionProjection.MenstruationFlow flow) {
+        validateMenstruationFlow(flow);
+        var metadata = watchMetadata(id, version, false);
+        int hcFlow = switch (flow.flow()) {
+            case HealthSessionProjection.FLOW_UNKNOWN -> MenstruationFlowRecord.MenstruationFlowType.FLOW_UNKNOWN;
+            case HealthSessionProjection.FLOW_LIGHT -> MenstruationFlowRecord.MenstruationFlowType.FLOW_LIGHT;
+            case HealthSessionProjection.FLOW_MEDIUM -> MenstruationFlowRecord.MenstruationFlowType.FLOW_MEDIUM;
+            case HealthSessionProjection.FLOW_HEAVY -> MenstruationFlowRecord.MenstruationFlowType.FLOW_HEAVY;
+            default -> throw new IllegalArgumentException("Unmapped menstruation flow");
+        };
+        return new MenstruationFlowRecord.Builder(metadata, at(flow.time()), hcFlow)
+                .clearZoneOffset().build();
     }
 
     static Record sleep(String id, long version, HealthSessionProjection.Sleep sleep) {

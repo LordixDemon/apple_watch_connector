@@ -31,6 +31,8 @@ final class BridgeWifiCredentialStore {
     private static final String FILE_NAME = "wifi-credential.v1.aesgcm";
     private static final String PREFS_NAME = "watch_wifi_meta";
     private static final String PREF_SAVED_SSID = "saved_ssid";
+    private static final String PREF_SAVED_SECURITY = "saved_security";
+    private static final String PREF_SAVED_HIDDEN = "saved_hidden";
     private static final byte[] CONTAINER_MAGIC = "AWWF1".getBytes(StandardCharsets.US_ASCII);
     private static final int MAX_CONTAINER_LENGTH = 1024;
     private static final Object LOCK = new Object();
@@ -38,6 +40,16 @@ final class BridgeWifiCredentialStore {
     private BridgeWifiCredentialStore() { }
 
     static void save(Context context, String ssid, String password) throws Exception {
+        save(context, ssid, password, WifiNetworkSyncCodec.SecurityMode.WPA2_PSK, false);
+    }
+
+    static void save(
+            Context context,
+            String ssid,
+            String password,
+            WifiNetworkSyncCodec.SecurityMode security,
+            boolean hidden) throws Exception {
+        if (security == null) throw new IllegalArgumentException("Missing Wi-Fi security mode");
         Context app = context.getApplicationContext();
         byte[] plaintext = null;
         byte[] ciphertext = null;
@@ -46,7 +58,7 @@ final class BridgeWifiCredentialStore {
         byte[] verified = null;
         synchronized (LOCK) {
             try {
-                plaintext = WifiCredentialEnvelope.encode(ssid, password);
+                plaintext = WifiCredentialEnvelope.encode(ssid, password, security, hidden);
                 SecretKey key = getOrCreateKey();
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -73,6 +85,8 @@ final class BridgeWifiCredentialStore {
                 app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .edit()
                         .putString(PREF_SAVED_SSID, ssid)
+                        .putString(PREF_SAVED_SECURITY, security.name())
+                        .putBoolean(PREF_SAVED_HIDDEN, hidden)
                         .commit();
             } finally {
                 wipe(plaintext);
@@ -92,6 +106,8 @@ final class BridgeWifiCredentialStore {
             app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .remove(PREF_SAVED_SSID)
+                    .remove(PREF_SAVED_SECURITY)
+                    .remove(PREF_SAVED_HIDDEN)
                     .commit();
         }
     }
@@ -118,6 +134,31 @@ final class BridgeWifiCredentialStore {
             String ssid = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .getString(PREF_SAVED_SSID, "");
             return ssid == null ? "" : ssid;
+        }
+    }
+
+    static String savedSecurity(Context context) {
+        Context app = context.getApplicationContext();
+        synchronized (LOCK) {
+            File file = new File(app.getFilesDir(), FILE_NAME);
+            if (!file.isFile()) return WifiNetworkSyncCodec.SecurityMode.WPA2_PSK.name();
+            String security = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(PREF_SAVED_SECURITY, WifiNetworkSyncCodec.SecurityMode.WPA2_PSK.name());
+            try {
+                return WifiNetworkSyncCodec.SecurityMode.fromName(security).name();
+            } catch (IllegalArgumentException invalid) {
+                return WifiNetworkSyncCodec.SecurityMode.WPA2_PSK.name();
+            }
+        }
+    }
+
+    static boolean savedHidden(Context context) {
+        Context app = context.getApplicationContext();
+        synchronized (LOCK) {
+            File file = new File(app.getFilesDir(), FILE_NAME);
+            if (!file.isFile()) return false;
+            return app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(PREF_SAVED_HIDDEN, false);
         }
     }
 

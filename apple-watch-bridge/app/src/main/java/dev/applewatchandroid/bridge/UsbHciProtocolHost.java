@@ -89,6 +89,7 @@ final class UsbHciProtocolHost extends ProtocolHost {
                 throw new HostException(invalid.getMessage());
             }
             NativeFacePackageAccess.installPlatformPreparer(AndroidNativeFacePackageAccess::prepare);
+            SoftwareUpdateSession.installTermsFilePreparer(AndroidNativeFacePackageAccess::prepareFile);
             setStrategyPolicy(invocation.strategyPolicy);
             if (invocation.strategyPolicy.includesExperimental()) {
                 log("[EXPERIMENTAL] Pairing strategies enabled via CLI: strategies="

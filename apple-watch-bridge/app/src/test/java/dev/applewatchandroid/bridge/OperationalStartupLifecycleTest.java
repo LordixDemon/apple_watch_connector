@@ -6,8 +6,13 @@ import org.junit.Test;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -95,5 +100,53 @@ public final class OperationalStartupLifecycleTest {
         assertTrue("A different pair is never rate-limited by the previous one",
                 gate.due("device-about", "pair-b",
                         2_000 + ReconnectSyncGate.DEVICE_ABOUT_INTERVAL_MS, ReconnectSyncGate.DEVICE_ABOUT_INTERVAL_MS));
+    }
+
+    @Test
+    public void readSoftwareUpdateTermsEnforcesTargetBuildSymlinkAndSizeGuards() throws Exception {
+        String pair = "11111111-2222-4333-8444-555555555555";
+        UUID epoch = UUID.fromString("22222222-3333-4444-8555-666666666666");
+        String observedJson = "{\"pairId\":\"" + pair + "\",\"epoch\":\"" + epoch
+                + "\",\"targetBuild\":\"24R365\",\"termsAvailable\":true}";
+        Path tempDir = Files.createTempDirectory("bridge-ota-terms");
+        Path outside = Files.createTempFile("outside-terms", ".txt");
+        try {
+            // Missing file -> null (UNAVAILABLE)
+            assertNull(CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "24R365", observedJson, pair, epoch));
+
+            // Valid file -> exact UTF-8 bytes
+            byte[] expected = "Apple Watch Software License Agreement".getBytes(StandardCharsets.UTF_8);
+            Path termsFile = tempDir.resolve("watch-update-terms-24R365.txt");
+            Files.write(termsFile, expected);
+            assertArrayEquals(expected, CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "24R365", observedJson, pair, epoch));
+
+            // Mismatched targetBuild / pair / epoch / invalid build regex -> REJECTED (IllegalArgumentException)
+            assertThrows(IllegalArgumentException.class, () -> CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "24R366", observedJson, pair, epoch));
+            assertThrows(IllegalArgumentException.class, () -> CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "../24R365", observedJson, pair, epoch));
+            assertThrows(IllegalArgumentException.class, () -> CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "24R365", observedJson, "99999999-2222-4333-8444-555555555555", epoch));
+            assertThrows(IllegalArgumentException.class, () -> CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "24R365", observedJson, pair, UUID.randomUUID()));
+
+            // Oversized (> 256 KB) -> REJECTED
+            Files.write(termsFile, new byte[SoftwareUpdateCodec.MAX_TERMS_BYTES + 1]);
+            assertThrows(IllegalArgumentException.class, () -> CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "24R365", observedJson, pair, epoch));
+
+            // Symlink -> REJECTED
+            Files.delete(termsFile);
+            Files.write(outside, expected);
+            Files.createSymbolicLink(termsFile, outside);
+            assertThrows(IllegalArgumentException.class, () -> CompanionBridgeService.readSoftwareUpdateTermsFile(
+                    tempDir, "24R365", observedJson, pair, epoch));
+        } finally {
+            Files.deleteIfExists(tempDir.resolve("watch-update-terms-24R365.txt"));
+            Files.deleteIfExists(outside);
+            Files.deleteIfExists(tempDir);
+        }
     }
 }

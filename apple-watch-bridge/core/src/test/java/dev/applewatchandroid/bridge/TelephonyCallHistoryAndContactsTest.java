@@ -261,4 +261,60 @@ public final class TelephonyCallHistoryAndContactsTest {
                 IllegalArgumentException.class, () -> NativeAddressBookSyncCodec.contact(ID, VCARD, -1, 1));
         assertThrows(IllegalArgumentException.class, () -> NativeAddressBookSyncCodec.contactIdentifier(""));
     }
+
+    @Test
+    public void injectJpegPhotoFoldsLinesForVCard30And21AndFailsOpenWhenInvalidOrOversized() {
+        byte[] jpeg = new byte[120];
+        jpeg[0] = (byte) 0xFF;
+        jpeg[1] = (byte) 0xD8;
+        jpeg[2] = (byte) 0xFF;
+        for (int i = 3; i < jpeg.length - 2; i++) jpeg[i] = (byte) (i * 31);
+        jpeg[jpeg.length - 2] = (byte) 0xFF;
+        jpeg[jpeg.length - 1] = (byte) 0xD9;
+
+        // vCard 3.0 -> PHOTO;ENCODING=b;TYPE=JPEG:, RFC-folded <= 75 chars, before END:VCARD
+        byte[] v3 = NativeAddressBookSyncCodec.injectJpegPhoto(VCARD, jpeg);
+        String v3Text = new String(v3, StandardCharsets.UTF_8);
+        assertTrue(v3Text.contains("PHOTO;ENCODING=b;TYPE=JPEG:"));
+        assertTrue(v3Text.indexOf("PHOTO;ENCODING=b;TYPE=JPEG:") < v3Text.lastIndexOf("END:VCARD"));
+        assertTrue(v3Text.endsWith("END:VCARD\r\n"));
+        for (String line : v3Text.split("\r\n")) {
+            assertTrue("Folded vCard 3.0 line exceeded 75 chars: " + line.length(), line.length() <= 75);
+        }
+        // Round-trips cleanly into an upsert change & batch within 96 KB cap
+        byte[] change = NativeAddressBookSyncCodec.upsert(ID, v3, 1, 1793740000000L, false);
+        byte[] header = ClockFaceSyncHeaderCodec.header(ID, ID, 1, 1793740000000L, Map.of(ID, 1L));
+        NativeAddressBookSyncCodec.validateRequest(
+                NativeAddressBookSyncCodec.batch(header, "P2026-11-03T21:30:00.000", 0, List.of(change)));
+
+        // vCard 2.1 -> PHOTO;ENCODING=BASE64;JPEG:
+        byte[] vcard21 = "BEGIN:VCARD\nVERSION:2.1\nFN:Fixture 21\nEND:VCARD\n".getBytes(StandardCharsets.UTF_8);
+        byte[] v21 = NativeAddressBookSyncCodec.injectJpegPhoto(vcard21, jpeg);
+        String v21Text = new String(v21, StandardCharsets.UTF_8);
+        assertTrue(v21Text.contains("PHOTO;ENCODING=BASE64;JPEG:"));
+        assertTrue(v21Text.indexOf("PHOTO;ENCODING=BASE64;JPEG:") < v21Text.lastIndexOf("END:VCARD"));
+        for (String line : v21Text.split("\n")) {
+            assertTrue("Folded vCard 2.1 line exceeded 75 chars: " + line.length(), line.length() <= 75);
+        }
+
+        // Already containing PHOTO -> fails open (unchanged)
+        assertArrayEquals(v3, NativeAddressBookSyncCodec.injectJpegPhoto(v3, jpeg));
+
+        // Null / empty / non-JPEG SOI / oversized JPEG (>16 KB) -> fails open (original vCard returned)
+        assertArrayEquals(VCARD, NativeAddressBookSyncCodec.injectJpegPhoto(VCARD, null));
+        assertArrayEquals(VCARD, NativeAddressBookSyncCodec.injectJpegPhoto(VCARD, new byte[0]));
+        assertArrayEquals(VCARD, NativeAddressBookSyncCodec.injectJpegPhoto(VCARD, new byte[]{(byte) 0x89, 'P', 'N', 'G'}));
+        byte[] hugeJpeg = new byte[NativeAddressBookSyncCodec.MAX_PHOTO_JPEG_BYTES + 1];
+        hugeJpeg[0] = (byte) 0xFF;
+        hugeJpeg[1] = (byte) 0xD8;
+        assertArrayEquals(VCARD, NativeAddressBookSyncCodec.injectJpegPhoto(VCARD, hugeJpeg));
+
+        // Total vCard + photo exceeding 64 KB -> fails open (original vCard returned)
+        byte[] bigVcard = ("BEGIN:VCARD\r\nVERSION:3.0\r\nNOTE:" + "A".repeat(60_000) + "\r\nEND:VCARD\r\n")
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] mediumJpeg = new byte[8 * 1024];
+        mediumJpeg[0] = (byte) 0xFF;
+        mediumJpeg[1] = (byte) 0xD8;
+        assertArrayEquals(bigVcard, NativeAddressBookSyncCodec.injectJpegPhoto(bigVcard, mediumJpeg));
+    }
 }

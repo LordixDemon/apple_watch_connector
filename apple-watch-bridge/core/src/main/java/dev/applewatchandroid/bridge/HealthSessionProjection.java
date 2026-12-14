@@ -33,11 +33,21 @@ final class HealthSessionProjection {
         @Override public String toString() { return "Watch mindfulness session (values withheld)"; }
     }
 
+    static final int FLOW_UNKNOWN = 0;
+    static final int FLOW_LIGHT = 1;
+    static final int FLOW_MEDIUM = 2;
+    static final int FLOW_HEAVY = 3;
+
+    record MenstruationFlow(UUID id, long time, int flow) {
+        @Override public String toString() { return "Watch menstruation flow (values withheld)"; }
+    }
+
     private final String build;
     private final long now;
     private final Map<UUID, Workout> workouts = new HashMap<>();
     private final Map<UUID, Stage> stages = new HashMap<>();
     private final Map<UUID, Mindfulness> mindfulness = new HashMap<>();
+    private final Map<UUID, MenstruationFlow> menstruationFlows = new HashMap<>();
     private final Set<UUID> seen = new HashSet<>();
 
     HealthSessionProjection(String build, long now) {
@@ -54,13 +64,23 @@ final class HealthSessionProjection {
             workouts.remove(id);
             stages.remove(id);
             mindfulness.remove(id);
+            menstruationFlows.remove(id);
             return;
         }
         var definition = record.definition(build);
         if (definition == null) return;
         long start = HealthSampleProjection.unixMillis(header.startReferenceSeconds());
         long end = HealthSampleProjection.unixMillis(header.endReferenceSeconds());
-        if (start < 978307200000L || end <= start || end > now + 300_000) return;
+        if (start < 978307200000L || end < start || end > now + 300_000) return;
+        if ("HKCategoryTypeIdentifierMenstrualFlow".equals(definition.identifier())) {
+            // Apple HKCategoryValueVaginalBleeding: 1=unspecified, 2=light, 3=medium, 4=heavy; 5=none is strictly skipped.
+            Long value = record.categoryValue();
+            if (value != null && value >= 1L && value <= 4L) {
+                menstruationFlows.put(id, new MenstruationFlow(id, start, (int) (value - 1L)));
+            }
+            return;
+        }
+        if (end <= start) return;
         if ("WORKOUT".equals(kind)) {
             var workout = record.workoutSummary();
             if (workout == null || workout.activityType() == null) return;
@@ -80,6 +100,12 @@ final class HealthSessionProjection {
     List<Mindfulness> mindfulness() {
         var ordered = new ArrayList<>(mindfulness.values());
         ordered.sort(Comparator.comparingLong(Mindfulness::end).thenComparing(Mindfulness::id));
+        return List.copyOf(ordered);
+    }
+
+    List<MenstruationFlow> menstruationFlows() {
+        var ordered = new ArrayList<>(menstruationFlows.values());
+        ordered.sort(Comparator.comparingLong(MenstruationFlow::time).thenComparing(MenstruationFlow::id));
         return List.copyOf(ordered);
     }
 

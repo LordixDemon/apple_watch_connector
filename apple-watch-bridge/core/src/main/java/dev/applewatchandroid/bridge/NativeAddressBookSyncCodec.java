@@ -11,6 +11,8 @@ final class NativeAddressBookSyncCodec {
     static final String TOPIC = "com.apple.private.alloy.addressbooksync";
     static final int MAX_VCARD_BYTES = 256 * 1024;
     static final int MAX_BATCH_BYTES = 96 * 1024;
+    static final int MAX_PHOTO_JPEG_BYTES = 16 * 1024;
+    static final int MAX_VCARD_WITH_PHOTO_BYTES = 64 * 1024;
     static final String COMMAND = "CONTACTS_SYNC_V1:";
 
     private NativeAddressBookSyncCodec() { }
@@ -130,6 +132,112 @@ final class NativeAddressBookSyncCodec {
         try {
             return new PhoneSyncProtobuf().data(1, datedWrapper).number(5, sequence).bytes();
         } finally { Arrays.fill(wrapper, (byte) 0); Arrays.fill(datedWrapper, (byte) 0); }
+    }
+
+    /**
+     * Injects a bounded JPEG contact photo into a vCard 2.1 or 3.0 payload right before the final
+     * {@code END:VCARD}, RFC-folded at 75 characters. Fails open (returns {@code vcard} unchanged)
+     * when inputs are missing, invalid, non-JPEG, already have a photo, or would exceed 64 KB.
+     */
+    static byte[] injectJpegPhoto(byte[] vcard, byte[] jpeg) {
+        if (vcard == null || vcard.length == 0 || vcard.length > MAX_VCARD_WITH_PHOTO_BYTES
+                || jpeg == null || jpeg.length < 2 || jpeg.length > MAX_PHOTO_JPEG_BYTES
+                || (jpeg[0] & 0xFF) != 0xFF || (jpeg[1] & 0xFF) != 0xD8) {
+            return vcard;
+        }
+        boolean hasCrlf = false;
+        boolean v3 = false;
+        boolean v21 = false;
+        int lastEndOffset = -1;
+        int lineStart = 0;
+        while (lineStart < vcard.length) {
+            int lineEnd = lineStart;
+            while (lineEnd < vcard.length && vcard[lineEnd] != '\n') lineEnd++;
+            int contentEnd = lineEnd;
+            if (contentEnd > lineStart && vcard[contentEnd - 1] == '\r') {
+                hasCrlf = true;
+                contentEnd--;
+            }
+            int trimmedEnd = contentEnd;
+            while (trimmedEnd > lineStart && (vcard[trimmedEnd - 1] == ' ' || vcard[trimmedEnd - 1] == '\t')) {
+                trimmedEnd--;
+            }
+            if (asciiEqualsIgnoreCase(vcard, lineStart, trimmedEnd, "VERSION:3.0")) {
+                v3 = true;
+            } else if (asciiEqualsIgnoreCase(vcard, lineStart, trimmedEnd, "VERSION:2.1")) {
+                v21 = true;
+            } else if (asciiStartsWithIgnoreCase(vcard, lineStart, contentEnd, "PHOTO:")
+                    || asciiStartsWithIgnoreCase(vcard, lineStart, contentEnd, "PHOTO;")) {
+                return vcard;
+            } else if (asciiEqualsIgnoreCase(vcard, lineStart, trimmedEnd, "END:VCARD")) {
+                lastEndOffset = lineStart;
+            }
+            lineStart = lineEnd < vcard.length ? lineEnd + 1 : vcard.length;
+        }
+        if (lastEndOffset < 0 || (!v3 && !v21)) {
+            return vcard;
+        }
+        byte[] header = (v3 ? "PHOTO;ENCODING=b;TYPE=JPEG:" : "PHOTO;ENCODING=BASE64;JPEG:")
+                .getBytes(StandardCharsets.US_ASCII);
+        byte[] sep = (hasCrlf ? "\r\n" : "\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] b64 = java.util.Base64.getEncoder().encode(jpeg);
+        try {
+            int firstTake = Math.min(b64.length, 75 - header.length);
+            int remaining = b64.length - firstTake;
+            int contLines = (remaining + 73) / 74;
+            int prefixBreak = (lastEndOffset > 0 && vcard[lastEndOffset - 1] != '\n') ? sep.length : 0;
+            int photoLen = prefixBreak + header.length + firstTake + remaining + contLines * (sep.length + 1) + sep.length;
+            if (vcard.length + photoLen > MAX_VCARD_WITH_PHOTO_BYTES) {
+                return vcard;
+            }
+            byte[] out = new byte[vcard.length + photoLen];
+            int pos = 0;
+            System.arraycopy(vcard, 0, out, pos, lastEndOffset);
+            pos += lastEndOffset;
+            if (prefixBreak > 0) {
+                System.arraycopy(sep, 0, out, pos, sep.length);
+                pos += sep.length;
+            }
+            System.arraycopy(header, 0, out, pos, header.length);
+            pos += header.length;
+            System.arraycopy(b64, 0, out, pos, firstTake);
+            pos += firstTake;
+            int b64Pos = firstTake;
+            while (b64Pos < b64.length) {
+                System.arraycopy(sep, 0, out, pos, sep.length);
+                pos += sep.length;
+                out[pos++] = ' ';
+                int chunk = Math.min(74, b64.length - b64Pos);
+                System.arraycopy(b64, b64Pos, out, pos, chunk);
+                pos += chunk;
+                b64Pos += chunk;
+            }
+            System.arraycopy(sep, 0, out, pos, sep.length);
+            pos += sep.length;
+            System.arraycopy(vcard, lastEndOffset, out, pos, vcard.length - lastEndOffset);
+            return out;
+        } finally {
+            Arrays.fill(b64, (byte) 0);
+        }
+    }
+
+    private static boolean asciiEqualsIgnoreCase(byte[] data, int start, int end, String literal) {
+        int len = literal.length();
+        if (end - start != len) return false;
+        for (int i = 0; i < len; i++) {
+            int b = data[start + i] & 0xFF;
+            char expected = literal.charAt(i);
+            if (b >= 'a' && b <= 'z') b -= 32;
+            char upper = (expected >= 'a' && expected <= 'z') ? (char) (expected - 32) : expected;
+            if (b != upper) return false;
+        }
+        return true;
+    }
+
+    private static boolean asciiStartsWithIgnoreCase(byte[] data, int start, int end, String prefix) {
+        int len = prefix.length();
+        if (end - start < len) return false;
+        return asciiEqualsIgnoreCase(data, start, start + len, prefix);
     }
 
     private static IllegalArgumentException invalid() {

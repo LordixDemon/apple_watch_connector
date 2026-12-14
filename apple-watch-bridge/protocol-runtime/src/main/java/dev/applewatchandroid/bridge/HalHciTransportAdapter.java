@@ -37,6 +37,13 @@ import java.util.concurrent.TimeoutException;
 final class HalHciTransportAdapter implements HciTransport {
     private final HalTransportSession session;
 
+    static boolean isSupportedLegacyNssRequest(ProtocolHost.OutboundAppMessage msg) {
+        return msg != null
+                && !msg.dataFrame
+                && NanoSystemSettingsDiagnostics.TOPIC.equals(msg.topic)
+                && msg.protobufType == NanoSystemSettingsDiagnostics.ABOUT_REQUEST;
+    }
+
     HalHciTransportAdapter(HalTransportSession session) {
         this.session = session;
     }
@@ -627,7 +634,7 @@ final class HalHciTransportAdapter implements HciTransport {
                                     messageUuid,
                                     preparedUpdate);
                         }
-                        if (!msg.dataFrame && NanoSystemSettingsDiagnostics.TOPIC.equals(msg.topic)) {
+                        if (isSupportedLegacyNssRequest(msg)) {
                             String messageUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
                             if (msg.request != null) {
                                 ProtocolHost.OPERATIONAL_REQUESTS.idsQueued(
@@ -700,7 +707,7 @@ final class HalHciTransportAdapter implements HciTransport {
                             ProtocolHost.OPERATIONAL_REQUESTS.failed(msg.request);
                         }
                         ProtocolHost.log("[EXPERIMENTAL LEGACY] Operational command topic="
-                                + msg.topic + " is not supported on legacy IDSBTLink; ignored.");
+                                + msg.topic + " pbType=" + msg.protobufType + " is not supported on legacy IDSBTLink; ignored.");
                     } catch (Exception err) {
                         if (msg.health != null) {
                             ProtocolHost.publishHealthSendStatus(msg.health, BridgeCommandCodec.Stage.FAILED);

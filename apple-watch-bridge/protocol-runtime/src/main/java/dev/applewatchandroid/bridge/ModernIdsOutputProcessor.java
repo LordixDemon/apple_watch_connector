@@ -192,9 +192,18 @@ final class ModernIdsOutputProcessor {
                                     + "; content logged=false; setup state unchanged.");
                             SysdiagnoseArchiveInventory.Observation result = runner.sysdiagnoseInventory.receive(
                                     event.protobufType, diagnosticPayload, BridgePaths.temporary());
-                            if (result != null && result.correlation != null) {
-                                OPERATIONAL_REQUESTS.diagnosticInventoryResponse(
-                                        UUID.fromString(result.correlation), BridgeClock.elapsedRealtime());
+                            if (result != null) {
+                                if (result.correlation != null) {
+                                    OPERATIONAL_REQUESTS.diagnosticInventoryResponse(
+                                            UUID.fromString(result.correlation), BridgeClock.elapsedRealtime());
+                                }
+                                System.out.println(SysdiagnoseArchiveInventory.IPC_PREFIX
+                                        + SysdiagnoseArchiveInventory.encodeIpcJson(
+                                                System.currentTimeMillis(),
+                                                result.correlated,
+                                                result.entries,
+                                                result.archives));
+                                System.out.flush();
                             }
                             log("SYSDIAGNOSE INVENTORY RX: type=" + event.protobufType
                                     + " response=" + event.response + " accepted=" + (result != null)

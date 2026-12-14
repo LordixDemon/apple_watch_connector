@@ -281,8 +281,125 @@ public final class WifiSyncAndCredentialsTest {
     }
 
     @Test
-    public void hiddenRefused() {
-        refused(CONFIG.replace("value=\"false\"", "value=\"true\""), STATUS, SCAN);
+    public void hiddenBroadcastAndWpa3SaeAndTransitionNetworksEncodeVerifiedRsnAndUserDirected() {
+        // Hidden WPA2-PSK sets UserDirected=true
+        var hiddenNetwork = AndroidWifiNetwork.select(
+                xml(CONFIG.replace("value=\"false\"", "value=\"true\"")), STATUS, SCAN);
+        assertTrue(hiddenNetwork.hidden());
+        assertEquals(WifiNetworkSyncCodec.SecurityMode.WPA2_PSK, hiddenNetwork.security());
+        var hiddenAdd = (Map<?, ?>) ((Map<?, ?>) unpack(hiddenNetwork.archive()).get("V2")).get("ADD");
+        assertEquals(true, hiddenAdd.get("UserDirected"));
+        assertEquals(List.of(2L), ((Map<?, ?>) hiddenAdd.get("RSN_IE")).get("IE_KEY_RSN_AUTHSELS"));
+        assertEquals(0L, ((Map<?, ?>) hiddenAdd.get("RSN_IE")).get("IE_KEY_RSN_CAPS"));
+
+        // Missing or non-boolean HiddenSSID is still refused
+        refused(CONFIG.replace("<boolean name=\"HiddenSSID\" value=\"false\"/>", ""), STATUS, SCAN);
+        refused(CONFIG.replace("value=\"false\"", "value=\"maybe\""), STATUS, SCAN);
+
+        // WPA3-SAE with AllowedKeyMgmt 0001 (little-endian BitSet bit 8) and 0100
+        String saeStatus = STATUS.replace("Security type: 2,", "Security type: 4,");
+        String saeScan = "  00:11:22:33:44:55 5785 -51 0.0 Test café [RSN-SAE-CCMP-128][ESS]\n";
+        for (String keyHex : List.of("0001", "0100")) {
+            var saeNet = AndroidWifiNetwork.select(xml(CONFIG.replace(">02<", ">" + keyHex + "<")), saeStatus, saeScan);
+            assertEquals(WifiNetworkSyncCodec.SecurityMode.WPA3_SAE, saeNet.security());
+            assertFalse(saeNet.hidden());
+            var saeAdd = (Map<?, ?>) ((Map<?, ?>) unpack(saeNet.archive()).get("V2")).get("ADD");
+            var saeRsn = (Map<?, ?>) saeAdd.get("RSN_IE");
+            assertEquals(List.of(8L), saeRsn.get("IE_KEY_RSN_AUTHSELS"));
+            assertEquals(0xC0L, saeRsn.get("IE_KEY_RSN_CAPS"));
+        }
+
+        // WPA3-SAE via Android 12+ <SecurityParamsList> with empty AllowedKeyMgmt
+        String secParamsSaeConfig = "<WifiConfigStoreData><NetworkList><Network><WifiConfiguration>"
+                + "<string name=\"SSID\">&quot;Test café&quot;</string>"
+                + "<string name=\"PreSharedKey\">&quot;testpass123&quot;</string>"
+                + "<boolean name=\"HiddenSSID\" value=\"true\"/>"
+                + "<byte-array name=\"AllowedKeyMgmt\" num=\"0\"></byte-array>"
+                + "</WifiConfiguration>"
+                + "<SecurityParamsList><SecurityParams>"
+                + "<int name=\"SecurityType\" value=\"4\"/>"
+                + "<boolean name=\"IsEnabled\" value=\"true\"/>"
+                + "</SecurityParams></SecurityParamsList>"
+                + "</Network></NetworkList></WifiConfigStoreData>";
+        var spSaeNet = AndroidWifiNetwork.select(xml(secParamsSaeConfig), saeStatus, saeScan);
+        assertEquals(WifiNetworkSyncCodec.SecurityMode.WPA3_SAE, spSaeNet.security());
+        assertTrue(spSaeNet.hidden());
+
+        // WPA2+WPA3 transition mode (PSK+SAE scan) accepted under either Security type 2 or 4
+        String transitionScan = "  00:11:22:33:44:55 5785 -51 0.0 Test café [WPA2-PSK+SAE-CCMP-128][RSN-PSK+SAE-CCMP-128][ESS]\n";
+        String transitionConfig = "<WifiConfigStoreData><NetworkList><Network><WifiConfiguration>"
+                + "<string name=\"SSID\">&quot;Test café&quot;</string>"
+                + "<string name=\"PreSharedKey\">&quot;testpass123&quot;</string>"
+                + "<boolean name=\"HiddenSSID\" value=\"false\"/>"
+                + "<byte-array name=\"AllowedKeyMgmt\" num=\"1\">02</byte-array>"
+                + "</WifiConfiguration>"
+                + "<SecurityParamsList>"
+                + "<SecurityParams><int name=\"SecurityType\" value=\"2\"/></SecurityParams>"
+                + "<SecurityParams><int name=\"SecurityType\" value=\"4\"/></SecurityParams>"
+                + "</SecurityParamsList>"
+                + "</Network></NetworkList></WifiConfigStoreData>";
+        for (String st : List.of(STATUS, saeStatus)) {
+            var transNet = AndroidWifiNetwork.select(xml(transitionConfig), st, transitionScan);
+            assertEquals(WifiNetworkSyncCodec.SecurityMode.WPA2_WPA3_TRANSITION, transNet.security());
+            var transAdd = (Map<?, ?>) ((Map<?, ?>) unpack(transNet.archive()).get("V2")).get("ADD");
+            var transRsn = (Map<?, ?>) transAdd.get("RSN_IE");
+            assertEquals(List.of(2L, 8L), transRsn.get("IE_KEY_RSN_AUTHSELS"));
+            assertEquals(0x80L, transRsn.get("IE_KEY_RSN_CAPS"));
+        }
+
+        // SSID containing "EAP" substring (e.g. "CheapWifi") is NOT falsely rejected as enterprise
+        String cheapStatus = STATUS.replace("Test café", "CheapWifi");
+        String cheapScan = SCAN.replace("Test café", "CheapWifi");
+        String cheapConfig = CONFIG.replace("Test café", "CheapWifi");
+        assertEquals(WifiNetworkSyncCodec.SecurityMode.WPA2_PSK,
+                AndroidWifiNetwork.select(xml(cheapConfig), cheapStatus, cheapScan).security());
+
+        // Mismatched/ambiguous/unsupported SecurityParamsList & scan suites still fail closed
+        refused(secParamsSaeConfig.replace("value=\"4\"", "value=\"3\""), saeStatus, saeScan);
+        refused(CONFIG, STATUS, SCAN.replace("[WPA2-PSK-CCMP-128][RSN-PSK-CCMP-128]", "[WPA2-EAP-CCMP-128]"));
+        refused(CONFIG, STATUS, SCAN.replace("[WPA2-PSK-CCMP-128][RSN-PSK-CCMP-128]", "[WEP]"));
+        refused(CONFIG, STATUS, SCAN.replace("[WPA2-PSK-CCMP-128][RSN-PSK-CCMP-128]", ""));
+        refused(CONFIG, STATUS, saeScan); // status type 2 vs SAE-only scan
+        refused(CONFIG.replace(">02<", ">0001<"), STATUS, transitionScan); // status type 2 vs SAE-only config
+    }
+
+    @Test
+    public void envelopeV1BackwardCompatibleAndV2RoundTripsAllModesAndHiddenFlag() {
+        // Legacy AWW1 decode defaults to WPA2_PSK + broadcast (hidden=false)
+        byte[] v1 = WifiCredentialEnvelope.encode("LegacyNet", "legacyPass123");
+        assertEquals('A', v1[0]);
+        assertEquals('W', v1[1]);
+        assertEquals('W', v1[2]);
+        assertEquals('1', v1[3]);
+        assertEquals("LegacyNet", WifiCredentialEnvelope.extractSsid(v1));
+        assertEquals(WifiNetworkSyncCodec.SecurityMode.WPA2_PSK, WifiCredentialEnvelope.extractSecurity(v1));
+        assertFalse(WifiCredentialEnvelope.extractHidden(v1));
+        assertArrayEquals(
+                WifiNetworkSyncCodec.addWpa2("LegacyNet", "legacyPass123"),
+                WifiCredentialEnvelope.decodeToArchive(v1));
+
+        // AWW2 round-trips all 3 modes x broadcast/hidden
+        for (WifiNetworkSyncCodec.SecurityMode mode : WifiNetworkSyncCodec.SecurityMode.values()) {
+            for (boolean hidden : new boolean[]{false, true}) {
+                byte[] v2 = WifiCredentialEnvelope.encode("Net-" + mode.name(), "passphrase123", mode, hidden);
+                assertEquals('2', v2[3]);
+                assertEquals("Net-" + mode.name(), WifiCredentialEnvelope.extractSsid(v2));
+                assertEquals(mode, WifiCredentialEnvelope.extractSecurity(v2));
+                assertEquals(hidden, WifiCredentialEnvelope.extractHidden(v2));
+                assertArrayEquals(
+                        WifiNetworkSyncCodec.add("Net-" + mode.name(), "passphrase123", mode, hidden),
+                        WifiCredentialEnvelope.decodeToArchive(v2));
+            }
+        }
+
+        // Invalid AWW2 flags (reserved bits or security ordinal 3) fail closed
+        byte[] badOrdinal = WifiCredentialEnvelope.encode("Net", "passphrase123",
+                WifiNetworkSyncCodec.SecurityMode.WPA2_PSK, false);
+        badOrdinal[4] = 0x03;
+        assertThrows(IllegalArgumentException.class, () -> WifiCredentialEnvelope.decodeToArchive(badOrdinal));
+        badOrdinal[4] = 0x08;
+        assertThrows(IllegalArgumentException.class, () -> WifiCredentialEnvelope.decodeToArchive(badOrdinal));
+        assertThrows(IllegalArgumentException.class, () -> WifiNetworkSyncCodec.SecurityMode.fromName("WEP"));
     }
 
     @Test

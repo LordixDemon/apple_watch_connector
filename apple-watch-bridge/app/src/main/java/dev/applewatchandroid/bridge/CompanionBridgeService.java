@@ -11,7 +11,12 @@ import android.os.Message;
 import android.os.Messenger;
 import android.os.RemoteException;
 import android.util.Base64;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -28,7 +33,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.OnOperationStatusListener, BridgeIpcDispatcher.OnPhoneFindStateListener,
         BridgeIpcDispatcher.OnWatchSettingsListener, BridgeIpcDispatcher.OnClockFacesListener,
         BridgeIpcDispatcher.OnPigmentPreferencesListener, BridgeIpcDispatcher.OnMonogramPreferencesListener,
-        BridgeIpcDispatcher.OnHealthSummaryListener {
+        BridgeIpcDispatcher.OnHealthSummaryListener, BridgeIpcDispatcher.OnWatchDevicePropertiesListener,
+        BridgeIpcDispatcher.OnSysdiagnoseInventoryListener {
     private static final String COMPANION = "dev.applewatchandroid.companion.apple_watch_companion";
     private static final int SUBSCRIBE = 1, GET_STATE = 2, COMMAND = 3;
     private static final int RESPONSE = 101, STATE = 102;
@@ -73,6 +79,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().addPigmentPreferencesListener(this);
         BridgeIpcDispatcher.getInstance().addMonogramPreferencesListener(this);
         BridgeIpcDispatcher.getInstance().addHealthSummaryListener(this);
+        BridgeIpcDispatcher.getInstance().addWatchDevicePropertiesListener(this);
+        BridgeIpcDispatcher.getInstance().addSysdiagnoseInventoryListener(this);
     }
 
     @Override public IBinder onBind(Intent intent) { return endpoint.getBinder(); }
@@ -150,6 +158,10 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 }
                 if ("saveWifiCredentials".equals(method)) {
                     handleSaveWifiCredentials(data, requestId, message.replyTo);
+                    return;
+                }
+                if ("readSoftwareUpdateTerms".equals(method)) {
+                    handleReadSoftwareUpdateTerms(data, requestId, message.replyTo);
                     return;
                 }
                 if ("setHealthConnectExport".equals(method)) {
@@ -253,7 +265,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     }
                     command = WifiNetworkSyncCodec.COMMAND;
                 }
-                else if (java.util.Set.of("querySoftwareUpdate", "checkSoftwareUpdate", "downloadSoftwareUpdate", "installSoftwareUpdate").contains(method)) {
+                else if (java.util.Set.of("querySoftwareUpdate", "checkSoftwareUpdate",
+                        "acceptSoftwareUpdateTerms", "downloadSoftwareUpdate", "installSoftwareUpdate").contains(method)) {
                     String pair = text(data, "pairId", 36);
                     expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
                     if (!pair.equals(OperationalWatchService.currentPairing())
@@ -262,8 +275,35 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     command = switch (method) {
                         case "querySoftwareUpdate" -> SoftwareUpdateSession.QUERY_COMMAND;
                         case "checkSoftwareUpdate" -> SoftwareUpdateSession.SCAN_COMMAND;
-                        case "downloadSoftwareUpdate" -> SoftwareUpdateSession.DOWNLOAD_COMMAND + text(data, "build", 32);
-                        default -> SoftwareUpdateSession.INSTALL_COMMAND + text(data, "build", 32);
+                        case "acceptSoftwareUpdateTerms" -> {
+                            String build = text(data, "build", 32);
+                            if (!SoftwareUpdateSession.validBuild(build)) throw new IllegalArgumentException("Invalid build");
+                            yield SoftwareUpdateSession.TERMS_COMMAND + build;
+                        }
+                        case "downloadSoftwareUpdate" -> {
+                            String build = text(data, "build", 32);
+                            if (!SoftwareUpdateSession.validBuild(build)) throw new IllegalArgumentException("Invalid build");
+                            yield SoftwareUpdateSession.DOWNLOAD_COMMAND + build;
+                        }
+                        default -> {
+                            String build = text(data, "build", 32);
+                            if (!SoftwareUpdateSession.validBuild(build)) throw new IllegalArgumentException("Invalid build");
+                            yield SoftwareUpdateSession.INSTALL_COMMAND + build;
+                        }
+                    };
+                }
+                else if ("rebootWatch".equals(method)
+                        || "listWatchSysdiagnose".equals(method)
+                        || "collectWatchSysdiagnose".equals(method)) {
+                    String pair = text(data, "pairId", 36);
+                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
+                    if (!pair.equals(OperationalWatchService.currentPairing())
+                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch()))
+                        throw new IllegalArgumentException("Watch session changed");
+                    command = switch (method) {
+                        case "rebootWatch" -> NativeWatchReboot.COMMAND;
+                        case "listWatchSysdiagnose" -> SysdiagnoseArchiveInventory.COMMAND;
+                        default -> SysdiagnoseCollection.COMMAND;
                     };
                 }
                 else if ("setActiveFace".equals(method)) {
@@ -761,6 +801,91 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         reply(replyTo, RESPONSE, result);
     }
 
+    private void handleReadSoftwareUpdateTerms(Bundle data, String requestId, Messenger replyTo) {
+        String pair = text(data, "pairId", 36);
+        UUID epoch = UUID.fromString(text(data, "epoch", 36));
+        String build = text(data, "build", 32);
+        if (!SoftwareUpdateSession.validBuild(build)) {
+            throw new IllegalArgumentException("Invalid build");
+        }
+        if (!BridgeIpcDispatcher.getInstance().isConnected()
+                || !pair.equals(OperationalWatchService.currentPairing())
+                || !epoch.equals(OperationalWatchService.readyEpoch())) {
+            throw new IllegalArgumentException("Update session changed");
+        }
+        String observedUpdateJson = CompanionSessionState.snapshot().getString("softwareUpdateJson");
+        byte[] terms = readSoftwareUpdateTermsFile(
+                getFilesDir().toPath(), build, observedUpdateJson, pair, epoch);
+        if (terms == null) {
+            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
+            return;
+        }
+        Bundle result = response(requestId, "OK");
+        result.putByteArray("termsUtf8", terms);
+        reply(replyTo, RESPONSE, result);
+    }
+
+    static byte[] readSoftwareUpdateTermsFile(
+            Path filesDir,
+            String build,
+            String observedUpdateJson,
+            String expectedPair,
+            UUID expectedEpoch) {
+        if (filesDir == null
+                || expectedPair == null
+                || expectedEpoch == null
+                || !SoftwareUpdateSession.validBuild(build)
+                || observedUpdateJson == null
+                || observedUpdateJson.isEmpty()) {
+            throw new IllegalArgumentException("Invalid software update terms context");
+        }
+        Object decoded = BoundedJson.decode(observedUpdateJson.getBytes(StandardCharsets.UTF_8), 8192);
+        if (!(decoded instanceof Map<?, ?> map)
+                || !expectedPair.equals(map.get("pairId"))
+                || !expectedEpoch.toString().equals(map.get("epoch"))
+                || !build.equals(map.get("targetBuild"))) {
+            throw new IllegalArgumentException("Mismatched software update target build");
+        }
+        Path target = filesDir.resolve("watch-update-terms-" + build + ".txt");
+        if (Files.isSymbolicLink(target)) {
+            throw new IllegalArgumentException("Update terms path must not be a symlink");
+        }
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException("Update terms path is not a regular file");
+        }
+        try {
+            Path realDir = filesDir.toRealPath();
+            Path realTarget = target.toRealPath();
+            if (!realDir.equals(realTarget.getParent())) {
+                throw new IllegalArgumentException("Update terms path escapes app files directory");
+            }
+            long size = Files.size(target);
+            if (size <= 0) {
+                return null;
+            }
+            if (size > SoftwareUpdateCodec.MAX_TERMS_BYTES) {
+                throw new IllegalArgumentException("Update terms file exceeds size limit");
+            }
+            byte[] bytes;
+            try (InputStream input = Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS)) {
+                bytes = input.readNBytes(SoftwareUpdateCodec.MAX_TERMS_BYTES + 1);
+            }
+            if (bytes.length == 0) {
+                return null;
+            }
+            if (bytes.length > SoftwareUpdateCodec.MAX_TERMS_BYTES) {
+                Arrays.fill(bytes, (byte) 0);
+                throw new IllegalArgumentException("Update terms file exceeds size limit");
+            }
+            return bytes;
+        } catch (IOException unavailable) {
+            return null;
+        }
+    }
+
     private void handleSaveWifiCredentials(Bundle data, String requestId, Messenger replyTo) {
         try {
             if (Boolean.TRUE.equals(data.get("clear"))) {
@@ -769,7 +894,10 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 publishState();
                 return;
             }
-            storeWifiCredentials(text(data, "ssid", 64), text(data, "password", 128));
+            WifiNetworkSyncCodec.SecurityMode security = WifiNetworkSyncCodec.SecurityMode.fromName(
+                    optionalText(data, "security", 32, WifiNetworkSyncCodec.SecurityMode.WPA2_PSK.name()));
+            boolean hidden = Boolean.TRUE.equals(optionalBooleanArg(data, "hidden"));
+            storeWifiCredentials(text(data, "ssid", 64), text(data, "password", 128), security, hidden);
             reply(replyTo, RESPONSE, response(requestId, "STORED"));
             publishState();
         } finally {
@@ -787,7 +915,10 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             if (ssid == null || ssid.isEmpty() || password == null || password.isEmpty()) {
                 throw new IllegalArgumentException("Both Wi-Fi SSID and password are required");
             }
-            storeWifiCredentials(text(data, "ssid", 64), text(data, "password", 128));
+            WifiNetworkSyncCodec.SecurityMode security = WifiNetworkSyncCodec.SecurityMode.fromName(
+                    optionalText(data, "security", 32, WifiNetworkSyncCodec.SecurityMode.WPA2_PSK.name()));
+            boolean hidden = Boolean.TRUE.equals(optionalBooleanArg(data, "hidden"));
+            storeWifiCredentials(text(data, "ssid", 64), text(data, "password", 128), security, hidden);
             publishState();
             return true;
         } finally {
@@ -795,9 +926,13 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         }
     }
 
-    private void storeWifiCredentials(String ssid, String password) {
+    private void storeWifiCredentials(
+            String ssid,
+            String password,
+            WifiNetworkSyncCodec.SecurityMode security,
+            boolean hidden) {
         try {
-            BridgeWifiCredentialStore.save(this, ssid, password);
+            BridgeWifiCredentialStore.save(this, ssid, password, security, hidden);
         } catch (IllegalArgumentException invalid) {
             throw invalid;
         } catch (Exception failed) {
@@ -839,7 +974,11 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         state.putBoolean("bluetoothPermission", checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
                 == PackageManager.PERMISSION_GRANTED);
         String savedWifiSsid = BridgeWifiCredentialStore.savedSsid(this);
-        if (!savedWifiSsid.isEmpty()) state.putString("savedWifiSsid", savedWifiSsid);
+        if (!savedWifiSsid.isEmpty()) {
+            state.putString("savedWifiSsid", savedWifiSsid);
+            state.putString("wifiSavedSecurity", BridgeWifiCredentialStore.savedSecurity(this));
+            state.putBoolean("wifiSavedHidden", BridgeWifiCredentialStore.savedHidden(this));
+        }
         state.putIntArray("supportedStrategies", new int[]{4, 3, 2, 1});
         state.putLong("observedAt", System.currentTimeMillis());
         String pair = OperationalWatchService.currentPairing();
@@ -976,6 +1115,24 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             optionalLong(state, "purgeableSpaceBytes", about.purgeableBytes());
             optionalLong(state, "userDeletableSpaceBytes", about.userDeletableBytes());
         }
+        WatchHardwareProperties.Properties deviceProps = dispatcher.watchDeviceProperties();
+        if (deviceProps != null && connected) {
+            if (deviceProps.serialNumber() != null && !deviceProps.serialNumber().isEmpty()) {
+                state.putString("serialNumber", deviceProps.serialNumber());
+            }
+            if (deviceProps.bluetoothAddress() != null && !deviceProps.bluetoothAddress().isEmpty()) {
+                state.putString("bluetoothAddress", deviceProps.bluetoothAddress());
+            }
+            if (deviceProps.wifiAddress() != null && !deviceProps.wifiAddress().isEmpty()) {
+                state.putString("wifiAddress", deviceProps.wifiAddress());
+            }
+        }
+        SysdiagnoseArchiveInventory.Snapshot sysdiagnose = dispatcher.sysdiagnoseInventory();
+        if (sysdiagnose != null && connected) {
+            state.putLong("sysdiagnoseObservedAt", sysdiagnose.observedAt());
+            state.putInt("sysdiagnoseEntryCount", sysdiagnose.entryCount());
+            state.putStringArrayList("sysdiagnoseArchives", new ArrayList<>(sysdiagnose.archives()));
+        }
         var faces = dispatcher.clockFaces();
         state.putBoolean("faceCollectionKnown", faces != null && connected);
         if (faces != null && connected) {
@@ -1068,6 +1225,26 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             UUID epoch = UUID.fromString(text(data, "epoch", 36));
             boolean queued = clocks != null && clocks.timerAction(text(data, "pairId", 36), epoch,
                     text(data, "action", 12), data.getString("timerId"), data.getDouble("seconds"), data.getString("label", ""));
+            return response(id, queued ? "QUEUED" : "UNAVAILABLE");
+        }
+        if ("clockAlarmAction".equals(method)) {
+            UUID epoch = UUID.fromString(text(data, "epoch", 36));
+            String pair = text(data, "pairId", 36);
+            String action = text(data, "action", 12);
+            String alarmId = data.getString("alarmId");
+            boolean needsFields = "create".equals(action) || "update".equals(action);
+            int hour = needsFields ? requireIntArg(data, "hour") : data.getInt("hour", 0);
+            int minute = needsFields ? requireIntArg(data, "minute") : data.getInt("minute", 0);
+            int days = needsFields
+                    ? (data.containsKey("days") ? requireIntArg(data, "days") : 0)
+                    : data.getInt("days", 0);
+            boolean enabled = needsFields
+                    ? (data.containsKey("enabled") ? requireBooleanArg(data, "enabled", null) : true)
+                    : data.getBoolean("enabled", true);
+            String label = data.getString("label");
+            if (label == null) label = "";
+            boolean queued = clocks != null && clocks.alarmAction(
+                    pair, epoch, action, alarmId, hour, minute, days, enabled, label);
             return response(id, queued ? "QUEUED" : "UNAVAILABLE");
         }
         return null;
@@ -1276,6 +1453,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     @Override public void onPigmentPreferencesChanged() { publishState(); }
     @Override public void onMonogramPreferencesChanged() { publishState(); }
     @Override public void onHealthSummaryChanged() { publishState(); }
+    @Override public void onWatchDevicePropertiesChanged() { publishState(); }
+    @Override public void onSysdiagnoseInventoryChanged() { publishState(); }
     @Override public void onOperationStatus(BridgeCommandCodec.Status status) {
         main.post(() -> {
             Bundle receipt = response(status.id().toString(), status.stage().name());
@@ -1297,6 +1476,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().removePigmentPreferencesListener(this);
         BridgeIpcDispatcher.getInstance().removeMonogramPreferencesListener(this);
         BridgeIpcDispatcher.getInstance().removeHealthSummaryListener(this);
+        BridgeIpcDispatcher.getInstance().removeWatchDevicePropertiesListener(this);
+        BridgeIpcDispatcher.getInstance().removeSysdiagnoseInventoryListener(this);
         for (IBinder binder : new java.util.ArrayList<>(clients.keySet())) remove(binder);
         main.removeCallbacksAndMessages(null);
         super.onDestroy();

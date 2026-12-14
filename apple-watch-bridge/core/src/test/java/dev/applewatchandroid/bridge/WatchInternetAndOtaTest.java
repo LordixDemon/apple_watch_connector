@@ -682,4 +682,61 @@ public final class WatchInternetAndOtaTest {
                 assertEquals("16U599", snapshot(session).get("targetBuild"));
             }
         }
+
+    @Test public void saveTermsInvokesPluggableFilePreparerAndTermsCommandPreparesAcceptance() throws Exception {
+            byte[] htmlBytes = "<p>Apple Watch Software License Agreement</p>".getBytes(StandardCharsets.UTF_8);
+            List<Object> objects = new ArrayList<>();
+            objects.add("$null");
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("$class", new AppleBinaryPropertyList.Uid(2));
+            root.put("productVersion", new AppleBinaryPropertyList.Uid(3));
+            root.put("productBuildVersion", new AppleBinaryPropertyList.Uid(4));
+            root.put("downloadSize", 1000000L);
+            root.put("TotalRequiredFreeSpace", 2000000L);
+            root.put("userDidAcceptTermsAndConditions", false);
+            root.put("documentation", new AppleBinaryPropertyList.Uid(5));
+            objects.add(root);
+            objects.add(Map.of("$classname", "SUBDescriptor", "$classes", List.of("SUBDescriptor", "NSObject")));
+            objects.add("27.0.1");
+            objects.add("24R365");
+            Map<String, Object> doc = new LinkedHashMap<>();
+            doc.put("$class", new AppleBinaryPropertyList.Uid(6));
+            doc.put("licenseAgreement", new AppleBinaryPropertyList.Uid(7));
+            objects.add(doc);
+            objects.add(Map.of("$classname", "SUBDocumentation", "$classes", List.of("SUBDocumentation", "NSObject")));
+            objects.add(htmlBytes);
+            byte[] descWithTerms = AppleBinaryPropertyList.encode(Map.of(
+                    "$archiver", "NSKeyedArchiver", "$version", 100000L,
+                    "$objects", objects, "$top", Map.of("root", new AppleBinaryPropertyList.Uid(1))));
+
+            List<Path> preparedPaths = new ArrayList<>();
+            SoftwareUpdateSession.installTermsFilePreparer(preparedPaths::add);
+            Path dir = temporary.newFolder().toPath();
+            try (var session = session(dir, "23S303")) {
+                state(session, 3, descWithTerms, NOW);
+                assertEquals(1, preparedPaths.size());
+                assertEquals(dir.resolve("watch-update-terms-24R365.txt"), preparedPaths.get(0));
+                assertTrue(Files.isRegularFile(preparedPaths.get(0)));
+                assertTrue(SoftwareUpdateSession.allows("UPDATE_TERMS:24R365"));
+                assertTrue(SoftwareUpdateSession.validBuild("24R365"));
+                assertFalse(SoftwareUpdateSession.validBuild("../24R365"));
+                Map<?, ?> req = SoftwareUpdateCodec.message(session.prepare("UPDATE_TERMS:24R365", NOW + 1));
+                assertEquals(SoftwareUpdateCodec.TERMS, req.get("MessageType"));
+                assertArrayEquals(descWithTerms, (byte[]) req.get("Descriptor"));
+            } finally {
+                SoftwareUpdateSession.installTermsFilePreparer(ignored -> { });
+            }
+
+            // A failing preparer must never abort receiving an update observation.
+            SoftwareUpdateSession.installTermsFilePreparer(path -> {
+                throw new IllegalStateException("simulated chown failure");
+            });
+            try (var session = session(temporary.newFolder().toPath(), "23S303")) {
+                state(session, 3, descWithTerms, NOW);
+                assertEquals("AVAILABLE", snapshot(session).get("phase"));
+                assertEquals(Boolean.TRUE, snapshot(session).get("termsAvailable"));
+            } finally {
+                SoftwareUpdateSession.installTermsFilePreparer(ignored -> { });
+            }
+        }
 }

@@ -1,5 +1,6 @@
 package dev.applewatchandroid.bridge;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -55,11 +56,20 @@ final class HealthSampleProjection {
         @Override public String toString() { return "Received Health sample (values withheld)"; }
     }
 
+    record BloodPressure(UUID id, UUID systolicId, UUID diastolicId, long start, long end,
+                         double systolic, double diastolic) {
+        @Override public String toString() { return "Watch blood pressure (values withheld)"; }
+    }
+
     private record ExtractedSeries(List<SeriesPoint> points, Double latestValue) { }
+    private record BpWindow(long start, long end) { }
+    private record BpReading(UUID id, long start, long end, Double mmHg) { }
 
     private final String build;
     private final long now;
     private final Map<UUID, Sample> samples = new HashMap<>();
+    private final Map<UUID, BpReading> bpSystolic = new HashMap<>();
+    private final Map<UUID, BpReading> bpDiastolic = new HashMap<>();
     private final Set<UUID> seen = new HashSet<>();
     private final Set<UUID> excluded = new HashSet<>();
 
@@ -76,10 +86,17 @@ final class HealthSampleProjection {
         if (!seen.add(id) || "DELETED".equals(recordKind)) {
             excluded.add(id);
             samples.remove(id);
+            bpSystolic.remove(id);
+            bpDiastolic.remove(id);
             return;
         }
         var definition = record.definition(build);
         if (definition == null) return;
+        if ("HKQuantityTypeIdentifierBloodPressureSystolic".equals(definition.identifier())
+                || "HKQuantityTypeIdentifierBloodPressureDiastolic".equals(definition.identifier())) {
+            addBloodPressureComponent(id, definition, record);
+            return;
+        }
         Kind kind = switch (definition.identifier()) {
             case "HKQuantityTypeIdentifierHeartRate" -> Kind.HEART_RATE;
             case "HKQuantityTypeIdentifierRestingHeartRate" -> Kind.RESTING_HEART_RATE;
@@ -395,6 +412,69 @@ final class HealthSampleProjection {
     static long unixMillis(double seconds) {
         double millis = (seconds + 978307200d) * 1000d;
         return Double.isFinite(millis) && millis >= 0 && millis <= Long.MAX_VALUE ? Math.round(millis) : -1;
+    }
+
+    private void addBloodPressureComponent(
+            UUID id, NativeHealthTypeCatalog.Definition definition, HealthObservationRecord record) {
+        if (!"mmHg".equals(definition.canonicalUnit())) return;
+        var header = record.header();
+        long start = unixMillis(header.startReferenceSeconds());
+        long end = unixMillis(header.endReferenceSeconds());
+        if (start < 978307200000L || end < start || end > now + 300_000) return;
+        Double mmHg = null;
+        Double canonical = record.canonicalValue();
+        if (canonical != null && Double.isFinite(canonical)) {
+            mmHg = canonical;
+        } else {
+            Double original = record.originalValue();
+            if (original != null && Double.isFinite(original)) {
+                String unit = record.originalUnit();
+                if (unit == null || "mmHg".equals(unit)) {
+                    mmHg = original;
+                }
+            }
+        }
+        BpReading reading = new BpReading(id, start, end, mmHg);
+        if ("HKQuantityTypeIdentifierBloodPressureSystolic".equals(definition.identifier())) {
+            bpSystolic.put(id, reading);
+        } else {
+            bpDiastolic.put(id, reading);
+        }
+    }
+
+    List<BloodPressure> bloodPressures() {
+        var sysByWindow = new HashMap<BpWindow, List<BpReading>>();
+        for (var reading : bpSystolic.values()) {
+            sysByWindow.computeIfAbsent(new BpWindow(reading.start, reading.end), ignored -> new ArrayList<>())
+                    .add(reading);
+        }
+        var diaByWindow = new HashMap<BpWindow, List<BpReading>>();
+        for (var reading : bpDiastolic.values()) {
+            diaByWindow.computeIfAbsent(new BpWindow(reading.start, reading.end), ignored -> new ArrayList<>())
+                    .add(reading);
+        }
+        var paired = new ArrayList<BloodPressure>();
+        for (var entry : sysByWindow.entrySet()) {
+            var sysList = entry.getValue();
+            var diaList = diaByWindow.get(entry.getKey());
+            if (sysList.size() != 1 || diaList == null || diaList.size() != 1) continue;
+            BpReading sys = sysList.get(0);
+            BpReading dia = diaList.get(0);
+            if (sys.mmHg == null || dia.mmHg == null) continue;
+            double systolic = sys.mmHg;
+            double diastolic = dia.mmHg;
+            if (!Double.isFinite(systolic) || !Double.isFinite(diastolic)
+                    || systolic < 20.0 || systolic > 300.0
+                    || diastolic < 10.0 || diastolic > 200.0
+                    || systolic <= diastolic) {
+                continue;
+            }
+            UUID id = UUID.nameUUIDFromBytes(
+                    ("AppleWatchBloodPressureV1/" + sys.id + "/" + dia.id).getBytes(StandardCharsets.US_ASCII));
+            paired.add(new BloodPressure(id, sys.id, dia.id, sys.start, sys.end, systolic, diastolic));
+        }
+        paired.sort(Comparator.comparingLong(BloodPressure::end).thenComparing(BloodPressure::id));
+        return List.copyOf(paired);
     }
 
     List<Sample> samples() {

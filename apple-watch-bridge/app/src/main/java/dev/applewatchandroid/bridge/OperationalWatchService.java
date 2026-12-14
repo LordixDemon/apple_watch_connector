@@ -761,6 +761,28 @@ public final class OperationalWatchService extends Service implements Operationa
                                 throw new IllegalArgumentException("Foreign update observation");
                             CompanionSessionState.softwareUpdate(json);
                         } catch (IllegalArgumentException invalid) { log("SOFTWARE UPDATE IPC rejected; values logged=false."); }
+                    } else if (line.startsWith(WatchHardwareProperties.PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null) {
+                                throw new IllegalArgumentException("Hardware properties outside ready epoch");
+                            }
+                            WatchHardwareProperties.Properties props = WatchHardwareProperties.decodeJson(
+                                    line.substring(WatchHardwareProperties.PREFIX.length()));
+                            BridgeIpcDispatcher.getInstance().observeWatchDeviceProperties(props);
+                        } catch (IllegalArgumentException invalid) {
+                            log("WATCH DEVICE PROPERTIES IPC rejected; values logged=false.");
+                        }
+                    } else if (line.startsWith(SysdiagnoseArchiveInventory.IPC_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null) {
+                                throw new IllegalArgumentException("Sysdiagnose inventory outside ready epoch");
+                            }
+                            SysdiagnoseArchiveInventory.Snapshot snapshot = SysdiagnoseArchiveInventory.decodeIpcJson(
+                                    line.substring(SysdiagnoseArchiveInventory.IPC_PREFIX.length()));
+                            BridgeIpcDispatcher.getInstance().observeSysdiagnoseInventory(snapshot);
+                        } catch (IllegalArgumentException invalid) {
+                            log("SYSDIAGNOSE INVENTORY IPC rejected; names logged=false.");
+                        }
                     } else if (line.equals(WorldClockSourceIpc.PREFERENCES_CHANGED)) {
                         var epoch = transportEpoch;
                         if (ready && rootClockTransport && epoch != null) main.post(() -> {

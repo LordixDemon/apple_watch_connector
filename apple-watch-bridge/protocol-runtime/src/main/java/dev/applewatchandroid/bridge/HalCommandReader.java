@@ -587,7 +587,10 @@ final class HalCommandReader {
                 command = rest;
             }
             boolean allowed = "REQUEST_DEVICE_ABOUT".equals(command)
-                    || "PING_WATCH".equals(command);
+                    || "PING_WATCH".equals(command)
+                    || NativeWatchReboot.COMMAND.equals(command)
+                    || SysdiagnoseArchiveInventory.COMMAND.equals(command)
+                    || SysdiagnoseCollection.COMMAND.equals(command);
             if (!allowed && command.startsWith(WatchSettingsCodec.COMMAND_PREFIX)) {
                 WatchSettingsCodec.parseCommand(command);
                 allowed = true;

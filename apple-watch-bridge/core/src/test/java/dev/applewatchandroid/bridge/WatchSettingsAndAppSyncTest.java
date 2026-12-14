@@ -864,6 +864,79 @@ public final class WatchSettingsAndAppSyncTest {
         }
     }
 
+    // --- WatchHardwareProperties ---
+
+    @Test
+    public void hardwarePropertiesExtractVerifiedClassCKeysFormatBinaryMacsAndClearOnDisconnect() {
+        var snapshot = new NanoRegistryPropertyCodec.PropertiesChanged(
+                true,
+                List.of(
+                        new NanoRegistryPropertyCodec.Property("serialNumber",
+                                NanoRegistryPropertyCodec.PropertyValue.string("G99ABCD12345")),
+                        new NanoRegistryPropertyCodec.Property("bluetoothMACAddress",
+                                NanoRegistryPropertyCodec.PropertyValue.data(
+                                        new byte[]{(byte) 0xAA, (byte) 0xBB, 0x0C, 0x1D, (byte) 0xEE, (byte) 0xFF})),
+                        new NanoRegistryPropertyCodec.Property("WIFIMACAddress",
+                                NanoRegistryPropertyCodec.PropertyValue.string("11:22:33:44:55:AA")),
+                        // Unrelated / lowercase wifi key must be ignored (only exact WIFIMACAddress)
+                        new NanoRegistryPropertyCodec.Property("wifiMACAddress",
+                                NanoRegistryPropertyCodec.PropertyValue.string("99:99:99:99:99:99")),
+                        new NanoRegistryPropertyCodec.Property("seId",
+                                NanoRegistryPropertyCodec.PropertyValue.string("NEVER-GUESSED"))),
+                null);
+        try {
+            WatchHardwareProperties.Properties props = WatchHardwareProperties.fromSnapshot(snapshot);
+            assertEquals("G99ABCD12345", props.serialNumber());
+            assertEquals("aa:bb:0c:1d:ee:ff", props.bluetoothAddress());
+            assertEquals("11:22:33:44:55:aa", props.wifiAddress());
+            assertFalse(props.toString().contains("G99ABCD12345"));
+            assertFalse(props.toString().contains("aa:bb"));
+
+            String json = WatchHardwareProperties.encodeJson(props);
+            assertEquals(props, WatchHardwareProperties.decodeJson(json));
+            assertFalse(json.contains("seId"));
+
+            // Malformed or unknown fields in IPC JSON fail closed
+            assertThrows(IllegalArgumentException.class,
+                    () -> WatchHardwareProperties.decodeJson("{\"seId\":\"1234\"}"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> WatchHardwareProperties.decodeJson("{\"bluetoothAddress\":\"not-a-mac\"}"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> WatchHardwareProperties.decodeJson("{\"serialNumber\":\"bad\\nserial\"}"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> WatchHardwareProperties.decodeJson("{}"));
+
+            // Dispatcher merges partial updates while connected and wipes on disconnect
+            var dispatcher = BridgeIpcDispatcher.getInstance();
+            int[] calls = {0};
+            BridgeIpcDispatcher.OnWatchDevicePropertiesListener listener = () -> calls[0]++;
+            dispatcher.updateConnectionState(false, "test");
+            dispatcher.addWatchDevicePropertiesListener(listener);
+            try {
+                dispatcher.observeWatchDeviceProperties(props);
+                assertNull("Disconnected dispatcher must ignore hardware properties",
+                        dispatcher.watchDeviceProperties());
+                dispatcher.updateConnectionState(true, "test");
+                dispatcher.observeWatchDeviceProperties(
+                        new WatchHardwareProperties.Properties("G99ABCD12345", null, null));
+                dispatcher.observeWatchDeviceProperties(
+                        new WatchHardwareProperties.Properties(null, "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66"));
+                var merged = dispatcher.watchDeviceProperties();
+                assertEquals("G99ABCD12345", merged.serialNumber());
+                assertEquals("aa:bb:cc:dd:ee:ff", merged.bluetoothAddress());
+                assertEquals("11:22:33:44:55:66", merged.wifiAddress());
+                assertEquals(2, calls[0]);
+                dispatcher.updateConnectionState(false, "test");
+                assertNull("Disconnect must clear hardware properties", dispatcher.watchDeviceProperties());
+            } finally {
+                dispatcher.removeWatchDevicePropertiesListener(listener);
+                dispatcher.updateConnectionState(false, "test");
+            }
+        } finally {
+            snapshot.destroy();
+        }
+    }
+
     private static byte[] discoveryResponse(byte[] address) {
         byte[] request = NativeApplicationServiceDiscovery.request("test", TOKEN, KEY);
         ByteArrayOutputStream record = new ByteArrayOutputStream();

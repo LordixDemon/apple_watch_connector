@@ -8,8 +8,10 @@ import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /** One authenticated pair/epoch. The native Watch owns download/install persistence. */
 final class SoftwareUpdateSession implements AutoCloseable {
@@ -17,6 +19,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
     static final String QUERY_COMMAND = "UPDATE_QUERY", SCAN_COMMAND = "UPDATE_SCAN";
     static final String ADD_CLIENT_COMMAND = "UPDATE_ADD_CLIENT";
     static final String DOWNLOAD_COMMAND = "UPDATE_DOWNLOAD:", INSTALL_COMMAND = "UPDATE_INSTALL:", TERMS_COMMAND = "UPDATE_TERMS:";
+    private static volatile Consumer<Path> termsFilePreparer = ignored -> { };
     private final UUID pair, epoch;
     private final String installedVersion, installedBuild;
     private final Path checkpoint;
@@ -187,6 +190,10 @@ final class SoftwareUpdateSession implements AutoCloseable {
             default -> throw new IllegalArgumentException("Unknown native manager state");
         };
     }
+    static void installTermsFilePreparer(Consumer<Path> preparer) {
+        termsFilePreparer = Objects.requireNonNull(preparer);
+    }
+
     /** Apple's published license text, saved so the companion can show it before Agree. */
     private void saveTerms() {
         if (!descriptor.hasTerms() || !validBuild(descriptor.build())) return;
@@ -198,7 +205,8 @@ final class SoftwareUpdateSession implements AutoCloseable {
             if (Files.isSymbolicLink(target) || Files.isSymbolicLink(temp)) return;
             Files.write(temp, descriptor.licenseTerms().getBytes(StandardCharsets.UTF_8));
             DurableFileIo.atomicMove(temp, target, true);
-        } catch (IOException unavailable) {
+            termsFilePreparer.accept(target);
+        } catch (IOException | RuntimeException unavailable) {
             try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
             /* Without the text the app offers no Agree button. */
         }
@@ -226,7 +234,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
     private static String quote(String value) { return value == null ? "null" : "\"" + value + "\""; }
     private static String number(long value) { return value < 0 ? "null" : Long.toString(value); }
     private static boolean validVersion(String value) { return value != null && value.matches("[0-9]{1,3}(\\.[0-9]{1,3}){0,3}"); }
-    private static boolean validBuild(String value) { return value != null && value.matches("[0-9]{1,3}[A-Za-z][0-9]{1,6}[a-z]?"); }
+    static boolean validBuild(String value) { return value != null && value.matches("[0-9]{1,3}[A-Za-z][0-9]{1,6}[a-z]?"); }
     private void restoreCheckpoint() throws IOException {
         if (!Files.exists(checkpoint)) return;
         if (Files.isSymbolicLink(checkpoint) || Files.size(checkpoint) > 4096) throw new IOException("Invalid update checkpoint");

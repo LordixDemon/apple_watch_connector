@@ -152,6 +152,51 @@ public final class LinuxProtocolOutputTest {
             assertTrue(opJournal.contains("DESKTOP OPERATION STATUS: stage=APP_ACK_RECEIVED; requestId logged=false.")
                     && opJournal.contains("DESKTOP OPERATION STATUS rejected; payload logged=false."),
                     "Missing clean operation status summary in protocol.log: " + opJournal);
+
+            // Verify WATCH_DEVICE_PROPERTIES_V1: -> DESKTOP_DEVICE_PROPERTIES_V1: and SYSDIAGNOSE_INVENTORY_V1:
+            // are forwarded cleanly to stdout while redacting serial/MACs and archive names from protocol.log.
+            ByteArrayOutputStream propOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(propOut, true, StandardCharsets.UTF_8));
+            String secretSerial = "G99SECRET9876";
+            String secretBtMac = "aa:bb:cc:dd:ee:01";
+            String secretWifiMac = "11:22:33:44:55:02";
+            String secretArchive = "sysdiagnose_2026.12.14_12-00-00+0000_Watch-OS_Watch_23S303.tar.gz";
+            try (var output = new LinuxProtocolOutput(root.resolve("props-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(WatchHardwareProperties.PREFIX
+                        + WatchHardwareProperties.encodeJson(
+                                new WatchHardwareProperties.Properties(secretSerial, secretBtMac, secretWifiMac)));
+                System.out.println(WatchHardwareProperties.PREFIX + "{\"seId\":\"NEVER\"}");
+                System.out.println(SysdiagnoseArchiveInventory.IPC_PREFIX
+                        + SysdiagnoseArchiveInventory.encodeIpcJson(
+                                1_750_000_000_000L, true, 1, java.util.List.of(secretArchive)));
+                System.out.println(SysdiagnoseArchiveInventory.IPC_PREFIX
+                        + "{\"observedAt\":1,\"correlated\":true,\"entryCount\":1,\"archives\":[\"../evil.tar.gz\"]}");
+            }
+            String propVisible = propOut.toString(StandardCharsets.UTF_8);
+            String propJournal = Files.readString(root.resolve("props-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(propVisible.contains("DESKTOP_DEVICE_PROPERTIES_V1:{")
+                    && propVisible.contains(secretSerial)
+                    && propVisible.contains(secretBtMac)
+                    && propVisible.contains(secretWifiMac),
+                    "Hardware properties were not projected to stdout: " + propVisible);
+            assertNotContains(propVisible, WatchHardwareProperties.PREFIX, "Raw WATCH_DEVICE_PROPERTIES_V1 leaked to stdout");
+            assertNotContains(propVisible, "NEVER", "Invalid hardware properties leaked to stdout");
+            assertTrue(propVisible.contains("SYSDIAGNOSE_INVENTORY_V1:{")
+                    && propVisible.contains(secretArchive),
+                    "Sysdiagnose inventory was not projected to stdout: " + propVisible);
+            assertNotContains(propVisible, "../evil.tar.gz", "Unsafe sysdiagnose entry leaked to stdout");
+
+            for (String sensitive : new String[]{secretSerial, secretBtMac, secretWifiMac, secretArchive, "NEVER", "../evil.tar.gz"}) {
+                assertNotContains(propJournal, sensitive, "Sensitive device/sysdiagnose value leaked to protocol.log: " + sensitive);
+            }
+            assertContains(propJournal, "DESKTOP DEVICE PROPERTIES RX: hasSerial=true hasBtMac=true hasWifiMac=true; values logged=false.",
+                    "Missing redacted hardware properties log summary");
+            assertContains(propJournal, "DESKTOP DEVICE PROPERTIES rejected; values logged=false.",
+                    "Missing rejected hardware properties log summary");
+            assertContains(propJournal, "DESKTOP SYSDIAGNOSE INVENTORY RX: correlated=true entries=1; names logged=false.",
+                    "Missing redacted sysdiagnose log summary");
+            assertContains(propJournal, "DESKTOP SYSDIAGNOSE INVENTORY rejected; names logged=false.",
+                    "Missing rejected sysdiagnose log summary");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

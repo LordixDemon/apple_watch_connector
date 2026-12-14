@@ -236,14 +236,16 @@ public final class HealthConnectExporterTest {
         String[] api35 = HealthConnectExport.permissionsForSdk(35);
         String[] api36 = HealthConnectExport.permissionsForSdk(36);
 
-        assertEquals(23, api34.length);
+        assertEquals(25, api34.length);
         assertArrayEquals(api34, api35);
-        assertEquals(24, api36.length);
+        assertEquals(26, api36.length);
 
         var set34 = new HashSet<>(Arrays.asList(api34));
         var set36 = new HashSet<>(Arrays.asList(api36));
         assertEquals(api34.length, set34.size());
         assertEquals(api36.length, set36.size());
+        assertTrue(set34.contains(HealthConnectExport.WRITE_BLOOD_PRESSURE));
+        assertTrue(set34.contains(HealthConnectExport.WRITE_MENSTRUATION));
         assertFalse(set34.contains(HealthConnectExport.WRITE_MINDFULNESS));
         assertTrue(set36.contains(HealthConnectExport.WRITE_MINDFULNESS));
 
@@ -300,6 +302,22 @@ public final class HealthConnectExporterTest {
         assertFalse(clearNoExercise.contains("WORKOUT"));
         assertFalse(clearNoExercise.contains("ROUTE"));
 
+        // Missing WRITE_BLOOD_PRESSURE holds back QUANTITY and DELETED
+        var missingBp = new HashSet<>(all34);
+        missingBp.remove(HealthConnectExport.WRITE_BLOOD_PRESSURE);
+        var clearNoBp = HealthConnectExportApi34.clearablePendingKinds(missingBp, 34);
+        assertFalse(clearNoBp.contains("QUANTITY"));
+        assertFalse(clearNoBp.contains("DELETED"));
+        assertTrue(clearNoBp.contains("CATEGORY"));
+
+        // Missing WRITE_MENSTRUATION holds back CATEGORY and DELETED even when SLEEP is granted
+        var missingMenstruation = new HashSet<>(all34);
+        missingMenstruation.remove(HealthConnectExport.WRITE_MENSTRUATION);
+        var clearNoMenstruation = HealthConnectExportApi34.clearablePendingKinds(missingMenstruation, 34);
+        assertTrue(clearNoMenstruation.contains("QUANTITY"));
+        assertFalse(clearNoMenstruation.contains("CATEGORY"));
+        assertFalse(clearNoMenstruation.contains("DELETED"));
+
         // Full API 34 permissions clear everything on API 34
         assertEquals(Set.of("QUANTITY", "CATEGORY", "WORKOUT", "ROUTE", "DELETED"),
                 HealthConnectExportApi34.clearablePendingKinds(all34, 34));
@@ -345,21 +363,21 @@ public final class HealthConnectExporterTest {
         verify(state34).putBoolean("healthConnectEnabled", true);
         verify(state34).putBoolean("healthConnectNeedsPermissions", true);
         verify(state34).putInt("healthConnectGrantedCount", 5);
-        verify(state34).putInt("healthConnectTotalCount", 23);
+        verify(state34).putInt("healthConnectTotalCount", 25);
 
-        // On API 36, total count is 24
+        // On API 36, total count is 26
         Bundle state36 = mock(Bundle.class);
         HealthConnectExportApi34.appendState(context, state36, 36);
         verify(state36).putInt("healthConnectGrantedCount", 5);
-        verify(state36).putInt("healthConnectTotalCount", 24);
+        verify(state36).putInt("healthConnectTotalCount", 26);
         verify(state36).putBoolean("healthConnectNeedsPermissions", true);
 
-        // All 24 granted on API 36 -> needsPermissions == false
+        // All 26 granted on API 36 -> needsPermissions == false
         when(context.checkSelfPermission(anyString())).thenReturn(PackageManager.PERMISSION_GRANTED);
         Bundle full36 = mock(Bundle.class);
         HealthConnectExportApi34.appendState(context, full36, 36);
-        verify(full36).putInt("healthConnectGrantedCount", 24);
-        verify(full36).putInt("healthConnectTotalCount", 24);
+        verify(full36).putInt("healthConnectGrantedCount", 26);
+        verify(full36).putInt("healthConnectTotalCount", 26);
         verify(full36).putBoolean("healthConnectNeedsPermissions", false);
     }
 
@@ -464,6 +482,30 @@ public final class HealthConnectExporterTest {
                 new HealthSessionProjection.Mindfulness(UUID.randomUUID(), start, end));
         assertThrows(IllegalArgumentException.class, () -> HealthConnectRecordsApi36.mindfulness("pair/m2", 1L,
                 new HealthSessionProjection.Mindfulness(UUID.randomUUID(), start, start)));
+
+        // BloodPressure validation accepts valid 120/80 and rejects invalid bounds or systolic <= diastolic
+        HealthConnectRecords.validateBloodPressure(
+                new HealthSampleProjection.BloodPressure(
+                        UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), start, start, 120.0, 80.0));
+        assertThrows(IllegalArgumentException.class, () -> HealthConnectRecords.validateBloodPressure(
+                new HealthSampleProjection.BloodPressure(
+                        UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), start, start, 80.0, 80.0)));
+        assertThrows(IllegalArgumentException.class, () -> HealthConnectRecords.validateBloodPressure(
+                new HealthSampleProjection.BloodPressure(
+                        UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), start, start, 305.0, 80.0)));
+        assertThrows(IllegalArgumentException.class, () -> HealthConnectRecords.validateBloodPressure(
+                new HealthSampleProjection.BloodPressure(
+                        UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), start, start, 120.0, 5.0)));
+
+        // MenstruationFlow validation accepts 0..3 and rejects 4+ / negative
+        for (int flow = 0; flow <= 3; flow++) {
+            HealthConnectRecords.validateMenstruationFlow(
+                    new HealthSessionProjection.MenstruationFlow(UUID.randomUUID(), start, flow));
+        }
+        assertThrows(IllegalArgumentException.class, () -> HealthConnectRecords.validateMenstruationFlow(
+                new HealthSessionProjection.MenstruationFlow(UUID.randomUUID(), start, 4)));
+        assertThrows(IllegalArgumentException.class, () -> HealthConnectRecords.validateMenstruationFlow(
+                new HealthSessionProjection.MenstruationFlow(UUID.randomUUID(), start, -1)));
     }
 
     private static HealthSessionProjection.Workout workout(long code, Boolean indoor, Integer swimmingLocationType) {

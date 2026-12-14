@@ -14,6 +14,8 @@ import java.util.UUID;
 final class HealthConnectExport {
     static final String PREFIX = "android.permission.health.WRITE_";
     static final String ROUTE = PREFIX + "EXERCISE_ROUTE";
+    static final String WRITE_BLOOD_PRESSURE = PREFIX + "BLOOD_PRESSURE";
+    static final String WRITE_MENSTRUATION = PREFIX + "MENSTRUATION";
     static final String WRITE_MINDFULNESS = PREFIX + "MINDFULNESS";
     static final String[] PERMISSIONS = {
             PREFIX + "HEART_RATE",
@@ -36,6 +38,8 @@ final class HealthConnectExport {
             PREFIX + "POWER",
             PREFIX + "SPEED",
             PREFIX + "BLOOD_GLUCOSE",
+            WRITE_BLOOD_PRESSURE,
+            WRITE_MENSTRUATION,
             PREFIX + "SLEEP",
             PREFIX + "EXERCISE",
             ROUTE

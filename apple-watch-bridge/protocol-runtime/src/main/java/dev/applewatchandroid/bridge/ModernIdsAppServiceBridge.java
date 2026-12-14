@@ -77,7 +77,7 @@ final class ModernIdsAppServiceBridge {
                     }
                     if (runner.initialWifiMessageUuid == null) throw new IllegalStateException("No initial Wi-Fi IDS message allocated");
                     runner.initialWifiSync.sent();
-                    log("WIFI SETUP AUTO IDS QUEUED: current WPA2/CCMP network, V2 ADD; Watch apply unconfirmed; credentials logged=false.");
+                    log("WIFI SETUP AUTO IDS QUEUED: current validated Wi-Fi network, V2 ADD; Watch apply unconfirmed; credentials logged=false.");
                     runner.outputProcessor.processModernIdsOutput(output, remoteCid, "WIFI SETUP AUTO TX");
                     runner.flushPendingIdsFrames(remoteCid);
                 }
@@ -260,7 +260,7 @@ final class ModernIdsAppServiceBridge {
                     preparedWifi = RootWifiNetworkReader.currentArchive();
                     if (!OPERATIONAL_REQUESTS.canSend(msg.request, BridgeClock.elapsedRealtime())) continue;
                     outgoingPayload = preparedWifi;
-                    log("WIFI SYNC TX: current validated WPA2/CCMP network; V2 ADD only; credentials logged=false; Watch apply unconfirmed.");
+                    log("WIFI SYNC TX: current validated Wi-Fi network; V2 ADD only; credentials logged=false; Watch apply unconfirmed.");
                 }
                 boolean faceRequest = msg.request != null && msg.request.command().equals("REQUEST_FACE_COLLECTION");
                 if (faceRequest) {
@@ -867,6 +867,7 @@ final class ModernIdsAppServiceBridge {
         NanoRegistryPropertyCodec.PropertiesChanged snapshot=null;
         try {
             snapshot=NanoRegistryPropertyCodec.decodePropertiesChanged(payload);
+            publishWatchDeviceProperties(snapshot);
             var observation=HealthRegistryObservationCodec.fromSnapshot(UUID.fromString(session.operationalPairingId),
                     runner.clockFaceObservationEpoch,UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
                     UUID.fromString(session.activePairingSessionRecord.peerIdsDeviceId()),snapshot);
@@ -876,6 +877,18 @@ final class ModernIdsAppServiceBridge {
             log("HEALTH registry observation unavailable: "+(snapshot==null?"snapshot malformed":HealthRegistryObservationCodec.describe(snapshot))
                     +"; values logged=false.");
         } finally { if(snapshot!=null)snapshot.destroy();HalTransportSession.wipe(payload);HalTransportSession.wipe(frame); }
+    }
+
+    private static void publishWatchDeviceProperties(NanoRegistryPropertyCodec.PropertiesChanged snapshot) {
+        try {
+            WatchHardwareProperties.Properties props = WatchHardwareProperties.fromSnapshot(snapshot);
+            if (!props.isEmpty()) {
+                System.out.println(WatchHardwareProperties.PREFIX + WatchHardwareProperties.encodeJson(props));
+                System.out.flush();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Never log serial numbers or MAC addresses; ignore malformed optional hardware properties.
+        }
     }
 
     void queuePhonePingReply(FindMyPhoneIpcCodec.Result result) {

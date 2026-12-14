@@ -243,6 +243,43 @@ public final class BridgeIpcDispatcher {
     record DeviceObservation(NanoSystemSettingsDiagnostics.About about, BatteryObservation battery) { }
     private volatile DeviceObservation deviceObservation = new DeviceObservation(null,
             new BatteryObservation(null, null, 0));
+    private volatile WatchHardwareProperties.Properties watchDeviceProperties;
+    private volatile SysdiagnoseArchiveInventory.Snapshot sysdiagnoseInventory;
+    interface OnWatchDevicePropertiesListener { void onWatchDevicePropertiesChanged(); }
+    interface OnSysdiagnoseInventoryListener { void onSysdiagnoseInventoryChanged(); }
+    private final CopyOnWriteArrayList<OnWatchDevicePropertiesListener> watchDevicePropertiesListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<OnSysdiagnoseInventoryListener> sysdiagnoseInventoryListeners = new CopyOnWriteArrayList<>();
+    WatchHardwareProperties.Properties watchDeviceProperties() { return isConnected ? watchDeviceProperties : null; }
+    SysdiagnoseArchiveInventory.Snapshot sysdiagnoseInventory() { return isConnected ? sysdiagnoseInventory : null; }
+    void addWatchDevicePropertiesListener(OnWatchDevicePropertiesListener listener) {
+        if (listener != null) watchDevicePropertiesListeners.addIfAbsent(listener);
+    }
+    void removeWatchDevicePropertiesListener(OnWatchDevicePropertiesListener listener) {
+        watchDevicePropertiesListeners.remove(listener);
+    }
+    void addSysdiagnoseInventoryListener(OnSysdiagnoseInventoryListener listener) {
+        if (listener != null) sysdiagnoseInventoryListeners.addIfAbsent(listener);
+    }
+    void removeSysdiagnoseInventoryListener(OnSysdiagnoseInventoryListener listener) {
+        sysdiagnoseInventoryListeners.remove(listener);
+    }
+    void observeWatchDeviceProperties(WatchHardwareProperties.Properties next) {
+        if (!isConnected || next == null || next.isEmpty()) return;
+        WatchHardwareProperties.Properties previous = watchDeviceProperties;
+        WatchHardwareProperties.Properties merged = previous == null ? next : previous.merge(next);
+        if (Objects.equals(previous, merged)) return;
+        watchDeviceProperties = merged;
+        for (var listener : watchDevicePropertiesListeners) {
+            try { listener.onWatchDevicePropertiesChanged(); } catch (RuntimeException ignored) { }
+        }
+    }
+    void observeSysdiagnoseInventory(SysdiagnoseArchiveInventory.Snapshot snapshot) {
+        if (!isConnected || snapshot == null) return;
+        sysdiagnoseInventory = snapshot;
+        for (var listener : sysdiagnoseInventoryListeners) {
+            try { listener.onSysdiagnoseInventoryChanged(); } catch (RuntimeException ignored) { }
+        }
+    }
     private volatile String currentFaceId;
     private volatile ClockFaceObservationCodec.Observation clockFaces;
     interface OnClockFacesListener { void onClockFacesChanged(); }
@@ -542,6 +579,7 @@ public final class BridgeIpcDispatcher {
     public void updateConnectionState(boolean connected, String deviceName) {
         if (!connected) deviceObservation = new DeviceObservation(null, new BatteryObservation(null, null, 0));
         if (!connected) { clockFaces = null; currentFaceId = null; }
+        if (!connected) { watchDeviceProperties = null; sysdiagnoseInventory = null; }
         this.isConnected = connected;
         if (!connected) watchSettings.clear();
         if (!connected) { pigments.clear(); pigmentMirror = null; }

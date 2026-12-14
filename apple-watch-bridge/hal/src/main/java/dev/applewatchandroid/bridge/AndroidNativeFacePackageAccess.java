@@ -39,4 +39,31 @@ final class AndroidNativeFacePackageAccess {
         }
         if (restore.exitValue() != 0) throw new IOException("Export label restoration failed");
     }
+
+    /** Transfers a root-created file inside Bridge app files to the Bridge app UID and SELinux label. */
+    static void prepareFile(Path file) {
+        if (file == null) return;
+        try {
+            if (Os.getuid() != 0) return;
+            Path appFiles = file.getParent();
+            if (appFiles == null
+                    || !Files.isDirectory(appFiles, LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            StructStat owner = Os.stat(appFiles.toString());
+            if (owner.st_uid < 10000) return;
+            Os.chown(file.toString(), owner.st_uid, owner.st_gid);
+            Os.chmod(file.toString(), 0600);
+            Process restore = new ProcessBuilder("/system/bin/restorecon", "-F", file.toString())
+                    .redirectErrorStream(true).redirectOutput(new File("/dev/null")).start();
+            if (!restore.waitFor(10, TimeUnit.SECONDS)) {
+                restore.destroy();
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            // Best-effort ownership transfer; unreadable files fail closed on read.
+        }
+    }
 }

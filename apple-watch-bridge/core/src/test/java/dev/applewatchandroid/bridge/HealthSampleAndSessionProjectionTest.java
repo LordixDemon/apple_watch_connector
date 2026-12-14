@@ -1092,4 +1092,121 @@ public final class HealthSampleAndSessionProjectionTest {
         assertEquals(300_000L, session.end() - session.start());
         assertFalse(session.toString().contains("700000"));
     }
+
+    private static HealthObservationRecord bpSample(long idLow, int code, double startRef, double endRef,
+                                                    Double canonical, String kind) {
+        byte[] uuid = ByteBuffer.allocate(16).putLong(7).putLong(idLow).array();
+        var header = new ByteArrayOutputStream();
+        BridgeTestProto.writeFieldBytes(header, 1, BridgeTestProto.fieldBytes(1, uuid));
+        BridgeTestProto.writeVarint(header, 2 << 3);
+        BridgeTestProto.writeVarint(header, code);
+        BridgeTestProto.writeFieldDouble(header, 3, startRef);
+        BridgeTestProto.writeFieldDouble(header, 4, endRef);
+
+        var quantity = new ByteArrayOutputStream();
+        BridgeTestProto.writeFieldBytes(quantity, 1, header.toByteArray());
+        if (canonical != null) {
+            BridgeTestProto.writeFieldDouble(quantity, 2, canonical);
+        }
+        int field = kind.equals("DELETED") ? 9 : 4;
+        var collection = new ByteArrayOutputStream();
+        BridgeTestProto.writeFieldBytes(collection, field, quantity.toByteArray());
+        return HealthObservationRecord.decode(kind,
+                ByteBuffer.allocate(collection.size() + 8).putInt(field).putInt(0).put(collection.toByteArray()).array());
+    }
+
+    @Test
+    public void bloodPressurePairsUnambiguousSystolicAndDiastolicAndSkipsAmbiguousDeletedOrInvalid() {
+        var projection = new HealthSampleProjection("23S620", SESSION_NOW);
+        // 1. Valid unambiguous 1-to-1 pair at instantaneous timestamp (start == end)
+        try (var sys1 = bpSample(1, 16, 700000000d, 700000000d, 122.0, "QUANTITY");
+             var dia1 = bpSample(2, 17, 700000000d, 700000000d, 78.0, "QUANTITY");
+             // 2. Ambiguous window (two systolics + one diastolic) -> skipped
+             var sys2a = bpSample(3, 16, 700000100d, 700000100d, 130.0, "QUANTITY");
+             var sys2b = bpSample(4, 16, 700000100d, 700000100d, 132.0, "QUANTITY");
+             var dia2 = bpSample(5, 17, 700000100d, 700000100d, 85.0, "QUANTITY");
+             // 3. Deleted systolic suppresses pair
+             var sys3 = bpSample(6, 16, 700000200d, 700000200d, 118.0, "QUANTITY");
+             var del3 = bpSample(6, 16, 700000200d, 700000200d, null, "DELETED");
+             var dia3 = bpSample(7, 17, 700000200d, 700000200d, 76.0, "QUANTITY");
+             // 4. Invalid systolic <= diastolic -> skipped
+             var sys4 = bpSample(8, 16, 700000300d, 700000300d, 80.0, "QUANTITY");
+             var dia4 = bpSample(9, 17, 700000300d, 700000300d, 85.0, "QUANTITY");
+             // 5. Out-of-range systolic (>300) -> skipped
+             var sys5 = bpSample(10, 16, 700000400d, 700000400d, 310.0, "QUANTITY");
+             var dia5 = bpSample(11, 17, 700000400d, 700000400d, 90.0, "QUANTITY");
+             // 6. Unpaired systolic at different window -> skipped
+             var sys6 = bpSample(12, 16, 700000500d, 700000500d, 120.0, "QUANTITY");
+             var dia6 = bpSample(13, 17, 700000501d, 700000501d, 80.0, "QUANTITY")) {
+            projection.add(sys1); projection.add(dia1);
+            projection.add(sys2a); projection.add(sys2b); projection.add(dia2);
+            projection.add(sys3); projection.add(del3); projection.add(dia3);
+            projection.add(sys4); projection.add(dia4);
+            projection.add(sys5); projection.add(dia5);
+            projection.add(sys6); projection.add(dia6);
+        }
+        assertTrue("Blood pressure components must not emit standalone single-quantity samples",
+                projection.samples().isEmpty());
+        var bps = projection.bloodPressures();
+        assertEquals(1, bps.size());
+        var bp = bps.get(0);
+        assertEquals(122.0, bp.systolic(), 1e-6);
+        assertEquals(78.0, bp.diastolic(), 1e-6);
+        assertFalse(bp.toString().contains("122"));
+        assertFalse(bp.toString().contains("78"));
+
+        // Deterministic UUID derived from (systolicId, diastolicId)
+        var repeat = new HealthSampleProjection("23S620", SESSION_NOW);
+        try (var dia1 = bpSample(2, 17, 700000000d, 700000000d, 78.0, "QUANTITY");
+             var sys1 = bpSample(1, 16, 700000000d, 700000000d, 122.0, "QUANTITY")) {
+            repeat.add(dia1);
+            repeat.add(sys1);
+        }
+        assertEquals(bp.id(), repeat.bloodPressures().get(0).id());
+    }
+
+    private static HealthObservationRecord menstrualFlow(long idLow, int value, double start, double end, String kind) {
+        byte[] uuid = ByteBuffer.allocate(16).putLong(9).putLong(idLow).array();
+        byte[] sample = BridgeTestBytes.concat(
+                BridgeTestProto.fieldBytes(1, BridgeTestProto.fieldBytes(1, uuid)),
+                BridgeTestProto.fieldVarint(2, NativeHealthTypeCatalog.CODE_MENSTRUAL_FLOW),
+                BridgeTestProto.fieldDouble(3, 700000000 + start),
+                BridgeTestProto.fieldDouble(4, 700000000 + end));
+        int field = kind.equals("DELETED") ? 9 : 3;
+        byte[] body = kind.equals("DELETED")
+                ? BridgeTestProto.fieldBytes(1, sample)
+                : BridgeTestBytes.concat(BridgeTestProto.fieldBytes(1, sample), BridgeTestProto.fieldVarint(2, value));
+        byte[] wire = BridgeTestProto.fieldBytes(field, body);
+        return HealthObservationRecord.decode(kind,
+                ByteBuffer.allocate(wire.length + 8).putInt(field).putInt(0).put(wire).array());
+    }
+
+    @Test
+    public void menstruationFlowMapsAppleBleedingValuesStrictlySkipsNoneAndRespectsTombstones() {
+        var projection = new HealthSessionProjection("23S620", SESSION_NOW);
+        try (var unspecified = menstrualFlow(1, 1, 0, 0, "CATEGORY");          // 1 -> 0 (FLOW_UNKNOWN), start==end
+             var light = menstrualFlow(2, 2, 100, 200, "CATEGORY");            // 2 -> 1 (FLOW_LIGHT)
+             var medium = menstrualFlow(3, 3, 300, 300, "CATEGORY");           // 3 -> 2 (FLOW_MEDIUM)
+             var heavy = menstrualFlow(4, 4, 400, 500, "CATEGORY");            // 4 -> 3 (FLOW_HEAVY)
+             var none = menstrualFlow(5, 5, 600, 600, "CATEGORY");             // 5 (none) -> STRICTLY SKIPPED
+             var unknown = menstrualFlow(6, 6, 700, 700, "CATEGORY");          // unknown -> SKIPPED
+             var deletedVal = menstrualFlow(7, 4, 800, 800, "CATEGORY");
+             var tombstone = menstrualFlow(7, 4, 800, 800, "DELETED")) {
+            projection.add(unspecified);
+            projection.add(light);
+            projection.add(medium);
+            projection.add(heavy);
+            projection.add(none);
+            projection.add(unknown);
+            projection.add(deletedVal);
+            projection.add(tombstone);
+        }
+        var flows = projection.menstruationFlows();
+        assertEquals(4, flows.size());
+        assertEquals(HealthSessionProjection.FLOW_UNKNOWN, flows.get(0).flow());
+        assertEquals(HealthSessionProjection.FLOW_LIGHT, flows.get(1).flow());
+        assertEquals(HealthSessionProjection.FLOW_MEDIUM, flows.get(2).flow());
+        assertEquals(HealthSessionProjection.FLOW_HEAVY, flows.get(3).flow());
+        assertFalse(flows.get(3).toString().contains("3"));
+    }
 }

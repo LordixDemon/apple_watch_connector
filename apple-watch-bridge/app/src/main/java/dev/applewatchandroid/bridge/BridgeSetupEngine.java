@@ -670,6 +670,14 @@ final class BridgeSetupEngine implements AutoCloseable {
                             appendLog("HEALTH DATA ignored outside operational service; payload logged=false.");
                             continue;
                         }
+                        if (line.startsWith(WatchHardwareProperties.PREFIX)) {
+                            appendLog("WATCH DEVICE PROPERTIES ignored outside operational service; values logged=false.");
+                            continue;
+                        }
+                        if (line.startsWith(SysdiagnoseArchiveInventory.IPC_PREFIX)) {
+                            appendLog("SYSDIAGNOSE INVENTORY ignored outside operational service; names logged=false.");
+                            continue;
+                        }
                         if (line.startsWith(BridgeApplicationEventCodec.PREFIX)) {
                             handleBridgeApplicationEvent(line.substring(BridgeApplicationEventCodec.PREFIX.length()));
                             continue; // Payloads bypass journal and UI log.

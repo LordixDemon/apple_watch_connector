@@ -215,6 +215,27 @@ final class HealthConnectExportApi34 {
                             quantityDigests.get(sample.id()), false, List.of(),
                             (id, version) -> HealthConnectRecords.quantity(id, version, sample));
                 }
+                if (permissions.contains(HealthConnectExport.WRITE_BLOOD_PRESSURE)) {
+                    for (var bp : quantities.bloodPressures()) {
+                        var fingerprint = new StringBuilder()
+                                .append(bp.end()).append('/')
+                                .append(bp.systolic()).append('/')
+                                .append(bp.diastolic());
+                        add(db, scope, items, bp.id(), "BLOOD_PRESSURE",
+                                digest(cipher, "BLOOD_PRESSURE", fingerprint), false, List.of(),
+                                (id, version) -> HealthConnectRecords.bloodPressure(id, version, bp));
+                    }
+                }
+                if (permissions.contains(HealthConnectExport.WRITE_MENSTRUATION)) {
+                    for (var flow : sessions.menstruationFlows()) {
+                        var fingerprint = new StringBuilder()
+                                .append(flow.time()).append('/')
+                                .append(flow.flow());
+                        add(db, scope, items, flow.id(), "MENSTRUATION_FLOW",
+                                digest(cipher, "MENSTRUATION_FLOW", fingerprint), false, List.of(),
+                                (id, version) -> HealthConnectRecords.menstruationFlow(id, version, flow));
+                    }
+                }
                 if (permissions.contains(PREFIX + "SLEEP")) {
                     for (var sleep : sessions.sleep()) {
                         UUID clientSample = sleepOwner(db, scope, sleep);
@@ -277,15 +298,18 @@ final class HealthConnectExportApi34 {
 
     static Set<String> clearablePendingKinds(Set<String> granted, int sdkInt) {
         var kinds = new HashSet<String>();
-        boolean allQuantities = true;
-        for (HealthSampleProjection.Kind kind : HealthSampleProjection.Kind.values()) {
-            if (!granted.contains(quantityPermission(kind))) {
-                allQuantities = false;
-                break;
+        boolean allQuantities = granted.contains(HealthConnectExport.WRITE_BLOOD_PRESSURE);
+        if (allQuantities) {
+            for (HealthSampleProjection.Kind kind : HealthSampleProjection.Kind.values()) {
+                if (!granted.contains(quantityPermission(kind))) {
+                    allQuantities = false;
+                    break;
+                }
             }
         }
         if (allQuantities) kinds.add("QUANTITY");
         boolean allCategories = granted.contains(PREFIX + "SLEEP")
+                && granted.contains(HealthConnectExport.WRITE_MENSTRUATION)
                 && (sdkInt < 36 || granted.contains(HealthConnectExport.WRITE_MINDFULNESS));
         if (allCategories) kinds.add("CATEGORY");
         if (granted.contains(PREFIX + "EXERCISE") && granted.contains(ROUTE)) {

@@ -13,14 +13,20 @@ final class SysdiagnoseCollection {
     static final int COMPANION_TIMEOUT = 3;
     private boolean requested;
 
+    static boolean isSafeArchiveBasename(String selector) {
+        return selector != null
+                && selector.length() <= 200
+                && selector.matches("sysdiagnose_[A-Za-z0-9._+\\-]{1,180}\\.tar\\.gz")
+                && !selector.contains("..");
+    }
+
     static void requireDiagnosticRequest(int type, byte[] payload) {
         // SDTransfer_Remote only enumerates diagnostic cache entries and selects
         // one whose path contains this diagnostic ID. Accept an archive basename
         // observed on the wire, never an arbitrary path or collection flags.
         if (type == FETCH_ARCHIVE && payload != null && payload.length <= 200) {
             String selector = new String(payload, java.nio.charset.StandardCharsets.US_ASCII);
-            if (selector.matches("sysdiagnose_[A-Za-z0-9._+\\-]{1,180}\\.tar\\.gz")
-                    && !selector.contains("..")) return;
+            if (isSafeArchiveBasename(selector)) return;
         }
         // SDStart/SDWatch_List use bounded UUID correlation strings.
         if (type == COMPANION_TIMEOUT && java.util.Arrays.equals(payload,

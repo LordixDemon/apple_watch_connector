@@ -5,7 +5,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** Used only by the alarm worker. Watch results are correlated to the same pair/epoch. */
-final class NativeAlarmClient {
+final class NativeAlarmClient implements AndroidAlarmSync.WatchAlarmClient {
     private final OperationalSessionAccess session;
     private String pair;
     private UUID epoch;
@@ -14,12 +14,14 @@ final class NativeAlarmClient {
         this.session = session;
     }
 
-    void bind(String pair, UUID epoch) {
+    @Override
+    public void bind(String pair, UUID epoch) {
         this.pair = pair;
         this.epoch = epoch;
     }
 
-    void current() throws IOException {
+    @Override
+    public void current() throws IOException {
         if (session.stopping()
                 || !session.connected()
                 || !Objects.equals(pair, session.pairing())
@@ -71,7 +73,8 @@ final class NativeAlarmClient {
         }
     }
 
-    NativeAlarmIntentCodec.Reply watch(NativeAlarmIntentCodec.Request request) throws Exception {
+    @Override
+    public NativeAlarmIntentCodec.Reply watch(NativeAlarmIntentCodec.Request request) throws Exception {
         UUID id = UUID.randomUUID();
         byte[] bytes =
                 call(

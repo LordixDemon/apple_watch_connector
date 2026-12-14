@@ -242,4 +242,65 @@ public final class ProtocolHostControlsAndWakeTest {
             Files.deleteIfExists(directory);
         }
     }
+
+    @Test
+    public void legacyNssGuardAllowsOnlyAboutAndRejectsRebootOnIdsBtLink() {
+        var aboutMsg = new ProtocolHost.OutboundAppMessage(
+                NanoSystemSettingsDiagnostics.TOPIC,
+                NanoSystemSettingsDiagnostics.ABOUT_REQUEST,
+                new byte[0]);
+        var rebootMsg = new ProtocolHost.OutboundAppMessage(
+                NativeWatchReboot.TOPIC,
+                NativeWatchReboot.TYPE,
+                new byte[0]);
+        var logsMsg = new ProtocolHost.OutboundAppMessage(
+                NanoSystemSettingsDiagnostics.TOPIC,
+                NanoSystemSettingsDiagnostics.LOGS_REQUEST,
+                new byte[0]);
+        var dataMsg = new ProtocolHost.OutboundAppMessage(
+                NanoSystemSettingsDiagnostics.TOPIC,
+                NanoSystemSettingsDiagnostics.ABOUT_REQUEST,
+                new byte[0],
+                true,
+                null);
+
+        assertTrue(HalHciTransportAdapter.isSupportedLegacyNssRequest(aboutMsg));
+        assertFalse("Reboot (type 19) must never misroute as About on legacy IDSBTLink",
+                HalHciTransportAdapter.isSupportedLegacyNssRequest(rebootMsg));
+        assertFalse(HalHciTransportAdapter.isSupportedLegacyNssRequest(logsMsg));
+        assertFalse(HalHciTransportAdapter.isSupportedLegacyNssRequest(dataMsg));
+        assertFalse(HalHciTransportAdapter.isSupportedLegacyNssRequest(null));
+    }
+
+    @Test
+    public void desktopCommandAllowlistAcceptsRebootAndSysdiagnoseCommands() {
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        var queue = new java.util.concurrent.LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(8);
+
+        UUID rebootId = UUID.randomUUID();
+        UUID listId = UUID.randomUUID();
+        UUID collectId = UUID.randomUUID();
+        assertTrue(HalCommandReader.handleDesktopCommand(
+                "DESKTOP_COMMAND_V1:" + epoch + ":" + rebootId + ":" + NativeWatchReboot.COMMAND, queue));
+        assertTrue(HalCommandReader.handleDesktopCommand(
+                "DESKTOP_COMMAND_V1:" + epoch + ":" + listId + ":" + SysdiagnoseArchiveInventory.COMMAND, queue));
+        assertTrue(HalCommandReader.handleDesktopCommand(
+                "DESKTOP_COMMAND_V1:" + epoch + ":" + collectId + ":" + SysdiagnoseCollection.COMMAND, queue));
+
+        assertEquals(3, queue.size());
+        ProtocolHost.OutboundAppMessage first = queue.poll();
+        assertEquals(NativeWatchReboot.TOPIC, first.topic);
+        assertEquals(NativeWatchReboot.TYPE, first.protobufType);
+        ProtocolHost.OutboundAppMessage second = queue.poll();
+        assertEquals(SysdiagnoseArchiveInventory.TOPIC, second.topic);
+        assertEquals(SysdiagnoseArchiveInventory.LIST_REQUEST, second.protobufType);
+        ProtocolHost.OutboundAppMessage third = queue.poll();
+        assertEquals(SysdiagnoseArchiveInventory.TOPIC, third.topic);
+        assertEquals(SysdiagnoseCollection.START, third.protobufType);
+
+        // Unknown / destructive commands remain rejected
+        assertTrue(HalCommandReader.handleDesktopCommand(
+                "DESKTOP_COMMAND_V1:" + epoch + ":" + UUID.randomUUID() + ":ERASE_WATCH", queue));
+        assertTrue(queue.isEmpty());
+    }
 }

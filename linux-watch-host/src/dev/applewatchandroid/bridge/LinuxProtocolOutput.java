@@ -94,6 +94,40 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 // Consume raw Health IPC frames inside JVM without exposing key/ciphertext to stdout or journal.
                 return;
             }
+            if (text.startsWith(WatchHardwareProperties.PREFIX)) {
+                try {
+                    WatchHardwareProperties.Properties props = WatchHardwareProperties.decodeJson(
+                            text.substring(WatchHardwareProperties.PREFIX.length()));
+                    writeUtf8Line(WatchHardwareProperties.DESKTOP_PREFIX + WatchHardwareProperties.encodeJson(props));
+                    previous.flush();
+                    journal.append("DESKTOP DEVICE PROPERTIES RX: hasSerial=" + (props.serialNumber() != null)
+                            + " hasBtMac=" + (props.bluetoothAddress() != null)
+                            + " hasWifiMac=" + (props.wifiAddress() != null)
+                            + "; values logged=false.");
+                } catch (IllegalArgumentException invalid) {
+                    journal.append("DESKTOP DEVICE PROPERTIES rejected; values logged=false.");
+                }
+                return;
+            }
+            if (text.startsWith(SysdiagnoseArchiveInventory.IPC_PREFIX)) {
+                try {
+                    SysdiagnoseArchiveInventory.Snapshot snapshot = SysdiagnoseArchiveInventory.decodeIpcJson(
+                            text.substring(SysdiagnoseArchiveInventory.IPC_PREFIX.length()));
+                    writeUtf8Line(SysdiagnoseArchiveInventory.IPC_PREFIX
+                            + SysdiagnoseArchiveInventory.encodeIpcJson(
+                                    snapshot.observedAt(),
+                                    snapshot.correlated(),
+                                    snapshot.entryCount(),
+                                    snapshot.archives()));
+                    previous.flush();
+                    journal.append("DESKTOP SYSDIAGNOSE INVENTORY RX: correlated=" + snapshot.correlated()
+                            + " entries=" + snapshot.entryCount()
+                            + "; names logged=false.");
+                } catch (IllegalArgumentException invalid) {
+                    journal.append("DESKTOP SYSDIAGNOSE INVENTORY rejected; names logged=false.");
+                }
+                return;
+            }
             if (text.startsWith(BridgeCommandCodec.STATUS_PREFIX)) {
                 String encoded = text.substring(BridgeCommandCodec.STATUS_PREFIX.length());
                 byte[] frame = null;

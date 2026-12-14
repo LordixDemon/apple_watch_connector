@@ -127,6 +127,19 @@ final class OperationalClockSync implements AutoCloseable {
         return timers.action(pair, epoch, action, target, seconds, label);
     }
 
+    boolean alarmAction(
+            String pair,
+            java.util.UUID epoch,
+            String action,
+            String alarmId,
+            int hour,
+            int minute,
+            int days,
+            boolean enabled,
+            String label) {
+        return alarms.action(pair, epoch, action, alarmId, hour, minute, days, enabled, label);
+    }
+
     static Bundle status(Context context) {
         var status = new Bundle();
         status.putBoolean("clockAppAvailable", AospClockAppProvider.isInstalled(context));

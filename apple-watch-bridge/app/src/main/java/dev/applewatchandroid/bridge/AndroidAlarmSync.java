@@ -10,12 +10,20 @@ import java.util.concurrent.*;
 
 /** Opt-in two-way native alarms. One worker owns state reads, checkpoints and exact-ID writes. */
 final class AndroidAlarmSync implements AutoCloseable {
+    interface WatchAlarmClient {
+        void bind(String pair, UUID epoch);
+        void current() throws IOException;
+        NativeAlarmIntentCodec.Reply watch(NativeAlarmIntentCodec.Request request) throws Exception;
+    }
+
+    private record DirectAction(String action, String targetId, AlarmValue desired) { }
+
     private static volatile AndroidAlarmSync active;
     private final OperationalSessionAccess session;
-    private final NativeAlarmClient client;
+    private final WatchAlarmClient client;
     private final ClockAppProvider clock;
     private final ExecutorService worker =
-            new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(2));
+            new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(8));
     private final Runnable poll = () -> schedule(true);
     private volatile boolean closed, scheduled;
     private boolean moreWork;
@@ -29,9 +37,13 @@ final class AndroidAlarmSync implements AutoCloseable {
             Map<String, NativeAlarmIntentCodec.Alarm> watch) {}
 
     AndroidAlarmSync(OperationalSessionAccess session, ClockAppProvider clock) {
+        this(session, clock, new NativeAlarmClient(session));
+    }
+
+    AndroidAlarmSync(OperationalSessionAccess session, ClockAppProvider clock, WatchAlarmClient client) {
         this.session = session;
         this.clock = clock;
-        client = new NativeAlarmClient(session);
+        this.client = client;
         active = this;
     }
 
@@ -113,7 +125,7 @@ final class AndroidAlarmSync implements AutoCloseable {
             worker.execute(
                     () -> {
                         try {
-                            cycle();
+                            cycle(null);
                         } finally {
                             scheduled = false;
                             session.handler().post(() -> schedule(false));
@@ -122,6 +134,58 @@ final class AndroidAlarmSync implements AutoCloseable {
         } catch (RejectedExecutionException full) {
             scheduled = false;
         }
+    }
+
+    /** Direct Watch-side alarm control without requiring root or AOSP Clock. */
+    boolean action(
+            String pair,
+            UUID epoch,
+            String action,
+            String alarmId,
+            int hour,
+            int minute,
+            int days,
+            boolean enabled,
+            String label) {
+        if (closed
+                || pair == null
+                || epoch == null
+                || !session.connected()
+                || !epoch.equals(session.epoch())
+                || !pair.equals(session.pairing())) {
+            return false;
+        }
+        if (action == null || !Set.of("create", "enable", "disable", "update", "delete").contains(action)) {
+            throw new IllegalArgumentException("Invalid alarm action");
+        }
+        String validatedId = null;
+        AlarmValue desired = null;
+        if (!"create".equals(action)) {
+            validatedId = NativeAlarmIntentCodec.identifier(alarmId);
+        }
+        if ("create".equals(action) || "update".equals(action)) {
+            desired = new AlarmValue(hour, minute, days, enabled, label == null ? "" : label);
+        }
+        DirectAction direct = new DirectAction(action, validatedId, desired);
+        viewingUntil = SystemClock.elapsedRealtime() + SyncCadence.VIEWING_WINDOW_MS;
+        try {
+            worker.execute(() -> {
+                if (closed
+                        || !epoch.equals(session.epoch())
+                        || !Objects.equals(pair, session.pairing())) {
+                    return;
+                }
+                lastAttempt = SystemClock.elapsedRealtime();
+                try {
+                    cycle(direct);
+                } finally {
+                    session.handler().post(() -> schedule(false));
+                }
+            });
+        } catch (RejectedExecutionException full) {
+            return false;
+        }
+        return true;
     }
 
     private boolean hasPending() {
@@ -142,7 +206,7 @@ final class AndroidAlarmSync implements AutoCloseable {
         }
         byte[] bytes = null;
         try {
-            bytes = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP);
+            bytes = Base64.getDecoder().decode(encoded);
             ledger = AlarmMirrorLedger.decode(pair, bytes);
         } catch (RuntimeException invalid) {
             throw new IOException("Alarm checkpoint unavailable");
@@ -158,7 +222,7 @@ final class AndroidAlarmSync implements AutoCloseable {
                     .edit()
                     .putString(
                             ledger.pair + ".ledger",
-                            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                            Base64.getEncoder().encodeToString(bytes))
                     .putBoolean(ledger.pair + ".pending", ledger.pending != null)
                     .remove("pending")
                     .commit()) throw new IOException("Alarm checkpoint unavailable");
@@ -190,7 +254,7 @@ final class AndroidAlarmSync implements AutoCloseable {
         return new Snapshot(phone, watch);
     }
 
-    private void cycle() {
+    private void cycle(DirectAction direct) {
         UUID pair = null, epoch = session.epoch();
         String status = "RETRY_NEEDED";
         moreWork = false;
@@ -207,6 +271,49 @@ final class AndroidAlarmSync implements AutoCloseable {
             display("READING", null);
             Snapshot state = read();
             client.current();
+            if (direct != null) {
+                if (ledger.pending != null) {
+                    throw new IOException("Alarm creation still pending");
+                }
+                display("UPDATING", state);
+                switch (direct.action()) {
+                    case "create" -> {
+                        var response = client.watch(new NativeAlarmIntentCodec.Request(
+                                NativeAlarmIntentCodec.Action.CREATE, null, direct.desired()));
+                        if (!response.success()) throw new IOException("Watch alarm creation rejected");
+                        if (!direct.desired().enabled()) {
+                            if (response.changed().size() != 1) {
+                                throw new IOException("Created watch alarm identifier unavailable");
+                            }
+                            watch(NativeAlarmIntentCodec.Action.DISABLE, response.changed().get(0), null);
+                        }
+                    }
+                    case "enable" -> {
+                        var original = state.watch.get(direct.targetId());
+                        if (original == null) throw new IOException("Watch alarm no longer present");
+                        watch(NativeAlarmIntentCodec.Action.ENABLE, original.id(), null);
+                    }
+                    case "disable" -> {
+                        var original = state.watch.get(direct.targetId());
+                        if (original == null) throw new IOException("Watch alarm no longer present");
+                        watch(NativeAlarmIntentCodec.Action.DISABLE, original.id(), null);
+                    }
+                    case "update" -> {
+                        var original = state.watch.get(direct.targetId());
+                        if (original == null) throw new IOException("Watch alarm no longer present");
+                        configure(original, direct.desired());
+                    }
+                    case "delete" -> {
+                        var original = state.watch.get(direct.targetId());
+                        if (original == null) throw new IOException("Watch alarm no longer present");
+                        if (original.firing()) throw new IOException("Alarm occurrence in progress");
+                        watch(NativeAlarmIntentCodec.Action.DELETE, original.id(), null);
+                    }
+                    default -> throw new IllegalArgumentException("Invalid alarm action");
+                }
+                state = read();
+                client.current();
+            }
             for (int step = 0; step < 4; step++) {
                 if (closed) throw new IOException("Alarm synchronization stopped");
                 client.current();

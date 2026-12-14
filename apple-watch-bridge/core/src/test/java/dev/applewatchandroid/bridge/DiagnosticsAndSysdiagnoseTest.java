@@ -8,6 +8,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.After;
 import org.junit.Rule;
@@ -365,5 +369,97 @@ public final class DiagnosticsAndSysdiagnoseTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> SysdiagnoseCollection.requireDiagnosticRequest(8, "../archive".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    public void sysdiagnoseInventoryExtractsSafeBasenamesCapsAt64AndClearsOnDisconnect() throws Exception {
+        // 1. Native fixture extracts sanitized basename
+        SysdiagnoseArchiveInventory inventory = new SysdiagnoseArchiveInventory();
+        inventory.queued(6, NONCE);
+        SysdiagnoseArchiveInventory.Observation nativeObs =
+                inventory.receive(7, sysdiagnoseFixture("list-native.bplist"), temporary.getRoot().toPath());
+        assertNotNull(nativeObs);
+        assertEquals(List.of("sysdiagnose_fixture.tar.gz"), nativeObs.archives);
+
+        // 2. Empty inventory yields empty archive list
+        inventory.queued(6, NONCE);
+        SysdiagnoseArchiveInventory.Observation emptyObs =
+                inventory.receive(7, sysdiagnoseFixture("empty-native.bplist"), temporary.getRoot().toPath());
+        assertNotNull(emptyObs);
+        assertTrue(emptyObs.archives.isEmpty());
+
+        // 3. Synthetic keyed archive with full paths, traversal attempts, unsafe names, and >64 valid entries
+        List<Object> objects = new ArrayList<>();
+        objects.add("$null");
+        List<AppleBinaryPropertyList.Uid> itemUids = new ArrayList<>();
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("$class", new AppleBinaryPropertyList.Uid(2));
+        root.put("NS.objects", itemUids);
+        objects.add(root);
+        objects.add(Map.of("$classname", "NSArray", "$classes", List.of("NSArray", "NSObject")));
+        itemUids.add(new AppleBinaryPropertyList.Uid(objects.size()));
+        objects.add(new String(NONCE, StandardCharsets.US_ASCII));
+        // Unsafe entries that must be filtered out:
+        for (String bad : List.of(
+                "../sysdiagnose_evil.tar.gz",
+                "/var/mobile/../sysdiagnose_escape.tar.gz",
+                "not_a_sysdiagnose.zip",
+                "sysdiagnose_bad\nname.tar.gz",
+                "sysdiagnose_bad..dots.tar.gz")) {
+            itemUids.add(new AppleBinaryPropertyList.Uid(objects.size()));
+            objects.add(bad);
+        }
+        // Full-path valid entry + 70 valid basenames (must cap at 64):
+        itemUids.add(new AppleBinaryPropertyList.Uid(objects.size()));
+        objects.add("/private/var/mobile/Library/Logs/CrashReporter/sysdiagnose_fullpath_00.tar.gz");
+        for (int i = 1; i <= 70; i++) {
+            itemUids.add(new AppleBinaryPropertyList.Uid(objects.size()));
+            objects.add("sysdiagnose_entry_" + i + ".tar.gz");
+        }
+        byte[] synthetic = AppleBinaryPropertyList.encode(Map.of(
+                "$archiver", "NSKeyedArchiver", "$version", 100000L,
+                "$objects", objects, "$top", Map.of("root", new AppleBinaryPropertyList.Uid(1))));
+
+        inventory.queued(6, NONCE);
+        SysdiagnoseArchiveInventory.Observation cappedObs =
+                inventory.receive(7, synthetic, temporary.getRoot().toPath());
+        assertNotNull(cappedObs);
+        assertEquals(76, cappedObs.entries);
+        assertEquals(SysdiagnoseArchiveInventory.MAX_ARCHIVES, cappedObs.archives.size());
+        assertEquals("sysdiagnose_fullpath_00.tar.gz", cappedObs.archives.get(0));
+        assertFalse(cappedObs.archives.stream().anyMatch(name -> name.contains("evil") || name.contains("escape")));
+
+        // 4. IPC JSON encode/decode round-trip & redaction in toString()
+        String ipcJson = SysdiagnoseArchiveInventory.encodeIpcJson(
+                1_750_000_000_000L, true, cappedObs.entries, cappedObs.archives);
+        SysdiagnoseArchiveInventory.Snapshot decoded = SysdiagnoseArchiveInventory.decodeIpcJson(ipcJson);
+        assertEquals(1_750_000_000_000L, decoded.observedAt());
+        assertTrue(decoded.correlated());
+        assertEquals(76, decoded.entryCount());
+        assertEquals(cappedObs.archives, decoded.archives());
+        assertFalse(decoded.toString().contains("sysdiagnose_fullpath_00"));
+        assertThrows(IllegalArgumentException.class,
+                () -> SysdiagnoseArchiveInventory.decodeIpcJson(
+                        "{\"observedAt\":1,\"correlated\":true,\"entryCount\":1,\"archives\":[\"../bad.tar.gz\"]}"));
+
+        // 5. BridgeIpcDispatcher stores on connect and clears on disconnect
+        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
+        int[] notified = {0};
+        BridgeIpcDispatcher.OnSysdiagnoseInventoryListener listener = () -> notified[0]++;
+        dispatcher.updateConnectionState(false, "test");
+        dispatcher.addSysdiagnoseInventoryListener(listener);
+        try {
+            dispatcher.observeSysdiagnoseInventory(decoded);
+            assertNull("Disconnected dispatcher must ignore sysdiagnose updates", dispatcher.sysdiagnoseInventory());
+            dispatcher.updateConnectionState(true, "test");
+            dispatcher.observeSysdiagnoseInventory(decoded);
+            assertEquals(decoded, dispatcher.sysdiagnoseInventory());
+            assertEquals(1, notified[0]);
+            dispatcher.updateConnectionState(false, "test");
+            assertNull("Disconnect must clear sysdiagnose inventory", dispatcher.sysdiagnoseInventory());
+        } finally {
+            dispatcher.removeSysdiagnoseInventoryListener(listener);
+            dispatcher.updateConnectionState(false, "test");
+        }
     }
 }

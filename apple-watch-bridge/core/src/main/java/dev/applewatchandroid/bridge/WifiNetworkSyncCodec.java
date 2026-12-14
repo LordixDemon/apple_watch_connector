@@ -11,11 +11,40 @@ final class WifiNetworkSyncCodec {
     static final String TOPIC = "com.apple.private.alloy.wifi.networksync";
     static final String COMMAND = "SYNC_CURRENT_WIFI";
 
+    enum SecurityMode {
+        WPA2_PSK(List.of(2L), 0L),
+        WPA2_WPA3_TRANSITION(List.of(2L, 8L), 0x80L),
+        WPA3_SAE(List.of(8L), 0xC0L);
+
+        final List<Long> authSelectors;
+        final long rsnCaps;
+
+        SecurityMode(List<Long> authSelectors, long rsnCaps) {
+            this.authSelectors = authSelectors;
+            this.rsnCaps = rsnCaps;
+        }
+
+        static SecurityMode fromName(String name) {
+            if (name == null || name.isEmpty()) return WPA2_PSK;
+            return switch (name) {
+                case "WPA2_PSK" -> WPA2_PSK;
+                case "WPA2_WPA3_TRANSITION" -> WPA2_WPA3_TRANSITION;
+                case "WPA3_SAE" -> WPA3_SAE;
+                default -> throw new IllegalArgumentException("Unsupported Wi-Fi security mode");
+            };
+        }
+    }
+
     private WifiNetworkSyncCodec() { }
 
-    /** Add one verified WPA2-PSK/CCMP network without replacing the Watch's network list. */
+    /** Add one verified WPA2-PSK/CCMP broadcast network without replacing the Watch's network list. */
     static byte[] addWpa2(String ssid, String password) {
-        if (ssid == null || ssid.isEmpty() || ssid.getBytes(StandardCharsets.UTF_8).length > 32
+        return add(ssid, password, SecurityMode.WPA2_PSK, false);
+    }
+
+    /** Add one verified WPA2/WPA3-CCMP network without replacing the Watch's network list. */
+    static byte[] add(String ssid, String password, SecurityMode security, boolean hidden) {
+        if (security == null || ssid == null || ssid.isEmpty() || ssid.getBytes(StandardCharsets.UTF_8).length > 32
                 || ssid.indexOf('\0') >= 0 || password == null || password.length() < 8
                 || password.length() > 63) throw new IllegalArgumentException("Unsupported Wi-Fi credentials");
         for (int i = 0; i < password.length(); i++) {
@@ -27,15 +56,14 @@ final class WifiNetworkSyncCodec {
         rsn.put("IE_KEY_RSN_VERSION", 1L);
         rsn.put("IE_KEY_RSN_MCIPHER", 4L);
         rsn.put("IE_KEY_RSN_UCIPHERS", List.of(4L));
-        rsn.put("IE_KEY_RSN_AUTHSELS", List.of(2L));
-        rsn.put("IE_KEY_RSN_CAPS", 0L);
+        rsn.put("IE_KEY_RSN_AUTHSELS", security.authSelectors);
+        rsn.put("IE_KEY_RSN_CAPS", security.rsnCaps);
         Map<String, Object> network = new LinkedHashMap<>();
         network.put("SSID_STR", ssid);
         network.put("AP_MODE", 2L);
         // wifid 23S303 FUN_100074968 reads UserDirected as hidden; the
         // CWFNetworkProfile bridge (100079af0) passes it to setHiddenState:.
-        // AndroidWifiNetwork accepts only a verified broadcast network.
-        network.put("UserDirected", false);
+        network.put("UserDirected", hidden);
         network.put("enabled", true);
         network.put("WEP", false);
         network.put("RSN_IE", rsn);
