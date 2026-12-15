@@ -157,13 +157,40 @@ public final class AirTrafficChannelTest {
             phone.setEncryptedChannelPolicy(IdsEncryptedChannelPolicy.airTraffic());
             watch.setEncryptedChannelPolicy(IdsEncryptedChannelPolicy.airTraffic());
 
-            // Wrong connector (CLOUD/61315) or wrong class (CLASS_D) must fail closed (never alias to CONTROL_SERVICE!).
+            // Wrong connector (CLOUD/61315) or null data class must fail closed (never alias to CONTROL_SERVICE!).
+            assertNull(IdsServiceConnectorCoordinator.routeForIncoming(
+                    AIRTRAFFIC_CONNECTOR, phone.transport.cloud, OrdinaryIkeAuth.DataClass.CLASS_C,
+                    IdsEncryptedChannelPolicy.airTraffic()));
             assertNull(IdsServiceConnectorCoordinator.routeForIncoming(
                     AIRTRAFFIC_CONNECTOR, phone.transport.cloud, OrdinaryIkeAuth.DataClass.CLASS_D,
                     IdsEncryptedChannelPolicy.airTraffic()));
             assertNull(IdsServiceConnectorCoordinator.routeForIncoming(
-                    AIRTRAFFIC_CONNECTOR, phone.transport.normal, OrdinaryIkeAuth.DataClass.CLASS_D,
+                    AIRTRAFFIC_CONNECTOR, phone.transport.normal, null,
                     IdsEncryptedChannelPolicy.airTraffic()));
+
+            // Single-class opt-in policies must still fail closed when traffic arrives on a disallowed class.
+            IdsEncryptedChannelPolicy classCOnlyPolicy = name -> {
+                if (name == null || !AIRTRAFFIC_SERVICE.equals(name.service)) return null;
+                return new IdsEncryptedChannelPolicy.ChannelSpec(
+                        IdsIpsecServiceRoute.dedicatedService(
+                                name,
+                                IdsIpsecServiceRoute.Connector.NORMAL,
+                                IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_C),
+                        IdsEncryptedChannelPolicy.FramingMode.RAW_STREAM,
+                        IdsEncryptedChannelPolicy.ConnectorDirection.PASSIVE_AWAIT_PEER,
+                        true,
+                        true);
+            };
+            assertNull(IdsServiceConnectorCoordinator.routeForIncoming(
+                    AIRTRAFFIC_CONNECTOR, phone.transport.normal, OrdinaryIkeAuth.DataClass.CLASS_D,
+                    classCOnlyPolicy));
+            assertThrows(IllegalArgumentException.class, () ->
+                    IdsServiceConnectorCoordinator.requireCanonicalRoute(
+                            IdsIpsecServiceRoute.dedicatedService(
+                                    IdsServiceConnectorName.parseCanonical(AIRTRAFFIC_CONNECTOR),
+                                    IdsIpsecServiceRoute.Connector.NORMAL,
+                                    IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D),
+                            classCOnlyPolicy));
 
             establishControl(phone, watch);
 
@@ -325,6 +352,112 @@ public final class AirTrafficChannelTest {
             assertEquals(1, phoneAt.responsesReceived());
             assertFalse(phoneAt.summary().contains(AIRTRAFFIC_ACCOUNT));
             assertFalse(phoneAt.summary().contains(AIRTRAFFIC_DOMAIN));
+        }
+    }
+
+    @Test
+    public void optedInAirTrafficAdmitsClassDAccountHandoffWithoutAffectingProductionDefault()
+            throws Exception {
+        SecureRandom random = new SecureRandom();
+        IdsServiceConnectorName parsed = IdsServiceConnectorName.parseCanonical(AIRTRAFFIC_CONNECTOR);
+        IdsIpsecServiceRoute classDRoute = IdsIpsecServiceRoute.dedicatedService(
+                parsed,
+                IdsIpsecServiceRoute.Connector.NORMAL,
+                IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D);
+        IdsIpsecServiceRoute wrongCloudRoute = IdsIpsecServiceRoute.dedicatedService(
+                parsed,
+                IdsIpsecServiceRoute.Connector.CLOUD,
+                IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D);
+
+        // PRODUCTION_DEFAULT must still reject Class-D AirTraffic (both incoming and canonical checks).
+        assertThrows(IllegalArgumentException.class,
+                () -> IdsServiceConnectorCoordinator.requireCanonicalRoute(
+                        classDRoute, IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT));
+
+        // Opt-in airTraffic() accepts Class-D on NORMAL (61314) and rejects CLOUD (61315).
+        assertEquals(classDRoute.networkRelayDataClass,
+                IdsServiceConnectorCoordinator.requireCanonicalRoute(
+                        classDRoute, IdsEncryptedChannelPolicy.airTraffic()).networkRelayDataClass);
+        assertThrows(IllegalArgumentException.class,
+                () -> IdsServiceConnectorCoordinator.requireCanonicalRoute(
+                        wrongCloudRoute, IdsEncryptedChannelPolicy.airTraffic()));
+
+        try (IdsModernSessionCoordinator phone = modernCoordinator(100, PHONE_D, WATCH_D, PHONE_C, WATCH_C,
+                "00000000-0000-4000-8000-000000000011");
+             IdsModernSessionCoordinator watch = modernCoordinator(300, WATCH_D, PHONE_D, WATCH_C, PHONE_C,
+                     "00000000-0000-4000-8000-000000000012");
+             AirTrafficSessionController phoneAt = new AirTrafficSessionController()) {
+
+            phone.setEncryptedChannelPolicy(IdsEncryptedChannelPolicy.airTraffic());
+            watch.setEncryptedChannelPolicy(IdsEncryptedChannelPolicy.airTraffic());
+
+            IdsIpsecServiceRoute routed = IdsServiceConnectorCoordinator.routeForIncoming(
+                    AIRTRAFFIC_CONNECTOR, phone.transport.normal, OrdinaryIkeAuth.DataClass.CLASS_D,
+                    IdsEncryptedChannelPolicy.airTraffic());
+            assertNotNull(routed);
+            assertTrue(routed.dedicatedService);
+            assertEquals(IdsIpsecServiceRoute.Connector.NORMAL, routed.connector);
+            assertEquals(IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D, routed.networkRelayDataClass);
+
+            establishControl(phone, watch);
+
+            IdsControlChannelCodec.SetupEncryptedChannelMessage setup = makeAirTrafficSetup(random, 2301, 3001);
+            try {
+                byte[] frame = IdsControlChannelCodec.encodeFramed(setup);
+                try (var sent = sendControlFrame(watch, frame);
+                     var pumped = pumpByIpv6(phone, watch, sent)) {
+                    assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_SETUP_REPLIED));
+                    assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_SETUP_ESTABLISHED));
+                }
+            } finally {
+                setup.destroy();
+            }
+
+            // Watch opens AirTraffic account-handoff connector on Class-D (port 61314).
+            long watchConn;
+            try (var opened = watch.transport.openService(classDRoute)) {
+                watchConn = opened.connectionId;
+                try (var pumped = pumpTransportPacket(phone, watch, opened.packet())) {
+                    assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED));
+                    assertEquals(0, pumped.count("phone", IdsModernSessionCoordinator.EventType.HANDSHAKE_SENT));
+                    assertEquals(0, pumped.count("phone", IdsModernSessionCoordinator.EventType.DATA_CHANNEL_JOINED));
+                }
+            }
+            phoneAt.onChannelJoined(AIRTRAFFIC_CONNECTOR);
+            assertFalse(phone.dataLanesReadyForApplication());
+            assertFalse(phone.classDLaneStableForApplication());
+
+            // Watch sends SyncKeybag / AirFair2 request over Class-D raw stream; phone decodes cleanly.
+            byte[] syncKeybagFrame;
+            try (var req = AirTrafficWireCodec.ATMessage.request(
+                    5, 0, "SyncKeybag", "AirFair2",
+                    AppleBinaryPropertyList.encode(Map.of("KeyTypeVersion", 1L)))) {
+                syncKeybagFrame = AirTrafficWireCodec.encodeFramed(req);
+            }
+            List<byte[]> replies = new ArrayList<>();
+            try (var sent = watch.transport.sendApplication(watchConn, syncKeybagFrame);
+                 var pumped = pumpTransportBatch(phone, watch, sent)) {
+                assertTrue(pumped.count("phone", IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) >= 1);
+                for (ModernObservedEvent ev : pumped.events) {
+                    if ("phone".equals(ev.owner)
+                            && ev.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) {
+                        replies.addAll(phoneAt.onRawBytes(ev.service, ev.payload));
+                    }
+                }
+            }
+            assertEquals(1, replies.size());
+            assertEquals(1, phoneAt.framesDecoded());
+
+            // Verify phone's outbound reply stays on Class-D (no accidental Class-C downgrade).
+            try (var out = phone.sendRawStreamBytes(AIRTRAFFIC_CONNECTOR, replies.get(0))) {
+                assertFalse(out.packets().isEmpty());
+                for (var pkt : out.packets()) {
+                    assertEquals(OrdinaryIkeAuth.DataClass.CLASS_D, pkt.dataClass);
+                }
+                try (var pumped = pumpByIpv6(phone, watch, out)) {
+                    assertEquals(1, pumped.count("phone", IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT));
+                }
+            }
         }
     }
 

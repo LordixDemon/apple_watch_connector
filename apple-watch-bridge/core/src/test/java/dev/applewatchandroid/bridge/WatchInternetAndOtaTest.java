@@ -243,6 +243,188 @@ public final class WatchInternetAndOtaTest {
             }
         }
 
+    @Test
+        public void socksProxyHostSyntaxBlocksNonPublicLiteralsAndLocalNamesWithoutDns() {
+            for (String allowed : new String[]{
+                    "bag.itunes.apple.com",
+                    "BAG.ITUNES.APPLE.COM.",
+                    "is1-ssl.mzstatic.com",
+                    "updates.cdn-apple.com",
+                    "17.253.144.10",
+                    "2606:4700:4700::1111",
+                    "[2606:4700:4700::1111]"}) {
+                assertTrue("Expected safe public proxy host: " + allowed,
+                        ShoesProxyCodec.isSafePublicProxyHost(allowed));
+            }
+            for (String blocked : new String[]{
+                    "", " ", "localhost", "sub.localhost", "watch.local",
+                    "metadata.google.internal", "router.home.arpa", "nas.lan", "intranet",
+                    "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+                    "100.64.0.1", "0.0.0.0", "224.0.0.1",
+                    "0177.0.0.1", "2130706433", "0x7f000001", "127.1",
+                    "::1", "[::1]", "::", "::ffff:127.0.0.1", "64:ff9b::127.0.0.1",
+                    "fc00::1", "fd12:3456::1", "fe80::1", "fe80::1%en0", "2001:db8::1",
+                    "hidden.onion", "private.alt", "1.0x", "a.b_c",
+                    "bag.itunes.apple.com..", "bag.itunes.apple.com:443",
+                    "bad..apple.com", "-bad.apple.com", "foo.123"}) {
+                assertFalse("Expected blocked proxy host: " + blocked,
+                        ShoesProxyCodec.isSafePublicProxyHost(blocked));
+            }
+        }
+
+    @Test
+        public void socksProxyConfigParsesRulesWildcardsIpv6AndRejectsInvalidSpecs() {
+            WatchInternetRelaySession.SocksProxyConfig cfg =
+                    WatchInternetRelaySession.SocksProxyConfig.parse(
+                            "socks5://127.0.0.1:1080",
+                            "bag.itunes.apple.com, *.mzstatic.com, .cdn-apple.com");
+            assertTrue(cfg.isEnabled());
+            assertEquals("127.0.0.1", cfg.proxyHost());
+            assertEquals(1080, cfg.proxyPort());
+            assertTrue(cfg.matchesHost("bag.itunes.apple.com"));
+            assertTrue(cfg.matchesHost("BAG.ITUNES.APPLE.COM."));
+            assertTrue(cfg.matchesHost("sub.bag.itunes.apple.com"));
+            assertTrue(cfg.matchesHost("is1-ssl.mzstatic.com"));
+            assertTrue(cfg.matchesHost("updates.cdn-apple.com"));
+            assertFalse(cfg.matchesHost("mzstatic.com"));
+            assertFalse(cfg.matchesHost("evilmzstatic.com"));
+            assertFalse(cfg.matchesHost("gsa.apple.com"));
+
+            WatchInternetRelaySession.SocksProxyConfig bareSuffix =
+                    WatchInternetRelaySession.SocksProxyConfig.parse("127.0.0.1:1080", "mzstatic.com");
+            assertTrue(bareSuffix.matchesHost("mzstatic.com"));
+            assertTrue(bareSuffix.matchesHost("is1-ssl.mzstatic.com"));
+            assertFalse(bareSuffix.matchesHost("evilmzstatic.com"));
+
+            WatchInternetRelaySession.SocksProxyConfig ipv6Proxy =
+                    WatchInternetRelaySession.SocksProxyConfig.parse("socks5h://[::1]:1080", "*");
+            assertTrue(ipv6Proxy.isEnabled());
+            assertEquals("::1", ipv6Proxy.proxyHost());
+            assertEquals(1080, ipv6Proxy.proxyPort());
+            assertTrue(ipv6Proxy.matchesHost("anything.example.com"));
+
+            for (String badProxy : new String[]{
+                    "", " ", ":1080", " :1080", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65536",
+                    "127.0.0.1:-1", "127.0.0.1:abc", "127.0.0.1:01080", "http://127.0.0.1:8080",
+                    "socks4://127.0.0.1:1080", "user:pass@127.0.0.1:1080",
+                    "foo[bar]:1080", "127.0.0.1]:1080", "...:1080", "-bad:1080",
+                    "::1:1080", "[not-ipv6]:1080", "[::1]"}) {
+                assertFalse("Expected disabled proxy for: " + badProxy,
+                        WatchInternetRelaySession.SocksProxyConfig.parse(badProxy, "bag.itunes.apple.com").isEnabled());
+            }
+            assertFalse(WatchInternetRelaySession.SocksProxyConfig.parse("127.0.0.1:1080", ".,*.,..").isEnabled());
+        }
+
+    @Test
+        public void publicDialerRoutesMatchingHostsThroughSocks5WithRemoteDnsAndBlocksNonPublicTargets()
+                throws Exception {
+            List<String> socksRequests = new ArrayList<>();
+            java.util.concurrent.atomic.AtomicInteger acceptedCount = new java.util.concurrent.atomic.AtomicInteger();
+            try (ServerSocket mockSocks = new ServerSocket(0, 4, InetAddress.getLoopbackAddress())) {
+                int proxyPort = mockSocks.getLocalPort();
+                Thread serverThread = new Thread(() -> {
+                    while (!mockSocks.isClosed()) {
+                        try (Socket client = mockSocks.accept()) {
+                            acceptedCount.incrementAndGet();
+                            InputStream in = client.getInputStream();
+                            OutputStream out = client.getOutputStream();
+                            int ver = in.read();
+                            int nMethods = in.read();
+                            if (ver != 5 || nMethods <= 0) {
+                                continue;
+                            }
+                            in.readNBytes(nMethods);
+                            out.write(new byte[]{5, 0});
+                            out.flush();
+
+                            byte[] req = in.readNBytes(4);
+                            if (req.length < 4 || req[0] != 5 || req[1] != 1) {
+                                continue;
+                            }
+                            int atyp = req[3] & 0xff;
+                            String target;
+                            if (atyp == 3) {
+                                int len = in.read();
+                                target = new String(in.readNBytes(len), StandardCharsets.US_ASCII);
+                            } else if (atyp == 1) {
+                                target = InetAddress.getByAddress(in.readNBytes(4)).getHostAddress();
+                            } else if (atyp == 4) {
+                                target = InetAddress.getByAddress(in.readNBytes(16)).getHostAddress();
+                            } else {
+                                target = "atyp=" + atyp;
+                            }
+                            byte[] portBytes = in.readNBytes(2);
+                            int dstPort = ((portBytes[0] & 0xff) << 8) | (portBytes[1] & 0xff);
+                            synchronized (socksRequests) {
+                                socksRequests.add("atyp=" + atyp + ":" + target + ":" + dstPort);
+                            }
+                            out.write(new byte[]{5, 0, 0, 1, 127, 0, 0, 1, 0, 80});
+                            out.flush();
+                            out.write(("PROXIED:" + target).getBytes(StandardCharsets.US_ASCII));
+                            out.flush();
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }, "mock-socks5-server");
+                serverThread.setDaemon(true);
+                serverThread.start();
+
+                WatchInternetRelaySession.SocksProxyConfig wildcardConfig =
+                        WatchInternetRelaySession.SocksProxyConfig.parse("127.0.0.1:" + proxyPort, "*");
+                WatchInternetRelaySession.UpstreamDialer wildcardDialer =
+                        WatchInternetRelaySession.publicDialer(wildcardConfig);
+
+                // Even with proxyHosts=*, non-public targets MUST be blocked before touching SOCKS!
+                for (String blocked : new String[]{
+                        "127.0.0.1", "169.254.169.254", "0177.0.0.1", "::1", "localhost", "metadata.google.internal"}) {
+                    IOException err = assertThrows("Expected SSRF block for " + blocked,
+                            IOException.class, () -> wildcardDialer.connect(blocked, 443, 2_000));
+                    assertTrue(err.getMessage().contains("Blocked non-public"));
+                }
+                assertEquals(0, acceptedCount.get());
+
+                // Matching hosts (exact + trailing dot + *.mzstatic.com) use SOCKS5 ATYP=3 (remote DNS).
+                WatchInternetRelaySession.SocksProxyConfig selectiveConfig =
+                        WatchInternetRelaySession.SocksProxyConfig.parse(
+                                "127.0.0.1:" + proxyPort,
+                                "bag.itunes.apple.com,*.mzstatic.com");
+                WatchInternetRelaySession.UpstreamDialer selectiveDialer =
+                        WatchInternetRelaySession.publicDialer(selectiveConfig);
+
+                try (Socket s1 = selectiveDialer.connect("bag.itunes.apple.com.", 443, 2_000)) {
+                    assertEquals("PROXIED:bag.itunes.apple.com",
+                            new String(s1.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
+                }
+                try (Socket s2 = selectiveDialer.connect("is1-ssl.mzstatic.com", 443, 2_000)) {
+                    assertEquals("PROXIED:is1-ssl.mzstatic.com",
+                            new String(s2.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
+                }
+                // Public IPv4 literal under wildcard uses ATYP=1 (no pointless remote DNS lookup).
+                try (Socket s3 = wildcardDialer.connect("17.253.144.10", 443, 2_000)) {
+                    assertEquals("PROXIED:17.253.144.10",
+                            new String(s3.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
+                }
+                // Public IPv6 literal under wildcard uses ATYP=4.
+                try (Socket s4 = wildcardDialer.connect("[2606:4700:4700::1111]", 443, 2_000)) {
+                    assertEquals("PROXIED:2606:4700:4700:0:0:0:0:1111",
+                            new String(s4.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
+                }
+                // Non-matching host bypasses SOCKS and hits direct public check.
+                IOException directBlocked = assertThrows(IOException.class,
+                        () -> selectiveDialer.connect("127.0.0.1", 443, 2_000));
+                assertTrue(directBlocked.getMessage().contains("Blocked non-public"));
+
+                assertEquals(4, acceptedCount.get());
+                synchronized (socksRequests) {
+                    assertEquals(List.of(
+                            "atyp=3:bag.itunes.apple.com:443",
+                            "atyp=3:is1-ssl.mzstatic.com:443",
+                            "atyp=1:17.253.144.10:443",
+                            "atyp=4:2606:4700:4700:0:0:0:0:1111:443"), socksRequests);
+                }
+            }
+        }
+
     private static NormalLinkPipeSession.DeliveredIp deliveredD(byte[] packet) {
             return new NormalLinkPipeSession.DeliveredIp(
                     OrdinaryIkeAuth.DataClass.CLASS_D, true, packet);

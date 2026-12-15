@@ -1,6 +1,8 @@
 package dev.applewatchandroid.bridge;
 
+import java.util.EnumSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Modular, strictly opt-in admission policy for dedicated encrypted IDS service-connector
@@ -29,6 +31,7 @@ interface IdsEncryptedChannelPolicy {
 
     record ChannelSpec(
             IdsIpsecServiceRoute route,
+            Set<OrdinaryIkeAuth.DataClass> allowedDataClasses,
             FramingMode framingMode,
             ConnectorDirection direction,
             boolean allowSupersedeOnReSetup,
@@ -36,11 +39,56 @@ interface IdsEncryptedChannelPolicy {
     ) {
         public ChannelSpec {
             Objects.requireNonNull(route, "route");
+            Objects.requireNonNull(allowedDataClasses, "allowedDataClasses");
             Objects.requireNonNull(framingMode, "framingMode");
             Objects.requireNonNull(direction, "direction");
             if (!route.dedicatedService) {
                 throw new IllegalArgumentException("Opt-in channel spec requires a dedicated service route");
             }
+            if (allowedDataClasses.isEmpty()) {
+                throw new IllegalArgumentException("Opt-in channel spec requires at least one allowed data class");
+            }
+            OrdinaryIkeAuth.DataClass defaultClass = IdsServiceConnectorCoordinator.dataClass(route);
+            EnumSet<OrdinaryIkeAuth.DataClass> copy = EnumSet.copyOf(allowedDataClasses);
+            if (!copy.contains(defaultClass)) {
+                throw new IllegalArgumentException("Allowed data classes must include the spec's default route class");
+            }
+            allowedDataClasses = Set.copyOf(copy);
+        }
+
+        ChannelSpec(
+                IdsIpsecServiceRoute route,
+                FramingMode framingMode,
+                ConnectorDirection direction,
+                boolean allowSupersedeOnReSetup,
+                boolean requireControlReady) {
+            this(
+                    route,
+                    Set.of(IdsServiceConnectorCoordinator.dataClass(Objects.requireNonNull(route, "route"))),
+                    framingMode,
+                    direction,
+                    allowSupersedeOnReSetup,
+                    requireControlReady);
+        }
+
+        boolean admitsDataClass(OrdinaryIkeAuth.DataClass dataClass) {
+            return dataClass != null && allowedDataClasses.contains(dataClass);
+        }
+
+        IdsIpsecServiceRoute routeForDataClass(
+                IdsServiceConnectorName connectorName,
+                OrdinaryIkeAuth.DataClass dataClass) {
+            if (connectorName == null || !admitsDataClass(dataClass)) {
+                return null;
+            }
+            if (IdsServiceConnectorCoordinator.dataClass(route) == dataClass
+                    && route.service.equals(connectorName.encode())) {
+                return route;
+            }
+            int relayClass = dataClass == OrdinaryIkeAuth.DataClass.CLASS_C
+                    ? IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_C
+                    : IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D;
+            return IdsIpsecServiceRoute.dedicatedService(connectorName, route.connector, relayClass);
         }
     }
 
@@ -54,9 +102,10 @@ interface IdsEncryptedChannelPolicy {
     ChannelSpec match(IdsServiceConnectorName connectorName);
 
     /**
-     * Opt-in policy admitting Apple Watch AirTraffic media-sync channels
-     * ({@code <account>/com.apple.private.alloy.airtraffic/<domain>}) as Class-C raw TCP
-     * streams on the normal connector (port 61314) with clean supersession on secondary
+     * Opt-in policy admitting Apple Watch AirTraffic channels
+     * ({@code <account>/com.apple.private.alloy.airtraffic/<domain>}) as raw TCP streams
+     * on the normal connector (port 61314) across Class-C (media sync) and Class-D
+     * (account / FairPlay keybag handoff), with clean supersession on secondary
      * {@code SetupEncryptedChannel}.
      */
     static IdsEncryptedChannelPolicy airTraffic() {
@@ -70,6 +119,7 @@ interface IdsEncryptedChannelPolicy {
                     IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_C);
             return new ChannelSpec(
                     route,
+                    EnumSet.of(OrdinaryIkeAuth.DataClass.CLASS_C, OrdinaryIkeAuth.DataClass.CLASS_D),
                     FramingMode.RAW_STREAM,
                     ConnectorDirection.PASSIVE_AWAIT_PEER,
                     true,

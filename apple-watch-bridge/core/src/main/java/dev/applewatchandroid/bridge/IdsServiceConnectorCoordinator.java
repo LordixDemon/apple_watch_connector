@@ -1256,7 +1256,7 @@ final class IdsServiceConnectorCoordinator
             IdsServiceConnectorState.ConnectorContext connector,
             OrdinaryIkeAuth.DataClass dataClass,
             IdsEncryptedChannelPolicy policy) {
-        if (serviceName == null) {
+        if (serviceName == null || connector == null) {
             return null;
         }
         if (policy != null && policy != IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT
@@ -1266,11 +1266,10 @@ final class IdsServiceConnectorCoordinator
                         IdsServiceConnectorName.parseCanonical(serviceName);
                 IdsEncryptedChannelPolicy.ChannelSpec spec = policy.match(parsed);
                 if (spec != null) {
-                    if (spec.route().connector == connector.connector
-                            && dataClass(spec.route()) == dataClass) {
-                        return spec.route();
+                    if (spec.route().connector == connector.connector) {
+                        return spec.routeForDataClass(parsed, dataClass);
                     }
-                    // Opted-in dedicated service arrived on wrong connector or data class: fail closed.
+                    // Opted-in dedicated service arrived on wrong connector or disallowed class: fail closed.
                     return null;
                 }
             } catch (IllegalArgumentException ignored) {
@@ -1335,7 +1334,11 @@ final class IdsServiceConnectorCoordinator
                 throw new IllegalArgumentException(
                         "Dedicated IDS service route is not opted in");
             }
-            canonical = spec.route();
+            canonical = spec.routeForDataClass(parsed, dataClass(route));
+            if (canonical == null) {
+                throw new IllegalArgumentException(
+                        "Dedicated IDS service route data class is not opted in");
+            }
         } else {
             canonical =
                     IdsIpsecServiceRoute.localDelivery(

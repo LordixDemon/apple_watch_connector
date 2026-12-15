@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.Socket;
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
@@ -14,6 +15,7 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -51,16 +53,285 @@ final class WatchInternetRelaySession implements AutoCloseable {
         Socket connect(String host, int port, int timeoutMs) throws IOException;
     }
 
-    static final UpstreamDialer PUBLIC_DIALER = (host, port, timeoutMs) -> {
+    static final String SOCKS_PROXY_PROPERTY = "watch.relay.socksProxy";
+    static final String PROXY_HOSTS_PROPERTY = "watch.relay.proxyHosts";
+
+    /**
+     * Optional per-host SOCKS5 upstream configuration for relay targets blocked on the local egress
+     * (e.g. {@code bag.itunes.apple.com}, {@code *.mzstatic.com}).
+     *
+     * <p>Configured via JVM system properties:
+     * {@code -Dwatch.relay.socksProxy=host:port} (or {@code [ipv6]:port}, optional
+     * {@code socks5://} / {@code socks5h://} / {@code socks://} scheme) and
+     * {@code -Dwatch.relay.proxyHosts=bag.itunes.apple.com,*.mzstatic.com}.
+     * Domain names stay unresolved so DNS runs at the SOCKS5 proxy; non-public IP literals
+     * and local hostnames are still rejected before dialing the proxy. Operators should scope
+     * {@code watch.relay.proxyHosts} to explicit domains (e.g. {@code bag.itunes.apple.com,*.mzstatic.com})
+     * and only use {@code *} with a SOCKS5 upstream that enforces private/loopback egress ACLs.</p>
+     */
+    static final class SocksProxyConfig {
+        static final SocksProxyConfig DISABLED =
+                new SocksProxyConfig(null, 0, false, List.of(), List.of());
+
+        private final String proxyHost;
+        private final int proxyPort;
+        private final boolean matchAll;
+        private final List<String> exactOrSuffixHosts;
+        private final List<String> subdomainOnlyHosts;
+
+        private SocksProxyConfig(
+                String proxyHost,
+                int proxyPort,
+                boolean matchAll,
+                List<String> exactOrSuffixHosts,
+                List<String> subdomainOnlyHosts) {
+            this.proxyHost = proxyHost;
+            this.proxyPort = proxyPort;
+            this.matchAll = matchAll;
+            this.exactOrSuffixHosts = List.copyOf(exactOrSuffixHosts);
+            this.subdomainOnlyHosts = List.copyOf(subdomainOnlyHosts);
+        }
+
+        static SocksProxyConfig fromSystemProperties() {
+            String proxySpec = System.getProperty(SOCKS_PROXY_PROPERTY, "");
+            String hostsSpec = System.getProperty(PROXY_HOSTS_PROPERTY, "");
+            return parse(proxySpec, hostsSpec);
+        }
+
+        static SocksProxyConfig parse(String proxySpec, String hostsSpec) {
+            if (proxySpec == null || hostsSpec == null) {
+                return DISABLED;
+            }
+            String rawProxy = proxySpec.trim();
+            String rawHosts = hostsSpec.trim();
+            if (rawProxy.isEmpty() || rawHosts.isEmpty()) {
+                return DISABLED;
+            }
+            int schemeSep = rawProxy.indexOf("://");
+            if (schemeSep >= 0) {
+                String scheme = rawProxy.substring(0, schemeSep).toLowerCase(Locale.ROOT);
+                if (!scheme.equals("socks") && !scheme.equals("socks5") && !scheme.equals("socks5h")) {
+                    return DISABLED;
+                }
+                rawProxy = rawProxy.substring(schemeSep + 3);
+            }
+            if (rawProxy.isEmpty()) {
+                return DISABLED;
+            }
+            for (int i = 0; i < rawProxy.length(); i++) {
+                char c = rawProxy.charAt(i);
+                if (c <= 0x20 || c >= 0x7f || c == '@' || c == '/' || c == '?' || c == '#') {
+                    return DISABLED;
+                }
+            }
+            String host;
+            String portPart;
+            if (rawProxy.startsWith("[")) {
+                int close = rawProxy.indexOf(']');
+                if (close <= 1 || close + 2 > rawProxy.length() || rawProxy.charAt(close + 1) != ':') {
+                    return DISABLED;
+                }
+                host = rawProxy.substring(1, close);
+                if (ShoesProxyCodec.parseIpv6BytesNoDns(host) == null) {
+                    return DISABLED;
+                }
+                portPart = rawProxy.substring(close + 2);
+            } else {
+                int colon = rawProxy.lastIndexOf(':');
+                if (colon <= 0 || rawProxy.indexOf(':') != colon) {
+                    return DISABLED;
+                }
+                host = rawProxy.substring(0, colon);
+                if (!isValidProxyHostName(host)) {
+                    return DISABLED;
+                }
+                portPart = rawProxy.substring(colon + 1);
+            }
+            if (host.isEmpty() || portPart.isEmpty()) {
+                return DISABLED;
+            }
+            int port = parseStrictPort(portPart);
+            if (port < 1 || port > 65535) {
+                return DISABLED;
+            }
+
+            boolean matchAll = false;
+            List<String> exactOrSuffix = new ArrayList<>();
+            List<String> subdomainOnly = new ArrayList<>();
+            for (String entry : rawHosts.split(",")) {
+                String rule = entry.trim().toLowerCase(Locale.ROOT);
+                if (rule.isEmpty()) {
+                    continue;
+                }
+                if (rule.equals("*")) {
+                    matchAll = true;
+                    continue;
+                }
+                boolean onlySubdomains = false;
+                if (rule.startsWith("*.")) {
+                    onlySubdomains = true;
+                    rule = rule.substring(2);
+                } else if (rule.startsWith(".")) {
+                    onlySubdomains = true;
+                    rule = rule.substring(1);
+                }
+                if (rule.endsWith(".")) {
+                    rule = rule.substring(0, rule.length() - 1);
+                }
+                if (!isValidHostRule(rule)) {
+                    continue;
+                }
+                if (onlySubdomains) {
+                    subdomainOnly.add(rule);
+                } else {
+                    exactOrSuffix.add(rule);
+                }
+            }
+            if (!matchAll && exactOrSuffix.isEmpty() && subdomainOnly.isEmpty()) {
+                return DISABLED;
+            }
+            return new SocksProxyConfig(host, port, matchAll, exactOrSuffix, subdomainOnly);
+        }
+
+        private static int parseStrictPort(String portPart) {
+            if (portPart.isEmpty() || portPart.length() > 5
+                    || (portPart.length() > 1 && portPart.charAt(0) == '0')) {
+                return -1;
+            }
+            int value = 0;
+            for (int i = 0; i < portPart.length(); i++) {
+                char c = portPart.charAt(i);
+                if (c < '0' || c > '9') {
+                    return -1;
+                }
+                value = value * 10 + (c - '0');
+            }
+            return value;
+        }
+
+        private static boolean isValidProxyHostName(String host) {
+            if (host.isEmpty() || host.length() > 253
+                    || host.startsWith(".") || host.endsWith(".")
+                    || host.startsWith("-") || host.endsWith("-")
+                    || host.contains("..")) {
+                return false;
+            }
+            for (int i = 0; i < host.length(); i++) {
+                char c = host.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z')
+                        || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9')
+                        || c == '.' || c == '-' || c == '_';
+                if (!ok) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static boolean isValidHostRule(String rule) {
+            if (rule.isEmpty() || rule.length() > 253
+                    || rule.startsWith(".") || rule.endsWith(".") || rule.contains("..")) {
+                return false;
+            }
+            for (int i = 0; i < rule.length(); i++) {
+                char c = rule.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z')
+                        || (c >= '0' && c <= '9')
+                        || c == '.' || c == '-' || c == '_';
+                if (!ok) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        boolean isEnabled() {
+            return proxyHost != null && proxyPort >= 1 && proxyPort <= 65535;
+        }
+
+        String proxyHost() {
+            return proxyHost;
+        }
+
+        int proxyPort() {
+            return proxyPort;
+        }
+
+        boolean matchesHost(String host) {
+            if (!isEnabled() || host == null || host.isEmpty()) {
+                return false;
+            }
+            String normalized = host.toLowerCase(Locale.ROOT);
+            if (normalized.endsWith(".")) {
+                normalized = normalized.substring(0, normalized.length() - 1);
+            }
+            if (normalized.isEmpty()) {
+                return false;
+            }
+            if (matchAll) {
+                return true;
+            }
+            for (String h : exactOrSuffixHosts) {
+                if (normalized.equals(h) || normalized.endsWith("." + h)) {
+                    return true;
+                }
+            }
+            for (String h : subdomainOnlyHosts) {
+                if (normalized.endsWith("." + h)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        Proxy proxyFor(String host) {
+            if (!matchesHost(host)) {
+                return null;
+            }
+            return new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(proxyHost, proxyPort));
+        }
+    }
+
+    static UpstreamDialer publicDialer(SocksProxyConfig proxyConfig) {
+        SocksProxyConfig config = proxyConfig == null ? SocksProxyConfig.DISABLED : proxyConfig;
+        return (host, port, timeoutMs) -> {
+            if (port < 1 || port > 65535) {
+                throw new IOException("Invalid relay target port");
+            }
+            Proxy socks = config.proxyFor(host);
+            if (socks != null) {
+                if (!ShoesProxyCodec.isSafePublicProxyHost(host)) {
+                    throw new IOException("Blocked non-public relay target");
+                }
+                InetSocketAddress destination = ShoesProxyCodec.proxyDestinationAddress(host, port);
+                Socket socket = new Socket(socks);
+                try {
+                    socket.connect(destination, timeoutMs);
+                    socket.setTcpNoDelay(true);
+                    return socket;
+                } catch (IOException | RuntimeException error) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                    }
+                    throw error;
+                }
+            }
+            return dialDirectPublic(host, port, timeoutMs);
+        };
+    }
+
+    private static Socket dialDirectPublic(String host, int port, int timeoutMs) throws IOException {
         InetAddress[] addresses = InetAddress.getAllByName(host);
         IOException lastError = null;
         boolean attempted = false;
         for (InetAddress address : addresses) {
-            if (!ShoesProxyCodec.isSafePublicTarget(address)) {
+            if (!NsurlSessionProxySession.isSafePublicAddress(address)) {
                 continue;
             }
             attempted = true;
-            Socket socket = new Socket();
+            Socket socket = new Socket(Proxy.NO_PROXY);
             try {
                 socket.connect(new InetSocketAddress(address, port), timeoutMs);
                 socket.setTcpNoDelay(true);
@@ -71,13 +342,22 @@ final class WatchInternetRelaySession implements AutoCloseable {
                     socket.close();
                 } catch (IOException ignored) {
                 }
+            } catch (RuntimeException error) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+                throw error;
             }
         }
         if (!attempted) {
             throw new IOException("Blocked non-public relay target");
         }
         throw lastError != null ? lastError : new IOException("Unable to connect relay target");
-    };
+    }
+
+    static final UpstreamDialer PUBLIC_DIALER = (host, port, timeoutMs) ->
+            publicDialer(SocksProxyConfig.fromSystemProperties()).connect(host, port, timeoutMs);
 
     private final byte[] localClassD;
     private final byte[] remoteClassD;
