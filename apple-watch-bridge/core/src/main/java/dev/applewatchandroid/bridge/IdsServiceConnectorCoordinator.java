@@ -1266,9 +1266,18 @@ final class IdsServiceConnectorCoordinator
                         IdsServiceConnectorName.parseCanonical(serviceName);
                 IdsEncryptedChannelPolicy.ChannelSpec spec = policy.match(parsed);
                 if (spec != null) {
-                    if (spec.route().connector == connector.connector
-                            && dataClass(spec.route()) == dataClass) {
-                        return spec.route();
+                    if (spec.route().connector == connector.connector) {
+                        if (dataClass(spec.route()) == dataClass) {
+                            return spec.route();
+                        }
+                        // AirTraffic account-handoff arrives on Class-D whereas media-sync
+                        // used Class-C; admit the opted-in channel on the Watch's actual class.
+                        if (IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE.equals(parsed.service)) {
+                            int relayClass = dataClass == OrdinaryIkeAuth.DataClass.CLASS_C
+                                    ? IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_C
+                                    : IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D;
+                            return IdsIpsecServiceRoute.dedicatedService(parsed, connector.connector, relayClass);
+                        }
                     }
                     // Opted-in dedicated service arrived on wrong connector or data class: fail closed.
                     return null;

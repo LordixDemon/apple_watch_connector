@@ -51,7 +51,63 @@ final class WatchInternetRelaySession implements AutoCloseable {
         Socket connect(String host, int port, int timeoutMs) throws IOException;
     }
 
+    // Optional per-host SOCKS upstream for relay targets blocked on the local egress
+    // (e.g. bag.itunes.apple.com). Configured via JVM flags passed from the backend:
+    //   -Dwatch.relay.socksProxy=host:port  -Dwatch.relay.proxyHosts=bag.itunes.apple.com,...
+    // DNS for proxied hosts is resolved at the proxy (unresolved address), bypassing
+    // the local sinkhole. Non-matching hosts keep the direct public dial path.
+    private static final String SOCKS_PROXY_PROP = System.getProperty("watch.relay.socksProxy", "");
+    private static final String PROXY_HOSTS_PROP = System.getProperty("watch.relay.proxyHosts", "");
+
+    private static java.net.Proxy socksProxyFor(String host) {
+        if (SOCKS_PROXY_PROP.isEmpty() || PROXY_HOSTS_PROP.isEmpty()) {
+            return null;
+        }
+        String lower = host.toLowerCase(java.util.Locale.ROOT);
+        boolean match = false;
+        for (String entry : PROXY_HOSTS_PROP.split(",")) {
+            String h = entry.trim().toLowerCase(java.util.Locale.ROOT);
+            if (h.isEmpty()) {
+                continue;
+            }
+            if (h.equals("*") || lower.equals(h) || lower.endsWith("." + h)) {
+                match = true;
+                break;
+            }
+        }
+        if (!match) {
+            return null;
+        }
+        int colon = SOCKS_PROXY_PROP.lastIndexOf(':');
+        if (colon <= 0) {
+            return null;
+        }
+        int proxyPort;
+        try {
+            proxyPort = Integer.parseInt(SOCKS_PROXY_PROP.substring(colon + 1).trim());
+        } catch (NumberFormatException error) {
+            return null;
+        }
+        String proxyHost = SOCKS_PROXY_PROP.substring(0, colon).trim();
+        return new java.net.Proxy(java.net.Proxy.Type.SOCKS, new InetSocketAddress(proxyHost, proxyPort));
+    }
+
     static final UpstreamDialer PUBLIC_DIALER = (host, port, timeoutMs) -> {
+        java.net.Proxy socks = socksProxyFor(host);
+        if (socks != null) {
+            Socket socket = new Socket(socks);
+            try {
+                socket.connect(InetSocketAddress.createUnresolved(host, port), timeoutMs);
+                socket.setTcpNoDelay(true);
+                return socket;
+            } catch (IOException error) {
+                try {
+                    socket.close();
+                } catch (IOException ignored) {
+                }
+                throw error;
+            }
+        }
         InetAddress[] addresses = InetAddress.getAllByName(host);
         IOException lastError = null;
         boolean attempted = false;
