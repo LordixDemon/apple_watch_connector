@@ -3,16 +3,23 @@ package dev.applewatchandroid.bridge;
 import static org.junit.Assert.*;
 
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -351,16 +358,18 @@ public final class NsurlSessionProxySessionTest {
                     IdsControlChannelCrypto.PROTECTION_CLASS_D,
                     respReply);
 
-            // 7. Phone -> Watch: 7 stop-and-wait DidReceiveData (1006) single-frame chunks (6 * 6144 + 4096)
+            // 7. Phone -> Watch: 7 sliding-window DidReceiveData (1006) single-frame chunks
+            //    (6 * 6144 + 4096 = 40 KiB <= MAX_IN_FLIGHT_DATA_BYTES = 96 KiB, so all 7 pipeline
+            //    immediately while TaskCompleted MUST wait until every chunk is ACKed).
             ByteArrayOutputStream reassembled = new ByteArrayOutputStream();
             int[] expectedChunkSizes = {6_144, 6_144, 6_144, 6_144, 6_144, 6_144, 4_096};
+            List<String> chunkUuids = new ArrayList<>(expectedChunkSizes.length);
             for (int i = 0; i < expectedChunkSizes.length; i++) {
-                String chunkUuid;
                 try (NsurlSessionProxySession.OutboundMessage dataMsg = awaitOutbound(proxy)) {
                     assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, dataMsg.pbType());
                     assertFalse(dataMsg.isResponse());
                     assertTrue(dataMsg.expectsPeerResponse());
-                    chunkUuid = dataMsg.messageUuid();
+                    chunkUuids.add(dataMsg.messageUuid());
                     NsurlSessionProxyCodec.DidReceiveData parsed =
                             NsurlSessionProxyCodec.decodeDidReceiveData(dataMsg.copyPayload());
                     lastOutboundSeq = assertMonotonicOutboundSession(
@@ -369,17 +378,19 @@ public final class NsurlSessionProxySessionTest {
                     assertEquals("Chunk " + i + " size", expectedChunkSizes[i], chunk.length);
                     reassembled.write(chunk);
                 }
-                // Stop-and-wait check: next chunk MUST NOT arrive before Watch acks this chunk!
-                Thread.sleep(40L);
-                assertNull("Stop-and-wait violated: next chunk sent before DidReceiveDataReply",
-                        proxy.pollOutbound());
+            }
+            // TaskCompleted MUST NOT arrive before Watch acknowledges all pipelined chunks!
+            Thread.sleep(40L);
+            assertNull("TaskCompleted must wait until all in-flight DidReceiveDataReply ACKs arrive",
+                    proxy.pollOutbound());
 
+            for (int i = 0; i < chunkUuids.size(); i++) {
                 byte[] dataReply = NsurlSessionProxyCodec.encodeDidReceiveDataReply(
                         new NsurlSessionProxyCodec.DidReceiveDataReply(tm3));
                 proxy.onInboundMessage(
                         NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
                         true,
-                        chunkUuid,
+                        chunkUuids.get(i),
                         "R000001" + i + "-0000-0000-0000-000000000000",
                         "UTunDelivery-Default-Default",
                         200,
@@ -1169,7 +1180,14 @@ public final class NsurlSessionProxySessionTest {
             sendResumeTask(proxy, "cfg-fallback", "UUID-CFG", watchLaunch, 10L, 2L);
             drainOne(proxy);
             drainOne(proxy); // DidReceiveResponse (expectsPeerResponse=false)
-            drainOne(proxy); // DidReceiveData chunk 1 (no Watch reply -> times out in 250ms)
+            int expectedDataChunks = (twoChunkBody.length + NsurlSessionProxySession.CHUNK_SIZE_BYTES - 1)
+                    / NsurlSessionProxySession.CHUNK_SIZE_BYTES;
+            for (int i = 0; i < expectedDataChunks; i++) {
+                try (NsurlSessionProxySession.OutboundMessage chunkMsg = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, chunkMsg.pbType());
+                }
+            }
+            // No Watch reply for chunk 1 -> times out in 250ms and cancels remaining in-flight chunks
             try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
                 assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
                 assertEquals(
@@ -2851,6 +2869,535 @@ public final class NsurlSessionProxySessionTest {
                     && l.contains("pbType=1002")
                     && l.contains("proxySeq=")
                     && l.contains("idsAcked=true")));
+        }
+    }
+
+    @Test
+    public void slidingWindowCapsInFlightAt96KiBAndSpoolerDrainsUpstreamBeforeWatchAcks() throws Exception {
+        final int bodySize = 320 * 1024; // > 256 KiB disk spill threshold and > 96 KiB window
+        byte[] expectedBody = new byte[bodySize];
+        for (int i = 0; i < expectedBody.length; i++) {
+            expectedBody[i] = (byte) ((i * 31 + 17) & 0xff);
+        }
+        CountDownLatch upstreamHandlerFinished = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(Executors.newCachedThreadPool());
+        server.createContext("/ota-part.zip", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+            exchange.getResponseHeaders().set("Content-Range", "bytes 0-" + (bodySize - 1) + "/1048576");
+            exchange.sendResponseHeaders(206, expectedBody.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(expectedBody);
+            }
+            upstreamHandlerFinished.countDown();
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+
+        List<String> logs = new CopyOnWriteArrayList<>();
+        String watchLaunch = "11111111-2222-4333-8444-555555555555";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 5_000L, logs::add)) {
+            drainOne(proxy); // StartedUp
+            byte[] cfg = encodeSessionConfigArchive("ota-sess", false, true, Map.of());
+            sendCreateSessionWithConfig(proxy, "ota-sess", "UUID-OTA", watchLaunch, 1L, cfg, false, false, false, false);
+            drainOne(proxy); // CreateSession reply
+
+            NsurlSessionArchiveCodec.ArchivedRequest req = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:" + port + "/ota-part.zip"),
+                    "GET", Map.of("Range", "bytes=0-" + (bodySize - 1)), null, 30.0, 0);
+            sendRawDataTask(proxy, "ota-sess", "UUID-OTA", watchLaunch, 2L, 1L, 1L,
+                    NsurlSessionArchiveCodec.encodeRequest(req));
+            drainOne(proxy); // DataTaskWithRequest reply
+            sendResumeTask(proxy, "ota-sess", "UUID-OTA", watchLaunch, 3L, 1L);
+            drainOne(proxy); // ResumeTask reply
+
+            try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+            }
+
+            // Upstream CDN transfer MUST finish & close before the Watch ACKs even one chunk!
+            assertTrue("Spooler must drain full 320 KiB CDN body while Watch is idle",
+                    upstreamHandlerFinished.await(5, TimeUnit.SECONDS));
+
+            // Sliding window must pipeline exactly 16 * 6 KiB = 96 KiB, then pause!
+            int expectedWindowChunks = NsurlSessionProxySession.MAX_IN_FLIGHT_DATA_BYTES
+                    / NsurlSessionProxySession.CHUNK_SIZE_BYTES;
+            assertEquals(16, expectedWindowChunks);
+            ByteArrayOutputStream reassembled = new ByteArrayOutputStream(bodySize);
+            List<String> inFlightUuids = new ArrayList<>();
+            long lastSeq = 0L;
+            for (int i = 0; i < expectedWindowChunks; i++) {
+                try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                    inFlightUuids.add(data.messageUuid());
+                    NsurlSessionProxyCodec.DidReceiveData parsed =
+                            NsurlSessionProxyCodec.decodeDidReceiveData(data.copyPayload());
+                    lastSeq = assertMonotonicOutboundSession(
+                            parsed.task().session(), proxy.localLaunchUuid(), 200L, lastSeq);
+                    assertEquals(NsurlSessionProxySession.CHUNK_SIZE_BYTES, parsed.receivedData().length);
+                    reassembled.write(parsed.receivedData());
+                }
+            }
+            Thread.sleep(60L);
+            assertNull("Sliding window violated: 17th chunk sent while 96 KiB already in flight",
+                    proxy.pollOutbound());
+
+            // ACK the first 4 chunks -> 4 more chunks must immediately pipeline.
+            NsurlSessionProxyCodec.TaskMessage ackTm = new NsurlSessionProxyCodec.TaskMessage(
+                    new NsurlSessionProxyCodec.SessionMessage("ota-sess", "UUID-OTA", null, 200L, watchLaunch),
+                    1L);
+            int ackSeq = 0;
+            for (int i = 0; i < 4; i++) {
+                String uuid = inFlightUuids.remove(0);
+                proxy.onInboundMessage(
+                        NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                        true, uuid, "OTA-ACK-" + (ackSeq++),
+                        "UTunDelivery-Default-Default", 200,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+            }
+            for (int i = 0; i < 4; i++) {
+                try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                    inFlightUuids.add(data.messageUuid());
+                    NsurlSessionProxyCodec.DidReceiveData parsed =
+                            NsurlSessionProxyCodec.decodeDidReceiveData(data.copyPayload());
+                    lastSeq = assertMonotonicOutboundSession(
+                            parsed.task().session(), proxy.localLaunchUuid(), 200L, lastSeq);
+                    reassembled.write(parsed.receivedData());
+                }
+            }
+
+            // Drain all remaining chunks while ACKing FIFO.
+            int totalExpectedChunks = (bodySize + NsurlSessionProxySession.CHUNK_SIZE_BYTES - 1)
+                    / NsurlSessionProxySession.CHUNK_SIZE_BYTES;
+            int chunksReceived = expectedWindowChunks + 4;
+            while (chunksReceived < totalExpectedChunks) {
+                String uuid = inFlightUuids.remove(0);
+                proxy.onInboundMessage(
+                        NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                        true, uuid, "OTA-ACK-" + (ackSeq++),
+                        "UTunDelivery-Default-Default", 200,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+                try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                    inFlightUuids.add(data.messageUuid());
+                    NsurlSessionProxyCodec.DidReceiveData parsed =
+                            NsurlSessionProxyCodec.decodeDidReceiveData(data.copyPayload());
+                    lastSeq = assertMonotonicOutboundSession(
+                            parsed.task().session(), proxy.localLaunchUuid(), 200L, lastSeq);
+                    reassembled.write(parsed.receivedData());
+                    chunksReceived++;
+                }
+            }
+
+            // Still unacked tail chunks -> TaskCompleted MUST NOT arrive yet!
+            Thread.sleep(50L);
+            assertNull("TaskCompleted must not arrive before remaining in-flight chunks are ACKed",
+                    proxy.pollOutbound());
+
+            for (String uuid : inFlightUuids) {
+                proxy.onInboundMessage(
+                        NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                        true, uuid, "OTA-ACK-" + (ackSeq++),
+                        "UTunDelivery-Default-Default", 200,
+                        IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                        NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+            }
+
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                NsurlSessionProxyCodec.TaskCompleted parsed =
+                        NsurlSessionProxyCodec.decodeTaskCompleted(tc.copyPayload());
+                assertNull("Successful spooled download must have null error", parsed.error());
+                Map<String, Object> root = decodeKeyedArchiveRootDict(parsed.taskInfo());
+                assertEquals(Long.valueOf(bodySize), root.get("countOfBytesReceived"));
+            }
+            assertArrayEquals("320 KiB reassembled payload must match byte-for-byte",
+                    expectedBody, reassembled.toByteArray());
+
+            String joined = String.join("\n", logs);
+            assertTrue("HTTP response log must include validated contentRange",
+                    joined.contains("status=206")
+                            && joined.contains("contentRange=0-" + (bodySize - 1) + "/1048576"));
+            assertTrue("Streamed summary must confirm disk spool mode",
+                    joined.contains("bytes=" + bodySize + " spooled=disk"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void responseBodySpoolerCoversDiskSpillPipeFallbackOverflowAndAbort() throws Exception {
+        // 1. Disk spill: upstream closes exactly once upon EOF; consumer reads exact bytes; temp file cleaned.
+        byte[] payload = new byte[120 * 1024];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) ((i * 73 + 5) & 0xff);
+        }
+        AtomicInteger upstreamCloseCount = new AtomicInteger(0);
+        AtomicReference<Path> createdPath = new AtomicReference<>();
+        AtomicBoolean sessionClosed = new AtomicBoolean(false);
+        Closeable upstreamMarker = upstreamCloseCount::incrementAndGet;
+        try (NsurlSessionProxySession.ResponseBodySpooler spooler =
+                new NsurlSessionProxySession.ResponseBodySpooler(
+                        new ByteArrayInputStream(payload),
+                        upstreamMarker,
+                        () -> {},
+                        1024 * 1024L,
+                        32 * 1024,
+                        "https://updates.cdn-apple.com",
+                        () -> false,
+                        sessionClosed,
+                        null,
+                        () -> {
+                            Path p = NsurlSessionProxySession.ResponseBodySpooler.createPrivateTempFile();
+                            createdPath.set(p);
+                            return p;
+                        })) {
+            Thread producer = new Thread(spooler::runProducer, "test-spool-disk");
+            producer.start();
+            producer.join(5_000L);
+            assertTrue("Producer must finish draining upstream immediately", spooler.isProducerFinished());
+            assertEquals("Upstream response must be closed exactly once by producer", 1, upstreamCloseCount.get());
+            assertEquals("disk", spooler.mode());
+            assertNotNull("Temp spill file must have been created", createdPath.get());
+
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[6_144];
+            int n;
+            while ((n = spooler.read(buf, 0, buf.length)) >= 0) {
+                out.write(buf, 0, n);
+            }
+            assertArrayEquals(payload, out.toByteArray());
+        }
+        assertEquals("Consumer close() must not double-close upstream owned by producer",
+                1, upstreamCloseCount.get());
+        assertFalse("Spill temp file must not remain on disk after close", Files.exists(createdPath.get()));
+
+        // 2. Disk-spill failure (IOException, UnsupportedOperationException, SecurityException)
+        //    falls back cleanly to bounded in-memory pipe without losing bytes or split-brain corruption.
+        List<NsurlSessionProxySession.TempFileSupplier> failingSuppliers = List.of(
+                () -> {
+                    throw new IOException("Read-only tmpdir");
+                },
+                () -> {
+                    throw new UnsupportedOperationException("DELETE_ON_CLOSE unsupported");
+                },
+                () -> {
+                    throw new SecurityException("Temp dir access denied");
+                });
+        for (NsurlSessionProxySession.TempFileSupplier failingSupplier : failingSuppliers) {
+            List<String> fallbackLogs = new CopyOnWriteArrayList<>();
+            try (NsurlSessionProxySession.ResponseBodySpooler pipeSpooler =
+                    new NsurlSessionProxySession.ResponseBodySpooler(
+                            new ByteArrayInputStream(payload),
+                            () -> {},
+                            () -> {},
+                            1024 * 1024L,
+                            32 * 1024,
+                            "https://updates.cdn-apple.com",
+                            () -> false,
+                            sessionClosed,
+                            fallbackLogs::add,
+                            failingSupplier)) {
+                Thread producer = new Thread(pipeSpooler::runProducer, "test-spool-pipe");
+                producer.start();
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4_096];
+                int n;
+                while ((n = pipeSpooler.read(buf, 0, buf.length)) >= 0) {
+                    out.write(buf, 0, n);
+                }
+                producer.join(5_000L);
+                assertEquals("pipe", pipeSpooler.mode());
+                assertArrayEquals("Pipe fallback must deliver every byte intact", payload, out.toByteArray());
+                assertTrue(fallbackLogs.stream().anyMatch(l -> l.contains("spool disk fallback")));
+            }
+        }
+
+        // 3. Overflow exceeding maxResponseBytes fails fast with NSURL_ERROR_RESOURCE_UNAVAILABLE (-1008)
+        //    and close() invokes thread-safe cancelUpstream.
+        AtomicBoolean cancelUpstreamCalled = new AtomicBoolean(false);
+        try (NsurlSessionProxySession.ResponseBodySpooler overflowSpooler =
+                new NsurlSessionProxySession.ResponseBodySpooler(
+                        new ByteArrayInputStream(new byte[48 * 1024]),
+                        () -> {},
+                        () -> cancelUpstreamCalled.set(true),
+                        32 * 1024L,
+                        16 * 1024,
+                        "https://updates.cdn-apple.com",
+                        () -> false,
+                        sessionClosed,
+                        null,
+                        NsurlSessionProxySession.ResponseBodySpooler::createPrivateTempFile)) {
+            Thread producer = new Thread(overflowSpooler::runProducer, "test-spool-overflow");
+            producer.start();
+            producer.join(5_000L);
+            byte[] buf = new byte[6_144];
+            try {
+                while (overflowSpooler.read(buf, 0, buf.length) >= 0) {
+                    // loop until overflow exception
+                }
+                fail("Expected ProxyTaskException on response overflow");
+            } catch (NsurlSessionProxySession.ProxyTaskException expected) {
+                assertEquals(NsurlSessionProxySession.NSURL_ERROR_RESOURCE_UNAVAILABLE, expected.errorCode);
+            }
+        }
+        assertTrue("close() must invoke thread-safe cancelUpstream", cancelUpstreamCalled.get());
+
+        // 4. Close before producer ever starts closes upstream exactly once on consumer thread,
+        //    and a late runProducer() exits immediately without touching upstream.
+        AtomicInteger neverStartedCloseCount = new AtomicInteger(0);
+        NsurlSessionProxySession.ResponseBodySpooler neverStarted =
+                new NsurlSessionProxySession.ResponseBodySpooler(
+                        new ByteArrayInputStream(new byte[16]),
+                        neverStartedCloseCount::incrementAndGet,
+                        () -> {},
+                        1024 * 1024L,
+                        32 * 1024,
+                        "https://updates.cdn-apple.com",
+                        () -> false,
+                        sessionClosed,
+                        null,
+                        NsurlSessionProxySession.ResponseBodySpooler::createPrivateTempFile);
+        neverStarted.close();
+        neverStarted.runProducer();
+        assertEquals("Unstarted spooler must close upstream exactly once", 1, neverStartedCloseCount.get());
+
+        // 5. Abort wakes a blocked consumer immediately.
+        CountDownLatch releaseSource = new CountDownLatch(1);
+        InputStream blockingSource = new InputStream() {
+            @Override
+            public int read() {
+                try {
+                    releaseSource.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                return -1;
+            }
+        };
+        try (NsurlSessionProxySession.ResponseBodySpooler abortSpooler =
+                new NsurlSessionProxySession.ResponseBodySpooler(
+                        blockingSource,
+                        () -> {},
+                        releaseSource::countDown,
+                        1024 * 1024L,
+                        32 * 1024,
+                        "https://updates.cdn-apple.com",
+                        () -> false,
+                        sessionClosed,
+                        null,
+                        NsurlSessionProxySession.ResponseBodySpooler::createPrivateTempFile)) {
+            Thread producer = new Thread(abortSpooler::runProducer, "test-spool-abort");
+            producer.start();
+            Thread aborter = new Thread(() -> {
+                try {
+                    Thread.sleep(60L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                abortSpooler.abort();
+                releaseSource.countDown();
+            });
+            aborter.start();
+            long startNs = System.nanoTime();
+            try {
+                abortSpooler.read(new byte[6_144], 0, 6_144);
+                fail("Expected abort cancellation exception");
+            } catch (Exception expected) {
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+                assertTrue("Abort must wake blocked consumer quickly, took " + elapsedMs + "ms",
+                        elapsedMs < 1_500L);
+            }
+            producer.join(3_000L);
+            aborter.join(3_000L);
+        }
+
+        // 6. Mid-stream network EOFException drains valid prefix bytes first, then propagates exact EOFException.
+        byte[] validPrefix = new byte[8_192];
+        Arrays.fill(validPrefix, (byte) 0x3C);
+        AtomicBoolean prefixSent = new AtomicBoolean(false);
+        InputStream truncatingSource = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new EOFException("Simulated abrupt TLS EOF");
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (prefixSent.compareAndSet(false, true)) {
+                    int n = Math.min(len, validPrefix.length);
+                    System.arraycopy(validPrefix, 0, b, off, n);
+                    return n;
+                }
+                throw new EOFException("Simulated abrupt TLS EOF");
+            }
+        };
+        try (NsurlSessionProxySession.ResponseBodySpooler eofSpooler =
+                new NsurlSessionProxySession.ResponseBodySpooler(
+                        truncatingSource,
+                        () -> {},
+                        () -> {},
+                        1024 * 1024L,
+                        32 * 1024,
+                        "https://updates.cdn-apple.com",
+                        () -> false,
+                        sessionClosed,
+                        null,
+                        NsurlSessionProxySession.ResponseBodySpooler::createPrivateTempFile)) {
+            Thread producer = new Thread(eofSpooler::runProducer, "test-spool-eof");
+            producer.start();
+            producer.join(5_000L);
+            ByteArrayOutputStream got = new ByteArrayOutputStream();
+            byte[] buf = new byte[4_096];
+            try {
+                int n;
+                while ((n = eofSpooler.read(buf, 0, buf.length)) >= 0) {
+                    got.write(buf, 0, n);
+                }
+                fail("Expected EOFException after draining valid prefix");
+            } catch (EOFException expected) {
+                assertArrayEquals("Valid prefix bytes before EOF must be preserved", validPrefix, got.toByteArray());
+            }
+        }
+    }
+
+    @Test
+    public void sanitizeContentRangeAndErrorLogsReportRxBytesAndIoCause() throws Exception {
+        // Strict Content-Range validator unit checks
+        assertEquals("0-14740070/412345678",
+                NsurlSessionProxySession.sanitizeContentRange("bytes 0-14740070/412345678"));
+        assertEquals("10-20/*",
+                NsurlSessionProxySession.sanitizeContentRange("BYTES 10-20/*"));
+        assertEquals("*/4096",
+                NsurlSessionProxySession.sanitizeContentRange("bytes */4096"));
+        assertNull(NsurlSessionProxySession.sanitizeContentRange(null));
+        assertNull(NsurlSessionProxySession.sanitizeContentRange("items 0-10/20"));
+        assertNull(NsurlSessionProxySession.sanitizeContentRange("bytes 0-10/20\nINJECT"));
+        assertNull(NsurlSessionProxySession.sanitizeContentRange("bytes -1-10/20"));
+        assertNull(NsurlSessionProxySession.sanitizeContentRange("bytes 0-10/20 extra"));
+        assertNull(NsurlSessionProxySession.sanitizeContentRange("bytes " + "9".repeat(70) + "-1/2"));
+
+        // Truncated HTTP 206 response mid-body (7000 bytes = 6144 + 856 partial tail out of 20000):
+        // TaskCompleted MUST wait for BOTH chunk ACKs, report exact countOfBytesReceived=7000,
+        // emit zero unmatched callback warnings, and log contentRange + rxBytes=7000 + ioCause=ProtocolException.
+        final int sentPartialBytes = 7_000;
+        try (ServerSocket rawServer = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            int port = rawServer.getLocalPort();
+            Thread serverThread = new Thread(() -> {
+                try (Socket client = rawServer.accept()) {
+                    InputStream in = client.getInputStream();
+                    byte[] reqBuf = new byte[4096];
+                    int totalRead = 0;
+                    while (totalRead < reqBuf.length) {
+                        int n = in.read(reqBuf, totalRead, reqBuf.length - totalRead);
+                        if (n < 0) {
+                            break;
+                        }
+                        totalRead += n;
+                        String soFar = new String(reqBuf, 0, totalRead, StandardCharsets.US_ASCII);
+                        if (soFar.contains("\r\n\r\n")) {
+                            break;
+                        }
+                    }
+                    OutputStream out = client.getOutputStream();
+                    String headers = "HTTP/1.1 206 Partial Content\r\n"
+                            + "Content-Length: 20000\r\n"
+                            + "Content-Range: bytes 6144-26143/100000\r\n"
+                            + "Connection: close\r\n\r\n";
+                    out.write(headers.getBytes(StandardCharsets.US_ASCII));
+                    byte[] partial = new byte[sentPartialBytes];
+                    Arrays.fill(partial, (byte) 0x5A);
+                    out.write(partial);
+                    out.flush();
+                } catch (IOException ignored) {
+                    // Best-effort test server.
+                }
+            }, "test-truncated-http");
+            serverThread.setDaemon(true);
+            serverThread.start();
+
+            List<String> logs = new CopyOnWriteArrayList<>();
+            String watchLaunch = "99999999-8888-4777-8666-555555555555";
+            try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                    testHttpClient(), TEST_LOOPBACK_POLICY, 3_000L, logs::add)) {
+                drainOne(proxy); // StartedUp
+                byte[] cfg = encodeSessionConfigArchive("trunc-sess", false, true, Map.of());
+                sendCreateSessionWithConfig(proxy, "trunc-sess", "UUID-TR", watchLaunch, 1L, cfg, false, false, false, false);
+                drainOne(proxy); // CreateSession reply
+
+                NsurlSessionArchiveCodec.ArchivedRequest req = new NsurlSessionArchiveCodec.ArchivedRequest(
+                        URI.create("http://127.0.0.1:" + port + "/partial.bin"),
+                        "GET", Map.of("Range", "bytes=6144-26143"), null, 30.0, 0);
+                sendRawDataTask(proxy, "trunc-sess", "UUID-TR", watchLaunch, 2L, 1L, 1L,
+                        NsurlSessionArchiveCodec.encodeRequest(req));
+                drainOne(proxy); // DataTaskWithRequest reply
+                sendResumeTask(proxy, "trunc-sess", "UUID-TR", watchLaunch, 3L, 1L);
+                drainOne(proxy); // ResumeTask reply
+
+                try (NsurlSessionProxySession.OutboundMessage resp = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_RESPONSE, resp.pbType());
+                }
+
+                // Collect both pipelined chunks (6144 + 856) BEFORE ACKing -> TaskCompleted must NOT
+                // arrive until Watch ACKs both chunks!
+                List<String> chunkUuids = new ArrayList<>();
+                int receivedChunkBytes = 0;
+                for (int i = 0; i < 2; i++) {
+                    try (NsurlSessionProxySession.OutboundMessage data = awaitOutbound(proxy)) {
+                        assertEquals(NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA, data.pbType());
+                        chunkUuids.add(data.messageUuid());
+                        receivedChunkBytes += NsurlSessionProxyCodec.decodeDidReceiveData(data.copyPayload())
+                                .receivedData().length;
+                    }
+                }
+                assertEquals(sentPartialBytes, receivedChunkBytes);
+                Thread.sleep(50L);
+                assertNull("TaskCompleted(error) must wait until in-flight DidReceiveData chunks are ACKed",
+                        proxy.pollOutbound());
+
+                NsurlSessionProxyCodec.TaskMessage ackTm = new NsurlSessionProxyCodec.TaskMessage(
+                        new NsurlSessionProxyCodec.SessionMessage("trunc-sess", "UUID-TR", null, 200L, watchLaunch),
+                        1L);
+                for (int i = 0; i < chunkUuids.size(); i++) {
+                    proxy.onInboundMessage(
+                            NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                            true, chunkUuids.get(i), "TR-ACK-" + i,
+                            "UTunDelivery-Default-Default", 200,
+                            IdsControlChannelCrypto.PROTECTION_CLASS_D,
+                            NsurlSessionProxyCodec.encodeDidReceiveDataReply(
+                                    new NsurlSessionProxyCodec.DidReceiveDataReply(ackTm)));
+                }
+
+                try (NsurlSessionProxySession.OutboundMessage tcMsg = awaitOutbound(proxy)) {
+                    assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tcMsg.pbType());
+                    NsurlSessionProxyCodec.TaskCompleted tc =
+                            NsurlSessionProxyCodec.decodeTaskCompleted(tcMsg.copyPayload());
+                    assertNotNull("Truncated body must fail with error", tc.error());
+                    assertEquals(Long.valueOf(NsurlSessionProxySession.NSURL_ERROR_BAD_SERVER_RESPONSE),
+                            tc.error().code());
+                    Map<String, Object> taskInfo = decodeKeyedArchiveRootDict(tc.taskInfo());
+                    assertEquals("TaskInfo must report exact ACKed bytes before truncation",
+                            Long.valueOf(sentPartialBytes), taskInfo.get("countOfBytesReceived"));
+                }
+            }
+            serverThread.join(3_000L);
+
+            String joined = String.join("\n", logs);
+            assertTrue("HTTP response log must record contentRange",
+                    joined.contains("contentRange=6144-26143/100000"));
+            assertTrue("Error TaskCompleted log must include code=-1011, rxBytes=7000, and ioCause=ProtocolException",
+                    joined.contains("code=-1011")
+                            && joined.contains("rxBytes=" + sentPartialBytes)
+                            && joined.contains("ioCause=ProtocolException"));
+            assertFalse("Draining in-flight ACKs must emit zero unmatched callback reply warnings",
+                    joined.contains("unmatched callback reply"));
         }
     }
 

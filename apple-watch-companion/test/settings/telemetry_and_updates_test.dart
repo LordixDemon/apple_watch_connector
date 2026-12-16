@@ -958,5 +958,78 @@ void main() {
         await transport.close();
       },
     );
+
+    testWidgets(
+      'SoftwareUpdateScreen uses determinate progress ring without continuous spinner during active download',
+      tags: ['widget'],
+      (tester) async {
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async => {'status': 'QUEUED'},
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'DOWNLOADING_PREPARING'),
+            'progress': 0.696,
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+          }),
+        );
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: SoftwareUpdateScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.byType(CupertinoActivityIndicator), findsNothing);
+        expect(find.byIcon(CupertinoIcons.arrow_down), findsOneWidget);
+        expect(find.textContaining('70%'), findsOneWidget);
+        expect(tester.binding.hasScheduledFrame, isFalse);
+
+        // Edge values 0.0 and 1.0 paint cleanly with zero continuous tickers.
+        for (final edge in [0.0, 1.0]) {
+          transport.publishConnection(
+            _updateBridgePayload({
+              ..._nativeUpdate(phase: 'DOWNLOADING_PREPARING'),
+              'progress': edge,
+              'observedAt': DateTime.now().millisecondsSinceEpoch,
+            }),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(find.byType(CupertinoActivityIndicator), findsNothing);
+          expect(tester.binding.hasScheduledFrame, isFalse);
+          expect(tester.takeException(), isNull);
+        }
+
+        // Indeterminate active phase (CHECKING, progress == null) keeps spinner.
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'CHECKING'),
+            'progress': null,
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+          }),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(CupertinoActivityIndicator), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
   });
 }

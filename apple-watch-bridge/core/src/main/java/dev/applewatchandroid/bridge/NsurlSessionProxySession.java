@@ -1,6 +1,7 @@
 package dev.applewatchandroid.bridge;
 
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -14,9 +15,17 @@ import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -41,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.net.ssl.SSLException;
@@ -64,8 +74,10 @@ import okhttp3.ResponseBody;
  * {@code sequenceNumber} tracking, watchOS 5 default delegate flags, bounded
  * asynchronous HTTP execution over {@code OkHttpClient 4.12.0} with custom
  * public-IP DNS pinning, explicit redirect validation and cross-origin header
- * stripping, stop-and-wait 6 KiB single-frame {@code DidReceiveData} streaming,
- * and guaranteed exactly-once {@code TaskCompleted} delivery.</p>
+ * stripping, bounded CDN response-body spooling (decoupling fast HTTPS CDN
+ * transfers from slow Bluetooth delivery), sliding-window 6 KiB single-frame
+ * {@code DidReceiveData} pipelining, and guaranteed exactly-once
+ * {@code TaskCompleted} delivery.</p>
  *
  * <p>Security &amp; privacy invariants: zero raw URL queries, headers, cookies,
  * auth tokens, bodies, or UUIDs are logged or embedded in error descriptions;
@@ -79,6 +91,15 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     public static final int MAX_SESSIONS = 64;
     public static final int MAX_CONCURRENT_TASKS = 16;
     public static final int CHUNK_SIZE_BYTES = 6_144;
+    /**
+     * Maximum unacknowledged {@code DidReceiveData (1006)} bytes pipelined in flight per task.
+     *
+     * <p>Apple's iOS {@code nsurlsessiond} ({@code PDURLSessionProxyServer}) pipelines up to
+     * 512 KiB ({@code 0x7ffff}) before pausing for watch acknowledgements; 96 KiB (16 single-frame
+     * 6 KiB chunks) saturates BR/EDR L2CAP ERTM while remaining well below both Apple's limit and
+     * {@link #MAX_OUTBOUND_QUEUE_SIZE}.</p>
+     */
+    public static final int MAX_IN_FLIGHT_DATA_BYTES = 96 * 1024;
     public static final long MAX_RESPONSE_BYTES = 64L * 1024L * 1024L;
     public static final int MAX_UPLOAD_BODY_BYTES = 1024 * 1024;
     public static final int MAX_REDIRECTS = 10;
@@ -114,6 +135,12 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     private static final int MAX_TOTAL_RESPONSE_HEADER_CHARS = 256 * 1024;
     private static final int MAX_RESPONSE_HEADER_COMPONENT_CHARS = 64 * 1024;
     private static final int MAX_PARSED_CONTENT_TYPE_TOKEN_CHARS = 256;
+    static final int SPOOL_IN_MEMORY_LIMIT_BYTES = 256 * 1024;
+    private static final int SPOOL_READ_BUFFER_BYTES = 64 * 1024;
+    private static final int OUTBOUND_PIPELINE_HEADROOM = 32;
+    private static final boolean IS_WINDOWS = System.getProperty("os.name", "")
+            .toLowerCase(Locale.ROOT)
+            .contains("win");
 
     private static final Set<String> HOP_BY_HOP_REQUEST_HEADERS = Set.of(
             "host",
@@ -128,6 +155,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             "content-length");
 
     private static final AtomicInteger WORKER_THREAD_SEQ = new AtomicInteger(1);
+    private static final AtomicInteger SPOOL_THREAD_SEQ = new AtomicInteger(1);
 
     /** Production DNS resolver pinning every lookup strictly to safe public IPs. */
     static final Dns SAFE_PUBLIC_DNS = hostname -> {
@@ -159,6 +187,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     private final long replyTimeoutOverrideMs;
     private final Consumer<String> logger;
     private final ExecutorService executor;
+    private final ExecutorService spoolExecutor;
 
     private final Object stateLock = new Object();
     private final LinkedHashMap<SessionKey, ProxySessionState> sessionsById = new LinkedHashMap<>();
@@ -346,17 +375,28 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         final String safeDescription;
         final String sanitizedOrigin;
         final String stage;
+        final String ioCause;
 
         ProxyTaskException(long errorCode, String safeDescription, String sanitizedOrigin) {
-            this(errorCode, safeDescription, sanitizedOrigin, null);
+            this(errorCode, safeDescription, sanitizedOrigin, null, null);
         }
 
         ProxyTaskException(long errorCode, String safeDescription, String sanitizedOrigin, String stage) {
+            this(errorCode, safeDescription, sanitizedOrigin, stage, null);
+        }
+
+        ProxyTaskException(
+                long errorCode,
+                String safeDescription,
+                String sanitizedOrigin,
+                String stage,
+                String ioCause) {
             super(safeDescription);
             this.errorCode = errorCode;
             this.safeDescription = safeDescription;
             this.sanitizedOrigin = sanitizedOrigin;
             this.stage = stage;
+            this.ioCause = ioCause;
         }
     }
 
@@ -471,8 +511,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         final AtomicBoolean completedEmitted = new AtomicBoolean(false);
 
         private Call activeCall;
-        private String pendingCallbackId;
-        private CompletableFuture<CallbackReply> pendingCallbackFuture;
+        private ResponseBodySpooler activeSpooler;
+        private final Map<String, CompletableFuture<CallbackReply>> activeCallbacks = new LinkedHashMap<>();
         private ByteArrayOutputStream uploadBodyBuffer;
         private boolean uploadBodyOverflow;
 
@@ -524,36 +564,63 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             }
         }
 
-        void setPendingCallback(String id, CompletableFuture<CallbackReply> future) {
+        void setActiveSpooler(ResponseBodySpooler spooler) {
+            boolean abortNow;
             synchronized (callLock) {
-                pendingCallbackId = id;
-                pendingCallbackFuture = future;
+                activeSpooler = spooler;
+                abortNow = cancelled;
+            }
+            if (abortNow && spooler != null) {
+                spooler.abort();
+            }
+        }
+
+        void clearActiveSpooler(ResponseBodySpooler spooler) {
+            synchronized (callLock) {
+                if (activeSpooler == spooler) {
+                    activeSpooler = null;
+                }
+            }
+        }
+
+        void abortActiveSpooler() {
+            ResponseBodySpooler spooler;
+            synchronized (callLock) {
+                spooler = activeSpooler;
+            }
+            if (spooler != null) {
+                spooler.abort();
+            }
+        }
+
+        boolean addPendingCallback(String id, CompletableFuture<CallbackReply> future) {
+            synchronized (callLock) {
+                if (cancelled) {
+                    return false;
+                }
+                activeCallbacks.put(id, future);
+                return true;
             }
         }
 
         void clearPendingCallback(String id) {
             synchronized (callLock) {
-                if (Objects.equals(pendingCallbackId, id)) {
-                    pendingCallbackId = null;
-                    pendingCallbackFuture = null;
-                }
+                activeCallbacks.remove(id);
             }
         }
 
-        void cancelPendingCallback(ConcurrentHashMap<String, PendingCallback> registry) {
-            String id;
-            CompletableFuture<CallbackReply> future;
+        void cancelPendingCallbacks(ConcurrentHashMap<String, PendingCallback> registry) {
+            List<Map.Entry<String, CompletableFuture<CallbackReply>>> toCancel;
             synchronized (callLock) {
-                id = pendingCallbackId;
-                future = pendingCallbackFuture;
-                pendingCallbackId = null;
-                pendingCallbackFuture = null;
+                if (activeCallbacks.isEmpty()) {
+                    return;
+                }
+                toCancel = new ArrayList<>(activeCallbacks.entrySet());
+                activeCallbacks.clear();
             }
-            if (id != null) {
-                registry.remove(id);
-            }
-            if (future != null) {
-                future.cancel(true);
+            for (Map.Entry<String, CompletableFuture<CallbackReply>> entry : toCancel) {
+                registry.remove(entry.getKey());
+                entry.getValue().cancel(true);
             }
         }
 
@@ -629,6 +696,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         this.replyTimeoutOverrideMs = replyTimeoutOverrideMs;
         this.logger = logger;
         this.executor = createWorkerExecutor();
+        this.spoolExecutor = createSpoolExecutor();
         start();
     }
 
@@ -760,7 +828,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         for (ProxyTaskState task : tasksToCancel) {
             task.cancelled = true;
             task.cancelActiveCall();
-            task.cancelPendingCallback(pendingCallbacks);
+            task.abortActiveSpooler();
+            task.cancelPendingCallbacks(pendingCallbacks);
             task.wakeSuspend();
         }
         synchronized (outboundLock) {
@@ -778,6 +847,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             entry.getValue().future().cancel(true);
         }
         executor.shutdownNow();
+        spoolExecutor.shutdownNow();
     }
 
     // -------------------------------------------------------------------------
@@ -1648,21 +1718,31 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 task.response = finalArchivedResponse;
                 task.countOfBytesExpectedToReceive = finalArchivedResponse.expectedContentLength();
                 byte[] encodedResp = NsurlSessionArchiveCodec.encodeHttpResponse(finalArchivedResponse);
+                String safeContentRange = sanitizeContentRange(
+                        findHeaderIgnoreCase(finalArchivedResponse.headers(), "Content-Range"));
                 log("NSURLSESSIONPROXY HTTP response " + session.sessionTag
                         + " taskId=" + task.taskId
                         + " status=" + finalArchivedResponse.statusCode()
                         + " expectedBytes=" + finalArchivedResponse.expectedContentLength()
                         + " respArchiveBytes=" + encodedResp.length
                         + " hdrCount=" + finalArchivedResponse.headers().size()
-                        + " hasCL=" + (finalArchivedResponse.expectedContentLength() >= 0L));
+                        + " hasCL=" + (finalArchivedResponse.expectedContentLength() >= 0L)
+                        + (safeContentRange != null ? " contentRange=" + safeContentRange : ""));
 
                 boolean proceed = performDidReceiveResponse(session, task, encodedResp);
                 if (!proceed) {
                     throw new CancelledTaskException();
                 }
 
-                // 4. DidReceiveData (1006) stop-and-wait streaming in 6 KiB single-frame chunks
-                streamResponseBody(session, task, finalResponse);
+                // 4. DidReceiveData (1006) bounded-spool + sliding-window 6 KiB single-frame chunks
+                boolean[] responseOwnedBySpooler = {false};
+                try {
+                    streamResponseBody(session, task, finalCall, finalResponse, responseOwnedBySpooler);
+                } finally {
+                    if (responseOwnedBySpooler[0]) {
+                        finalResponse = null;
+                    }
+                }
             } finally {
                 if (finalResponse != null) {
                     finalResponse.close();
@@ -1840,61 +1920,192 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         return disposition != NsurlSessionProxyCodec.DISPOSITION_CANCEL;
     }
 
+    private record InFlightCallback(
+            String msgUuid,
+            PendingCallback pending,
+            CompletableFuture<CallbackReply> future,
+            SessionRoute usedRoute,
+            long proxySeq,
+            int pbType,
+            int dataBytes) {
+    }
+
     private void streamResponseBody(
             ProxySessionState session,
             ProxyTaskState task,
-            Response finalResponse)
+            Call finalCall,
+            Response finalResponse,
+            boolean[] responseOwnedBySpooler)
             throws ProxyTaskException, CancelledTaskException {
         ResponseBody body = finalResponse.body();
         if (body == null) {
             return;
         }
-        long totalReceived = 0L;
-        int chunkCount = 0;
-        byte[] buffer = new byte[CHUNK_SIZE_BYTES];
-        try (InputStream in = body.byteStream()) {
-            while (true) {
-                checkNotCancelled(task);
-                awaitNotSuspended(task);
-                int read = readChunk(in, buffer, task);
-                if (read <= 0) {
+        String origin = sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null);
+        InputStream rawStream = body.byteStream();
+        Runnable cancelUpstream = finalCall != null ? finalCall::cancel : () -> {};
+        ResponseBodySpooler spooler = null;
+        boolean spoolerStarted = false;
+        try {
+            spooler = new ResponseBodySpooler(
+                    rawStream,
+                    finalResponse,
+                    cancelUpstream,
+                    MAX_RESPONSE_BYTES,
+                    SPOOL_IN_MEMORY_LIMIT_BYTES,
+                    origin,
+                    () -> task.cancelled || closed.get(),
+                    closed,
+                    this::log,
+                    ResponseBodySpooler::createPrivateTempFile);
+            task.setActiveSpooler(spooler);
+            try {
+                ResponseBodySpooler active = spooler;
+                spoolExecutor.execute(active::runProducer);
+                spoolerStarted = true;
+                responseOwnedBySpooler[0] = true;
+            } catch (RejectedExecutionException rejected) {
+                task.clearActiveSpooler(spooler);
+                spooler.closeWithoutClosingSource();
+                spooler = null;
+            }
+
+            long totalSent = 0L;
+            long totalAcked = 0L;
+            int chunkCount = 0;
+            int inFlightBytes = 0;
+            Deque<InFlightCallback> inFlight = new ArrayDeque<>();
+            byte[] buffer = new byte[CHUNK_SIZE_BYTES];
+            ProxyTaskException pendingStreamError = null;
+            try {
+                while (true) {
+                    checkNotCancelled(task);
+                    // Drain any head chunks already acknowledged by the Watch.
+                    while (!inFlight.isEmpty() && inFlight.peekFirst().future().isDone()) {
+                        InFlightCallback head = inFlight.pollFirst();
+                        awaitCallback(session, task, head, effectiveReplyTimeoutMs(session));
+                        inFlightBytes -= head.dataBytes();
+                        totalAcked += head.dataBytes();
+                        task.countOfBytesReceived = totalAcked;
+                    }
+                    awaitNotSuspended(task);
+                    // Enforce sliding-window ceiling and preserve outbound queue headroom.
+                    while (!inFlight.isEmpty()
+                            && (inFlightBytes >= MAX_IN_FLIGHT_DATA_BYTES
+                                    || outboundCount.get()
+                                            >= MAX_OUTBOUND_QUEUE_SIZE - OUTBOUND_PIPELINE_HEADROOM)) {
+                        InFlightCallback head = inFlight.pollFirst();
+                        awaitCallback(session, task, head, effectiveReplyTimeoutMs(session));
+                        inFlightBytes -= head.dataBytes();
+                        totalAcked += head.dataBytes();
+                        task.countOfBytesReceived = totalAcked;
+                    }
+
+                    int read;
+                    try {
+                        read = spoolerStarted
+                                ? readChunkFromSpooler(spooler, buffer, task)
+                                : readChunk(rawStream, buffer, task);
+                    } catch (IOException ioEx) {
+                        if (closed.get() || task.cancelled) {
+                            throw new CancelledTaskException();
+                        }
+                        pendingStreamError = mapIoException(ioEx, origin);
+                        break;
+                    } catch (ProxyTaskException streamErr) {
+                        pendingStreamError = streamErr;
+                        break;
+                    }
+                    if (read <= 0) {
+                        break;
+                    }
+                    if (totalSent + read > MAX_RESPONSE_BYTES) {
+                        pendingStreamError = new ProxyTaskException(
+                                NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                                "response exceeds maximum size",
+                                origin);
+                        break;
+                    }
+                    checkNotCancelled(task);
+                    byte[] chunk = read == buffer.length ? buffer.clone() : Arrays.copyOf(buffer, read);
+                    InFlightCallback enqueued;
+                    try {
+                        enqueued = enqueueCallback(
+                                session,
+                                task,
+                                NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
+                                read,
+                                tm -> NsurlSessionProxyCodec.encodeDidReceiveData(
+                                        new NsurlSessionProxyCodec.DidReceiveData(tm, chunk)));
+                    } finally {
+                        Arrays.fill(chunk, (byte) 0);
+                    }
+                    inFlight.addLast(enqueued);
+                    inFlightBytes += read;
+                    totalSent += read;
+                    chunkCount++;
+                }
+
+                // Strictly drain EVERY already-enqueued DidReceiveData ACK in FIFO order before
+                // emitting TaskCompleted (1005) — on both normal EOF and mid-body stream errors!
+                while (!inFlight.isEmpty()) {
+                    InFlightCallback head = inFlight.pollFirst();
+                    awaitCallback(session, task, head, effectiveReplyTimeoutMs(session));
+                    inFlightBytes -= head.dataBytes();
+                    totalAcked += head.dataBytes();
+                    task.countOfBytesReceived = totalAcked;
+                }
+                if (pendingStreamError != null) {
+                    throw pendingStreamError;
+                }
+                String spoolMode = spoolerStarted ? spooler.mode() : "direct";
+                log("NSURLSESSIONPROXY streamed response " + session.sessionTag
+                        + " taskId=" + task.taskId
+                        + " chunks=" + chunkCount
+                        + " bytes=" + totalAcked
+                        + " spooled=" + spoolMode);
+            } finally {
+                while (!inFlight.isEmpty()) {
+                    InFlightCallback remaining = inFlight.pollFirst();
+                    pendingCallbacks.remove(remaining.msgUuid(), remaining.pending());
+                    task.clearPendingCallback(remaining.msgUuid());
+                    remaining.future().cancel(true);
+                }
+                Arrays.fill(buffer, (byte) 0);
+            }
+        } finally {
+            if (spooler != null) {
+                task.clearActiveSpooler(spooler);
+                spooler.close();
+            } else {
+                closeQuietly(rawStream);
+            }
+        }
+    }
+
+    private int readChunkFromSpooler(
+            ResponseBodySpooler spooler, byte[] buffer, ProxyTaskState task)
+            throws IOException, ProxyTaskException, CancelledTaskException {
+        int total = 0;
+        while (total < buffer.length) {
+            checkNotCancelled(task);
+            int n;
+            try {
+                n = spooler.read(buffer, total, buffer.length - total);
+            } catch (IOException ioEx) {
+                if (total > 0) {
+                    // Deliver already-read valid tail bytes first; spooler retains networkError
+                    // and will rethrow it immediately on the next call.
                     break;
                 }
-                if (totalReceived + read > MAX_RESPONSE_BYTES) {
-                    throw new ProxyTaskException(
-                            NSURL_ERROR_RESOURCE_UNAVAILABLE,
-                            "response exceeds maximum size",
-                            sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
-                }
-                checkNotCancelled(task);
-                byte[] chunk = read == buffer.length ? buffer.clone() : Arrays.copyOf(buffer, read);
-                try {
-                    sendAndAwaitCallback(
-                            session,
-                            task,
-                            NsurlSessionProxyCodec.TYPE_DID_RECEIVE_DATA,
-                            tm -> NsurlSessionProxyCodec.encodeDidReceiveData(
-                                    new NsurlSessionProxyCodec.DidReceiveData(tm, chunk)));
-                } finally {
-                    Arrays.fill(chunk, (byte) 0);
-                }
-                totalReceived += read;
-                chunkCount++;
-                task.countOfBytesReceived = totalReceived;
+                throw ioEx;
             }
-            log("NSURLSESSIONPROXY streamed response " + session.sessionTag
-                    + " taskId=" + task.taskId
-                    + " chunks=" + chunkCount + " bytes=" + totalReceived);
-        } catch (IOException ioEx) {
-            if (closed.get() || task.cancelled) {
-                throw new CancelledTaskException();
+            if (n < 0) {
+                break;
             }
-            throw mapIoException(
-                    ioEx,
-                    sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
-        } finally {
-            Arrays.fill(buffer, (byte) 0);
+            total += n;
         }
+        return total;
     }
 
     private int readChunk(InputStream in, byte[] buffer, ProxyTaskState task)
@@ -1917,6 +2128,17 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             int pbType,
             Function<NsurlSessionProxyCodec.TaskMessage, byte[]> payloadEncoder)
             throws ProxyTaskException, CancelledTaskException {
+        InFlightCallback cb = enqueueCallback(session, task, pbType, 0, payloadEncoder);
+        return awaitCallback(session, task, cb, effectiveReplyTimeoutMs(session));
+    }
+
+    private InFlightCallback enqueueCallback(
+            ProxySessionState session,
+            ProxyTaskState task,
+            int pbType,
+            int dataBytes,
+            Function<NsurlSessionProxyCodec.TaskMessage, byte[]> payloadEncoder)
+            throws ProxyTaskException, CancelledTaskException {
         checkNotCancelled(task);
         String msgUuid = newMessageUuid();
         CompletableFuture<CallbackReply> future = new CompletableFuture<>();
@@ -1936,29 +2158,37 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                         "outbound queue full",
                         sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
             }
-            usedRoute = session.route;
-            NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
-                    session, usedRoute.idsPriority(), task.taskId);
-            proxySeq = tm.session().sequenceNumber() != null ? tm.session().sequenceNumber() : -1L;
-            byte[] payload = payloadEncoder.apply(tm);
-            OutboundMessage message = new OutboundMessage(
-                    pbType,
-                    false,
-                    msgUuid,
-                    null,
-                    false,
-                    true,
-                    usedRoute.laneName(),
-                    usedRoute.protectionClass(),
-                    (int) usedRoute.idsPriority(),
-                    proxySeq,
-                    payload);
-            pendingCallbacks.put(msgUuid, pending);
-            task.setPendingCallback(msgUuid, future);
-            enqueued = enqueueOutboundLocked(message);
-            if (!enqueued) {
+            if (!task.addPendingCallback(msgUuid, future)) {
+                throw new CancelledTaskException();
+            }
+            try {
+                usedRoute = session.route;
+                NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
+                        session, usedRoute.idsPriority(), task.taskId);
+                proxySeq = tm.session().sequenceNumber() != null ? tm.session().sequenceNumber() : -1L;
+                byte[] payload = payloadEncoder.apply(tm);
+                OutboundMessage message = new OutboundMessage(
+                        pbType,
+                        false,
+                        msgUuid,
+                        null,
+                        false,
+                        true,
+                        usedRoute.laneName(),
+                        usedRoute.protectionClass(),
+                        (int) usedRoute.idsPriority(),
+                        proxySeq,
+                        payload);
+                pendingCallbacks.put(msgUuid, pending);
+                enqueued = enqueueOutboundLocked(message);
+                if (!enqueued) {
+                    pendingCallbacks.remove(msgUuid, pending);
+                    task.clearPendingCallback(msgUuid);
+                }
+            } catch (RuntimeException encodeFailure) {
                 pendingCallbacks.remove(msgUuid, pending);
                 task.clearPendingCallback(msgUuid);
+                throw encodeFailure;
             }
         }
         if (!enqueued) {
@@ -1970,21 +2200,29 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     "outbound queue full",
                     sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null));
         }
-        long timeoutMs = effectiveReplyTimeoutMs(session);
-        String stage = pbTypeStageName(pbType);
+        return new InFlightCallback(msgUuid, pending, future, usedRoute, proxySeq, pbType, dataBytes);
+    }
+
+    private CallbackReply awaitCallback(
+            ProxySessionState session,
+            ProxyTaskState task,
+            InFlightCallback cb,
+            long timeoutMs)
+            throws ProxyTaskException, CancelledTaskException {
+        String stage = pbTypeStageName(cb.pbType());
         try {
-            return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            return cb.future().get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException timeout) {
             log("NSURLSESSIONPROXY callback timeout " + session.sessionTag
                     + " taskId=" + task.taskId
-                    + " pbType=" + pbType
+                    + " pbType=" + cb.pbType()
                     + " stage=" + stage
-                    + " corr=" + corrPrefix(msgUuid)
-                    + " proxySeq=" + proxySeq
-                    + " idsAcked=" + pending.transportAcked().get()
-                    + (pending.transportAckExpired().get() ? " ackExpired=true" : "")
-                    + " lane=" + usedRoute.laneName()
-                    + " prio=" + usedRoute.idsPriority()
+                    + " corr=" + corrPrefix(cb.msgUuid())
+                    + " proxySeq=" + cb.proxySeq()
+                    + " idsAcked=" + cb.pending().transportAcked().get()
+                    + (cb.pending().transportAckExpired().get() ? " ackExpired=true" : "")
+                    + " lane=" + cb.usedRoute().laneName()
+                    + " prio=" + cb.usedRoute().idsPriority()
                     + " timeoutMs=" + timeoutMs
                     + " cause=TimeoutException");
             throw new ProxyTaskException(
@@ -2006,14 +2244,14 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             Throwable cause = exec.getCause() != null ? exec.getCause() : exec;
             log("NSURLSESSIONPROXY callback execution failure " + session.sessionTag
                     + " taskId=" + task.taskId
-                    + " pbType=" + pbType
+                    + " pbType=" + cb.pbType()
                     + " stage=" + stage
-                    + " corr=" + corrPrefix(msgUuid)
-                    + " proxySeq=" + proxySeq
-                    + " idsAcked=" + pending.transportAcked().get()
-                    + (pending.transportAckExpired().get() ? " ackExpired=true" : "")
-                    + " lane=" + usedRoute.laneName()
-                    + " prio=" + usedRoute.idsPriority()
+                    + " corr=" + corrPrefix(cb.msgUuid())
+                    + " proxySeq=" + cb.proxySeq()
+                    + " idsAcked=" + cb.pending().transportAcked().get()
+                    + (cb.pending().transportAckExpired().get() ? " ackExpired=true" : "")
+                    + " lane=" + cb.usedRoute().laneName()
+                    + " prio=" + cb.usedRoute().idsPriority()
                     + " timeoutMs=" + timeoutMs
                     + " cause=" + cause.getClass().getSimpleName()
                     + "(" + sanitizeShortReason(cause) + ")");
@@ -2023,8 +2261,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     sanitizeOrigin(task.currentRequest != null ? task.currentRequest.url() : null),
                     stage);
         } finally {
-            pendingCallbacks.remove(msgUuid, pending);
-            task.clearPendingCallback(msgUuid);
+            pendingCallbacks.remove(cb.msgUuid(), cb.pending());
+            task.clearPendingCallback(cb.msgUuid());
         }
     }
 
@@ -2058,7 +2296,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         task.cancelled = true;
         task.state = NsurlSessionArchiveCodec.TASK_STATE_CANCELING;
         task.cancelActiveCall();
-        task.cancelPendingCallback(pendingCallbacks);
+        task.abortActiveSpooler();
+        task.cancelPendingCallbacks(pendingCallbacks);
         task.wakeSuspend();
         completeTaskOnce(
                 task.session,
@@ -2117,7 +2356,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 }
             }
         }
-        task.cancelPendingCallback(pendingCallbacks);
+        task.abortActiveSpooler();
+        task.cancelPendingCallbacks(pendingCallbacks);
 
         boolean emitInvalidNow = false;
         synchronized (stateLock) {
@@ -2144,7 +2384,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                         + " origin=" + (origin != null ? origin : "none")
                         + " domain=" + NSURL_ERROR_DOMAIN
                         + " code=" + error.errorCode
-                        + (error.stage != null ? " stage=" + error.stage : ""));
+                        + (error.stage != null ? " stage=" + error.stage : "")
+                        + " rxBytes=" + task.countOfBytesReceived
+                        + (error.ioCause != null ? " ioCause=" + error.ioCause : ""));
             }
         }
 
@@ -2308,7 +2550,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 task.completedEmitted.set(true);
             }
             task.cancelActiveCall();
-            task.cancelPendingCallback(pendingCallbacks);
+            task.abortActiveSpooler();
+            task.cancelPendingCallbacks(pendingCallbacks);
             task.wakeSuspend();
         }
     }
@@ -2849,6 +3092,23 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         return pool;
     }
 
+    private static ExecutorService createSpoolExecutor() {
+        ThreadFactory factory = runnable -> {
+            Thread t = new Thread(runnable, "nsurlsessionproxy-spool-" + SPOOL_THREAD_SEQ.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        };
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                MAX_CONCURRENT_TASKS,
+                MAX_CONCURRENT_TASKS,
+                30L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(MAX_EXECUTOR_QUEUE_SIZE),
+                factory);
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
     private byte[] encodeTaskInfoSnapshot(
             ProxyTaskState task, NsurlSessionArchiveCodec.ArchivedError error) {
         NsurlSessionArchiveCodec.ArchivedTaskInfo info = new NsurlSessionArchiveCodec.ArchivedTaskInfo(
@@ -2891,30 +3151,749 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     }
 
     private static ProxyTaskException mapIoException(IOException ex, String origin) {
+        String ioCause = safeExceptionName(ex);
         if (ex instanceof SocketTimeoutException) {
-            return new ProxyTaskException(NSURL_ERROR_TIMED_OUT, "timed out", origin);
+            return new ProxyTaskException(NSURL_ERROR_TIMED_OUT, "timed out", origin, null, ioCause);
         }
         if (ex instanceof UnknownHostException) {
-            return new ProxyTaskException(NSURL_ERROR_CANNOT_FIND_HOST, "cannot find host", origin);
+            return new ProxyTaskException(NSURL_ERROR_CANNOT_FIND_HOST, "cannot find host", origin, null, ioCause);
         }
         if (ex instanceof SSLException) {
             return new ProxyTaskException(
-                    NSURL_ERROR_SECURE_CONNECTION_FAILED, "secure connection failed", origin);
+                    NSURL_ERROR_SECURE_CONNECTION_FAILED, "secure connection failed", origin, null, ioCause);
         }
         if (ex instanceof ConnectException) {
             return new ProxyTaskException(
-                    NSURL_ERROR_CANNOT_CONNECT_TO_HOST, "cannot connect to host", origin);
+                    NSURL_ERROR_CANNOT_CONNECT_TO_HOST, "cannot connect to host", origin, null, ioCause);
         }
         if (ex instanceof NoRouteToHostException) {
             return new ProxyTaskException(
-                    NSURL_ERROR_NOT_CONNECTED_TO_INTERNET, "not connected to Internet", origin);
+                    NSURL_ERROR_NOT_CONNECTED_TO_INTERNET, "not connected to Internet", origin, null, ioCause);
         }
         if (ex instanceof ProtocolException) {
             return new ProxyTaskException(
-                    NSURL_ERROR_BAD_SERVER_RESPONSE, "bad server response", origin);
+                    NSURL_ERROR_BAD_SERVER_RESPONSE, "bad server response", origin, null, ioCause);
         }
         return new ProxyTaskException(
-                NSURL_ERROR_NETWORK_CONNECTION_LOST, "network connection lost", origin);
+                NSURL_ERROR_NETWORK_CONNECTION_LOST, "network connection lost", origin, null, ioCause);
+    }
+
+    private static String safeExceptionName(Throwable ex) {
+        if (ex == null) {
+            return null;
+        }
+        String simple = ex.getClass().getSimpleName();
+        if (simple.isEmpty()) {
+            return "IOException";
+        }
+        StringBuilder sb = new StringBuilder(Math.min(simple.length(), 48));
+        for (int i = 0; i < simple.length() && sb.length() < 48; i++) {
+            char c = simple.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+                sb.append(c);
+            }
+        }
+        return sb.length() == 0 ? "IOException" : sb.toString();
+    }
+
+    /**
+     * Strictly validates an RFC 9110 {@code Content-Range} byte-range header
+     * ({@code bytes <start>-<end>/<total|*>} or {@code bytes *\/<total>}) and returns
+     * the compact ASCII range token without the {@code bytes } prefix, or {@code null}.
+     */
+    static String sanitizeContentRange(String rawHeader) {
+        if (rawHeader == null) {
+            return null;
+        }
+        String trimmed = rawHeader.trim();
+        if (trimmed.length() < 9 || trimmed.length() > 64) {
+            return null;
+        }
+        if (!trimmed.regionMatches(true, 0, "bytes ", 0, 6)) {
+            return null;
+        }
+        String spec = trimmed.substring(6).trim();
+        int slash = spec.indexOf('/');
+        if (slash <= 0 || slash >= spec.length() - 1 || spec.indexOf('/', slash + 1) >= 0) {
+            return null;
+        }
+        String rangePart = spec.substring(0, slash);
+        String totalPart = spec.substring(slash + 1);
+        if ("*".equals(rangePart)) {
+            if (!isAsciiDigits(totalPart)) {
+                return null;
+            }
+            return "*/" + totalPart;
+        }
+        int dash = rangePart.indexOf('-');
+        if (dash <= 0 || dash >= rangePart.length() - 1 || rangePart.indexOf('-', dash + 1) >= 0) {
+            return null;
+        }
+        String start = rangePart.substring(0, dash);
+        String end = rangePart.substring(dash + 1);
+        if (!isAsciiDigits(start) || !isAsciiDigits(end)) {
+            return null;
+        }
+        if (!"*".equals(totalPart) && !isAsciiDigits(totalPart)) {
+            return null;
+        }
+        return start + "-" + end + "/" + totalPart;
+    }
+
+    private static boolean isAsciiDigits(String value) {
+        if (value.isEmpty() || value.length() > 20) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void closeQuietly(Closeable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (IOException | RuntimeException ignored) {
+            // Best-effort cleanup.
+        }
+    }
+
+    private static void deleteQuietly(Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException | RuntimeException ignored) {
+            // Best-effort cleanup.
+        }
+    }
+
+    @FunctionalInterface
+    interface TempFileSupplier {
+        Path createTempFile() throws IOException;
+    }
+
+    /**
+     * Bounded producer-consumer HTTP response body spooler.
+     *
+     * <p>Drains the upstream HTTPS {@link InputStream} at full Internet speed and closes the
+     * upstream response immediately upon EOF, eliminating CDN idle-connection {@code -1005}
+     * resets during slow Bluetooth delivery to the Apple Watch. Responses up to
+     * {@code inMemoryLimitBytes} (256 KiB) stay purely in RAM; larger bodies spill lazily to
+     * an owner-private temporary file (unlinked immediately on POSIX, {@code DELETE_ON_CLOSE}
+     * + explicit delete on Windows) up to {@code maxResponseBytes} (64 MiB). If the temp
+     * directory is unavailable, falls back cleanly to a bounded in-memory pipe.</p>
+     */
+    static final class ResponseBodySpooler implements AutoCloseable {
+        private record SpillFileHandle(FileChannel channel, Path path) {
+        }
+
+        private final InputStream sourceStream;
+        private final Closeable upstreamResponse;
+        private final Runnable cancelUpstream;
+        private final long maxResponseBytes;
+        private final int inMemoryLimitBytes;
+        private final String origin;
+        private final BooleanSupplier cancelledCheck;
+        private final AtomicBoolean sessionClosed;
+        private final Consumer<String> logger;
+        private final TempFileSupplier tempFileSupplier;
+        private final Object lock = new Object();
+
+        private byte[] memBuffer;
+        private long memBaseOffset;
+        private FileChannel spillChannel;
+        private Path spillPath;
+        private int activeChannelOps;
+        private boolean channelClosePending;
+        private boolean everSpilledToDisk;
+        private boolean diskSpillFailed;
+        private long writtenBytes;
+        private long readPos;
+        private boolean eof;
+        private boolean overflow;
+        private volatile boolean aborted;
+        private boolean closed;
+        private boolean sourceOwnedByProducer;
+        private boolean sourceClosedByConsumer;
+        private boolean producerFinished;
+        private IOException networkError;
+        private IOException spillWriteError;
+
+        ResponseBodySpooler(
+                InputStream sourceStream,
+                Closeable upstreamResponse,
+                Runnable cancelUpstream,
+                long maxResponseBytes,
+                int inMemoryLimitBytes,
+                String origin,
+                BooleanSupplier cancelledCheck,
+                AtomicBoolean sessionClosed,
+                Consumer<String> logger,
+                TempFileSupplier tempFileSupplier) {
+            this.sourceStream = sourceStream;
+            this.upstreamResponse = upstreamResponse;
+            this.cancelUpstream = cancelUpstream;
+            this.maxResponseBytes = maxResponseBytes;
+            this.inMemoryLimitBytes = Math.max(CHUNK_SIZE_BYTES, inMemoryLimitBytes);
+            this.origin = origin;
+            this.cancelledCheck = cancelledCheck;
+            this.sessionClosed = sessionClosed;
+            this.logger = logger;
+            this.tempFileSupplier = tempFileSupplier;
+        }
+
+        void runProducer() {
+            synchronized (lock) {
+                if (aborted || closed || cancelledCheck.getAsBoolean()) {
+                    producerFinished = true;
+                    eof = true;
+                    lock.notifyAll();
+                    return;
+                }
+                sourceOwnedByProducer = true;
+            }
+            byte[] ioBuf = new byte[SPOOL_READ_BUFFER_BYTES];
+            try {
+                while (true) {
+                    if (isCancelledOrClosed()) {
+                        return;
+                    }
+                    int n = sourceStream.read(ioBuf, 0, ioBuf.length);
+                    if (n < 0) {
+                        return;
+                    }
+                    if (n == 0) {
+                        continue;
+                    }
+                    if (!appendData(ioBuf, n)) {
+                        return;
+                    }
+                }
+            } catch (IOException ioEx) {
+                synchronized (lock) {
+                    if (!aborted && !closed && !cancelledCheck.getAsBoolean()) {
+                        networkError = ioEx;
+                    }
+                }
+            } catch (RuntimeException unexpected) {
+                synchronized (lock) {
+                    if (!aborted && !closed && !cancelledCheck.getAsBoolean()) {
+                        networkError = new IOException("Spool producer failed", unexpected);
+                    }
+                }
+            } finally {
+                // Single-thread ownership: close sourceStream & upstreamResponse here BEFORE
+                // notifying eof so Okio's non-thread-safe RealBufferedSource is never closed
+                // concurrently from another thread.
+                Arrays.fill(ioBuf, (byte) 0);
+                closeQuietly(sourceStream);
+                closeQuietly(upstreamResponse);
+                synchronized (lock) {
+                    producerFinished = true;
+                    eof = true;
+                    lock.notifyAll();
+                }
+            }
+        }
+
+        private boolean appendData(byte[] src, int len) {
+            FileChannel existingChannel = null;
+            long existingWritePos = 0L;
+            byte[] spillPrefixSnapshot = null;
+            long spillPrefixLen = 0L;
+            boolean attemptSpill = false;
+
+            synchronized (lock) {
+                if (aborted || closed || cancelledCheck.getAsBoolean()) {
+                    return false;
+                }
+                if (writtenBytes + len > maxResponseBytes) {
+                    overflow = true;
+                    return false;
+                }
+                if (spillChannel != null) {
+                    existingChannel = spillChannel;
+                    existingWritePos = writtenBytes;
+                    activeChannelOps++;
+                } else if (!diskSpillFailed) {
+                    if (writtenBytes + len <= inMemoryLimitBytes) {
+                        int newUsed = (int) (writtenBytes + len);
+                        ensureMemCapacityLocked(newUsed);
+                        System.arraycopy(src, 0, memBuffer, (int) writtenBytes, len);
+                        writtenBytes += len;
+                        lock.notifyAll();
+                        return true;
+                    }
+                    spillPrefixLen = writtenBytes;
+                    if (memBuffer != null && spillPrefixLen > 0L) {
+                        spillPrefixSnapshot = Arrays.copyOf(memBuffer, (int) spillPrefixLen);
+                    }
+                    attemptSpill = true;
+                } else {
+                    return appendToPipeLocked(src, len);
+                }
+            }
+
+            if (existingChannel != null) {
+                // Disk write happens completely outside lock so abort() never stalls on disk I/O.
+                IOException writeErr = null;
+                try {
+                    writeFully(existingChannel, src, 0, len, existingWritePos);
+                } catch (IOException diskEx) {
+                    writeErr = diskEx;
+                }
+                FileChannel deferredChannel = null;
+                Path deferredPath = null;
+                boolean ok = false;
+                synchronized (lock) {
+                    activeChannelOps--;
+                    if (writeErr != null) {
+                        if (!aborted && !closed && !cancelledCheck.getAsBoolean()) {
+                            spillWriteError = writeErr;
+                        }
+                    } else if (!aborted && !closed && !cancelledCheck.getAsBoolean()) {
+                        writtenBytes += len;
+                        ok = true;
+                    }
+                    if (activeChannelOps == 0 && channelClosePending) {
+                        deferredChannel = spillChannel;
+                        spillChannel = null;
+                        deferredPath = spillPath;
+                        spillPath = null;
+                    }
+                    lock.notifyAll();
+                }
+                closeQuietly(deferredChannel);
+                deleteQuietly(deferredPath);
+                return ok;
+            }
+
+            if (attemptSpill) {
+                // Atomic spill-to-disk outside lock: BOTH existing RAM prefix AND the first
+                // overflow chunk must write cleanly before committing spillChannel and releasing
+                // memBuffer — preventing any split-brain sparse hole on disk-full failure.
+                SpillFileHandle opened = null;
+                Throwable spillFailure = null;
+                try {
+                    opened = openAndPopulateSpillFile(spillPrefixSnapshot, spillPrefixLen, src, len);
+                } catch (IOException | SecurityException | UnsupportedOperationException spillEx) {
+                    spillFailure = spillEx;
+                } finally {
+                    if (spillPrefixSnapshot != null) {
+                        Arrays.fill(spillPrefixSnapshot, (byte) 0);
+                    }
+                }
+
+                if (opened != null) {
+                    boolean discard = false;
+                    synchronized (lock) {
+                        if (aborted || closed || cancelledCheck.getAsBoolean()) {
+                            discard = true;
+                        } else {
+                            spillChannel = opened.channel();
+                            spillPath = opened.path();
+                            everSpilledToDisk = true;
+                            writtenBytes = spillPrefixLen + len;
+                            if (memBuffer != null) {
+                                Arrays.fill(memBuffer, (byte) 0);
+                                memBuffer = null;
+                            }
+                            lock.notifyAll();
+                        }
+                    }
+                    if (discard) {
+                        closeQuietly(opened.channel());
+                        deleteQuietly(opened.path());
+                        return false;
+                    }
+                    return true;
+                }
+
+                synchronized (lock) {
+                    if (aborted || closed || cancelledCheck.getAsBoolean()) {
+                        return false;
+                    }
+                    diskSpillFailed = true;
+                    if (logger != null) {
+                        logger.accept("NSURLSESSIONPROXY spool disk fallback (in-memory pipe, cause="
+                                + safeExceptionName(spillFailure) + ")");
+                    }
+                    return appendToPipeLocked(src, len);
+                }
+            }
+
+            return false;
+        }
+
+        private boolean appendToPipeLocked(byte[] src, int len) {
+            // Bounded in-memory pipe fallback: wait for consumer to drain whenever full.
+            int offset = 0;
+            while (offset < len) {
+                if (aborted || closed || cancelledCheck.getAsBoolean()) {
+                    return false;
+                }
+                compactMemBufferLocked();
+                int used = (int) (writtenBytes - memBaseOffset);
+                int free = inMemoryLimitBytes - used;
+                if (free <= 0) {
+                    lock.notifyAll();
+                    try {
+                        lock.wait(250L);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                    continue;
+                }
+                int toCopy = Math.min(len - offset, free);
+                ensureMemCapacityLocked(used + toCopy);
+                System.arraycopy(src, offset, memBuffer, used, toCopy);
+                writtenBytes += toCopy;
+                offset += toCopy;
+                lock.notifyAll();
+            }
+            return true;
+        }
+
+        private SpillFileHandle openAndPopulateSpillFile(
+                byte[] prefixSnapshot,
+                long prefixLen,
+                byte[] firstOverflowSrc,
+                int firstOverflowLen) throws IOException {
+            Path path = tempFileSupplier.createTempFile();
+            FileChannel channel = null;
+            boolean unlinked = false;
+            try {
+                if (IS_WINDOWS) {
+                    try {
+                        channel = FileChannel.open(
+                                path,
+                                StandardOpenOption.READ,
+                                StandardOpenOption.WRITE,
+                                StandardOpenOption.DELETE_ON_CLOSE);
+                    } catch (IOException | UnsupportedOperationException ignored) {
+                        channel = FileChannel.open(
+                                path,
+                                StandardOpenOption.READ,
+                                StandardOpenOption.WRITE);
+                    }
+                } else {
+                    channel = FileChannel.open(
+                            path,
+                            StandardOpenOption.READ,
+                            StandardOpenOption.WRITE);
+                    try {
+                        unlinked = Files.deleteIfExists(path);
+                    } catch (IOException | SecurityException ignored) {
+                        unlinked = false;
+                    }
+                }
+                if (prefixSnapshot != null && prefixLen > 0L) {
+                    writeFully(channel, prefixSnapshot, 0, (int) prefixLen, 0L);
+                }
+                if (firstOverflowLen > 0) {
+                    writeFully(channel, firstOverflowSrc, 0, firstOverflowLen, prefixLen);
+                }
+                return new SpillFileHandle(channel, unlinked ? null : path);
+            } catch (Throwable ex) {
+                closeQuietly(channel);
+                deleteQuietly(path);
+                throw ex;
+            }
+        }
+
+        private void ensureMemCapacityLocked(int requiredLen) {
+            if (memBuffer != null && memBuffer.length >= requiredLen) {
+                return;
+            }
+            int newCap = memBuffer == null
+                    ? Math.min(inMemoryLimitBytes, Math.max(8_192, requiredLen))
+                    : Math.min(inMemoryLimitBytes, Math.max(requiredLen, memBuffer.length * 2));
+            byte[] grown = new byte[newCap];
+            if (memBuffer != null) {
+                int used = (int) (writtenBytes - memBaseOffset);
+                if (used > 0) {
+                    System.arraycopy(memBuffer, 0, grown, 0, used);
+                }
+                Arrays.fill(memBuffer, (byte) 0);
+            }
+            memBuffer = grown;
+        }
+
+        private void compactMemBufferLocked() {
+            if (memBuffer == null) {
+                memBaseOffset = readPos;
+                return;
+            }
+            int consumed = (int) (readPos - memBaseOffset);
+            if (consumed <= 0) {
+                return;
+            }
+            int remaining = (int) (writtenBytes - readPos);
+            if (remaining > 0) {
+                System.arraycopy(memBuffer, consumed, memBuffer, 0, remaining);
+            }
+            Arrays.fill(memBuffer, remaining, consumed + remaining, (byte) 0);
+            memBaseOffset = readPos;
+        }
+
+        int read(byte[] dst, int off, int len)
+                throws IOException, ProxyTaskException, CancelledTaskException {
+            while (true) {
+                FileChannel channelToRead = null;
+                long diskReadPos = 0L;
+                int diskReadLen = 0;
+
+                synchronized (lock) {
+                    if (aborted || closed || cancelledCheck.getAsBoolean()) {
+                        throw new CancelledTaskException();
+                    }
+                    if (overflow) {
+                        throw new ProxyTaskException(
+                                NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                                "response exceeds maximum size",
+                                origin);
+                    }
+                    if (spillWriteError != null) {
+                        throw new ProxyTaskException(
+                                NSURL_ERROR_RESOURCE_UNAVAILABLE,
+                                "spool write failed",
+                                origin,
+                                null,
+                                safeExceptionName(spillWriteError));
+                    }
+                    long available = writtenBytes - readPos;
+                    if (available > 0L) {
+                        int toRead = (int) Math.min(len, available);
+                        if (spillChannel != null) {
+                            channelToRead = spillChannel;
+                            diskReadPos = readPos;
+                            diskReadLen = toRead;
+                            activeChannelOps++;
+                        } else {
+                            int memOffset = (int) (readPos - memBaseOffset);
+                            System.arraycopy(memBuffer, memOffset, dst, off, toRead);
+                            readPos += toRead;
+                            if (diskSpillFailed) {
+                                compactMemBufferLocked();
+                                lock.notifyAll();
+                            }
+                            return toRead;
+                        }
+                    } else if (networkError != null) {
+                        throw networkError;
+                    } else if (eof) {
+                        return -1;
+                    } else {
+                        try {
+                            lock.wait(250L);
+                        } catch (InterruptedException interrupted) {
+                            if (sessionClosed.get()) {
+                                Thread.currentThread().interrupt();
+                            }
+                            throw new CancelledTaskException();
+                        }
+                        continue;
+                    }
+                }
+
+                // Positional FileChannel read outside lock so abort() never blocks on disk I/O.
+                int n = -1;
+                IOException readErr = null;
+                try {
+                    n = readFully(channelToRead, dst, off, diskReadLen, diskReadPos);
+                } catch (IOException ex) {
+                    readErr = ex;
+                }
+                FileChannel deferredChannel = null;
+                Path deferredPath = null;
+                boolean cancelledAfterRead;
+                synchronized (lock) {
+                    activeChannelOps--;
+                    cancelledAfterRead = aborted || closed || cancelledCheck.getAsBoolean();
+                    if (!cancelledAfterRead && readErr == null && n > 0) {
+                        readPos += n;
+                    }
+                    if (activeChannelOps == 0 && channelClosePending) {
+                        deferredChannel = spillChannel;
+                        spillChannel = null;
+                        deferredPath = spillPath;
+                        spillPath = null;
+                    }
+                    lock.notifyAll();
+                }
+                closeQuietly(deferredChannel);
+                deleteQuietly(deferredPath);
+                if (cancelledAfterRead) {
+                    throw new CancelledTaskException();
+                }
+                if (readErr != null) {
+                    throw readErr;
+                }
+                if (n <= 0) {
+                    throw new IOException("Spool file truncated unexpectedly");
+                }
+                return n;
+            }
+        }
+
+        void abort() {
+            aborted = true;
+            synchronized (lock) {
+                lock.notifyAll();
+            }
+        }
+
+        boolean isProducerFinished() {
+            synchronized (lock) {
+                return producerFinished;
+            }
+        }
+
+        String mode() {
+            synchronized (lock) {
+                if (everSpilledToDisk) {
+                    return "disk";
+                }
+                if (diskSpillFailed) {
+                    return "pipe";
+                }
+                return "mem";
+            }
+        }
+
+        Path spillPathForTest() {
+            synchronized (lock) {
+                return spillPath;
+            }
+        }
+
+        private boolean isCancelledOrClosed() {
+            if (aborted || cancelledCheck.getAsBoolean()) {
+                return true;
+            }
+            synchronized (lock) {
+                return closed;
+            }
+        }
+
+        void closeWithoutClosingSource() {
+            FileChannel channelToClose = null;
+            Path pathToDelete = null;
+            synchronized (lock) {
+                aborted = true;
+                closed = true;
+                channelClosePending = true;
+                if (activeChannelOps == 0) {
+                    channelToClose = spillChannel;
+                    spillChannel = null;
+                    pathToDelete = spillPath;
+                    spillPath = null;
+                }
+                if (memBuffer != null) {
+                    Arrays.fill(memBuffer, (byte) 0);
+                    memBuffer = null;
+                }
+                lock.notifyAll();
+            }
+            closeQuietly(channelToClose);
+            deleteQuietly(pathToDelete);
+        }
+
+        @Override
+        public void close() {
+            FileChannel channelToClose = null;
+            Path pathToDelete = null;
+            boolean closeSourceHere;
+            synchronized (lock) {
+                aborted = true;
+                closed = true;
+                channelClosePending = true;
+                closeSourceHere = !sourceOwnedByProducer && !sourceClosedByConsumer;
+                if (closeSourceHere) {
+                    sourceClosedByConsumer = true;
+                }
+                if (activeChannelOps == 0) {
+                    channelToClose = spillChannel;
+                    spillChannel = null;
+                    pathToDelete = spillPath;
+                    spillPath = null;
+                }
+                if (memBuffer != null) {
+                    Arrays.fill(memBuffer, (byte) 0);
+                    memBuffer = null;
+                }
+                lock.notifyAll();
+            }
+            if (cancelUpstream != null) {
+                try {
+                    cancelUpstream.run();
+                } catch (RuntimeException ignored) {
+                    // Best-effort thread-safe upstream cancel (e.g., OkHttp Call.cancel()).
+                }
+            }
+            closeQuietly(channelToClose);
+            deleteQuietly(pathToDelete);
+            if (closeSourceHere) {
+                closeQuietly(sourceStream);
+                closeQuietly(upstreamResponse);
+            }
+        }
+
+        static Path createPrivateTempFile() throws IOException {
+            if (!IS_WINDOWS) {
+                try {
+                    return Files.createTempFile(
+                            "watch-proxy-spool-",
+                            ".tmp",
+                            PosixFilePermissions.asFileAttribute(
+                                    PosixFilePermissions.fromString("rw-------")));
+                } catch (UnsupportedOperationException | IllegalArgumentException ignored) {
+                    // Fall through for non-POSIX filesystems (e.g. Android FUSE/FAT).
+                }
+            }
+            return Files.createTempFile("watch-proxy-spool-", ".tmp");
+        }
+
+        private static void writeFully(FileChannel ch, byte[] src, int off, int len, long filePos)
+                throws IOException {
+            ByteBuffer bb = ByteBuffer.wrap(src, off, len);
+            long pos = filePos;
+            while (bb.hasRemaining()) {
+                int n = ch.write(bb, pos);
+                if (n <= 0) {
+                    throw new IOException("Short write to spool file");
+                }
+                pos += n;
+            }
+        }
+
+        private static int readFully(FileChannel ch, byte[] dst, int off, int len, long filePos)
+                throws IOException {
+            ByteBuffer bb = ByteBuffer.wrap(dst, off, len);
+            long pos = filePos;
+            int total = 0;
+            while (bb.hasRemaining()) {
+                int n = ch.read(bb, pos);
+                if (n < 0) {
+                    break;
+                }
+                if (n == 0) {
+                    throw new IOException("Zero-byte read from spool file");
+                }
+                pos += n;
+                total += n;
+            }
+            return total;
+        }
     }
 
     private static long classifyRequestDecodeError(IllegalArgumentException ex) {
