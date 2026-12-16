@@ -471,6 +471,32 @@ void main() {
         expect(await bridge.readSoftwareUpdateTerms(stale), isNull);
         expect(transport.calls.length, callsBeforeStale);
 
+        // watchOS 5 has no on-watch Software Update menu; watchOS 6+ does.
+        expect(
+          SoftwareUpdateState.fromBridge(
+            _updateBridgePayload({
+              ..._nativeUpdate(phase: 'AVAILABLE'),
+              'installedVersion': '5.3',
+            }),
+          ).supportsOnWatchSoftwareUpdate,
+          isFalse,
+        );
+        expect(
+          SoftwareUpdateState.fromBridge(
+            _updateBridgePayload({
+              ..._nativeUpdate(phase: 'AVAILABLE'),
+              'installedVersion': '6.0',
+            }),
+          ).supportsOnWatchSoftwareUpdate,
+          isTrue,
+        );
+        expect(
+          SoftwareUpdateState.fromBridge(
+            _updateBridgePayload(_nativeUpdate(phase: 'AVAILABLE')),
+          ).supportsOnWatchSoftwareUpdate,
+          isTrue,
+        );
+
         bridge.dispose();
         await transport.close();
       },

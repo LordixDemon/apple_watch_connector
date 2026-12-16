@@ -65,7 +65,8 @@ public final class NsurlSessionArchiveCodec {
     private static final int REQUEST_CACHE_POLICY_INDEX = 3;
 
     // NSHTTPURLResponse CFNetwork archive layout (URLResponse v8 / HTTP v1, NSHTTPURLResponse v8
-    // without $4 — accepted identically by watchOS 5.3 / iOS 12 through macOS 15 / iOS 18.6 / watchOS 26.2)
+    // with $4 = false — verified against CFNetwork -[NSHTTPURLResponse initWithCoder:], where both
+    // $3 == 8 and $3 == 9 decode $4 as a BOOL across watchOS 5.3 / iOS 12 through macOS 26 / watchOS 26)
     private static final long URL_RESPONSE_SUPER_VERSION = 8L;
     private static final long URL_RESPONSE_HTTP_ARCHIVE_VERSION = 1L;
     private static final long HTTP_URL_RESPONSE_SUBCLASS_VERSION = 8L;
@@ -1625,6 +1626,7 @@ public final class NsurlSessionArchiveCodec {
             map.put("$1", Long.valueOf(URL_RESPONSE_HTTP_ARCHIVE_VERSION));
             map.put("$2", Long.valueOf(hasExtra ? 7L : 5L));
             map.put("$3", Long.valueOf(HTTP_URL_RESPONSE_SUBCLASS_VERSION));
+            map.put("$4", Boolean.FALSE);
             map.put(protoPropKey(0), urlUid);
             map.put(protoPropKey(1), creationTimeUid);
             map.put(protoPropKey(2), storagePolicyUid);

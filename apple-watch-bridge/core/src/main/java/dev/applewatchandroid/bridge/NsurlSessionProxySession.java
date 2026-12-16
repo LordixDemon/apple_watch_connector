@@ -186,6 +186,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         private final String laneName;
         private final Integer protectionClass;
         private final int idsPriority;
+        private final long proxySeq;
         private byte[] payload;
         private boolean closed;
 
@@ -209,6 +210,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     laneName,
                     protectionClass,
                     -1,
+                    -1L,
                     payload);
         }
 
@@ -223,6 +225,32 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 Integer protectionClass,
                 int idsPriority,
                 byte[] payload) {
+            this(
+                    pbType,
+                    response,
+                    messageUuid,
+                    peerResponseIdentifier,
+                    wantsAppAck,
+                    expectsPeerResponse,
+                    laneName,
+                    protectionClass,
+                    idsPriority,
+                    -1L,
+                    payload);
+        }
+
+        OutboundMessage(
+                int pbType,
+                boolean response,
+                String messageUuid,
+                String peerResponseIdentifier,
+                boolean wantsAppAck,
+                boolean expectsPeerResponse,
+                String laneName,
+                Integer protectionClass,
+                int idsPriority,
+                long proxySeq,
+                byte[] payload) {
             this.pbType = pbType;
             this.response = response;
             this.messageUuid = messageUuid;
@@ -232,6 +260,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             this.laneName = laneName;
             this.protectionClass = protectionClass;
             this.idsPriority = idsPriority;
+            this.proxySeq = proxySeq;
             this.payload = payload == null ? new byte[0] : payload.clone();
         }
 
@@ -269,6 +298,10 @@ public final class NsurlSessionProxySession implements AutoCloseable {
 
         public int idsPriority() {
             return idsPriority;
+        }
+
+        public long proxySeq() {
+            return proxySeq;
         }
 
         public byte[] copyPayload() {
@@ -336,7 +369,26 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     private record PendingCallback(
             ProxyTaskState task,
             int expectedPbType,
-            CompletableFuture<CallbackReply> future) {
+            CompletableFuture<CallbackReply> future,
+            AtomicBoolean transportAcked,
+            AtomicBoolean transportAckExpired) {
+        PendingCallback(ProxyTaskState task, int expectedPbType, CompletableFuture<CallbackReply> future) {
+            this(task, expectedPbType, future, new AtomicBoolean(false), new AtomicBoolean(false));
+        }
+    }
+
+    /** Records an inbound IDS SocketPair transport ACK for an outbound proxy callback message UUID. */
+    public void onTransportAck(String messageUuid, boolean expired) {
+        if (closed.get() || messageUuid == null || messageUuid.isBlank()) {
+            return;
+        }
+        PendingCallback pending = pendingCallbacks.get(messageUuid.trim().toUpperCase(Locale.ROOT));
+        if (pending != null) {
+            pending.transportAcked().set(true);
+            if (expired) {
+                pending.transportAckExpired().set(true);
+            }
+        }
     }
 
     private record SessionKey(String sessionIdentifier, String uuidString) {
@@ -924,6 +976,10 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     + " cfgFallback=" + cfgFallback
                     + (cfgFallbackReason != null ? "(" + cfgFallbackReason + ")" : "")
                     + " bgReq=" + session.config.requiresBackgroundSession()
+                    + " disc=" + session.config.discretionary()
+                    + " retryBg=" + session.config.allowsRetryForBackgroundDataTasks()
+                    + " wifi=" + session.config.prefersInfraWiFi()
+                    + " preserveBg=" + session.config.shouldPreserveBackgroundSessionDisposition()
                     + " ignoreRespDisp=" + session.config.ignoreDidReceiveResponseDisposition()
                     + " idsTimeoutSec=" + session.config.idsMessageTimeout()
                     + " willSend=" + session.delegateImplementsWillSendRequest
@@ -1591,12 +1647,16 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                 // 3. DidReceiveResponse (1003)
                 task.response = finalArchivedResponse;
                 task.countOfBytesExpectedToReceive = finalArchivedResponse.expectedContentLength();
+                byte[] encodedResp = NsurlSessionArchiveCodec.encodeHttpResponse(finalArchivedResponse);
                 log("NSURLSESSIONPROXY HTTP response " + session.sessionTag
                         + " taskId=" + task.taskId
                         + " status=" + finalArchivedResponse.statusCode()
-                        + " expectedBytes=" + finalArchivedResponse.expectedContentLength());
+                        + " expectedBytes=" + finalArchivedResponse.expectedContentLength()
+                        + " respArchiveBytes=" + encodedResp.length
+                        + " hdrCount=" + finalArchivedResponse.headers().size()
+                        + " hasCL=" + (finalArchivedResponse.expectedContentLength() >= 0L));
 
-                boolean proceed = performDidReceiveResponse(session, task, finalArchivedResponse);
+                boolean proceed = performDidReceiveResponse(session, task, encodedResp);
                 if (!proceed) {
                     throw new CancelledTaskException();
                 }
@@ -1649,7 +1709,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                         new NsurlSessionProxyCodec.WillSendRequest(
                                 tm,
                                 new NsurlSessionProxyCodec.ProxyRequest(encodedReq),
-                                Boolean.FALSE)));
+                                null)));
         NsurlSessionProxyCodec.WillSendRequest parsed;
         try {
             parsed = NsurlSessionProxyCodec.decodeWillSendRequest(reply.payload());
@@ -1713,9 +1773,8 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     private boolean performDidReceiveResponse(
             ProxySessionState session,
             ProxyTaskState task,
-            NsurlSessionArchiveCodec.ArchivedHttpResponse archivedResp)
+            byte[] encodedResp)
             throws ProxyTaskException, CancelledTaskException {
-        byte[] encodedResp = NsurlSessionArchiveCodec.encodeHttpResponse(archivedResp);
         boolean waitDisposition = session.delegateImplementsDidReceiveResponse
                 && !session.config.ignoreDidReceiveResponseDisposition();
         if (!waitDisposition) {
@@ -1732,6 +1791,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     SessionRoute usedRoute = session.route;
                     NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
                             session, usedRoute.idsPriority(), task.taskId);
+                    long proxySeq = tm.session().sequenceNumber() != null ? tm.session().sequenceNumber() : -1L;
                     byte[] payload = NsurlSessionProxyCodec.encodeDidReceiveResponse(
                             new NsurlSessionProxyCodec.DidReceiveResponse(
                                     tm, new NsurlSessionProxyCodec.ProxyResponse(encodedResp)));
@@ -1745,6 +1805,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                             usedRoute.laneName(),
                             usedRoute.protectionClass(),
                             (int) usedRoute.idsPriority(),
+                            proxySeq,
                             payload));
                 }
             }
@@ -1862,6 +1923,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         PendingCallback pending = new PendingCallback(task, pbType, future);
         boolean enqueued;
         SessionRoute usedRoute;
+        long proxySeq;
         synchronized (outboundLock) {
             if (closed.get() || task.cancelled || task.completedEmitted.get()) {
                 throw new CancelledTaskException();
@@ -1877,6 +1939,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             usedRoute = session.route;
             NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
                     session, usedRoute.idsPriority(), task.taskId);
+            proxySeq = tm.session().sequenceNumber() != null ? tm.session().sequenceNumber() : -1L;
             byte[] payload = payloadEncoder.apply(tm);
             OutboundMessage message = new OutboundMessage(
                     pbType,
@@ -1888,6 +1951,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     usedRoute.laneName(),
                     usedRoute.protectionClass(),
                     (int) usedRoute.idsPriority(),
+                    proxySeq,
                     payload);
             pendingCallbacks.put(msgUuid, pending);
             task.setPendingCallback(msgUuid, future);
@@ -1916,6 +1980,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     + " pbType=" + pbType
                     + " stage=" + stage
                     + " corr=" + corrPrefix(msgUuid)
+                    + " proxySeq=" + proxySeq
+                    + " idsAcked=" + pending.transportAcked().get()
+                    + (pending.transportAckExpired().get() ? " ackExpired=true" : "")
                     + " lane=" + usedRoute.laneName()
                     + " prio=" + usedRoute.idsPriority()
                     + " timeoutMs=" + timeoutMs
@@ -1942,6 +2009,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     + " pbType=" + pbType
                     + " stage=" + stage
                     + " corr=" + corrPrefix(msgUuid)
+                    + " proxySeq=" + proxySeq
+                    + " idsAcked=" + pending.transportAcked().get()
+                    + (pending.transportAckExpired().get() ? " ackExpired=true" : "")
                     + " lane=" + usedRoute.laneName()
                     + " prio=" + usedRoute.idsPriority()
                     + " timeoutMs=" + timeoutMs
@@ -2029,6 +2099,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     byte[] taskInfoBytes = encodeTaskInfoSnapshot(task, archivedError);
                     NsurlSessionProxyCodec.TaskMessage tm = nextOutboundTaskMessageLocked(
                             session, usedRoute.idsPriority(), task.taskId);
+                    long proxySeq = tm.session().sequenceNumber() != null ? tm.session().sequenceNumber() : -1L;
                     byte[] payload = NsurlSessionProxyCodec.encodeTaskCompleted(
                             new NsurlSessionProxyCodec.TaskCompleted(tm, proxyError, taskInfoBytes));
                     emitted = enqueueOutboundLocked(new OutboundMessage(
@@ -2041,6 +2112,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                             usedRoute.laneName(),
                             usedRoute.protectionClass(),
                             (int) usedRoute.idsPriority(),
+                            proxySeq,
                             payload));
                 }
             }

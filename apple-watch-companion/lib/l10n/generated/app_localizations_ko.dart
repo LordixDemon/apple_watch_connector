@@ -3459,6 +3459,13 @@ class AppLocalizationsKo extends AppLocalizations {
       '업데이트 약관을 불러올 수 없습니다. 상태를 새로고침한 후 다시 시도하세요.';
 
   @override
+  String get updateTermsReady => '다운로드하기 전에 아래에서 Apple 업데이트 약관을 검토하고 동의하세요.';
+
+  @override
+  String get updateTermsLegacyUnavailable =>
+      'watchOS 5에는 워치 자체 소프트웨어 업데이트 메뉴가 없습니다. 여기에서 Apple 업데이트 약관을 불러오는 중입니다. 인터넷 연결을 확인한 뒤 상태 새로고침을 눌러 다시 시도하세요.';
+
+  @override
   String get pingWatchTitle => 'Apple Watch 핑';
 
   @override

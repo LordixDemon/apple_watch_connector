@@ -3545,6 +3545,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'Could not load the update agreement. Refresh status and try again.';
 
   @override
+  String get updateTermsReady =>
+      'Review and accept Apple’s update agreement below before downloading.';
+
+  @override
+  String get updateTermsLegacyUnavailable =>
+      'watchOS 5 does not have an on-watch Software Update menu. Waiting for Apple’s update agreement to load here — check your Internet connection and tap Refresh Status to retry.';
+
+  @override
   String get pingWatchTitle => 'Ping Apple Watch';
 
   @override

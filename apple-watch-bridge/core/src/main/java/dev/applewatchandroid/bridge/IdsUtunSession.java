@@ -279,6 +279,9 @@ public final class IdsUtunSession implements AutoCloseable {
     public record InboundAppAck(String topic, String peerResponseIdentifier) {
     }
 
+    public record InboundTransportAck(String topic, String messageUuid, boolean expired) {
+    }
+
     public enum EventKind {
         LM_COMMAND_IGNORED,
         UDP_PACKET_OBSERVED,
@@ -533,7 +536,8 @@ public final class IdsUtunSession implements AutoCloseable {
     private final Map<String, DataLane> lanesByLocalGuid = new HashMap<>();
     private final Map<String, DataLane> lanesByKey = new HashMap<>();
     private final Map<Integer, String> observedPeerStreamTopics = new HashMap<>();
-    private record OutboundOperationalMeta(String topic, String kind, String protClass, String corr) {
+    private record OutboundOperationalMeta(
+            String topic, String kind, String protClass, String corr, String messageUuid) {
     }
 
     private static final class PendingOtrTx implements AutoCloseable {
@@ -604,6 +608,7 @@ public final class IdsUtunSession implements AutoCloseable {
 
     private final ArrayDeque<InboundAppMessage> inboundAppMessages = new ArrayDeque<>();
     private final ArrayDeque<InboundAppAck> inboundAppAcks = new ArrayDeque<>();
+    private final ArrayDeque<InboundTransportAck> inboundTransportAcks = new ArrayDeque<>();
     private final Map<String, String> outboundOperationalTopicByUuid = new LinkedHashMap<>();
     private final Map<Long, OutboundOperationalMeta> outboundOperationalBySeq = new LinkedHashMap<>();
 
@@ -1259,6 +1264,14 @@ public final class IdsUtunSession implements AutoCloseable {
         return inboundAppAcks.pollFirst();
     }
 
+    /** Returns and removes the next buffered inbound IDS SocketPair transport ACK for an operational message, or {@code null}. */
+    public synchronized InboundTransportAck pollInboundTransportAck() {
+        if (closed) {
+            return null;
+        }
+        return inboundTransportAcks.pollFirst();
+    }
+
     /**
      * Sends an operational Alloy {@code DataMessage} (e.g. {@code com.apple.private.alloy.otaupdate}
      * or {@code com.apple.private.alloy.health.sync.classc}) on the matching ready Class-C/Class-D lane.
@@ -1456,11 +1469,14 @@ public final class IdsUtunSession implements AutoCloseable {
                 nowMs,
                 outbound,
                 events);
+        boolean lanePriorityMismatch = selectedLanePriority > 0
+                && preferredPriority > 0
+                && selectedLanePriority != preferredPriority;
         events.add(new Event(
                 EventKind.ALLOY_MESSAGE_TX,
                 String.format(
                         Locale.US,
-                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s prio=%d seq=%d corr=%s flags=0x%02X resp=%s bytes=%d utunPkts=%d otr=%s%s",
+                        "topic=%s kind=protobuf pbType=%d lane=%s protClass=%s prio=%d seq=%d corr=%s flags=0x%02X resp=%s bytes=%d utunPkts=%d otr=%s%s%s",
                         topic,
                         protobufType,
                         lane.name,
@@ -1473,7 +1489,8 @@ public final class IdsUtunSession implements AutoCloseable {
                         payload.length,
                         outbound.size(),
                         lane.peerUsesPlaintextOtrEnvelope,
-                        otrQueued ? " otrQueued=true" : "")));
+                        otrQueued ? " otrQueued=true" : "",
+                        lanePriorityMismatch ? " laneFallback=true reqPrio=" + preferredPriority : "")));
         return new StepResult(outbound, events);
     }
 
@@ -1886,6 +1903,7 @@ public final class IdsUtunSession implements AutoCloseable {
             queuedApp.close();
         }
         inboundAppAcks.clear();
+        inboundTransportAcks.clear();
         outboundOperationalTopicByUuid.clear();
         outboundOperationalBySeq.clear();
         if (localBluetoothAddressLe6 != null) {
@@ -3161,22 +3179,53 @@ public final class IdsUtunSession implements AutoCloseable {
             return;
         }
         if (message instanceof IdsSocketPairCodec.ServiceMapMessage sm) {
+            boolean recovered = false;
+            boolean validMeta = sm.reason == IdsServiceMapState.ADVERTISEMENT_REASON
+                    && sm.serviceName != null && !sm.serviceName.isEmpty()
+                    && sm.streamId > 0 && sm.streamId <= 0xFFFF;
+            if (!validMeta) {
+                events.add(new Event(
+                        EventKind.SERVICE_MAP_RX,
+                        String.format(
+                                Locale.US,
+                                "lane=%s ignoredInvalid=true reason=%d streamId=%d",
+                                lane.name,
+                                sm.reason,
+                                sm.streamId)));
+                return;
+            }
             try {
                 serviceMap.acceptServiceMap(sm);
-            } catch (IllegalArgumentException ignored) {
-                // Keep session resilient if a legacy peer re-advertises a changed mapping.
+            } catch (IllegalArgumentException conflict) {
+                // Keep session resilient if a legacy peer re-advertises a changed mapping,
+                // while preserving monotonic incoming stream IDs so Watch never hits streamIDMismatch.
+                int nextStreamId = serviceMap.nextIncomingStreamId();
                 serviceMap.close();
-                serviceMap = new IdsServiceMapState(IdsServiceMapState.APPLE_FIRST_STREAM_ID);
+                serviceMap = new IdsServiceMapState(nextStreamId);
                 serviceMap.acceptServiceMap(sm);
+                recovered = true;
             }
             events.add(new Event(
                     EventKind.SERVICE_MAP_RX,
-                    String.format(Locale.US, "lane=%s service=%s streamId=%d", lane.name, sm.serviceName, sm.streamId)));
+                    String.format(
+                            Locale.US,
+                            "lane=%s service=%s streamId=%d%s",
+                            lane.name,
+                            sm.serviceName,
+                            sm.streamId,
+                            recovered ? " conflictRecovered=true nextStreamId=" + serviceMap.nextIncomingStreamId() : "")));
             return;
         }
         if (message instanceof IdsSocketPairCodec.AckMessage ack) {
             OutboundOperationalMeta opAck = outboundOperationalBySeq.remove(ack.sequence);
             if (opAck != null) {
+                boolean expired = ack.command == IdsSocketPairCodec.COMMAND_EXPIRED_ACK;
+                if (opAck.messageUuid() != null && !opAck.messageUuid().isBlank()) {
+                    if (inboundTransportAcks.size() >= MAX_QUEUED_INBOUND_APP_MESSAGES) {
+                        inboundTransportAcks.pollFirst();
+                    }
+                    inboundTransportAcks.addLast(new InboundTransportAck(opAck.topic(), opAck.messageUuid(), expired));
+                }
                 events.add(new Event(
                         EventKind.ALLOY_TRANSPORT_ACK_RX,
                         String.format(
@@ -3184,7 +3233,7 @@ public final class IdsUtunSession implements AutoCloseable {
                                 "lane=%s seq=%d expired=%s topic=%s kind=%s protClass=%s corr=%s",
                                 lane.name,
                                 ack.sequence,
-                                ack.command == IdsSocketPairCodec.COMMAND_EXPIRED_ACK,
+                                expired,
                                 opAck.topic(),
                                 opAck.kind(),
                                 opAck.protClass(),
@@ -3381,16 +3430,20 @@ public final class IdsUtunSession implements AutoCloseable {
                     lane, pb.sequence, pb.flags, pb.messageUuid, topic,
                     topicFallbackProtectionClass, otrProtectionClass, inboundPriority,
                     alreadyAckedSequence, nowMs, outbound, events);
+            boolean unmatchedReply = pb.response && correlatedTopic == null && !isOperationalAppTopic(topic);
             events.add(new Event(
                     EventKind.ALLOY_MESSAGE_RX,
                     String.format(
                             Locale.US,
-                            "lane=%s topic=%s pbType=%d response=%s bytes=%d",
+                            "lane=%s topic=%s pbType=%d response=%s bytes=%d%s",
                             lane.name,
                             topic,
                             pb.protobufType,
                             pb.response,
-                            pb.payload.length)));
+                            pb.payload.length,
+                            unmatchedReply
+                                    ? " unmatchedReply=true peerResp=" + correlationPrefix(pb.peerResponseIdentifier)
+                                    : "")));
             routeAlloyProtobuf(lane, topic, pb, inboundPriority, otrProtectionClass, nowMs, outbound, events);
             return;
         }
@@ -3882,7 +3935,12 @@ public final class IdsUtunSession implements AutoCloseable {
             Long oldestSeq = outboundOperationalBySeq.keySet().iterator().next();
             outboundOperationalBySeq.remove(oldestSeq);
         }
-        outboundOperationalBySeq.put(sequence, new OutboundOperationalMeta(topic, kind, protClass, corr));
+        String normalizedMsgUuid = (msgUuid != null && !msgUuid.isBlank())
+                ? msgUuid.toUpperCase(Locale.ROOT)
+                : null;
+        outboundOperationalBySeq.put(
+                sequence,
+                new OutboundOperationalMeta(topic, kind, protClass, corr, normalizedMsgUuid));
     }
 
     private void enqueueInboundAppMessage(InboundAppMessage msg) {
@@ -5581,7 +5639,20 @@ public final class IdsUtunSession implements AutoCloseable {
             List<byte[]> outbound,
             List<Event> events,
             int depth) {
-        if (depth >= 2 || !isCompleteSocketPairFrame(payload)) {
+        if (depth >= 2) {
+            return;
+        }
+        if (!isCompleteSocketPairFrame(payload)) {
+            int innerCmd = payload != null && payload.length > 0 ? (payload[0] & 0xFF) : -1;
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    String.format(
+                            Locale.US,
+                            "innerIncomplete lane=%s seq=%d innerCmd=0x%02X plainBytes=%d",
+                            lane.name,
+                            seq,
+                            innerCmd,
+                            payload != null ? payload.length : 0)));
             return;
         }
         int validHeaderClass = isValidProtectionClass(headerProtectionClass) ? headerProtectionClass : -1;
@@ -5613,8 +5684,18 @@ public final class IdsUtunSession implements AutoCloseable {
                         lane, inner, seq, validHeaderClass, otrProtectionClass,
                         inboundPriority, nowMs, outbound, events, depth);
             }
-        } catch (IllegalArgumentException ignoredMalformedInner) {
-            // Logged above via SOCKETPAIR_OTR_RX without leaking payload bytes.
+        } catch (IllegalArgumentException malformedInner) {
+            int innerCmd = payload.length > 0 ? (payload[0] & 0xFF) : -1;
+            events.add(new Event(
+                    EventKind.OTR_CRYPTO_ERROR,
+                    String.format(
+                            Locale.US,
+                            "innerDecodeFailed lane=%s seq=%d innerCmd=0x%02X plainBytes=%d reason=%s",
+                            lane.name,
+                            seq,
+                            innerCmd,
+                            payload.length,
+                            sanitizeShortDiagnostic(malformedInner.getMessage()))));
         } finally {
             if (inner != null) {
                 inner.destroy();
@@ -5734,8 +5815,9 @@ public final class IdsUtunSession implements AutoCloseable {
             }
             return route.serviceName;
         } catch (IllegalArgumentException recovered) {
+            int nextStreamId = serviceMap.nextIncomingStreamId();
             serviceMap.close();
-            serviceMap = new IdsServiceMapState(IdsServiceMapState.APPLE_FIRST_STREAM_ID);
+            serviceMap = new IdsServiceMapState(nextStreamId);
             if (inlineTopic != null && !inlineTopic.isBlank()) {
                 return inlineTopic;
             }
@@ -6991,6 +7073,23 @@ public final class IdsUtunSession implements AutoCloseable {
             }
             return null;
         }
+    }
+
+    private static String sanitizeShortDiagnostic(String text) {
+        if (text == null || text.isBlank()) {
+            return "invalid";
+        }
+        StringBuilder sb = new StringBuilder(Math.min(text.length(), 80));
+        for (int i = 0; i < text.length() && sb.length() < 80; i++) {
+            char ch = text.charAt(i);
+            if (ch >= 0x20 && ch < 0x7f) {
+                sb.append(ch);
+            } else {
+                sb.append(' ');
+            }
+        }
+        String clean = sb.toString().trim();
+        return clean.isEmpty() ? "invalid" : clean;
     }
 
     private void requireOpen() {

@@ -57,12 +57,50 @@ final class SoftwareUpdateCodec {
             String version = version(archive.field(root, "productVersion"), false);
             String build = version(archive.field(root, "productBuildVersion"), true);
             String licenseTerms = extractLicenseTerms(archive, root);
+            String documentationId = extractDocumentationId(archive.field(root, "documentationID"));
+            boolean displayTermsRequested = Boolean.TRUE.equals(root.get("displayTermsRequested"));
             return new Descriptor(data.clone(), version, build,
                     nonnegative(root.get("downloadSize")), nonnegative(root.get("TotalRequiredFreeSpace")),
                     Boolean.TRUE.equals(root.get("userDidAcceptTermsAndConditions")),
                     Boolean.TRUE.equals(root.get("isAwaitingAdmissionControlForInstallation")),
-                    licenseTerms);
+                    licenseTerms, documentationId, displayTermsRequested);
         }
+    }
+
+    static String extractDocumentationId(Object raw) {
+        if (!(raw instanceof String text)) return null;
+        String trimmed = text.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 128
+                || !trimmed.matches("[A-Za-z0-9._-]+")) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    /**
+     * Decodes {@code UserDidAcceptTermsAndConditionsKey} from a Watch
+     * {@code UserDidAcceptTermsAndConditionsChanged} message (archived {@code NSNumber} boolean
+     * or raw plist boolean).
+     */
+    static Boolean termsAcceptedChange(Object raw) {
+        if (raw == null) return null;
+        if (raw instanceof Boolean b) return b;
+        if (raw instanceof Long n) return n != 0L;
+        if (raw instanceof byte[] bytes) {
+            try (Archive archive = new Archive(bytes)) {
+                if (archive.isNull()) return null;
+                if (archive.root instanceof Boolean b) return b;
+                if (archive.root instanceof Long n) return n != 0L;
+                if (archive.root instanceof Map<?, ?> map) {
+                    Object boolVal = map.get("NS.boolval");
+                    if (boolVal instanceof Boolean b) return b;
+                    if (boolVal instanceof Long n) return n != 0L;
+                }
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static String extractLicenseTerms(Archive archive, Map<?, ?> root) {
@@ -202,6 +240,28 @@ final class SoftwareUpdateCodec {
                 else if (value instanceof Boolean || value instanceof Long) out.append('=').append(value);
                 else if (value instanceof byte[] bytes) out.append("[data ").append(bytes.length).append("B]");
             }
+            if (message.get("Descriptor") instanceof byte[] descBytes) {
+                try (Descriptor parsed = descriptorOrNull(descBytes)) {
+                    if (parsed != null) {
+                        out.append(" (ver=").append(parsed.version())
+                                .append(" build=").append(parsed.build());
+                        if (parsed.documentationId() != null) {
+                            out.append(" docId=").append(parsed.documentationId());
+                        }
+                        out.append(" termsAccepted=").append(parsed.termsAccepted())
+                                .append(" inlineTerms=").append(parsed.hasTerms())
+                                .append(')');
+                    }
+                } catch (RuntimeException ignored) {
+                    // Keep diagnostic line safe even if a descriptor has unexpected fields.
+                }
+            }
+            if (message.containsKey("UserDidAcceptTermsAndConditionsKey")) {
+                Boolean accepted = termsAcceptedChange(message.get("UserDidAcceptTermsAndConditionsKey"));
+                if (accepted != null) {
+                    out.append(" termsChanged=").append(accepted);
+                }
+            }
             if (message.get("Error") instanceof byte[] error) {
                 try (Archive archive = new Archive(error)) {
                     if (!archive.isNull()) describeError(archive, archive.root("NSError"), out, 0);
@@ -310,8 +370,25 @@ final class SoftwareUpdateCodec {
     record Progress(String phase, double portion, boolean stalled) { }
     record Descriptor(byte[] archive, String version, String build, long downloadBytes,
                       long requiredSpaceBytes, boolean termsAccepted, boolean awaitingAdmission,
-                      String licenseTerms) implements AutoCloseable {
+                      String licenseTerms, String documentationId, boolean displayTermsRequested)
+            implements AutoCloseable {
+        Descriptor(byte[] archive, String version, String build, long downloadBytes,
+                   long requiredSpaceBytes, boolean termsAccepted, boolean awaitingAdmission,
+                   String licenseTerms) {
+            this(archive, version, build, downloadBytes, requiredSpaceBytes,
+                    termsAccepted, awaitingAdmission, licenseTerms, null, false);
+        }
         boolean hasTerms() { return licenseTerms != null && !licenseTerms.isEmpty(); }
+        /** Returns a copy with updated acceptance state while preserving the exact unmodified native Watch archive. */
+        Descriptor withTermsAccepted(boolean accepted) {
+            return new Descriptor(archive.clone(), version, build, downloadBytes, requiredSpaceBytes,
+                    accepted, awaitingAdmission, licenseTerms, documentationId, displayTermsRequested);
+        }
+        /** Returns a copy with companion-fetched SLA text while preserving the exact unmodified native Watch archive. */
+        Descriptor withFetchedTerms(String fetchedTerms) {
+            return new Descriptor(archive.clone(), version, build, downloadBytes, requiredSpaceBytes,
+                    termsAccepted, awaitingAdmission, fetchedTerms, documentationId, displayTermsRequested);
+        }
         @Override public byte[] archive() { return archive.clone(); }
         @Override public void close() { Arrays.fill(archive, (byte) 0); }
     }

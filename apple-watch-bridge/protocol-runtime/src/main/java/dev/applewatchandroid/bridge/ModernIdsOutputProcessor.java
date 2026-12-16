@@ -13,6 +13,11 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
 final class ModernIdsOutputProcessor {
     private final HalTransportSession session;
     private final ModernIdsSessionRunner runner;
+    private final java.util.Set<String> inFlightTermsFetches =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private final java.util.Map<String, Long> lastTermsFetchAttemptMs =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>());
+    private static final long TERMS_FETCH_RETRY_COOLDOWN_MS = 60_000L;
 
     ModernIdsOutputProcessor(HalTransportSession session, ModernIdsSessionRunner runner) {
         this.session = session;
@@ -380,6 +385,7 @@ final class ModernIdsOutputProcessor {
                                         + "; native payload logged=false.");
                             }
                             runner.appServices.publishSoftwareUpdate();
+                            maybeFetchModernSoftwareUpdateTerms(runner.softwareUpdate);
                         }
                     } catch (IllegalArgumentException invalid) {
                         log("SOFTWARE UPDATE observation rejected: reason=" + invalid.getMessage()
@@ -1060,6 +1066,67 @@ final class ModernIdsOutputProcessor {
                     slash + 1);
         }
         return "other";
+    }
+
+    private void maybeFetchModernSoftwareUpdateTerms(SoftwareUpdateSession su) {
+        if (su == null || su != runner.softwareUpdate || su.isClosed()) {
+            return;
+        }
+        SoftwareUpdateSession.TermsFetchRequest req = su.pendingTermsFetch();
+        if (req == null) {
+            return;
+        }
+        String key = req.build() + ":" + req.documentationId();
+        long nowMs = BridgeClock.elapsedRealtime();
+        synchronized (lastTermsFetchAttemptMs) {
+            Long prev = lastTermsFetchAttemptMs.get(key);
+            if (prev != null && nowMs >= prev && nowMs - prev < TERMS_FETCH_RETRY_COOLDOWN_MS) {
+                return;
+            }
+            if (lastTermsFetchAttemptMs.size() >= 32) {
+                lastTermsFetchAttemptMs.clear();
+            }
+            lastTermsFetchAttemptMs.put(key, nowMs);
+        }
+        if (!inFlightTermsFetches.add(key)) {
+            return;
+        }
+        Thread worker = new Thread(() -> {
+            try {
+                WatchSoftwareUpdateDocumentationFetcher fetcher =
+                        new WatchSoftwareUpdateDocumentationFetcher();
+                String terms = fetcher.fetchLicenseTerms(req.documentationId(), Locale.getDefault());
+                if (su.attachFetchedTerms(req.build(), req.documentationId(), terms)) {
+                    log("SOFTWARE UPDATE TERMS FETCHED: build=" + req.build()
+                            + " docId=" + req.documentationId()
+                            + " chars=" + terms.length()
+                            + "; text logged=false.");
+                    synchronized (runner.softwareUpdatePublishLock) {
+                        if (su == runner.softwareUpdate) {
+                            String json = su.jsonIfOpen();
+                            if (json != null) {
+                                System.out.println(SoftwareUpdateSession.PREFIX + json);
+                                System.out.flush();
+                            }
+                        }
+                    }
+                }
+            } catch (IOException | RuntimeException failure) {
+                log("SOFTWARE UPDATE TERMS FETCH FAILED: build=" + req.build()
+                        + " docId=" + req.documentationId()
+                        + " reason=" + failure.getClass().getSimpleName()
+                        + "; text logged=false.");
+            } finally {
+                inFlightTermsFetches.remove(key);
+            }
+        }, "watch-ota-terms-fetch");
+        worker.setDaemon(true);
+        try {
+            worker.start();
+        } catch (Throwable failedStart) {
+            inFlightTermsFetches.remove(key);
+            throw failedStart;
+        }
     }
 
     static String idsTopicLogLabel(

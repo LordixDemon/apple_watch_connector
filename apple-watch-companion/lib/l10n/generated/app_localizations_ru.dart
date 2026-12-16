@@ -3548,6 +3548,14 @@ class AppLocalizationsRu extends AppLocalizations {
       'Не удалось загрузить текст соглашения. Обновите статус и попробуйте снова.';
 
   @override
+  String get updateTermsReady =>
+      'Прочитайте и примите лицензионное соглашение Apple ниже перед загрузкой обновления.';
+
+  @override
+  String get updateTermsLegacyUnavailable =>
+      'В watchOS 5 нет меню «Обновление ПО» на самих часах. Соглашение Apple загружается прямо сюда — проверьте подключение к интернету и нажмите «Обновить статус», чтобы повторить.';
+
+  @override
   String get pingWatchTitle => 'Найти часы';
 
   @override

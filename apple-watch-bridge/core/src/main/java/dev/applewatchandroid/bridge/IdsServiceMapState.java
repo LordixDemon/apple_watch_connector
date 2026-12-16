@@ -231,6 +231,13 @@ final class IdsServiceMapState implements AutoCloseable {
         return outgoingByService.size();
     }
 
+    /** Returns the next monotonic incoming stream ID (safe to read even after poisoning for recovery). */
+    synchronized int nextIncomingStreamId() {
+        return nextIncomingStreamId >= 1 && nextIncomingStreamId <= MAX_STREAM_ID
+                ? nextIncomingStreamId
+                : APPLE_FIRST_STREAM_ID;
+    }
+
     private int ensureIncomingMapping(
             String serviceName) {
         Integer existing =

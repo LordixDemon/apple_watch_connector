@@ -3389,6 +3389,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updateTermsLoadFailed => '无法加载更新协议。请刷新状态后重试。';
 
   @override
+  String get updateTermsReady => '请在下载前先在下方查看并同意 Apple 更新协议。';
+
+  @override
+  String get updateTermsLegacyUnavailable =>
+      'watchOS 5 手表端没有“软件更新”菜单。正在此处加载 Apple 更新协议 — 请检查网络连接并轻点“刷新状态”重试。';
+
+  @override
   String get pingWatchTitle => '呼叫 Apple Watch';
 
   @override

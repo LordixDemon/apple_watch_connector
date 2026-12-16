@@ -335,4 +335,8 @@ public interface UiPromptPort {
     /** Reports an inbound IDS {@code AppAck} for an operational legacy topic (e.g. OTA or Health). */
     default void deliverOperationalAppAck(String topic, String peerResponseIdentifier) {
     }
+
+    /** Reports an inbound IDS SocketPair transport ACK ({@code 0x01}/{@code 0x15}) for an operational legacy message. */
+    default void deliverOperationalTransportAck(String topic, String messageUuid, boolean expired) {
+    }
 }

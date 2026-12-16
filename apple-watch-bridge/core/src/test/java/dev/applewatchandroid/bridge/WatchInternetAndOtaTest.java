@@ -921,4 +921,218 @@ public final class WatchInternetAndOtaTest {
                 SoftwareUpdateSession.installTermsFilePreparer(ignored -> { });
             }
         }
+
+    @Test public void watchOs53DescriptorDocumentationIdSupportsCompanionFetchedTermsAndWireReplies()
+            throws Exception {
+            // Simulate Watch3,4 / watchOS 5.3 sending a 1,325B-style SUBDescriptor with documentationID
+            // and unloaded SUBDocumentation (licenseAgreement == null).
+            List<Object> objects = new ArrayList<>();
+            objects.add("$null");
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("$class", new AppleBinaryPropertyList.Uid(2));
+            root.put("productVersion", new AppleBinaryPropertyList.Uid(3));
+            root.put("productBuildVersion", new AppleBinaryPropertyList.Uid(4));
+            root.put("documentationID", new AppleBinaryPropertyList.Uid(5));
+            root.put("downloadSize", 540_000_000L);
+            root.put("TotalRequiredFreeSpace", 1_200_000_000L);
+            root.put("userDidAcceptTermsAndConditions", false);
+            root.put("displayTermsRequested", false);
+            objects.add(root);
+            objects.add(Map.of("$classname", "SUBDescriptor", "$classes", List.of("SUBDescriptor", "NSObject")));
+            objects.add("5.3.10");
+            objects.add("16U711");
+            objects.add("watchOS5310GM");
+            byte[] rawWatchDesc = AppleBinaryPropertyList.encode(Map.of(
+                    "$archiver", "NSKeyedArchiver", "$version", 100000L,
+                    "$objects", objects, "$top", Map.of("root", new AppleBinaryPropertyList.Uid(1))));
+
+            String described = SoftwareUpdateCodec.describe(
+                    AppleBinaryPropertyList.encode(Map.of("ManagerState", 3L, "Descriptor", rawWatchDesc)));
+            assertTrue(described.contains("ver=5.3.10"));
+            assertTrue(described.contains("build=16U711"));
+            assertTrue(described.contains("docId=watchOS5310GM"));
+            assertTrue(described.contains("termsAccepted=false"));
+            assertTrue(described.contains("inlineTerms=false"));
+
+            Path dir = temporary.newFolder().toPath();
+            try (var session = session(dir, "16U569")) {
+                state(session, 3, rawWatchDesc, NOW);
+                assertEquals("AVAILABLE", snapshot(session).get("phase"));
+                assertEquals(Boolean.FALSE, snapshot(session).get("termsAccepted"));
+                assertEquals(Boolean.FALSE, snapshot(session).get("termsAvailable"));
+
+                SoftwareUpdateSession.TermsFetchRequest req = session.pendingTermsFetch();
+                assertNotNull(req);
+                assertEquals("16U711", req.build());
+                assertEquals("watchOS5310GM", req.documentationId());
+
+                // Attach companion-fetched SLA text -> unlocks Read Terms & persists watch-update-terms-16U711.txt.
+                assertTrue(session.attachFetchedTerms("16U711", "watchOS5310GM",
+                        "APPLE INC. WATCHOS 5.3.10 SOFTWARE LICENSE AGREEMENT"));
+                assertNull(session.pendingTermsFetch());
+                assertEquals(Boolean.TRUE, snapshot(session).get("termsAvailable"));
+                assertEquals("APPLE INC. WATCHOS 5.3.10 SOFTWARE LICENSE AGREEMENT",
+                        Files.readString(dir.resolve("watch-update-terms-16U711.txt"), StandardCharsets.UTF_8));
+
+                // Subsequent QueryManagerState refresh returning same descriptor without inline terms MUST preserve fetched terms.
+                state(session, 3, rawWatchDesc, NOW + 500);
+                assertEquals(Boolean.TRUE, snapshot(session).get("termsAvailable"));
+                assertEquals(Boolean.FALSE, snapshot(session).get("termsAccepted"));
+
+                // Preparing UPDATE_TERMS MUST transmit the exact unmodified Watch archive (userDidAcceptTermsAndConditions=NO).
+                byte[] termsPayload = session.prepare("UPDATE_TERMS:16U711", NOW + 1000);
+                Map<?, ?> termsMsg = SoftwareUpdateCodec.message(termsPayload);
+                assertEquals(SoftwareUpdateCodec.TERMS, termsMsg.get("MessageType"));
+                assertArrayEquals(rawWatchDesc, (byte[]) termsMsg.get("Descriptor"));
+
+                // Watch replies {"Error": NSNull} (no MessageType, no ManagerState) -> marks termsAccepted=true.
+                String termsUuid = UUID.randomUUID().toString();
+                session.queued(termsUuid, termsPayload);
+                assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of("Error", nil())), termsUuid, NOW + 1200));
+                assertEquals(Boolean.TRUE, snapshot(session).get("termsAccepted"));
+                assertEquals("AVAILABLE", snapshot(session).get("phase"));
+
+                // Download is now unlocked and still carries the original Watch descriptor.
+                byte[] dlPayload = session.prepare("UPDATE_DOWNLOAD:16U711", NOW + 1300);
+                assertEquals(SoftwareUpdateCodec.DOWNLOAD, SoftwareUpdateCodec.message(dlPayload).get("MessageType"));
+
+                // Unsolicited UserDidAcceptTermsAndConditionsChanged with archived NSNumber bool updates state without Descriptor.
+                byte[] archivedNo = AppleBinaryPropertyList.encode(Map.of(
+                        "$archiver", "NSKeyedArchiver", "$version", 100000L,
+                        "$objects", List.of("$null", Boolean.FALSE),
+                        "$top", Map.of("root", new AppleBinaryPropertyList.Uid(1))));
+                byte[] archivedYes = AppleBinaryPropertyList.encode(Map.of(
+                        "$archiver", "NSKeyedArchiver", "$version", 100000L,
+                        "$objects", List.of("$null", Boolean.TRUE),
+                        "$top", Map.of("root", new AppleBinaryPropertyList.Uid(1))));
+                assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of(
+                        "MessageType", "UserDidAcceptTermsAndConditionsChanged",
+                        "UserDidAcceptTermsAndConditionsKey", archivedNo)), null, NOW + 1400));
+                assertEquals(Boolean.FALSE, snapshot(session).get("termsAccepted"));
+                assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of(
+                        "MessageType", "UserDidAcceptTermsAndConditionsChanged",
+                        "UserDidAcceptTermsAndConditionsKey", archivedYes)), null, NOW + 1500));
+                assertEquals(Boolean.TRUE, snapshot(session).get("termsAccepted"));
+
+                // Cross-build safety: late terms reply for build 16U711 must NOT accept a newer build 16U799,
+                // and a closed session must refuse further publishes/prepares.
+                byte[] newerDesc = descriptor("16U799", false);
+                String oldTermsUuid = UUID.randomUUID().toString();
+                state(session, 3, rawWatchDesc, NOW + 1600);
+                session.queued(oldTermsUuid, session.prepare("UPDATE_TERMS:16U711", NOW + 1610));
+                state(session, 3, newerDesc, NOW + 1620);
+                assertFalse(session.receive(AppleBinaryPropertyList.encode(Map.of("Error", nil())), oldTermsUuid, NOW + 1630));
+                assertEquals(Boolean.FALSE, snapshot(session).get("termsAccepted"));
+
+                // Stale QueryManagerState cannot roll back freshly accepted terms.
+                String staleQueryId = UUID.randomUUID().toString();
+                session.queued(staleQueryId, session.prepare("UPDATE_QUERY", NOW + 1640));
+                state(session, 3, rawWatchDesc, NOW + 1650);
+                assertTrue(session.attachFetchedTerms("16U711", "watchOS5310GM",
+                        "APPLE INC. WATCHOS 5.3.10 SOFTWARE LICENSE AGREEMENT"));
+                String freshTermsUuid = UUID.randomUUID().toString();
+                session.queued(freshTermsUuid, session.prepare("UPDATE_TERMS:16U711", NOW + 1660));
+                assertTrue(session.receive(AppleBinaryPropertyList.encode(Map.of("Error", nil())), freshTermsUuid, NOW + 1670));
+                assertEquals(Boolean.TRUE, snapshot(session).get("termsAccepted"));
+                assertFalse(session.receive(AppleBinaryPropertyList.encode(Map.of(
+                        "ManagerState", 3L, "Descriptor", rawWatchDesc)), staleQueryId, NOW + 1680));
+                assertEquals(Boolean.TRUE, snapshot(session).get("termsAccepted"));
+
+                session.close();
+                assertTrue(session.isClosed());
+                assertNull(session.jsonIfOpen());
+                assertFalse(session.attachFetchedTerms("16U711", "watchOS5310GM", "Late terms"));
+            }
+        }
+
+    @Test public void documentationFetcherParsesCatalogVerifiesDigestBlocksXxeAndSelectsLocale()
+            throws Exception {
+            ByteArrayOutputStream zipOut = new ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(zipOut)) {
+                zos.putNextEntry(new java.util.zip.ZipEntry("__MACOSX/AssetData/zh_HK.lproj/License.html"));
+                zos.write("ignored macosx metadata".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("AssetData/en.lproj/License.html"));
+                zos.write("<html><body><p>English Apple Watch SLA</p></body></html>".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("AssetData/ru.lproj/License.html"));
+                zos.write("<html><body><p>Лицензионное соглашение Apple Watch</p></body></html>".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("AssetData/zh_TW.lproj/License.html"));
+                zos.write("<html><body><p>TW SLA</p></body></html>".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+                zos.putNextEntry(new java.util.zip.ZipEntry("AssetData/zh_HK.lproj/License.html"));
+                zos.write("<html><body><p>HK SLA</p></body></html>".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+            byte[] validZip = zipOut.toByteArray();
+            String sha1B64 = java.util.Base64.getEncoder().encodeToString(
+                    java.security.MessageDigest.getInstance("SHA-1").digest(validZip));
+            String catalogXml = "\uFEFF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                    + "<plist version=\"1.0\"><dict><key>Assets</key><array><dict>"
+                    + "<key>Device</key><string><![CDATA[Watch]]></string>"
+                    + "<key>SUDocumentationID</key><string>watchOS5310GM</string>"
+                    + "<key>_Measurement</key><data>" + sha1B64 + "</data>"
+                    + "<key>_MeasurementAlgorithm</key><string>SHA-1</string>"
+                    + "<key>__BaseURL</key><string>http://updates-http.cdn-apple.com/2026/docs%20v1/</string>"
+                    + "<key>__RelativePath</key><string>doc.zip</string>"
+                    + "</dict ></array ></dict ></plist >";
+
+            List<java.net.URI> requested = new ArrayList<>();
+            WatchSoftwareUpdateDocumentationFetcher fetcher = new WatchSoftwareUpdateDocumentationFetcher(
+                    WatchSoftwareUpdateDocumentationFetcher.DEFAULT_CATALOG_URI,
+                    (uri, maxBytes) -> {
+                        requested.add(uri);
+                        if (uri.equals(WatchSoftwareUpdateDocumentationFetcher.DEFAULT_CATALOG_URI)) {
+                            return catalogXml.getBytes(StandardCharsets.UTF_8);
+                        }
+                        return validZip;
+                    });
+
+            assertEquals("Лицензионное соглашение Apple Watch",
+                    fetcher.fetchLicenseTerms("watchOS5310GM", java.util.Locale.forLanguageTag("ru-RU")));
+            assertEquals("HK SLA",
+                    fetcher.fetchLicenseTerms("watchOS5310GM", java.util.Locale.forLanguageTag("zh-HK")));
+            assertEquals("English Apple Watch SLA",
+                    fetcher.fetchLicenseTerms("watchOS5310GM", java.util.Locale.forLanguageTag("ja-JP")));
+            // Legacy http://updates-http.cdn-apple.com/ upgraded to HTTPS without double-encoding %20.
+            assertEquals(java.net.URI.create("https://updates.cdn-apple.com/2026/docs%20v1/doc.zip"), requested.get(1));
+            // Non-80 port or userInfo on legacy HTTP host must fail closed.
+            assertNull(WatchSoftwareUpdateDocumentationFetcher.resolveSafeAppleAssetUri(
+                    "http://updates-http.cdn-apple.com:8080/docs/", "doc.zip"));
+            assertNull(WatchSoftwareUpdateDocumentationFetcher.resolveSafeAppleAssetUri(
+                    "http://user@updates-http.cdn-apple.com/docs/", "doc.zip"));
+
+            // Digest mismatch fails closed.
+            byte[] tamperedZip = validZip.clone();
+            tamperedZip[tamperedZip.length - 1] ^= 0x01;
+            WatchSoftwareUpdateDocumentationFetcher tamperedFetcher = new WatchSoftwareUpdateDocumentationFetcher(
+                    WatchSoftwareUpdateDocumentationFetcher.DEFAULT_CATALOG_URI,
+                    (uri, maxBytes) -> uri.equals(WatchSoftwareUpdateDocumentationFetcher.DEFAULT_CATALOG_URI)
+                            ? catalogXml.getBytes(StandardCharsets.UTF_8) : tamperedZip);
+            assertThrows(IOException.class, () -> tamperedFetcher.fetchLicenseTerms("watchOS5310GM", java.util.Locale.US));
+
+            // Internal DTD subset (XXE) and missing </plist> fail closed.
+            String xxeXml = "<?xml version=\"1.0\"?><!DOCTYPE plist [<!ENTITY x SYSTEM \"file:///etc/passwd\">]>"
+                    + "<plist version=\"1.0\"><dict/></plist>";
+            assertThrows(IOException.class, () -> WatchSoftwareUpdateDocumentationFetcher.parseXmlPlist(
+                    xxeXml.getBytes(StandardCharsets.UTF_8)));
+            assertThrows(IOException.class, () -> WatchSoftwareUpdateDocumentationFetcher.parseXmlPlist(
+                    "<plist version=\"1.0\"><dict/>".getBytes(StandardCharsets.UTF_8)));
+
+            // Non-Apple host and zip-slip fail closed.
+            assertNull(WatchSoftwareUpdateDocumentationFetcher.resolveSafeAppleAssetUri(
+                    "https://evil.example.com/", "doc.zip"));
+            assertNull(WatchSoftwareUpdateDocumentationFetcher.resolveSafeAppleAssetUri(
+                    "https://updates.cdn-apple.com/", "../secret.zip"));
+            ByteArrayOutputStream slipZip = new ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(slipZip)) {
+                zos.putNextEntry(new java.util.zip.ZipEntry("../AssetData/en.lproj/License.html"));
+                zos.write("x".getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+            }
+            assertThrows(IOException.class, () -> WatchSoftwareUpdateDocumentationFetcher.extractLicenseTermsFromZip(
+                    slipZip.toByteArray(), java.util.Locale.US));
+        }
 }

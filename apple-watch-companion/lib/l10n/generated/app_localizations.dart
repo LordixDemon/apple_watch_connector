@@ -6515,6 +6515,18 @@ abstract class AppLocalizations {
   /// **'Could not load the update agreement. Refresh status and try again.'**
   String get updateTermsLoadFailed;
 
+  /// No description provided for @updateTermsReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Review and accept Apple’s update agreement below before downloading.'**
+  String get updateTermsReady;
+
+  /// No description provided for @updateTermsLegacyUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'watchOS 5 does not have an on-watch Software Update menu. Waiting for Apple’s update agreement to load here — check your Internet connection and tap Refresh Status to retry.'**
+  String get updateTermsLegacyUnavailable;
+
   /// No description provided for @pingWatchTitle.
   ///
   /// In en, this message translates to:

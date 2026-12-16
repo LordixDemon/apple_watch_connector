@@ -2777,6 +2777,8 @@
   "updateReadTerms": "Read Terms and Conditions",
   "updateTermsAgree": "Agree",
   "updateTermsLoadFailed": "Could not load the update agreement. Refresh status and try again.",
+  "updateTermsReady": "Review and accept Apple’s update agreement below before downloading.",
+  "updateTermsLegacyUnavailable": "watchOS 5 does not have an on-watch Software Update menu. Waiting for Apple’s update agreement to load here — check your Internet connection and tap Refresh Status to retry.",
   "pingWatchTitle": "Ping Apple Watch",
   "pingWatchQueued": "Ping sent to Apple Watch.",
   "pingWatchFailed": "Could not ping Apple Watch.",

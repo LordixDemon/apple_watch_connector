@@ -154,6 +154,15 @@ final class SoftwareUpdateState {
       return empty;
     }
   }
+  /// Apple introduced standalone on-watch Settings → General → Software Update
+  /// starting with watchOS 6; watchOS 5 and earlier require companion terms UI.
+  bool get supportsOnWatchSoftwareUpdate {
+    final version = installedVersion;
+    if (version == null || version.isEmpty) return true;
+    final major = int.tryParse(version.split('.').first);
+    return major == null || major >= 6;
+  }
+
   bool get canQuery => available && connected && pair != null && epoch != null;
   bool fresh(int now) =>
       known && observedAt > 0 && now >= observedAt && now - observedAt <= 60000;

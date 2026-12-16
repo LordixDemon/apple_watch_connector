@@ -666,6 +666,13 @@ public final class LegacyPairingSupport {
                     }
 
                     if (!linkLost && operationalReadyPublished && utun.readyDataLaneCount() > 0) {
+                        IdsUtunSession.InboundTransportAck inTransportAck;
+                        while ((inTransportAck = utun.pollInboundTransportAck()) != null) {
+                            ctx.ui().deliverOperationalTransportAck(
+                                    inTransportAck.topic(),
+                                    inTransportAck.messageUuid(),
+                                    inTransportAck.expired());
+                        }
                         IdsUtunSession.InboundAppAck inAck;
                         while ((inAck = utun.pollInboundAppAck()) != null) {
                             ctx.ui().deliverOperationalAppAck(inAck.topic(), inAck.peerResponseIdentifier());

@@ -200,7 +200,13 @@ final class HalHciTransportAdapter implements HciTransport {
             private static final int MAX_CONSECUTIVE_PROXY_OUTBOUND = 4;
             private boolean legacyOperationalReady;
             private UUID legacyOperationalEpoch;
-            private SoftwareUpdateSession legacySoftwareUpdate;
+            private volatile SoftwareUpdateSession legacySoftwareUpdate;
+            private final Object legacySoftwareUpdatePublishLock = new Object();
+            private final java.util.Set<String> inFlightTermsFetches =
+                    java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+            private final Map<String, Long> lastTermsFetchAttemptMs =
+                    java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>());
+            private static final long TERMS_FETCH_RETRY_COOLDOWN_MS = 60_000L;
             private volatile NsurlSessionProxySession legacyNsurlSessionProxy;
             private int consecutiveAppOutbound;
             private int consecutiveProxyOutbound;
@@ -330,16 +336,22 @@ final class HalHciTransportAdapter implements HciTransport {
                 ProtocolHost.log("OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.");
                 publishLegacyHealthBootstrap(effectiveRecord, epoch, peerProductType, peerBuildVersion, livePeerClassAPublicKey);
                 try {
-                    if (legacySoftwareUpdate != null) {
-                        legacySoftwareUpdate.close();
-                    }
-                    legacySoftwareUpdate = new SoftwareUpdateSession(
+                    SoftwareUpdateSession fresh = new SoftwareUpdateSession(
                             UUID.fromString(session.operationalPairingId),
                             epoch,
                             peerProductVersion,
                             peerBuildVersion,
                             BridgePaths.files());
-                    publishLegacySoftwareUpdate();
+                    SoftwareUpdateSession previousUpdate;
+                    synchronized (legacySoftwareUpdatePublishLock) {
+                        previousUpdate = legacySoftwareUpdate;
+                        legacySoftwareUpdate = fresh;
+                    }
+                    lastTermsFetchAttemptMs.clear();
+                    if (previousUpdate != null) {
+                        previousUpdate.close();
+                    }
+                    publishLegacySoftwareUpdateIfActive(fresh);
                     ProtocolHost.offerOutbound(
                             session.outboundAppMessages,
                             new ProtocolHost.OutboundAppMessage(
@@ -468,9 +480,14 @@ final class HalHciTransportAdapter implements HciTransport {
                 legacyHealthLocalIdsUuid = null;
                 legacyHealthPeerIdsUuid = null;
                 pendingLegacyHealthHeaders.clear();
-                if (legacySoftwareUpdate != null) {
-                    legacySoftwareUpdate.close();
+                SoftwareUpdateSession closingUpdate;
+                synchronized (legacySoftwareUpdatePublishLock) {
+                    closingUpdate = legacySoftwareUpdate;
                     legacySoftwareUpdate = null;
+                }
+                lastTermsFetchAttemptMs.clear();
+                if (closingUpdate != null) {
+                    closingUpdate.close();
                 }
                 ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
                 System.out.println("BRIDGE_TRANSPORT_V1:DOWN");
@@ -525,7 +542,7 @@ final class HalHciTransportAdapter implements HciTransport {
                     try {
                         ProtocolHost.log(String.format(
                                 Locale.US,
-                                "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY TX: pbType=%d resp=%s expectReply=%s lane=%s prio=%d protClass=%s corr=%s peerResp=%s bytes=%d; payload logged=false.",
+                                "[EXPERIMENTAL LEGACY] NSURLSESSIONPROXY TX: pbType=%d resp=%s expectReply=%s lane=%s prio=%d protClass=%s corr=%s peerResp=%s%s bytes=%d; payload logged=false.",
                                 proxyOut.pbType(),
                                 proxyOut.isResponse(),
                                 proxyOut.expectsPeerResponse(),
@@ -534,6 +551,7 @@ final class HalHciTransportAdapter implements HciTransport {
                                 proxyOut.protectionClass() != null ? proxyOut.protectionClass().toString() : "default",
                                 corrPrefix(proxyOut.messageUuid()),
                                 corrPrefix(proxyOut.peerResponseIdentifier()),
+                                proxyOut.proxySeq() >= 0L ? (" proxySeq=" + proxyOut.proxySeq()) : "",
                                 proxyPayload.length));
                         return new OperationalAppEnvelope(
                                 IdsUtunSession.NSURL_SESSION_PROXY_TOPIC,
@@ -598,7 +616,8 @@ final class HalHciTransportAdapter implements HciTransport {
                             continue;
                         }
                         if (SoftwareUpdateCodec.TOPIC.equals(msg.topic)) {
-                            if (legacySoftwareUpdate == null || session.operationalPairingId == null) {
+                            SoftwareUpdateSession su = legacySoftwareUpdate;
+                            if (su == null || session.operationalPairingId == null) {
                                 throw new IllegalStateException("No authenticated update session");
                             }
                             if (msg.request != null
@@ -607,14 +626,18 @@ final class HalHciTransportAdapter implements HciTransport {
                                 throw new IllegalArgumentException("Update session changed");
                             }
                             String updateCommand = new String(msg.payload, StandardCharsets.US_ASCII);
+                            if (SoftwareUpdateSession.QUERY_COMMAND.equals(updateCommand)
+                                    || SoftwareUpdateSession.SCAN_COMMAND.equals(updateCommand)) {
+                                lastTermsFetchAttemptMs.clear();
+                            }
                             boolean isAddClient = SoftwareUpdateSession.ADD_CLIENT_COMMAND.equals(updateCommand);
                             preparedUpdate = isAddClient
-                                    ? legacySoftwareUpdate.prepareAddClient()
-                                    : legacySoftwareUpdate.prepare(updateCommand, System.currentTimeMillis());
+                                    ? su.prepareAddClient()
+                                    : su.prepare(updateCommand, System.currentTimeMillis());
                             String messageUuid = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
                             if (!isAddClient) {
-                                legacySoftwareUpdate.queued(messageUuid, preparedUpdate);
-                                publishLegacySoftwareUpdate();
+                                su.queued(messageUuid, preparedUpdate);
+                                publishLegacySoftwareUpdateIfActive(su);
                             }
                             if (msg.request != null) {
                                 ProtocolHost.OPERATIONAL_REQUESTS.idsQueued(
@@ -797,24 +820,26 @@ final class HalHciTransportAdapter implements HciTransport {
                     }
                     return;
                 }
-                if (isDataMessage && SoftwareUpdateCodec.TOPIC.equals(topic) && legacySoftwareUpdate != null) {
+                SoftwareUpdateSession su = legacySoftwareUpdate;
+                if (isDataMessage && SoftwareUpdateCodec.TOPIC.equals(topic) && su != null) {
                     try {
                         ProtocolHost.log("SOFTWARE UPDATE MESSAGE RX: isReply="
                                 + (peerResponseIdentifier != null)
                                 + SoftwareUpdateCodec.describe(payload)
                                 + "; other values logged=false.");
-                        if (legacySoftwareUpdate.receive(
+                        if (su.receive(
                                 payload, peerResponseIdentifier, System.currentTimeMillis())) {
-                            if (legacySoftwareUpdate.errorCode() != null) {
+                            if (su.errorCode() != null) {
                                 ProtocolHost.log("SOFTWARE UPDATE ERROR: domain="
-                                        + legacySoftwareUpdate.errorDomain()
-                                        + " code=" + legacySoftwareUpdate.errorCode()
-                                        + (legacySoftwareUpdate.errorDiagnostic() != null
-                                                ? " diagnostic=" + legacySoftwareUpdate.errorDiagnostic()
+                                        + su.errorDomain()
+                                        + " code=" + su.errorCode()
+                                        + (su.errorDiagnostic() != null
+                                                ? " diagnostic=" + su.errorDiagnostic()
                                                 : "")
                                         + "; native payload logged=false.");
                             }
-                            publishLegacySoftwareUpdate();
+                            publishLegacySoftwareUpdateIfActive(su);
+                            maybeFetchLegacySoftwareUpdateTerms(su);
                         }
                     } catch (IllegalArgumentException invalid) {
                         ProtocolHost.log("SOFTWARE UPDATE observation rejected: reason="
@@ -912,6 +937,19 @@ final class HalHciTransportAdapter implements HciTransport {
             }
 
             @Override
+            public void deliverOperationalTransportAck(String topic, String messageUuid, boolean expired) {
+                if (!legacyOperationalReady || topic == null || messageUuid == null) {
+                    return;
+                }
+                if (IdsUtunSession.NSURL_SESSION_PROXY_TOPIC.equals(topic)) {
+                    NsurlSessionProxySession proxy = legacyNsurlSessionProxy;
+                    if (proxy != null) {
+                        proxy.onTransportAck(messageUuid, expired);
+                    }
+                }
+            }
+
+            @Override
             public void deliverOperationalAppAck(String topic, String peerResponseIdentifier) {
                 if (!legacyOperationalReady || topic == null || peerResponseIdentifier == null) {
                     return;
@@ -959,10 +997,73 @@ final class HalHciTransportAdapter implements HciTransport {
                 }
             }
 
-            private void publishLegacySoftwareUpdate() {
-                if (legacySoftwareUpdate != null) {
-                    System.out.println(SoftwareUpdateSession.PREFIX + legacySoftwareUpdate.json());
-                    System.out.flush();
+            private void publishLegacySoftwareUpdateIfActive(SoftwareUpdateSession expected) {
+                if (expected == null) {
+                    return;
+                }
+                synchronized (legacySoftwareUpdatePublishLock) {
+                    if (expected != legacySoftwareUpdate) {
+                        return;
+                    }
+                    String json = expected.jsonIfOpen();
+                    if (json != null) {
+                        System.out.println(SoftwareUpdateSession.PREFIX + json);
+                        System.out.flush();
+                    }
+                }
+            }
+
+            private void maybeFetchLegacySoftwareUpdateTerms(SoftwareUpdateSession su) {
+                if (su == null || su != legacySoftwareUpdate || su.isClosed()) {
+                    return;
+                }
+                SoftwareUpdateSession.TermsFetchRequest req = su.pendingTermsFetch();
+                if (req == null) {
+                    return;
+                }
+                String key = req.build() + ":" + req.documentationId();
+                long nowMs = BridgeClock.elapsedRealtime();
+                synchronized (lastTermsFetchAttemptMs) {
+                    Long prev = lastTermsFetchAttemptMs.get(key);
+                    if (prev != null && nowMs >= prev && nowMs - prev < TERMS_FETCH_RETRY_COOLDOWN_MS) {
+                        return;
+                    }
+                    if (lastTermsFetchAttemptMs.size() >= 32) {
+                        lastTermsFetchAttemptMs.clear();
+                    }
+                    lastTermsFetchAttemptMs.put(key, nowMs);
+                }
+                if (!inFlightTermsFetches.add(key)) {
+                    return;
+                }
+                Thread worker = new Thread(() -> {
+                    try {
+                        WatchSoftwareUpdateDocumentationFetcher fetcher =
+                                new WatchSoftwareUpdateDocumentationFetcher();
+                        String terms = fetcher.fetchLicenseTerms(
+                                req.documentationId(), Locale.getDefault());
+                        if (su.attachFetchedTerms(req.build(), req.documentationId(), terms)) {
+                            ProtocolHost.log("SOFTWARE UPDATE TERMS FETCHED: build=" + req.build()
+                                    + " docId=" + req.documentationId()
+                                    + " chars=" + terms.length()
+                                    + "; text logged=false.");
+                            publishLegacySoftwareUpdateIfActive(su);
+                        }
+                    } catch (IOException | RuntimeException failure) {
+                        ProtocolHost.log("SOFTWARE UPDATE TERMS FETCH FAILED: build=" + req.build()
+                                + " docId=" + req.documentationId()
+                                + " reason=" + failure.getClass().getSimpleName()
+                                + "; text logged=false.");
+                    } finally {
+                        inFlightTermsFetches.remove(key);
+                    }
+                }, "watch-ota-terms-fetch");
+                worker.setDaemon(true);
+                try {
+                    worker.start();
+                } catch (Throwable failedStart) {
+                    inFlightTermsFetches.remove(key);
+                    throw failedStart;
                 }
             }
         };

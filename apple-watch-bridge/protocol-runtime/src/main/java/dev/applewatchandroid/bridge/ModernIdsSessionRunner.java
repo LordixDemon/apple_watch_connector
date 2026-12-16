@@ -31,7 +31,8 @@ final class ModernIdsSessionRunner {
     NowPlayingSession nowPlaying;
     WeatherCompanionCatalog counterpartCatalog;
     final UUID mapsSender = UUID.randomUUID();
-    SoftwareUpdateSession softwareUpdate;
+    volatile SoftwareUpdateSession softwareUpdate;
+    final Object softwareUpdatePublishLock = new Object();
     boolean healthPeerIdentityPublished;
     boolean appSyncDefaultAppsSent;
     UUID clockFaceObservationEpoch;
@@ -200,8 +201,12 @@ final class ModernIdsSessionRunner {
         nowPlaying = null;
         counterpartCatalog = null;
         operationalSnapshotPublished = false;
-        if (softwareUpdate != null) softwareUpdate.close();
-        softwareUpdate = null;
+        SoftwareUpdateSession closingUpdate;
+        synchronized (softwareUpdatePublishLock) {
+            closingUpdate = softwareUpdate;
+            softwareUpdate = null;
+        }
+        if (closingUpdate != null) closingUpdate.close();
         healthPeerIdentityPublished = false;
         appSyncDefaultAppsSent = false;
         bulletinTransport.reset();

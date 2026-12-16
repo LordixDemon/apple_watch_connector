@@ -474,7 +474,7 @@ public final class NsurlSessionArchiveCodecTest {
                 818767000.25);
         byte[] encodedResp200 = NsurlSessionArchiveCodec.encodeHttpResponse(resp200);
         assertEquals(resp200, NsurlSessionArchiveCodec.decodeHttpResponse(encodedResp200));
-        // Verify watchOS 5.3 / iOS 12 backward-compatible NSHTTPURLResponse ($3 == 8L, no $4).
+        // Verify watchOS 5.3 / iOS 12 through macOS 26 compatible NSHTTPURLResponse ($3 == 8L, $4 == false).
         @SuppressWarnings("unchecked")
         Map<String, Object> resp200Plist = (Map<String, Object>) AppleBinaryPropertyList.decode(encodedResp200);
         @SuppressWarnings("unchecked")
@@ -482,7 +482,7 @@ public final class NsurlSessionArchiveCodecTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> resp200Root = (Map<String, Object>) resp200Objs.get(1);
         assertEquals(Long.valueOf(8L), resp200Root.get("$3"));
-        assertFalse("NSHTTPURLResponse v8 must omit $4 for watchOS 5.3 compatibility", resp200Root.containsKey("$4"));
+        assertEquals("CFNetwork decodes $4 (BOOL) for both $3 == 8 and $3 == 9", Boolean.FALSE, resp200Root.get("$4"));
 
         NsurlSessionArchiveCodec.ArchivedHttpResponse resp404 = new NsurlSessionArchiveCodec.ArchivedHttpResponse(
                 URI.create("http://mesu.apple.com/missing"),

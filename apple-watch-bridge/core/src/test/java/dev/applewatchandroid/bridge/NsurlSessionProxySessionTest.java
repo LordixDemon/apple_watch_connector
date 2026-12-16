@@ -2811,6 +2811,49 @@ public final class NsurlSessionProxySessionTest {
         return AppleBinaryPropertyList.encode(archive);
     }
 
+    @Test
+    public void willSendRequestOmitsHasBodyStreamAndTimeoutLogsTransportAckAndProxySeq() throws Exception {
+        List<String> logs = new ArrayList<>();
+        String watchLaunch = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
+        try (NsurlSessionProxySession proxy = new NsurlSessionProxySession(
+                testHttpClient(), TEST_LOOPBACK_POLICY, 250L, logs::add)) {
+            drainOne(proxy); // StartedUp
+            byte[] bgCfg = encodeSessionConfigArchive("bg-s4", true, false, Map.of());
+            sendCreateSessionWithConfig(proxy, "bg-s4", "UUID-S4", watchLaunch, 1L, bgCfg, true, true, true, true);
+            drainOne(proxy); // CreateSession reply
+
+            NsurlSessionArchiveCodec.ArchivedRequest req = new NsurlSessionArchiveCodec.ArchivedRequest(
+                    URI.create("http://127.0.0.1:9/catalog.xml"),
+                    "GET", Map.of(), null, 30.0, 0);
+            sendRawDataTask(proxy, "bg-s4", "UUID-S4", watchLaunch, 2L, 1L, 1L,
+                    NsurlSessionArchiveCodec.encodeRequest(req));
+            drainOne(proxy); // DataTaskWithRequest reply
+            sendResumeTask(proxy, "bg-s4", "UUID-S4", watchLaunch, 3L, 1L);
+            drainOne(proxy); // ResumeTask reply
+
+            // Wait for outbound WillSendRequest (1002): must leave rawHasBodyStream unset (null),
+            // stamp positive proxySeq, and record IDS SocketPair transport ACK on timeout.
+            try (NsurlSessionProxySession.OutboundMessage wsr = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_WILL_SEND_REQUEST, wsr.pbType());
+                assertTrue("proxySeq must be positive", wsr.proxySeq() > 0L);
+                NsurlSessionProxyCodec.WillSendRequest decoded =
+                        NsurlSessionProxyCodec.decodeWillSendRequest(wsr.copyPayload());
+                assertFalse("WillSendRequest field 3 (hasBodyStream) must remain unset", decoded.hasBodyStreamPresent());
+                proxy.onTransportAck(wsr.messageUuid(), false);
+            }
+            try (NsurlSessionProxySession.OutboundMessage tc = awaitOutbound(proxy)) {
+                assertEquals(NsurlSessionProxyCodec.TYPE_TASK_COMPLETED, tc.pbType());
+                assertTrue("TaskCompleted proxySeq must be positive", tc.proxySeq() > 0L);
+            }
+            assertTrue(logs.stream().anyMatch(l -> l.contains("CreateSession s1")
+                    && l.contains("disc=true") && l.contains("retryBg=false")));
+            assertTrue(logs.stream().anyMatch(l -> l.contains("callback timeout s1")
+                    && l.contains("pbType=1002")
+                    && l.contains("proxySeq=")
+                    && l.contains("idsAcked=true")));
+        }
+    }
+
     private static String findHeaderIgnoreCase(Map<String, String> headers, String name) {
         for (Map.Entry<String, String> entry : headers.entrySet()) {
             if (name.equalsIgnoreCase(entry.getKey())) {

@@ -25,6 +25,10 @@ final class SoftwareUpdateSession implements AutoCloseable {
     private final Path checkpoint;
     private final Set<String> pendingQueries = new LinkedHashSet<>();
     private final Set<String> pendingScans = new LinkedHashSet<>();
+    private final Map<String, String> pendingTermsAccepts = new java.util.LinkedHashMap<>();
+    private boolean closed;
+
+    record TermsFetchRequest(String build, String documentationId) { }
     private SoftwareUpdateCodec.Descriptor descriptor;
     private String targetVersion, targetBuild, phase = "UNKNOWN";
     private Double progress;
@@ -53,7 +57,8 @@ final class SoftwareUpdateSession implements AutoCloseable {
         return SoftwareUpdateCodec.request(SoftwareUpdateCodec.ADD_CLIENT, null);
     }
 
-    byte[] prepare(String command, long now) throws IOException {
+    synchronized byte[] prepare(String command, long now) throws IOException {
+        if (closed) throw new IllegalStateException("Update session is closed");
         if (!allows(command)) throw new IllegalArgumentException("Unsupported update operation");
         if (QUERY_COMMAND.equals(command)) return SoftwareUpdateCodec.request(SoftwareUpdateCodec.QUERY, null);
         if (SCAN_COMMAND.equals(command)) {
@@ -92,7 +97,8 @@ final class SoftwareUpdateSession implements AutoCloseable {
             return payload;
         } finally { Arrays.fill(original, (byte) 0); }
     }
-    void queued(String messageId, byte[] payload) {
+    synchronized void queued(String messageId, byte[] payload) {
+        if (closed) return;
         Map<?, ?> message = SoftwareUpdateCodec.message(payload);
         try {
             Object msgType = message.get("MessageType");
@@ -104,10 +110,23 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 UUID.fromString(messageId);
                 pendingScans.clear();
                 pendingScans.add(messageId.toUpperCase(java.util.Locale.ROOT));
+            } else if (SoftwareUpdateCodec.TERMS.equals(msgType)) {
+                UUID.fromString(messageId);
+                String boundBuild = null;
+                if (message.get("Descriptor") instanceof byte[] descBytes) {
+                    try (SoftwareUpdateCodec.Descriptor parsed = SoftwareUpdateCodec.descriptorOrNull(descBytes)) {
+                        if (parsed != null) boundBuild = parsed.build();
+                    }
+                }
+                if (boundBuild != null) {
+                    pendingTermsAccepts.clear();
+                    pendingTermsAccepts.put(messageId.toUpperCase(java.util.Locale.ROOT), boundBuild);
+                }
             }
         } finally { IdsMessageProtectionIdentity.wipeValues(message); }
     }
-    boolean receive(byte[] payload, String responseId, long now) {
+    synchronized boolean receive(byte[] payload, String responseId, long now) {
+        if (closed) return false;
         if (now <= 0) throw new IllegalArgumentException("Invalid update observation time");
         Map<?, ?> message = SoftwareUpdateCodec.message(payload);
         SoftwareUpdateCodec.Descriptor next = null;
@@ -116,11 +135,43 @@ final class SoftwareUpdateSession implements AutoCloseable {
             boolean stateReply = message.containsKey("ManagerState");
             String normalizedRespId = responseId == null ? null : responseId.toUpperCase(java.util.Locale.ROOT);
             boolean scanReply = normalizedRespId != null && pendingScans.contains(normalizedRespId);
+            String pendingTermsBuild = normalizedRespId != null ? pendingTermsAccepts.get(normalizedRespId) : null;
+            boolean termsReply = pendingTermsBuild != null;
             String type = message.get("MessageType") instanceof String text ? text : null;
             if (stateReply) {
                 if (normalizedRespId == null || (!pendingQueries.contains(normalizedRespId) && !scanReply)) return false;
                 if (!(message.get("ManagerState") instanceof Long state)) throw new IllegalArgumentException("Invalid native update state");
                 nextPhase = managerPhase(state);
+            } else if (termsReply && type == null) {
+                // watchOS subridged replies to UserDidAcceptTermsAndConditionsWithReply with {"Error": NSNull|NSError}
+                // and no MessageType / ManagerState.
+                pendingTermsAccepts.remove(normalizedRespId);
+                pendingQueries.clear(); // Prevent an older in-flight query from rolling back accepted terms.
+                SoftwareUpdateCodec.ErrorInfo termsErr = SoftwareUpdateCodec.errorInfo(message.get("Error"));
+                if (termsErr != null) {
+                    error = termsErr.code();
+                    errorDomain = termsErr.domain();
+                    errorDiagnostic = termsErr.diagnostic();
+                    phase = "FAILED";
+                } else {
+                    if (descriptor == null || !pendingTermsBuild.equals(descriptor.build())) {
+                        return false;
+                    }
+                    if (!descriptor.termsAccepted()) {
+                        SoftwareUpdateCodec.Descriptor updated = descriptor.withTermsAccepted(true);
+                        descriptor.close();
+                        descriptor = updated;
+                    }
+                    error = null;
+                    errorDomain = null;
+                    errorDiagnostic = null;
+                    if ("FAILED".equals(phase)) {
+                        phase = "AVAILABLE";
+                    }
+                }
+                known = true;
+                observedAt = now;
+                return true;
             } else if (scanReply && type == null && (message.containsKey("Descriptor") || message.containsKey("Error"))) {
                 // watchOS 5.x subridged may answer ScanForUpdates directly via IDS peerResponseIdentifier without MessageType.
                 type = "ScanResult";
@@ -141,6 +192,15 @@ final class SoftwareUpdateSession implements AutoCloseable {
             else if ("InstallResult".equals(type)) nextPhase = "VERIFYING_RESTART";
             else if ("DownloadProgress".equals(type) && nextProgress != null) nextPhase = "DOWNLOADING_PREPARING";
             if ("DisplayTerms".equals(type)) termsRequests++;
+            if ("UserDidAcceptTermsAndConditionsChanged".equals(type) && next == null && descriptor != null) {
+                Boolean accepted = SoftwareUpdateCodec.termsAcceptedChange(
+                        message.get("UserDidAcceptTermsAndConditionsKey"));
+                if (accepted != null && descriptor.termsAccepted() != accepted) {
+                    SoftwareUpdateCodec.Descriptor updated = descriptor.withTermsAccepted(accepted);
+                    descriptor.close();
+                    descriptor = updated;
+                }
+            }
             if (stateReply) {
                 pendingQueries.remove(normalizedRespId);
             } else {
@@ -153,11 +213,26 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 next.close(); next = null;
             }
             if (next != null) {
+                if (descriptor != null && !descriptor.build().equals(next.build())) {
+                    pendingTermsAccepts.clear();
+                }
+                // Preserve companion-fetched SLA text for the same build + documentationID across refreshes
+                // while keeping the fresh native Watch archive bytes and authoritative termsAccepted flag.
+                if (!next.hasTerms()
+                        && descriptor != null
+                        && descriptor.hasTerms()
+                        && descriptor.build().equals(next.build())
+                        && Objects.equals(descriptor.documentationId(), next.documentationId())) {
+                    SoftwareUpdateCodec.Descriptor carried = next.withFetchedTerms(descriptor.licenseTerms());
+                    next.close();
+                    next = carried;
+                }
                 if (descriptor != null) descriptor.close();
                 descriptor = next; next = null;
                 targetVersion = descriptor.version(); targetBuild = descriptor.build();
                 saveTerms();
             } else if (message.containsKey("Descriptor") || stateReply || "ScanResult".equals(type)) {
+                pendingTermsAccepts.clear();
                 if (descriptor != null) descriptor.close(); descriptor = null;
                 if (!installAttempted) { targetVersion = null; targetBuild = null; }
             }
@@ -196,26 +271,72 @@ final class SoftwareUpdateSession implements AutoCloseable {
 
     /** Apple's published license text, saved so the companion can show it before Agree. */
     private void saveTerms() {
-        if (!descriptor.hasTerms() || !validBuild(descriptor.build())) return;
+        if (closed || descriptor == null || !descriptor.hasTerms() || !validBuild(descriptor.build())) return;
         Path target = checkpoint.resolveSibling("watch-update-terms-" + descriptor.build() + ".txt");
-        Path temp = checkpoint.resolveSibling("watch-update-terms-" + descriptor.build() + ".tmp");
+        Path temp = null;
         try {
             Path parent = target.getParent();
             if (parent != null) Files.createDirectories(parent);
-            if (Files.isSymbolicLink(target) || Files.isSymbolicLink(temp)) return;
+            if (Files.isSymbolicLink(target)) return;
+            temp = Files.createTempFile(parent, "watch-update-terms-" + descriptor.build() + "-", ".tmp");
+            if (Files.isSymbolicLink(temp)) return;
             Files.write(temp, descriptor.licenseTerms().getBytes(StandardCharsets.UTF_8));
             DurableFileIo.atomicMove(temp, target, true);
+            temp = null;
             termsFilePreparer.accept(target);
         } catch (IOException | RuntimeException unavailable) {
-            try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            if (temp != null) {
+                try { Files.deleteIfExists(temp); } catch (IOException ignored) { }
+            }
             /* Without the text the app offers no Agree button. */
         }
     }
-    String currentTermsText() { return descriptor == null ? null : descriptor.licenseTerms(); }
-    Long errorCode() { return error; }
-    String errorDomain() { return errorDomain; }
-    String errorDiagnostic() { return errorDiagnostic; }
-    String json() {
+    /**
+     * Returns the current {@code (build, documentationId)} when the Watch descriptor has unaccepted
+     * terms without inline SLA text, so the companion host can fetch Apple's Watch documentation asset.
+     */
+    synchronized TermsFetchRequest pendingTermsFetch() {
+        if (closed || descriptor == null || descriptor.termsAccepted() || descriptor.hasTerms()
+                || descriptor.documentationId() == null) {
+            return null;
+        }
+        return new TermsFetchRequest(descriptor.build(), descriptor.documentationId());
+    }
+
+    /**
+     * Attaches companion-fetched Apple License Agreement text for the active descriptor without
+     * mutating its raw native Watch archive bytes, persists the terms file, and returns {@code true}
+     * if state changed.
+     */
+    synchronized boolean attachFetchedTerms(String expectedBuild, String expectedDocId, String plainText) {
+        if (closed || descriptor == null || expectedBuild == null || expectedDocId == null || plainText == null) {
+            return false;
+        }
+        String trimmed = plainText.trim();
+        if (trimmed.isEmpty()
+                || trimmed.getBytes(StandardCharsets.UTF_8).length > SoftwareUpdateCodec.MAX_TERMS_BYTES) {
+            return false;
+        }
+        if (descriptor.hasTerms()
+                || !expectedBuild.equals(descriptor.build())
+                || !expectedDocId.equals(descriptor.documentationId())) {
+            return false;
+        }
+        SoftwareUpdateCodec.Descriptor updated = descriptor.withFetchedTerms(trimmed);
+        descriptor.close();
+        descriptor = updated;
+        saveTerms();
+        return true;
+    }
+
+    synchronized boolean isClosed() { return closed; }
+    synchronized String jsonIfOpen() { return closed ? null : json(); }
+
+    synchronized String currentTermsText() { return descriptor == null ? null : descriptor.licenseTerms(); }
+    synchronized Long errorCode() { return error; }
+    synchronized String errorDomain() { return errorDomain; }
+    synchronized String errorDiagnostic() { return errorDiagnostic; }
+    synchronized String json() {
         return "{\"pairId\":\"" + pair + "\",\"epoch\":\"" + epoch + "\",\"known\":" + known
                 + ",\"phase\":\"" + phase + "\",\"observedAt\":" + observedAt
                 + ",\"installAttempted\":" + installAttempted
@@ -262,7 +383,9 @@ final class SoftwareUpdateSession implements AutoCloseable {
             DurableFileIo.syncDirectory(checkpoint.getParent());
         } finally { Files.deleteIfExists(temporary); }
     }
-    @Override public void close() {
-        if (descriptor != null) descriptor.close(); descriptor = null; pendingQueries.clear(); pendingScans.clear();
+    @Override public synchronized void close() {
+        closed = true;
+        if (descriptor != null) descriptor.close(); descriptor = null;
+        pendingQueries.clear(); pendingScans.clear(); pendingTermsAccepts.clear();
     }
 }

@@ -488,7 +488,11 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
                       Padding(
                         padding: const EdgeInsets.only(top: 12),
                         child: Text(
-                          s.updateTerms,
+                          state.termsAvailable
+                              ? s.updateTermsReady
+                              : (state.supportsOnWatchSoftwareUpdate
+                                    ? s.updateTerms
+                                    : s.updateTermsLegacyUnavailable),
                           style: const TextStyle(
                             color: IosColors.secondaryLabel,
                             fontSize: 13,
