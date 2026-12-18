@@ -298,7 +298,7 @@ fn discovery_v2_parses_s1_to_s4_including_legacy_without_product_type() {
         "[WatchHal] [T+00123ms|Δ0012ms] WATCH_DISCOVERED_V2:{{\"token\":\"{t4}\",\"productType\":\"Watch7,1\",\"displayName\":\"Watch7,1\",\"watchOs\":\"11.2\",\"rssi\":-48,\"strategy\":4,\"experimental\":false,\"authStyles\":[\"PIN\",\"OPTICAL\"]}}"
     ));
     state.observe(&format!(
-        "WATCH_DISCOVERED_V2:{{\"token\":\"{t3}\",\"displayName\":\"Apple Watch (Legacy S3)\",\"watchOs\":\"watchOS 6-9\",\"rssi\":-55,\"strategy\":3,\"authStyles\":[\"PIN\",\"OOB_KEY\"]}}"
+        "WATCH_DISCOVERED_V2:{{\"token\":\"{t3}\",\"displayName\":\"Apple Watch (Legacy S3)\",\"watchOs\":\"watchOS 6-10\",\"rssi\":-55,\"strategy\":3,\"authStyles\":[\"PIN\",\"OOB_KEY\"]}}"
     ));
     state.observe(&format!(
         "WATCH_DISCOVERED_V2:{{\"token\":\"{t2}\",\"displayName\":\"Apple Watch (Legacy S2)\",\"rssi\":-60,\"strategy\":2,\"experimental\":true,\"authStyles\":[\"NUMERIC_COMPARISON\"]}}"

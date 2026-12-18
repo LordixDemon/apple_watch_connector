@@ -1163,7 +1163,7 @@ fn host_mode_args(resume: bool, strategies: &[u8]) -> Vec<String> {
 fn strategy_capabilities() -> Value {
     json!([
         {"id": 4, "slug": "network_relay", "watchOsRange": "watchOS 9+", "experimental": false, "defaultEnabled": true, "maturity": "production", "watchOs": "watchOS 9+"},
-        {"id": 3, "slug": "direct_ipsec_legacy", "watchOsRange": "watchOS 6-9", "experimental": true, "defaultEnabled": false, "maturity": "experimental", "watchOs": "watchOS 6-9"},
+        {"id": 3, "slug": "direct_ipsec_legacy", "watchOsRange": "watchOS 6-10", "experimental": true, "defaultEnabled": false, "maturity": "experimental", "watchOs": "watchOS 6-10"},
         {"id": 2, "slug": "sequential_legacy", "watchOsRange": "watchOS 3-5", "experimental": true, "defaultEnabled": false, "maturity": "experimental", "watchOs": "watchOS 3-5"},
         {"id": 1, "slug": "simultaneous_legacy", "watchOsRange": "watchOS 1-3", "experimental": true, "defaultEnabled": false, "maturity": "experimental", "watchOs": "watchOS 1-3"}
     ])

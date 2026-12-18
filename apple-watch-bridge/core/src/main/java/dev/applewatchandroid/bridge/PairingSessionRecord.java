@@ -1372,6 +1372,14 @@ public final class PairingSessionRecord {
 
     OrdinaryIkeAuth.PeerMaterial restoreRemoteClassDPeerMaterial() {
         requireLive();
+        if (pairingStrategy == PairingStrategyId.DIRECT_IPSEC_S3
+                && remoteIdentity == null) {
+            return OrdinaryIkeAuth.PeerMaterial
+                    .fromPairingPayloadsOptionalIdentity(
+                            null,
+                            remoteClassD,
+                            null);
+        }
         return OrdinaryIkeAuth.PeerMaterial
                 .fromPairingPayloads(
                         remoteIdentity,
@@ -1380,6 +1388,14 @@ public final class PairingSessionRecord {
 
     OrdinaryIkeAuth.PeerMaterial restoreRemotePeerMaterial() {
         requireLive();
+        if (pairingStrategy == PairingStrategyId.DIRECT_IPSEC_S3
+                && remoteIdentity == null) {
+            return OrdinaryIkeAuth.PeerMaterial
+                    .fromPairingPayloadsOptionalIdentity(
+                            null,
+                            remoteClassD,
+                            remoteClassC);
+        }
         return OrdinaryIkeAuth.PeerMaterial
                 .fromPairingPayloads(
                         remoteIdentity,

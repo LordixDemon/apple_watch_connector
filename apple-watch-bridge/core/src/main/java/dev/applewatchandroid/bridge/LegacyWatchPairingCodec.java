@@ -24,7 +24,7 @@ public final class LegacyWatchPairingCodec {
     public static final int STRATEGY_SIMULTANEOUS = 1;
     /** watchOS 3-5: GATT "NANO" write -> BT SMP -> IDSBTLink over com.apple.ids. */
     public static final int STRATEGY_SEQUENTIAL = 2;
-    /** watchOS 6-9: GATT "NANO" write -> BT SMP -> Direct IPSec (terminusLink) or IDSBTLink fallback. */
+    /** watchOS 6-10: GATT "NANO" write -> BT SMP -> Direct IPSec (terminusLink) or IDSBTLink fallback. */
     public static final int STRATEGY_SEQUENTIAL_DIRECT_IPSEC = 3;
 
     public static final int STYLE_OOB = 1;

@@ -13,6 +13,27 @@ import java.util.Locale;
 
 /** Wire payload construction, parsing, validation, and SA/CP/Notify encoding for {@link OrdinaryIkeAuth}. */
 final class OrdinaryIkeAuthWireCodec {
+    private static final int TRANSFORM_TYPE_ENCR = 1;
+    private static final int TRANSFORM_TYPE_INTEG = 3;
+    private static final int TRANSFORM_TYPE_DH = 4;
+    private static final int TRANSFORM_TYPE_ESN = 5;
+    private static final int ATTR_KEY_LENGTH_TV = 0x800e;
+    private static final int KEY_LENGTH_256 = 256;
+    private static final int[] INITIATOR_PAYLOAD_TYPES = new int[]{
+            OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER,
+            OrdinaryIkeAuth.PAYLOAD_AUTH,
+            OrdinaryIkeAuth.PAYLOAD_CONFIGURATION,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            IkeV2Codec.PAYLOAD_SA,
+            OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_INITIATOR,
+            OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_RESPONDER,
+            IkeV2Codec.PAYLOAD_NOTIFY
+    };
+
     private OrdinaryIkeAuthWireCodec() {}
 
     static byte[] buildInitiatorPlaintext(
@@ -74,6 +95,23 @@ final class OrdinaryIkeAuthWireCodec {
             byte[] childSpi,
             OrdinaryIkeAuth.ResponderProfile profile,
             OrdinaryIkeAuth.DataClass dataClass) {
+        return buildResponderPlaintext(
+                idrBody,
+                authBody,
+                childSpi,
+                profile,
+                dataClass,
+                OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+    }
+
+    static byte[] buildResponderPlaintext(
+            byte[] idrBody,
+            byte[] authBody,
+            byte[] childSpi,
+            OrdinaryIkeAuth.ResponderProfile profile,
+            OrdinaryIkeAuth.DataClass dataClass,
+            int espEncryptionId) {
+        OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
         List<TypedBody> bodies = new ArrayList<>();
         bodies.add(new TypedBody(
                 IkeV2Codec.PAYLOAD_NOTIFY,
@@ -106,7 +144,7 @@ final class OrdinaryIkeAuthWireCodec {
                         new byte[0])));
         bodies.add(new TypedBody(
                 IkeV2Codec.PAYLOAD_SA,
-                responderSaBody(childSpi)));
+                responderSaBody(childSpi, espEncryptionId)));
         bodies.add(new TypedBody(
                 OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_INITIATOR,
                 OrdinaryIkeAuth.TRAFFIC_SELECTORS_BODY));
@@ -295,20 +333,35 @@ final class OrdinaryIkeAuthWireCodec {
             List<Payload> payloads) {
         requirePayloadTypes(
                 payloads,
-                new int[]{
-                        OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR,
-                        IkeV2Codec.PAYLOAD_NOTIFY,
-                        OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER,
-                        OrdinaryIkeAuth.PAYLOAD_AUTH,
-                        OrdinaryIkeAuth.PAYLOAD_CONFIGURATION,
-                        IkeV2Codec.PAYLOAD_NOTIFY,
-                        IkeV2Codec.PAYLOAD_NOTIFY,
-                        IkeV2Codec.PAYLOAD_NOTIFY,
-                        IkeV2Codec.PAYLOAD_SA,
-                        OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_INITIATOR,
-                        OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_RESPONDER,
-                        IkeV2Codec.PAYLOAD_NOTIFY
-                });
+                INITIATOR_PAYLOAD_TYPES);
+    }
+
+    static void validateLegacyS3InitiatorPayloadTypes(
+            List<Payload> payloads) {
+        if (payloads.size() == INITIATOR_PAYLOAD_TYPES.length) {
+            requirePayloadTypes(
+                    payloads,
+                    INITIATOR_PAYLOAD_TYPES);
+            return;
+        }
+        if (payloads.size() != INITIATOR_PAYLOAD_TYPES.length + 1) {
+            throw new IllegalArgumentException(
+                    "Ordinary IKE_AUTH payload count is invalid");
+        }
+        for (int index = 0;
+                index < INITIATOR_PAYLOAD_TYPES.length;
+                index++) {
+            if (payloads.get(index).type
+                    != INITIATOR_PAYLOAD_TYPES[index]) {
+                throw new IllegalArgumentException(
+                        "Ordinary IKE_AUTH payload order is invalid");
+            }
+        }
+        if (payloads.get(INITIATOR_PAYLOAD_TYPES.length).type
+                != IkeV2Codec.PAYLOAD_NOTIFY) {
+            throw new IllegalArgumentException(
+                    "Ordinary IKE_AUTH payload order is invalid");
+        }
     }
 
     static void validateResponderPayloadTypes(
@@ -575,16 +628,25 @@ final class OrdinaryIkeAuthWireCodec {
             throw new IllegalArgumentException(
                     "Ordinary data class is required");
         }
+        return serviceIdentifierBody(dataClass.serviceKeyIdBytes);
+    }
+
+    static byte[] serviceIdentifierBody(
+            byte[] serviceKeyIdBytes) {
+        if (serviceKeyIdBytes == null || serviceKeyIdBytes.length == 0) {
+            throw new IllegalArgumentException(
+                    "Ordinary service identifier is required");
+        }
         byte[] output =
-                new byte[4 + dataClass.serviceKeyIdBytes.length];
+                new byte[4 + serviceKeyIdBytes.length];
         output[0] =
                 (byte) AppleIkeEncryptedKeyId.ID_TYPE_KEY_ID;
         System.arraycopy(
-                dataClass.serviceKeyIdBytes,
+                serviceKeyIdBytes,
                 0,
                 output,
                 4,
-                dataClass.serviceKeyIdBytes.length);
+                serviceKeyIdBytes.length);
         return output;
     }
 
@@ -742,28 +804,261 @@ final class OrdinaryIkeAuthWireCodec {
 
     static byte[] responderSaBody(
             byte[] childSpi) {
+        return responderSaBody(
+                childSpi,
+                OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+    }
+
+    static byte[] responderSaBody(
+            byte[] childSpi,
+            int encryptionId) {
         requireLength(
                 "responder Child SPI",
                 childSpi,
                 OrdinaryIkeAuth.CHILD_SPI_LENGTH);
+        OrdinaryChildSaCrypto.validateEncryptionId(encryptionId);
+        if (encryptionId == OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV) {
+            ByteArrayOutputStream body =
+                    new ByteArrayOutputStream(32);
+            body.write(0);
+            body.write(0);
+            writeBe16(body, 32);
+            body.write(1);
+            body.write(3);
+            body.write(4);
+            body.write(2);
+            body.writeBytes(childSpi);
+            body.writeBytes(new byte[]{
+                    0x03, 0x00, 0x00, 0x0c,
+                    0x01, 0x00, 0x00, 0x1e,
+                    (byte) 0x80, 0x0e, 0x01, 0x00,
+                    0x00, 0x00, 0x00, 0x08,
+                    0x05, 0x00, 0x00, 0x00
+            });
+            return body.toByteArray();
+        }
         ByteArrayOutputStream body =
-                new ByteArrayOutputStream(32);
+                new ByteArrayOutputStream(28);
         body.write(0);
         body.write(0);
-        writeBe16(body, 32);
+        writeBe16(body, 28);
         body.write(1);
         body.write(3);
         body.write(4);
         body.write(2);
         body.writeBytes(childSpi);
         body.writeBytes(new byte[]{
-                0x03, 0x00, 0x00, 0x0c,
-                0x01, 0x00, 0x00, 0x1e,
-                (byte) 0x80, 0x0e, 0x01, 0x00,
+                0x03, 0x00, 0x00, 0x08,
+                0x01, 0x00, 0x00, 0x1f,
                 0x00, 0x00, 0x00, 0x08,
                 0x05, 0x00, 0x00, 0x00
         });
         return body.toByteArray();
+    }
+
+    static SelectedChildProposal selectLegacyS3InitiatorChildProposal(
+            byte[] body) {
+        if (body == null || body.length < 8) {
+            throw new IllegalArgumentException(
+                    "Ordinary initiator Child proposal is empty");
+        }
+        int offset = 0;
+        int expectedProposalNum = 1;
+        boolean seenLast = false;
+        SelectedChildProposal selected = null;
+        try {
+            while (!seenLast) {
+                if (offset + 8 > body.length) {
+                    throw new IllegalArgumentException(
+                            "Ordinary initiator Child proposal header is truncated");
+                }
+                int lastSubstruc = unsigned(body[offset]);
+                int reserved = unsigned(body[offset + 1]);
+                int proposalLen = be16(body, offset + 2);
+                int proposalNum = unsigned(body[offset + 4]);
+                int protoId = unsigned(body[offset + 5]);
+                int spiSize = unsigned(body[offset + 6]);
+                int numTransforms = unsigned(body[offset + 7]);
+                if ((lastSubstruc != 0 && lastSubstruc != 2)
+                        || reserved != 0
+                        || proposalNum != expectedProposalNum
+                        || proposalLen < 8 + spiSize
+                        || offset + proposalLen > body.length) {
+                    throw new IllegalArgumentException(
+                            "Ordinary initiator Child proposal layout is invalid");
+                }
+                int proposalEnd = offset + proposalLen;
+                int transformOffset = offset + 8 + spiSize;
+                if (proposalNum == 1) {
+                    if (protoId != 3
+                            || spiSize != OrdinaryIkeAuth.CHILD_SPI_LENGTH) {
+                        throw new IllegalArgumentException(
+                                "Ordinary initiator Child proposal #1 must be 4-byte-SPI ESP");
+                    }
+                    byte[] childSpi = Arrays.copyOfRange(body, offset + 8, offset + 12);
+                    try {
+                        if (isAllZero(childSpi)) {
+                            throw new IllegalArgumentException(
+                                    "Ordinary initiator Child SPI must be non-zero");
+                        }
+                        boolean hasEsn0 = false;
+                        boolean hasAesGcm16Iiv256 = false;
+                        boolean hasChaCha20Poly1305Iiv = false;
+                        for (int index = 0; index < numTransforms; index++) {
+                            if (transformOffset + 8 > proposalEnd) {
+                                throw new IllegalArgumentException(
+                                        "Ordinary initiator Child transform is truncated");
+                            }
+                            int tLast = unsigned(body[transformOffset]);
+                            int tReserved = unsigned(body[transformOffset + 1]);
+                            int tLen = be16(body, transformOffset + 2);
+                            int tType = unsigned(body[transformOffset + 4]);
+                            int tTypeReserved = unsigned(body[transformOffset + 5]);
+                            int tId = be16(body, transformOffset + 6);
+                            int expectedLast = index < numTransforms - 1 ? 3 : 0;
+                            if (tLast != expectedLast
+                                    || tReserved != 0
+                                    || tTypeReserved != 0
+                                    || tLen < 8
+                                    || transformOffset + tLen > proposalEnd) {
+                                throw new IllegalArgumentException(
+                                        "Ordinary initiator Child transform layout is invalid");
+                            }
+                            validateTransformAttributes(
+                                    body,
+                                    transformOffset + 8,
+                                    transformOffset + tLen);
+                            if (tType == TRANSFORM_TYPE_ENCR) {
+                                if (tId == OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV) {
+                                    if (tLen == 12
+                                            && be16(body, transformOffset + 8) == ATTR_KEY_LENGTH_TV
+                                            && be16(body, transformOffset + 10) == KEY_LENGTH_256) {
+                                        hasAesGcm16Iiv256 = true;
+                                    }
+                                } else if (tId == OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV) {
+                                    if (tLen != 8) {
+                                        throw new IllegalArgumentException(
+                                                "Ordinary initiator Child ChaCha20-Poly1305-IIV "
+                                                        + "transform must not carry attributes");
+                                    }
+                                    hasChaCha20Poly1305Iiv = true;
+                                }
+                            } else if (tType == TRANSFORM_TYPE_INTEG) {
+                                if (tId != 0 || tLen != 8) {
+                                    throw new IllegalArgumentException(
+                                            "Ordinary initiator Child proposal includes "
+                                                    + "unsupported integrity transform");
+                                }
+                            } else if (tType == TRANSFORM_TYPE_DH) {
+                                if (tId != 0 || tLen != 8) {
+                                    throw new IllegalArgumentException(
+                                            "Ordinary initiator Child proposal includes "
+                                                    + "unsupported DH transform");
+                                }
+                            } else if (tType == TRANSFORM_TYPE_ESN) {
+                                if (tLen != 8) {
+                                    throw new IllegalArgumentException(
+                                            "Ordinary initiator Child ESN transform is invalid");
+                                }
+                                if (tId == 0) {
+                                    hasEsn0 = true;
+                                }
+                            } else {
+                                throw new IllegalArgumentException(
+                                        "Ordinary initiator Child proposal includes "
+                                                + "unsupported transform type");
+                            }
+                            transformOffset += tLen;
+                        }
+                        if (transformOffset != proposalEnd) {
+                            throw new IllegalArgumentException(
+                                    "Ordinary initiator Child proposal has trailing bytes");
+                        }
+                        if (!hasEsn0 || (!hasAesGcm16Iiv256 && !hasChaCha20Poly1305Iiv)) {
+                            throw new IllegalArgumentException(
+                                    "Ordinary initiator Child proposal has no supported "
+                                            + "AEAD-IIV/ESN=0 suite");
+                        }
+                        int chosenEncryptionId = hasAesGcm16Iiv256
+                                ? OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV
+                                : OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV;
+                        selected = new SelectedChildProposal(childSpi, chosenEncryptionId);
+                    } finally {
+                        wipe(childSpi);
+                    }
+                } else {
+                    for (int index = 0; index < numTransforms; index++) {
+                        if (transformOffset + 8 > proposalEnd) {
+                            throw new IllegalArgumentException(
+                                    "Ordinary initiator Child transform is truncated");
+                        }
+                        int tLast = unsigned(body[transformOffset]);
+                        int tReserved = unsigned(body[transformOffset + 1]);
+                        int tLen = be16(body, transformOffset + 2);
+                        int tTypeReserved = unsigned(body[transformOffset + 5]);
+                        int expectedLast = index < numTransforms - 1 ? 3 : 0;
+                        if (tLast != expectedLast
+                                || tReserved != 0
+                                || tTypeReserved != 0
+                                || tLen < 8
+                                || transformOffset + tLen > proposalEnd) {
+                            throw new IllegalArgumentException(
+                                    "Ordinary initiator Child transform layout is invalid");
+                        }
+                        validateTransformAttributes(
+                                body,
+                                transformOffset + 8,
+                                transformOffset + tLen);
+                        transformOffset += tLen;
+                    }
+                    if (transformOffset != proposalEnd) {
+                        throw new IllegalArgumentException(
+                                "Ordinary initiator Child proposal has trailing bytes");
+                    }
+                }
+                offset = proposalEnd;
+                expectedProposalNum++;
+                seenLast = lastSubstruc == 0;
+            }
+            if (offset != body.length) {
+                throw new IllegalArgumentException(
+                        "Ordinary initiator Child SA has trailing bytes");
+            }
+            if (selected == null) {
+                throw new IllegalArgumentException(
+                        "Ordinary initiator Child proposal #1 is missing");
+            }
+            return selected;
+        } catch (RuntimeException error) {
+            if (selected != null) {
+                selected.destroy();
+            }
+            throw error;
+        }
+    }
+
+    private static void validateTransformAttributes(
+            byte[] body,
+            int start,
+            int end) {
+        int offset = start;
+        while (offset < end) {
+            if (offset + 4 > end) {
+                throw new IllegalArgumentException(
+                        "Ordinary initiator Child transform attribute is truncated");
+            }
+            int type = be16(body, offset);
+            if ((type & 0x8000) != 0) {
+                offset += 4;
+            } else {
+                int valueLength = be16(body, offset + 2);
+                if (offset + 4 + valueLength > end) {
+                    throw new IllegalArgumentException(
+                            "Ordinary initiator Child transform attribute length is invalid");
+                }
+                offset += 4 + valueLength;
+            }
+        }
     }
 
     static byte[] parseInitiatorSa(
@@ -1164,6 +1459,23 @@ final class OrdinaryIkeAuthWireCodec {
 
         void destroy() {
             wipe(body);
+        }
+    }
+
+    static final class SelectedChildProposal {
+        final byte[] childSpi;
+        final int encryptionId;
+
+        SelectedChildProposal(
+                byte[] childSpi,
+                int encryptionId) {
+            OrdinaryChildSaCrypto.validateEncryptionId(encryptionId);
+            this.childSpi = childSpi.clone();
+            this.encryptionId = encryptionId;
+        }
+
+        void destroy() {
+            wipe(childSpi);
         }
     }
 

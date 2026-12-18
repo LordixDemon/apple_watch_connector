@@ -1313,6 +1313,140 @@ public final class PairingSessionRecordTest {
             }
         }
 
+    @Test
+        public void legacyS3NullRemoteIdentityRoundTripsAndRestoresWithoutIdentityWhileS4FailsClosed() {
+            SecureRandom rng = new SecureRandom();
+            AppleNetworkRelayPairingMaterial localMat = AppleNetworkRelayPairingMaterial.generate(rng);
+            AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generate(rng);
+            AppleNetworkRelayInnerAddresses addresses = AppleNetworkRelayInnerAddresses.generate(rng);
+            byte[] localSnapshot = localMat.privateSnapshot();
+            byte[] watchD70 = watchMat.classDPublicKeysPayload();
+            byte[] watchC70 = watchMat.classCPublicKeysPayload();
+            byte[] bond = BluetoothBondSecretRecord.encode(
+                    1, new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, (byte) 0xC1},
+                    1, new byte[]{0x11, 0x12, 0x13, 0x14, 0x15, (byte) 0xC2},
+                    1, new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC3},
+                    randomBytes16(1), randomBytes16(2), randomBytes16(3), 16);
+            PairingSessionRecord baseS3 = null;
+            PairingSessionRecord promoted = null;
+            PairingSessionRecord parsed = null;
+            PairingSessionRecord baseS2 = null;
+            PairingSessionRecord promotedS2 = null;
+            Fixture s4Fixture = Fixture.create();
+            PairingSessionRecord s4Record = null;
+            byte[] serialized = null;
+            try {
+                assertEquals(70, watchD70.length);
+                assertEquals(70, watchC70.length);
+                baseS3 = PairingSessionRecord.createLegacyBonded(
+                        randomBytes16(21),
+                        PairingStrategyId.DIRECT_IPSEC_S3,
+                        IdsLinkKind.DIRECT_IPSEC_OOBK,
+                        bond,
+                        true,
+                        0,
+                        new byte[8],
+                        "Apple Watch",
+                        "18U80",
+                        "Watch5,4",
+                        UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
+                        null);
+                promoted = baseS3.withLegacyS3ClassCEstablished(
+                        localSnapshot, null, watchD70, watchC70, addresses,
+                        "Apple Watch", "18U80", null);
+                assertEquals(PairingSessionRecord.DurableState.CLASS_C_ESTABLISHED, promoted.state());
+                assertTrue(promoted.addressesConfirmed());
+
+                serialized = promoted.serialize();
+                parsed = PairingSessionRecord.parse(serialized);
+                assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, parsed.pairingStrategy());
+                assertEquals(PairingSessionRecord.DurableState.CLASS_C_ESTABLISHED, parsed.state());
+                assertTrue(parsed.addressesConfirmed());
+                assertEquals("18U80", parsed.peerBuildVersion());
+
+                OrdinaryIkeAuth.PeerMaterial classDOnly = parsed.restoreRemoteClassDPeerMaterial();
+                OrdinaryIkeAuth.PeerMaterial both = parsed.restoreRemotePeerMaterial();
+                OrdinaryIkeAuth.PeerMaterial expected = OrdinaryIkeAuth.PeerMaterial.fromPairingPayloadsOptionalIdentity(
+                        null, watchD70, watchC70);
+                try {
+                    assertFalse(classDOnly.hasIdentity());
+                    assertThrows(IllegalStateException.class, classDOnly::identityUuid);
+                    assertArrayEquals(
+                            expected.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_D),
+                            classDOnly.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_D));
+
+                    assertFalse(both.hasIdentity());
+                    assertThrows(IllegalStateException.class, both::identityUuid);
+                    assertArrayEquals(
+                            expected.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_D),
+                            both.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_D));
+                    assertArrayEquals(
+                            expected.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_C),
+                            both.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_C));
+                } finally {
+                    classDOnly.destroy();
+                    both.destroy();
+                    expected.destroy();
+                }
+
+                // Strategy 4 PeerMaterial.fromPairingPayloads(null, ...) and S4/non-S3 records still fail closed.
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> OrdinaryIkeAuth.PeerMaterial.fromPairingPayloads(null, watchD70, watchC70));
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> OrdinaryIkeAuth.PeerMaterial.fromPairingPayloads(null, watchD70));
+
+                s4Record = s4Fixture.createRecord();
+                PairingSessionRecord finalS4 = s4Record;
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> finalS4.withLegacyS3ClassCEstablished(
+                                localSnapshot, null, watchD70, watchC70, addresses,
+                                "Apple Watch", "22U95", null));
+
+                baseS2 = PairingSessionRecord.createLegacyBonded(
+                        randomBytes16(31),
+                        PairingStrategyId.SEQUENTIAL_S2,
+                        IdsLinkKind.IDS_BT_LINK,
+                        bond,
+                        true,
+                        0,
+                        new byte[8],
+                        "Apple Watch",
+                        "16U569",
+                        "Watch3,4",
+                        UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
+                        null);
+                promotedS2 = baseS2.withLegacyS3ClassCEstablished(
+                        localSnapshot, null, watchD70, watchC70, addresses,
+                        "Apple Watch", "16U569", null);
+                PairingSessionRecord finalS2 = promotedS2;
+                assertThrows(IllegalArgumentException.class, finalS2::restoreRemoteClassDPeerMaterial);
+                assertThrows(IllegalArgumentException.class, finalS2::restoreRemotePeerMaterial);
+            } finally {
+                if (parsed != null) parsed.destroy();
+                if (promoted != null) promoted.destroy();
+                if (baseS3 != null) baseS3.destroy();
+                if (promotedS2 != null) promotedS2.destroy();
+                if (baseS2 != null) baseS2.destroy();
+                if (s4Record != null) s4Record.destroy();
+                s4Fixture.destroy();
+                localMat.destroy();
+                watchMat.destroy();
+                addresses.destroy();
+                BridgeTestBytes.wipe(localSnapshot);
+                BridgeTestBytes.wipe(watchD70);
+                BridgeTestBytes.wipe(watchC70);
+                BridgeTestBytes.wipe(bond);
+                BridgeTestBytes.wipe(serialized);
+            }
+        }
+
     private static void putU16String(ByteBuffer buf, String value) {
             byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             buf.putShort((short) bytes.length);

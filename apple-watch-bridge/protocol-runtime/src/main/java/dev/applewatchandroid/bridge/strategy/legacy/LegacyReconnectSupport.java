@@ -65,7 +65,13 @@ public final class LegacyReconnectSupport {
         ctx.transport().negotiateLeLinkParameters();
 
         BtClControlPlane btcl = new BtClControlPlane(ctx.mux());
-        btcl.exchangeVersion(ctx.btClTimeoutMs());
+        if (strategyId == PairingStrategyId.DIRECT_IPSEC_S3) {
+            btcl.enablePipeCapabilityReply(true);
+            btcl.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, ctx.btClTimeoutMs());
+            btcl.sendPipeCapabilityExchange();
+        } else {
+            btcl.exchangeVersion(ctx.btClTimeoutMs());
+        }
 
         boolean preferTerminus = restored.idsLinkKind() == IdsLinkKind.DIRECT_IPSEC_OOBK
                 || strategyId == PairingStrategyId.DIRECT_IPSEC_S3;
@@ -75,18 +81,39 @@ public final class LegacyReconnectSupport {
         List<Integer> common = btcl.negotiateServices(offered, ctx.btClTimeoutMs());
 
         if (preferTerminus && common.contains(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)) {
-            BtClControlPlane.OpenedChannel ch = btcl.openChannel(
-                    BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID,
-                    BridgeCoreCodecs.TERMINUS_LINK_LOCAL_CID,
-                    false,
-                    ctx.btClTimeoutMs());
-            LegacyOobkIkeHandshake.PreludeOutcome prelude =
-                    LegacyOobkIkeHandshake.runReconnectPrelude(ctx, ch);
-            return ReconnectOutcome.success(
-                    strategyId,
-                    IdsLinkKind.DIRECT_IPSEC_OOBK,
-                    "terminusLink reopened state=" + prelude.reconciledStateName()
-                            + " role=" + prelude.localRole());
+            boolean addressesConfirmed = BridgeCoreCodecs.isPairingAddressesConfirmed(restored);
+            PairingSessionRecord.DurableState state = restored.state();
+            if (strategyId == PairingStrategyId.DIRECT_IPSEC_S3
+                    && (!addressesConfirmed
+                            || state == null
+                            || BridgeCoreCodecs.durableStateWireValue(state)
+                                    < BridgeCoreCodecs.durableStateWireValue(
+                                            PairingSessionRecord.DurableState.CLASS_C_ESTABLISHED))) {
+                if (restored.idsLinkKind() == IdsLinkKind.IDS_BT_LINK
+                        && common.contains(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID)) {
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] RECONNECT GUARD: skipping terminusLink state=20 prelude for incomplete S3 record; falling back to com.apple.ids (0x0003).");
+                } else {
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] RECONNECT GUARD: skipping terminusLink state=20 prelude for incomplete S3 record (addressesConfirmed="
+                            + addressesConfirmed + " state=" + state + ").");
+                    return ReconnectOutcome.failed(
+                            strategyId,
+                            IdsLinkKind.DIRECT_IPSEC_OOBK,
+                            "Incomplete Legacy S3 pairing (no Class D/C keys/addresses persisted); unpair and run fresh pairing to avoid incompatible prelude state 20");
+                }
+            } else {
+                BtClControlPlane.OpenedChannel ch = btcl.openChannel(
+                        BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID,
+                        BridgeCoreCodecs.TERMINUS_LINK_LOCAL_CID,
+                        false,
+                        ctx.btClTimeoutMs());
+                LegacyOobkIkeHandshake.PreludeOutcome prelude =
+                        LegacyOobkIkeHandshake.runReconnectPrelude(ctx, ch);
+                return ReconnectOutcome.success(
+                        strategyId,
+                        IdsLinkKind.DIRECT_IPSEC_OOBK,
+                        "terminusLink reopened state=" + prelude.reconciledStateName()
+                                + " role=" + prelude.localRole());
+            }
         }
         if (common.contains(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID)) {
             BtClControlPlane.OpenedChannel ch = btcl.openChannel(

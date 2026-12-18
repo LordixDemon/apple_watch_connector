@@ -1,5 +1,6 @@
 package dev.applewatchandroid.bridge.transport;
 
+import dev.applewatchandroid.bridge.BridgeClock;
 import dev.applewatchandroid.bridge.BridgeCoreCodecs;
 import dev.applewatchandroid.bridge.HostException;
 import org.junit.Test;
@@ -457,6 +458,287 @@ public final class BtClControlPlaneTest {
                     BridgeCoreCodecs.CLINK_SERVICE_ID, BridgeCoreCodecs.CLINK_LOCAL_CID, false, 500);
             assertEquals(0x0051, clink.remoteCid());
             assertTrue(clink.ertm());
+        }
+    }
+
+    @Test
+    public void exchangesIosFeaturesAndHandlesPipeCapabilityExchangeWithoutLoop() throws Exception {
+        assertEquals(0x00001533, BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES);
+
+        // peerVersion < 8: sends 0x00001533 in VERSION_INFO, skips explicit and auto-reply 0x90.
+        TestHciTransport v6Transport = new TestHciTransport();
+        long[] v6SentFeatures = new long[]{-1L};
+        int[] v6PipeCapTx = new int[1];
+        v6Transport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            int op = payload[0] & 0xFF;
+            if (op == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(11, 0L, payload);
+                v6SentFeatures[0] = BridgeCoreCodecs.parseBtClVersionInfo(frame).features();
+                v6Transport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x06, 0x01, 0x00, 0x00, 0x00
+                });
+            } else if (op == BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE) {
+                v6PipeCapTx[0]++;
+            }
+        });
+        try (L2capChannelMux mux = new L2capChannelMux(v6Transport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux);
+            cp.enablePipeCapabilityReply(true);
+            cp.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, 1000);
+            assertEquals(0x00001533L, v6SentFeatures[0]);
+            assertFalse(cp.sendPipeCapabilityExchange());
+            assertEquals(0, v6PipeCapTx[0]);
+
+            v6Transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, new byte[]{
+                    (byte) BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE, 0x02, 0x01, 0x02
+            });
+            v6Transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-v6");
+            cp.servicePendingSideChannel();
+            assertEquals(0, v6PipeCapTx[0]);
+        }
+
+        // peerVersion >= 8: auto-replies once on inbound 0x90 (loop-free); explicit send still transmits.
+        TestHciTransport v11Transport = new TestHciTransport();
+        long[] v11SentFeatures = new long[]{-1L};
+        int[] v11PipeCapTx = new int[1];
+        v11Transport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(11, 0L, payload);
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                v11SentFeatures[0] = BridgeCoreCodecs.parseBtClVersionInfo(frame).features();
+                v11Transport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x0B, 0x33, 0x15, 0x00, 0x00
+                });
+            } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE) {
+                v11PipeCapTx[0]++;
+            }
+        });
+        try (L2capChannelMux mux = new L2capChannelMux(v11Transport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux);
+            cp.enablePipeCapabilityReply(true);
+            cp.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, 1000);
+            assertEquals(0x00001533L, v11SentFeatures[0]);
+
+            byte[] inboundPipeCap = new byte[]{
+                    (byte) BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE, 0x04, 0x00, 0x01, 0x02, 0x03, 0x04
+            };
+            v11Transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, inboundPipeCap.clone());
+            v11Transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-cap-1");
+            cp.servicePendingSideChannel();
+            assertEquals("First inbound 0x90 must trigger exactly one auto-reply", 1, v11PipeCapTx[0]);
+
+            v11Transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, inboundPipeCap.clone());
+            v11Transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x02});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-cap-2");
+            cp.servicePendingSideChannel();
+            assertEquals("Repeated inbound 0x90 must NOT trigger a second auto-reply", 1, v11PipeCapTx[0]);
+
+            assertTrue("Explicit sendPipeCapabilityExchange must still send for peerVersion >= 8",
+                    cp.sendPipeCapabilityExchange());
+            assertEquals(2, v11PipeCapTx[0]);
+        }
+    }
+
+    @Test
+    public void renegotiateServiceAfterRemovalHandlesDirectConfirmAndRemoteServicesFallback() throws Exception {
+        // (a) Watch answers SERVICE_ADDED directly with COMMON_SERVICES([0x0002])
+        TestHciTransport directTransport = new TestHciTransport();
+        int[] directServiceAdded = new int[1];
+        int[] directRemoteServices = new int[1];
+        directTransport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(11, 0x1533L, payload);
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                directTransport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x0B, 0x33, 0x15, 0x00, 0x00
+                });
+            } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_SERVICE_ADDED) {
+                directServiceAdded[0]++;
+                directTransport.pushWatchAcl(cid, BridgeCoreCodecs.buildBtClCommonServicesPdu(
+                        11, 0x1533L, List.of(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)));
+            } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_REMOTE_SERVICES) {
+                directRemoteServices[0]++;
+            }
+        });
+        try (L2capChannelMux mux = new L2capChannelMux(directTransport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux, 25L);
+            cp.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, 500);
+            directTransport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, new byte[]{
+                    (byte) BridgeCoreCodecs.BT_CL_SERVICE_REMOVED, 0x02, 0x00, 0x02, 0x00
+            });
+            directTransport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-removed-a");
+            cp.servicePendingSideChannel();
+            assertTrue(cp.isServiceRemoved(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID));
+
+            List<Integer> common = cp.renegotiateServiceAfterRemoval(BridgeCoreCodecs.terminusLinkService(), 1000L);
+            assertEquals(List.of(2), common);
+            assertFalse(cp.isServiceRemoved(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID));
+            assertEquals(1, directServiceAdded[0]);
+            assertEquals(0, directRemoteServices[0]);
+        }
+
+        // (b) Watch ignores SERVICE_ADDED -> falls back to REMOTE_SERVICES and returns [0x0002]
+        TestHciTransport fallbackTransport = new TestHciTransport();
+        int[] fbServiceAdded = new int[1];
+        int[] fbRemoteServices = new int[1];
+        fallbackTransport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(11, 0x1533L, payload);
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                fallbackTransport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x0B, 0x33, 0x15, 0x00, 0x00
+                });
+            } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_SERVICE_ADDED) {
+                fbServiceAdded[0]++;
+                // Intentionally ignored so renegotiateServiceAfterRemoval falls back to REMOTE_SERVICES.
+            } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_REMOTE_SERVICES) {
+                fbRemoteServices[0]++;
+                fallbackTransport.pushWatchAcl(cid, BridgeCoreCodecs.buildBtClCommonServicesPdu(
+                        11, 0x1533L, List.of(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)));
+            }
+        });
+        try (L2capChannelMux mux = new L2capChannelMux(fallbackTransport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux, 25L);
+            cp.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, 500);
+            fallbackTransport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, new byte[]{
+                    (byte) BridgeCoreCodecs.BT_CL_SERVICE_REMOVED, 0x02, 0x00, 0x02, 0x00
+            });
+            fallbackTransport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-removed-b");
+            cp.servicePendingSideChannel();
+            assertTrue(cp.isServiceRemoved(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID));
+
+            List<Integer> common = cp.renegotiateServiceAfterRemoval(BridgeCoreCodecs.terminusLinkService(), 300L);
+            assertEquals(List.of(2), common);
+            assertFalse(cp.isServiceRemoved(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID));
+            assertEquals(1, fbServiceAdded[0]);
+            assertEquals(1, fbRemoteServices[0]);
+        }
+    }
+
+    @Test
+    public void pipeCapabilityExchangeRequiresCompletedVersionExchange() throws Exception {
+        TestHciTransport transport = new TestHciTransport();
+        int[] pipeCapTx = new int[1];
+        transport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            int op = payload[0] & 0xFF;
+            if (op == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                transport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x0A, 0x33, 0x15, 0x00, 0x00
+                });
+            } else if (op == BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE) {
+                pipeCapTx[0]++;
+            }
+        });
+
+        try (L2capChannelMux mux = new L2capChannelMux(transport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux);
+            cp.enablePipeCapabilityReply(true);
+
+            // Before exchangeVersion: explicit send returns false and sends nothing.
+            assertFalse(cp.sendPipeCapabilityExchange());
+            assertTrue(transport.sentFrames().isEmpty());
+
+            // Inbound 0x90 before exchangeVersion must NOT auto-reply or set pipeCapabilitySent.
+            byte[] inboundPipeCap = new byte[]{
+                    (byte) BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE, 0x04, 0x00, 0x01, 0x02, 0x03, 0x04
+            };
+            transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, inboundPipeCap.clone());
+            transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x01});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-pre-ver");
+            cp.servicePendingSideChannel();
+            assertEquals("Pre-version inbound 0x90 must not auto-reply", 0, pipeCapTx[0]);
+            assertTrue(transport.sentFrames().isEmpty());
+            assertFalse(cp.sendPipeCapabilityExchange());
+
+            // Complete version exchange with peer v10.
+            BridgeCoreCodecs.BtClVersion version =
+                    cp.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, 1000L);
+            assertEquals(10, version.version());
+            assertEquals(0, pipeCapTx[0]);
+
+            // First post-version inbound 0x90 auto-replies once (proving pipeCapabilitySent stayed false).
+            transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, inboundPipeCap.clone());
+            transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x02});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-post-ver-1");
+            cp.servicePendingSideChannel();
+            assertEquals("First post-version inbound 0x90 must auto-reply once", 1, pipeCapTx[0]);
+
+            // Second post-version inbound 0x90 must NOT auto-reply again.
+            transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, inboundPipeCap.clone());
+            transport.pushWatchAcl(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, new byte[]{0x03});
+            mux.pollDynamicCidPdu(BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID, 50L, "drain-post-ver-2");
+            cp.servicePendingSideChannel();
+            assertEquals("Second post-version inbound 0x90 must not auto-reply", 1, pipeCapTx[0]);
+        }
+    }
+
+    @Test
+    public void renegotiateServiceAfterRemovalHonorsShortAndZeroTimeouts() throws Exception {
+        TestHciTransport transport = new TestHciTransport();
+        transport.setOutboundHandler((cid, payload, label) -> {
+            if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                return;
+            }
+            BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(11, 0x1533L, payload);
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                transport.pushWatchAcl(cid, new byte[]{
+                        (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                        0x0B, 0x33, 0x15, 0x00, 0x00
+                });
+            }
+        });
+
+        try (L2capChannelMux mux = new L2capChannelMux(transport)) {
+            BtClControlPlane cp = new BtClControlPlane(mux, 50L);
+            cp.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, 500L);
+
+            // (a) timeoutMs = 100 with no reply fails well below the old 500 ms floor.
+            long start100 = System.nanoTime();
+            assertThrows(HostException.class,
+                    () -> cp.renegotiateServiceAfterRemoval(BridgeCoreCodecs.terminusLinkService(), 100L));
+            long elapsed100Ms = (System.nanoTime() - start100) / 1_000_000L;
+            assertTrue("Expected timeoutMs=100 to finish in < 400 ms, took " + elapsed100Ms + " ms",
+                    elapsed100Ms < 400L);
+
+            // (b) timeoutMs = 1 with pre-queued COMMON_SERVICES([2]) polls and returns [2].
+            transport.pushWatchAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID,
+                    BridgeCoreCodecs.buildBtClCommonServicesPdu(
+                            11, 0x1533L, List.of(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)));
+            long tick = BridgeClock.elapsedRealtime();
+            while (BridgeClock.elapsedRealtime() == tick) {
+                Thread.onSpinWait();
+            }
+            List<Integer> common = cp.renegotiateServiceAfterRemoval(BridgeCoreCodecs.terminusLinkService(), 1L);
+            assertEquals(List.of(2), common);
+
+            // (c) timeoutMs = 0 with no reply fails promptly without sleeping 500 ms.
+            long start0 = System.nanoTime();
+            assertThrows(HostException.class,
+                    () -> cp.renegotiateServiceAfterRemoval(BridgeCoreCodecs.terminusLinkService(), 0L));
+            long elapsed0Ms = (System.nanoTime() - start0) / 1_000_000L;
+            assertTrue("Expected timeoutMs=0 to finish in < 200 ms, took " + elapsed0Ms + " ms",
+                    elapsed0Ms < 200L);
         }
     }
 }

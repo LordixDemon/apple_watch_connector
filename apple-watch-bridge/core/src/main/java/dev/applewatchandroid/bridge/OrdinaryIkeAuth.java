@@ -19,6 +19,10 @@ final class OrdinaryIkeAuth {
             "com.apple.networkrelay.companionlink.classD";
     static final String CLASS_C_SERVICE_KEY_ID =
             "com.apple.networkrelay.companionlink.classC";
+    static final String CLASS_A_SERVICE_KEY_ID =
+            "com.apple.networkrelay.companionlink.classA";
+    private static final byte[] CLASS_A_SERVICE_KEY_ID_BYTES =
+            CLASS_A_SERVICE_KEY_ID.getBytes(StandardCharsets.UTF_8);
 
     enum DataClass {
         CLASS_D(CLASS_D_SERVICE_KEY_ID),
@@ -53,6 +57,7 @@ final class OrdinaryIkeAuth {
     static final int NOTIFY_ESP_TFC_PADDING_NOT_SUPPORTED = 0x400a;
     static final int NOTIFY_NON_FIRST_FRAGMENTS_ALSO = 0x400b;
     static final int NOTIFY_SEQUENCE_PER_TRAFFIC_CLASS = 0xc350;
+    static final int NOTIFY_SUSPEND_WHEN_READY = 0xc6d5;
 
     static final int NOTIFY_TERMINUS_VERSION = 0xbdda;
     static final int NOTIFY_DEVICE_NAME = 0xbddb;
@@ -280,6 +285,10 @@ final class OrdinaryIkeAuth {
                 keys,
                 initiatorIntAuth,
                 responderIntAuth);
+        if (!peerMaterial.hasIdentity()) {
+            throw new IllegalArgumentException(
+                    "Ordinary peer identity is required");
+        }
         if (profile == null) {
             throw new IllegalArgumentException(
                     "Ordinary responder profile is required");
@@ -414,7 +423,8 @@ final class OrdinaryIkeAuth {
                     null,
                     null,
                     0,
-                    payloads);
+                    payloads,
+                    true);
             responderChildSpi =
                     OrdinaryIkeAuthWireCodec.randomNonzeroChildSpi(random);
             idrBody = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
@@ -438,12 +448,14 @@ final class OrdinaryIkeAuth {
                             authBody,
                             responderChildSpi,
                             profile,
-                            dataClass);
+                            dataClass,
+                            request.espEncryptionId);
             return new ResponderResult(
                     new byte[0],
                     plaintext,
                     request.initiatorChildSpi,
-                    responderChildSpi);
+                    responderChildSpi,
+                    request.espEncryptionId);
         } finally {
             if (request != null) {
                 request.destroy();
@@ -479,6 +491,34 @@ final class OrdinaryIkeAuth {
             return null;
         } finally {
             OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
+        }
+    }
+
+    /** Returns true iff the decrypted {@code IKE_AUTH} payload chain names Class A in any {@code IDr}. */
+    static boolean isClassARequest(
+            int firstInnerPayload,
+            byte[] requestPlaintext) {
+        List<OrdinaryIkeAuthWireCodec.Payload> payloads;
+        try {
+            payloads = OrdinaryIkeAuthWireCodec.parsePayloadChain(
+                    firstInnerPayload,
+                    requestPlaintext);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+        byte[] expected = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
+                CLASS_A_SERVICE_KEY_ID_BYTES);
+        try {
+            for (OrdinaryIkeAuthWireCodec.Payload payload : payloads) {
+                if (payload.type == PAYLOAD_ID_RESPONDER
+                        && Arrays.equals(payload.body, expected)) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
+            OrdinaryIkeAuthWireCodec.wipe(expected);
         }
     }
 
@@ -525,6 +565,10 @@ final class OrdinaryIkeAuth {
                 || dataClass == null) {
             throw new IllegalArgumentException(
                     "Complete ordinary initiator state is required");
+        }
+        if (!peerMaterial.hasIdentity()) {
+            throw new IllegalArgumentException(
+                    "Ordinary peer identity is required");
         }
         OrdinaryIkeAuthWireCodec.requireLength(
                 "expected remote prelude",
@@ -717,7 +761,8 @@ final class OrdinaryIkeAuth {
                     initiatorIntAuth,
                     responderIntAuth,
                     MESSAGE_ID,
-                    payloads);
+                    payloads,
+                    false);
         } finally {
             OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
         }
@@ -732,34 +777,52 @@ final class OrdinaryIkeAuth {
             byte[] initiatorIntAuth,
             byte[] responderIntAuth,
             long authMessageId,
-            List<OrdinaryIkeAuthWireCodec.Payload> payloads) {
-        OrdinaryIkeAuthWireCodec.validateInitiatorPayloadTypes(payloads);
+            List<OrdinaryIkeAuthWireCodec.Payload> payloads,
+            boolean legacyS3) {
+        if (legacyS3) {
+            OrdinaryIkeAuthWireCodec.validateLegacyS3InitiatorPayloadTypes(payloads);
+        } else {
+            OrdinaryIkeAuthWireCodec.validateInitiatorPayloadTypes(payloads);
+        }
+        boolean allowPlainServiceId = legacyS3 && !peerMaterial.hasIdentity();
 
+        byte[] expectedPlainInitiatorId = null;
         byte[] encryptedIdentifier = null;
         byte[] identifierPlaintext = null;
         byte[] expectedLocalIdentityUuid = null;
         byte[] identityUuid = null;
         byte[] signedOctets = null;
         byte[] initiatorChildSpi = null;
+        OrdinaryIkeAuthWireCodec.SelectedChildProposal selectedProposal = null;
         try {
-            encryptedIdentifier =
-                    AppleIkeEncryptedKeyId.parseIdPayloadBody(
-                            payloads.get(0).body);
-            identifierPlaintext =
-                    localMaterial.openEncryptedIdentity(
-                            dataClass.serviceKeyId,
-                            keys.initiatorNonce,
-                            keys.responderNonce,
-                            keys.initiatorSpi,
-                            keys.responderSpi,
-                            encryptedIdentifier);
-            expectedLocalIdentityUuid =
-                    localMaterial.identityUuid();
-            identityUuid =
-                    AppleIkeEncryptedKeyId
-                            .extractAndValidateIdentityUuid(
-                                    identifierPlaintext,
-                                    expectedLocalIdentityUuid);
+            if (allowPlainServiceId) {
+                expectedPlainInitiatorId =
+                        OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
+                                dataClass);
+                if (!Arrays.equals(payloads.get(0).body, expectedPlainInitiatorId)) {
+                    throw new IllegalArgumentException(
+                            "Legacy initiator IDi does not match expected service ID");
+                }
+            } else {
+                encryptedIdentifier =
+                        AppleIkeEncryptedKeyId.parseIdPayloadBody(
+                                payloads.get(0).body);
+                identifierPlaintext =
+                        localMaterial.openEncryptedIdentity(
+                                dataClass.serviceKeyId,
+                                keys.initiatorNonce,
+                                keys.responderNonce,
+                                keys.initiatorSpi,
+                                keys.responderSpi,
+                                encryptedIdentifier);
+                expectedLocalIdentityUuid =
+                        localMaterial.identityUuid();
+                identityUuid =
+                        AppleIkeEncryptedKeyId
+                                .extractAndValidateIdentityUuid(
+                                        identifierPlaintext,
+                                        expectedLocalIdentityUuid);
+            }
             OrdinaryIkeAuthWireCodec.validateEmptyNotify(
                     payloads.get(1),
                     NOTIFY_INITIAL_CONTACT);
@@ -800,9 +863,19 @@ final class OrdinaryIkeAuth {
             OrdinaryIkeAuthWireCodec.validateEmptyNotify(
                     payloads.get(7),
                     NOTIFY_NON_FIRST_FRAGMENTS_ALSO);
-            initiatorChildSpi =
-                    OrdinaryIkeAuthWireCodec.parseInitiatorSa(
-                            payloads.get(8).body);
+            int espEncryptionId = OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV;
+            if (legacyS3) {
+                selectedProposal =
+                        OrdinaryIkeAuthWireCodec
+                                .selectLegacyS3InitiatorChildProposal(
+                                        payloads.get(8).body);
+                initiatorChildSpi = selectedProposal.childSpi.clone();
+                espEncryptionId = selectedProposal.encryptionId;
+            } else {
+                initiatorChildSpi =
+                        OrdinaryIkeAuthWireCodec.parseInitiatorSa(
+                                payloads.get(8).body);
+            }
             OrdinaryIkeAuthWireCodec.validateTrafficSelectors(
                     payloads.get(9));
             OrdinaryIkeAuthWireCodec.validateTrafficSelectors(
@@ -810,15 +883,25 @@ final class OrdinaryIkeAuth {
             OrdinaryIkeAuthWireCodec.validateEmptyNotify(
                     payloads.get(11),
                     NOTIFY_SEQUENCE_PER_TRAFFIC_CLASS);
+            if (legacyS3 && payloads.size() == 13) {
+                OrdinaryIkeAuthWireCodec.validateEmptyNotify(
+                        payloads.get(12),
+                        NOTIFY_SUSPEND_WHEN_READY);
+            }
             return new ParsedRequest(
-                    initiatorChildSpi);
+                    initiatorChildSpi,
+                    espEncryptionId);
         } finally {
+            OrdinaryIkeAuthWireCodec.wipe(expectedPlainInitiatorId);
             OrdinaryIkeAuthWireCodec.wipe(encryptedIdentifier);
             OrdinaryIkeAuthWireCodec.wipe(identifierPlaintext);
             OrdinaryIkeAuthWireCodec.wipe(expectedLocalIdentityUuid);
             OrdinaryIkeAuthWireCodec.wipe(identityUuid);
             OrdinaryIkeAuthWireCodec.wipe(signedOctets);
             OrdinaryIkeAuthWireCodec.wipe(initiatorChildSpi);
+            if (selectedProposal != null) {
+                selectedProposal.destroy();
+            }
         }
     }
 
@@ -886,9 +969,19 @@ final class OrdinaryIkeAuth {
                 byte[] classDPublicX25519,
                 byte[] classCPublicEd25519,
                 byte[] classCPublicX25519) {
-            this.identityUuid = identityUuid.clone();
+            if ((identityUuid == null) != (identityPublicX25519 == null)) {
+                throw new IllegalArgumentException(
+                        "Peer identity UUID and X25519 public key must "
+                                + "both be present or both be null");
+            }
+            this.identityUuid =
+                    identityUuid == null
+                            ? null
+                            : identityUuid.clone();
             this.identityPublicX25519 =
-                    identityPublicX25519.clone();
+                    identityPublicX25519 == null
+                            ? null
+                            : identityPublicX25519.clone();
             this.classDPublicEd25519 =
                     classDPublicEd25519.clone();
             this.classDPublicX25519 =
@@ -958,6 +1051,48 @@ final class OrdinaryIkeAuth {
             }
         }
 
+        static PeerMaterial fromPairingPayloadsOptionalIdentity(
+                byte[] identityPayload,
+                byte[] classDPublicKeysPayload,
+                byte[] classCPublicKeysPayload) {
+            if (identityPayload != null) {
+                return fromPairingPayloads(
+                        identityPayload,
+                        classDPublicKeysPayload,
+                        classCPublicKeysPayload);
+            }
+            byte[][] classD = parsePublicKeysPayload(
+                    "Class-D",
+                    classDPublicKeysPayload);
+            byte[][] classC =
+                    classCPublicKeysPayload == null
+                            ? null
+                            : parsePublicKeysPayload(
+                                    "Class-C",
+                                    classCPublicKeysPayload);
+            try {
+                return new PeerMaterial(
+                        null,
+                        null,
+                        classD[0],
+                        classD[1],
+                        classC == null ? null : classC[0],
+                        classC == null ? null : classC[1]);
+            } finally {
+                OrdinaryIkeAuthWireCodec.wipe(classD[0]);
+                OrdinaryIkeAuthWireCodec.wipe(classD[1]);
+                if (classC != null) {
+                    OrdinaryIkeAuthWireCodec.wipe(classC[0]);
+                    OrdinaryIkeAuthWireCodec.wipe(classC[1]);
+                }
+            }
+        }
+
+        boolean hasIdentity() {
+            requireLive();
+            return identityUuid != null && identityPublicX25519 != null;
+        }
+
         PeerMaterial copy() {
             requireLive();
             return new PeerMaterial(
@@ -971,6 +1106,10 @@ final class OrdinaryIkeAuth {
 
         byte[] identityUuid() {
             requireLive();
+            if (identityUuid == null) {
+                throw new IllegalStateException(
+                        "Peer identity is unavailable");
+            }
             return identityUuid.clone();
         }
 
@@ -991,16 +1130,22 @@ final class OrdinaryIkeAuth {
                 byte[] identityPayload,
                 byte[] classDPublicKeysPayload64,
                 byte[] classCPublicKeysPayload64) {
-            OrdinaryIkeAuthWireCodec.requireLength(
-                    "peer legacy identity pairing payload",
-                    identityPayload,
-                    AppleNetworkRelayPairingMaterial.IDENTITY_PAYLOAD_LENGTH);
+            if (identityPayload != null) {
+                OrdinaryIkeAuthWireCodec.requireLength(
+                        "peer legacy identity pairing payload",
+                        identityPayload,
+                        AppleNetworkRelayPairingMaterial.IDENTITY_PAYLOAD_LENGTH);
+            }
             byte[][] classD = parseLegacyPublicKeysPayload("Class-D", classDPublicKeysPayload64);
             byte[][] classC = classCPublicKeysPayload64 == null
                     ? null
                     : parseLegacyPublicKeysPayload("Class-C", classCPublicKeysPayload64);
-            byte[] identityUuid = Arrays.copyOfRange(identityPayload, 0, 16);
-            byte[] identityPublic = Arrays.copyOfRange(identityPayload, 16, 48);
+            byte[] identityUuid = identityPayload == null
+                    ? null
+                    : Arrays.copyOfRange(identityPayload, 0, 16);
+            byte[] identityPublic = identityPayload == null
+                    ? null
+                    : Arrays.copyOfRange(identityPayload, 16, 48);
             try {
                 return new PeerMaterial(
                         identityUuid,
@@ -1301,6 +1446,7 @@ final class OrdinaryIkeAuth {
         final byte[] plaintext;
         final byte[] initiatorChildSpi;
         final byte[] responderChildSpi;
+        final int espEncryptionId;
         private boolean destroyed;
 
         ResponderResult(
@@ -1308,12 +1454,28 @@ final class OrdinaryIkeAuth {
                 byte[] plaintext,
                 byte[] initiatorChildSpi,
                 byte[] responderChildSpi) {
+            this(
+                    packet,
+                    plaintext,
+                    initiatorChildSpi,
+                    responderChildSpi,
+                    OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+        }
+
+        ResponderResult(
+                byte[] packet,
+                byte[] plaintext,
+                byte[] initiatorChildSpi,
+                byte[] responderChildSpi,
+                int espEncryptionId) {
+            OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
             this.packet = packet.clone();
             this.plaintext = plaintext.clone();
             this.initiatorChildSpi =
                     initiatorChildSpi.clone();
             this.responderChildSpi =
                     responderChildSpi.clone();
+            this.espEncryptionId = espEncryptionId;
         }
 
         void destroy() {
@@ -1392,11 +1554,15 @@ final class OrdinaryIkeAuth {
 
     private static final class ParsedRequest {
         final byte[] initiatorChildSpi;
+        final int espEncryptionId;
 
         ParsedRequest(
-                byte[] initiatorChildSpi) {
+                byte[] initiatorChildSpi,
+                int espEncryptionId) {
+            OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
             this.initiatorChildSpi =
                     initiatorChildSpi.clone();
+            this.espEncryptionId = espEncryptionId;
         }
 
         void destroy() {

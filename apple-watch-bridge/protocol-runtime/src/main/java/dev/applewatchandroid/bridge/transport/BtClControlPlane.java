@@ -46,6 +46,9 @@ public final class BtClControlPlane {
 
     private int peerVersion = BridgeCoreCodecs.BT_CL_CURRENT_VERSION;
     private long peerFeatures;
+    private boolean versionExchanged;
+    private boolean replyToPipeCapability;
+    private boolean pipeCapabilitySent;
 
     public BtClControlPlane(L2capChannelMux mux) {
         this(mux, DEFAULT_RETRANSMIT_INTERVAL_MS);
@@ -70,8 +73,45 @@ public final class BtClControlPlane {
         return removedPeerServices.contains(serviceId);
     }
 
+    /** Enables or disables single-shot auto-reply to inbound {@code BT_CL} {@code 0x90} PDUs. */
+    public void enablePipeCapabilityReply(boolean enabled) {
+        this.replyToPipeCapability = enabled;
+    }
+
+    /**
+     * Sends the fire-and-forget iOS {@code BT_CL} {@code 0x90} pipe capability exchange PDU when
+     * the peer negotiated {@code BT_CL >= 8}. Explicit calls (such as immediately after SMP
+     * encryption) always transmit and set {@link #pipeCapabilitySent} so subsequent inbound
+     * {@code 0x90} PDUs do not ping-pong.
+     */
+    public boolean sendPipeCapabilityExchange() throws Exception {
+        if (!versionExchanged || peerVersion < 8) {
+            return false;
+        }
+        byte[] pdu = BridgeCoreCodecs.buildBtClPipeCapabilityExchangePdu(peerVersion, peerFeatures);
+        try {
+            mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, pdu, "BT_CL PIPE CAPABILITY");
+            pipeCapabilitySent = true;
+            mux.transport().log(String.format(
+                    Locale.US,
+                    "BT_CL PIPE CAPABILITY (0x90) TX: peerVer=%d peerFeatures=0x%08X",
+                    peerVersion,
+                    peerFeatures));
+            return true;
+        } finally {
+            Arrays.fill(pdu, (byte) 0);
+        }
+    }
+
     public BridgeCoreCodecs.BtClVersion exchangeVersion(long timeoutMs) throws Exception {
-        byte[] versionTx = BridgeCoreCodecs.buildBtClVersionPdu();
+        return exchangeVersionPdu(BridgeCoreCodecs.buildBtClVersionPdu(), timeoutMs);
+    }
+
+    public BridgeCoreCodecs.BtClVersion exchangeVersion(int localFeatures, long timeoutMs) throws Exception {
+        return exchangeVersionPdu(BridgeCoreCodecs.buildBtClVersionPdu(localFeatures), timeoutMs);
+    }
+
+    private BridgeCoreCodecs.BtClVersion exchangeVersionPdu(byte[] versionTx, long timeoutMs) throws Exception {
         try {
             mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, versionTx, "BT_CL VERSION");
             long deadline = BridgeClock.elapsedRealtime() + Math.max(0L, timeoutMs);
@@ -105,6 +145,7 @@ public final class BtClControlPlane {
                     }
                     this.peerVersion = version.version();
                     this.peerFeatures = version.features();
+                    this.versionExchanged = true;
                     mux.transport().log(String.format(
                             Locale.US,
                             "BT_CL VERSION RX: version=%d features=0x%08X",
@@ -163,6 +204,7 @@ public final class BtClControlPlane {
                 }
                 if (frame.opcode() == BridgeCoreCodecs.BT_CL_COMMON_SERVICES) {
                     List<Integer> common = BridgeCoreCodecs.parseBtClCommonServices(frame);
+                    removedPeerServices.removeAll(common);
                     mux.transport().log("BT_CL COMMON_SERVICES RX: ids=" + common);
                     return List.copyOf(common);
                 }
@@ -180,6 +222,79 @@ public final class BtClControlPlane {
         } finally {
             Arrays.fill(remoteServicesTx, (byte) 0);
         }
+    }
+
+    /**
+     * Re-advertises {@code service} via {@code BT_CL SERVICE_ADDED} ({@code 0x05}) and waits up to
+     * half of {@code timeoutMs} (capped at 2.5 s) for confirmation, falling back to
+     * {@link #negotiateServices} ({@code REMOTE_SERVICES}) if not confirmed in time.
+     */
+    public List<Integer> renegotiateServiceAfterRemoval(
+            BridgeCoreCodecs.BtClService service, long timeoutMs) throws Exception {
+        Objects.requireNonNull(service, "service");
+        int targetId = service.serviceId();
+        long startMs = BridgeClock.elapsedRealtime();
+        long totalTimeoutMs = Math.max(0L, timeoutMs);
+        long serviceAddedBudgetMs = totalTimeoutMs <= 0L
+                ? 0L
+                : Math.max(1L, Math.min(totalTimeoutMs / 2L, 2_500L));
+        long serviceAddedDeadline = startMs + serviceAddedBudgetMs;
+        byte[] serviceAddedTx =
+                BridgeCoreCodecs.buildBtClServiceAddedPdu(peerVersion, peerFeatures, service);
+        try {
+            mux.sendL2cap(BridgeCoreCodecs.BT_CL_SIGNALING_CID, serviceAddedTx, "BT_CL SERVICE_ADDED");
+            while (true) {
+                long remaining = serviceAddedDeadline - BridgeClock.elapsedRealtime();
+                if (remaining <= 0L) {
+                    break;
+                }
+                BridgeCoreCodecs.BtClFrame frame = awaitBtClFrame(remaining, "BT_CL SERVICE_ADDED confirm");
+                if (frame == null) {
+                    break;
+                }
+                if (isSignalingRetryError(frame)) {
+                    mux.sendL2cap(
+                            BridgeCoreCodecs.BT_CL_SIGNALING_CID,
+                            serviceAddedTx,
+                            "BT_CL SERVICE_ADDED RETRY");
+                    continue;
+                }
+                if (handleControlSideChannel(frame)) {
+                    continue;
+                }
+                if (frame.opcode() == BridgeCoreCodecs.BT_CL_COMMON_SERVICES) {
+                    List<Integer> common = BridgeCoreCodecs.parseBtClCommonServices(frame);
+                    removedPeerServices.removeAll(common);
+                    mux.transport().log("BT_CL COMMON_SERVICES RX (after SERVICE_ADDED): ids=" + common);
+                    if (common.contains(targetId)) {
+                        return List.copyOf(common);
+                    }
+                    continue;
+                }
+                if (frame.opcode() == BridgeCoreCodecs.BT_CL_SERVICE_ADDED) {
+                    List<Integer> common = handlePeerServiceAdded(frame, Set.of(targetId));
+                    if (common.contains(targetId)) {
+                        return common;
+                    }
+                    continue;
+                }
+                if (frame.opcode() == BridgeCoreCodecs.BT_CL_REMOTE_SERVICES) {
+                    List<Integer> common = handlePeerRemoteServices(frame, Set.of(targetId));
+                    if (common.contains(targetId)) {
+                        return common;
+                    }
+                }
+            }
+        } finally {
+            Arrays.fill(serviceAddedTx, (byte) 0);
+        }
+        long elapsed = BridgeClock.elapsedRealtime() - startMs;
+        long fallbackTimeoutMs = Math.max(0L, totalTimeoutMs - elapsed);
+        mux.transport().log(String.format(
+                Locale.US,
+                "BT_CL SERVICE_ADDED for 0x%04X unconfirmed; falling back to REMOTE_SERVICES.",
+                targetId));
+        return negotiateServices(List.of(service), fallbackTimeoutMs);
     }
 
     public OpenedChannel openChannel(
@@ -429,12 +544,20 @@ public final class BtClControlPlane {
             }
             return true;
         }
-        if (frame.opcode() == 0x90 || (frame.opcode() >= 0x70 && frame.opcode() <= 0x72)) {
+        if (frame.opcode() == BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE
+                || (frame.opcode() >= 0x70 && frame.opcode() <= 0x72)) {
             mux.transport().log(String.format(
                     Locale.US,
                     "BT_CL CONTROL RX: opcode=0x%02X len=%d",
                     frame.opcode(),
                     frame.payload().length));
+            if (frame.opcode() == BridgeCoreCodecs.BT_CL_PIPE_CAPABILITY_EXCHANGE
+                    && replyToPipeCapability
+                    && versionExchanged
+                    && peerVersion >= 8
+                    && !pipeCapabilitySent) {
+                sendPipeCapabilityExchange();
+            }
             return true;
         }
         return false;

@@ -907,7 +907,7 @@ public final class PostCommitCoordinatorTest {
 
     @Test
         public void runtimeVersionFailsClosed() {
-            for (int unsupported : new int[]{16, 22, 23, 28}) {
+            for (int unsupported : new int[]{0, 12, 23, 28}) {
                 AppleWatchPostCommitCoordinator coordinator =
                         new AppleWatchPostCommitCoordinator();
                 assertThrows(

@@ -176,6 +176,39 @@ final class OrdinaryClassDSession implements AutoCloseable {
             byte[] responderChildSpi,
             AppleNetworkRelayInnerAddresses addresses,
             int nextRemoteRequestMessageId) {
+        return createPreEstablishedLegacyS3(
+                dataClass,
+                random,
+                localRole,
+                localMaterial,
+                peerMaterial,
+                localPrelude,
+                remotePrelude,
+                responderProfile,
+                ikeSaKeys,
+                initiatorChildSpi,
+                responderChildSpi,
+                addresses,
+                nextRemoteRequestMessageId,
+                OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+    }
+
+    static OrdinaryClassDSession createPreEstablishedLegacyS3(
+            OrdinaryIkeAuth.DataClass dataClass,
+            SecureRandom random,
+            NrLinkBluetoothPrelude.LocalRole localRole,
+            AppleNetworkRelayPairingMaterial localMaterial,
+            OrdinaryIkeAuth.PeerMaterial peerMaterial,
+            byte[] localPrelude,
+            byte[] remotePrelude,
+            OrdinaryIkeAuth.ResponderProfile responderProfile,
+            IkeV2SessionCrypto.IkeSaKeys ikeSaKeys,
+            byte[] initiatorChildSpi,
+            byte[] responderChildSpi,
+            AppleNetworkRelayInnerAddresses addresses,
+            int nextRemoteRequestMessageId,
+            int espEncryptionId) {
+        OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
         if (ikeSaKeys == null
                 || initiatorChildSpi == null
                 || responderChildSpi == null
@@ -196,7 +229,8 @@ final class OrdinaryClassDSession implements AutoCloseable {
                 initiatorChildSpi,
                 responderChildSpi,
                 addresses,
-                nextRemoteRequestMessageId);
+                nextRemoteRequestMessageId,
+                espEncryptionId);
     }
 
     static OrdinaryClassDSession createPendingLegacyS3(
@@ -226,7 +260,8 @@ final class OrdinaryClassDSession implements AutoCloseable {
                 null,
                 null,
                 addresses,
-                2);
+                2,
+                OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
     }
 
     private static OrdinaryClassDSession create(
@@ -262,7 +297,9 @@ final class OrdinaryClassDSession implements AutoCloseable {
             byte[] initiatorChildSpi,
             byte[] responderChildSpi,
             AppleNetworkRelayInnerAddresses addresses,
-            int nextRemoteRequestMessageId) {
+            int nextRemoteRequestMessageId,
+            int espEncryptionId) {
+        OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
         if (dataClass == null
                 || random == null
                 || localRole == null
@@ -310,7 +347,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
         this.nextLocalRequestMessageId = 0;
         this.nextRemoteRequestMessageId = nextRemoteRequestMessageId;
         if (ikeSaKeys != null) {
-            establish(ikeSaKeys, initiatorChildSpi, responderChildSpi, addresses);
+            establish(ikeSaKeys, initiatorChildSpi, responderChildSpi, addresses, espEncryptionId);
             this.phase = Phase.READY;
         } else {
             this.authoritativeAddresses = addresses;
@@ -1334,6 +1371,18 @@ final class OrdinaryClassDSession implements AutoCloseable {
             IkeV2SessionCrypto.IkeSaKeys newKeys,
             byte[] newInitiatorChildSpi,
             byte[] newResponderChildSpi) {
+        replaceLegacyS3Sa(
+                newKeys,
+                newInitiatorChildSpi,
+                newResponderChildSpi,
+                OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+    }
+
+    void replaceLegacyS3Sa(
+            IkeV2SessionCrypto.IkeSaKeys newKeys,
+            byte[] newInitiatorChildSpi,
+            byte[] newResponderChildSpi,
+            int espEncryptionId) {
         requireLive();
         if (!legacyS3
                 || newKeys == null
@@ -1342,6 +1391,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
             throw new IllegalArgumentException(
                     "Valid legacy S3 replacement SA state is required");
         }
+        OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
         if (espSession != null) {
             espSession.destroy();
             espSession = null;
@@ -1407,7 +1457,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
         }
         boolean established = false;
         try {
-            establish(newKeys, newInitiatorChildSpi, newResponderChildSpi, addresses);
+            establish(newKeys, newInitiatorChildSpi, newResponderChildSpi, addresses, espEncryptionId);
             established = true;
         } finally {
             if (!established && addresses != null) {
@@ -1415,7 +1465,8 @@ final class OrdinaryClassDSession implements AutoCloseable {
             }
         }
         phase = Phase.READY;
-        logLinkDirector("LEGACY_S3 SA REPLACED: updated " + dataClass + " active SA & ESP; msgId=0/2");
+        logLinkDirector("LEGACY_S3 SA REPLACED: updated " + dataClass
+                + " active SA & ESP encr=" + espEncryptionId + "; msgId=0/2");
     }
 
     private void establish(
@@ -1423,11 +1474,27 @@ final class OrdinaryClassDSession implements AutoCloseable {
             byte[] initiatorChildSpi,
             byte[] responderChildSpi,
             AppleNetworkRelayInnerAddresses addresses) {
+        establish(
+                updatedKeys,
+                initiatorChildSpi,
+                responderChildSpi,
+                addresses,
+                OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+    }
+
+    private void establish(
+            IkeV2SessionCrypto.IkeSaKeys updatedKeys,
+            byte[] initiatorChildSpi,
+            byte[] responderChildSpi,
+            AppleNetworkRelayInnerAddresses addresses,
+            int espEncryptionId) {
+        OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
         childSaKeys =
                 OrdinaryChildSaCrypto.derive(
                         updatedKeys,
                         initiatorChildSpi,
-                        responderChildSpi);
+                        responderChildSpi,
+                        espEncryptionId);
         espSession =
                 childSaKeys.newSession(
                         localRole);

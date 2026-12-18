@@ -3,8 +3,18 @@ package dev.applewatchandroid.bridge;
 import dev.applewatchandroid.bridge.spi.IdsLinkKind;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
 import dev.applewatchandroid.bridge.spi.StrategyPolicy;
+import dev.applewatchandroid.bridge.strategy.PersistencePort;
+import dev.applewatchandroid.bridge.strategy.ReconnectOutcome;
+import dev.applewatchandroid.bridge.strategy.SessionConfig;
+import dev.applewatchandroid.bridge.strategy.StrategySessionContext;
+import dev.applewatchandroid.bridge.strategy.UiPromptPort;
+import dev.applewatchandroid.bridge.strategy.legacy.LegacyOobkIkeHandshake;
+import dev.applewatchandroid.bridge.strategy.legacy.LegacyReconnectSupport;
 import dev.applewatchandroid.bridge.testing.FakeBluetoothController;
 import dev.applewatchandroid.bridge.testing.VirtualWatchPeer;
+import dev.applewatchandroid.bridge.transport.BtClControlPlane;
+import dev.applewatchandroid.bridge.transport.HciTransport;
+import dev.applewatchandroid.bridge.transport.L2capChannelMux;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -14,12 +24,17 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -409,6 +424,8 @@ public final class PairingStrategyContractTest {
             try {
                 assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, parsed.pairingStrategy());
                 assertEquals(IdsLinkKind.DIRECT_IPSEC_OOBK, parsed.idsLinkKind());
+                assertEquals(PairingSessionRecord.DurableState.SMP_BONDED_RAW, parsed.state());
+                assertFalse(parsed.addressesConfirmed());
                 assertTrue(parsed.smpSecureConnections());
             } finally {
                 parsed.destroy();
@@ -418,7 +435,9 @@ public final class PairingStrategyContractTest {
             fresh.restoreOut();
         }
 
-        // Reconnect under PRODUCTION_DEFAULT policy
+        // Reconnect under PRODUCTION_DEFAULT policy: VirtualWatchPeer.s3Optical only runs PRELUDE
+        // (never Class D/C IKE), so the persisted record is incomplete (SMP_BONDED_RAW,
+        // addressesConfirmed=false) and LegacyReconnectSupport must refuse to send prelude state=20.
         ProtocolHost.resetSessionControls();
         watch.setPairedReconnectMode(true);
         SessionHarness reconnect = new SessionHarness(watch, null, true, false);
@@ -426,17 +445,77 @@ public final class PairingStrategyContractTest {
             reconnect.localIdentityRecords.offer(localIdentityBytes.clone());
             reconnect.restoredPairingSessionRecords.offer(persistedAwp2.clone());
             reconnect.session.initialize();
-            reconnect.session.runTransportHandshake(false);
+            assertThrows(HostException.class, () -> reconnect.session.runTransportHandshake(false));
 
-            assertTrue(reconnect.session.legacyPairingCompleted());
+            assertFalse(reconnect.session.legacyPairingCompleted());
             assertTrue(watch.reconnectEncryptionVerified);
-            assertEquals(2, watch.terminusPreludeRepliedCount);
-            assertEquals(BridgeCoreCodecs.PRELUDE_STATE_HAS_COMPLETED_PAIRING, watch.lastTerminusPreludeRemoteState);
-            assertTrue(reconnect.logs().contains("PAIRED RECONNECT PASS: strategy=S3"));
+            assertEquals(1, watch.terminusPreludeRepliedCount);
+            assertEquals(BridgeCoreCodecs.PRELUDE_STATE_PAIR_WITH_OOB_KEY, watch.lastTerminusPreludeRemoteState);
+            String reconnectLogs = reconnect.logs();
+            assertTrue("Expected RECONNECT GUARD log, got:\n" + reconnectLogs,
+                    reconnectLogs.contains("RECONNECT GUARD"));
+            assertTrue("Expected PAIRED RECONNECT INCOMPLETE: strategy=S3 log, got:\n" + reconnectLogs,
+                    reconnectLogs.contains("PAIRED RECONNECT INCOMPLETE: strategy=S3"));
         } finally {
             reconnect.session.cleanup();
             reconnect.restoreOut();
             Arrays.fill(persistedAwp2, (byte) 0);
+            Arrays.fill(localIdentityBytes, (byte) 0);
+            Arrays.fill(oobKey, (byte) 0);
+        }
+    }
+
+    @Test
+    public void strategy3FreshPairingRecoversToTerminusAfterZeroFrameIdsServiceRemoval() throws Exception {
+        byte[] peerAddr = new byte[]{0x18, 0x29, 0x3A, 0x4B, 0x5C, (byte) 0xCD};
+        byte[] peerIrk = randomBytes(16);
+        byte[] oobKey = randomBytes(16);
+        StringBuilder oobHex = new StringBuilder(32);
+        for (byte b : oobKey) {
+            oobHex.append(String.format(Locale.US, "%02X", b & 0xFF));
+        }
+        byte[] opticalPayload = Arrays.copyOf(
+                ("3--1--23456DAA--" + oobHex + "--0--0&&7.6").getBytes(StandardCharsets.US_ASCII),
+                110);
+        byte[] id3 = WatchSetupMetadataCodec.encodeIdentifier(3, 23456, 0, 0);
+        byte[] fe25Ad = buildFe25SetupAd(id3, new byte[7]);
+        VirtualWatchPeer watch = VirtualWatchPeer.s3Optical(peerAddr, fe25Ad, oobKey, peerIrk);
+        watch.setRemoveIdsAndOfferTerminusOnFreshS3(true);
+        byte[] localIdentityBytes = createLocalIdentityBytes();
+
+        ProtocolHost.setStrategyPolicy(StrategyPolicy.parseCsv("4,3"));
+        SessionHarness fresh = new SessionHarness(watch, null, true, false);
+        byte[] persistedAwp2 = null;
+        try {
+            fresh.session.configureOpticalPairing(opticalPayload.clone());
+            fresh.localIdentityRecords.offer(localIdentityBytes.clone());
+            fresh.session.initialize();
+            fresh.session.runTransportHandshake(false);
+
+            assertTrue(fresh.session.legacyPairingCompleted());
+            assertEquals(1, watch.s3ServiceRemovedSentCount);
+            assertTrue("Expected BT_CL SERVICE_ADDED attempt before REMOTE_SERVICES fallback",
+                    watch.btClServiceAddedReceivedCount >= 1);
+            assertEquals(0, watch.idsHelloSentCount);
+            assertEquals(1, watch.terminusPreludeRepliedCount);
+            assertEquals(BridgeCoreCodecs.PRELUDE_STATE_PAIR_WITH_OOB_KEY, watch.lastTerminusPreludeRemoteState);
+            String logs = fresh.logs();
+            assertTrue(logs, logs.contains("IDSBTLink (0x0003) removed with 0 frames"));
+            assertTrue(logs, logs.contains("TERMINUS PRELUDE PASS"));
+
+            persistedAwp2 = fresh.lastPairingSessionRecordBytes.get();
+            assertNotNull(persistedAwp2);
+            PairingSessionRecord parsed = PairingSessionRecord.parse(persistedAwp2);
+            try {
+                assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, parsed.pairingStrategy());
+                assertEquals(IdsLinkKind.DIRECT_IPSEC_OOBK, parsed.idsLinkKind());
+            } finally {
+                parsed.destroy();
+            }
+        } finally {
+            fresh.session.cleanup();
+            fresh.restoreOut();
+            if (persistedAwp2 != null) Arrays.fill(persistedAwp2, (byte) 0);
             Arrays.fill(localIdentityBytes, (byte) 0);
             Arrays.fill(oobKey, (byte) 0);
         }
@@ -1166,6 +1245,298 @@ public final class PairingStrategyContractTest {
         }
     }
 
+    @Test
+    public void legacyOobkPostPreludePropagatesStopRequestedAndInterruptedException() throws Exception {
+        // (a) Direct StopRequested thrown while polling inside observePostPreludeFrames.
+        runPostPreludeInterruptionCase(true);
+
+        // (b) Direct InterruptedException thrown while polling inside observePostPreludeFrames
+        //     must propagate with the thread interrupt flag preserved.
+        runPostPreludeInterruptionCase(false);
+
+        // (c) End-to-end S3 passkey session: setting stopRequested right when the Watch replies to
+        //     the terminusLink prelude must propagate StopRequested (NOT legacyPairingCompleted=true).
+        byte[] peerAddr = new byte[]{0x13, 0x24, 0x35, 0x46, 0x57, (byte) 0xCE};
+        byte[] peerIrk = randomBytes(16);
+        byte[] id3 = WatchSetupMetadataCodec.encodeIdentifier(3, 34567, 1, 0);
+        VirtualWatchPeer watch = VirtualWatchPeer.s3Passkey(
+                peerAddr, buildFe25SetupAd(id3, new byte[7]), 192837, peerIrk);
+        byte[] localIdentityBytes = createLocalIdentityBytes();
+        ProtocolHost.setStrategyPolicy(StrategyPolicy.parseCsv("4,3"));
+        SessionHarness harness = new SessionHarness(watch, "192837", true, false);
+        try {
+            harness.session.terminusPostPreludeWindowMs = 2_000L;
+            harness.onLogLine = line -> {
+                if (line.contains("TERMINUS PRELUDE PASS")) {
+                    harness.stopRequested.set(true);
+                }
+            };
+            harness.localIdentityRecords.offer(localIdentityBytes.clone());
+            harness.session.initialize();
+            assertThrows(HalTransportSession.StopRequested.class,
+                    () -> harness.session.runTransportHandshake(false));
+            assertEquals(1, watch.terminusPreludeRepliedCount);
+            assertFalse("StopRequested during post-prelude must NOT mark legacyPairingCompleted",
+                    harness.session.legacyPairingCompleted());
+        } finally {
+            harness.session.cleanup();
+            harness.restoreOut();
+            Arrays.fill(localIdentityBytes, (byte) 0);
+        }
+    }
+
+    private static void runPostPreludeInterruptionCase(boolean stopCase) throws Exception {
+        int handle = 0x0042;
+        int localCid = BridgeCoreCodecs.TERMINUS_LINK_LOCAL_CID;
+        int remoteCid = 0x0041;
+        AtomicBoolean stopFlag = new AtomicBoolean();
+        AtomicBoolean preludeReplied = new AtomicBoolean();
+        BlockingQueue<HciTransport.Packet> inbound = new LinkedBlockingQueue<>();
+        StringBuilder logs = new StringBuilder();
+        byte[] peerAddr = new byte[]{0x13, 0x24, 0x35, 0x46, 0x57, (byte) 0xCF};
+
+        try (BluetoothLocalIdentity localId = BluetoothLocalIdentity.create(LOCAL_ADDR.clone(), randomBytes(16))) {
+            HciTransport transport = new HciTransport() {
+                @Override public int connectionHandle() { return handle; }
+                @Override public int peerAddressType() { return 1; }
+                @Override public byte[] peerAddress() { return peerAddr.clone(); }
+                @Override public BluetoothLocalIdentity localIdentity() { return localId; }
+                @Override public void checkStop() throws Exception {
+                    if (stopFlag.get()) {
+                        throw new HalTransportSession.StopRequested();
+                    }
+                }
+                @Override public void sendL2cap(int cid, byte[] payload, String label) {
+                    if (cid == remoteCid && label != null && label.contains("TERMINUS PRELUDE state=")) {
+                        byte[] watchUuid = new byte[16];
+                        Arrays.fill(watchUuid, (byte) 0x55);
+                        byte[] reply = BridgeCoreCodecs.encodePrelude(
+                                BridgeCoreCodecs.PRELUDE_STATE_PAIR_WITH_IDS_KEYS,
+                                watchUuid, BridgeCoreCodecs.PRELUDE_FLAG_COMPANION_APL);
+                        byte[] ertm = BridgeCoreCodecs.encodeErtmInformationFrame(localCid, 0, 1, reply, false);
+                        for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(handle, localCid, ertm, 251)) {
+                            inbound.offer(new Packet(PacketKind.ACL, frag));
+                        }
+                        preludeReplied.set(true);
+                    }
+                }
+                @Override public Packet nextPacket(long deadlineMs) throws Exception {
+                    Packet pkt = inbound.poll();
+                    if (pkt != null) {
+                        return pkt;
+                    }
+                    if (preludeReplied.get()) {
+                        if (stopCase) {
+                            stopFlag.set(true);
+                            throw new HalTransportSession.StopRequested();
+                        }
+                        throw new InterruptedException("simulated-post-prelude-interrupt");
+                    }
+                    throw new TimeoutException("no packet");
+                }
+                @Override public void startLeEncryption(byte[] rand, int ediv, byte[] ltk) {}
+                @Override public AutoCloseable openAttClientScope() { return () -> {}; }
+                @Override public byte[] handlePeerAttRequest(byte[] request) { return null; }
+                @Override public void log(String message) { logs.append(message).append('\n'); }
+            };
+            BtClControlPlane.OpenedChannel channel = new BtClControlPlane.OpenedChannel(
+                    BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID, localCid, remoteCid, true, false, 11, 0x1533L);
+            try (L2capChannelMux mux = new L2capChannelMux(transport);
+                 StrategySessionContext ctx = createStubStrategyContext(
+                         PairingStrategyId.DIRECT_IPSEC_S3, transport, mux, logs)) {
+                if (stopCase) {
+                    assertThrows(HalTransportSession.StopRequested.class,
+                            () -> LegacyOobkIkeHandshake.runFreshPrelude(ctx, channel));
+                } else {
+                    Thread.interrupted();
+                    try {
+                        assertThrows(InterruptedException.class,
+                                () -> LegacyOobkIkeHandshake.runFreshPrelude(ctx, channel));
+                        assertTrue("Interrupt flag must be restored after InterruptedException",
+                                Thread.currentThread().isInterrupted());
+                    } finally {
+                        Thread.interrupted();
+                    }
+                }
+            }
+            assertTrue("Expected TERMINUS PRELUDE PASS before post-prelude poll, logs:\n" + logs,
+                    logs.toString().contains("TERMINUS PRELUDE PASS"));
+        }
+    }
+
+    @Test
+    public void legacyS3IncompleteReconnectFallsBackToIdsBtLinkAndFailsForDirectIpsecOobk() throws Exception {
+        // (a) Incomplete S3 record with idsLinkKind=IDS_BT_LINK falls back to com.apple.ids (0x0003).
+        IncompleteS3ReconnectResult idsFallback = runIncompleteS3Reconnect(IdsLinkKind.IDS_BT_LINK);
+        assertTrue("Expected IDS_BT_LINK fallback to succeed: " + idsFallback.outcome.detail(),
+                idsFallback.outcome.reconnected());
+        assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, idsFallback.outcome.strategyId());
+        assertEquals(IdsLinkKind.IDS_BT_LINK, idsFallback.outcome.idsLinkKind());
+        assertEquals(List.of(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID), idsFallback.openedServices);
+        assertEquals(0, idsFallback.terminusFramesSent);
+        assertTrue("Expected fallback guard log, got:\n" + idsFallback.logs,
+                idsFallback.logs.contains(
+                        "skipping terminusLink state=20 prelude for incomplete S3 record; falling back to com.apple.ids (0x0003)"));
+
+        // (b) Incomplete S3 record with idsLinkKind=DIRECT_IPSEC_OOBK returns failed without opening 0x0002.
+        IncompleteS3ReconnectResult oobkBlocked = runIncompleteS3Reconnect(IdsLinkKind.DIRECT_IPSEC_OOBK);
+        assertFalse(oobkBlocked.outcome.reconnected());
+        assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, oobkBlocked.outcome.strategyId());
+        assertEquals(IdsLinkKind.DIRECT_IPSEC_OOBK, oobkBlocked.outcome.idsLinkKind());
+        assertTrue("Must not open 0x0002 or 0x0003 when idsLinkKind=DIRECT_IPSEC_OOBK, opened="
+                + oobkBlocked.openedServices, oobkBlocked.openedServices.isEmpty());
+        assertEquals(0, oobkBlocked.terminusFramesSent);
+        assertTrue("Expected RECONNECT GUARD log, got:\n" + oobkBlocked.logs,
+                oobkBlocked.logs.contains("skipping terminusLink state=20 prelude for incomplete S3 record"));
+    }
+
+    private record IncompleteS3ReconnectResult(
+            ReconnectOutcome outcome, List<Integer> openedServices, int terminusFramesSent, String logs) {}
+
+    private static IncompleteS3ReconnectResult runIncompleteS3Reconnect(IdsLinkKind recordedKind) throws Exception {
+        int handle = 0x0043;
+        int terminusRemoteCid = 0x0041;
+        int idsRemoteCid = 0x0042;
+        byte[] peerAddr = new byte[]{0x13, 0x24, 0x35, 0x46, 0x57, (byte) 0xD0};
+        byte[] bond = BluetoothBondSecretRecord.encode(
+                1, LOCAL_ADDR, 1, peerAddr, 1, peerAddr, randomBytes(16), randomBytes(16), randomBytes(16), 16);
+        PairingSessionRecord restored = PairingSessionRecord.createLegacyBonded(
+                randomBytes(16),
+                PairingStrategyId.DIRECT_IPSEC_S3,
+                recordedKind,
+                bond,
+                true,
+                0,
+                new byte[8],
+                "Apple Watch",
+                "18U80",
+                "Watch5,4",
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                null);
+        List<Integer> openedServices = new ArrayList<>();
+        AtomicInteger terminusFramesSent = new AtomicInteger();
+        BlockingQueue<HciTransport.Packet> inbound = new LinkedBlockingQueue<>();
+        StringBuilder logs = new StringBuilder();
+        try (BluetoothLocalIdentity localId = BluetoothLocalIdentity.create(LOCAL_ADDR.clone(), randomBytes(16))) {
+            assertEquals(PairingSessionRecord.DurableState.SMP_BONDED_RAW, restored.state());
+            assertFalse(restored.addressesConfirmed());
+            HciTransport transport = new HciTransport() {
+                @Override public int connectionHandle() { return handle; }
+                @Override public int peerAddressType() { return 1; }
+                @Override public byte[] peerAddress() { return peerAddr.clone(); }
+                @Override public BluetoothLocalIdentity localIdentity() { return localId; }
+                @Override public void checkStop() {}
+                @Override public void sendL2cap(int cid, byte[] payload, String label) {
+                    if (cid == terminusRemoteCid || (label != null && label.contains("TERMINUS"))) {
+                        terminusFramesSent.incrementAndGet();
+                    }
+                    if (cid != BridgeCoreCodecs.BT_CL_SIGNALING_CID) {
+                        return;
+                    }
+                    BridgeCoreCodecs.BtClFrame frame = BridgeCoreCodecs.parseBtCl(11, 0x1533L, payload);
+                    if (frame.opcode() == BridgeCoreCodecs.BT_CL_VERSION_INFO) {
+                        enqueueAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID, new byte[]{
+                                (byte) BridgeCoreCodecs.BT_CL_VERSION_INFO, 0x05,
+                                0x0B, 0x33, 0x15, 0x00, 0x00
+                        });
+                    } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_REMOTE_SERVICES) {
+                        enqueueAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID,
+                                BridgeCoreCodecs.buildBtClCommonServicesPdu(11, 0x1533L, List.of(
+                                        BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID,
+                                        BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID)));
+                    } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_CREATE_CHANNEL) {
+                        BridgeCoreCodecs.BtClCreateChannel cc = BridgeCoreCodecs.parseBtClCreateChannel(frame);
+                        openedServices.add(cc.serviceId());
+                        int rspCid = cc.serviceId() == BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID
+                                ? terminusRemoteCid : idsRemoteCid;
+                        enqueueAcl(BridgeCoreCodecs.BT_CL_SIGNALING_CID,
+                                BridgeCoreCodecs.buildBtClAcceptChannelPdu(11, 0x1533L, 0, cc.serviceId(), rspCid));
+                        if (cc.serviceId() == BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID) {
+                            byte[] hello = VirtualWatchPeer.buildMinimalWatchOsHello("7.6.2", "18U80", "Watch5,4");
+                            byte[] idsPacket = BridgeCoreCodecs.encodeIdsBtLinkPacket(hello);
+                            enqueueAcl(cc.requesterLocalCid(),
+                                    BridgeCoreCodecs.encodeErtmInformationFrame(
+                                            cc.requesterLocalCid(), 0, 0, idsPacket, false));
+                            inbound.offer(new Packet(PacketKind.EVENT, new byte[]{
+                                    0x05, 0x04, 0x00,
+                                    (byte) (handle & 0xFF), (byte) ((handle >>> 8) & 0xFF),
+                                    0x13
+                            }));
+                        }
+                    }
+                }
+                private void enqueueAcl(int cid, byte[] payload) {
+                    for (byte[] frag : BridgeCoreCodecs.buildLeAclL2capFragments(handle, cid, payload, 251)) {
+                        inbound.offer(new Packet(PacketKind.ACL, frag));
+                    }
+                }
+                @Override public Packet nextPacket(long deadlineMs) throws Exception {
+                    long rem = deadlineMs - BridgeClock.elapsedRealtime();
+                    if (rem <= 0L) {
+                        throw new TimeoutException("elapsed");
+                    }
+                    Packet pkt = inbound.poll(rem, TimeUnit.MILLISECONDS);
+                    if (pkt == null) {
+                        throw new TimeoutException("timed out");
+                    }
+                    return pkt;
+                }
+                @Override public void startLeEncryption(byte[] rand, int ediv, byte[] ltk) {}
+                @Override public AutoCloseable openAttClientScope() { return () -> {}; }
+                @Override public byte[] handlePeerAttRequest(byte[] request) { return null; }
+                @Override public void log(String message) { logs.append(message).append('\n'); }
+            };
+            try (L2capChannelMux mux = new L2capChannelMux(transport);
+                 StrategySessionContext ctx = createStubStrategyContext(
+                         PairingStrategyId.DIRECT_IPSEC_S3, transport, mux, logs)) {
+                ReconnectOutcome outcome = LegacyReconnectSupport.reconnect(ctx, restored);
+                return new IncompleteS3ReconnectResult(
+                        outcome, List.copyOf(openedServices), terminusFramesSent.get(), logs.toString());
+            }
+        } finally {
+            restored.destroy();
+            Arrays.fill(bond, (byte) 0);
+        }
+    }
+
+    private static StrategySessionContext createStubStrategyContext(
+            PairingStrategyId strategyId, HciTransport transport, L2capChannelMux mux, StringBuilder logs) {
+        PersistencePort persistence = new PersistencePort() {
+            @Override public void persistBondSecretOrFail(byte[] bondSecretRecord) {}
+            @Override public void persistPairingSessionOrFail(PairingSessionRecord record) {}
+            @Override public void persistAndReplaceActivePairingSession(PairingSessionRecord replacement) {}
+        };
+        UiPromptPort ui = new UiPromptPort() {
+            @Override public char[] awaitSixDigitPin(long timeoutMs) {
+                throw new UnsupportedOperationException("unexpected PIN prompt");
+            }
+            @Override public void log(String message) {
+                logs.append(message).append('\n');
+            }
+        };
+        return new StrategySessionContext(
+                strategyId,
+                transport,
+                mux,
+                persistence,
+                ui,
+                new SessionConfig(StrategyPolicy.PRODUCTION_DEFAULT, false, false, null),
+                new SecureRandom(),
+                null,
+                "Watch5,4",
+                "18U80",
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                UUID.randomUUID().toString(),
+                1_000L,
+                1_000L,
+                1_000L,
+                1_000L,
+                1_000L).withTimings(0L, 0L, 0L, 1_000L);
+    }
+
     private static byte[] createLocalIdentityBytes() {
         byte[] irk = randomBytes(16);
         try (BluetoothLocalIdentity id = BluetoothLocalIdentity.create(LOCAL_ADDR, irk)) {
@@ -1227,6 +1598,7 @@ public final class PairingStrategyContractTest {
         final HalTransportSession session;
         final AtomicReference<byte[]> lastPairingSessionRecordBytes = new AtomicReference<>();
         final StringBuilder capturedLogs = new StringBuilder();
+        volatile java.util.function.Consumer<String> onLogLine;
 
         SessionHarness(
                 VirtualWatchPeer peer,
@@ -1250,6 +1622,10 @@ public final class PairingStrategyContractTest {
             System.setOut(new PrintStream(new LineDispatchOutputStream(line -> {
                 synchronized (capturedLogs) {
                     capturedLogs.append(line).append('\n');
+                }
+                java.util.function.Consumer<String> listener = onLogLine;
+                if (listener != null) {
+                    listener.accept(line);
                 }
                 if (line.startsWith(ProtocolHost.BOND_SECRET_PREFIX)) {
                     bondStoreResults.offer(acceptBondStore);

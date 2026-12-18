@@ -4,6 +4,8 @@ import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.digests.SHA512Digest;
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.macs.HMac;
+import org.bouncycastle.crypto.modes.AEADCipher;
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305;
 import org.bouncycastle.crypto.modes.GCMBlockCipher;
 import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
@@ -12,9 +14,11 @@ import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 
 /**
- * First ordinary Child-SA KEYMAT and Apple AES-GCM-IIV ESP transport.
+ * First ordinary Child-SA KEYMAT and Apple AES-GCM-IIV / ChaCha20-Poly1305-IIV ESP transport.
  */
 final class OrdinaryChildSaCrypto {
+    static final int ENCR_AES_GCM_16_IIV = 30;
+    static final int ENCR_CHACHA20_POLY1305_IIV = 31;
     static final int ESP_PROTOCOL_NUMBER = 50;
     static final int CHILD_SPI_LENGTH = 4;
     static final int AES_KEY_LENGTH = 32;
@@ -34,10 +38,33 @@ final class OrdinaryChildSaCrypto {
     private OrdinaryChildSaCrypto() {
     }
 
+    static void validateEncryptionId(
+            int encryptionId) {
+        if (encryptionId != ENCR_AES_GCM_16_IIV
+                && encryptionId != ENCR_CHACHA20_POLY1305_IIV) {
+            throw new IllegalArgumentException(
+                    "Unsupported Child-SA encryption transform: "
+                            + encryptionId);
+        }
+    }
+
     static ChildSaKeys derive(
             IkeV2SessionCrypto.IkeSaKeys ikeKeys,
             byte[] initiatorChildSpi,
             byte[] responderChildSpi) {
+        return derive(
+                ikeKeys,
+                initiatorChildSpi,
+                responderChildSpi,
+                ENCR_AES_GCM_16_IIV);
+    }
+
+    static ChildSaKeys derive(
+            IkeV2SessionCrypto.IkeSaKeys ikeKeys,
+            byte[] initiatorChildSpi,
+            byte[] responderChildSpi,
+            int encryptionId) {
+        validateEncryptionId(encryptionId);
         if (ikeKeys == null) {
             throw new IllegalArgumentException(
                     "IKE key schedule is required");
@@ -75,7 +102,8 @@ final class OrdinaryChildSaCrypto {
                     Arrays.copyOfRange(
                             keymat,
                             DIRECTION_KEY_MATERIAL_LENGTH,
-                            KEYMAT_LENGTH));
+                            KEYMAT_LENGTH),
+                    encryptionId);
         } finally {
             wipe(seed);
             wipe(keymat);
@@ -114,11 +142,13 @@ final class OrdinaryChildSaCrypto {
     }
 
     private static byte[] encryptEsp(
+            int encryptionId,
             byte[] spi,
             byte[] keyMaterial,
             long sequence,
             byte[] upperLayerPayload,
             int nextHeader) {
+        validateEncryptionId(encryptionId);
         requireLength(
                 "outbound ESP SPI",
                 spi,
@@ -179,8 +209,9 @@ final class OrdinaryChildSaCrypto {
         byte[] ciphertextAndTag = null;
         try {
             ciphertextAndTag =
-                    aesGcm(
+                    aead(
                             true,
+                            encryptionId,
                             keyMaterial,
                             nonce,
                             aad,
@@ -211,9 +242,11 @@ final class OrdinaryChildSaCrypto {
     }
 
     private static DecryptedEsp decryptEsp(
+            int encryptionId,
             byte[] expectedSpi,
             byte[] keyMaterial,
             byte[] packet) {
+        validateEncryptionId(encryptionId);
         requireLength(
                 "inbound ESP SPI",
                 expectedSpi,
@@ -259,8 +292,9 @@ final class OrdinaryChildSaCrypto {
         byte[] plaintext = null;
         try {
             plaintext =
-                    aesGcm(
+                    aead(
                             false,
+                            encryptionId,
                             keyMaterial,
                             nonce,
                             aad,
@@ -313,31 +347,36 @@ final class OrdinaryChildSaCrypto {
         return nonce;
     }
 
-    private static byte[] aesGcm(
+    private static byte[] aead(
             boolean encrypt,
+            int encryptionId,
             byte[] keyMaterial,
             byte[] nonce,
             byte[] aad,
             byte[] input) {
+        validateEncryptionId(encryptionId);
         byte[] key =
                 Arrays.copyOf(
                         keyMaterial,
                         AES_KEY_LENGTH);
-        GCMBlockCipher cipher =
-                new GCMBlockCipher(
-                        AESEngine.newInstance());
-        cipher.init(
-                encrypt,
-                new AEADParameters(
-                        new KeyParameter(key),
-                        GCM_TAG_LENGTH * 8,
-                        nonce,
-                        aad));
-        byte[] output =
-                new byte[
-                        cipher.getOutputSize(
-                                input.length)];
+        AEADCipher cipher =
+                encryptionId == ENCR_CHACHA20_POLY1305_IIV
+                        ? new ChaCha20Poly1305()
+                        : new GCMBlockCipher(
+                                AESEngine.newInstance());
+        byte[] output = null;
         try {
+            cipher.init(
+                    encrypt,
+                    new AEADParameters(
+                            new KeyParameter(key),
+                            GCM_TAG_LENGTH * 8,
+                            nonce,
+                            aad));
+            output =
+                    new byte[
+                            cipher.getOutputSize(
+                                    input.length)];
             int length =
                     cipher.processBytes(
                             input,
@@ -349,20 +388,23 @@ final class OrdinaryChildSaCrypto {
                     output,
                     length);
             if (length == output.length) {
-                return output;
+                byte[] result = output;
+                output = null;
+                return result;
             }
-            byte[] exact =
-                    Arrays.copyOf(
-                            output,
-                            length);
-            wipe(output);
-            return exact;
+            return Arrays.copyOf(
+                    output,
+                    length);
         } catch (InvalidCipherTextException error) {
-            wipe(output);
+            String label =
+                    encryptionId == ENCR_CHACHA20_POLY1305_IIV
+                            ? "ESP ChaCha20-Poly1305 authentication failed"
+                            : "ESP AES-GCM authentication failed";
             throw new IllegalArgumentException(
-                    "ESP AES-GCM authentication failed",
+                    label,
                     error);
         } finally {
+            wipe(output);
             wipe(key);
         }
     }
@@ -511,6 +553,7 @@ final class OrdinaryChildSaCrypto {
         final byte[] responderChildSpi;
         final byte[] initiatorToResponderKeyMaterial;
         final byte[] responderToInitiatorKeyMaterial;
+        final int encryptionId;
         private boolean destroyed;
 
         ChildSaKeys(
@@ -518,6 +561,21 @@ final class OrdinaryChildSaCrypto {
                 byte[] responderChildSpi,
                 byte[] initiatorToResponderKeyMaterial,
                 byte[] responderToInitiatorKeyMaterial) {
+            this(
+                    initiatorChildSpi,
+                    responderChildSpi,
+                    initiatorToResponderKeyMaterial,
+                    responderToInitiatorKeyMaterial,
+                    ENCR_AES_GCM_16_IIV);
+        }
+
+        ChildSaKeys(
+                byte[] initiatorChildSpi,
+                byte[] responderChildSpi,
+                byte[] initiatorToResponderKeyMaterial,
+                byte[] responderToInitiatorKeyMaterial,
+                int encryptionId) {
+            validateEncryptionId(encryptionId);
             this.initiatorChildSpi =
                     initiatorChildSpi.clone();
             this.responderChildSpi =
@@ -526,6 +584,7 @@ final class OrdinaryChildSaCrypto {
                     initiatorToResponderKeyMaterial.clone();
             this.responderToInitiatorKeyMaterial =
                     responderToInitiatorKeyMaterial.clone();
+            this.encryptionId = encryptionId;
         }
 
         EspSession newSession(
@@ -537,7 +596,8 @@ final class OrdinaryChildSaCrypto {
                         responderChildSpi,
                         initiatorToResponderKeyMaterial,
                         initiatorChildSpi,
-                        responderToInitiatorKeyMaterial);
+                        responderToInitiatorKeyMaterial,
+                        encryptionId);
             }
             if (localRole
                     == NrLinkBluetoothPrelude.LocalRole.RESPONDER) {
@@ -545,7 +605,8 @@ final class OrdinaryChildSaCrypto {
                         initiatorChildSpi,
                         responderToInitiatorKeyMaterial,
                         responderChildSpi,
-                        initiatorToResponderKeyMaterial);
+                        initiatorToResponderKeyMaterial,
+                        encryptionId);
             }
             throw new IllegalArgumentException(
                     "Local IKE role is required");
@@ -571,6 +632,7 @@ final class OrdinaryChildSaCrypto {
     }
 
     static final class EspSession {
+        final int encryptionId;
         private final byte[] outboundSpi;
         private final byte[] outboundKeyMaterial;
         private final byte[] inboundSpi;
@@ -591,6 +653,22 @@ final class OrdinaryChildSaCrypto {
                 byte[] outboundKeyMaterial,
                 byte[] inboundSpi,
                 byte[] inboundKeyMaterial) {
+            this(
+                    outboundSpi,
+                    outboundKeyMaterial,
+                    inboundSpi,
+                    inboundKeyMaterial,
+                    ENCR_AES_GCM_16_IIV);
+        }
+
+        EspSession(
+                byte[] outboundSpi,
+                byte[] outboundKeyMaterial,
+                byte[] inboundSpi,
+                byte[] inboundKeyMaterial,
+                int encryptionId) {
+            validateEncryptionId(encryptionId);
+            this.encryptionId = encryptionId;
             this.outboundSpi = outboundSpi.clone();
             this.outboundKeyMaterial =
                     outboundKeyMaterial.clone();
@@ -615,6 +693,7 @@ final class OrdinaryChildSaCrypto {
                     nextSequence(
                             trafficClassIndex);
             return encryptEsp(
+                    encryptionId,
                     outboundSpi,
                     outboundKeyMaterial,
                     sequence,
@@ -641,6 +720,7 @@ final class OrdinaryChildSaCrypto {
             window.requireAcceptable(sequence);
             DecryptedEsp decrypted =
                     decryptEsp(
+                            encryptionId,
                             inboundSpi,
                             inboundKeyMaterial,
                             packet);

@@ -68,6 +68,47 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
     }
 
     @Test
+    public void companionProfileResolvesLegacyS3Pre8AndStandardByBuildAndObservedMaximum() {
+        List<PairingSessionRecord> records = new ArrayList<>();
+        try {
+            HalTransportSession build18 = newSession(false);
+            build18.activePairingSessionRecord = createS3Record(records, "18U80", null);
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, build18.companionProfile());
+
+            HalTransportSession build17 = newSession(false);
+            build17.activePairingSessionRecord = createS3Record(records, "17R575", null);
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, build17.companionProfile());
+
+            HalTransportSession build21 = newSession(false);
+            build21.activePairingSessionRecord = createS3Record(records, "21S651", null);
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, build21.companionProfile());
+
+            HalTransportSession obs15 = newSession(false);
+            obs15.activePairingSessionRecord = createS3Record(records, "21S651", 15);
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, obs15.companionProfile());
+
+            HalTransportSession obs22 = newSession(false);
+            obs22.activePairingSessionRecord = createS3Record(records, "18U80", 22);
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, obs22.companionProfile());
+
+            // pairingVersion=0 in setup metadata must NOT shadow observedPeerMaximum or build.
+            WatchSetupMetadataCodec.ExtendedMetadata zeroVersionMeta =
+                    WatchSetupMetadataCodec.decodeExtendedMetadata(
+                            WatchSetupMetadataCodec.encodeExtendedMetadata(
+                                    0, 6, 18, false, 0x0007_0602L, null));
+            assertEquals(0, zeroVersionMeta.pairingVersion);
+            obs15.activeWatchSetupMetadata = zeroVersionMeta;
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, obs15.companionProfile());
+            obs22.activeWatchSetupMetadata = zeroVersionMeta;
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, obs22.companionProfile());
+            build18.activeWatchSetupMetadata = zeroVersionMeta;
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, build18.companionProfile());
+        } finally {
+            records.forEach(PairingSessionRecord::destroy);
+        }
+    }
+
+    @Test
     public void compatibility21BulletinsDecouplesFromS3WhenPeerMaxIsObserved() {
         List<PairingSessionRecord> records = new ArrayList<>();
         try {

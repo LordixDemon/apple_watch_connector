@@ -83,8 +83,8 @@ void main() {
       final s3 = PairingStrategyInfo.defaults[1];
       expect(s3.slug, 'direct_ipsec_legacy');
       expect(s3.maturity, 'experimental');
-      expect(s3.watchOs, 'watchOS 6-9');
-      expect(s3.watchOsRange, 'watchOS 6-9');
+      expect(s3.watchOs, 'watchOS 6-10');
+      expect(s3.watchOsRange, 'watchOS 6-10');
       expect(s3.isExperimental, isTrue);
       expect(s3.experimental, isTrue);
       expect(s3.defaultEnabled, isFalse);
@@ -118,7 +118,7 @@ void main() {
           'id': 3,
           'slug': 'direct_ipsec_legacy',
           'maturity': 'experimental',
-          'watchOs': 'watchOS 6-9',
+          'watchOs': 'watchOS 6-10',
         });
         expect(full, PairingStrategyInfo.byId(3));
 

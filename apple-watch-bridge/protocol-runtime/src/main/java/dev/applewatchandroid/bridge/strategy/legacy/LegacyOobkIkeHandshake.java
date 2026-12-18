@@ -166,7 +166,7 @@ public final class LegacyOobkIkeHandshake {
             byte[] localPrelude,
             byte[] remotePrelude,
             long windowMs,
-            BridgeCoreCodecs.LegacyTerminusIkeResponder.OobkMaterial oobkMaterial) {
+            BridgeCoreCodecs.LegacyTerminusIkeResponder.OobkMaterial oobkMaterial) throws Exception {
         if (ctx.postSmpWindowMs() <= 0L || windowMs <= 0L) {
             return;
         }
@@ -182,7 +182,12 @@ public final class LegacyOobkIkeHandshake {
                 byte[] l2capPayload;
                 try {
                     l2capPayload = ctx.mux().pollDynamicCidPdu(channel.localCid(), remaining, "terminusLink post-prelude");
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    ctx.transport().checkStop();
+                    if (e instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
                     break;
                 }
                 if (l2capPayload == null) {
@@ -206,29 +211,31 @@ public final class LegacyOobkIkeHandshake {
                             ctx.ui().log("[EXPERIMENTAL LEGACY] TERMINUS POST-PRELUDE SDU: "
                                     + describeRelayHeader(sdu)
                                     + "; secret bytes logged=false.");
+                            boolean wasKeysReady = pipe.pairingKeysReady();
                             BridgeCoreCodecs.LegacyS3Pipe.StepOutcome outcome =
                                     pipe.acceptInboundSdu(sdu, oobkMaterial);
-                            if (outcome != null) {
+                            if (handleLegacyS3Outcome(ctx, channel, ertm, outcome)) {
+                                sentInformation = true;
+                                deadline = BridgeClock.elapsedRealtime() + 6_000L;
+                            }
+                            if (!wasKeysReady && pipe.pairingKeysReady()) {
+                                List<BridgeCoreCodecs.LegacyS3Pipe.StepOutcome> drained =
+                                        pipe.drainDeferredOrdinaryAuth();
+                                int nextIndex = 0;
                                 try {
-                                    ctx.ui().log("[EXPERIMENTAL LEGACY] TERMINUS S3 STEP: "
-                                            + outcome.summary()
-                                            + " [keys=" + outcome.pairingKeysReady()
-                                            + ",D=" + outcome.classDEstablished()
-                                            + ",C=" + outcome.classCEstablished()
-                                            + "]; secret bytes logged=false.");
-                                    if (outcome.relayResponseFrame() != null) {
-                                        byte[] respErtm = ertm.sendInformation(outcome.relayResponseFrame());
-                                        try {
-                                            ctx.mux().sendL2cap(channel.remoteCid(), respErtm,
-                                                    "[EXPERIMENTAL LEGACY] TERMINUS S3 RSP");
+                                    for (; nextIndex < drained.size(); nextIndex++) {
+                                        if (handleLegacyS3Outcome(ctx, channel, ertm, drained.get(nextIndex))) {
                                             sentInformation = true;
                                             deadline = BridgeClock.elapsedRealtime() + 6_000L;
-                                        } finally {
-                                            Arrays.fill(respErtm, (byte) 0);
                                         }
                                     }
                                 } finally {
-                                    outcome.wipeResponse();
+                                    for (int rem = nextIndex; rem < drained.size(); rem++) {
+                                        BridgeCoreCodecs.LegacyS3Pipe.StepOutcome remainingOutcome = drained.get(rem);
+                                        if (remainingOutcome != null) {
+                                            remainingOutcome.wipeResponse();
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -251,12 +258,51 @@ public final class LegacyOobkIkeHandshake {
                                 pipe.detachForNormalLink(ertm, channel.localCid(), channel.remoteCid()));
                         return;
                     }
-                } catch (Exception ignored) {
+                } catch (Exception e) {
+                    ctx.transport().checkStop();
+                    if (e instanceof InterruptedException) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] TERMINUS POST-PRELUDE ERR: "
+                            + e.getClass().getSimpleName() + ": " + e.getMessage()
+                            + "; secret bytes logged=false.");
                     break;
                 } finally {
                     Arrays.fill(l2capPayload, (byte) 0);
                 }
             }
+        }
+    }
+
+    private static boolean handleLegacyS3Outcome(
+            StrategySessionContext ctx,
+            BtClControlPlane.OpenedChannel channel,
+            BridgeCoreCodecs.ErtmLink ertm,
+            BridgeCoreCodecs.LegacyS3Pipe.StepOutcome outcome) throws Exception {
+        if (outcome == null) {
+            return false;
+        }
+        try {
+            ctx.ui().log("[EXPERIMENTAL LEGACY] TERMINUS S3 STEP: "
+                    + outcome.summary()
+                    + " [keys=" + outcome.pairingKeysReady()
+                    + ",D=" + outcome.classDEstablished()
+                    + ",C=" + outcome.classCEstablished()
+                    + "]; secret bytes logged=false.");
+            if (outcome.relayResponseFrame() != null) {
+                byte[] respErtm = ertm.sendInformation(outcome.relayResponseFrame());
+                try {
+                    ctx.mux().sendL2cap(channel.remoteCid(), respErtm,
+                            "[EXPERIMENTAL LEGACY] TERMINUS S3 RSP");
+                    return true;
+                } finally {
+                    Arrays.fill(respErtm, (byte) 0);
+                }
+            }
+            return false;
+        } finally {
+            outcome.wipeResponse();
         }
     }
 

@@ -59,7 +59,16 @@ final class LegacyS3PipeSession implements AutoCloseable {
     private final OrdinaryIkeAuth.ResponderProfile responderProfile;
     private final NetworkRelayPacketCodec.StreamDecoder relayDecoder;
 
-    private final Map<Long, LegacyTerminusIkeCodec.ResponderSession> sessionsBySpi = new LinkedHashMap<>();
+    private record DeferredOrdinaryAuth(
+            long spiKey,
+            LegacyTerminusIkeCodec.DecryptedPacket packet) {}
+
+    private static final int MAX_ORDINARY_SESSIONS_BY_SPI = 16;
+    private static final int MAX_DEFERRED_ORDINARY_AUTH = 4;
+    private static final int MAX_UNKNOWN_NOTIFY_LOGS = 16;
+
+    private final LinkedHashMap<Long, LegacyTerminusIkeCodec.ResponderSession> sessionsBySpi = new LinkedHashMap<>();
+    private final LinkedHashMap<Long, LegacyTerminusIkeCodec.DecryptedPacket> deferredOrdinaryAuthBySpi = new LinkedHashMap<>();
     private long pairingSpiKey = Long.MIN_VALUE;
     private LegacyTerminusIkeCodec.ResponderSession pairingSession;
     private OrdinaryIkeAuth.PeerMaterial peerMaterial;
@@ -86,6 +95,8 @@ final class LegacyS3PipeSession implements AutoCloseable {
     private OrdinaryChildSaCrypto.ChildSaKeys classCKeys;
     private OrdinaryChildSaCrypto.EspSession classDEsp;
     private OrdinaryChildSaCrypto.EspSession classCEsp;
+    private int classDEspEncryptionId = OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV;
+    private int classCEspEncryptionId = OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV;
     private final boolean skipPairingSa;
     private boolean handoffTaken;
     private boolean closed;
@@ -196,23 +207,74 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 responderProfile);
     }
 
-    boolean pairingKeysReady() {
+    synchronized boolean pairingKeysReady() {
         return peerMaterial != null;
     }
 
-    boolean classDEstablished() {
+    synchronized boolean classDEstablished() {
         return classDEsp != null;
     }
 
-    boolean classCEstablished() {
+    synchronized boolean classCEstablished() {
         return classCEsp != null;
     }
 
-    StepOutcome acceptInboundSdu(byte[] relaySdu, LegacyTerminusPskAuth.Material authMaterial) {
+    synchronized StepOutcome acceptInboundSdu(byte[] relaySdu, LegacyTerminusPskAuth.Material authMaterial) {
         return acceptInboundSdu(relaySdu, authMaterial, null, null);
     }
 
-    StepOutcome acceptPostHandoffIke(
+    synchronized List<StepOutcome> drainDeferredOrdinaryAuth() {
+        return drainDeferredOrdinaryAuth(null, null);
+    }
+
+    synchronized List<StepOutcome> drainDeferredOrdinaryAuth(
+            OrdinaryClassDSession liveClassD,
+            OrdinaryClassDSession liveClassC) {
+        if (closed) {
+            throw new IllegalStateException("LegacyS3PipeSession is closed");
+        }
+        if (peerMaterial == null || deferredOrdinaryAuthBySpi.isEmpty()) {
+            return List.of();
+        }
+        List<DeferredOrdinaryAuth> pending = new ArrayList<>(deferredOrdinaryAuthBySpi.size());
+        for (Map.Entry<Long, LegacyTerminusIkeCodec.DecryptedPacket> entry : deferredOrdinaryAuthBySpi.entrySet()) {
+            pending.add(new DeferredOrdinaryAuth(entry.getKey(), entry.getValue()));
+        }
+        List<StepOutcome> outcomes = new ArrayList<>(pending.size());
+        deferredOrdinaryAuthBySpi.clear();
+        try {
+            for (DeferredOrdinaryAuth item : pending) {
+                LegacyTerminusIkeCodec.ResponderSession session = sessionsBySpi.get(item.spiKey());
+                if (session == null || item.packet() == null) {
+                    continue;
+                }
+                try {
+                    StepOutcome outcome = processDecryptedOrdinaryAuth(
+                            item.spiKey(), session, item.packet(), liveClassD, liveClassC);
+                    if (outcome != null) {
+                        outcomes.add(outcome);
+                    }
+                } catch (IllegalArgumentException e) {
+                    outcomes.add(new StepOutcome(
+                            "ORDINARY IKE_AUTH rejected: " + e.getMessage(),
+                            null, null,
+                            peerMaterial != null, classDEsp != null, classCEsp != null));
+                }
+            }
+            return outcomes;
+        } catch (Throwable t) {
+            for (StepOutcome outcome : outcomes) {
+                outcome.wipeResponse();
+            }
+            throw t;
+        } finally {
+            for (DeferredOrdinaryAuth item : pending) {
+                wipeNullable(item.packet());
+            }
+        }
+    }
+
+    synchronized StepOutcome acceptPostHandoffIke(
             byte[] ikePacket,
             OrdinaryClassDSession liveClassD,
             OrdinaryClassDSession liveClassC) {
@@ -270,10 +332,29 @@ final class LegacyS3PipeSession implements AutoCloseable {
             LegacyTerminusIkeCodec.ResponderSession session =
                     LegacyTerminusIkeCodec.respondToSaInit(random, relaySdu);
             boolean replacingPairing = (pairingSession != null && spiKey == pairingSpiKey);
+            while (!sessionsBySpi.containsKey(spiKey) && sessionsBySpi.size() >= MAX_ORDINARY_SESSIONS_BY_SPI) {
+                var eldest = sessionsBySpi.entrySet().iterator();
+                boolean evicted = false;
+                while (eldest.hasNext()) {
+                    Map.Entry<Long, LegacyTerminusIkeCodec.ResponderSession> candidate = eldest.next();
+                    if (candidate.getValue() == pairingSession) {
+                        continue;
+                    }
+                    wipeNullable(deferredOrdinaryAuthBySpi.remove(candidate.getKey()));
+                    candidate.getValue().close();
+                    eldest.remove();
+                    evicted = true;
+                    break;
+                }
+                if (!evicted) {
+                    break;
+                }
+            }
             LegacyTerminusIkeCodec.ResponderSession old = sessionsBySpi.put(spiKey, session);
             if (old != null) {
                 old.close();
             }
+            wipeNullable(deferredOrdinaryAuthBySpi.remove(spiKey));
             boolean isPairing = !skipPairingSa && (pairingSession == null || replacingPairing);
             if (isPairing) {
                 pairingSession = session;
@@ -311,7 +392,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
         if (session == pairingSession) {
             return handlePairingProtectedSdu(session, relaySdu, authMaterial);
         }
-        return handleOrdinaryProtectedSdu(session, relaySdu, liveClassD, liveClassC);
+        return handleOrdinaryProtectedSdu(spiKey, session, relaySdu, liveClassD, liveClassC);
     }
 
     private StepOutcome handlePairingProtectedSdu(
@@ -375,70 +456,116 @@ final class LegacyS3PipeSession implements AutoCloseable {
         }
     }
 
+    private void bufferDeferredOrdinaryAuth(long spiKey, LegacyTerminusIkeCodec.DecryptedPacket packet) {
+        wipeNullable(deferredOrdinaryAuthBySpi.remove(spiKey));
+        while (deferredOrdinaryAuthBySpi.size() >= MAX_DEFERRED_ORDINARY_AUTH) {
+            var eldest = deferredOrdinaryAuthBySpi.entrySet().iterator();
+            if (!eldest.hasNext()) {
+                break;
+            }
+            wipeNullable(eldest.next().getValue());
+            eldest.remove();
+        }
+        deferredOrdinaryAuthBySpi.put(spiKey, packet);
+    }
+
+    private StepOutcome processDecryptedOrdinaryAuth(
+            long spiKey,
+            LegacyTerminusIkeCodec.ResponderSession session,
+            LegacyTerminusIkeCodec.DecryptedPacket dec,
+            OrdinaryClassDSession liveClassD,
+            OrdinaryClassDSession liveClassC) {
+        if (OrdinaryIkeAuth.isClassARequest(dec.firstInnerPayload(), dec.plaintext())) {
+            return new StepOutcome(
+                    "ORDINARY IKE_AUTH ignoring optional ClassA session",
+                    null, null, true, classDEsp != null, classCEsp != null);
+        }
+        try {
+            OrdinaryIkeAuth.DataClass dataClass =
+                    OrdinaryIkeAuth.detectRequestedDataClass(dec.firstInnerPayload(), dec.plaintext());
+            if (dataClass == null) {
+                return new StepOutcome(
+                        "ORDINARY IKE_AUTH unknown IDr service class",
+                        null, null, true, classDEsp != null, classCEsp != null);
+            }
+            IkeV2SessionCrypto.IkeSaKeys keys = session.toIkeSaKeys();
+            byte[] initSaInit = session.initiatorSaInitRaw();
+            byte[] respSaInit = session.responderSaInitRaw();
+            OrdinaryIkeAuth.ResponderResult result = null;
+            try {
+                result = OrdinaryIkeAuth.authenticateDecryptedLegacyS3Request(
+                        dataClass, random, localMaterial, peerMaterial, responderProfile,
+                        initSaInit, respSaInit, keys,
+                        dec.firstInnerPayload(), dec.plaintext());
+                installChildSa(
+                        spiKey,
+                        dataClass, session, result.initiatorChildSpi, result.responderChildSpi,
+                        result.espEncryptionId);
+                OrdinaryClassDSession targetLive =
+                        dataClass == OrdinaryIkeAuth.DataClass.CLASS_D ? liveClassD : liveClassC;
+                if (targetLive != null) {
+                    targetLive.replaceLegacyS3Sa(
+                            session.toIkeSaKeys(),
+                            result.initiatorChildSpi,
+                            result.responderChildSpi,
+                            result.espEncryptionId);
+                }
+                byte[] respFrame = session.encryptProtectedResponderRelaySdu(
+                        random, 35, dec.msgId(), IkeV2Codec.PAYLOAD_NOTIFY, result.plaintext);
+                return new StepOutcome(
+                        "ORDINARY_IKE_AUTH PASS class=" + dataClass
+                                + " encr=" + result.espEncryptionId
+                                + " rspBytes=" + respFrame.length
+                                + (targetLive != null ? " replacedLiveSa=true" : ""),
+                        null,
+                        respFrame,
+                        true,
+                        classDEsp != null,
+                        classCEsp != null);
+            } finally {
+                if (result != null) {
+                    result.destroy();
+                }
+                keys.destroy();
+                Arrays.fill(initSaInit, (byte) 0);
+                Arrays.fill(respSaInit, (byte) 0);
+            }
+        } catch (IllegalArgumentException e) {
+            return new StepOutcome(
+                    "ORDINARY IKE_AUTH rejected: " + e.getMessage(),
+                    null, null,
+                    peerMaterial != null, classDEsp != null, classCEsp != null);
+        }
+    }
+
     private StepOutcome handleOrdinaryProtectedSdu(
+            long spiKey,
             LegacyTerminusIkeCodec.ResponderSession session,
             byte[] relaySdu,
             OrdinaryClassDSession liveClassD,
             OrdinaryClassDSession liveClassC) {
-        LegacyTerminusIkeCodec.DecryptedPacket dec = session.decryptProtectedInitiatorPacket(relaySdu);
-        if (dec == null) {
-            return null;
-        }
+        LegacyTerminusIkeCodec.DecryptedPacket dec = null;
         try {
+            dec = session.decryptProtectedInitiatorPacket(relaySdu);
+            if (dec == null) {
+                return null;
+            }
             if (dec.exchange() == 35 && (dec.flags() & 0x08) != 0) {
                 if (peerMaterial == null) {
+                    if (dec.msgId() == 1) {
+                        bufferDeferredOrdinaryAuth(spiKey, dec);
+                        dec = null;
+                        return new StepOutcome(
+                                "ORDINARY IKE_AUTH deferred (awaiting pairing keys)",
+                                null, null, false, classDEsp != null, classCEsp != null);
+                    }
                     return new StepOutcome(
-                            "ORDINARY IKE_AUTH deferred (peer pairing notifies not yet received)",
+                            "ORDINARY IKE_AUTH rejected: unexpected msgId=" + dec.msgId() + " (awaiting pairing keys)",
                             null, null, false, classDEsp != null, classCEsp != null);
                 }
-                OrdinaryIkeAuth.DataClass dataClass =
-                        OrdinaryIkeAuth.detectRequestedDataClass(dec.firstInnerPayload(), dec.plaintext());
-                if (dataClass == null) {
-                    return new StepOutcome(
-                            "ORDINARY IKE_AUTH unknown IDr service class",
-                            null, null, true, classDEsp != null, classCEsp != null);
-                }
-                IkeV2SessionCrypto.IkeSaKeys keys = session.toIkeSaKeys();
-                byte[] initSaInit = session.initiatorSaInitRaw();
-                byte[] respSaInit = session.responderSaInitRaw();
-                OrdinaryIkeAuth.ResponderResult result = null;
-                try {
-                    result = OrdinaryIkeAuth.authenticateDecryptedLegacyS3Request(
-                            dataClass, random, localMaterial, peerMaterial, responderProfile,
-                            initSaInit, respSaInit, keys,
-                            dec.firstInnerPayload(), dec.plaintext());
-                    installChildSa(
-                            LegacyTerminusIkeCodec.extractInitiatorSpiKey(relaySdu),
-                            dataClass, session, result.initiatorChildSpi, result.responderChildSpi);
-                    OrdinaryClassDSession targetLive =
-                            dataClass == OrdinaryIkeAuth.DataClass.CLASS_D ? liveClassD : liveClassC;
-                    if (targetLive != null) {
-                        targetLive.replaceLegacyS3Sa(
-                                session.toIkeSaKeys(),
-                                result.initiatorChildSpi,
-                                result.responderChildSpi);
-                    }
-                    byte[] respFrame = session.encryptProtectedResponderRelaySdu(
-                            random, 35, dec.msgId(), IkeV2Codec.PAYLOAD_NOTIFY, result.plaintext);
-                    return new StepOutcome(
-                            "ORDINARY_IKE_AUTH PASS class=" + dataClass + " rspBytes=" + respFrame.length
-                                    + (targetLive != null ? " replacedLiveSa=true" : ""),
-                            null,
-                            respFrame,
-                            true,
-                            classDEsp != null,
-                            classCEsp != null);
-                } finally {
-                    if (result != null) {
-                        result.destroy();
-                    }
-                    keys.destroy();
-                    Arrays.fill(initSaInit, (byte) 0);
-                    Arrays.fill(respSaInit, (byte) 0);
-                }
+                return processDecryptedOrdinaryAuth(spiKey, session, dec, liveClassD, liveClassC);
             }
             if (dec.exchange() == 37 && (dec.flags() & 0x08) != 0) {
-                long spiKey = LegacyTerminusIkeCodec.extractInitiatorSpiKey(relaySdu);
                 if (spiKey == classDSpiKey) {
                     classDNextRemoteMsgId = Math.max(classDNextRemoteMsgId, dec.msgId() + 1);
                 } else if (spiKey == classCSpiKey) {
@@ -467,7 +594,9 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     null, null,
                     peerMaterial != null, classDEsp != null, classCEsp != null);
         } finally {
-            dec.wipe();
+            if (dec != null) {
+                dec.wipe();
+            }
         }
     }
 
@@ -623,14 +752,19 @@ final class LegacyS3PipeSession implements AutoCloseable {
             OrdinaryIkeAuth.DataClass dataClass,
             LegacyTerminusIkeCodec.ResponderSession ikeSession,
             byte[] initiatorChildSpi,
-            byte[] responderChildSpi) {
+            byte[] responderChildSpi,
+            int espEncryptionId) {
         IkeV2SessionCrypto.IkeSaKeys ikeKeysSnapshot = ikeSession.toIkeSaKeys();
         OrdinaryChildSaCrypto.ChildSaKeys derived =
-                OrdinaryChildSaCrypto.derive(ikeKeysSnapshot, initiatorChildSpi, responderChildSpi);
+                OrdinaryChildSaCrypto.derive(
+                        ikeKeysSnapshot, initiatorChildSpi, responderChildSpi, espEncryptionId);
         OrdinaryChildSaCrypto.EspSession esp = derived.newSession(NrLinkBluetoothPrelude.LocalRole.RESPONDER);
         if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_D) {
             if (classDKeys != null) {
                 classDKeys.destroy();
+            }
+            if (classDEsp != null) {
+                classDEsp.destroy();
             }
             if (classDIkeKeys != null) {
                 classDIkeKeys.destroy();
@@ -639,6 +773,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
             wipeNullable(classDRespSpi);
             classDKeys = derived;
             classDEsp = esp;
+            classDEspEncryptionId = espEncryptionId;
             classDSpiKey = spiKey;
             classDIkeKeys = ikeKeysSnapshot;
             classDInitSpi = initiatorChildSpi.clone();
@@ -647,6 +782,9 @@ final class LegacyS3PipeSession implements AutoCloseable {
             if (classCKeys != null) {
                 classCKeys.destroy();
             }
+            if (classCEsp != null) {
+                classCEsp.destroy();
+            }
             if (classCIkeKeys != null) {
                 classCIkeKeys.destroy();
             }
@@ -654,6 +792,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
             wipeNullable(classCRespSpi);
             classCKeys = derived;
             classCEsp = esp;
+            classCEspEncryptionId = espEncryptionId;
             classCSpiKey = spiKey;
             classCIkeKeys = ikeKeysSnapshot;
             classCInitSpi = initiatorChildSpi.clone();
@@ -665,9 +804,14 @@ final class LegacyS3PipeSession implements AutoCloseable {
         byte[] idPayload = null;
         byte[] classD64 = null;
         byte[] classC64 = null;
+        byte[] parsedRemotePrelude = null;
+        boolean hasClassA = false;
+        List<String> unknownNotifies = new ArrayList<>();
+        int unknownOverflowCount = 0;
         int ver = -1;
-        String name = null;
-        String build = null;
+        String parsedDeviceName = null;
+        String parsedBuildVersion = null;
+        String parsedIdsDeviceId = null;
         int be3d = -1;
         int wifi = -1;
         int preludeLen = -1;
@@ -676,36 +820,65 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 int t = item.type();
                 byte[] d = item.data();
                 switch (t) {
-                    case LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS -> classD64 = d.clone();
-                    case LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_C_KEYS -> classC64 = d.clone();
-                    case LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY -> idPayload = d.clone();
+                    case LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS -> {
+                        wipeNullable(classD64);
+                        classD64 = d.clone();
+                    }
+                    case LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_C_KEYS -> {
+                        wipeNullable(classC64);
+                        classC64 = d.clone();
+                    }
+                    case LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS -> {
+                        if (d.length == AppleNetworkRelayPairingMaterial.RAW_KEY_LENGTH * 2) {
+                            hasClassA = true;
+                        } else if (unknownNotifies.size() < MAX_UNKNOWN_NOTIFY_LOGS) {
+                            unknownNotifies.add("0x" + String.format(Locale.ROOT, "%04X(%d)", t, d.length));
+                        } else {
+                            unknownOverflowCount++;
+                        }
+                    }
+                    case LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY -> {
+                        if (d.length != AppleNetworkRelayPairingMaterial.IDENTITY_PAYLOAD_LENGTH) {
+                            throw new IllegalArgumentException("Legacy pairing notify 0xC4AF must be 48 bytes");
+                        }
+                        wipeNullable(idPayload);
+                        idPayload = d.clone();
+                    }
                     case ApplePairingNotifyPayloads.TERMINUS_VERSION -> {
                         if (d.length >= 2) {
                             ver = ((d[0] & 0xff) << 8) | (d[1] & 0xff);
                         }
                     }
-                    case ApplePairingNotifyPayloads.DEVICE_NAME -> name = new String(d, StandardCharsets.UTF_8);
-                    case ApplePairingNotifyPayloads.BUILD_VERSION -> build = new String(d, StandardCharsets.UTF_8);
-                    case ApplePairingNotifyPayloads.IDS_DEVICE_ID -> watchIdsDeviceId = new String(d, StandardCharsets.UTF_8);
+                    case ApplePairingNotifyPayloads.DEVICE_NAME ->
+                            parsedDeviceName = new String(d, StandardCharsets.UTF_8);
+                    case ApplePairingNotifyPayloads.BUILD_VERSION ->
+                            parsedBuildVersion = new String(d, StandardCharsets.UTF_8);
+                    case ApplePairingNotifyPayloads.IDS_DEVICE_ID ->
+                            parsedIdsDeviceId = new String(d, StandardCharsets.UTF_8);
                     case OrdinaryIkeAuth.NOTIFY_KEYS_AFTER_FIRST_UNLOCK -> be3d = d.length > 0 ? (d[0] & 0xff) : -1;
                     case ApplePairingNotifyPayloads.ALWAYS_ON_WIFI -> wifi = d.length > 0 ? (d[0] & 0xff) : -1;
                     case OrdinaryIkeAuth.NOTIFY_LOCAL_PRELUDE -> {
                         preludeLen = d.length;
-                        if (this.remotePrelude == null && d.length == NrLinkBluetoothPrelude.EXACT_ENCODED_LENGTH) {
-                            this.remotePrelude = d.clone();
+                        if (this.remotePrelude == null
+                                && parsedRemotePrelude == null
+                                && d.length == NrLinkBluetoothPrelude.EXACT_ENCODED_LENGTH) {
+                            parsedRemotePrelude = d.clone();
                         }
                     }
                     default -> {
+                        if (unknownNotifies.size() < MAX_UNKNOWN_NOTIFY_LOGS) {
+                            unknownNotifies.add("0x" + String.format(Locale.ROOT, "%04X(%d)", t, d.length));
+                        } else {
+                            unknownOverflowCount++;
+                        }
                     }
                 }
             }
-            if (name != null) {
-                watchDeviceName = name;
-            }
-            if (build != null) {
-                watchBuildVersion = build;
-            }
-            if (idPayload != null && classD64 != null) {
+            if (classD64 != null) {
+                if (this.remoteIdentity48 != null && idPayload == null) {
+                    throw new IllegalArgumentException(
+                            "Cannot drop established peer identity (0xC4AF) in subsequent pairing notifies");
+                }
                 OrdinaryIkeAuth.PeerMaterial parsed =
                         OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(idPayload, classD64, classC64);
                 if (peerMaterial != null) {
@@ -717,21 +890,43 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 wipeNullable(remoteClassC64);
                 wipeNullable(remoteClassD70);
                 wipeNullable(remoteClassC70);
-                remoteIdentity48 = idPayload.clone();
+                remoteIdentity48 = idPayload == null ? null : idPayload.clone();
                 remoteClassD64 = classD64.clone();
                 remoteClassC64 = (classC64 != null ? classC64 : classD64).clone();
                 remoteClassD70 = toModernPublicKeys70(remoteClassD64);
                 remoteClassC70 = toModernPublicKeys70(remoteClassC64);
             }
-            return String.format(
+            if (parsedDeviceName != null) {
+                watchDeviceName = parsedDeviceName;
+            }
+            if (parsedBuildVersion != null) {
+                watchBuildVersion = parsedBuildVersion;
+            }
+            if (parsedIdsDeviceId != null) {
+                watchIdsDeviceId = parsedIdsDeviceId;
+            }
+            if (parsedRemotePrelude != null) {
+                this.remotePrelude = parsedRemotePrelude;
+                parsedRemotePrelude = null;
+            }
+            StringBuilder summary = new StringBuilder(String.format(
                     Locale.US,
-                    "ver=%d nameChars=%d build=%s be3d=0x%02X wifi=%d preludeLen=%d peerKeysReady=%s",
-                    ver, name == null ? 0 : name.length(), build == null ? "?" : build,
-                    be3d, wifi, preludeLen, peerMaterial != null);
+                    "ver=%d nameChars=%d build=%s be3d=0x%02X wifi=%d preludeLen=%d hasId=%s hasClassA=%s peerKeysReady=%s",
+                    ver, parsedDeviceName == null ? 0 : parsedDeviceName.length(),
+                    parsedBuildVersion == null ? "?" : parsedBuildVersion,
+                    be3d, wifi, preludeLen, idPayload != null, hasClassA, peerMaterial != null));
+            if (!unknownNotifies.isEmpty()) {
+                summary.append(" unknown=").append(unknownNotifies);
+                if (unknownOverflowCount > 0) {
+                    summary.append("(+").append(unknownOverflowCount).append(" more)");
+                }
+            }
+            return summary.toString();
         } finally {
-            if (idPayload != null) Arrays.fill(idPayload, (byte) 0);
-            if (classD64 != null) Arrays.fill(classD64, (byte) 0);
-            if (classC64 != null) Arrays.fill(classC64, (byte) 0);
+            wipeNullable(idPayload);
+            wipeNullable(classD64);
+            wipeNullable(classC64);
+            wipeNullable(parsedRemotePrelude);
         }
     }
 
@@ -766,7 +961,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
         return items;
     }
 
-    NormalLinkPipeSession detachToNormalLinkPipe(L2capErtmSession ertm) {
+    synchronized NormalLinkPipeSession detachToNormalLinkPipe(L2capErtmSession ertm) {
         if (closed || handoffTaken) {
             throw new IllegalStateException("Legacy S3 pipe handoff is unavailable");
         }
@@ -824,7 +1019,8 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     classDInitSpi,
                     classDRespSpi,
                     classDAddrs,
-                    classDNextRemoteMsgId);
+                    classDNextRemoteMsgId,
+                    classDEspEncryptionId);
             classDLocal = null;
             classDPeer = null;
             classDProfile = null;
@@ -844,7 +1040,8 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     classCInitSpi,
                     classCRespSpi,
                     classCAddrs,
-                    classCNextRemoteMsgId);
+                    classCNextRemoteMsgId,
+                    classCEspEncryptionId);
             classCLocal = null;
             classCPeer = null;
             classCProfile = null;
@@ -880,7 +1077,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
         }
     }
 
-    PairingSessionRecord promotePairingRecord(PairingSessionRecord current) {
+    synchronized PairingSessionRecord promotePairingRecord(PairingSessionRecord current) {
         if (closed || peerMaterial == null) {
             throw new IllegalStateException("Legacy S3 pairing material is unavailable for record promotion");
         }
@@ -935,13 +1132,23 @@ final class LegacyS3PipeSession implements AutoCloseable {
         }
     }
 
+    private static void wipeNullable(LegacyTerminusIkeCodec.DecryptedPacket packet) {
+        if (packet != null) {
+            packet.wipe();
+        }
+    }
+
     @Override
-    public void close() {
+    public synchronized void close() {
         if (closed) {
             return;
         }
         closed = true;
         relayDecoder.close();
+        for (LegacyTerminusIkeCodec.DecryptedPacket deferred : deferredOrdinaryAuthBySpi.values()) {
+            wipeNullable(deferred);
+        }
+        deferredOrdinaryAuthBySpi.clear();
         for (LegacyTerminusIkeCodec.ResponderSession session : sessionsBySpi.values()) {
             session.close();
         }
@@ -982,7 +1189,13 @@ final class LegacyS3PipeSession implements AutoCloseable {
             classCKeys.destroy();
             classCKeys = null;
         }
-        classDEsp = null;
-        classCEsp = null;
+        if (classDEsp != null) {
+            classDEsp.destroy();
+            classDEsp = null;
+        }
+        if (classCEsp != null) {
+            classCEsp.destroy();
+            classCEsp = null;
+        }
     }
 }

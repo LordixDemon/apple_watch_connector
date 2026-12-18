@@ -12,8 +12,13 @@ public final class CompanionProfileTest {
     // --- CompanionProtocolProfileTest ---
 
     @Test public void selectionUsesPeerProtocolNotModelAndRejectsUnverifiedFutureVersions() {
-            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, CompanionProtocolProfile.forPeerMaximum(21));
-            assertTrue(CompanionProtocolProfile.IOS_LEGACY_S3.accepts(21));
+            for (int version = 13; version <= 16; version++) {
+                assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, CompanionProtocolProfile.forPeerMaximum(version));
+            }
+            for (int version = 17; version <= 22; version++) {
+                assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, CompanionProtocolProfile.forPeerMaximum(version));
+                assertTrue(CompanionProtocolProfile.IOS_LEGACY_S3.accepts(version));
+            }
             assertEquals(CompanionProtocolProfile.IOS_26_2, CompanionProtocolProfile.forPeerMaximum(24));
             assertTrue(CompanionProtocolProfile.IOS_26_2.accepts(24));
             assertTrue(CompanionProtocolProfile.IOS_26_2.accepts(25));
@@ -24,10 +29,48 @@ public final class CompanionProfileTest {
             assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerMaximum(26));
             assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerMaximum(27));
             assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(0));
-            assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(16));
-            assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(22));
+            assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(12));
             assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(23));
             assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(28));
+        }
+
+    @Test public void legacyS3Pre8AndStandardProfilesMatchVerifiedContracts() {
+            UUID instance = UUID.randomUUID(), device = UUID.randomUUID();
+            var pre8 = CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8;
+            assertEquals(13, pre8.minimum);
+            assertEquals(26, pre8.maximum);
+            assertEquals(17, pre8.serviceMinimum);
+            for (int accepted : new int[]{13, 15, 16, 17, 26}) {
+                assertTrue("IOS_LEGACY_S3_PRE_8 should accept " + accepted, pre8.accepts(accepted));
+            }
+            assertFalse(pre8.accepts(12));
+            assertFalse(pre8.accepts(27));
+            assertTrue(pre8.usesCompatibility21Bulletins());
+            assertFalse(pre8.supportsDirectMsgInfo());
+            var pre8Hello = pre8.hello(instance, device, true);
+            try {
+                assertEquals(0x3ffL, pre8Hello.capabilityFlags);
+                assertEquals(0L, pre8Hello.capabilityFlags & 0x800L);
+                assertEquals(17, pre8Hello.serviceMinCompatibilityVersion);
+                assertEquals(13, pre8Hello.minCompatibilityVersion);
+                assertEquals(26, pre8Hello.maxCompatibilityVersion);
+            } finally { pre8Hello.destroy(); }
+            assertEquals(345, pre8.capabilities().length);
+            assertArrayEquals(PhoneCapabilityUuids26_6.VALUES, pre8.capabilities());
+
+            var s3 = CompanionProtocolProfile.IOS_LEGACY_S3;
+            assertEquals(17, s3.minimum);
+            assertEquals(26, s3.maximum);
+            assertEquals(17, s3.serviceMinimum);
+            assertTrue(s3.supportsDirectMsgInfo());
+            assertTrue(s3.usesCompatibility21Bulletins());
+            var s3Hello = s3.hello(instance, device, true);
+            try {
+                assertEquals(0xbffL, s3Hello.capabilityFlags);
+                assertEquals(17, s3Hello.serviceMinCompatibilityVersion);
+                assertEquals(17, s3Hello.minCompatibilityVersion);
+                assertEquals(26, s3Hello.maxCompatibilityVersion);
+            } finally { s3Hello.destroy(); }
         }
 
     @Test public void verified26_2HelloAndDeviceInfoDescribeTheSameReferenceBuild() {
@@ -100,6 +143,21 @@ public final class CompanionProfileTest {
             } finally { legacy24.destroy(); }
             assertThrows(IllegalArgumentException.class, () -> NanoRegistryClassDCodec.PairingModeRequest.forProfile(0, 23, CompanionProtocolProfile.IOS_26_2));
             assertThrows(IllegalArgumentException.class, () -> NanoRegistryClassDCodec.PairingModeRequest.forProfile(0, 26, CompanionProtocolProfile.IOS_26_2));
+
+            var pre8v15 = NanoRegistryClassDCodec.PairingModeRequest.forProfile(0, 15, CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8);
+            try {
+                assertEquals(Integer.valueOf(13), pre8v15.phonePairingProtocolVersionMin);
+                assertEquals(Integer.valueOf(26), pre8v15.phonePairingProtocolVersionMax);
+                assertEquals(Integer.valueOf(15), pre8v15.watchPairingProtocolVersion);
+            } finally { pre8v15.destroy(); }
+            var pre8v16 = NanoRegistryClassDCodec.PairingModeRequest.forProfile(0, 16, CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8);
+            try {
+                assertEquals(Integer.valueOf(13), pre8v16.phonePairingProtocolVersionMin);
+                assertEquals(Integer.valueOf(26), pre8v16.phonePairingProtocolVersionMax);
+                assertEquals(Integer.valueOf(16), pre8v16.watchPairingProtocolVersion);
+            } finally { pre8v16.destroy(); }
+            assertThrows(IllegalArgumentException.class, () -> NanoRegistryClassDCodec.PairingModeRequest.forProfile(0, 12, CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8));
+            assertThrows(IllegalArgumentException.class, () -> NanoRegistryClassDCodec.PairingModeRequest.forProfile(0, 16, CompanionProtocolProfile.IOS_LEGACY_S3));
         }
 
     @Test public void newCapabilitiesDoNotInventFeatureGatedHealthOrAudioSupport() {

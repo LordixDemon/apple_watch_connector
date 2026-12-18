@@ -57,6 +57,9 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
     private boolean pairedReconnectMode;
     private boolean utunTcpMode;
     private boolean silentIdsDisconnectMode;
+    private boolean removeIdsAndOfferTerminusOnFreshS3;
+    private boolean freshSmpEncrypted;
+    private boolean s3IdsRemovedAfterOpen;
     private int failNextReconnectEncryptionCount;
     private BridgeCoreCodecs.ErtmLink idsPeerErtm;
     private BridgeCoreCodecs.IdsBtLinkDecoder idsPeerStream;
@@ -89,6 +92,8 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
     public volatile int phoneHelloReceivedOnUtunCount;
     public volatile int terminusPreludeRepliedCount;
     public volatile int lastTerminusPreludeRemoteState = -1;
+    public volatile int s3ServiceRemovedSentCount;
+    public volatile int btClServiceAddedReceivedCount;
 
     private VirtualWatchPeer(
             PairingStrategyId strategy,
@@ -153,7 +158,7 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                 11, false, true, true);
     }
 
-    /** Strategy 3 (watchOS 6–9): FE25 without localName, GATT NANO 0x03, one-way Optical OOB, terminusLink. */
+    /** Strategy 3 (watchOS 6-10): FE25 without localName, GATT NANO 0x03, one-way Optical OOB, terminusLink. */
     public static VirtualWatchPeer s3Optical(byte[] peerAddr, byte[] fe25Ad, byte[] oobKey16, byte[] peerIrk) {
         byte[] idAddr = new byte[]{0x31, 0x32, 0x33, 0x34, 0x35, (byte) 0xC3};
         return new VirtualWatchPeer(
@@ -162,7 +167,7 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                 11, true, false, false);
     }
 
-    /** Strategy 3 (watchOS 6–9): FE25, GATT NANO 0x03 0x02, LE SC 20-round Passkey, terminusLink. */
+    /** Strategy 3 (watchOS 6-10): FE25, GATT NANO 0x03 0x02, LE SC 20-round Passkey, terminusLink. */
     public static VirtualWatchPeer s3Passkey(byte[] peerAddr, byte[] fe25Ad, int passkey, byte[] peerIrk) {
         byte[] idAddr = new byte[]{0x31, 0x32, 0x33, 0x34, 0x35, (byte) 0xC4};
         return new VirtualWatchPeer(
@@ -189,6 +194,10 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
 
     public void setSilentIdsDisconnectMode(boolean enabled) {
         this.silentIdsDisconnectMode = enabled;
+    }
+
+    public void setRemoveIdsAndOfferTerminusOnFreshS3(boolean enabled) {
+        this.removeIdsAndOfferTerminusOnFreshS3 = enabled;
     }
 
     public void setFailNextReconnectEncryptionCount(int count) {
@@ -221,6 +230,8 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
         }
         this.localAddr = controller.localRandomAddress();
         this.passkeyRound = 0;
+        this.freshSmpEncrypted = false;
+        this.s3IdsRemovedAfterOpen = false;
     }
 
     @Override
@@ -258,6 +269,7 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                 BluetoothSmpCodec.identityAddressInformation(1, peerIdentityAddr));
         controller.sendAclToCompanion(handle, BridgeCoreCodecs.SMP_FIXED_CID,
                 BluetoothSmpCodec.signingInformation(new byte[16]));
+        freshSmpEncrypted = true;
         return true;
     }
 
@@ -450,10 +462,19 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                 controller.sendAclToCompanion(handle, BridgeCoreCodecs.BT_CL_SIGNALING_CID,
                         BridgeCoreCodecs.buildBtClVersionPdu());
             }
+        } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_SERVICE_ADDED) {
+            btClServiceAddedReceivedCount++;
         } else if (frame.opcode() == BridgeCoreCodecs.BT_CL_REMOTE_SERVICES) {
-            List<Integer> accepted = useTerminusLink
-                    ? List.of(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)
-                    : List.of(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID);
+            List<Integer> accepted;
+            if (removeIdsAndOfferTerminusOnFreshS3 && !pairedReconnectMode && freshSmpEncrypted) {
+                accepted = s3IdsRemovedAfterOpen
+                        ? List.of(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)
+                        : List.of(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID);
+            } else {
+                accepted = useTerminusLink
+                        ? List.of(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)
+                        : List.of(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID);
+            }
             long feat = btClVersion < 8 ? 0x01L : 0L;
             controller.sendAclToCompanion(handle, BridgeCoreCodecs.BT_CL_SIGNALING_CID,
                     BridgeCoreCodecs.buildBtClCommonServicesPdu(btClVersion, feat, accepted));
@@ -466,6 +487,15 @@ public final class VirtualWatchPeer implements FakeBluetoothController.PeerHandl
                     BridgeCoreCodecs.buildBtClAcceptChannelPdu(btClVersion, feat, 0, cc.serviceId(), rspCid));
             if (cc.serviceId() == BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID) {
                 idsCompanionLocalCid = cc.requesterLocalCid();
+                if (removeIdsAndOfferTerminusOnFreshS3 && !pairedReconnectMode && !s3IdsRemovedAfterOpen) {
+                    s3IdsRemovedAfterOpen = true;
+                    s3ServiceRemovedSentCount++;
+                    byte[] removed = btClVersion < 8
+                            ? new byte[]{(byte) BridgeCoreCodecs.BT_CL_SERVICE_REMOVED, 0x02, 0x03, 0x00}
+                            : new byte[]{(byte) BridgeCoreCodecs.BT_CL_SERVICE_REMOVED, 0x02, 0x00, 0x03, 0x00};
+                    controller.sendAclToCompanion(handle, BridgeCoreCodecs.BT_CL_SIGNALING_CID, removed);
+                    return;
+                }
                 if (silentIdsDisconnectMode) {
                     controller.emitDisconnect(handle, 0x13);
                     return;

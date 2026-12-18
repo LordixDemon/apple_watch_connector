@@ -197,6 +197,40 @@ public final class WatchDiscoveryTest {
         }
 
     @Test
+        public void encodeV2EmitsAsciiHyphenWatchOsRangesForLegacyStrategies() {
+            assertEquals("watchOS 6-10", PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange());
+            assertEquals("watchOS 1-3", PairingStrategyId.SIMULTANEOUS_S1.watchOsRange());
+            assertEquals("watchOS 3-5", PairingStrategyId.SEQUENTIAL_S2.watchOsRange());
+
+            DiscoveredWatch s3 = new DiscoveredWatch(
+                    UUID.randomUUID().toString(), null, "Apple Watch (Legacy S3)",
+                    PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange(), -55,
+                    PairingStrategyId.DIRECT_IPSEC_S3, true, Set.of(AuthStyle.PIN, AuthStyle.OOB_KEY));
+            String encodedS3 = DiscoveryEventCodec.encodeV2(s3);
+            assertTrue(encodedS3, encodedS3.contains("\"watchOs\":\"watchOS 6-10\""));
+            assertFalse(encodedS3, encodedS3.contains("\u2013"));
+            assertEquals("watchOS 6-10", DiscoveryEventCodec.decodeV2(encodedS3).watchOs());
+
+            DiscoveredWatch s1 = new DiscoveredWatch(
+                    UUID.randomUUID().toString(), null, "Apple Watch (Legacy S1)",
+                    PairingStrategyId.SIMULTANEOUS_S1.watchOsRange(), -61,
+                    PairingStrategyId.SIMULTANEOUS_S1, true, Set.of(AuthStyle.PIN));
+            String encodedS1 = DiscoveryEventCodec.encodeV2(s1);
+            assertTrue(encodedS1, encodedS1.contains("\"watchOs\":\"watchOS 1-3\""));
+            assertFalse(encodedS1, encodedS1.contains("\u2013"));
+            assertEquals("watchOS 1-3", DiscoveryEventCodec.decodeV2(encodedS1).watchOs());
+
+            DiscoveredWatch s2 = new DiscoveredWatch(
+                    UUID.randomUUID().toString(), null, "Apple Watch (Legacy S2)",
+                    PairingStrategyId.SEQUENTIAL_S2.watchOsRange(), -60,
+                    PairingStrategyId.SEQUENTIAL_S2, true, Set.of(AuthStyle.PIN));
+            String encodedS2 = DiscoveryEventCodec.encodeV2(s2);
+            assertTrue(encodedS2, encodedS2.contains("\"watchOs\":\"watchOS 3-5\""));
+            assertFalse(encodedS2, encodedS2.contains("\u2013"));
+            assertEquals("watchOS 3-5", DiscoveryEventCodec.decodeV2(encodedS2).watchOs());
+        }
+
+    @Test
         public void encodeV1MaintainsLegacy5FieldContract() {
             String token = UUID.randomUUID().toString();
             DiscoveredWatch s4 = new DiscoveredWatch(

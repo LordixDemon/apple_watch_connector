@@ -1185,6 +1185,230 @@ public final class OrdinaryChildSaAndClassDTest {
             }
         }
 
+    @Test
+        public void chacha20Poly1305IivRoundTripsDiffersFromAesAndRejectsTamperReplayAndUnsupported() {
+            IkeV2SessionCrypto.IkeSaKeys ikeKeys = deterministicIkeKeys();
+            byte[] initiatorSpi = BridgeTestBytes.hex("11223344");
+            byte[] responderSpi = BridgeTestBytes.hex("55667788");
+            byte[] payload = BridgeTestBytes.hex("0102030405060708090a");
+            for (int unsupported : new int[]{0, 20, 28, 32}) {
+                assertThrows(
+                        "Should reject unsupported encryptionId " + unsupported,
+                        IllegalArgumentException.class,
+                        () -> OrdinaryChildSaCrypto.derive(ikeKeys, initiatorSpi, responderSpi, unsupported));
+            }
+            OrdinaryChildSaCrypto.ChildSaKeys chachaInitKeys = OrdinaryChildSaCrypto.derive(
+                    ikeKeys, initiatorSpi, responderSpi, OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV);
+            OrdinaryChildSaCrypto.ChildSaKeys chachaRespKeys = OrdinaryChildSaCrypto.derive(
+                    ikeKeys, initiatorSpi, responderSpi, OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV);
+            OrdinaryChildSaCrypto.ChildSaKeys aesInitKeys = OrdinaryChildSaCrypto.derive(
+                    ikeKeys, initiatorSpi, responderSpi, OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+            OrdinaryChildSaCrypto.ChildSaKeys aesRespKeys = OrdinaryChildSaCrypto.derive(
+                    ikeKeys, initiatorSpi, responderSpi, OrdinaryChildSaCrypto.ENCR_AES_GCM_16_IIV);
+            OrdinaryChildSaCrypto.EspSession chachaInit =
+                    chachaInitKeys.newSession(NrLinkBluetoothPrelude.LocalRole.INITIATOR);
+            OrdinaryChildSaCrypto.EspSession chachaResp =
+                    chachaRespKeys.newSession(NrLinkBluetoothPrelude.LocalRole.RESPONDER);
+            OrdinaryChildSaCrypto.EspSession aesInit =
+                    aesInitKeys.newSession(NrLinkBluetoothPrelude.LocalRole.INITIATOR);
+            OrdinaryChildSaCrypto.EspSession aesResp =
+                    aesRespKeys.newSession(NrLinkBluetoothPrelude.LocalRole.RESPONDER);
+            try {
+                assertEquals(31, chachaInitKeys.encryptionId);
+                assertEquals(31, chachaInit.encryptionId);
+                assertArrayEquals(
+                        aesInitKeys.initiatorToResponderKeyMaterial,
+                        chachaInitKeys.initiatorToResponderKeyMaterial);
+                assertArrayEquals(
+                        aesInitKeys.responderToInitiatorKeyMaterial,
+                        chachaInitKeys.responderToInitiatorKeyMaterial);
+
+                // Initiator -> Responder round-trip and distinct ciphertext from AES-GCM-16-IIV
+                byte[] fwdChaCha = chachaInit.encrypt(payload, 17, 0);
+                byte[] fwdAes = aesInit.encrypt(payload, 17, 0);
+                assertArrayEquals(Arrays.copyOfRange(fwdAes, 0, 8), Arrays.copyOfRange(fwdChaCha, 0, 8));
+                assertFalse("ChaCha20-Poly1305-IIV output must differ from AES-GCM-16-IIV",
+                        Arrays.equals(fwdChaCha, fwdAes));
+                assertThrows(IllegalArgumentException.class, () -> aesResp.decrypt(fwdChaCha));
+
+                // Tamper rejection: ciphertext flip, tag flip, wrong seq, wrong SPI (without consuming seq)
+                byte[] badCipher = fwdChaCha.clone();
+                badCipher[8] ^= 0x01;
+                assertThrows(IllegalArgumentException.class, () -> chachaResp.decrypt(badCipher));
+
+                byte[] badTag = fwdChaCha.clone();
+                badTag[badTag.length - 1] ^= 0x80;
+                assertThrows(IllegalArgumentException.class, () -> chachaResp.decrypt(badTag));
+
+                byte[] badSeq = fwdChaCha.clone();
+                badSeq[7] ^= 0x02;
+                assertThrows(IllegalArgumentException.class, () -> chachaResp.decrypt(badSeq));
+
+                byte[] badSpi = fwdChaCha.clone();
+                badSpi[0] ^= 0x01;
+                assertThrows(IllegalArgumentException.class, () -> chachaResp.decrypt(badSpi));
+
+                // Valid packet still decrypts after failed tamper checks; replay is then rejected
+                OrdinaryChildSaCrypto.DecryptedEsp fwdDec = chachaResp.decrypt(fwdChaCha);
+                try {
+                    assertArrayEquals(payload, fwdDec.payload);
+                    assertEquals(17, fwdDec.nextHeader);
+                    assertEquals(0, fwdDec.trafficClassIndex);
+                } finally {
+                    fwdDec.destroy();
+                }
+                assertThrows(IllegalArgumentException.class, () -> chachaResp.decrypt(fwdChaCha));
+
+                // Responder -> Initiator round-trip
+                byte[] revChaCha = chachaResp.encrypt(payload, 6, 2);
+                OrdinaryChildSaCrypto.DecryptedEsp revDec = chachaInit.decrypt(revChaCha);
+                try {
+                    assertArrayEquals(payload, revDec.payload);
+                    assertEquals(6, revDec.nextHeader);
+                    assertEquals(2, revDec.trafficClassIndex);
+                } finally {
+                    revDec.destroy();
+                }
+
+                // IPv6 transport round-trip with ChaCha20-Poly1305-IIV
+                byte[] ipv6 = baselineIpv6UdpPacket();
+                byte[] encIpv6 = chachaInit.encryptIpv6Transport(ipv6);
+                byte[] decIpv6 = chachaResp.decryptIpv6Transport(encIpv6);
+                assertArrayEquals(ipv6, decIpv6);
+                BridgeTestBytes.wipe(ipv6);
+                BridgeTestBytes.wipe(encIpv6);
+                BridgeTestBytes.wipe(decIpv6);
+                BridgeTestBytes.wipe(fwdChaCha);
+                BridgeTestBytes.wipe(fwdAes);
+                BridgeTestBytes.wipe(badCipher);
+                BridgeTestBytes.wipe(badTag);
+                BridgeTestBytes.wipe(badSeq);
+                BridgeTestBytes.wipe(badSpi);
+                BridgeTestBytes.wipe(revChaCha);
+            } finally {
+                BridgeTestBytes.wipe(payload);
+                chachaInit.destroy();
+                chachaResp.destroy();
+                aesInit.destroy();
+                aesResp.destroy();
+                chachaInitKeys.destroy();
+                chachaRespKeys.destroy();
+                aesInitKeys.destroy();
+                aesRespKeys.destroy();
+                ikeKeys.destroy();
+                BridgeTestBytes.wipe(initiatorSpi);
+                BridgeTestBytes.wipe(responderSpi);
+            }
+        }
+
+    @Test
+        public void preEstablishedLegacyS3AndReplaceSaSupportChaCha20AndPreserveActiveOnInvalidId() {
+            SecureRandom random = new SecureRandom();
+            AppleNetworkRelayPairingMaterial initMat = AppleNetworkRelayPairingMaterial.generate(random);
+            AppleNetworkRelayPairingMaterial respMat = AppleNetworkRelayPairingMaterial.generate(random);
+            OrdinaryIkeAuth.PeerMaterial initPeer = peerFrom(respMat);
+            OrdinaryIkeAuth.PeerMaterial respPeer = OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                    null, initMat.classDPublicKeysLegacyPayload(), initMat.classCPublicKeysLegacyPayload());
+            byte[] initUuid = new byte[16];
+            byte[] respUuid = new byte[16];
+            initUuid[15] = 1;
+            respUuid[15] = 2;
+            byte[] initPrelude = NrLinkBluetoothPrelude.encode(
+                    NrLinkBluetoothPrelude.PairingState.PAIR_WITH_OOB_KEY_OR_IDS_KEYS, initUuid, 0);
+            byte[] respPrelude = NrLinkBluetoothPrelude.encode(
+                    NrLinkBluetoothPrelude.PairingState.PAIR_WITH_OOB_KEY_OR_IDS_KEYS, respUuid, 0);
+            AppleNetworkRelayInnerAddresses initAddrs = AppleNetworkRelayInnerAddresses.generate(random);
+            AppleNetworkRelayInnerAddresses respAddrs = AppleNetworkRelayInnerAddresses.generate(random);
+            OrdinaryIkeAuth.ResponderProfile initProfile = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                    AppleNetworkRelayInnerAddresses.generate(random), initPrelude, "Watch", "18U80", null, 13, false, false);
+            OrdinaryIkeAuth.ResponderProfile respProfile = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                    AppleNetworkRelayInnerAddresses.generate(random), respPrelude, "iPhone", "23G71", null, 13, false, false);
+            byte[] spi1i = BridgeTestBytes.hex("10111213");
+            byte[] spi1r = BridgeTestBytes.hex("20212223");
+            byte[] spi2i = BridgeTestBytes.hex("30313233");
+            byte[] spi2r = BridgeTestBytes.hex("40414243");
+            byte[] spi3i = BridgeTestBytes.hex("50515253");
+            byte[] spi3r = BridgeTestBytes.hex("60616263");
+            OrdinaryClassDSession initiator = OrdinaryClassDSession.createPreEstablishedLegacyS3(
+                    OrdinaryIkeAuth.DataClass.CLASS_D, random, NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                    initMat, initPeer, initPrelude, respPrelude, initProfile,
+                    deterministicIkeKeys(), spi1i, spi1r, initAddrs, 2,
+                    OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV);
+            OrdinaryClassDSession responder = OrdinaryClassDSession.createPreEstablishedLegacyS3(
+                    OrdinaryIkeAuth.DataClass.CLASS_D, random, NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                    respMat, respPeer, respPrelude, initPrelude, respProfile,
+                    deterministicIkeKeys(), spi1i, spi1r, respAddrs, 2,
+                    OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV);
+            IkeV2SessionCrypto.IkeSaKeys badKeys = null;
+            try {
+                byte[] msg1 = new byte[]{1, 2, 3, 4, 5};
+                byte[] esp1 = initiator.encryptEsp(msg1, 17, 0);
+                OrdinaryChildSaCrypto.DecryptedEsp dec1 = responder.decryptEsp(esp1);
+                try {
+                    assertArrayEquals(msg1, dec1.payload);
+                } finally {
+                    dec1.destroy();
+                    BridgeTestBytes.wipe(esp1);
+                }
+                byte[] rev1 = responder.encryptEsp(msg1, 6, 1);
+                OrdinaryChildSaCrypto.DecryptedEsp revDec1 = initiator.decryptEsp(rev1);
+                try {
+                    assertArrayEquals(msg1, revDec1.payload);
+                } finally {
+                    revDec1.destroy();
+                    BridgeTestBytes.wipe(rev1);
+                }
+
+                // Replace SA with fresh keys and SPIs using ChaCha20-Poly1305-IIV (31)
+                IkeV2SessionCrypto.IkeSaKeys newInitKeys = new IkeV2SessionCrypto.IkeSaKeys(
+                        range(0x11, 64), range(0x51, 36), range(0x75, 36), range(0x99, 64),
+                        range(0x09, 64), range(0x21, 8), range(0x31, 8), range(0x41, 32), range(0x61, 32));
+                IkeV2SessionCrypto.IkeSaKeys newRespKeys = new IkeV2SessionCrypto.IkeSaKeys(
+                        range(0x11, 64), range(0x51, 36), range(0x75, 36), range(0x99, 64),
+                        range(0x09, 64), range(0x21, 8), range(0x31, 8), range(0x41, 32), range(0x61, 32));
+                initiator.replaceLegacyS3Sa(newInitKeys, spi2i, spi2r, OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV);
+                responder.replaceLegacyS3Sa(newRespKeys, spi2i, spi2r, OrdinaryChildSaCrypto.ENCR_CHACHA20_POLY1305_IIV);
+
+                // Calling replaceLegacyS3Sa with unsupported encryptionId throws without breaking active SA
+                badKeys = deterministicIkeKeys();
+                IkeV2SessionCrypto.IkeSaKeys rejectedKeys = badKeys;
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> responder.replaceLegacyS3Sa(rejectedKeys, spi3i, spi3r, 28));
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> responder.replaceLegacyS3Sa(rejectedKeys, spi3i, spi3r, 32));
+
+                byte[] msg2 = new byte[]{9, 8, 7, 6};
+                byte[] esp2 = initiator.encryptEsp(msg2, 17, 0);
+                OrdinaryChildSaCrypto.DecryptedEsp dec2 = responder.decryptEsp(esp2);
+                try {
+                    assertArrayEquals(msg2, dec2.payload);
+                } finally {
+                    dec2.destroy();
+                    BridgeTestBytes.wipe(esp2);
+                }
+                byte[] rev2 = responder.encryptEsp(msg2, 6, 0);
+                OrdinaryChildSaCrypto.DecryptedEsp revDec2 = initiator.decryptEsp(rev2);
+                try {
+                    assertArrayEquals(msg2, revDec2.payload);
+                } finally {
+                    revDec2.destroy();
+                    BridgeTestBytes.wipe(rev2);
+                }
+            } finally {
+                if (badKeys != null) {
+                    badKeys.destroy();
+                }
+                initiator.close();
+                responder.close();
+                BridgeTestBytes.wipe(initUuid);
+                BridgeTestBytes.wipe(respUuid);
+                BridgeTestBytes.wipe(initPrelude);
+                BridgeTestBytes.wipe(respPrelude);
+            }
+        }
+
     private static void assertOutbound(
                 OrdinaryClassDSession.Outbound outbound,
                 OrdinaryClassDSession.Exchange expectedExchange,

@@ -65,7 +65,29 @@ public final class LegacyPairingSupport {
             int readyDataLanes,
             String nanoRegistryProbeStatus,
             boolean watchPropertiesReceived,
-            String diagnosticSummary) {}
+            String diagnosticSummary,
+            boolean progressPersisted) {
+        IdsBtLinkSessionSummary(
+                int frames,
+                boolean controlTcpEstablished,
+                boolean peerHelloReceived,
+                boolean bareLegacyHelloOnly,
+                int readyDataLanes,
+                String nanoRegistryProbeStatus,
+                boolean watchPropertiesReceived,
+                String diagnosticSummary) {
+            this(
+                    frames,
+                    controlTcpEstablished,
+                    peerHelloReceived,
+                    bareLegacyHelloOnly,
+                    readyDataLanes,
+                    nanoRegistryProbeStatus,
+                    watchPropertiesReceived,
+                    diagnosticSummary,
+                    false);
+        }
+    }
 
     private LegacyPairingSupport() {
     }
@@ -100,8 +122,9 @@ public final class LegacyPairingSupport {
         // post-SMP (-Dwatch.s3.offerIds flips that choice without touching this step). S1/S2's
         // own, separately-implemented pre-SMP behavior is left untouched.
         if (strategyId == PairingStrategyId.DIRECT_IPSEC_S3) {
+            btcl.enablePipeCapabilityReply(true);
             try {
-                btcl.exchangeVersion(ctx.btClTimeoutMs());
+                btcl.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, ctx.btClTimeoutMs());
                 btClVersionExchanged = true;
                 List<Integer> preSmpCommon = btcl.negotiateServices(
                         List.of(BridgeCoreCodecs.wpNearbyService()), ctx.btClTimeoutMs());
@@ -155,7 +178,14 @@ public final class LegacyPairingSupport {
             sessionPersisted = persistedRecord != null;
 
             if (!btClVersionExchanged) {
-                btcl.exchangeVersion(ctx.btClTimeoutMs());
+                if (strategyId == PairingStrategyId.DIRECT_IPSEC_S3) {
+                    btcl.exchangeVersion(BridgeCoreCodecs.APPLE_IOS_BT_CL_FEATURES, ctx.btClTimeoutMs());
+                } else {
+                    btcl.exchangeVersion(ctx.btClTimeoutMs());
+                }
+            }
+            if (strategyId == PairingStrategyId.DIRECT_IPSEC_S3) {
+                btcl.sendPipeCapabilityExchange();
             }
 
             List<BridgeCoreCodecs.BtClService> offered = offerTerminusLink
@@ -188,14 +218,6 @@ public final class LegacyPairingSupport {
                 terminusRole = prelude.localRole();
             } else if (common.contains(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID)) {
                 negotiatedKind = IdsLinkKind.IDS_BT_LINK;
-                if (persistedRecord != null && negotiatedKind != initialLinkKind) {
-                    PairingSessionRecord updated = buildAndPersistLegacySessionRecord(
-                            ctx, strategyId, negotiatedKind, bond);
-                    if (updated != null) {
-                        persistedRecord.destroy();
-                        persistedRecord = updated;
-                    }
-                }
                 BtClControlPlane.OpenedChannel ch = btcl.openChannel(
                         BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID,
                         BridgeCoreCodecs.IDS_BT_LINK_LOCAL_CID,
@@ -207,6 +229,51 @@ public final class LegacyPairingSupport {
                 idsFrames = idsSummary.frames();
                 nanoRegistryProbeStatus = idsSummary.nanoRegistryProbeStatus();
                 watchPropertiesObserved = idsSummary.watchPropertiesReceived();
+
+                boolean recoveredToTerminus = false;
+                if (offerTerminusLink
+                        && btcl.isServiceRemoved(BridgeCoreCodecs.IDS_BT_LINK_SERVICE_ID)
+                        && idsSummary.frames() == 0
+                        && !idsSummary.controlTcpEstablished()) {
+                    ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink (0x0003) removed with 0 frames; waiting/renegotiating terminusLink (0x0002).");
+                    List<Integer> recovered = List.of();
+                    try {
+                        recovered = btcl.renegotiateServiceAfterRemoval(
+                                BridgeCoreCodecs.terminusLinkService(),
+                                Math.min(ctx.btClTimeoutMs(), 4_000L));
+                    } catch (HostException recoveryFailure) {
+                        ctx.transport().checkStop();
+                        ctx.ui().log("[EXPERIMENTAL LEGACY] terminusLink (0x0002) recovery after IDSBTLink removal failed: "
+                                + (recoveryFailure.getMessage() != null
+                                        ? recoveryFailure.getMessage()
+                                        : recoveryFailure.getClass().getSimpleName()));
+                    }
+                    if (recovered.contains(BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID)) {
+                        common = recovered;
+                        negotiatedKind = IdsLinkKind.DIRECT_IPSEC_OOBK;
+                        BtClControlPlane.OpenedChannel termCh = btcl.openChannel(
+                                BridgeCoreCodecs.TERMINUS_LINK_SERVICE_ID,
+                                BridgeCoreCodecs.TERMINUS_LINK_LOCAL_CID,
+                                false,
+                                ctx.btClTimeoutMs());
+                        LegacyOobkIkeHandshake.PreludeOutcome prelude =
+                                LegacyOobkIkeHandshake.runFreshPrelude(ctx, termCh, bond);
+                        terminusReconciled = prelude.reconciledStateName();
+                        terminusRole = prelude.localRole();
+                        recoveredToTerminus = true;
+                    }
+                }
+                if (!recoveredToTerminus
+                        && !idsSummary.progressPersisted()
+                        && persistedRecord != null
+                        && negotiatedKind != initialLinkKind) {
+                    PairingSessionRecord updated = buildAndPersistLegacySessionRecord(
+                            ctx, strategyId, negotiatedKind, bond);
+                    if (updated != null) {
+                        persistedRecord.destroy();
+                        persistedRecord = updated;
+                    }
+                }
             } else {
                 ctx.ui().log("[EXPERIMENTAL LEGACY] Watch accepted neither terminusLink nor com.apple.ids; common=" + common);
             }
@@ -796,15 +863,6 @@ public final class LegacyPairingSupport {
                         break;
                     }
                 }
-                return new IdsBtLinkSessionSummary(
-                        frames,
-                        utun.controlTcpEstablished(),
-                        utun.peerHello() != null,
-                        utun.bareLegacyHelloOnly(),
-                        utun.readyDataLaneCount(),
-                        utun.reachabilityProbeStatus(),
-                        utun.watchPropertiesReceived(),
-                        utun.diagnosticSummary());
             } finally {
                 if (operationalReadyPublished) {
                     ctx.ui().publishOperationalIdsDown();
@@ -851,6 +909,16 @@ public final class LegacyPairingSupport {
                         "[EXPERIMENTAL LEGACY] IDSBTLink RX SUMMARY: frames=%d fcs=%s checksumFlagged=%s %s; payload bytes logged=false.",
                         frames, link.fcsEnabled(), link.checksumFlagSeen(), utun.diagnosticSummary()));
             }
+            return new IdsBtLinkSessionSummary(
+                    frames,
+                    utun.controlTcpEstablished(),
+                    utun.peerHello() != null,
+                    utun.bareLegacyHelloOnly(),
+                    utun.readyDataLaneCount(),
+                    utun.reachabilityProbeStatus(),
+                    utun.watchPropertiesReceived(),
+                    utun.diagnosticSummary(),
+                    ownsWorkingRecord);
         } finally {
             if (challengeAttached) {
                 ctx.ui().detachActivationChallenge();

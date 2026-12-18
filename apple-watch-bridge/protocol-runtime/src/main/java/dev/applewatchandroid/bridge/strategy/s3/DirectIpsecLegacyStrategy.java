@@ -15,7 +15,7 @@ import dev.applewatchandroid.bridge.strategy.legacy.LegacyReconnectSupport;
 import java.util.Set;
 
 /**
- * Strategy 3 ({@code NRPairingStrategySequentialDirectIPSec}, watchOS 6–9) plugin.
+ * Strategy 3 ({@code NRPairingStrategySequentialDirectIPSec}, watchOS 6-10) plugin.
  *
  * <p>Executes GATT {@code NRExtensiblePair} {@code "NANO" + 0x03 + style} write -> BLE SMP ->
  * {@code BT_CL} {@code terminusLink} ({@code 0x0002}) Direct IPSec prelude with automatic

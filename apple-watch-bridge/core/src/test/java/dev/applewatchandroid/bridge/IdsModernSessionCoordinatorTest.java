@@ -448,6 +448,44 @@ public final class IdsModernSessionCoordinatorTest {
     }
 
     @Test
+    public void legacyS3Pre8SuppressesDirectMessagingInfoWhileStandardS3SendsIt() {
+        try (ModernSide phone = phone(true); ModernSide watch = watch()) {
+            phone.coordinator.useProfile(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8);
+            watch.coordinator.useProfile(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8);
+            try (var start = phone.coordinator.startControl(); var exchanged = pump(phone, watch, start)) {
+                assertEquals(1, exchanged.count("phone", IdsModernSessionCoordinator.EventType.CONTROL_READY));
+                assertEquals(1, exchanged.count("watch", IdsModernSessionCoordinator.EventType.CONTROL_READY));
+                IdsControlChannelSession.RemoteHello seenByWatch = watch.coordinator.control.remoteHello();
+                assertEquals(0x3ffL, seenByWatch.capabilityFlags);
+                assertEquals(0L, seenByWatch.capabilityFlags & 0x800L);
+                assertEquals(13L, seenByWatch.minCompatibilityVersion);
+                assertEquals(26L, seenByWatch.maxCompatibilityVersion);
+                assertEquals(17, seenByWatch.serviceMinCompatibilityVersion);
+                assertEquals(0, exchanged.count("phone", IdsModernSessionCoordinator.EventType.DIRECT_MESSAGING_INFO_SENT));
+                assertFalse(exchanged.events.stream().anyMatch(event -> event.owner.equals("watch")
+                        && event.topic != null && event.topic.startsWith("DirectMsgInfo/")));
+            }
+        }
+
+        try (ModernSide phone = phone(true); ModernSide watch = watch()) {
+            phone.coordinator.useProfile(CompanionProtocolProfile.IOS_LEGACY_S3);
+            watch.coordinator.useProfile(CompanionProtocolProfile.IOS_LEGACY_S3);
+            try (var start = phone.coordinator.startControl(); var exchanged = pump(phone, watch, start)) {
+                assertEquals(1, exchanged.count("phone", IdsModernSessionCoordinator.EventType.CONTROL_READY));
+                assertEquals(1, exchanged.count("watch", IdsModernSessionCoordinator.EventType.CONTROL_READY));
+                IdsControlChannelSession.RemoteHello seenByWatch = watch.coordinator.control.remoteHello();
+                assertEquals(0xbffL, seenByWatch.capabilityFlags);
+                assertEquals(17L, seenByWatch.minCompatibilityVersion);
+                assertEquals(26L, seenByWatch.maxCompatibilityVersion);
+                assertEquals(17, seenByWatch.serviceMinCompatibilityVersion);
+                assertEquals(1, exchanged.count("phone", IdsModernSessionCoordinator.EventType.DIRECT_MESSAGING_INFO_SENT));
+                assertTrue(exchanged.events.stream().anyMatch(event -> event.owner.equals("watch")
+                        && "DirectMsgInfo/version=1,features=0x0".equals(event.topic)));
+            }
+        }
+    }
+
+    @Test
     public void propertyQueryAndDiagnosticPingCarryExplicitResponseContracts() {
         try (ModernSide phone = phone(); ModernSide watch = watch()) {
             try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }

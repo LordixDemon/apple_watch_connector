@@ -30,6 +30,8 @@ public final class BridgeCoreCodecs {
     public static final int BT_CL_TIME_SYNC_REQUEST = HciCodec.BT_CL_TIME_SYNC_REQUEST;
     public static final int BT_CL_TIME_SYNC_INFO = HciCodec.BT_CL_TIME_SYNC_INFO;
     public static final int BT_CL_TIME_SYNC_CORRECTION = HciCodec.BT_CL_TIME_SYNC_CORRECTION;
+    public static final int BT_CL_PIPE_CAPABILITY_EXCHANGE = HciCodec.BT_CL_PIPE_CAPABILITY_EXCHANGE;
+    public static final int APPLE_IOS_BT_CL_FEATURES = BtClCodec.APPLE_IOS_BT_CL_FEATURES;
 
     public static final int TERMINUS_PAIRING_SERVICE_ID = HciCodec.TERMINUS_PAIRING_SERVICE_ID;
     public static final int TERMINUS_LINK_SERVICE_ID = HciCodec.TERMINUS_LINK_SERVICE_ID;
@@ -235,6 +237,14 @@ public final class BridgeCoreCodecs {
 
     public static byte[] buildBtClVersionPdu() {
         return HciCodec.buildBtClVersionPdu();
+    }
+
+    public static byte[] buildBtClVersionPdu(int localFeatures) {
+        return BtClCodec.buildBtClVersionPdu(localFeatures);
+    }
+
+    public static byte[] buildBtClPipeCapabilityExchangePdu(int peerVersion, long peerFeatures) {
+        return BtClCodec.buildPipeCapabilityExchangePdu(peerVersion, peerFeatures);
     }
 
     public static BtClFrame parseBtCl(int peerVersion, long peerFeatures, byte[] l2capPayload) {
@@ -651,6 +661,20 @@ public final class BridgeCoreCodecs {
                     out.pairingKeysReady, out.classDEstablished, out.classCEstablished);
         }
 
+        public List<StepOutcome> drainDeferredOrdinaryAuth() {
+            List<LegacyS3PipeSession.StepOutcome> drained = delegate.drainDeferredOrdinaryAuth();
+            if (drained.isEmpty()) {
+                return List.of();
+            }
+            List<StepOutcome> result = new ArrayList<>(drained.size());
+            for (LegacyS3PipeSession.StepOutcome out : drained) {
+                result.add(new StepOutcome(
+                        out.summary, out.authMatchLabel, out.relayResponseFrame,
+                        out.pairingKeysReady, out.classDEstablished, out.classCEstablished));
+            }
+            return result;
+        }
+
         public boolean pairingKeysReady() {
             return delegate.pairingKeysReady();
         }
@@ -689,6 +713,16 @@ public final class BridgeCoreCodecs {
 
     public static String electPreludeRole(byte[] localUuid, byte[] remoteUuid) {
         return NrLinkBluetoothPrelude.electLocalRole(localUuid, remoteUuid).name();
+    }
+
+    // ---- Pairing session record metadata ----
+
+    public static boolean isPairingAddressesConfirmed(PairingSessionRecord record) {
+        return record != null && record.addressesConfirmed();
+    }
+
+    public static int durableStateWireValue(PairingSessionRecord.DurableState state) {
+        return state == null ? -1 : state.wireValue();
     }
 
     // ---- IDSBTLink framing ----

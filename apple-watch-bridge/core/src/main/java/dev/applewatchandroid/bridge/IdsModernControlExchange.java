@@ -367,7 +367,7 @@ final class IdsModernControlExchange {
                                 "Peer IDS Hello has no compatible version");
                     }
                     coord.controlTransientRetries = 0;
-                    if (coord.directMessagingSupported) {
+                    if (coord.directMessagingSupported && coord.profile.supportsDirectMsgInfo()) {
                         IdsControlChannelCodec.DirectMsgInfoMessage info =
                                 IdsControlChannelCodec.DirectMsgInfoMessage.basicVersionOne();
                         byte[] frame = null;

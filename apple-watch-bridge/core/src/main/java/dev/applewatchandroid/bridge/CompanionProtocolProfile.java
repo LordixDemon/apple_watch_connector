@@ -4,6 +4,10 @@ import java.util.UUID;
 
 /** Verified reference profiles, selected by protocol evidence rather than Watch model. */
 enum CompanionProtocolProfile {
+    // watchOS 6-7 (e.g. 7.6.2 18U80): iOS 26.6 NanoRegistry EOL anchors place watchOS 6.3 at 14
+    // and 8.8.1 at 18; wos762 identityservicesd (0x30f790, 0x216114) uses serviceMin >= 3 and <=
+    // checks, lacks capability bit 0x800, and ignores unknown control message 0x0d (DirectMsgInfo).
+    IOS_LEGACY_S3_PRE_8("26.6", "23G71", 13, 26, 17),
     IOS_LEGACY_S3("26.6", "23G71", 17, 26, 17),
     // iOS 26.2 23C54: NR systemVersions init 0x1afb0..0x1b004 (min=24, max=25);
     // IDS didConnectControlChannel 0x1002cc130..0x1002cc21c (control="5", cap=0x3ff, serviceMin=31).
@@ -28,17 +32,19 @@ enum CompanionProtocolProfile {
         this.chipId = IosCompanionProfile26_6.CHIP_ID;
     }
     static CompanionProtocolProfile forPeerMaximum(int maximum) {
-        if (maximum >= 17 && maximum <= 21) return IOS_LEGACY_S3;
+        if (maximum >= 13 && maximum <= 16) return IOS_LEGACY_S3_PRE_8;
+        if (maximum >= 17 && maximum <= 22) return IOS_LEGACY_S3;
         if (maximum == 24) return IOS_26_2;
         if (maximum == 25) return IOS_26_6;
         if (maximum == 26 || maximum == 27) return IOS_27_0_1;
         throw new IllegalArgumentException("No verified companion protocol profile for the observed Watch version");
     }
     boolean accepts(int peer) { return peer >= minimum && peer <= maximum; }
-    /** WatchOS 10 / Strategy 3 peers (max 17..21) use resumable bulletin image transfers and may alias acks. */
-    boolean usesCompatibility21Bulletins() { return this == IOS_LEGACY_S3; }
+    /** watchOS 6-10 / Strategy 3 peers (max 13..22) use resumable bulletin image transfers and may alias acks. */
+    boolean usesCompatibility21Bulletins() { return this == IOS_LEGACY_S3 || this == IOS_LEGACY_S3_PRE_8; }
+    boolean supportsDirectMsgInfo() { return this != IOS_LEGACY_S3_PRE_8; }
     IdsControlChannelCodec.HelloMessage hello(UUID instance, UUID device, boolean direct) {
-        var legacy = IosCompanionProfile26_6.hello(instance, device, false, direct, true);
+        var legacy = IosCompanionProfile26_6.hello(instance, device, false, direct && supportsDirectMsgInfo(), true);
         try {
             return new IdsControlChannelCodec.HelloMessage(legacy.controlChannelVersion, legacy.productName,
                     version, build, model, maximum, minimum, maximum, instance, device,
@@ -55,7 +61,7 @@ enum CompanionProtocolProfile {
         return java.util.Collections.unmodifiableMap(data);
     }
     String[] capabilities() {
-        if (this == IOS_26_2 || this == IOS_26_6 || this == IOS_LEGACY_S3) {
+        if (this == IOS_26_2 || this == IOS_26_6 || this == IOS_LEGACY_S3 || this == IOS_LEGACY_S3_PRE_8) {
             return PhoneCapabilityUuids26_6.VALUES.clone();
         }
         var values = new java.util.LinkedHashSet<>(java.util.List.of(PhoneCapabilityUuids26_6.VALUES));
