@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.UUID;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Transactional encrypted Health observations database with SQLite WAL, compact per-sample
@@ -43,7 +44,10 @@ final class HealthObservationDatabase {
             new LinkedHashMap<>(256, 0.75f, true);
     private static int verifiedCacheBytes = 0;
 
-    private final File file;
+    // Storage keys stay valid for the process lifetime; the data key costs one KeyMint unwrap to load.
+    private static HealthObservationCipher cachedKeys;
+
+    private final File file, dataKeyFile;
     private final Context context;
 
     record Result(int inserted, int duplicate, int uniqueQuantity, int uniqueCategory, int sampleVariants, int variants) { }
@@ -51,11 +55,13 @@ final class HealthObservationDatabase {
                        int canonicalValues, int originalValues, int originalUnits, int categoryValues, int unrecognizedSamples) { }
     record ReadAndDashboard(ReadSummary summary, HealthDashboardProjector.Snapshot dashboard) { }
     @FunctionalInterface interface Visitor { void visit(HealthObservationRecord record) throws Exception; }
+    private record Reseal(String table, String scope, String kind, String object, String variant, byte[] sealed) { }
     private record Row(String kind, String object, String variant, byte[] sealed, byte[] plainCopy, long observedAtMs) { }
 
     HealthObservationDatabase(Context context) {
         this.context = context.getApplicationContext();
         file = context.getDatabasePath("health-observations-v1.db");
+        dataKeyFile = context.getDatabasePath("health-observations-v1.datakey");
     }
 
     boolean hasObservations() {
@@ -191,11 +197,25 @@ final class HealthObservationDatabase {
         synchronized (LOCK) {
             if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
                 throw new GeneralSecurityException("Existing Health observation database unavailable");
-            var cipher = keys(true);
+            var cipher = keys(true, dataKeyFile);
             byte[] scopeBytes = scope(pair, local, peer, identity);
             String scope;
             try { scope = cipher.token("scope-v1".getBytes(StandardCharsets.US_ASCII), scopeBytes); }
             finally { wipe(scopeBytes); }
+            List<Reseal> reseals = new ArrayList<>();
+            try {
+                long watermark = visitLocked(cipher, scope, visitor, includePending, reseals);
+                if (!reseals.isEmpty()) reseal(reseals);
+                return watermark;
+            } finally {
+                for (Reseal row : reseals) wipe(row.sealed);
+            }
+        }
+    }
+
+    private long visitLocked(HealthObservationCipher cipher, String scope, IndexedVisitor visitor,
+                             boolean includePending, List<Reseal> reseals) throws Exception {
+        {
             try (SQLiteDatabase db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
                 int ver = db.getVersion();
                 if (ver < 1 || ver > SCHEMA_VERSION)
@@ -235,8 +255,9 @@ final class HealthObservationDatabase {
                             continue;
                         }
                         byte[] sealed = null, plain = null;
+                        String table = query.getInt(4) == 1 ? "export_pending" : "observations";
                         try (var blobQ = db.rawQuery(
-                                "SELECT sealed FROM " + (query.getInt(4) == 1 ? "export_pending" : "observations")
+                                "SELECT sealed FROM " + table
                                         + " WHERE scope=? AND kind=? AND object=? AND variant=?",
                                 new String[]{scope, kind, object, variant})) {
                             if (!blobQ.moveToFirst()) continue;
@@ -244,7 +265,10 @@ final class HealthObservationDatabase {
                             // GCM authenticates the row against its scope, kind, object and variant (all in the AAD),
                             // so a swapped or altered row fails here. Recomputing both index HMACs on every read
                             // added two KeyMint round trips per row and kept a core busy after each cold start.
-                            plain = cipher.open(sealed, HealthObservationCipher.aad(scope, kind, object, variant));
+                            byte[] aad = HealthObservationCipher.aad(scope, kind, object, variant);
+                            plain = cipher.open(sealed, aad);
+                            if (cipher.needsReseal(sealed))
+                                reseals.add(new Reseal(table, scope, kind, object, variant, cipher.seal(plain, aad)));
                             try (var record = HealthObservationRecord.decode(kind, plain)) {
                                 putCacheLocked(keyStr, plain);
                                 visitor.visit(record, variant);
@@ -254,6 +278,29 @@ final class HealthObservationDatabase {
                 }
                 return watermark;
             }
+        }
+    }
+
+    /**
+     * One-time move of rows sealed directly with the KeyMint key onto the software data key, so the
+     * next cold read decrypts them without a KeyMint round trip each. Only replaces the exact blob
+     * that was read, so a row rewritten or pruned meanwhile is left alone.
+     */
+    private void reseal(List<Reseal> reseals) {
+        try (var db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+            db.beginTransaction();
+            try {
+                for (Reseal row : reseals) {
+                    var values = new ContentValues();
+                    values.put("sealed", row.sealed);
+                    db.update(row.table, values,
+                            "scope=? AND kind=? AND object=? AND variant=? AND substr(sealed,1,1)=x'01'",
+                            new String[]{row.scope, row.kind, row.object, row.variant});
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        } catch (RuntimeException failure) {
+            // Old rows still open through KeyMint; the move is retried on the next read.
         }
     }
 
@@ -303,7 +350,7 @@ final class HealthObservationDatabase {
             boolean existing = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS);
             if (existing && !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
                 throw new GeneralSecurityException("Invalid Health observation database path");
-            HealthObservationCipher cipher = keys(existing);
+            HealthObservationCipher cipher = keys(existing, dataKeyFile);
             byte[] scopeBytes = scope(pair, local, peer, identity);
             String scope;
             try { scope = cipher.token("scope-v1".getBytes(StandardCharsets.US_ASCII), scopeBytes); }
@@ -601,6 +648,49 @@ final class HealthObservationDatabase {
     }
 
     private static HealthObservationCipher keys(boolean existingDatabase) throws Exception {
+        synchronized (LOCK) {
+            return cachedKeys != null ? cachedKeys : keystoreKeys(existingDatabase);
+        }
+    }
+
+    /** Storage keys plus the software data key that seals new rows, loaded once per process. */
+    private static HealthObservationCipher keys(boolean existingDatabase, File keyFile) throws Exception {
+        synchronized (LOCK) {
+            if (cachedKeys != null) return cachedKeys;
+            var keystore = keystoreKeys(existingDatabase);
+            byte[] raw = loadOrCreateDataKey(keyFile, keystore);
+            try {
+                cachedKeys = keystore.withDataKey(new SecretKeySpec(raw, "AES"));
+            } finally { wipe(raw); }
+            return cachedKeys;
+        }
+    }
+
+    private static byte[] loadOrCreateDataKey(File keyFile, HealthObservationCipher keystore) throws Exception {
+        if (Files.exists(keyFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isRegularFile(keyFile.toPath(), LinkOption.NOFOLLOW_LINKS))
+                throw new GeneralSecurityException("Invalid Health data key path");
+            // A key that exists but will not unwrap is never replaced: rows sealed under it would be lost.
+            return keystore.unwrapDataKey(Files.readAllBytes(keyFile.toPath()));
+        }
+        File parent = keyFile.getParentFile();
+        if (parent == null || !parent.exists() && !parent.mkdirs())
+            throw new IllegalStateException("Health database directory unavailable");
+        byte[] raw = HealthObservationCipher.newDataKey();
+        byte[] wrapped = keystore.wrapDataKey(raw);
+        File pending = new File(parent, keyFile.getName() + ".new");
+        try {
+            Files.write(pending.toPath(), wrapped);
+            Files.move(pending.toPath(), keyFile.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception failure) {
+            wipe(raw);
+            pending.delete();
+            throw failure;
+        }
+        return raw;
+    }
+
+    private static HealthObservationCipher keystoreKeys(boolean existingDatabase) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         String aes = "apple-watch-bridge.health-observations.aes.v1", hmac = "apple-watch-bridge.health-observations.index.v1";

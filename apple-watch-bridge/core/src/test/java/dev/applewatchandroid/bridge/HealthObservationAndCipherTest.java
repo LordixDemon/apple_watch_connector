@@ -74,6 +74,53 @@ public final class HealthObservationAndCipherTest {
         }
     }
 
+    private static HealthObservationCipher envelope(int salt, int dataSalt) {
+        return cipher(salt).withDataKey(new SecretKeySpec(BridgeTestBytes.repeated(dataSalt, 32), "AES"));
+    }
+
+    @Test
+    public void envelopeRowsUseDataKeyAndStillReadLegacyRows() throws Exception {
+        var legacy = cipher(1);
+        var current = envelope(1, 9);
+        byte[] body = utf8("record");
+        byte[] old = legacy.seal(body, aad());
+        byte[] sealed = current.seal(body, aad());
+        assertEquals(2, sealed[0]);
+        assertEquals(body.length + 29, sealed.length);
+        assertArrayEquals(body, current.open(sealed, aad()));
+        assertArrayEquals(body, current.open(old, aad()));
+        assertTrue(current.needsReseal(old));
+        assertFalse(current.needsReseal(sealed));
+        assertFalse(legacy.needsReseal(old));
+        assertThrows(GeneralSecurityException.class, () -> legacy.open(sealed, aad()));
+        assertThrows(GeneralSecurityException.class, () -> envelope(1, 10).open(sealed, aad()));
+        byte[] moved = sealed.clone();
+        moved[0] = 1;
+        assertThrows(GeneralSecurityException.class, () -> current.open(moved, aad()));
+        for (int i = 1; i < sealed.length; i++) {
+            byte[] changed = sealed.clone();
+            changed[i] ^= 1;
+            assertThrows(GeneralSecurityException.class, () -> current.open(changed, aad()));
+        }
+    }
+
+    @Test
+    public void dataKeyWrapsOnlyUnderItsStorageKey() throws Exception {
+        byte[] raw = HealthObservationCipher.newDataKey();
+        byte[] wrapped = cipher(1).wrapDataKey(raw);
+        assertEquals(61, wrapped.length);
+        assertFalse(Arrays.equals(raw, Arrays.copyOfRange(wrapped, 13, 45)));
+        assertArrayEquals(raw, cipher(1).unwrapDataKey(wrapped));
+        assertThrows(GeneralSecurityException.class, () -> cipher(2).unwrapDataKey(wrapped));
+        byte[] changed = wrapped.clone();
+        changed[20] ^= 1;
+        assertThrows(GeneralSecurityException.class, () -> cipher(1).unwrapDataKey(changed));
+        assertThrows(GeneralSecurityException.class, () -> cipher(1).unwrapDataKey(Arrays.copyOf(wrapped, 60)));
+        // A wrapped key is not a valid observation row, and a row is not a valid wrapped key.
+        assertThrows(GeneralSecurityException.class, () -> cipher(1).open(wrapped, aad()));
+        assertThrows(IllegalArgumentException.class, () -> cipher(1).wrapDataKey(new byte[16]));
+    }
+
     @Test
     public void wrongStorageKeyCannotReadExistingRows() throws Exception {
         byte[] sealed = cipher(1).seal(utf8("record"), aad());
