@@ -1113,7 +1113,7 @@ final class OperationalHealthController implements AutoCloseable {
         host.handler().removeCallbacks(historyPullTask);
         host.handler().removeCallbacks(historyContinuationTask);
         BridgeIpcDispatcher.getInstance().clearHealthSummary();
-        HealthObservationDatabase.clearMemoryCache();
+        // Keep the decrypted row cache: a reconnect would otherwise re-decrypt every row through KeyMint.
         disconnectHealthSession();
         healthRegistryObservation = null;
         healthPeerEpoch = null;

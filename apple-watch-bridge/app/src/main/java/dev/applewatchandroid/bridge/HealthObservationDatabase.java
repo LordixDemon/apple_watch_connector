@@ -37,7 +37,8 @@ final class HealthObservationDatabase {
     private static final Object LOCK = new Object();
 
     // Bounded LRU of AES-GCM + HMAC verified plaintext bodies keyed by (scope, kind, object, variant).
-    // Wiped on disconnect/clear so plaintext never lingers in memory after a Watch session ends.
+    // Kept across Watch reconnects (rows are keyed by pairing scope); wiped when the Health controller closes.
+    // Rebuilding it costs one KeyMint operation per stored row.
     private static final LinkedHashMap<String, byte[]> VERIFIED_CACHE =
             new LinkedHashMap<>(256, 0.75f, true);
     private static int verifiedCacheBytes = 0;
@@ -57,11 +58,11 @@ final class HealthObservationDatabase {
         file = context.getDatabasePath("health-observations-v1.db");
     }
 
-    /** Securely wipes the verified in-memory read cache (e.g. on Watch disconnect or pair change). */
     boolean hasObservations() {
         return Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS);
     }
 
+    /** Securely wipes the verified in-memory read cache (when the Health controller closes). */
     static void clearMemoryCache() {
         synchronized (LOCK) {
             for (byte[] entry : VERIFIED_CACHE.values()) {
@@ -233,25 +234,22 @@ final class HealthObservationDatabase {
                             }
                             continue;
                         }
-                        byte[] sealed = null, plain = null, domain = null, objKey = null;
+                        byte[] sealed = null, plain = null;
                         try (var blobQ = db.rawQuery(
                                 "SELECT sealed FROM " + (query.getInt(4) == 1 ? "export_pending" : "observations")
                                         + " WHERE scope=? AND kind=? AND object=? AND variant=?",
                                 new String[]{scope, kind, object, variant})) {
                             if (!blobQ.moveToFirst()) continue;
                             sealed = blobQ.getBlob(0);
+                            // GCM authenticates the row against its scope, kind, object and variant (all in the AAD),
+                            // so a swapped or altered row fails here. Recomputing both index HMACs on every read
+                            // added two KeyMint round trips per row and kept a core busy after each cold start.
                             plain = cipher.open(sealed, HealthObservationCipher.aad(scope, kind, object, variant));
-                            domain = (scope + "\n" + kind).getBytes(StandardCharsets.US_ASCII);
-                            if (!variant.equals(cipher.token(domain, plain)))
-                                throw new GeneralSecurityException("Health observation variant mismatch");
                             try (var record = HealthObservationRecord.decode(kind, plain)) {
-                                objKey = record.objectKey();
-                                if (!object.equals(cipher.token(domain, objKey)))
-                                    throw new GeneralSecurityException("Health observation object mismatch");
                                 putCacheLocked(keyStr, plain);
                                 visitor.visit(record, variant);
                             }
-                        } finally { wipe(sealed); wipe(plain); wipe(domain); wipe(objKey); }
+                        } finally { wipe(sealed); wipe(plain); }
                     }
                 }
                 return watermark;
