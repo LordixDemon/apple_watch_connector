@@ -3,12 +3,14 @@ package dev.applewatchandroid.bridge;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.Locale;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair;
@@ -217,6 +219,183 @@ public final class AppleIkeAuthAndKeyIdTest {
                                     null,
                                     null,
                                     0x1_0000_0000L));
+        }
+
+    @Test
+        public void nonStandardEd25519AuthHasExactAppleLayoutAndStrictDefaultRejectsIt() {
+            byte[] privateKey = BridgeTestBytes.sequence(0x21, 32);
+            byte[] publicKey =
+                    new Ed25519PrivateKeyParameters(
+                            privateKey,
+                            0)
+                            .generatePublicKey()
+                            .getEncoded();
+            byte[] signedOctets =
+                    "raw IKEv2 signed octets legacy"
+                            .getBytes(StandardCharsets.US_ASCII);
+            byte[] signature = null;
+            byte[] nonStdBody = null;
+            byte[] stdBody = null;
+            byte[] tamperedSigNonStd = null;
+            byte[] tamperedSigStd = null;
+            try {
+                signature = AppleIkeEd25519Auth.sign(privateKey, signedOctets);
+                nonStdBody = AppleIkeEd25519Auth.buildAuthBody(signature, true);
+                stdBody = AppleIkeEd25519Auth.buildAuthBody(signature, false);
+
+                assertEquals(
+                        AppleIkeEd25519Auth.NON_STANDARD_AUTH_BODY_LENGTH,
+                        nonStdBody.length);
+                assertEquals(73, nonStdBody.length);
+                assertArrayEquals(
+                        new byte[]{
+                                0x0e, 0x00, 0x00, 0x00,
+                                0x04, 0x01, 0x03, 0x65, 0x70
+                        },
+                        Arrays.copyOfRange(nonStdBody, 0, 9));
+                assertArrayEquals(
+                        signature,
+                        Arrays.copyOfRange(nonStdBody, 9, nonStdBody.length));
+
+                assertEquals(
+                        AppleIkeEd25519Auth.AuthFormat.NON_STANDARD,
+                        AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, nonStdBody, true));
+                assertEquals(
+                        AppleIkeEd25519Auth.AuthFormat.STANDARD,
+                        AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, stdBody, true));
+
+                tamperedSigNonStd = nonStdBody.clone();
+                tamperedSigNonStd[tamperedSigNonStd.length - 1] ^= 0x01;
+                assertNull(
+                        AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, tamperedSigNonStd, true));
+
+                tamperedSigStd = stdBody.clone();
+                tamperedSigStd[tamperedSigStd.length - 1] ^= 0x01;
+                assertNull(
+                        AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, tamperedSigStd, true));
+
+                byte[] nonStdFinal = nonStdBody;
+                IllegalArgumentException strictErr = assertThrows(
+                        IllegalArgumentException.class,
+                        () -> AppleIkeEd25519Auth.verifyAuthBody(
+                                publicKey, signedOctets, nonStdFinal));
+                assertEquals("Ed25519 AUTH body must be exactly 76 bytes", strictErr.getMessage());
+
+                IllegalArgumentException strictFlagErr = assertThrows(
+                        IllegalArgumentException.class,
+                        () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, nonStdFinal, false));
+                assertEquals("Ed25519 AUTH body must be exactly 76 bytes", strictFlagErr.getMessage());
+
+                IllegalArgumentException extractErr = assertThrows(
+                        IllegalArgumentException.class,
+                        () -> AppleIkeEd25519Auth.extractSignature(nonStdFinal));
+                assertEquals("Ed25519 AUTH body must be exactly 76 bytes", extractErr.getMessage());
+
+                IllegalArgumentException payloadErr = assertThrows(
+                        IllegalArgumentException.class,
+                        () -> AppleIkeEd25519Auth.buildIkeAuthPayload(41, nonStdFinal));
+                assertEquals("Ed25519 AUTH body must be exactly 76 bytes", payloadErr.getMessage());
+
+                for (int algIdx = 4; algIdx <= 8; algIdx++) {
+                    byte[] badAlg = nonStdBody.clone();
+                    try {
+                        badAlg[algIdx] = (byte) (algIdx == 8 ? 0x71 : (badAlg[algIdx] ^ 0x01));
+                        assertThrows(
+                                IllegalArgumentException.class,
+                                () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                        publicKey, signedOctets, badAlg, true));
+                    } finally {
+                        Arrays.fill(badAlg, (byte) 0);
+                    }
+                }
+
+                for (int wrongMethod : new int[]{2, 13}) {
+                    byte[] badMethod = nonStdBody.clone();
+                    try {
+                        badMethod[0] = (byte) wrongMethod;
+                        assertThrows(
+                                IllegalArgumentException.class,
+                                () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                        publicKey, signedOctets, badMethod, true));
+                    } finally {
+                        Arrays.fill(badMethod, (byte) 0);
+                    }
+                }
+
+                for (int rsvIdx = 1; rsvIdx <= 3; rsvIdx++) {
+                    byte[] badRsv = nonStdBody.clone();
+                    try {
+                        badRsv[rsvIdx] = 0x01;
+                        assertThrows(
+                                IllegalArgumentException.class,
+                                () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                        publicKey, signedOctets, badRsv, true));
+                    } finally {
+                        Arrays.fill(badRsv, (byte) 0);
+                    }
+                }
+
+                byte[] len73StdPrefix = new byte[73];
+                len73StdPrefix[0] = AppleIkeEd25519Auth.AUTH_METHOD_DIGITAL_SIGNATURE;
+                System.arraycopy(
+                        AppleIkeEd25519Auth.STANDARD_ED25519_ALGORITHM_IDENTIFIER,
+                        0,
+                        len73StdPrefix,
+                        4,
+                        5);
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, len73StdPrefix, true));
+
+                byte[] len76NonStdPrefix = new byte[76];
+                len76NonStdPrefix[0] = AppleIkeEd25519Auth.AUTH_METHOD_DIGITAL_SIGNATURE;
+                System.arraycopy(
+                        AppleIkeEd25519Auth.NON_STANDARD_ED25519_ALGORITHM_IDENTIFIER,
+                        0,
+                        len76NonStdPrefix,
+                        4,
+                        AppleIkeEd25519Auth.NON_STANDARD_ED25519_ALGORITHM_IDENTIFIER.length);
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, len76NonStdPrefix, true));
+
+                IllegalArgumentException nullErr = assertThrows(
+                        IllegalArgumentException.class,
+                        () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                publicKey, signedOctets, null, true));
+                assertEquals("Ed25519 AUTH body must be 73 or 76 bytes", nullErr.getMessage());
+
+                byte[] sentinel = new byte[]{(byte) 0xDE, (byte) 0xAD, (byte) 0xCA, (byte) 0xFE};
+                for (int badLen : new int[]{68, 72, 74, 75, 77}) {
+                    byte[] wrongLen = new byte[badLen];
+                    System.arraycopy(sentinel, 0, wrongLen, 0, sentinel.length);
+                    IllegalArgumentException lenErr = assertThrows(
+                            IllegalArgumentException.class,
+                            () -> AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                    publicKey, signedOctets, wrongLen, true));
+                    assertTrue(
+                            lenErr.getMessage(),
+                            lenErr.getMessage().contains("(actual=" + badLen + ")"));
+                    assertFalse(
+                            lenErr.getMessage(),
+                            lenErr.getMessage().toLowerCase(Locale.ROOT).contains("deadcafe"));
+                }
+            } finally {
+                Arrays.fill(privateKey, (byte) 0);
+                Arrays.fill(publicKey, (byte) 0);
+                if (signature != null) Arrays.fill(signature, (byte) 0);
+                if (nonStdBody != null) Arrays.fill(nonStdBody, (byte) 0);
+                if (stdBody != null) Arrays.fill(stdBody, (byte) 0);
+                if (tamperedSigNonStd != null) Arrays.fill(tamperedSigNonStd, (byte) 0);
+                if (tamperedSigStd != null) Arrays.fill(tamperedSigStd, (byte) 0);
+            }
         }
 
     // --- AppleIkeEncryptedKeyIdTest ---

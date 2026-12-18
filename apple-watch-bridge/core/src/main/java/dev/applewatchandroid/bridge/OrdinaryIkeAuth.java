@@ -69,6 +69,13 @@ final class OrdinaryIkeAuth {
     static final int NOTIFY_LOCAL_PRELUDE = 0xbdd9;
 
     static final int CURRENT_TERMINUS_VERSION = 24;
+    /**
+     * First Terminus inner-link version where iOS {@code terminusd} switches
+     * Ed25519 {@code AUTH} from Apple's 5-byte non-standard AlgorithmIdentifier
+     * ({@code initWithNonStandardDigitalSignature:3}) to RFC 7427/8420
+     * ({@code initWithDigitalSignature:3}).
+     */
+    static final int STANDARD_ED25519_MIN_TERMINUS_VERSION = 20;
     static final int NOTIFY_ALWAYS_ON_WIFI = 0xc8c9;
     static final int CONFIG_ATTRIBUTE_INITIATOR_IPV6 = 0x6566;
     static final int CONFIG_ATTRIBUTE_RESPONDER_IPV6 = 0x6567;
@@ -390,6 +397,40 @@ final class OrdinaryIkeAuth {
             IkeV2SessionCrypto.IkeSaKeys keys,
             int firstInnerPayload,
             byte[] requestPlaintext) {
+        return authenticateDecryptedLegacyS3Request(
+                dataClass,
+                random,
+                localMaterial,
+                peerMaterial,
+                profile,
+                initiatorSaInitPacket,
+                responderSaInitPacket,
+                keys,
+                firstInnerPayload,
+                requestPlaintext,
+                false);
+    }
+
+    /**
+     * Authenticates a decrypted Strategy 3 Ordinary {@code IKE_AUTH} plaintext
+     * (msgId=1, no IKE_INTERMEDIATE) and returns the responder plaintext + Child
+     * SPI pair without imposing modern X448-only cipher framing. When
+     * {@code allowNonStandardEd25519Auth} is {@code true}, also accepts Apple's
+     * legacy 73-byte non-standard Ed25519 {@code AUTH} body and echoes that
+     * format in the responder reply.
+     */
+    static ResponderResult authenticateDecryptedLegacyS3Request(
+            DataClass dataClass,
+            SecureRandom random,
+            AppleNetworkRelayPairingMaterial localMaterial,
+            PeerMaterial peerMaterial,
+            ResponderProfile profile,
+            byte[] initiatorSaInitPacket,
+            byte[] responderSaInitPacket,
+            IkeV2SessionCrypto.IkeSaKeys keys,
+            int firstInnerPayload,
+            byte[] requestPlaintext,
+            boolean allowNonStandardEd25519Auth) {
         if (dataClass == null
                 || random == null
                 || localMaterial == null
@@ -424,7 +465,8 @@ final class OrdinaryIkeAuth {
                     null,
                     0,
                     payloads,
-                    true);
+                    true,
+                    allowNonStandardEd25519Auth);
             responderChildSpi =
                     OrdinaryIkeAuthWireCodec.randomNonzeroChildSpi(random);
             idrBody = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
@@ -441,7 +483,8 @@ final class OrdinaryIkeAuth {
                     signedOctets);
             authBody =
                     AppleIkeEd25519Auth.buildAuthBody(
-                            signature);
+                            signature,
+                            request.nonStandardEd25519Auth);
             plaintext =
                     OrdinaryIkeAuthWireCodec.buildResponderPlaintext(
                             idrBody,
@@ -455,7 +498,8 @@ final class OrdinaryIkeAuth {
                     plaintext,
                     request.initiatorChildSpi,
                     responderChildSpi,
-                    request.espEncryptionId);
+                    request.espEncryptionId,
+                    request.nonStandardEd25519Auth);
         } finally {
             if (request != null) {
                 request.destroy();
@@ -762,6 +806,7 @@ final class OrdinaryIkeAuth {
                     responderIntAuth,
                     MESSAGE_ID,
                     payloads,
+                    false,
                     false);
         } finally {
             OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
@@ -778,13 +823,15 @@ final class OrdinaryIkeAuth {
             byte[] responderIntAuth,
             long authMessageId,
             List<OrdinaryIkeAuthWireCodec.Payload> payloads,
-            boolean legacyS3) {
+            boolean legacyS3,
+            boolean allowNonStandardEd25519Auth) {
         if (legacyS3) {
             OrdinaryIkeAuthWireCodec.validateLegacyS3InitiatorPayloadTypes(payloads);
         } else {
             OrdinaryIkeAuthWireCodec.validateInitiatorPayloadTypes(payloads);
         }
         boolean allowPlainServiceId = legacyS3 && !peerMaterial.hasIdentity();
+        boolean permitNonStandardAuth = legacyS3 && allowNonStandardEd25519Auth;
 
         byte[] expectedPlainInitiatorId = null;
         byte[] encryptedIdentifier = null;
@@ -844,14 +891,19 @@ final class OrdinaryIkeAuth {
                                     keys.responderNonce,
                                     keys.skPi,
                                     payloads.get(0).body);
-            if (!AppleIkeEd25519Auth.verifyAuthBody(
-                    peerMaterial.publicEd25519(
-                            dataClass),
-                    signedOctets,
-                    payloads.get(3).body)) {
+            AppleIkeEd25519Auth.AuthFormat authFormat =
+                    AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                            peerMaterial.publicEd25519(
+                                    dataClass),
+                            signedOctets,
+                            payloads.get(3).body,
+                            permitNonStandardAuth);
+            if (authFormat == null) {
                 throw new IllegalArgumentException(
                         "Ordinary initiator Ed25519 AUTH failed");
             }
+            boolean nonStandardEd25519Auth =
+                    authFormat == AppleIkeEd25519Auth.AuthFormat.NON_STANDARD;
             OrdinaryIkeAuthWireCodec.validateConfigurationRequest(
                     payloads.get(4).body);
             OrdinaryIkeAuthWireCodec.validateEmptyNotify(
@@ -890,7 +942,8 @@ final class OrdinaryIkeAuth {
             }
             return new ParsedRequest(
                     initiatorChildSpi,
-                    espEncryptionId);
+                    espEncryptionId,
+                    nonStandardEd25519Auth);
         } finally {
             OrdinaryIkeAuthWireCodec.wipe(expectedPlainInitiatorId);
             OrdinaryIkeAuthWireCodec.wipe(encryptedIdentifier);
@@ -1447,6 +1500,7 @@ final class OrdinaryIkeAuth {
         final byte[] initiatorChildSpi;
         final byte[] responderChildSpi;
         final int espEncryptionId;
+        final boolean nonStandardEd25519Auth;
         private boolean destroyed;
 
         ResponderResult(
@@ -1468,6 +1522,22 @@ final class OrdinaryIkeAuth {
                 byte[] initiatorChildSpi,
                 byte[] responderChildSpi,
                 int espEncryptionId) {
+            this(
+                    packet,
+                    plaintext,
+                    initiatorChildSpi,
+                    responderChildSpi,
+                    espEncryptionId,
+                    false);
+        }
+
+        ResponderResult(
+                byte[] packet,
+                byte[] plaintext,
+                byte[] initiatorChildSpi,
+                byte[] responderChildSpi,
+                int espEncryptionId,
+                boolean nonStandardEd25519Auth) {
             OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
             this.packet = packet.clone();
             this.plaintext = plaintext.clone();
@@ -1476,6 +1546,7 @@ final class OrdinaryIkeAuth {
             this.responderChildSpi =
                     responderChildSpi.clone();
             this.espEncryptionId = espEncryptionId;
+            this.nonStandardEd25519Auth = nonStandardEd25519Auth;
         }
 
         void destroy() {
@@ -1555,14 +1626,17 @@ final class OrdinaryIkeAuth {
     private static final class ParsedRequest {
         final byte[] initiatorChildSpi;
         final int espEncryptionId;
+        final boolean nonStandardEd25519Auth;
 
         ParsedRequest(
                 byte[] initiatorChildSpi,
-                int espEncryptionId) {
+                int espEncryptionId,
+                boolean nonStandardEd25519Auth) {
             OrdinaryChildSaCrypto.validateEncryptionId(espEncryptionId);
             this.initiatorChildSpi =
                     initiatorChildSpi.clone();
             this.espEncryptionId = espEncryptionId;
+            this.nonStandardEd25519Auth = nonStandardEd25519Auth;
         }
 
         void destroy() {

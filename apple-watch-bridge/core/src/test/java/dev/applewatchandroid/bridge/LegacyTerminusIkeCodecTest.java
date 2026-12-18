@@ -1066,6 +1066,7 @@ public final class LegacyTerminusIkeCodecTest {
                             byte[].class,
                             long.class,
                             List.class,
+                            boolean.class,
                             boolean.class);
                     authPayloadsMethod.setAccessible(true);
                     List<OrdinaryIkeAuthWireCodec.Payload> parsed12 = OrdinaryIkeAuthWireCodec.parsePayloadChain(
@@ -1073,10 +1074,51 @@ public final class LegacyTerminusIkeCodecTest {
                     try {
                         var invEx2 = assertThrows(java.lang.reflect.InvocationTargetException.class,
                                 () -> authPayloadsMethod.invoke(null, OrdinaryIkeAuth.DataClass.CLASS_D, localMat, peerNoId,
-                                        s4SaInit, keys, initIntAuth, respIntAuth, 2L, parsed12, false));
+                                        s4SaInit, keys, initIntAuth, respIntAuth, 2L, parsed12, false, false));
                         assertTrue(invEx2.getCause() instanceof IllegalArgumentException);
                     } finally {
                         OrdinaryIkeAuthWireCodec.destroyPayloads(parsed12);
+                    }
+
+                    // Strategy 4 (legacyS3=false) rejects 73 B non-standard AUTH even with allowNonStandard=true.
+                    byte[] localId48 = null;
+                    byte[] hpkeIdi = null;
+                    byte[] s4NonStdSigned = null;
+                    byte[] s4NonStdSig = null;
+                    byte[] s4NonStdAuthBody = null;
+                    byte[] s4NonStdInner = null;
+                    List<OrdinaryIkeAuthWireCodec.Payload> parsedS4NonStd12 = null;
+                    try {
+                        localId48 = localMat.identityPayload();
+                        hpkeIdi = buildHpkeIdiForTest(random, localId48, OrdinaryIkeAuth.DataClass.CLASS_D, keys);
+                        s4NonStdSigned = AppleIkeEd25519Auth.buildSignedOctets(
+                                s4SaInit, keys.responderNonce, keys.skPi, hpkeIdi, initIntAuth, respIntAuth, 2L);
+                        s4NonStdSig = watchMat.signClassD(s4NonStdSigned);
+                        s4NonStdAuthBody = AppleIkeEd25519Auth.buildAuthBody(s4NonStdSig, true);
+                        s4NonStdInner = OrdinaryIkeAuthWireCodec.buildInitiatorPlaintext(
+                                hpkeIdi, s4NonStdAuthBody, new byte[]{0x11, 0x22, 0x33, 0x44},
+                                OrdinaryIkeAuth.DataClass.CLASS_D);
+                        assertEquals(OrdinaryIkeAuth.REQUEST_INNER_LENGTH - 3, s4NonStdInner.length);
+                        parsedS4NonStd12 = OrdinaryIkeAuthWireCodec.parsePayloadChain(
+                                OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR, s4NonStdInner);
+                        List<OrdinaryIkeAuthWireCodec.Payload> parsedFinal = parsedS4NonStd12;
+                        var invEx3 = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                                () -> authPayloadsMethod.invoke(null, OrdinaryIkeAuth.DataClass.CLASS_D, localMat,
+                                        peerWithId, s4SaInit, keys, initIntAuth, respIntAuth, 2L,
+                                        parsedFinal, false, true));
+                        assertTrue(invEx3.getCause() instanceof IllegalArgumentException);
+                        assertEquals("Ed25519 AUTH body must be exactly 76 bytes",
+                                invEx3.getCause().getMessage());
+                    } finally {
+                        if (parsedS4NonStd12 != null) {
+                            OrdinaryIkeAuthWireCodec.destroyPayloads(parsedS4NonStd12);
+                        }
+                        if (localId48 != null) Arrays.fill(localId48, (byte) 0);
+                        if (hpkeIdi != null) Arrays.fill(hpkeIdi, (byte) 0);
+                        if (s4NonStdSigned != null) Arrays.fill(s4NonStdSigned, (byte) 0);
+                        if (s4NonStdSig != null) Arrays.fill(s4NonStdSig, (byte) 0);
+                        if (s4NonStdAuthBody != null) Arrays.fill(s4NonStdAuthBody, (byte) 0);
+                        if (s4NonStdInner != null) Arrays.fill(s4NonStdInner, (byte) 0);
                     }
                 } finally {
                     keys.destroy();
@@ -2176,28 +2218,1136 @@ public final class LegacyTerminusIkeCodecTest {
             AppleNetworkRelayPairingMaterial signer, OrdinaryIkeAuth.DataClass signClass,
             byte[] idiBody, byte[] idrBody, byte[] saBody,
             OrdinaryIkeAuthWireCodec.TypedBody... trailingPayloads) {
-        byte[] signedOctets = AppleIkeEd25519Auth.buildSignedOctets(initiatorSaInit, responderNonce, skPi, idiBody);
-        byte[] sig = signClass == OrdinaryIkeAuth.DataClass.CLASS_D
-                ? signer.signClassD(signedOctets) : signer.signClassC(signedOctets);
-        byte[] authBody = AppleIkeEd25519Auth.buildAuthBody(sig);
-        List<OrdinaryIkeAuthWireCodec.TypedBody> bodies = new ArrayList<>();
-        bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR, idiBody));
-        bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_INITIAL_CONTACT, new byte[0]));
-        bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER, idrBody));
-        bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_AUTH, authBody));
-        bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
-                OrdinaryIkeAuth.PAYLOAD_CONFIGURATION, OrdinaryIkeAuthWireCodec.configurationRequestBody()));
-        bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_USE_TRANSPORT_MODE, new byte[0]));
-        bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_ESP_TFC_PADDING_NOT_SUPPORTED, new byte[0]));
-        bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_NON_FIRST_FRAGMENTS_ALSO, new byte[0]));
-        bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(IkeV2Codec.PAYLOAD_SA, saBody));
-        bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
-                OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_INITIATOR, OrdinaryIkeAuth.TRAFFIC_SELECTORS_BODY));
-        bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
-                OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_RESPONDER, OrdinaryIkeAuth.TRAFFIC_SELECTORS_BODY));
-        bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_SEQUENCE_PER_TRAFFIC_CLASS, new byte[0]));
-        bodies.addAll(Arrays.asList(trailingPayloads));
-        return OrdinaryIkeAuthWireCodec.encodePayloadChain(bodies);
+        return buildCustomOrdinaryInner(
+                initiatorSaInit, responderNonce, skPi, signer, signClass,
+                idiBody, idrBody, saBody, false, trailingPayloads);
+    }
+
+    private static byte[] buildCustomOrdinaryInner(
+            byte[] initiatorSaInit, byte[] responderNonce, byte[] skPi,
+            AppleNetworkRelayPairingMaterial signer, OrdinaryIkeAuth.DataClass signClass,
+            byte[] idiBody, byte[] idrBody, byte[] saBody,
+            boolean nonStandardAuth,
+            OrdinaryIkeAuthWireCodec.TypedBody... trailingPayloads) {
+        byte[] signedOctets = null;
+        byte[] sig = null;
+        byte[] authBody = null;
+        try {
+            signedOctets = AppleIkeEd25519Auth.buildSignedOctets(initiatorSaInit, responderNonce, skPi, idiBody);
+            sig = signClass == OrdinaryIkeAuth.DataClass.CLASS_D
+                    ? signer.signClassD(signedOctets) : signer.signClassC(signedOctets);
+            authBody = AppleIkeEd25519Auth.buildAuthBody(sig, nonStandardAuth);
+            List<OrdinaryIkeAuthWireCodec.TypedBody> bodies = new ArrayList<>();
+            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR, idiBody));
+            bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_INITIAL_CONTACT, new byte[0]));
+            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER, idrBody));
+            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_AUTH, authBody));
+            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
+                    OrdinaryIkeAuth.PAYLOAD_CONFIGURATION, OrdinaryIkeAuthWireCodec.configurationRequestBody()));
+            bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_USE_TRANSPORT_MODE, new byte[0]));
+            bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_ESP_TFC_PADDING_NOT_SUPPORTED, new byte[0]));
+            bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_NON_FIRST_FRAGMENTS_ALSO, new byte[0]));
+            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(IkeV2Codec.PAYLOAD_SA, saBody));
+            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
+                    OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_INITIATOR, OrdinaryIkeAuth.TRAFFIC_SELECTORS_BODY));
+            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
+                    OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_RESPONDER, OrdinaryIkeAuth.TRAFFIC_SELECTORS_BODY));
+            bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_SEQUENCE_PER_TRAFFIC_CLASS, new byte[0]));
+            bodies.addAll(Arrays.asList(trailingPayloads));
+            return OrdinaryIkeAuthWireCodec.encodePayloadChain(bodies);
+        } finally {
+            if (signedOctets != null) Arrays.fill(signedOctets, (byte) 0);
+            if (sig != null) Arrays.fill(sig, (byte) 0);
+            if (authBody != null) Arrays.fill(authBody, (byte) 0);
+        }
+    }
+
+    private static byte[] buildHpkeIdiForTest(
+            SecureRandom random,
+            byte[] recipientIdentity48,
+            OrdinaryIkeAuth.DataClass dataClass,
+            IkeV2SessionCrypto.IkeSaKeys keys) {
+        byte[] recipientUuid = null;
+        byte[] recipientPub = null;
+        byte[] plaintext = null;
+        byte[] sealed = null;
+        try {
+            recipientUuid = Arrays.copyOfRange(recipientIdentity48, 0, 16);
+            recipientPub = Arrays.copyOfRange(recipientIdentity48, 16, 48);
+            plaintext = AppleIkeEncryptedKeyId.createPlaintext(recipientUuid, random);
+            sealed = AppleIkeEncryptedKeyId.seal(
+                    recipientPub, dataClass.serviceKeyId,
+                    keys.initiatorNonce, keys.responderNonce,
+                    keys.initiatorSpi, keys.responderSpi,
+                    plaintext, random);
+            return AppleIkeEncryptedKeyId.buildIdPayloadBody(sealed);
+        } finally {
+            if (recipientUuid != null) Arrays.fill(recipientUuid, (byte) 0);
+            if (recipientPub != null) Arrays.fill(recipientPub, (byte) 0);
+            if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
+            if (sealed != null) Arrays.fill(sealed, (byte) 0);
+        }
+    }
+
+    private static byte[] extractCompanionIdentity48(LegacyS3PipeSession pipe) {
+        PairingSessionRecord base = createLegacyS3BaseRecord();
+        PairingSessionRecord promoted = null;
+        AppleNetworkRelayPairingMaterial local = null;
+        try {
+            promoted = pipe.promotePairingRecord(base);
+            local = promoted.restoreLocalMaterial();
+            return local.identityPayload();
+        } finally {
+            if (local != null) local.destroy();
+            if (promoted != null) promoted.destroy();
+            base.destroy();
+        }
+    }
+
+    private static byte[] extractCompanionPublicEd25519(
+            LegacyS3PipeSession pipe, OrdinaryIkeAuth.DataClass dataClass) {
+        PairingSessionRecord base = createLegacyS3BaseRecord();
+        PairingSessionRecord promoted = null;
+        AppleNetworkRelayPairingMaterial local = null;
+        byte[] pub64 = null;
+        try {
+            promoted = pipe.promotePairingRecord(base);
+            local = promoted.restoreLocalMaterial();
+            pub64 = dataClass == OrdinaryIkeAuth.DataClass.CLASS_D
+                    ? local.classDPublicKeysLegacyPayload()
+                    : local.classCPublicKeysLegacyPayload();
+            return Arrays.copyOfRange(pub64, 0, 32);
+        } finally {
+            if (pub64 != null) Arrays.fill(pub64, (byte) 0);
+            if (local != null) local.destroy();
+            if (promoted != null) promoted.destroy();
+            base.destroy();
+        }
+    }
+
+    private static byte[] extractAuthBodyFromEncryptedResponse(byte[] respIke, IkeV2SessionCrypto.IkeSaKeys keys) {
+        IkeV2SessionCrypto.DecryptedIntermediatePart dec = IkeV2ProtectedPacketCrypto.decryptProtectedPacket(
+                respIke, keys.initiatorSpi, keys.responderSpi, keys.skEr, true,
+                IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1);
+        List<OrdinaryIkeAuthWireCodec.Payload> payloads = null;
+        try {
+            payloads = OrdinaryIkeAuthWireCodec.parsePayloadChain(dec.firstInnerPayload, dec.plaintext);
+            for (OrdinaryIkeAuthWireCodec.Payload p : payloads) {
+                if (p.type == OrdinaryIkeAuth.PAYLOAD_AUTH) {
+                    return p.body.clone();
+                }
+            }
+            throw new AssertionError("Missing AUTH payload in encrypted IKE_AUTH response");
+        } finally {
+            if (payloads != null) OrdinaryIkeAuthWireCodec.destroyPayloads(payloads);
+            Arrays.fill(dec.plaintext, (byte) 0);
+        }
+    }
+
+    private static void verifyResponderAuthBody(
+            byte[] companionEd25519Pub,
+            byte[] respSaInitIke,
+            byte[] initiatorNonce,
+            byte[] skPr,
+            OrdinaryIkeAuth.DataClass dataClass,
+            byte[] respAuthBody,
+            boolean expectNonStandard) {
+        byte[] idrBody = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(dataClass);
+        byte[] respSigned = AppleIkeEd25519Auth.buildSignedOctets(respSaInitIke, initiatorNonce, skPr, idrBody);
+        try {
+            if (expectNonStandard) {
+                assertEquals(AppleIkeEd25519Auth.NON_STANDARD_AUTH_BODY_LENGTH, respAuthBody.length);
+                assertArrayEquals(
+                        new byte[]{0x0e, 0x00, 0x00, 0x00, 0x04, 0x01, 0x03, 0x65, 0x70},
+                        Arrays.copyOfRange(respAuthBody, 0, 9));
+                assertEquals(
+                        AppleIkeEd25519Auth.AuthFormat.NON_STANDARD,
+                        AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                companionEd25519Pub, respSigned, respAuthBody, true));
+            } else {
+                assertEquals(AppleIkeEd25519Auth.AUTH_BODY_LENGTH, respAuthBody.length);
+                assertEquals(
+                        AppleIkeEd25519Auth.AuthFormat.STANDARD,
+                        AppleIkeEd25519Auth.verifyAuthBodyAndDetectFormat(
+                                companionEd25519Pub, respSigned, respAuthBody, true));
+            }
+        } finally {
+            Arrays.fill(idrBody, (byte) 0);
+            Arrays.fill(respSigned, (byte) 0);
+        }
+    }
+
+    private static LegacyS3PipeSession.StepOutcome sendOrdinaryAuthAttempt(
+            SecureRandom random,
+            LegacyS3PipeSession pipe,
+            LegacyTerminusPskAuth.Material material,
+            AppleNetworkRelayPairingMaterial watchMat,
+            OrdinaryIkeAuth.DataClass dataClass,
+            byte[] companionId48OrNull,
+            boolean nonStandardAuth,
+            byte[] watchChildSpi,
+            boolean includeSuspendNotify,
+            byte[][] outRespSaInit,
+            IkeV2SessionCrypto.IkeSaKeys[] outKeys) {
+        IkeV2Codec.InitiatorState init = IkeV2Codec.createControlSaInit(random);
+        LegacyS3PipeSession.StepOutcome saOut = pipe.acceptInboundSdu(init.uikeFrame, material);
+        byte[] saIke = null;
+        byte[] idiBody = null;
+        byte[] inner = null;
+        byte[] sdu = null;
+        IkeV2SessionCrypto.IkeSaKeys keys = null;
+        boolean handedKeysOut = false;
+        try {
+            saIke = unwrapRelayIke(saOut.relayResponseFrame);
+            saOut.wipeResponse();
+            IkeV2SessionCrypto.ControlSaInitResponse parsedSa =
+                    parseSaInitResponseForTest(saIke, init.initiatorSpi);
+            keys = IkeV2ProtectedPacketCrypto.deriveInitialKeys(init, parsedSa);
+            byte[] idrBody = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(dataClass);
+            idiBody = companionId48OrNull == null
+                    ? idrBody.clone()
+                    : buildHpkeIdiForTest(random, companionId48OrNull, dataClass, keys);
+            byte[] keyLen256 = new byte[]{(byte) 0x80, 0x0E, 0x01, 0x00};
+            byte[] sa = buildLegacyChildSa(watchChildSpi,
+                    transform(1, 31, null), transform(1, 28, null), transform(1, 20, keyLen256), transform(5, 0, null));
+            inner = includeSuspendNotify
+                    ? buildCustomOrdinaryInner(
+                            init.ikePacket, parsedSa.responderNonce, keys.skPi, watchMat,
+                            dataClass, idiBody, idrBody, sa, nonStandardAuth,
+                            notifyTyped(OrdinaryIkeAuth.NOTIFY_SUSPEND_WHEN_READY, new byte[0]))
+                    : buildCustomOrdinaryInner(
+                            init.ikePacket, parsedSa.responderNonce, keys.skPi, watchMat,
+                            dataClass, idiBody, idrBody, sa, nonStandardAuth);
+            sdu = encryptIkeRelay(random, keys, IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1,
+                    inner, OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR);
+            LegacyS3PipeSession.StepOutcome authOut = pipe.acceptInboundSdu(sdu, material);
+            if (outRespSaInit != null) outRespSaInit[0] = saIke.clone();
+            if (outKeys != null) {
+                outKeys[0] = keys;
+                handedKeysOut = true;
+            }
+            return authOut;
+        } finally {
+            saOut.wipeResponse();
+            if (idiBody != null) Arrays.fill(idiBody, (byte) 0);
+            if (inner != null) Arrays.fill(inner, (byte) 0);
+            if (sdu != null) Arrays.fill(sdu, (byte) 0);
+            if (saIke != null) Arrays.fill(saIke, (byte) 0);
+            if (!handedKeysOut && keys != null) keys.destroy();
+            Arrays.fill(init.x448PrivateKey, (byte) 0);
+            Arrays.fill(init.nonce, (byte) 0);
+        }
+    }
+
+    @Test
+    public void watchOs762NonStandardEd25519AuthRoundTripAndWireFraming() {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generate(random);
+        byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
+        byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
+        byte[] classA64 = new byte[64];
+        random.nextBytes(classA64);
+        byte[] keyLen256 = new byte[]{(byte) 0x80, 0x0E, 0x01, 0x00};
+
+        try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                random, testLocalPrelude(), testWatchPrelude(),
+                "iPhone", "23G71", java.util.UUID.randomUUID().toString());
+             LegacyTerminusPskAuth.Material material = new LegacyTerminusPskAuth.Material(null, null)) {
+            IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+            IkeV2SessionCrypto.IkeSaKeys dKeys = null;
+            IkeV2SessionCrypto.IkeSaKeys cKeys = null;
+            IkeV2SessionCrypto.IkeSaKeys dStdKeys = null;
+            byte[] compDPub = null;
+            byte[] compCPub = null;
+            byte[] dRespSaInit = null;
+            byte[] cRespSaInit = null;
+            byte[] dStdRespSaInit = null;
+            try {
+                byte[] info = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                        notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                        notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_C_KEYS, classC64),
+                        notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS, classA64),
+                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x0D}),
+                        notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                "18U80".getBytes(StandardCharsets.UTF_8))));
+                LegacyS3PipeSession.StepOutcome infoOut = pipe.acceptInboundSdu(
+                        encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                info, IkeV2Codec.PAYLOAD_NOTIFY),
+                        material);
+                try {
+                    assertTrue(infoOut.summary, infoOut.summary.contains("ver=13"));
+                    assertTrue(infoOut.summary, infoOut.summary.contains("hasId=false"));
+                    assertTrue(infoOut.summary, pipe.pairingKeysReady());
+                } finally {
+                    infoOut.wipeResponse();
+                }
+
+                compDPub = extractCompanionPublicEd25519(pipe, OrdinaryIkeAuth.DataClass.CLASS_D);
+                compCPub = extractCompanionPublicEd25519(pipe, OrdinaryIkeAuth.DataClass.CLASS_C);
+
+                // Exact watchOS 7.6.2 wire framing check: inner=455, P46=484, ikePacket=relayLen=512, sdu=517.
+                IkeV2Codec.InitiatorState dInit = IkeV2Codec.createControlSaInit(random);
+                LegacyS3PipeSession.StepOutcome dSaOut = null;
+                byte[] dInner = null;
+                byte[] dSdu = null;
+                byte[] dIkePacket = null;
+                LegacyS3PipeSession.StepOutcome dAuthOut = null;
+                byte[] dRespAuthBody = null;
+                try {
+                    dSaOut = pipe.acceptInboundSdu(dInit.uikeFrame, material);
+                    try {
+                        dRespSaInit = unwrapRelayIke(dSaOut.relayResponseFrame);
+                    } finally {
+                        dSaOut.wipeResponse();
+                        dSaOut = null;
+                    }
+                    IkeV2SessionCrypto.ControlSaInitResponse parsedDSa =
+                            parseSaInitResponseForTest(dRespSaInit, dInit.initiatorSpi);
+                    dKeys = IkeV2ProtectedPacketCrypto.deriveInitialKeys(dInit, parsedDSa);
+                    byte[] classDId = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(OrdinaryIkeAuth.DataClass.CLASS_D);
+                    byte[] dSa31 = buildLegacyChildSa(new byte[]{0x11, 0x22, 0x33, 0x44},
+                            transform(1, 31, null), transform(1, 28, null),
+                            transform(1, 20, keyLen256), transform(5, 0, null));
+                    dInner = buildCustomOrdinaryInner(
+                            dInit.ikePacket, parsedDSa.responderNonce, dKeys.skPi, watchMat,
+                            OrdinaryIkeAuth.DataClass.CLASS_D, classDId, classDId, dSa31, true,
+                            notifyTyped(OrdinaryIkeAuth.NOTIFY_SUSPEND_WHEN_READY, new byte[0]));
+                    assertEquals(455, dInner.length);
+                    dSdu = encryptIkeRelay(random, dKeys, IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1,
+                            dInner, OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR);
+                    int relayLen = ((dSdu[1] & 0xff) << 8) | (dSdu[2] & 0xff);
+                    dIkePacket = Arrays.copyOfRange(dSdu, 3, 3 + relayLen);
+                    int p46Len = ((dIkePacket[30] & 0xff) << 8) | (dIkePacket[31] & 0xff);
+                    assertEquals(512, dIkePacket.length);
+                    assertEquals(512, relayLen);
+                    assertEquals(484, p46Len);
+                    assertEquals(517, dSdu.length);
+
+                    dAuthOut = pipe.acceptInboundSdu(dSdu, material);
+                    assertNotNull(dAuthOut.relayResponseFrame);
+                    assertTrue(dAuthOut.summary, dAuthOut.classDEstablished);
+                    assertTrue(dAuthOut.summary, dAuthOut.summary.contains("encr=31"));
+                    assertTrue(dAuthOut.summary, dAuthOut.summary.contains("auth=nonstd"));
+                    dRespAuthBody = extractAuthBodyFromEncryptedResponse(
+                            unwrapRelayIke(dAuthOut.relayResponseFrame), dKeys);
+                    verifyResponderAuthBody(compDPub, dRespSaInit, dKeys.initiatorNonce, dKeys.skPr,
+                            OrdinaryIkeAuth.DataClass.CLASS_D, dRespAuthBody, true);
+                } finally {
+                    if (dSaOut != null) dSaOut.wipeResponse();
+                    if (dAuthOut != null) dAuthOut.wipeResponse();
+                    if (dRespAuthBody != null) Arrays.fill(dRespAuthBody, (byte) 0);
+                    if (dInner != null) Arrays.fill(dInner, (byte) 0);
+                    if (dSdu != null) Arrays.fill(dSdu, (byte) 0);
+                    if (dIkePacket != null) Arrays.fill(dIkePacket, (byte) 0);
+                    Arrays.fill(dInit.x448PrivateKey, (byte) 0);
+                    Arrays.fill(dInit.nonce, (byte) 0);
+                }
+
+                // Class C symmetric 73 B non-standard round-trip.
+                byte[][] cRespHolder = new byte[1][];
+                IkeV2SessionCrypto.IkeSaKeys[] cKeysHolder = new IkeV2SessionCrypto.IkeSaKeys[1];
+                LegacyS3PipeSession.StepOutcome cAuthOut = sendOrdinaryAuthAttempt(
+                        random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_C,
+                        null, true, new byte[]{0x55, 0x66, 0x77, (byte) 0x88}, true,
+                        cRespHolder, cKeysHolder);
+                cRespSaInit = cRespHolder[0];
+                cKeys = cKeysHolder[0];
+                byte[] cRespAuthBody = null;
+                try {
+                    assertNotNull(cAuthOut.relayResponseFrame);
+                    assertTrue(cAuthOut.summary, cAuthOut.classCEstablished);
+                    assertTrue(cAuthOut.summary, cAuthOut.summary.contains("encr=31"));
+                    assertTrue(cAuthOut.summary, cAuthOut.summary.contains("auth=nonstd"));
+                    cRespAuthBody = extractAuthBodyFromEncryptedResponse(
+                            unwrapRelayIke(cAuthOut.relayResponseFrame), cKeys);
+                    verifyResponderAuthBody(compCPub, cRespSaInit, cKeys.initiatorNonce, cKeys.skPr,
+                            OrdinaryIkeAuth.DataClass.CLASS_C, cRespAuthBody, true);
+                } finally {
+                    cAuthOut.wipeResponse();
+                    if (cRespAuthBody != null) Arrays.fill(cRespAuthBody, (byte) 0);
+                }
+
+                // ver=13 still accepts standard 76 B AUTH and replies with standard 76 B AUTH.
+                byte[][] dStdRespHolder = new byte[1][];
+                IkeV2SessionCrypto.IkeSaKeys[] dStdKeysHolder = new IkeV2SessionCrypto.IkeSaKeys[1];
+                LegacyS3PipeSession.StepOutcome dStdOut = sendOrdinaryAuthAttempt(
+                        random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                        null, false, new byte[]{0x21, 0x22, 0x23, 0x24}, true,
+                        dStdRespHolder, dStdKeysHolder);
+                dStdRespSaInit = dStdRespHolder[0];
+                dStdKeys = dStdKeysHolder[0];
+                byte[] dStdRespAuthBody = null;
+                try {
+                    assertNotNull(dStdOut.relayResponseFrame);
+                    assertTrue(dStdOut.summary, dStdOut.classDEstablished);
+                    assertTrue(dStdOut.summary, dStdOut.summary.contains("auth=std"));
+                    dStdRespAuthBody = extractAuthBodyFromEncryptedResponse(
+                            unwrapRelayIke(dStdOut.relayResponseFrame), dStdKeys);
+                    verifyResponderAuthBody(compDPub, dStdRespSaInit, dStdKeys.initiatorNonce, dStdKeys.skPr,
+                            OrdinaryIkeAuth.DataClass.CLASS_D, dStdRespAuthBody, false);
+                } finally {
+                    dStdOut.wipeResponse();
+                    if (dStdRespAuthBody != null) Arrays.fill(dStdRespAuthBody, (byte) 0);
+                }
+            } finally {
+                if (compDPub != null) Arrays.fill(compDPub, (byte) 0);
+                if (compCPub != null) Arrays.fill(compCPub, (byte) 0);
+                if (dRespSaInit != null) Arrays.fill(dRespSaInit, (byte) 0);
+                if (cRespSaInit != null) Arrays.fill(cRespSaInit, (byte) 0);
+                if (dStdRespSaInit != null) Arrays.fill(dStdRespSaInit, (byte) 0);
+                if (dKeys != null) dKeys.destroy();
+                if (cKeys != null) cKeys.destroy();
+                if (dStdKeys != null) dStdKeys.destroy();
+                pairKeys.destroy();
+            }
+        } finally {
+            Arrays.fill(classD64, (byte) 0);
+            Arrays.fill(classC64, (byte) 0);
+            Arrays.fill(classA64, (byte) 0);
+            watchMat.destroy();
+        }
+    }
+
+    @Test
+    public void watchOs762DeferredNonStandardEd25519AuthDrainsAfterPairingNotifies() {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generate(random);
+        byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
+        byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
+
+        try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                random, testLocalPrelude(), testWatchPrelude(),
+                "iPhone", "23G71", java.util.UUID.randomUUID().toString());
+             LegacyTerminusPskAuth.Material material = new LegacyTerminusPskAuth.Material(null, null)) {
+            IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+            byte[][] dRespHolder = new byte[1][];
+            IkeV2SessionCrypto.IkeSaKeys[] dKeysHolder = new IkeV2SessionCrypto.IkeSaKeys[1];
+            byte[] compDPub = null;
+            byte[] dRespAuthBody = null;
+            try {
+                LegacyS3PipeSession.StepOutcome deferred = sendOrdinaryAuthAttempt(
+                        random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                        null, true, new byte[]{0x31, 0x32, 0x33, 0x34}, true,
+                        dRespHolder, dKeysHolder);
+                try {
+                    assertNull(deferred.relayResponseFrame);
+                    assertTrue(deferred.summary, deferred.summary.contains("deferred"));
+                    assertFalse(pipe.classDEstablished());
+                } finally {
+                    deferred.wipeResponse();
+                }
+
+                byte[] info = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                        notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                        notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_C_KEYS, classC64),
+                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x0D}),
+                        notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                "18U80".getBytes(StandardCharsets.UTF_8))));
+                LegacyS3PipeSession.StepOutcome infoOut = pipe.acceptInboundSdu(
+                        encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                info, IkeV2Codec.PAYLOAD_NOTIFY),
+                        material);
+                infoOut.wipeResponse();
+
+                compDPub = extractCompanionPublicEd25519(pipe, OrdinaryIkeAuth.DataClass.CLASS_D);
+                List<LegacyS3PipeSession.StepOutcome> drained = pipe.drainDeferredOrdinaryAuth();
+                assertEquals(1, drained.size());
+                LegacyS3PipeSession.StepOutcome drainedD = drained.get(0);
+                try {
+                    assertNotNull(drainedD.relayResponseFrame);
+                    assertTrue(drainedD.summary, drainedD.classDEstablished);
+                    assertTrue(drainedD.summary, drainedD.summary.contains("auth=nonstd"));
+                    dRespAuthBody = extractAuthBodyFromEncryptedResponse(
+                            unwrapRelayIke(drainedD.relayResponseFrame), dKeysHolder[0]);
+                    verifyResponderAuthBody(compDPub, dRespHolder[0], dKeysHolder[0].initiatorNonce,
+                            dKeysHolder[0].skPr, OrdinaryIkeAuth.DataClass.CLASS_D, dRespAuthBody, true);
+                } finally {
+                    drainedD.wipeResponse();
+                }
+            } finally {
+                if (compDPub != null) Arrays.fill(compDPub, (byte) 0);
+                if (dRespAuthBody != null) Arrays.fill(dRespAuthBody, (byte) 0);
+                if (dRespHolder[0] != null) Arrays.fill(dRespHolder[0], (byte) 0);
+                if (dKeysHolder[0] != null) dKeysHolder[0].destroy();
+                pairKeys.destroy();
+            }
+        } finally {
+            Arrays.fill(classD64, (byte) 0);
+            Arrays.fill(classC64, (byte) 0);
+            watchMat.destroy();
+        }
+    }
+
+    @Test
+    public void legacyS3TerminusVersionBoundaryAndDowngradeGuards() {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generate(random);
+        byte[] watchId48 = watchMat.identityPayload();
+        byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
+        byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
+
+        try (LegacyTerminusPskAuth.Material material = new LegacyTerminusPskAuth.Material(null, null)) {
+            // 1. ver=19 with 0xC4AF + HPKE IDi accepts 73 B non-standard AUTH (watchOS 8-9 shape).
+            try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                    random, testLocalPrelude(), testWatchPrelude(),
+                    "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                byte[] compId48 = null;
+                byte[] compDPub = null;
+                byte[] respAuth = null;
+                byte[][] respHolder = new byte[1][];
+                IkeV2SessionCrypto.IkeSaKeys[] keysHolder = new IkeV2SessionCrypto.IkeSaKeys[1];
+                try {
+                    byte[] info = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY, watchId48),
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_C_KEYS, classC64),
+                            notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x13})));
+                    LegacyS3PipeSession.StepOutcome infoOut = pipe.acceptInboundSdu(
+                            encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                    info, IkeV2Codec.PAYLOAD_NOTIFY),
+                            material);
+                    infoOut.wipeResponse();
+                    compId48 = extractCompanionIdentity48(pipe);
+                    compDPub = extractCompanionPublicEd25519(pipe, OrdinaryIkeAuth.DataClass.CLASS_D);
+                    LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                            random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                            compId48, true, new byte[]{0x10, 0x01, 0x02, 0x03}, true, respHolder, keysHolder);
+                    try {
+                        assertTrue(authOut.summary, authOut.classDEstablished);
+                        assertTrue(authOut.summary, authOut.summary.contains("auth=nonstd"));
+                        respAuth = extractAuthBodyFromEncryptedResponse(
+                                unwrapRelayIke(authOut.relayResponseFrame), keysHolder[0]);
+                        verifyResponderAuthBody(compDPub, respHolder[0], keysHolder[0].initiatorNonce,
+                                keysHolder[0].skPr, OrdinaryIkeAuth.DataClass.CLASS_D, respAuth, true);
+                    } finally {
+                        authOut.wipeResponse();
+                    }
+                } finally {
+                    if (compId48 != null) Arrays.fill(compId48, (byte) 0);
+                    if (compDPub != null) Arrays.fill(compDPub, (byte) 0);
+                    if (respAuth != null) Arrays.fill(respAuth, (byte) 0);
+                    if (respHolder[0] != null) Arrays.fill(respHolder[0], (byte) 0);
+                    if (keysHolder[0] != null) keysHolder[0].destroy();
+                    pairKeys.destroy();
+                }
+            }
+
+            // 2. ver=13 with 0xC4AF in the same batch + HPKE IDi accepts 73 B; failed 0xC4AF drop does NOT commit ver=20.
+            try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                    random, testLocalPrelude(), testWatchPrelude(),
+                    "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                byte[] compId48 = null;
+                try {
+                    byte[] info = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY, watchId48),
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                            notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x0D})));
+                    LegacyS3PipeSession.StepOutcome infoOut = pipe.acceptInboundSdu(
+                            encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                    info, IkeV2Codec.PAYLOAD_NOTIFY),
+                            material);
+                    infoOut.wipeResponse();
+
+                    // Attempted upgrade to ver=20 while dropping 0xC4AF must fail without committing ver=20.
+                    byte[] dropWith20 = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                            notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14}),
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64)));
+                    byte[] dropSdu = encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 3,
+                            dropWith20, IkeV2Codec.PAYLOAD_NOTIFY);
+                    IllegalArgumentException dropErr = assertThrows(
+                            IllegalArgumentException.class, () -> pipe.acceptInboundSdu(dropSdu, material));
+                    assertTrue(dropErr.getMessage(),
+                            dropErr.getMessage().contains("Cannot drop established peer identity"));
+
+                    compId48 = extractCompanionIdentity48(pipe);
+                    LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                            random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                            compId48, true, new byte[]{0x10, 0x04, 0x05, 0x06}, true, null, null);
+                    try {
+                        assertTrue(authOut.summary, authOut.classDEstablished);
+                        assertTrue(authOut.summary, authOut.summary.contains("auth=nonstd"));
+                    } finally {
+                        authOut.wipeResponse();
+                    }
+                } finally {
+                    if (compId48 != null) Arrays.fill(compId48, (byte) 0);
+                    pairKeys.destroy();
+                }
+            }
+
+            // 3. ver=20 WITHOUT 0xC4AF rejects 73 B even with plain IDi == IDr.
+            try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                    random, testLocalPrelude(), testWatchPrelude(),
+                    "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                try {
+                    byte[] info = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                            notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14})));
+                    LegacyS3PipeSession.StepOutcome infoOut = pipe.acceptInboundSdu(
+                            encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                    info, IkeV2Codec.PAYLOAD_NOTIFY),
+                            material);
+                    infoOut.wipeResponse();
+                    LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                            random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                            null, true, new byte[]{0x10, 0x07, 0x08, 0x09}, true, null, null);
+                    try {
+                        assertNull(authOut.relayResponseFrame);
+                        assertTrue(authOut.summary,
+                                authOut.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                        assertFalse(pipe.classDEstablished());
+                    } finally {
+                        authOut.wipeResponse();
+                    }
+                } finally {
+                    pairKeys.destroy();
+                }
+            }
+
+            // 4. ver=20 WITH 0xC4AF rejects 73 B, rejects ver=13 / ver=0 / [13,20] / [0,20] without partial commit,
+            //    and stays strict after a subsequent batch omitting 0xBDDA with updated 0xBDDB.
+            try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                    random, testLocalPrelude(), testWatchPrelude(),
+                    "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                byte[] compId48 = null;
+                try {
+                    byte[] init20 = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY, watchId48),
+                            notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                            notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14}),
+                            notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                    "21S651".getBytes(StandardCharsets.UTF_8))));
+                    LegacyS3PipeSession.StepOutcome initOut = pipe.acceptInboundSdu(
+                            encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                    init20, IkeV2Codec.PAYLOAD_NOTIFY),
+                            material);
+                    initOut.wipeResponse();
+
+                    compId48 = extractCompanionIdentity48(pipe);
+                    LegacyS3PipeSession.StepOutcome rejectInit = sendOrdinaryAuthAttempt(
+                            random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                            compId48, true, new byte[]{0x10, 0x0A, 0x0B, 0x0C}, true, null, null);
+                    try {
+                        assertTrue(rejectInit.summary,
+                                rejectInit.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                    } finally {
+                        rejectInit.wipeResponse();
+                    }
+
+                    List<List<OrdinaryIkeAuthWireCodec.TypedBody>> badBatches = List.of(
+                            List.of(
+                                    notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                            "18U80".getBytes(StandardCharsets.UTF_8)),
+                                    notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x0D}),
+                                    notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64)),
+                            List.of(
+                                    notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                            "18U80".getBytes(StandardCharsets.UTF_8)),
+                                    notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x00})),
+                            List.of(
+                                    notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                            "18U80".getBytes(StandardCharsets.UTF_8)),
+                                    notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x0D}),
+                                    notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14})),
+                            List.of(
+                                    notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                            "18U80".getBytes(StandardCharsets.UTF_8)),
+                                    notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x00}),
+                                    notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14})));
+                    int msgId = 3;
+                    for (List<OrdinaryIkeAuthWireCodec.TypedBody> batch : badBatches) {
+                        byte[] sdu = encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
+                                msgId++, OrdinaryIkeAuthWireCodec.encodePayloadChain(batch), IkeV2Codec.PAYLOAD_NOTIFY);
+                        IllegalArgumentException err = assertThrows(
+                                IllegalArgumentException.class, () -> pipe.acceptInboundSdu(sdu, material));
+                        assertTrue(err.getMessage(),
+                                err.getMessage().contains("Cannot downgrade established Terminus version from 20 to "));
+                    }
+
+                    // Metadata remained "21S651" and 73 B stays rejected.
+                    PairingSessionRecord base = createLegacyS3BaseRecord();
+                    PairingSessionRecord promoted = null;
+                    try {
+                        promoted = pipe.promotePairingRecord(base);
+                        assertEquals("21S651", promoted.peerBuildVersion());
+                    } finally {
+                        if (promoted != null) promoted.destroy();
+                        base.destroy();
+                    }
+
+                    byte[] nameOnly = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                            notifyTyped(ApplePairingNotifyPayloads.DEVICE_NAME,
+                                    "Renamed Watch".getBytes(StandardCharsets.UTF_8))));
+                    LegacyS3PipeSession.StepOutcome nameOut = pipe.acceptInboundSdu(
+                            encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
+                                    msgId, nameOnly, IkeV2Codec.PAYLOAD_NOTIFY),
+                            material);
+                    nameOut.wipeResponse();
+
+                    LegacyS3PipeSession.StepOutcome stillStrict = sendOrdinaryAuthAttempt(
+                            random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                            compId48, true, new byte[]{0x10, 0x0D, 0x0E, 0x0F}, true, null, null);
+                    try {
+                        assertTrue(stillStrict.summary,
+                                stillStrict.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                    } finally {
+                        stillStrict.wipeResponse();
+                    }
+                } finally {
+                    if (compId48 != null) Arrays.fill(compId48, (byte) 0);
+                    pairKeys.destroy();
+                }
+            }
+
+            // 5. Fresh pipe in-batch [20, 13] and [20, 0] rejected with pairingKeysReady() == false.
+            for (byte[] secondVer : new byte[][]{{0x00, 0x0D}, {0x00, 0x00}}) {
+                try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                        random, testLocalPrelude(), testWatchPrelude(),
+                        "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                    IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                    try {
+                        byte[] batch = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                                notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                                notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14}),
+                                notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, secondVer)));
+                        byte[] sdu = encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                batch, IkeV2Codec.PAYLOAD_NOTIFY);
+                        IllegalArgumentException err = assertThrows(
+                                IllegalArgumentException.class, () -> pipe.acceptInboundSdu(sdu, material));
+                        assertEquals("Cannot downgrade Terminus version within pairing notifies", err.getMessage());
+                        assertFalse(pipe.pairingKeysReady());
+                    } finally {
+                        pairKeys.destroy();
+                    }
+                }
+            }
+
+            // 6. Post-identity strict downgrade: batch 1 with 0xC4AF (without 0xBDDA, or with 0xBDDA=0)
+            //    rejects batch 2 0xBDDA=13, 0, [13,20], and [0,20] without partial commit and stays strict 76 B.
+            for (boolean includeZeroVer : new boolean[]{false, true}) {
+                try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                        random, testLocalPrelude(), testWatchPrelude(),
+                        "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                    IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                    byte[] compId48 = null;
+                    try {
+                        List<OrdinaryIkeAuthWireCodec.TypedBody> batch1 = new ArrayList<>(List.of(
+                                notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY, watchId48),
+                                notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                                notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                        "21S651".getBytes(StandardCharsets.UTF_8))));
+                        if (includeZeroVer) {
+                            batch1.add(notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION,
+                                    new byte[]{0x00, 0x00}));
+                        }
+                        LegacyS3PipeSession.StepOutcome out1 = pipe.acceptInboundSdu(
+                                encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                        OrdinaryIkeAuthWireCodec.encodePayloadChain(batch1), IkeV2Codec.PAYLOAD_NOTIFY),
+                                material);
+                        try {
+                            assertTrue(out1.summary,
+                                    out1.summary.contains(includeZeroVer ? "ver=0" : "ver=-1"));
+                        } finally {
+                            out1.wipeResponse();
+                        }
+
+                        compId48 = extractCompanionIdentity48(pipe);
+                        LegacyS3PipeSession.StepOutcome preReject = sendOrdinaryAuthAttempt(
+                                random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                                compId48, true, new byte[]{0x20, 0x00, 0x01, 0x02}, true, null, null);
+                        try {
+                            assertTrue(preReject.summary,
+                                    preReject.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                        } finally {
+                            preReject.wipeResponse();
+                        }
+
+                        List<List<OrdinaryIkeAuthWireCodec.TypedBody>> batch2Cases = List.of(
+                                List.of(
+                                        notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                                "18U80".getBytes(StandardCharsets.UTF_8)),
+                                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x0D})),
+                                List.of(
+                                        notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                                "18U80".getBytes(StandardCharsets.UTF_8)),
+                                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x00})),
+                                List.of(
+                                        notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                                "18U80".getBytes(StandardCharsets.UTF_8)),
+                                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x0D}),
+                                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14})),
+                                List.of(
+                                        notifyTyped(ApplePairingNotifyPayloads.BUILD_VERSION,
+                                                "18U80".getBytes(StandardCharsets.UTF_8)),
+                                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x00}),
+                                        notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0x00, 0x14})));
+                        int msgId2 = 3;
+                        for (List<OrdinaryIkeAuthWireCodec.TypedBody> batch2 : batch2Cases) {
+                            byte[] sdu2 = encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
+                                    msgId2++, OrdinaryIkeAuthWireCodec.encodePayloadChain(batch2),
+                                    IkeV2Codec.PAYLOAD_NOTIFY);
+                            IllegalArgumentException downErr = assertThrows(
+                                    IllegalArgumentException.class, () -> pipe.acceptInboundSdu(sdu2, material));
+                            assertTrue(downErr.getMessage(),
+                                    downErr.getMessage().contains("Cannot downgrade Terminus version to "));
+                            assertTrue(downErr.getMessage(),
+                                    downErr.getMessage().contains("after peer identity (0xC4AF) was established"));
+                        }
+
+                        PairingSessionRecord base = createLegacyS3BaseRecord();
+                        PairingSessionRecord promoted = null;
+                        try {
+                            promoted = pipe.promotePairingRecord(base);
+                            assertEquals("21S651", promoted.peerBuildVersion());
+                        } finally {
+                            if (promoted != null) promoted.destroy();
+                            base.destroy();
+                        }
+
+                        LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                                random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                                compId48, true, new byte[]{0x20, 0x01, 0x02, 0x03}, true, null, null);
+                        try {
+                            assertTrue(authOut.summary,
+                                    authOut.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                        } finally {
+                            authOut.wipeResponse();
+                        }
+                    } finally {
+                        if (compId48 != null) Arrays.fill(compId48, (byte) 0);
+                        pairKeys.destroy();
+                    }
+                }
+            }
+
+            // 7. Malformed 0xBDDA lengths (0, 1, and 4 bytes) log in unknownNotifies without leaking bytes
+            //    and keep 0xC4AF session strictly at 76 B, including overflow capping (+1 more).
+            for (byte[] badVer : new byte[][]{{}, {0x0D}, {0x00, 0x01, 0x00, 0x14}}) {
+                try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                        random, testLocalPrelude(), testWatchPrelude(),
+                        "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                    IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                    byte[] compId48 = null;
+                    try {
+                        byte[] info = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                                notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY, watchId48),
+                                notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64),
+                                notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, badVer)));
+                        LegacyS3PipeSession.StepOutcome out = pipe.acceptInboundSdu(
+                                encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                        info, IkeV2Codec.PAYLOAD_NOTIFY),
+                                material);
+                        try {
+                            assertTrue(out.summary, out.summary.contains("ver=-1"));
+                            assertTrue(out.summary, out.summary.contains("0xBDDA(" + badVer.length + ")"));
+                            assertFalse(out.summary, out.summary.toLowerCase(Locale.ROOT).contains("00010014"));
+                        } finally {
+                            out.wipeResponse();
+                        }
+                        compId48 = extractCompanionIdentity48(pipe);
+                        LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                                random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                                compId48, true, new byte[]{0x30, 0x01, 0x02, 0x03}, true, null, null);
+                        try {
+                            assertTrue(authOut.summary,
+                                    authOut.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                        } finally {
+                            authOut.wipeResponse();
+                        }
+                    } finally {
+                        if (compId48 != null) Arrays.fill(compId48, (byte) 0);
+                        pairKeys.destroy();
+                    }
+                }
+            }
+
+            try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                    random, testLocalPrelude(), testWatchPrelude(),
+                    "iPhone", "23G71", java.util.UUID.randomUUID().toString())) {
+                IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+                byte[] compId48 = null;
+                try {
+                    List<OrdinaryIkeAuthWireCodec.TypedBody> overflowBatch = new ArrayList<>();
+                    overflowBatch.add(notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY, watchId48));
+                    overflowBatch.add(notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, classD64));
+                    byte[] badFour = new byte[]{0x00, 0x01, 0x00, 0x14};
+                    for (int i = 0; i < 17; i++) {
+                        overflowBatch.add(notifyTyped(ApplePairingNotifyPayloads.TERMINUS_VERSION, badFour));
+                    }
+                    LegacyS3PipeSession.StepOutcome out = pipe.acceptInboundSdu(
+                            encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 2,
+                                    OrdinaryIkeAuthWireCodec.encodePayloadChain(overflowBatch),
+                                    IkeV2Codec.PAYLOAD_NOTIFY),
+                            material);
+                    try {
+                        assertTrue(out.summary, out.summary.contains("ver=-1"));
+                        assertTrue(out.summary, out.summary.contains("0xBDDA(4)"));
+                        assertTrue(out.summary, out.summary.contains("(+1 more)"));
+                        assertFalse(out.summary, out.summary.toLowerCase(Locale.ROOT).contains("00010014"));
+                    } finally {
+                        out.wipeResponse();
+                    }
+                    compId48 = extractCompanionIdentity48(pipe);
+                    LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                            random, pipe, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                            compId48, true, new byte[]{0x30, 0x04, 0x05, 0x06}, true, null, null);
+                    try {
+                        assertTrue(authOut.summary,
+                                authOut.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                    } finally {
+                        authOut.wipeResponse();
+                    }
+                } finally {
+                    if (compId48 != null) Arrays.fill(compId48, (byte) 0);
+                    pairKeys.destroy();
+                }
+            }
+        } finally {
+            Arrays.fill(watchId48, (byte) 0);
+            Arrays.fill(classD64, (byte) 0);
+            Arrays.fill(classC64, (byte) 0);
+            watchMat.destroy();
+        }
+    }
+
+    @Test
+    public void legacyS3ReconnectAndFailClosedStrategy4NonStandardAuth() throws Exception {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generate(random);
+        byte[] watchId48 = watchMat.identityPayload();
+        byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
+        byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
+        byte[] localPrelude = testLocalPrelude();
+        byte[] watchPrelude = testWatchPrelude();
+
+        try (LegacyTerminusPskAuth.Material material = new LegacyTerminusPskAuth.Material(null, null)) {
+            // 1. Reconnect WITHOUT identity (ver=13) accepts 73 B non-standard AUTH and replies 73 B.
+            AppleNetworkRelayPairingMaterial localNoId = AppleNetworkRelayPairingMaterial.generate(random);
+            byte[] compNoIdPub64 = localNoId.classDPublicKeysLegacyPayload();
+            byte[] compNoIdPub = Arrays.copyOfRange(compNoIdPub64, 0, 32);
+            OrdinaryIkeAuth.PeerMaterial peerNoId = OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                    null, classD64, classC64);
+            AppleNetworkRelayInnerAddresses addrsNoId = AppleNetworkRelayInnerAddresses.generate(random);
+            OrdinaryIkeAuth.ResponderProfile profileNoId = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                    addrsNoId, localPrelude, "iPhone", "23G71", java.util.UUID.randomUUID().toString(),
+                    13, true, true);
+            byte[][] respHolder1 = new byte[1][];
+            IkeV2SessionCrypto.IkeSaKeys[] keysHolder1 = new IkeV2SessionCrypto.IkeSaKeys[1];
+            byte[] respAuth1 = null;
+            try (LegacyS3PipeSession reconnectNoId = LegacyS3PipeSession.forReconnect(
+                    random, localPrelude, watchPrelude, localNoId, peerNoId, addrsNoId, profileNoId)) {
+                LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                        random, reconnectNoId, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                        null, true, new byte[]{0x41, 0x42, 0x43, 0x44}, true, respHolder1, keysHolder1);
+                try {
+                    assertTrue(authOut.summary, authOut.classDEstablished);
+                    assertTrue(authOut.summary, authOut.summary.contains("auth=nonstd"));
+                    respAuth1 = extractAuthBodyFromEncryptedResponse(
+                            unwrapRelayIke(authOut.relayResponseFrame), keysHolder1[0]);
+                    verifyResponderAuthBody(compNoIdPub, respHolder1[0], keysHolder1[0].initiatorNonce,
+                            keysHolder1[0].skPr, OrdinaryIkeAuth.DataClass.CLASS_D, respAuth1, true);
+                } finally {
+                    authOut.wipeResponse();
+                }
+            } finally {
+                if (respAuth1 != null) Arrays.fill(respAuth1, (byte) 0);
+                if (respHolder1[0] != null) Arrays.fill(respHolder1[0], (byte) 0);
+                if (keysHolder1[0] != null) keysHolder1[0].destroy();
+                Arrays.fill(compNoIdPub64, (byte) 0);
+                Arrays.fill(compNoIdPub, (byte) 0);
+            }
+
+            // 2. Reconnect WITH identity rejects 73 B non-standard AUTH (distinct owned instances per pipe).
+            AppleNetworkRelayPairingMaterial localWithId = AppleNetworkRelayPairingMaterial.generate(random);
+            byte[] localId48 = localWithId.identityPayload();
+            OrdinaryIkeAuth.PeerMaterial peerWithId = OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                    watchId48, classD64, classC64);
+            AppleNetworkRelayInnerAddresses addrsWithId = AppleNetworkRelayInnerAddresses.generate(random);
+            OrdinaryIkeAuth.ResponderProfile profileWithId = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                    addrsWithId, localPrelude, "iPhone", "23G71", java.util.UUID.randomUUID().toString(),
+                    13, true, true);
+            try (LegacyS3PipeSession reconnectWithId = LegacyS3PipeSession.forReconnect(
+                    random, localPrelude, watchPrelude, localWithId, peerWithId, addrsWithId, profileWithId)) {
+                LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                        random, reconnectWithId, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_D,
+                        localId48, true, new byte[]{0x45, 0x46, 0x47, 0x48}, true, null, null);
+                try {
+                    assertNull(authOut.relayResponseFrame);
+                    assertTrue(authOut.summary,
+                            authOut.summary.contains("Ed25519 AUTH body must be exactly 76 bytes"));
+                    assertFalse(reconnectWithId.classDEstablished());
+                } finally {
+                    authOut.wipeResponse();
+                }
+            } finally {
+                Arrays.fill(localId48, (byte) 0);
+            }
+
+            // 3. 10-arg authenticateDecryptedLegacyS3Request defaults fail-closed (rejects 73 B even when !hasIdentity()).
+            AppleNetworkRelayPairingMaterial localS4 = AppleNetworkRelayPairingMaterial.generate(random);
+            byte[] localS4Id48 = localS4.identityPayload();
+            OrdinaryIkeAuth.PeerMaterial peerNoId2 = OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                    null, classD64, classC64);
+            OrdinaryIkeAuth.PeerMaterial peerWithId2 = OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                    watchId48, classD64, classC64);
+            AppleNetworkRelayInnerAddresses addrsS4 = AppleNetworkRelayInnerAddresses.generate(random);
+            OrdinaryIkeAuth.ResponderProfile profileS4 = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                    addrsS4, localPrelude, "iPhone", "23G71", java.util.UUID.randomUUID().toString(),
+                    13, false, false);
+            IkeV2Codec.InitiatorState saInit = IkeV2Codec.createControlSaInit(random);
+            try (LegacyTerminusIkeCodec.ResponderSession resp =
+                         LegacyTerminusIkeCodec.respondToSaInit(random, saInit.uikeFrame)) {
+                byte[] respIke = null;
+                IkeV2SessionCrypto.IkeSaKeys keys = null;
+                byte[] legacyNonStdInner = null;
+                byte[] s4HpkeIdi = null;
+                byte[] s4NonStdSigned = null;
+                byte[] s4NonStdSig = null;
+                byte[] s4NonStdAuthBody = null;
+                byte[] s4NonStdInner = null;
+                byte[] s4NonStdReqPkt = null;
+                byte[] respSigned = null;
+                byte[] respSig = null;
+                byte[] respNonStdAuth = null;
+                byte[] respPlain = null;
+                byte[] respNonStdPkt = null;
+                OrdinaryIkeAuth.InitiatorRequest dummyReq = null;
+                try {
+                    respIke = unwrapRelayIke(resp.relayResponseFrame());
+                    IkeV2SessionCrypto.ControlSaInitResponse parsedResp =
+                            parseSaInitResponseForTest(respIke, saInit.initiatorSpi);
+                    keys = IkeV2ProtectedPacketCrypto.deriveInitialKeys(saInit, parsedResp);
+                    byte[] classDId = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(OrdinaryIkeAuth.DataClass.CLASS_D);
+                    byte[] sa31 = buildLegacyChildSa(new byte[]{0x11, 0x22, 0x33, 0x44},
+                            transform(1, 31, null), transform(5, 0, null));
+                    legacyNonStdInner = buildCustomOrdinaryInner(
+                            saInit.ikePacket, parsedResp.responderNonce, keys.skPi, watchMat,
+                            OrdinaryIkeAuth.DataClass.CLASS_D, classDId, classDId, sa31, true);
+                    byte[] initIntAuth = new byte[64];
+                    byte[] respIntAuth = new byte[64];
+                    random.nextBytes(initIntAuth);
+                    random.nextBytes(respIntAuth);
+                    byte[] s4InitPub = new byte[56];
+                    byte[] s4RespPub = new byte[56];
+                    Arrays.fill(s4InitPub, (byte) 0x41);
+                    Arrays.fill(s4RespPub, (byte) 0x71);
+                    byte[] s4SaInit = OrdinaryIkeSaInit.buildRequest(keys.initiatorSpi, keys.initiatorNonce, s4InitPub);
+                    byte[] s4SaResp = OrdinaryIkeSaInit.buildResponse(
+                            keys.initiatorSpi, keys.responderSpi, keys.responderNonce, s4RespPub);
+                    s4HpkeIdi = buildHpkeIdiForTest(random, localS4Id48, OrdinaryIkeAuth.DataClass.CLASS_D, keys);
+                    s4NonStdSigned = AppleIkeEd25519Auth.buildSignedOctets(
+                            s4SaInit, keys.responderNonce, keys.skPi, s4HpkeIdi, initIntAuth, respIntAuth, 2L);
+                    s4NonStdSig = watchMat.signClassD(s4NonStdSigned);
+                    s4NonStdAuthBody = AppleIkeEd25519Auth.buildAuthBody(s4NonStdSig, true);
+                    s4NonStdInner = OrdinaryIkeAuthWireCodec.buildInitiatorPlaintext(
+                            s4HpkeIdi, s4NonStdAuthBody, new byte[]{0x11, 0x22, 0x33, 0x44},
+                            OrdinaryIkeAuth.DataClass.CLASS_D);
+                    s4NonStdReqPkt = IkeV2SessionCrypto.encryptProtectedPayload(
+                            random, keys.initiatorSpi, keys.responderSpi, keys.skEi, false,
+                            IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 2, s4NonStdInner,
+                            OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR, 1280).get(0);
+                    byte[] respIdr = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(OrdinaryIkeAuth.DataClass.CLASS_D);
+                    respSigned = AppleIkeEd25519Auth.buildSignedOctets(
+                            s4SaResp, keys.initiatorNonce, keys.skPr, respIdr, initIntAuth, respIntAuth, 2L);
+                    respSig = watchMat.signClassD(respSigned);
+                    respNonStdAuth = AppleIkeEd25519Auth.buildAuthBody(respSig, true);
+                    respPlain = OrdinaryIkeAuthWireCodec.buildResponderPlaintext(
+                            respIdr, respNonStdAuth, new byte[]{0x55, 0x66, 0x77, (byte) 0x88},
+                            profileS4, OrdinaryIkeAuth.DataClass.CLASS_D);
+                    respNonStdPkt = IkeV2SessionCrypto.encryptProtectedPayload(
+                            random, keys.initiatorSpi, keys.responderSpi, keys.skEr, true,
+                            IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 2, respPlain,
+                            IkeV2Codec.PAYLOAD_NOTIFY, 1280).get(0);
+                    dummyReq = new OrdinaryIkeAuth.InitiatorRequest(
+                            new byte[OrdinaryIkeAuth.REQUEST_PACKET_LENGTH],
+                            new byte[OrdinaryIkeAuth.REQUEST_INNER_LENGTH],
+                            new byte[]{1, 2, 3, 4});
+
+                    final byte[] respIkeFinal = respIke;
+                    final IkeV2SessionCrypto.IkeSaKeys keysFinal = keys;
+                    final byte[] legacyNonStdInnerFinal = legacyNonStdInner;
+                    final byte[] s4NonStdReqPktFinal = s4NonStdReqPkt;
+                    final byte[] respNonStdPktFinal = respNonStdPkt;
+                    final OrdinaryIkeAuth.InitiatorRequest dummyReqFinal = dummyReq;
+
+                    IllegalArgumentException tenArgErr = assertThrows(
+                            IllegalArgumentException.class,
+                            () -> OrdinaryIkeAuth.authenticateDecryptedLegacyS3Request(
+                                    OrdinaryIkeAuth.DataClass.CLASS_D, random, localS4, peerNoId2, profileS4,
+                                    saInit.ikePacket, respIkeFinal, keysFinal,
+                                    OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR, legacyNonStdInnerFinal));
+                    assertEquals("Ed25519 AUTH body must be exactly 76 bytes", tenArgErr.getMessage());
+
+                    IllegalArgumentException s4AuthAndRespErr = assertThrows(
+                            IllegalArgumentException.class,
+                            () -> OrdinaryIkeAuth.authenticateAndRespond(
+                                    OrdinaryIkeAuth.DataClass.CLASS_D, random, localS4, peerWithId2, profileS4,
+                                    s4SaInit, s4SaResp, keysFinal, initIntAuth, respIntAuth, s4NonStdReqPktFinal));
+                    assertEquals("Ordinary IKE_AUTH request length is invalid", s4AuthAndRespErr.getMessage());
+
+                    var parseMethod = OrdinaryIkeAuth.class.getDeclaredMethod(
+                            "parseAndAuthenticateRequest",
+                            OrdinaryIkeAuth.DataClass.class,
+                            AppleNetworkRelayPairingMaterial.class,
+                            OrdinaryIkeAuth.PeerMaterial.class,
+                            byte[].class,
+                            IkeV2SessionCrypto.IkeSaKeys.class,
+                            byte[].class,
+                            byte[].class,
+                            byte[].class);
+                    parseMethod.setAccessible(true);
+                    var parseInv = assertThrows(
+                            java.lang.reflect.InvocationTargetException.class,
+                            () -> parseMethod.invoke(null, OrdinaryIkeAuth.DataClass.CLASS_D, localS4, peerWithId2,
+                                    s4SaInit, keysFinal, initIntAuth, respIntAuth, s4NonStdReqPktFinal));
+                    assertTrue(parseInv.getCause() instanceof IllegalArgumentException);
+                    assertEquals("Ordinary IKE_AUTH request length is invalid",
+                            parseInv.getCause().getMessage());
+
+                    IllegalArgumentException s4RespErr = assertThrows(
+                            IllegalArgumentException.class,
+                            () -> OrdinaryIkeAuth.authenticateResponder(
+                                    OrdinaryIkeAuth.DataClass.CLASS_D, localS4, peerWithId2, localPrelude,
+                                    s4SaInit, s4SaResp, keysFinal, initIntAuth, respIntAuth,
+                                    dummyReqFinal, respNonStdPktFinal));
+                    assertEquals("Ed25519 AUTH body must be exactly 76 bytes", s4RespErr.getMessage());
+                } finally {
+                    if (dummyReq != null) dummyReq.destroy();
+                    if (legacyNonStdInner != null) Arrays.fill(legacyNonStdInner, (byte) 0);
+                    if (s4HpkeIdi != null) Arrays.fill(s4HpkeIdi, (byte) 0);
+                    if (s4NonStdSigned != null) Arrays.fill(s4NonStdSigned, (byte) 0);
+                    if (s4NonStdSig != null) Arrays.fill(s4NonStdSig, (byte) 0);
+                    if (s4NonStdAuthBody != null) Arrays.fill(s4NonStdAuthBody, (byte) 0);
+                    if (s4NonStdInner != null) Arrays.fill(s4NonStdInner, (byte) 0);
+                    if (s4NonStdReqPkt != null) Arrays.fill(s4NonStdReqPkt, (byte) 0);
+                    if (respSigned != null) Arrays.fill(respSigned, (byte) 0);
+                    if (respSig != null) Arrays.fill(respSig, (byte) 0);
+                    if (respNonStdAuth != null) Arrays.fill(respNonStdAuth, (byte) 0);
+                    if (respPlain != null) Arrays.fill(respPlain, (byte) 0);
+                    if (respNonStdPkt != null) Arrays.fill(respNonStdPkt, (byte) 0);
+                    if (respIke != null) Arrays.fill(respIke, (byte) 0);
+                    if (keys != null) keys.destroy();
+                }
+            } finally {
+                Arrays.fill(saInit.x448PrivateKey, (byte) 0);
+                Arrays.fill(saInit.nonce, (byte) 0);
+                Arrays.fill(localS4Id48, (byte) 0);
+                profileS4.destroy();
+                addrsS4.destroy();
+                peerNoId2.destroy();
+                peerWithId2.destroy();
+                localS4.destroy();
+            }
+        } finally {
+            Arrays.fill(watchId48, (byte) 0);
+            Arrays.fill(classD64, (byte) 0);
+            Arrays.fill(classC64, (byte) 0);
+            watchMat.destroy();
+        }
     }
 
     private static byte[] transform(int type, int id, byte[] attrs) {

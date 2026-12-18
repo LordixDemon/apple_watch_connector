@@ -81,6 +81,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
     private String watchDeviceName;
     private String watchBuildVersion;
     private String watchIdsDeviceId;
+    private int watchTerminusVersion = -1;
     private long classDSpiKey = Long.MIN_VALUE;
     private long classCSpiKey = Long.MIN_VALUE;
     private IkeV2SessionCrypto.IkeSaKeys classDIkeKeys;
@@ -493,10 +494,14 @@ final class LegacyS3PipeSession implements AutoCloseable {
             byte[] respSaInit = session.responderSaInitRaw();
             OrdinaryIkeAuth.ResponderResult result = null;
             try {
+                boolean allowNonStandardAuth = watchTerminusVersion > 0
+                        ? watchTerminusVersion < OrdinaryIkeAuth.STANDARD_ED25519_MIN_TERMINUS_VERSION
+                        : !peerMaterial.hasIdentity();
                 result = OrdinaryIkeAuth.authenticateDecryptedLegacyS3Request(
                         dataClass, random, localMaterial, peerMaterial, responderProfile,
                         initSaInit, respSaInit, keys,
-                        dec.firstInnerPayload(), dec.plaintext());
+                        dec.firstInnerPayload(), dec.plaintext(),
+                        allowNonStandardAuth);
                 installChildSa(
                         spiKey,
                         dataClass, session, result.initiatorChildSpi, result.responderChildSpi,
@@ -515,6 +520,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 return new StepOutcome(
                         "ORDINARY_IKE_AUTH PASS class=" + dataClass
                                 + " encr=" + result.espEncryptionId
+                                + " auth=" + (result.nonStandardEd25519Auth ? "nonstd" : "std")
                                 + " rspBytes=" + respFrame.length
                                 + (targetLive != null ? " replacedLiveSa=true" : ""),
                         null,
@@ -815,6 +821,9 @@ final class LegacyS3PipeSession implements AutoCloseable {
         int be3d = -1;
         int wifi = -1;
         int preludeLen = -1;
+        boolean strictVersionEstablished =
+                this.watchTerminusVersion >= OrdinaryIkeAuth.STANDARD_ED25519_MIN_TERMINUS_VERSION
+                        || (this.watchTerminusVersion <= 0 && this.remoteIdentity48 != null);
         try {
             for (LegacyTerminusIkeCodec.NotifyItem item : notifies) {
                 int t = item.type();
@@ -845,8 +854,32 @@ final class LegacyS3PipeSession implements AutoCloseable {
                         idPayload = d.clone();
                     }
                     case ApplePairingNotifyPayloads.TERMINUS_VERSION -> {
-                        if (d.length >= 2) {
-                            ver = ((d[0] & 0xff) << 8) | (d[1] & 0xff);
+                        if (d.length == 2) {
+                            int parsedVer = ((d[0] & 0xff) << 8) | (d[1] & 0xff);
+                            if (parsedVer < OrdinaryIkeAuth.STANDARD_ED25519_MIN_TERMINUS_VERSION) {
+                                if (this.watchTerminusVersion >= OrdinaryIkeAuth.STANDARD_ED25519_MIN_TERMINUS_VERSION) {
+                                    throw new IllegalArgumentException(
+                                            "Cannot downgrade established Terminus version from "
+                                                    + this.watchTerminusVersion
+                                                    + " to "
+                                                    + parsedVer);
+                                }
+                                if (strictVersionEstablished) {
+                                    throw new IllegalArgumentException(
+                                            "Cannot downgrade Terminus version to "
+                                                    + parsedVer
+                                                    + " after peer identity (0xC4AF) was established");
+                                }
+                                if (ver >= OrdinaryIkeAuth.STANDARD_ED25519_MIN_TERMINUS_VERSION) {
+                                    throw new IllegalArgumentException(
+                                            "Cannot downgrade Terminus version within pairing notifies");
+                                }
+                            }
+                            ver = parsedVer;
+                        } else if (unknownNotifies.size() < MAX_UNKNOWN_NOTIFY_LOGS) {
+                            unknownNotifies.add("0x" + String.format(Locale.ROOT, "%04X(%d)", t, d.length));
+                        } else {
+                            unknownOverflowCount++;
                         }
                     }
                     case ApplePairingNotifyPayloads.DEVICE_NAME ->
@@ -904,6 +937,9 @@ final class LegacyS3PipeSession implements AutoCloseable {
             }
             if (parsedIdsDeviceId != null) {
                 watchIdsDeviceId = parsedIdsDeviceId;
+            }
+            if (ver > 0) {
+                watchTerminusVersion = ver;
             }
             if (parsedRemotePrelude != null) {
                 this.remotePrelude = parsedRemotePrelude;

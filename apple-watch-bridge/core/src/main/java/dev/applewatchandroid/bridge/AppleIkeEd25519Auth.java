@@ -17,7 +17,10 @@ import java.util.Arrays;
  * <p>iOS 26.6 uses RFC 7427 Digital Signature authentication method 14 with
  * a DER AlgorithmIdentifier for Ed25519 followed by a 64-byte signature. The
  * signature input is the raw IKEv2 signed-octets concatenation; Ed25519 must
- * not be fed a separately SHA-512-hashed digest.</p>
+ * not be fed a separately SHA-512-hashed digest. Legacy Apple
+ * {@code terminusd} peers with inner-link version {@code < 20} emit a
+ * non-standard 5-byte Ed25519 AlgorithmIdentifier ({@code 04 01 03 65 70},
+ * 73-byte body) over the exact same raw signed octets.</p>
  */
 final class AppleIkeEd25519Auth {
     static final int AUTH_METHOD_DIGITAL_SIGNATURE = 14;
@@ -39,6 +42,27 @@ final class AppleIkeEd25519Auth {
                     0x06, 0x03,
                     0x2b, 0x65, 0x70
             };
+
+    /**
+     * Apple legacy non-standard Ed25519 AlgorithmIdentifier emitted by
+     * {@code NetworkExtension} ({@code _NEIKEv2ASN1AlgorithmIdED25519NonStandard})
+     * when {@code terminusd} selects {@code initWithNonStandardDigitalSignature:3}
+     * for peer inner-link version {@code < 20} (e.g. watchOS 7.6.2, {@code ver=13}).
+     */
+    static final byte[] NON_STANDARD_ED25519_ALGORITHM_IDENTIFIER =
+            new byte[]{
+                    0x04,
+                    0x01, 0x03,
+                    0x65, 0x70
+            };
+    static final int NON_STANDARD_AUTH_BODY_LENGTH =
+            4 + NON_STANDARD_ED25519_ALGORITHM_IDENTIFIER.length
+                    + ED25519_SIGNATURE_LENGTH;
+
+    enum AuthFormat {
+        STANDARD,
+        NON_STANDARD
+    }
 
     private AppleIkeEd25519Auth() {
     }
@@ -185,24 +209,33 @@ final class AppleIkeEd25519Auth {
 
     static byte[] buildAuthBody(
             byte[] signature) {
+        return buildAuthBody(signature, false);
+    }
+
+    static byte[] buildAuthBody(
+            byte[] signature,
+            boolean nonStandardAlgorithmIdentifier) {
         requireLength(
                 "Ed25519 signature",
                 signature,
                 ED25519_SIGNATURE_LENGTH);
-        byte[] output = new byte[AUTH_BODY_LENGTH];
+        byte[] algorithmIdentifier = nonStandardAlgorithmIdentifier
+                ? NON_STANDARD_ED25519_ALGORITHM_IDENTIFIER
+                : STANDARD_ED25519_ALGORITHM_IDENTIFIER;
+        byte[] output = new byte[
+                4 + algorithmIdentifier.length + ED25519_SIGNATURE_LENGTH];
         output[0] = AUTH_METHOD_DIGITAL_SIGNATURE;
         System.arraycopy(
-                STANDARD_ED25519_ALGORITHM_IDENTIFIER,
+                algorithmIdentifier,
                 0,
                 output,
                 4,
-                STANDARD_ED25519_ALGORITHM_IDENTIFIER.length);
+                algorithmIdentifier.length);
         System.arraycopy(
                 signature,
                 0,
                 output,
-                4
-                        + STANDARD_ED25519_ALGORITHM_IDENTIFIER.length,
+                4 + algorithmIdentifier.length,
                 signature.length);
         return output;
     }
@@ -234,13 +267,72 @@ final class AppleIkeEd25519Auth {
             byte[] publicEd25519,
             byte[] signedOctets,
             byte[] authBody) {
-        byte[] signature =
-                extractSignature(authBody);
+        return verifyAuthBodyAndDetectFormat(
+                publicEd25519,
+                signedOctets,
+                authBody,
+                false) != null;
+    }
+
+    /**
+     * Verifies an Ed25519 IKEv2 {@code AUTH} payload body and detects whether
+     * it uses the standard 8-byte DER AlgorithmIdentifier (76-byte body) or,
+     * when {@code allowNonStandard} is {@code true}, Apple's legacy 5-byte
+     * non-standard AlgorithmIdentifier (73-byte body).
+     *
+     * @return the matched {@link AuthFormat} when the signature is valid, or
+     *         {@code null} (without throwing) when the Ed25519 signature does
+     *         not verify
+     * @throws IllegalArgumentException on null/malformed length, header,
+     *         {@code AlgorithmIdentifier}, or invalid key/signed-octets inputs
+     */
+    static AuthFormat verifyAuthBodyAndDetectFormat(
+            byte[] publicEd25519,
+            byte[] signedOctets,
+            byte[] authBody,
+            boolean allowNonStandard) {
+        AuthFormat format;
+        byte[] expectedAlgorithmIdentifier;
+        if (!allowNonStandard) {
+            validateAuthBody(authBody);
+            format = AuthFormat.STANDARD;
+            expectedAlgorithmIdentifier = STANDARD_ED25519_ALGORITHM_IDENTIFIER;
+        } else if (authBody == null) {
+            throw new IllegalArgumentException(
+                    "Ed25519 AUTH body must be "
+                            + NON_STANDARD_AUTH_BODY_LENGTH
+                            + " or "
+                            + AUTH_BODY_LENGTH
+                            + " bytes");
+        } else if (authBody.length == AUTH_BODY_LENGTH) {
+            format = AuthFormat.STANDARD;
+            expectedAlgorithmIdentifier = STANDARD_ED25519_ALGORITHM_IDENTIFIER;
+            validateAuthBodyHeaderAndAlgorithm(authBody, expectedAlgorithmIdentifier);
+        } else if (authBody.length == NON_STANDARD_AUTH_BODY_LENGTH) {
+            format = AuthFormat.NON_STANDARD;
+            expectedAlgorithmIdentifier = NON_STANDARD_ED25519_ALGORITHM_IDENTIFIER;
+            validateAuthBodyHeaderAndAlgorithm(authBody, expectedAlgorithmIdentifier);
+        } else {
+            throw new IllegalArgumentException(
+                    "Ed25519 AUTH body must be "
+                            + NON_STANDARD_AUTH_BODY_LENGTH
+                            + " or "
+                            + AUTH_BODY_LENGTH
+                            + " bytes (actual="
+                            + authBody.length
+                            + ")");
+        }
+        byte[] signature = Arrays.copyOfRange(
+                authBody,
+                4 + expectedAlgorithmIdentifier.length,
+                authBody.length);
         try {
             return verify(
                     publicEd25519,
                     signedOctets,
-                    signature);
+                    signature)
+                    ? format
+                    : null;
         } finally {
             wipe(signature);
         }
@@ -277,6 +369,14 @@ final class AppleIkeEd25519Auth {
                 "Ed25519 AUTH body",
                 authBody,
                 AUTH_BODY_LENGTH);
+        validateAuthBodyHeaderAndAlgorithm(
+                authBody,
+                STANDARD_ED25519_ALGORITHM_IDENTIFIER);
+    }
+
+    private static void validateAuthBodyHeaderAndAlgorithm(
+            byte[] authBody,
+            byte[] expectedAlgorithmIdentifier) {
         if (unsigned(authBody[0])
                 != AUTH_METHOD_DIGITAL_SIGNATURE
                 || authBody[1] != 0
@@ -289,13 +389,11 @@ final class AppleIkeEd25519Auth {
                 Arrays.copyOfRange(
                         authBody,
                         4,
-                        4
-                                + STANDARD_ED25519_ALGORITHM_IDENTIFIER
-                                .length);
+                        4 + expectedAlgorithmIdentifier.length);
         try {
             if (!MessageDigest.isEqual(
                     actualAlgorithmIdentifier,
-                    STANDARD_ED25519_ALGORITHM_IDENTIFIER)) {
+                    expectedAlgorithmIdentifier)) {
                 throw new IllegalArgumentException(
                         "Unexpected Ed25519 AUTH "
                                 + "AlgorithmIdentifier");
