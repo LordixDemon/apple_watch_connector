@@ -1390,6 +1390,245 @@ public final class PairingStrategyContractTest {
                 oobkBlocked.logs.contains("skipping terminusLink state=20 prelude for incomplete S3 record"));
     }
 
+    @Test
+    public void completedDirectIpsecS3ReconnectUsesPairedWatchReconnectFlowInsteadOfLegacyGuard() throws Exception {
+        ProtocolHost.resetSessionControls();
+        assertFalse(ProtocolHost.effectiveStrategyPolicy().includesExperimental());
+
+        SecureRandom rng = new SecureRandom();
+        int terminusRemoteCid = 0x0041;
+        byte[] peerAddr = new byte[]{0x13, 0x24, 0x35, 0x46, 0x57, (byte) 0xD2};
+        byte[] ltk = randomBytes(16);
+        byte[] peerIrk = randomBytes(16);
+        byte[] localIrk = randomBytes(16);
+        byte[] localIdentityBytes = createLocalIdentityBytes();
+        byte[] bond = BluetoothBondSecretRecord.encode(
+                0, LOCAL_ADDR, 0, peerAddr, 0, peerAddr, ltk, localIrk, peerIrk, 16);
+        byte[] genUuid = randomBytes(16);
+
+        AppleNetworkRelayPairingMaterial localMaterial = null;
+        AppleNetworkRelayPairingMaterial peerMaterial = null;
+        AppleNetworkRelayInnerAddresses addresses = null;
+        byte[] localSnapshot = null;
+        byte[] remoteIdentity48 = null;
+        byte[] remoteClassD70 = null;
+        byte[] remoteClassC70 = null;
+        PairingSessionRecord base = null;
+        PairingSessionRecord completed = null;
+        byte[] completedBytes = null;
+        HalTransportSession session = null;
+        try {
+            localMaterial = AppleNetworkRelayPairingMaterial.generate(rng);
+            peerMaterial = AppleNetworkRelayPairingMaterial.generate(rng);
+            addresses = AppleNetworkRelayInnerAddresses.generate(rng);
+            localSnapshot = localMaterial.privateSnapshot();
+            remoteIdentity48 = peerMaterial.identityPayload();
+            remoteClassD70 = peerMaterial.classDPublicKeysPayload();
+            remoteClassC70 = peerMaterial.classCPublicKeysPayload();
+
+            base = PairingSessionRecord.createLegacyBonded(
+                    genUuid,
+                    PairingStrategyId.DIRECT_IPSEC_S3,
+                    IdsLinkKind.DIRECT_IPSEC_OOBK,
+                    bond,
+                    true,
+                    0,
+                    new byte[8],
+                    "Apple Watch",
+                    "21S364",
+                    "Watch5,11",
+                    UUID.randomUUID().toString(),
+                    UUID.randomUUID().toString(),
+                    UUID.randomUUID().toString(),
+                    null);
+            completed = base.withLegacyS3ClassCEstablished(
+                    localSnapshot,
+                    remoteIdentity48,
+                    remoteClassD70,
+                    remoteClassC70,
+                    addresses,
+                    "Apple Watch",
+                    "21S364",
+                    UUID.randomUUID().toString());
+            assertTrue(completed.isLegacyStrategy());
+            assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, completed.pairingStrategy());
+            assertEquals(IdsLinkKind.DIRECT_IPSEC_OOBK, completed.idsLinkKind());
+            assertEquals(PairingSessionRecord.DurableState.CLASS_C_ESTABLISHED, completed.state());
+            assertTrue(completed.addressesConfirmed());
+            completedBytes = completed.serialize();
+
+            AtomicBoolean encryptionVerified = new AtomicBoolean();
+            AtomicBoolean pipeCapabilitySeen = new AtomicBoolean();
+            AtomicBoolean terminusServiceAddedSeen = new AtomicBoolean();
+            AtomicInteger serviceAddedCount = new AtomicInteger();
+            List<Integer> openedServiceIds = new ArrayList<>();
+            AtomicReference<NrLinkBluetoothPrelude.PairingState> receivedPreludeState = new AtomicReference<>();
+            AtomicBoolean addressProjectionProvisionalLogged = new AtomicBoolean();
+            AtomicBoolean stopRequested = new AtomicBoolean();
+            BlockingQueue<Boolean> pairingSessionStoreResults = new LinkedBlockingQueue<>(4);
+            BlockingQueue<byte[]> localIdentityRecords = new LinkedBlockingQueue<>(1);
+            BlockingQueue<byte[]> restoredPairingSessionRecords = new LinkedBlockingQueue<>(1);
+            StringBuilder capturedLogs = new StringBuilder();
+
+            FakeBluetoothController controller = new FakeBluetoothController();
+            controller.addPeer(new FakeBluetoothController.PeerHandler() {
+                @Override
+                public boolean onLeStartEncryption(
+                        FakeBluetoothController ctrl, int handle, byte[] rand, int ediv, byte[] candidateLtk) {
+                    boolean ok = ediv == 0
+                            && Arrays.equals(new byte[8], rand)
+                            && Arrays.equals(ltk, candidateLtk);
+                    encryptionVerified.set(ok);
+                    return ok;
+                }
+
+                @Override
+                public void onAclFromCompanion(
+                        FakeBluetoothController ctrl, int handle, int cid, byte[] payload) {
+                    if (cid == HciCodec.BT_CL_SIGNALING_CID) {
+                        HciCodec.BtClPdu pdu = HciCodec.parseBtCl(11, HciCodec.APPLE_IOS_BT_CL_FEATURES, payload);
+                        if (pdu.opcode == HciCodec.BT_CL_VERSION_INFO) {
+                            ctrl.sendAclToCompanion(
+                                    handle,
+                                    HciCodec.BT_CL_SIGNALING_CID,
+                                    HciCodec.buildBtClVersionPdu());
+                        } else if (pdu.opcode == HciCodec.BT_CL_PIPE_CAPABILITY_EXCHANGE) {
+                            pipeCapabilitySeen.set(true);
+                        } else if (pdu.opcode == HciCodec.BT_CL_SERVICE_ADDED) {
+                            serviceAddedCount.incrementAndGet();
+                            HciCodec.BtClServiceRecord rec = BtClCodec.parseServiceAdded(pdu);
+                            if (rec.serviceId == HciCodec.TERMINUS_LINK_SERVICE_ID) {
+                                terminusServiceAddedSeen.set(true);
+                                ctrl.sendAclToCompanion(
+                                        handle,
+                                        HciCodec.BT_CL_SIGNALING_CID,
+                                        BtClCodec.buildCommonServicesPdu(
+                                                11,
+                                                HciCodec.APPLE_IOS_BT_CL_FEATURES,
+                                                List.of(HciCodec.TERMINUS_LINK_SERVICE_ID)));
+                            }
+                        } else if (pdu.opcode == HciCodec.BT_CL_CREATE_CHANNEL) {
+                            HciCodec.CreateChannel cc = BtClCodec.parseCreateChannel(pdu);
+                            synchronized (openedServiceIds) {
+                                openedServiceIds.add(cc.serviceId);
+                            }
+                            ctrl.sendAclToCompanion(
+                                    handle,
+                                    HciCodec.BT_CL_SIGNALING_CID,
+                                    BtClCodec.buildAcceptChannelPdu(
+                                            11,
+                                            HciCodec.APPLE_IOS_BT_CL_FEATURES,
+                                            0,
+                                            cc.serviceId,
+                                            terminusRemoteCid));
+                        }
+                    } else if (cid == terminusRemoteCid) {
+                        boolean terminusFcs = HciCodec.terminusLinkService().fcs();
+                        L2capErtmCodec.Frame frame = L2capErtmCodec.decode(terminusRemoteCid, payload, terminusFcs);
+                        if (!frame.supervisory && frame.information != null && frame.information.length > 0) {
+                            NrLinkBluetoothPrelude.Parsed req = NrLinkBluetoothPrelude.parse(frame.information);
+                            receivedPreludeState.set(req.state);
+                            byte[] watchUuid = new byte[16];
+                            Arrays.fill(watchUuid, (byte) 0x55);
+                            byte[] replyPrelude = NrLinkBluetoothPrelude.encodeUuidOnly(
+                                    NrLinkBluetoothPrelude.PairingState.HAS_COMPLETED_PAIRING,
+                                    watchUuid);
+                            byte[] ertmReply = L2capErtmCodec.encodeInformationFrame(
+                                    HciCodec.TERMINUS_LOCAL_CID,
+                                    0,
+                                    1,
+                                    replyPrelude,
+                                    terminusFcs);
+                            ctrl.sendAclToCompanion(handle, HciCodec.TERMINUS_LOCAL_CID, ertmReply);
+                        }
+                    }
+                }
+            });
+
+            session = new HalTransportSession(
+                    controller,
+                    stopRequested,
+                    new LinkedBlockingQueue<>(1),
+                    new LinkedBlockingQueue<>(1),
+                    pairingSessionStoreResults,
+                    localIdentityRecords,
+                    new LinkedBlockingQueue<>(1),
+                    restoredPairingSessionRecords,
+                    new LinkedBlockingQueue<>(16),
+                    true,
+                    null);
+            session.useFastTestTimings();
+            System.setOut(new PrintStream(new LineDispatchOutputStream(line -> {
+                synchronized (capturedLogs) {
+                    capturedLogs.append(line).append('\n');
+                }
+                if (line.startsWith(ProtocolHost.PAIRING_SESSION_PREFIX)) {
+                    pairingSessionStoreResults.offer(true);
+                } else if (line.contains("ADDRESS PROJECTION provisional")) {
+                    addressProjectionProvisionalLogged.set(true);
+                    stopRequested.set(true);
+                }
+            }), true, StandardCharsets.UTF_8));
+
+            localIdentityRecords.offer(localIdentityBytes.clone());
+            restoredPairingSessionRecords.offer(completedBytes.clone());
+            session.initialize();
+            HalTransportSession liveSession = session;
+            assertThrows(HalTransportSession.StopRequested.class,
+                    () -> liveSession.runTransportHandshake(false));
+
+            assertTrue("Stored LTK must authenticate on completed S3 reconnect", encryptionVerified.get());
+            assertTrue("Completed S3 reconnect must send BT_CL PIPE_CAPABILITY_EXCHANGE (0x90)",
+                    pipeCapabilitySeen.get());
+            assertTrue("Completed S3 reconnect must advertise terminusLink via SERVICE_ADDED",
+                    terminusServiceAddedSeen.get());
+            assertTrue("Expected companion + terminusLink SERVICE_ADDED PDUs, got " + serviceAddedCount.get(),
+                    serviceAddedCount.get() >= 9);
+            assertEquals(List.of(HciCodec.TERMINUS_LINK_SERVICE_ID), openedServiceIds);
+            assertEquals(NrLinkBluetoothPrelude.PairingState.HAS_COMPLETED_PAIRING, receivedPreludeState.get());
+            assertTrue("Expected NormalLinkPipeSession.resumeFromPairingRecord provisional address projection",
+                    addressProjectionProvisionalLogged.get());
+
+            String logs;
+            synchronized (capturedLogs) {
+                logs = capturedLogs.toString();
+            }
+            assertTrue("Expected PairedWatchReconnectFlow BT_CL VERSION log, got:\n" + logs,
+                    logs.contains("[WatchHal] PAIRED BT_CL VERSION RX:"));
+            assertTrue("Expected PAIRED TERMINUS PIPE REOPENED log, got:\n" + logs,
+                    logs.contains("[WatchHal] PAIRED TERMINUS PIPE REOPENED:"));
+            assertTrue("Expected NORMAL PRELUDE: role=RESPONDER log, got:\n" + logs,
+                    logs.contains("NORMAL PRELUDE: role=RESPONDER"));
+            assertFalse("Completed S3 record must NOT hit LegacyReconnectSupport RECONNECT GUARD",
+                    logs.contains("RECONNECT GUARD"));
+            assertFalse("Completed S3 record must NOT route through reconnectLegacyWatch",
+                    logs.contains("PAIRING_STRATEGY_V1:3"));
+            assertFalse("Completed S3 record must NOT log PAIRED RECONNECT INCOMPLETE",
+                    logs.contains("PAIRED RECONNECT INCOMPLETE"));
+        } finally {
+            System.setOut(previousOut);
+            if (session != null) {
+                session.cleanup();
+            }
+            if (completed != null) completed.destroy();
+            if (base != null) base.destroy();
+            if (addresses != null) addresses.destroy();
+            if (peerMaterial != null) peerMaterial.destroy();
+            if (localMaterial != null) localMaterial.destroy();
+            if (completedBytes != null) Arrays.fill(completedBytes, (byte) 0);
+            if (localSnapshot != null) Arrays.fill(localSnapshot, (byte) 0);
+            if (remoteIdentity48 != null) Arrays.fill(remoteIdentity48, (byte) 0);
+            if (remoteClassD70 != null) Arrays.fill(remoteClassD70, (byte) 0);
+            if (remoteClassC70 != null) Arrays.fill(remoteClassC70, (byte) 0);
+            Arrays.fill(localIdentityBytes, (byte) 0);
+            Arrays.fill(bond, (byte) 0);
+            Arrays.fill(ltk, (byte) 0);
+            Arrays.fill(peerIrk, (byte) 0);
+            Arrays.fill(localIrk, (byte) 0);
+            Arrays.fill(genUuid, (byte) 0);
+        }
+    }
+
     private record IncompleteS3ReconnectResult(
             ReconnectOutcome outcome, List<Integer> openedServices, int terminusFramesSent, String logs) {}
 
@@ -1654,7 +1893,7 @@ public final class PairingStrategyContractTest {
         }
     }
 
-    private static final class LineDispatchOutputStream extends OutputStream {
+    static final class LineDispatchOutputStream extends OutputStream {
         private final ByteArrayOutputStream lineBuf = new ByteArrayOutputStream();
         private final java.util.function.Consumer<String> onLine;
 

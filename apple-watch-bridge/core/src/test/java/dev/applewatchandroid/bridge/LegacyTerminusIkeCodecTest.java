@@ -2251,4 +2251,68 @@ public final class LegacyTerminusIkeCodecTest {
         }
         throw new AssertionError("Missing SA payload in encrypted IKE_AUTH response");
     }
+
+    @Test
+    public void aeadTransformPreservesRoundTripAndFailureExceptionContract() throws Exception {
+        SecureRandom random = new SecureRandom();
+        IkeV2Codec.InitiatorState initiator = IkeV2Codec.createControlSaInit(random);
+        try (LegacyTerminusIkeCodec.ResponderSession responder =
+                     LegacyTerminusIkeCodec.respondToSaInit(random, initiator.uikeFrame)) {
+            byte[] respRelay = responder.relayResponseFrame();
+            int respIkeLen = ((respRelay[1] & 0xff) << 8) | (respRelay[2] & 0xff);
+            byte[] respIke = Arrays.copyOfRange(respRelay, 3, 3 + respIkeLen);
+            IkeV2SessionCrypto.ControlSaInitResponse parsedResp =
+                    parseSaInitResponseForTest(respIke, initiator.initiatorSpi);
+            IkeV2SessionCrypto.IkeSaKeys keys =
+                    IkeV2ProtectedPacketCrypto.deriveInitialKeys(initiator, parsedResp);
+            IkeV2SessionCrypto.DecryptedIntermediatePart decResp = null;
+            try {
+                // Encrypt path via responder (AEAD transform encrypt=true) and verify peer decrypt.
+                byte[] notifyBody = new byte[]{0, 0, (byte) 0xC4, (byte) 0xEB, 1, 2, 3, 4};
+                byte[] inner = payload(0, notifyBody);
+                byte[] respEncRelay = responder.encryptProtectedResponderRelaySdu(
+                        random, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 1, 41, inner);
+                int encLen = ((respEncRelay[1] & 0xff) << 8) | (respEncRelay[2] & 0xff);
+                byte[] encIke = Arrays.copyOfRange(respEncRelay, 3, 3 + encLen);
+                decResp = IkeV2ProtectedPacketCrypto.decryptProtectedPacket(
+                        encIke, initiator.initiatorSpi, parsedResp.responderSpi,
+                        keys.skEr, true, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 1);
+                assertEquals(41, decResp.firstInnerPayload);
+                assertArrayEquals(inner, decResp.plaintext);
+
+                // Decrypt path via responder (valid).
+                List<byte[]> initPkts = IkeV2ProtectedPacketCrypto.encryptProtectedPayload(
+                        random, initiator.initiatorSpi, parsedResp.responderSpi,
+                        keys.skEi, false, IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1, inner, 41, 1280);
+                assertEquals(1, initPkts.size());
+                byte[] validRelay = NetworkRelayPacketCodec.encodeIke(initPkts.get(0));
+                LegacyTerminusIkeCodec.DecryptedPacket dec = responder.decryptProtectedInitiatorPacket(validRelay);
+                assertNotNull(dec);
+                try {
+                    assertEquals(41, dec.firstInnerPayload());
+                    assertArrayEquals(inner, dec.plaintext());
+                } finally {
+                    dec.wipe();
+                }
+
+                // Decrypt path via responder (tampered AEAD tag) must still throw IllegalArgumentException.
+                byte[] tamperedIke = initPkts.get(0).clone();
+                tamperedIke[tamperedIke.length - 1] ^= 0x01;
+                byte[] tamperedRelay = NetworkRelayPacketCodec.encodeIke(tamperedIke);
+                IllegalArgumentException failure = assertThrows(
+                        IllegalArgumentException.class,
+                        () -> responder.decryptProtectedInitiatorPacket(tamperedRelay));
+                assertTrue("Unexpected AEAD failure message: " + failure.getMessage(),
+                        failure.getMessage().startsWith("IKE AEAD transform failed:"));
+            } finally {
+                if (decResp != null) {
+                    Arrays.fill(decResp.plaintext, (byte) 0);
+                }
+                keys.destroy();
+            }
+        } finally {
+            Arrays.fill(initiator.x448PrivateKey, (byte) 0);
+            Arrays.fill(initiator.nonce, (byte) 0);
+        }
+    }
 }

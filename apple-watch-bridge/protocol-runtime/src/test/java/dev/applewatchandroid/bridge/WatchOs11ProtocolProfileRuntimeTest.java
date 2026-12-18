@@ -4,10 +4,12 @@ import dev.applewatchandroid.bridge.spi.IdsLinkKind;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
 import org.junit.Test;
 
+import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.Assert.*;
 
@@ -208,6 +210,116 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
         }
     }
 
+    @Test
+    public void startPostCommitFallsBackToObservedHelloWhenMetadataVersionIsZero() throws Exception {
+        WatchSetupMetadataCodec.ExtendedMetadata zeroVersionMeta =
+                WatchSetupMetadataCodec.decodeExtendedMetadata(
+                        WatchSetupMetadataCodec.encodeExtendedMetadata(
+                                0, 6, 18, false, 0x0007_0602L, null));
+        assertEquals(0, zeroVersionMeta.pairingVersion);
+        WatchSetupMetadataCodec.ExtendedMetadata validVersion24Meta =
+                WatchSetupMetadataCodec.decodeExtendedMetadata(
+                        WatchSetupMetadataCodec.encodeExtendedMetadata(
+                                24, 6, 18, false, 0x000b_0602L, null));
+
+        // Case 1: pairingVersion=0 and no observed peer Hello -> returns cleanly without committing.
+        List<PairingSessionRecord> records = new ArrayList<>();
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_LEGACY_S3, false);
+             IdsDeviceInfoExchange readyDeviceInfo = createReadyDeviceInfoExchange()) {
+            HalTransportSession session = newSession(true);
+            session.activePairingSessionRecord = createS4Record(records, "18U80", null, true);
+            session.activeWatchSetupMetadata = zeroVersionMeta;
+            session.idsSession.activeIdsBridge = pair.phoneBridge;
+            session.idsSession.idsDeviceInfoExchange = readyDeviceInfo;
+            session.idsSession.idsControlReadyObserved = true;
+            session.idsSession.idsBootstrapBarrierPassed = true;
+            session.postCommit.initialPropertiesReceived = true;
+
+            pair.phoneBridge.ids().control.resetConnection();
+            assertNull(pair.phoneBridge.observedPeerMaxPairingVersion());
+            session.postCommit.startPostCommitIfAuthorized(0x41);
+            assertEquals(
+                    PairingSessionRecord.DurableState.READY_TO_COMMIT_IS_PAIRED,
+                    session.activePairingSessionRecord.state());
+            assertNull(session.postCommit.activePostCommitCoordinator);
+
+            // Case 2: pairingVersion=0 and unsupported observed Hello (23) -> fails closed before commit.
+            IdsRuntimeTestPair.injectObservedPeerHello(pair.phoneBridge.ids(), 23, "11.0", "22R349", "Watch6,18");
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> session.postCommit.startPostCommitIfAuthorized(0x41));
+            assertEquals(
+                    PairingSessionRecord.DurableState.READY_TO_COMMIT_IS_PAIRED,
+                    session.activePairingSessionRecord.state());
+            assertNull(session.postCommit.activePostCommitCoordinator);
+        } finally {
+            records.forEach(PairingSessionRecord::destroy);
+        }
+
+        // Case 3: pairingVersion=0 and valid observed Hello (17) -> falls back to 17 and starts post-commit.
+        runStartPostCommitSuccessCase(zeroVersionMeta, 17, "8.0", "19R346", "Watch5,4");
+
+        // Case 4: valid non-zero pairingVersion=24 -> still accepted directly without falling back.
+        runStartPostCommitSuccessCase(validVersion24Meta, 23, "11.0", "22R349", "Watch6,18");
+    }
+
+    private static void runStartPostCommitSuccessCase(
+            WatchSetupMetadataCodec.ExtendedMetadata setupMetadata,
+            int observedHelloMax,
+            String productVersion,
+            String buildVersion,
+            String model) throws Exception {
+        List<PairingSessionRecord> records = new ArrayList<>();
+        java.io.PrintStream previousOut = System.out;
+        MobileActivationHttpProxy.WireTap previousWireTap = MobileActivationHttpProxy.wireTap;
+        HalTransportSession session = null;
+        int expectedPairingVersion =
+                setupMetadata.pairingVersion > 0 ? setupMetadata.pairingVersion : observedHelloMax;
+        try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_LEGACY_S3, true);
+             IdsDeviceInfoExchange readyDeviceInfo = createReadyDeviceInfoExchange()) {
+            IdsRuntimeTestPair.injectObservedPeerHello(
+                    pair.phoneBridge.ids(), observedHelloMax, productVersion, buildVersion, model);
+            session = newSession(true);
+            session.connectionHandle = 0x0042;
+            session.aclCredits.configure(16);
+            session.aclCredits.connected(0x0042);
+            session.activePairingSessionRecord = createS4Record(records, buildVersion, null, true);
+            session.activeWatchSetupMetadata = setupMetadata;
+            session.idsSession.activeIdsBridge = pair.phoneBridge;
+            session.idsSession.idsDeviceInfoExchange = readyDeviceInfo;
+            session.idsSession.idsControlReadyObserved = true;
+            session.idsSession.idsBootstrapBarrierPassed = true;
+            session.postCommit.activeInitialSetup = createValidatedInitialSetup(expectedPairingVersion);
+            session.postCommit.initialPropertiesReceived = true;
+            HalTransportSession liveSession = session;
+
+            System.setOut(new java.io.PrintStream(
+                    new PairingStrategyContractTest.LineDispatchOutputStream(line -> {
+                        if (line.startsWith(ProtocolHost.PAIRING_SESSION_PREFIX)) {
+                            liveSession.pairingSessionStoreResults.offer(true);
+                        }
+                    }),
+                    true,
+                    java.nio.charset.StandardCharsets.UTF_8));
+            session.postCommit.startPostCommitIfAuthorized(0x41);
+            assertEquals(
+                    PairingSessionRecord.DurableState.IS_PAIRED_COMMITTED,
+                    session.activePairingSessionRecord.state());
+            assertNotNull(session.postCommit.activePostCommitCoordinator);
+            assertTrue(session.idsSession.modernIdsReady);
+        } finally {
+            System.setOut(previousOut);
+            MobileActivationHttpProxy.wireTap = previousWireTap;
+            if (session != null) {
+                session.postCommit.cleanup();
+                if (session.activePairingSessionRecord != null) {
+                    session.activePairingSessionRecord.destroy();
+                }
+            }
+            records.forEach(PairingSessionRecord::destroy);
+        }
+    }
+
     private static PairingSessionRecord createS3Record(
             List<PairingSessionRecord> track,
             String build,
@@ -338,6 +450,55 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
             if (localOob != null) localOob.destroy();
             Arrays.fill(generation, (byte) 0);
             Arrays.fill(bond, (byte) 0);
+        }
+    }
+
+    private static AppleWatchInitialSetupIdsAdapter createValidatedInitialSetup(int pairingVersion) {
+        AppleWatchInitialSetupIdsAdapter adapter =
+                new AppleWatchInitialSetupIdsAdapter(1L, "Watch6,18", pairingVersion);
+        UUID capability = UUID.fromString(AppleWatchSetupCoordinator.PAIRING_SESSION_ID_CAPABILITY);
+        byte[] capabilityBytes = ByteBuffer.allocate(16)
+                .putLong(capability.getMostSignificantBits())
+                .putLong(capability.getLeastSignificantBits())
+                .array();
+        NanoRegistryPropertyCodec.PropertiesChanged snapshot = null;
+        try {
+            adapter.useProfile(CompanionProtocolProfile.IOS_LEGACY_S3);
+            adapter.startAfterIdsDataReady();
+            snapshot = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    true,
+                    List.of(
+                            new NanoRegistryPropertyCodec.Property(
+                                    "productType",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("Watch6,18")),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "modelNumber",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("TEST-MODEL")),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "chipID",
+                                    NanoRegistryPropertyCodec.PropertyValue.number(
+                                            NanoRegistryPropertyCodec.NumberValue.ofInt64(0x8301L, true))),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "capabilities",
+                                    NanoRegistryPropertyCodec.PropertyValue.set(
+                                            List.of(NanoRegistryPropertyCodec.PropertyValue.uuid(capabilityBytes)))),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "preferredLanguages",
+                                    NanoRegistryPropertyCodec.PropertyValue.array(
+                                            List.of(NanoRegistryPropertyCodec.PropertyValue.string("en-US")))),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "currentUserLocale",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("en_US"))),
+                    42.0);
+            adapter.acceptClassC(snapshot);
+            assertTrue(adapter.snapshot().identityValidated);
+            AppleWatchInitialSetupIdsAdapter ready = adapter;
+            adapter = null;
+            return ready;
+        } finally {
+            if (snapshot != null) snapshot.destroy();
+            Arrays.fill(capabilityBytes, (byte) 0);
+            if (adapter != null) adapter.close();
         }
     }
 

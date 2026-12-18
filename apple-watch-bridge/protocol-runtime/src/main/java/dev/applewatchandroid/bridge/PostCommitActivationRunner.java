@@ -233,6 +233,7 @@ final class PostCommitActivationRunner {
             log("POST-COMMIT IDS CREDENTIALS RESUME: saved mutual exchange retained; current authenticated Hello matches the same Watch and fresh data lanes are ready. Fresh command-12 response remains unobserved.");
         }
         Integer watchPairingVersion = session.activeWatchSetupMetadata != null
+                && session.activeWatchSetupMetadata.pairingVersion > 0
                 ? Integer.valueOf(session.activeWatchSetupMetadata.pairingVersion)
                 : session.idsSession.activeIdsBridge.observedPeerMaxPairingVersion();
         if (watchPairingVersion == null) return;

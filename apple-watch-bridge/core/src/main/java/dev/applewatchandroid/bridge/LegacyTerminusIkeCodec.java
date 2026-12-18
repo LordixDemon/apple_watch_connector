@@ -1455,23 +1455,37 @@ final class LegacyTerminusIkeCodec {
     }
 
     private static byte[] aeadTransform(boolean encrypt, int encrId, byte[] keyMat, byte[] iv, byte[] aad, byte[] input) {
-        int keyLen = keyMat.length - 4;
-        byte[] key = Arrays.copyOfRange(keyMat, 0, keyLen);
-        byte[] nonce = concatenate(Arrays.copyOfRange(keyMat, keyLen, keyMat.length), iv);
-        var cipher = encrId == ENCR_CHACHA20_POLY1305
-                ? new ChaCha20Poly1305()
-                : new GCMBlockCipher(AESEngine.newInstance());
+        byte[] key = null;
+        byte[] salt = null;
+        byte[] nonce = null;
+        byte[] out = null;
         try {
-            cipher.init(encrypt, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
-            byte[] out = new byte[cipher.getOutputSize(input.length)];
-            int n = cipher.processBytes(input, 0, input.length, out, 0);
-            n += cipher.doFinal(out, n);
-            return n == out.length ? out : Arrays.copyOf(out, n);
-        } catch (Exception e) {
-            throw new IllegalArgumentException("IKE AEAD transform failed: " + e.getMessage(), e);
+            int keyLen = keyMat.length - 4;
+            key = Arrays.copyOfRange(keyMat, 0, keyLen);
+            salt = Arrays.copyOfRange(keyMat, keyLen, keyMat.length);
+            nonce = concatenate(salt, iv);
+            var cipher = encrId == ENCR_CHACHA20_POLY1305
+                    ? new ChaCha20Poly1305()
+                    : new GCMBlockCipher(AESEngine.newInstance());
+            try {
+                cipher.init(encrypt, new AEADParameters(new KeyParameter(key), 128, nonce, aad));
+                out = new byte[cipher.getOutputSize(input.length)];
+                int n = cipher.processBytes(input, 0, input.length, out, 0);
+                n += cipher.doFinal(out, n);
+                if (n == out.length) {
+                    byte[] result = out;
+                    out = null;
+                    return result;
+                }
+                return Arrays.copyOf(out, n);
+            } catch (Exception e) {
+                throw new IllegalArgumentException("IKE AEAD transform failed: " + e.getMessage(), e);
+            }
         } finally {
-            Arrays.fill(key, (byte) 0);
-            Arrays.fill(nonce, (byte) 0);
+            if (out != null) Arrays.fill(out, (byte) 0);
+            if (nonce != null) Arrays.fill(nonce, (byte) 0);
+            if (salt != null) Arrays.fill(salt, (byte) 0);
+            if (key != null) Arrays.fill(key, (byte) 0);
         }
     }
 
