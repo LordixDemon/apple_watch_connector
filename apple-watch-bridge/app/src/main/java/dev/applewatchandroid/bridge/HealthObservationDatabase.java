@@ -7,12 +7,17 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
@@ -32,17 +37,25 @@ final class HealthObservationDatabase {
     private static final int MAX_ROWS = 8192;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private static final int MAX_MEMORY_CACHE_BYTES = 8 * 1024 * 1024;
+    static final int RESEAL_BATCH_ROWS = 256;
+    static final int RESEAL_BATCH_BYTES = 2 * 1024 * 1024;
     private static final int SCHEMA_VERSION = 3;
     private static final double APPLE_EPOCH_OFFSET_SECONDS = 978307200.0;
+    private static final SecureRandom TEMP_NAME_RANDOM = new SecureRandom();
     private static final Object LOCK = new Object();
 
-    // Bounded LRU of AES-GCM + HMAC verified plaintext bodies keyed by (scope, kind, object, variant).
-    // Wiped on disconnect/clear so plaintext never lingers in memory after a Watch session ends.
+    // Bounded LRU of AES-GCM (plus write-time HMAC) verified plaintext bodies keyed by (scope, kind, object, variant).
+    // Wiped on disconnect/close/unpair so plaintext never lingers in memory after a Watch session ends.
     private static final LinkedHashMap<String, byte[]> VERIFIED_CACHE =
             new LinkedHashMap<>(256, 0.75f, true);
     private static int verifiedCacheBytes = 0;
 
-    private final File file;
+    // KeyStore handles plus the unwrapped in-memory software data key stay cached across reconnects
+    // (1 KeyMint unwrap per load); the software data key is destroyed and references cleared on close or unpair.
+    private static Path cachedKeysPath;
+    private static HealthObservationCipher cachedKeys;
+
+    private final File file, dataKeyFile;
     private final Context context;
 
     record Result(int inserted, int duplicate, int uniqueQuantity, int uniqueCategory, int sampleVariants, int variants) { }
@@ -50,25 +63,101 @@ final class HealthObservationDatabase {
                        int canonicalValues, int originalValues, int originalUnits, int categoryValues, int unrecognizedSamples) { }
     record ReadAndDashboard(ReadSummary summary, HealthDashboardProjector.Snapshot dashboard) { }
     @FunctionalInterface interface Visitor { void visit(HealthObservationRecord record) throws Exception; }
+    record Reseal(String table, String scope, String kind, String object, String variant, byte[] sealed) { }
+    @FunctionalInterface interface ResealWriter { boolean write(List<Reseal> rows); }
+    @FunctionalInterface interface EnvelopeRowProbe { boolean hasEnvelopeRows() throws Exception; }
+    @FunctionalInterface interface KeystoreProvider { HealthObservationCipher load() throws Exception; }
     private record Row(String kind, String object, String variant, byte[] sealed, byte[] plainCopy, long observedAtMs) { }
+
+    static final class ResealBuffer {
+        private final List<Reseal> rows = new ArrayList<>();
+        private long totalBytes = 0L;
+
+        boolean canAccept(int bytes) {
+            return bytes >= 0 && (rows.isEmpty() || totalBytes + bytes <= RESEAL_BATCH_BYTES);
+        }
+
+        void add(Reseal row) {
+            if (row == null || row.sealed == null) throw new IllegalArgumentException("Missing reseal row");
+            rows.add(row);
+            totalBytes += row.sealed.length;
+        }
+
+        boolean shouldFlush() {
+            return rows.size() >= RESEAL_BATCH_ROWS || totalBytes >= RESEAL_BATCH_BYTES;
+        }
+
+        boolean isEmpty() {
+            return rows.isEmpty();
+        }
+
+        boolean flush(ResealWriter writer) {
+            if (rows.isEmpty()) return true;
+            try {
+                return writer.write(List.copyOf(rows));
+            } finally {
+                clearAndWipe();
+            }
+        }
+
+        void clearAndWipe() {
+            for (Reseal row : rows) wipe(row.sealed);
+            rows.clear();
+            totalBytes = 0L;
+        }
+    }
 
     HealthObservationDatabase(Context context) {
         this.context = context.getApplicationContext();
         file = context.getDatabasePath("health-observations-v1.db");
+        dataKeyFile = context.getDatabasePath("health-observations-v1.datakey");
     }
 
-    /** Securely wipes the verified in-memory read cache (e.g. on Watch disconnect or pair change). */
     boolean hasObservations() {
         return Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS);
     }
 
+    /** Securely wipes the verified in-memory read cache (retaining cached storage keys across reconnects). */
     static void clearMemoryCache() {
         synchronized (LOCK) {
-            for (byte[] entry : VERIFIED_CACHE.values()) {
-                wipe(entry);
-            }
-            VERIFIED_CACHE.clear();
-            verifiedCacheBytes = 0;
+            clearMemoryCacheLocked();
+        }
+    }
+
+    /** Securely wipes the verified read cache and destroys the cached software data key (on close or unpair). */
+    static void clearMemoryCacheAndKeys() {
+        synchronized (LOCK) {
+            clearMemoryCacheLocked();
+            var previous = cachedKeys;
+            cachedKeys = null;
+            cachedKeysPath = null;
+            if (previous != null) previous.destroyDataKey();
+        }
+    }
+
+    private static void clearMemoryCacheLocked() {
+        for (byte[] entry : VERIFIED_CACHE.values()) {
+            wipe(entry);
+        }
+        VERIFIED_CACHE.clear();
+        verifiedCacheBytes = 0;
+    }
+
+    static void putCacheForTest(String key, byte[] plain) {
+        synchronized (LOCK) {
+            putCacheLocked(key, plain);
+        }
+    }
+
+    static int verifiedCacheSizeForTest() {
+        synchronized (LOCK) {
+            return VERIFIED_CACHE.size();
+        }
+    }
+
+    static int verifiedCacheBytesForTest() {
+        synchronized (LOCK) {
+            return verifiedCacheBytes;
         }
     }
 
@@ -190,72 +279,132 @@ final class HealthObservationDatabase {
         synchronized (LOCK) {
             if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
                 throw new GeneralSecurityException("Existing Health observation database unavailable");
-            var cipher = keys(true);
+            var cipher = keys(true, dataKeyFile);
             byte[] scopeBytes = scope(pair, local, peer, identity);
             String scope;
             try { scope = cipher.token("scope-v1".getBytes(StandardCharsets.US_ASCII), scopeBytes); }
             finally { wipe(scopeBytes); }
-            try (SQLiteDatabase db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
-                int ver = db.getVersion();
-                if (ver < 1 || ver > SCHEMA_VERSION)
-                    throw new IllegalStateException("Unsupported Health observation database version");
-                boolean pending = includePending && ver == SCHEMA_VERSION;
-                long watermark = 0;
-                if (pending) {
-                    try (var cursor = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM export_pending WHERE scope=?",
-                            new String[]{scope})) {
-                        cursor.moveToFirst();
-                        watermark = cursor.getLong(0);
-                    }
-                }
-                String regular = "SELECT kind,object,variant,length(sealed),0 AS pending FROM observations WHERE scope=?";
-                String extra = " UNION ALL SELECT p.kind,p.object,p.variant,length(p.sealed),1 FROM export_pending p"
-                        + " WHERE p.scope=? AND NOT EXISTS (SELECT 1 FROM observations o WHERE"
-                        + " o.scope=p.scope AND o.kind=p.kind AND o.object=p.object AND o.variant=p.variant)";
-                int rowLimit = pending ? 2 * MAX_ROWS : MAX_ROWS;
-                int byteLimit = pending ? 2 * MAX_BYTES : MAX_BYTES;
-                int rows = 0, bytes = 0;
-                try (var query = db.rawQuery(regular + (pending ? extra : "") + " ORDER BY kind,object,variant",
-                        pending ? new String[]{scope, scope} : new String[]{scope})) {
-                    while (query.moveToNext()) {
-                        if (++rows > rowLimit) throw new IllegalStateException("Health observation read rows budget");
-                        long size = query.getLong(3);
-                        if (size < 29 || size > NativeHealthSyncCodec.MAX_BYTES + 37)
-                            throw new GeneralSecurityException("Invalid Health observation ciphertext size");
-                        bytes = Math.addExact(bytes, (int) size);
-                        if (bytes > byteLimit) throw new IllegalStateException("Health observation read bytes budget");
-                        String kind = query.getString(0), object = query.getString(1), variant = query.getString(2);
-                        String keyStr = cacheKey(scope, kind, object, variant);
-                        byte[] cached = VERIFIED_CACHE.get(keyStr);
-                        if (cached != null) {
-                            try (var record = HealthObservationRecord.decode(kind, cached)) {
-                                visitor.visit(record, variant);
-                            }
-                            continue;
-                        }
-                        byte[] sealed = null, plain = null, domain = null, objKey = null;
-                        try (var blobQ = db.rawQuery(
-                                "SELECT sealed FROM " + (query.getInt(4) == 1 ? "export_pending" : "observations")
-                                        + " WHERE scope=? AND kind=? AND object=? AND variant=?",
-                                new String[]{scope, kind, object, variant})) {
-                            if (!blobQ.moveToFirst()) continue;
-                            sealed = blobQ.getBlob(0);
-                            plain = cipher.open(sealed, HealthObservationCipher.aad(scope, kind, object, variant));
-                            domain = (scope + "\n" + kind).getBytes(StandardCharsets.US_ASCII);
-                            if (!variant.equals(cipher.token(domain, plain)))
-                                throw new GeneralSecurityException("Health observation variant mismatch");
-                            try (var record = HealthObservationRecord.decode(kind, plain)) {
-                                objKey = record.objectKey();
-                                if (!object.equals(cipher.token(domain, objKey)))
-                                    throw new GeneralSecurityException("Health observation object mismatch");
-                                putCacheLocked(keyStr, plain);
-                                visitor.visit(record, variant);
-                            }
-                        } finally { wipe(sealed); wipe(plain); wipe(domain); wipe(objKey); }
-                    }
-                }
+            ResealBuffer reseals = new ResealBuffer();
+            try {
+                long watermark = visitLocked(cipher, scope, visitor, includePending, reseals, this::reseal);
+                if (!reseals.isEmpty()) reseals.flush(this::reseal);
                 return watermark;
+            } finally {
+                reseals.clearAndWipe();
             }
+        }
+    }
+
+    private long visitLocked(HealthObservationCipher cipher, String scope, IndexedVisitor visitor,
+                             boolean includePending, ResealBuffer reseals, ResealWriter writer) throws Exception {
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
+            int ver = db.getVersion();
+            if (ver < 1 || ver > SCHEMA_VERSION)
+                throw new IllegalStateException("Unsupported Health observation database version");
+            boolean canFlushMidRead = false;
+            try (var journal = db.rawQuery("PRAGMA journal_mode", null)) {
+                canFlushMidRead = journal.moveToFirst() && "wal".equalsIgnoreCase(journal.getString(0));
+            }
+            boolean pending = includePending && ver == SCHEMA_VERSION;
+            long watermark = 0;
+            if (pending) {
+                try (var cursor = db.rawQuery("SELECT COALESCE(MAX(seq),0) FROM export_pending WHERE scope=?",
+                        new String[]{scope})) {
+                    cursor.moveToFirst();
+                    watermark = cursor.getLong(0);
+                }
+            }
+            String regular = "SELECT kind,object,variant,length(sealed),0 AS pending FROM observations WHERE scope=?";
+            String extra = " UNION ALL SELECT p.kind,p.object,p.variant,length(p.sealed),1 FROM export_pending p"
+                    + " WHERE p.scope=? AND NOT EXISTS (SELECT 1 FROM observations o WHERE"
+                    + " o.scope=p.scope AND o.kind=p.kind AND o.object=p.object AND o.variant=p.variant)";
+            int rowLimit = pending ? 2 * MAX_ROWS : MAX_ROWS;
+            int byteLimit = pending ? 2 * MAX_BYTES : MAX_BYTES;
+            int rows = 0, bytes = 0;
+            try (var query = db.rawQuery(regular + (pending ? extra : "") + " ORDER BY kind,object,variant",
+                    pending ? new String[]{scope, scope} : new String[]{scope})) {
+                while (query.moveToNext()) {
+                    if (++rows > rowLimit) throw new IllegalStateException("Health observation read rows budget");
+                    long size = query.getLong(3);
+                    if (size < 29 || size > NativeHealthSyncCodec.MAX_BYTES + 37)
+                        throw new GeneralSecurityException("Invalid Health observation ciphertext size");
+                    bytes = Math.addExact(bytes, (int) size);
+                    if (bytes > byteLimit) throw new IllegalStateException("Health observation read bytes budget");
+                    String kind = query.getString(0), object = query.getString(1), variant = query.getString(2);
+                    String keyStr = cacheKey(scope, kind, object, variant);
+                    byte[] cached = VERIFIED_CACHE.get(keyStr);
+                    if (cached != null) {
+                        try (var record = HealthObservationRecord.decode(kind, cached)) {
+                            visitor.visit(record, variant);
+                        }
+                        continue;
+                    }
+                    byte[] sealed = null, plain = null;
+                    String table = query.getInt(4) == 1 ? "export_pending" : "observations";
+                    try (var blobQ = db.rawQuery(
+                            "SELECT sealed FROM " + table
+                                    + " WHERE scope=? AND kind=? AND object=? AND variant=?",
+                            new String[]{scope, kind, object, variant})) {
+                        if (!blobQ.moveToFirst()) continue;
+                        sealed = blobQ.getBlob(0);
+                        // GCM authenticates the row against its scope, kind, object and variant (all in the AAD),
+                        // so a swapped or altered row fails here. Recomputing both index HMACs on every read
+                        // added two KeyMint round trips per row and kept a core busy after each cold start.
+                        byte[] aad = HealthObservationCipher.aad(scope, kind, object, variant);
+                        plain = cipher.open(sealed, aad);
+                        try (var record = HealthObservationRecord.decode(kind, plain)) {
+                            if (cipher.needsReseal(sealed) && (canFlushMidRead || reseals.canAccept(sealed.length))) {
+                                byte[] updated = cipher.seal(plain, aad);
+                                try {
+                                    reseals.add(new Reseal(table, scope, kind, object, variant, updated));
+                                    updated = null;
+                                } finally {
+                                    wipe(updated);
+                                }
+                            }
+                            putCacheLocked(keyStr, plain);
+                            visitor.visit(record, variant);
+                        }
+                    } finally { wipe(sealed); wipe(plain); }
+                    if (canFlushMidRead && reseals.shouldFlush()) {
+                        if (!reseals.flush(writer)) canFlushMidRead = false;
+                    }
+                }
+            }
+            return watermark;
+        }
+    }
+
+    /**
+     * One-time move of rows sealed directly with the KeyMint key onto the software data key, so
+     * subsequent cold reads decrypt them without a KeyMint round trip each. Only updates rows still
+     * stored in format 1 (0x01); already-migrated or pruned rows are left alone. If a write fails,
+     * old rows still open through KeyMint and migration retries after cache clear or restart.
+     */
+    private boolean reseal(List<Reseal> rows) {
+        try (var db = SQLiteDatabase.openDatabase(
+                file.getPath(),
+                null,
+                SQLiteDatabase.OPEN_READWRITE
+                        | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
+                        | SQLiteDatabase.NO_LOCALIZED_COLLATORS)) {
+            db.execSQL("PRAGMA synchronous=NORMAL");
+            db.beginTransaction();
+            try {
+                for (Reseal row : rows) {
+                    var values = new ContentValues();
+                    values.put("sealed", row.sealed);
+                    db.update(row.table, values,
+                            "scope=? AND kind=? AND object=? AND variant=? AND substr(sealed,1,1)=x'01'",
+                            new String[]{row.scope, row.kind, row.object, row.variant});
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+            return true;
+        } catch (RuntimeException failure) {
+            return false;
         }
     }
 
@@ -270,7 +419,8 @@ final class HealthObservationDatabase {
         if (watermark == 0 || allowedKinds == null || allowedKinds.isEmpty()) return;
         synchronized (LOCK) {
             byte[] scopeBytes = scope(pair, local, peer, identity);
-            try (var db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READWRITE)) {
+            try (var db = SQLiteDatabase.openDatabase(file.getPath(), null,
+                    SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)) {
                 String scope = keys(true).token("scope-v1".getBytes(StandardCharsets.US_ASCII), scopeBytes);
                 var placeholders = new StringBuilder();
                 var args = new String[2 + allowedKinds.size()];
@@ -305,7 +455,7 @@ final class HealthObservationDatabase {
             boolean existing = Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS);
             if (existing && !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS))
                 throw new GeneralSecurityException("Invalid Health observation database path");
-            HealthObservationCipher cipher = keys(existing);
+            HealthObservationCipher cipher = keys(existing, dataKeyFile);
             byte[] scopeBytes = scope(pair, local, peer, identity);
             String scope;
             try { scope = cipher.token("scope-v1".getBytes(StandardCharsets.US_ASCII), scopeBytes); }
@@ -603,6 +753,154 @@ final class HealthObservationDatabase {
     }
 
     private static HealthObservationCipher keys(boolean existingDatabase) throws Exception {
+        synchronized (LOCK) {
+            return cachedKeys != null ? cachedKeys : keystoreKeys(existingDatabase);
+        }
+    }
+
+    /** Storage keys plus the wrapped software data key that seals new rows, cached per key path. */
+    private HealthObservationCipher keys(boolean existingDatabase, File keyFile) throws Exception {
+        return loadOrGetCachedKeys(keyFile, () -> keystoreKeys(existingDatabase), this::hasEnvelopeRows);
+    }
+
+    static HealthObservationCipher loadOrGetCachedKeys(
+            File keyFile, KeystoreProvider provider, EnvelopeRowProbe probe) throws Exception {
+        if (keyFile == null || provider == null)
+            throw new IllegalArgumentException("Missing Health key loader inputs");
+        synchronized (LOCK) {
+            Path normalized = keyFile.toPath().toAbsolutePath().normalize();
+            if (cachedKeys != null && normalized.equals(cachedKeysPath)) return cachedKeys;
+            var keystore = provider.load();
+            if (keystore == null) throw new GeneralSecurityException("Missing Health storage keys");
+            byte[] raw = loadOrCreateDataKey(keyFile, keystore, probe);
+            HealthObservationCipher next;
+            try {
+                next = keystore.withRawDataKey(raw);
+            } finally { wipe(raw); }
+            var previous = cachedKeys;
+            cachedKeys = next;
+            cachedKeysPath = normalized;
+            if (previous != null) previous.destroyDataKey();
+            return next;
+        }
+    }
+
+    /**
+     * Loads or creates the wrapped 32-byte software data key.
+     *
+     * <p>Precondition: callers must serialize access via {@link #LOCK} within the single owning
+     * process because POSIX {@code rename(2)} used by {@link DurableFileIo#atomicMove} overwrites
+     * existing regular files.
+     */
+    static byte[] loadOrCreateDataKey(
+            File keyFile, HealthObservationCipher keystore, EnvelopeRowProbe envelopeProbe) throws Exception {
+        if (keyFile == null || keystore == null)
+            throw new IllegalArgumentException("Missing Health data key inputs");
+        File parent = keyFile.getParentFile();
+        if (parent == null)
+            throw new IllegalStateException("Health database directory unavailable");
+        Path parentPath = parent.toPath();
+        Path keyPath = keyFile.toPath();
+        if (Files.exists(parentPath, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(parentPath, LinkOption.NOFOLLOW_LINKS))
+            throw new GeneralSecurityException("Invalid Health database directory");
+        if (Files.exists(keyPath, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isRegularFile(keyPath, LinkOption.NOFOLLOW_LINKS))
+                throw new GeneralSecurityException("Invalid Health data key path");
+            // A key that exists but will not unwrap is never replaced: rows sealed under it would be lost.
+            byte[] wrapped = new byte[HealthObservationCipher.WRAPPED_DATA_KEY_LENGTH];
+            try (var channel = FileChannel.open(keyPath, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+                if (channel.size() != wrapped.length)
+                    throw new GeneralSecurityException("Invalid Health data key");
+                ByteBuffer buffer = ByteBuffer.wrap(wrapped);
+                while (buffer.hasRemaining()) {
+                    if (channel.read(buffer) < 0)
+                        throw new GeneralSecurityException("Invalid Health data key");
+                }
+                if (channel.read(ByteBuffer.allocate(1)) >= 0)
+                    throw new GeneralSecurityException("Invalid Health data key");
+                return keystore.unwrapDataKey(wrapped);
+            } finally {
+                wipe(wrapped);
+            }
+        }
+        if (envelopeProbe != null && envelopeProbe.hasEnvelopeRows())
+            throw new GeneralSecurityException("Existing Health data key unavailable; regeneration refused");
+        if (!Files.exists(parentPath, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.createDirectories(parentPath);
+            } catch (IOException failure) {
+                throw new IllegalStateException("Health database directory unavailable", failure);
+            }
+            if (!Files.isDirectory(parentPath, LinkOption.NOFOLLOW_LINKS))
+                throw new IllegalStateException("Health database directory unavailable");
+        }
+        byte[] raw = null, wrapped = null;
+        Path pending = null;
+        boolean committed = false;
+        try {
+            raw = HealthObservationCipher.newDataKey();
+            wrapped = keystore.wrapDataKey(raw);
+            pending = createPrivateTempKeyFile(parentPath, keyFile.getName());
+            try (var channel = FileChannel.open(pending, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                ByteBuffer buf = ByteBuffer.wrap(wrapped);
+                while (buf.hasRemaining()) channel.write(buf);
+                channel.force(true);
+            }
+            DurableFileIo.atomicMove(pending, keyPath, false);
+            pending = null;
+            DurableFileIo.syncDirectory(parentPath);
+            committed = true;
+            return raw;
+        } finally {
+            if (!committed) wipe(raw);
+            wipe(wrapped);
+            if (pending != null) {
+                try { Files.deleteIfExists(pending); }
+                catch (IOException ignored) { }
+            }
+        }
+    }
+
+    private static Path createPrivateTempKeyFile(Path parentPath, String baseName) throws IOException {
+        byte[] suffix = new byte[12];
+        try {
+            TEMP_NAME_RANDOM.nextBytes(suffix);
+            StringBuilder hex = new StringBuilder(24);
+            for (byte b : suffix) {
+                hex.append(Character.forDigit((b >>> 4) & 15, 16)).append(Character.forDigit(b & 15, 16));
+            }
+            return DurableFileIo.createPrivateFile(parentPath.resolve(baseName + ".tmp-" + hex));
+        } finally {
+            wipe(suffix);
+        }
+    }
+
+    private boolean hasEnvelopeRows() throws Exception {
+        Path dbPath = file.toPath();
+        if (!Files.exists(dbPath, LinkOption.NOFOLLOW_LINKS)) return false;
+        if (!Files.isRegularFile(dbPath, LinkOption.NOFOLLOW_LINKS))
+            throw new GeneralSecurityException("Invalid Health observation database path");
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(file.getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
+            int ver = db.getVersion();
+            if (ver == 0) return false;
+            if (ver < 1 || ver > SCHEMA_VERSION)
+                throw new IllegalStateException("Unsupported Health observation database version");
+            if (tableHasEnvelopeRow(db, "observations")) return true;
+            return ver == SCHEMA_VERSION && tableHasEnvelopeRow(db, "export_pending");
+        }
+    }
+
+    static boolean tableHasEnvelopeRow(SQLiteDatabase db, String table) {
+        if (!"observations".equals(table) && !"export_pending".equals(table))
+            throw new IllegalArgumentException("Unsupported Health observation table");
+        try (var cursor = db.rawQuery(
+                "SELECT 1 FROM " + table + " WHERE substr(sealed,1,1)=x'02' LIMIT 1", null)) {
+            return cursor.moveToFirst();
+        }
+    }
+
+    private static HealthObservationCipher keystoreKeys(boolean existingDatabase) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         String aes = "apple-watch-bridge.health-observations.aes.v1", hmac = "apple-watch-bridge.health-observations.index.v1";

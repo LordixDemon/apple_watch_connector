@@ -1113,6 +1113,7 @@ final class OperationalHealthController implements AutoCloseable {
         host.handler().removeCallbacks(historyPullTask);
         host.handler().removeCallbacks(historyContinuationTask);
         BridgeIpcDispatcher.getInstance().clearHealthSummary();
+        // Wipe decrypted rows while disconnected; cachedKeys keeps the unwrapped in-memory software data key so reconnects re-read without KeyMint row ops.
         HealthObservationDatabase.clearMemoryCache();
         disconnectHealthSession();
         healthRegistryObservation = null;
@@ -1131,8 +1132,8 @@ final class OperationalHealthController implements AutoCloseable {
         host.handler().removeCallbacks(coalescedProjectionTask);
         host.handler().removeCallbacks(historyPullTask);
         host.handler().removeCallbacks(historyContinuationTask);
-        HealthObservationDatabase.clearMemoryCache();
         healthObservationQueue.close();
+        HealthObservationDatabase.clearMemoryCacheAndKeys();
     }
 
     private void log(String line) { host.log(line); }

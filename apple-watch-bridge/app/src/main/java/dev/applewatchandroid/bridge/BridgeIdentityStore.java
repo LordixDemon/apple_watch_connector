@@ -122,6 +122,7 @@ final class BridgeIdentityStore {
         NotificationMirrorStore.purgeAll(context);
         new NotificationRelaySettings(context).clearWatchNotificationSettings();
         WatchSettingsStore.clearAll(context);
+        HealthObservationDatabase.clearMemoryCacheAndKeys();
         if (!removed) return false;
         AndroidWatchUnlockAgent.enabled(context, false);
         if (unlockPair != null && !unlockPair.isEmpty()) {

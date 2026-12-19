@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.Test;
 
@@ -71,6 +72,144 @@ public final class HealthObservationAndCipherTest {
             byte[] changed = sealed.clone();
             changed[i] ^= 1;
             assertThrows(GeneralSecurityException.class, () -> cipher.open(changed, aad()));
+        }
+    }
+
+    private static HealthObservationCipher envelope(int salt, int dataSalt) {
+        return cipher(salt).withDataKey(new SecretKeySpec(BridgeTestBytes.repeated(dataSalt, 32), "AES"));
+    }
+
+    @Test
+    public void envelopeRowsUseDataKeyAndStillReadLegacyRows() throws Exception {
+        var legacy = cipher(1);
+        var current = envelope(1, 9);
+        byte[] body = utf8("record");
+        byte[] old = null;
+        byte[] sealed = null;
+        try {
+            old = legacy.seal(body, aad());
+            sealed = current.seal(body, aad());
+            assertEquals(2, sealed[0]);
+            assertEquals(body.length + 29, sealed.length);
+            assertArrayEquals(body, current.open(sealed, aad()));
+            assertArrayEquals(body, current.open(old, aad()));
+            assertTrue(current.needsReseal(old));
+            assertFalse(current.needsReseal(sealed));
+            assertFalse(legacy.needsReseal(old));
+            final byte[] sealedFinal = sealed;
+            final byte[] oldFinal = old;
+            assertThrows(GeneralSecurityException.class, () -> legacy.open(sealedFinal, aad()));
+            assertThrows(GeneralSecurityException.class, () -> envelope(1, 10).open(sealedFinal, aad()));
+            byte[] moved = sealed.clone();
+            moved[0] = 1;
+            assertThrows(GeneralSecurityException.class, () -> current.open(moved, aad()));
+            byte[] oldAsEnvelope = old.clone();
+            oldAsEnvelope[0] = 2;
+            assertThrows(GeneralSecurityException.class, () -> current.open(oldAsEnvelope, aad()));
+            assertThrows(IllegalArgumentException.class, () -> current.seal(body, null));
+            assertThrows(IllegalArgumentException.class, () -> current.open(sealedFinal, null));
+            assertThrows(GeneralSecurityException.class, () -> current.open(null, aad()));
+            assertFalse(current.needsReseal(null));
+            assertFalse(current.needsReseal(new byte[0]));
+            assertArrayEquals(body, current.open(oldFinal, aad()));
+            for (int i = 1; i < sealed.length; i++) {
+                byte[] changed = sealed.clone();
+                changed[i] ^= 1;
+                assertThrows(GeneralSecurityException.class, () -> current.open(changed, aad()));
+            }
+        } finally {
+            Arrays.fill(body, (byte) 0);
+            if (old != null) Arrays.fill(old, (byte) 0);
+            if (sealed != null) Arrays.fill(sealed, (byte) 0);
+        }
+    }
+
+    @Test
+    public void dataKeyWrapsOnlyUnderItsStorageKey() throws Exception {
+        byte[] raw = null;
+        byte[] wrapped = null;
+        byte[] rowBlob = null;
+        byte[] unwrapped = null;
+        try {
+            raw = HealthObservationCipher.newDataKey();
+            wrapped = cipher(1).wrapDataKey(raw);
+            assertEquals(HealthObservationCipher.WRAPPED_DATA_KEY_LENGTH, wrapped.length);
+            assertEquals(61, wrapped.length);
+            assertFalse(Arrays.equals(raw, Arrays.copyOfRange(wrapped, 13, 45)));
+            unwrapped = cipher(1).unwrapDataKey(wrapped);
+            assertArrayEquals(raw, unwrapped);
+            final byte[] wrappedFinal = wrapped;
+            assertThrows(GeneralSecurityException.class, () -> cipher(2).unwrapDataKey(wrappedFinal));
+            byte[] changed = wrapped.clone();
+            changed[20] ^= 1;
+            assertThrows(GeneralSecurityException.class, () -> cipher(1).unwrapDataKey(changed));
+            byte[] wrongVersion = wrapped.clone();
+            wrongVersion[0] = HealthObservationCipher.ENVELOPE;
+            assertThrows(GeneralSecurityException.class, () -> cipher(1).unwrapDataKey(wrongVersion));
+            assertThrows(GeneralSecurityException.class, () -> cipher(1).unwrapDataKey(null));
+            assertThrows(GeneralSecurityException.class, () -> cipher(1).unwrapDataKey(Arrays.copyOf(wrappedFinal, 60)));
+            // A wrapped key is not a valid observation row, and a row is not a valid wrapped key.
+            assertThrows(GeneralSecurityException.class, () -> cipher(1).open(wrappedFinal, aad()));
+            rowBlob = cipher(1).seal(new byte[32], aad());
+            final byte[] rowFinal = rowBlob;
+            assertThrows(GeneralSecurityException.class, () -> cipher(1).unwrapDataKey(rowFinal));
+            assertThrows(IllegalArgumentException.class, () -> cipher(1).wrapDataKey(null));
+            assertThrows(IllegalArgumentException.class, () -> cipher(1).wrapDataKey(new byte[16]));
+            assertThrows(IllegalArgumentException.class, () -> cipher(1).wrapDataKey(new byte[33]));
+        } finally {
+            if (raw != null) Arrays.fill(raw, (byte) 0);
+            if (wrapped != null) Arrays.fill(wrapped, (byte) 0);
+            if (rowBlob != null) Arrays.fill(rowBlob, (byte) 0);
+            if (unwrapped != null) Arrays.fill(unwrapped, (byte) 0);
+        }
+    }
+
+    @Test
+    public void dataKeyValidationAndDestroyBehavior() throws Exception {
+        byte[] raw = null;
+        byte[] body = utf8("destroyable");
+        byte[] oldRow = null;
+        byte[] envRow = null;
+        try {
+            assertThrows(IllegalArgumentException.class, () -> cipher(1).withDataKey(null));
+            assertThrows(IllegalArgumentException.class,
+                    () -> cipher(1).withDataKey(new SecretKeySpec(new byte[32], "HmacSHA256")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> cipher(1).withDataKey(new SecretKeySpec(new byte[16], "AES")));
+            assertThrows(IllegalArgumentException.class, () -> cipher(1).withRawDataKey(null));
+            assertThrows(IllegalArgumentException.class, () -> cipher(1).withRawDataKey(new byte[16]));
+            assertThrows(IllegalArgumentException.class, () -> cipher(1).withRawDataKey(new byte[33]));
+
+            SecretKey alreadyDestroyed = new SecretKey() {
+                @Override public String getAlgorithm() { return "AES"; }
+                @Override public String getFormat() { return "RAW"; }
+                @Override public byte[] getEncoded() { return null; }
+                @Override public boolean isDestroyed() { return true; }
+            };
+            assertThrows(IllegalStateException.class, () -> cipher(1).withDataKey(alreadyDestroyed));
+
+            raw = HealthObservationCipher.newDataKey();
+            HealthObservationCipher current = cipher(1).withRawDataKey(raw);
+            Arrays.fill(raw, (byte) 0);
+            oldRow = cipher(1).seal(body, aad());
+            envRow = current.seal(body, aad());
+            assertArrayEquals(body, current.open(envRow, aad()));
+            assertTrue(current.needsReseal(oldRow));
+
+            String tokenBefore = current.token(utf8("domain"), utf8("content"));
+            current.destroyDataKey();
+            assertFalse(current.needsReseal(oldRow));
+            final byte[] oldFinal = oldRow;
+            final byte[] envFinal = envRow;
+            assertThrows(GeneralSecurityException.class, () -> current.seal(body, aad()));
+            assertThrows(GeneralSecurityException.class, () -> current.open(envFinal, aad()));
+            assertArrayEquals(body, current.open(oldFinal, aad()));
+            assertEquals(tokenBefore, current.token(utf8("domain"), utf8("content")));
+        } finally {
+            if (raw != null) Arrays.fill(raw, (byte) 0);
+            Arrays.fill(body, (byte) 0);
+            if (oldRow != null) Arrays.fill(oldRow, (byte) 0);
+            if (envRow != null) Arrays.fill(envRow, (byte) 0);
         }
     }
 
