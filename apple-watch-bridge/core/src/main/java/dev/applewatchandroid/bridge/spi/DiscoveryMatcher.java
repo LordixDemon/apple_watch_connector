@@ -19,5 +19,9 @@ public interface DiscoveryMatcher<R, T> {
         return List.of();
     }
 
+    /** Evicts any buffered/deferred state for {@code privatePeerKey} claimed by a higher-priority matcher. */
+    default void evictPeer(String privatePeerKey) {
+    }
+
     void reset();
 }

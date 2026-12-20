@@ -60,6 +60,11 @@ final class LegacyWatchDiscoveryMatcher
     }
 
     @Override
+    public void evictPeer(String privatePeerKey) {
+        selector.evict(privatePeerKey);
+    }
+
+    @Override
     public void reset() {
         selector = new LegacyWatchPairingCodec.LegacyTargetSelector();
     }

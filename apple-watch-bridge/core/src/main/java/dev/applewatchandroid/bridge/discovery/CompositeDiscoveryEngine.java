@@ -21,11 +21,15 @@ import java.util.UUID;
 public final class CompositeDiscoveryEngine<R, T> {
     private static final long SELECTION_TTL_MS = 5_000L;
     private static final int MAX_PEERS = 8;
+    private static final int MAX_CLAIMS = 64;
 
     private record Entry<T>(String token, WatchAdvertisedProfile<T> profile, long seenAtMs) {}
 
+    private record PriorityClaim(int priority, long seenAtMs) {}
+
     private final List<DiscoveryMatcher<R, T>> matchers;
     private final Map<String, Entry<T>> peers = new LinkedHashMap<>();
+    private final Map<String, PriorityClaim> claims = new LinkedHashMap<>();
 
     public CompositeDiscoveryEngine(StrategyPolicy policy, List<DiscoveryMatcher<R, T>> allMatchers) {
         if (policy == null || allMatchers == null) {
@@ -54,6 +58,13 @@ public final class CompositeDiscoveryEngine<R, T> {
         for (DiscoveryMatcher<R, T> matcher : matchers) {
             WatchAdvertisedProfile<T> match = matcher.accept(report, elapsedMs);
             if (match != null) {
+                String key = match.privatePeerKey();
+                if (isSupersededByHigherPriority(key, matcher.priority(), elapsedMs)) {
+                    match.close();
+                    return null;
+                }
+                recordClaim(key, matcher.priority(), elapsedMs);
+                evictLowerPriorityMatchers(key, matcher.priority());
                 return match;
             }
         }
@@ -62,11 +73,24 @@ public final class CompositeDiscoveryEngine<R, T> {
 
     /** Polls deferred/buffered candidates (e.g. legacy UUID-only peers after hold window). */
     public List<WatchAdvertisedProfile<T>> pollReady(long elapsedMs) {
+        pruneExpiredClaims(elapsedMs);
         List<WatchAdvertisedProfile<T>> ready = new ArrayList<>();
         for (DiscoveryMatcher<R, T> matcher : matchers) {
             List<WatchAdvertisedProfile<T>> batch = matcher.pollReady(elapsedMs);
             if (batch != null && !batch.isEmpty()) {
-                ready.addAll(batch);
+                for (WatchAdvertisedProfile<T> profile : batch) {
+                    if (profile == null) {
+                        continue;
+                    }
+                    String key = profile.privatePeerKey();
+                    if (isSupersededByHigherPriority(key, matcher.priority(), elapsedMs)) {
+                        profile.close();
+                        continue;
+                    }
+                    recordClaim(key, matcher.priority(), elapsedMs);
+                    evictLowerPriorityMatchers(key, matcher.priority());
+                    ready.add(profile);
+                }
             }
         }
         return ready;
@@ -74,10 +98,23 @@ public final class CompositeDiscoveryEngine<R, T> {
 
     /** Records an observed profile under an opaque session-local token without exposing MAC. */
     public String observeSelection(WatchAdvertisedProfile<T> profile, long nowMs) {
+        if (profile == null) {
+            throw new IllegalArgumentException("WatchAdvertisedProfile is required");
+        }
         String key = profile.privatePeerKey();
+        int incomingPriority = profile.strategyId.discoveryPriority();
         Entry<T> old = peers.get(key);
+        if (old != null
+                && isFresh(old.seenAtMs(), nowMs)
+                && old.profile().strategyId.discoveryPriority() > incomingPriority) {
+            return old.token();
+        }
+        recordClaim(key, incomingPriority, nowMs);
+        evictLowerPriorityMatchers(key, incomingPriority);
         String token = old == null ? UUID.randomUUID().toString() : old.token();
-        if (old == null && peers.size() >= MAX_PEERS) {
+        if (old != null) {
+            peers.remove(key);
+        } else if (peers.size() >= MAX_PEERS) {
             peers.remove(peers.keySet().iterator().next());
         }
         peers.put(key, new Entry<>(token, profile, nowMs));
@@ -90,8 +127,7 @@ public final class CompositeDiscoveryEngine<R, T> {
             return null;
         }
         for (Entry<T> entry : peers.values()) {
-            if (entry.token().equals(token) && nowMs >= entry.seenAtMs()
-                    && nowMs - entry.seenAtMs() <= SELECTION_TTL_MS) {
+            if (entry.token().equals(token) && isFresh(entry.seenAtMs(), nowMs)) {
                 return entry.profile();
             }
         }
@@ -106,5 +142,41 @@ public final class CompositeDiscoveryEngine<R, T> {
             entry.profile().close();
         }
         peers.clear();
+        claims.clear();
+    }
+
+    private static boolean isFresh(long seenAtMs, long elapsedMs) {
+        return elapsedMs >= seenAtMs && elapsedMs - seenAtMs <= SELECTION_TTL_MS;
+    }
+
+    private void pruneExpiredClaims(long elapsedMs) {
+        claims.entrySet().removeIf(e -> !isFresh(e.getValue().seenAtMs(), elapsedMs));
+    }
+
+    private boolean isSupersededByHigherPriority(String key, int priority, long elapsedMs) {
+        pruneExpiredClaims(elapsedMs);
+        PriorityClaim existing = claims.get(key);
+        return existing != null && existing.priority() > priority;
+    }
+
+    private void recordClaim(String key, int priority, long elapsedMs) {
+        pruneExpiredClaims(elapsedMs);
+        PriorityClaim existing = claims.get(key);
+        if (existing != null && existing.priority() > priority) {
+            return;
+        }
+        claims.remove(key);
+        claims.put(key, new PriorityClaim(priority, elapsedMs));
+        if (claims.size() > MAX_CLAIMS) {
+            claims.remove(claims.keySet().iterator().next());
+        }
+    }
+
+    private void evictLowerPriorityMatchers(String key, int matchedPriority) {
+        for (DiscoveryMatcher<R, T> m : matchers) {
+            if (m.priority() < matchedPriority) {
+                m.evictPeer(key);
+            }
+        }
     }
 }

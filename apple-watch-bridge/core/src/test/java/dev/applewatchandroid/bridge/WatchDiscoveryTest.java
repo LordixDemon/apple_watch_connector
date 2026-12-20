@@ -117,6 +117,135 @@ public final class WatchDiscoveryTest {
             }
         }
 
+    @Test
+        public void strategy4ScanRspAfterLegacyUuidAdvIndWinsWithoutLegacyS3Hijack() {
+            CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
+                    WatchDiscoveryEngines.forPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
+            try {
+                byte[] addr = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x61};
+                assertNull(engine.accept(report(addr, -48, legacyUuidOnlyAd()), 100L));
+                try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> matched =
+                             engine.accept(modernS4ScanRspReport(addr, -47), 200L)) {
+                    assertNotNull(matched);
+                    assertEquals(PairingStrategyId.NETWORK_RELAY_S4, matched.strategyId);
+                }
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(700L);
+                try {
+                    assertTrue("Expected no deferred legacy S3 match after S4 SCAN_RSP", ready.isEmpty());
+                } finally {
+                    closeAll(ready);
+                }
+            } finally {
+                engine.reset();
+            }
+        }
+
+    @Test
+        public void repeatedLegacyUuidAndDirectS3AdsSuppressedDuringS4TtlAndRecoverAfterExpiry() {
+            CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
+                    WatchDiscoveryEngines.forPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
+            try {
+                byte[] addr = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x62};
+                assertNull(engine.accept(report(addr, -48, legacyUuidOnlyAd()), 100L));
+                try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> matched =
+                             engine.accept(modernS4ScanRspReport(addr, -47), 200L)) {
+                    assertNotNull(matched);
+                    assertEquals(PairingStrategyId.NETWORK_RELAY_S4, matched.strategyId);
+                }
+
+                assertNull(engine.accept(report(addr, -48, legacyUuidOnlyAd()), 300L));
+                assertNull(engine.accept(report(addr, -48, nameAd("12345DAA")), 400L));
+                assertNull(engine.accept(report(addr, -48, nameAd("Apple Watch 12345")), 450L));
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(800L);
+                try {
+                    assertTrue("Repeated legacy UUID ADV_IND must stay suppressed within S4 TTL", ready.isEmpty());
+                } finally {
+                    closeAll(ready);
+                }
+
+                try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> afterExpiry =
+                             engine.accept(report(addr, -48, nameAd("12345DAA")), 5_201L)) {
+                    assertNotNull(afterExpiry);
+                    assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, afterExpiry.strategyId);
+                    assertFalse(afterExpiry.strategyInferred);
+                }
+            } finally {
+                engine.reset();
+            }
+        }
+
+    @Test
+        public void observeSelectionDoesNotDowngradeS4ToS3OrWipeCallerS3Profile() {
+            CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
+                    WatchDiscoveryEngines.forPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
+            byte[] addr = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x63};
+            try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> s4 =
+                         new WatchAdvertisedProfile<>(
+                                 PairingStrategyId.NETWORK_RELAY_S4,
+                                 false,
+                                 1,
+                                 addr,
+                                 -48,
+                                 "Watch7,1",
+                                 "Watch7,1",
+                                 "11.2",
+                                 25,
+                                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                                 new byte[12],
+                                 modernS4Report(addr, -48));
+                 WatchAdvertisedProfile<HciCodec.AdvertisingReport> s3 =
+                         new WatchAdvertisedProfile<>(
+                                 PairingStrategyId.DIRECT_IPSEC_S3,
+                                 false,
+                                 1,
+                                 addr,
+                                 -50,
+                                 null,
+                                 "Apple Watch (Legacy S3)",
+                                 PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange(),
+                                 -1,
+                                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                                 null,
+                                 report(addr, -50, nameAd("12345DAA")))) {
+                String token = engine.observeSelection(s4, 1000L);
+                String afterS3 = engine.observeSelection(s3, 1400L);
+                assertEquals(token, afterS3);
+                assertSame(s4, engine.select(token, 1500L));
+                assertArrayEquals(addr, s3.addressCopy());
+                assertNull(engine.accept(report(addr, -50, nameAd("12345DAA")), 1600L));
+
+                s3.close();
+                assertArrayEquals(new byte[6], s3.addressCopy());
+            } finally {
+                engine.reset();
+            }
+        }
+
+    private static byte[] legacyUuidOnlyAd() {
+            return new byte[]{
+                    17, 0x06,
+                    (byte) 0x96, (byte) 0xC1, (byte) 0x9F, (byte) 0x55,
+                    0x31, (byte) 0xC9, 0x21, (byte) 0xB8,
+                    (byte) 0xC3, 0x4C, 0x5C, (byte) 0xB2,
+                    0x0F, 0x73, (byte) 0xA4, (byte) 0x9A
+            };
+        }
+
+    private static HciCodec.AdvertisingReport modernS4ScanRspReport(byte[] addr, int rssi) {
+            byte[] id = WatchSetupMetadataCodec.encodeIdentifier(4, 12345, 1, 0);
+            byte[] meta = WatchSetupMetadataCodec.encodeExtendedMetadata(25, 7, 5, false, 0x001A0200L, new byte[0]);
+            byte[] ad = buildFe25Ad(id, meta);
+            return new HciCodec.AdvertisingReport(4, 1, addr, rssi, ad, HciCodec.parseWatchSetupPayload(ad));
+        }
+
+    private static void closeAll(List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> profiles) {
+            for (WatchAdvertisedProfile<HciCodec.AdvertisingReport> profile : profiles) {
+                if (profile != null) {
+                    profile.close();
+                }
+            }
+        }
+
     private static byte[] buildLegacyOpticalPayload(String advertisedName) {
             String text = "3--1--" + advertisedName + "--00112233445566778899AABBCCDDEEFF--0--0&&7.5";
             byte[] textBytes = text.getBytes(StandardCharsets.US_ASCII);
