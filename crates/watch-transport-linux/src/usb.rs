@@ -381,7 +381,7 @@ pub fn run(selected: &str) -> io::Result<()> {
     let descriptor = device.device_descriptor().map_err(usb_error)?;
     if native
         && descriptor.vendor_id() == 0x0bda
-        && matches!(descriptor.product_id(), 0xb00e | 0x4853)
+        && matches!(descriptor.product_id(), 0xb00e | 0x4853 | 0x5852)
     {
         realtek::initialize(&handle, pipes, descriptor.product_id())?;
     }
