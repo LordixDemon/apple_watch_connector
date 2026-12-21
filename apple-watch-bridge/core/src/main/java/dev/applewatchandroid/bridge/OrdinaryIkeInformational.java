@@ -70,7 +70,8 @@ final class OrdinaryIkeInformational {
                             messageId,
                             plaintext,
                             IkeV2Codec.PAYLOAD_NOTIFY,
-                            MAXIMUM_PACKET_SIZE);
+                            MAXIMUM_PACKET_SIZE,
+                            keys.isChaCha20Poly1305());
             if (packets.size() != 1) {
                 throw new IllegalStateException(
                         "Target metadata INFORMATIONAL "
@@ -120,7 +121,8 @@ final class OrdinaryIkeInformational {
                         keys.skEi,
                         false,
                         IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
-                        messageId);
+                        messageId,
+                        keys.isChaCha20Poly1305());
         if (decrypted.fragmented
                 || decrypted.protectedPayloadFlags != 0
                 || decrypted.firstInnerPayload
@@ -145,7 +147,8 @@ final class OrdinaryIkeInformational {
                                     true,
                                     IkeV2SessionCrypto
                                             .EXCHANGE_INFORMATIONAL,
-                                    messageId);
+                                    messageId,
+                                    keys.isChaCha20Poly1305());
             if (responsePacket.length
                     != EMPTY_RESPONSE_PACKET_LENGTH) {
                 throw new IllegalStateException(
@@ -197,7 +200,8 @@ final class OrdinaryIkeInformational {
                         keys.skEr,
                         true,
                         IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
-                        messageId);
+                        messageId,
+                        keys.isChaCha20Poly1305());
         if (decrypted.fragmented
                 || decrypted.protectedPayloadFlags != 0
                 || decrypted.firstInnerPayload
@@ -245,7 +249,8 @@ final class OrdinaryIkeInformational {
                                     messageId,
                                     plaintext,
                                     IkeV2Codec.PAYLOAD_NOTIFY,
-                                    MAXIMUM_PACKET_SIZE);
+                                    MAXIMUM_PACKET_SIZE,
+                                    keys.isChaCha20Poly1305());
             if (packets.size() != 1) {
                 throw new IllegalStateException(
                         "Class-C unlock INFORMATIONAL "
@@ -310,7 +315,8 @@ final class OrdinaryIkeInformational {
                     initiator ? keys.skEi : keys.skEr,
                     initiator ? IkeV2Codec.IKE_FLAG_INITIATOR : 0,
                     IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, messageId,
-                    plaintext, IkeV2Codec.PAYLOAD_NOTIFY, MAXIMUM_PACKET_SIZE);
+                    plaintext, IkeV2Codec.PAYLOAD_NOTIFY, MAXIMUM_PACKET_SIZE,
+                    keys.isChaCha20Poly1305());
             if (packets.size() != 1) {
                 throw new IllegalStateException("ProxyNotify announcement fragmented");
             }
@@ -336,7 +342,8 @@ final class OrdinaryIkeInformational {
                     keys.initiatorSpi, keys.responderSpi, initiator ? keys.skEi : keys.skEr,
                     initiator ? IkeV2Codec.IKE_FLAG_INITIATOR : 0,
                     IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, messageId, plaintext,
-                    IkeV2Codec.PAYLOAD_NOTIFY, MAXIMUM_PACKET_SIZE);
+                    IkeV2Codec.PAYLOAD_NOTIFY, MAXIMUM_PACKET_SIZE,
+                    keys.isChaCha20Poly1305());
             if (packets.size() != 1) throw new IllegalStateException("LinkDirector announcement fragmented");
             return new LinkDirectorRequest(packets.get(0), messageId, type);
         } finally {
@@ -360,7 +367,7 @@ final class OrdinaryIkeInformational {
                     initiator ? keys.skEi : keys.skEr,
                     initiator ? IkeV2Codec.IKE_FLAG_INITIATOR : 0,
                     IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, messageId,
-                    plaintext, 42, MAXIMUM_PACKET_SIZE);
+                    plaintext, 42, MAXIMUM_PACKET_SIZE, keys.isChaCha20Poly1305());
             if (packets.size() != 1) throw new IllegalStateException("IKE Delete fragmented");
             return packets.get(0).clone();
         } finally {
@@ -375,7 +382,8 @@ final class OrdinaryIkeInformational {
             NrLinkBluetoothPrelude.LocalRole localRole,
             IkeV2SessionCrypto.IkeSaKeys keys,
             byte[] requestPacket,
-            int messageId) {
+            int messageId,
+            boolean legacyS3) {
         requireUnlockState(
                 random,
                 localRole,
@@ -400,10 +408,42 @@ final class OrdinaryIkeInformational {
                                         : 0,
                                 IkeV2SessionCrypto
                                         .EXCHANGE_INFORMATIONAL,
-                                messageId);
-        requireSingleNotifyRequest(
-                decrypted,
-                "Post-connect");
+                                messageId,
+                                keys.isChaCha20Poly1305());
+        if (!legacyS3) {
+            requireSingleNotifyRequest(
+                    decrypted,
+                    "Post-connect");
+        } else if (decrypted.fragmented
+                || decrypted.protectedPayloadFlags != 0
+                || decrypted.firstInnerPayload
+                != IkeV2Codec.PAYLOAD_NOTIFY) {
+            // Live watchOS 8 (19U512) sent a post-connect INFORMATIONAL on
+            // Class D whose SK framing does not fit the strict request shape
+            // (values logged below). AEAD already authenticated the peer, and
+            // the strict check is fatal on the IDS path; degrade to a plain
+            // notify parse when the chain still parses, otherwise fall back
+            // to a generic structure so the caller can ack-empty like the
+            // iPhone does (57-byte empty ACK, live capture).
+            String framing = "fragmented=" + decrypted.fragmented
+                    + " protectedPayloadFlags=" + decrypted.protectedPayloadFlags
+                    + " firstInnerPayload=0x"
+                    + Integer.toHexString(decrypted.firstInnerPayload)
+                    + " plaintextLen=" + decrypted.plaintext.length;
+            try {
+                parseNotifyChain(decrypted.plaintext);
+            } catch (IllegalArgumentException unparseable) {
+                throw new IllegalArgumentException(
+                        "Post-connect INFORMATIONAL lenient framing unparseable: "
+                                + framing);
+            }
+            java.util.function.Consumer<String> logger =
+                    NormalLinkPipeSession.diagnosticLogger;
+            if (logger != null) {
+                logger.accept("POST-CONNECT LENIENT FRAMING: " + framing
+                        + "; notify chain parsed; empty ACK will follow.");
+            }
+        }
         PostConnectRequest parsedRequest =
                 parsePostConnectPlaintext(
                         decrypted.plaintext);
@@ -427,7 +467,8 @@ final class OrdinaryIkeInformational {
                                                     .IKE_FLAG_RESPONSE,
                                     IkeV2SessionCrypto
                                             .EXCHANGE_INFORMATIONAL,
-                                    messageId);
+                                    messageId,
+                                    keys.isChaCha20Poly1305());
             if (responsePacket.length
                     != EMPTY_RESPONSE_PACKET_LENGTH) {
                 throw new IllegalStateException(
@@ -487,7 +528,8 @@ final class OrdinaryIkeInformational {
                                                 .IKE_FLAG_RESPONSE,
                                 IkeV2SessionCrypto
                                         .EXCHANGE_INFORMATIONAL,
-                                messageId);
+                                messageId,
+                                keys.isChaCha20Poly1305());
         if (decrypted.fragmented
                 || decrypted.protectedPayloadFlags != 0
                 || decrypted.firstInnerPayload
@@ -495,6 +537,87 @@ final class OrdinaryIkeInformational {
                 || decrypted.plaintext.length != 0) {
             throw new IllegalArgumentException(
                     "Post-connect response is not an empty SK");
+        }
+    }
+
+    /**
+     * Authenticates a post-connect INFORMATIONAL response from a legacy S3
+     * Watch (watchOS 6-8). Those releases sometimes answer the host's
+     * optional 0xC60E LinkDirector request with an authenticated, non-empty
+     * protected payload instead of an empty SK. This method still requires a
+     * valid Message ID, IKE header and AEAD tag; it never accepts an
+     * unauthenticated packet. It returns a structural description of any
+     * notify chain so callers can log it without exposing payload bytes.
+     *
+     * <p>Modern (non-legacy S3) callers must keep using
+     * {@link #authenticatePostConnectResponse}, whose strict empty-SK check
+     * guards against unexpected peer behavior.</p>
+     */
+    static String authenticateLegacyPostConnectResponse(
+            NrLinkBluetoothPrelude.LocalRole localRole,
+            IkeV2SessionCrypto.IkeSaKeys keys,
+            byte[] responsePacket,
+            int messageId) {
+        if (localRole == null || keys == null) {
+            throw new IllegalArgumentException(
+                    "Post-connect response state is required");
+        }
+        requireMessageId(messageId);
+        if (responsePacket == null
+                || responsePacket.length < EMPTY_RESPONSE_PACKET_LENGTH
+                || responsePacket.length > MAXIMUM_PACKET_SIZE) {
+            throw new IllegalArgumentException(
+                    "Post-connect response length is invalid");
+        }
+        boolean remoteIsInitiator =
+                localRole
+                        == NrLinkBluetoothPrelude
+                        .LocalRole.RESPONDER;
+        IkeV2SessionCrypto.DecryptedIntermediatePart decrypted =
+                IkeV2SessionCrypto
+                        .decryptProtectedPacketWithDirectionFlags(
+                                responsePacket,
+                                keys.initiatorSpi,
+                                keys.responderSpi,
+                                remoteIsInitiator
+                                        ? keys.skEi
+                                        : keys.skEr,
+                                (remoteIsInitiator
+                                        ? IkeV2Codec
+                                                .IKE_FLAG_INITIATOR
+                                        : 0)
+                                        | IkeV2Codec
+                                                .IKE_FLAG_RESPONSE,
+                                IkeV2SessionCrypto
+                                        .EXCHANGE_INFORMATIONAL,
+                                messageId,
+                                keys.isChaCha20Poly1305());
+        if (decrypted.fragmented
+                || decrypted.protectedPayloadFlags != 0) {
+            throw new IllegalArgumentException(
+                    "Legacy post-connect response is fragmented or invalid");
+        }
+        if (decrypted.firstInnerPayload == IkeV2Codec.PAYLOAD_NONE
+                && decrypted.plaintext.length == 0) {
+            return "empty";
+        }
+        List<NotifyData> notifies = null;
+        try {
+            try {
+                notifies = parseNotifyChain(decrypted.plaintext);
+                return describeNotifyStructure(notifies);
+            } catch (IllegalArgumentException unparsed) {
+                // The AEAD tag already authenticated the response. Do not
+                // turn an unexpected but authentic legacy payload shape into
+                // a fatal session error; report its size instead.
+                return "non-empty len=" + decrypted.plaintext.length;
+            }
+        } finally {
+            if (notifies != null) {
+                for (NotifyData notify : notifies) {
+                    notify.destroy();
+                }
+            }
         }
     }
 

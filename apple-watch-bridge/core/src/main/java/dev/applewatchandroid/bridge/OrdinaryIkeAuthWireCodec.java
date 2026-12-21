@@ -34,6 +34,22 @@ final class OrdinaryIkeAuthWireCodec {
             IkeV2Codec.PAYLOAD_NOTIFY
     };
 
+    // Identity (Class A) request shape: the standard chain minus the CFG
+    // payload. Live watchOS 8 (19U512) sends IDi,N,IDr,AUTH,N,N,N,SA,TSi,TSr,N.
+    private static final int[] CLASS_A_INITIATOR_PAYLOAD_TYPES = new int[]{
+            OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER,
+            OrdinaryIkeAuth.PAYLOAD_AUTH,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            IkeV2Codec.PAYLOAD_NOTIFY,
+            IkeV2Codec.PAYLOAD_SA,
+            OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_INITIATOR,
+            OrdinaryIkeAuth.PAYLOAD_TRAFFIC_SELECTOR_RESPONDER,
+            IkeV2Codec.PAYLOAD_NOTIFY
+    };
+
     private OrdinaryIkeAuthWireCodec() {}
 
     static byte[] buildInitiatorPlaintext(
@@ -338,6 +354,15 @@ final class OrdinaryIkeAuthWireCodec {
 
     static void validateLegacyS3InitiatorPayloadTypes(
             List<Payload> payloads) {
+        // The Class-A identity request omits the CFG (CP) payload: live
+        // watchOS 8 (19U512) sends IDi,N,IDr,AUTH,N,N,N,SA,TSi,TSr,N.
+        if (payloads.size() == CLASS_A_INITIATOR_PAYLOAD_TYPES.length
+                && payloads.get(2).type == OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER) {
+            requirePayloadTypes(
+                    payloads,
+                    CLASS_A_INITIATOR_PAYLOAD_TYPES);
+            return;
+        }
         if (payloads.size() == INITIATOR_PAYLOAD_TYPES.length) {
             requirePayloadTypes(
                     payloads,
@@ -1215,9 +1240,15 @@ final class OrdinaryIkeAuthWireCodec {
             AppleNetworkRelayPairingMaterial localMaterial,
             OrdinaryIkeAuth.DataClass dataClass,
             byte[] message) {
-        return dataClass == OrdinaryIkeAuth.DataClass.CLASS_D
-                ? localMaterial.signClassD(message)
-                : localMaterial.signClassC(message);
+        switch (dataClass) {
+            case CLASS_D:
+                return localMaterial.signClassD(message);
+            case CLASS_A:
+                return localMaterial.signClassA(message);
+            case CLASS_C:
+            default:
+                return localMaterial.signClassC(message);
+        }
     }
 
     static byte[] addressFor(
@@ -1228,14 +1259,21 @@ final class OrdinaryIkeAuthWireCodec {
             throw new IllegalArgumentException(
                     "Addresses and ordinary data class are required");
         }
-        if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_D) {
-            return initiator
-                    ? addresses.initiatorClassD()
-                    : addresses.responderClassD();
+        switch (dataClass) {
+            case CLASS_D:
+            case CLASS_A:
+                // The Identity SA borrows the Class-D inner addresses; the
+                // Watch replaces this session once the real Class-D one
+                // connects (live capture: IKEv2Session[3] invalidated after [5]).
+                return initiator
+                        ? addresses.initiatorClassD()
+                        : addresses.responderClassD();
+            case CLASS_C:
+            default:
+                return initiator
+                        ? addresses.initiatorClassC()
+                        : addresses.responderClassC();
         }
-        return initiator
-                ? addresses.initiatorClassC()
-                : addresses.responderClassC();
     }
 
     static void requireIntermediateAuth(

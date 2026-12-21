@@ -314,7 +314,8 @@ final class LegacyTerminusIkeCodec {
             requireOpen();
             return new IkeV2SessionCrypto.IkeSaKeys(
                     skD, skEi, skEr, skPi, skPr,
-                    initiatorSpi, responderSpi, initiatorNonce, responderNonce);
+                    initiatorSpi, responderSpi, initiatorNonce, responderNonce,
+                    suite.encrId == ENCR_CHACHA20_POLY1305);
         }
 
         DecryptedPacket decryptProtectedInitiatorPacket(byte[] relaySdu) {

@@ -714,9 +714,41 @@ final class NormalLinkPipeSession implements AutoCloseable {
         return classD.linkDirectorStateAcknowledged();
     }
 
+    /**
+     * Watch-side Class-D SA replacement counter. Strategy 3 supersedes its
+     * first Class-D SA right after the handoff, so anything already sent on
+     * the old SA (neighbor advertisements, reachability probes, the control
+     * SYN) must be re-announced on the replacement.
+     */
+    int legacySaReplacementGeneration() {
+        requireUsable();
+        return classD.legacySaReplacementGeneration();
+    }
+
+    /** True once the legacy S3 Watch's Identity (Class A) IKE_AUTH was answered. */
+    boolean classAIdentityAnswered() {
+        requireUsable();
+        return legacyS3IkeHandler != null && legacyS3IkeHandler.classAIdentityAnswered();
+    }
+
+    boolean isLegacyS3() {
+        return legacyS3IkeHandler != null;
+    }
+
     void enableLinkDirectorAnnouncements(long firstIdentifier, java.util.function.Consumer<String> logger) {
         requireUsable();
         classD.enableLinkDirectorAnnouncements(firstIdentifier, logger);
+    }
+
+    /** True once the Class-D LinkDirector sequence has been armed. */
+    boolean linkDirectorAnnouncementsArmed() {
+        requireUsable();
+        return classD.linkDirectorAnnouncementsArmed();
+    }
+
+    void setForceUncompressedIpv6(boolean force) {
+        requireUsable();
+        ipTransport.setForceUncompressedIpv6(force);
     }
 
     void requestApplicationService(byte[] request, java.util.function.Consumer<byte[]> listener) {
@@ -728,6 +760,12 @@ final class NormalLinkPipeSession implements AutoCloseable {
 
     void enableProxyAnnouncement(byte[] ipv6Address, int port, java.util.function.Consumer<String> logger) {
         requireUsable();
+        // Do not send the optional Shoes ProxyNotify (0xC60D) to legacy S3
+        // Watches; watchOS 8 answers it with a non-empty post-connect IKE
+        // response and the session is dropped by the empty-SK validator.
+        if (legacyS3IkeHandler != null) {
+            return;
+        }
         if (!registrationBarrierSatisfied()) throw new IllegalStateException("Normal registration is incomplete");
         byte[] localD = localClassD();
         byte[] localC = localClassC();

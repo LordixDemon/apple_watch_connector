@@ -5,6 +5,7 @@ import org.bouncycastle.crypto.InvalidCipherTextException;
 import org.bouncycastle.crypto.digests.SHA512Digest;
 import org.bouncycastle.crypto.engines.AESEngine;
 import org.bouncycastle.crypto.macs.HMac;
+import org.bouncycastle.crypto.modes.ChaCha20Poly1305;
 import org.bouncycastle.crypto.modes.GCMBlockCipher;
 import org.bouncycastle.crypto.params.AEADParameters;
 import org.bouncycastle.crypto.params.KeyParameter;
@@ -318,6 +319,23 @@ final class IkeV2ProtectedPacketCrypto {
             byte[] innerPayloadBytes,
             int firstInnerPayload,
             int maximumPacketSize) {
+        return encryptProtectedPayload(random, initiatorSpi, responderSpi,
+                encryptionKeyMaterial, response, exchangeType, messageId,
+                innerPayloadBytes, firstInnerPayload, maximumPacketSize, false);
+    }
+
+    static List<byte[]> encryptProtectedPayload(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            boolean response,
+            int exchangeType,
+            int messageId,
+            byte[] innerPayloadBytes,
+            int firstInnerPayload,
+            int maximumPacketSize,
+            boolean chacha20Poly1305) {
         return encryptProtectedPayloadWithDirectionFlags(
                 random,
                 initiatorSpi,
@@ -330,7 +348,8 @@ final class IkeV2ProtectedPacketCrypto {
                 messageId,
                 innerPayloadBytes,
                 firstInnerPayload,
-                maximumPacketSize);
+                maximumPacketSize,
+                chacha20Poly1305);
     }
 
     static byte[] encryptEmptyProtectedPayload(
@@ -341,6 +360,19 @@ final class IkeV2ProtectedPacketCrypto {
             boolean response,
             int exchangeType,
             int messageId) {
+        return encryptEmptyProtectedPayload(random, initiatorSpi, responderSpi,
+                encryptionKeyMaterial, response, exchangeType, messageId, false);
+    }
+
+    static byte[] encryptEmptyProtectedPayload(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            boolean response,
+            int exchangeType,
+            int messageId,
+            boolean chacha20Poly1305) {
         return encryptEmptyProtectedPayloadWithDirectionFlags(
                 random,
                 initiatorSpi,
@@ -350,7 +382,8 @@ final class IkeV2ProtectedPacketCrypto {
                         ? IkeV2SessionCrypto.IKE_FLAG_RESPONSE
                         : IkeV2SessionCrypto.IKE_FLAG_INITIATOR,
                 exchangeType,
-                messageId);
+                messageId,
+                chacha20Poly1305);
     }
 
     static byte[] encryptEmptyProtectedPayloadWithDirectionFlags(
@@ -361,6 +394,19 @@ final class IkeV2ProtectedPacketCrypto {
             int directionFlags,
             int exchangeType,
             int messageId) {
+        return encryptEmptyProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi,
+                encryptionKeyMaterial, directionFlags, exchangeType, messageId, false);
+    }
+
+    static byte[] encryptEmptyProtectedPayloadWithDirectionFlags(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            int directionFlags,
+            int exchangeType,
+            int messageId,
+            boolean chacha20Poly1305) {
         IkeV2SessionCrypto.requireLength("initiator SPI", initiatorSpi, 8);
         IkeV2SessionCrypto.requireLength("responder SPI", responderSpi, 8);
         IkeV2SessionCrypto.requireLength(
@@ -389,7 +435,8 @@ final class IkeV2ProtectedPacketCrypto {
                 0,
                 new byte[0],
                 encryptionKeyMaterial,
-                iv);
+                iv,
+                chacha20Poly1305);
     }
 
     static List<byte[]>
@@ -404,6 +451,24 @@ final class IkeV2ProtectedPacketCrypto {
             byte[] innerPayloadBytes,
             int firstInnerPayload,
             int maximumPacketSize) {
+        return encryptProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi,
+                encryptionKeyMaterial, directionFlags, exchangeType, messageId,
+                innerPayloadBytes, firstInnerPayload, maximumPacketSize, false);
+    }
+
+    static List<byte[]>
+            encryptProtectedPayloadWithDirectionFlags(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            int directionFlags,
+            int exchangeType,
+            int messageId,
+            byte[] innerPayloadBytes,
+            int firstInnerPayload,
+            int maximumPacketSize,
+            boolean chacha20Poly1305) {
         IkeV2SessionCrypto.requireLength("initiator SPI", initiatorSpi, 8);
         IkeV2SessionCrypto.requireLength("responder SPI", responderSpi, 8);
         IkeV2SessionCrypto.requireLength(
@@ -444,7 +509,8 @@ final class IkeV2ProtectedPacketCrypto {
                     0,
                     innerPayloadBytes,
                     encryptionKeyMaterial,
-                    iv));
+                    iv,
+                    chacha20Poly1305));
         }
 
         int fragmentContentLimit =
@@ -492,7 +558,8 @@ final class IkeV2ProtectedPacketCrypto {
                     totalFragments,
                     chunk,
                     encryptionKeyMaterial,
-                    iv));
+                    iv,
+                    chacha20Poly1305));
             offset = end;
         }
         return List.copyOf(packets);
@@ -511,6 +578,25 @@ final class IkeV2ProtectedPacketCrypto {
             byte[] plaintextChunk,
             byte[] encryptionKeyMaterial,
             byte[] explicitIv) {
+        return encryptProtectedPacket(initiatorSpi, responderSpi, directionFlags, exchangeType,
+                messageId, protectedPayloadType, firstInnerPayload, fragmentNumber,
+                totalFragments, plaintextChunk, encryptionKeyMaterial, explicitIv, false);
+    }
+
+    static byte[] encryptProtectedPacket(
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            int directionFlags,
+            int exchangeType,
+            int messageId,
+            int protectedPayloadType,
+            int firstInnerPayload,
+            int fragmentNumber,
+            int totalFragments,
+            byte[] plaintextChunk,
+            byte[] encryptionKeyMaterial,
+            byte[] explicitIv,
+            boolean chacha20Poly1305) {
         int subHeaderLength =
                 IkeV2SessionCrypto.GENERIC_PAYLOAD_HEADER_LENGTH
                         + (protectedPayloadType == IkeV2SessionCrypto.PAYLOAD_SKF
@@ -547,12 +633,13 @@ final class IkeV2ProtectedPacketCrypto {
         }
 
         byte[] aad = authenticatedHeaders.toByteArray();
-        byte[] ciphertextAndTag = aesGcm(
+        byte[] ciphertextAndTag = aead(
                 true,
                 encryptionKeyMaterial,
                 explicitIv,
                 aad,
-                paddedPlaintext);
+                paddedPlaintext,
+                chacha20Poly1305);
         ByteArrayOutputStream packet =
                 new ByteArrayOutputStream(packetLength);
         packet.writeBytes(aad);
@@ -589,6 +676,19 @@ final class IkeV2ProtectedPacketCrypto {
             boolean response,
             int expectedExchangeType,
             int expectedMessageId) {
+        return decryptProtectedPacket(packet, expectedInitiatorSpi, expectedResponderSpi,
+                encryptionKeyMaterial, response, expectedExchangeType, expectedMessageId, false);
+    }
+
+    static IkeV2SessionCrypto.DecryptedIntermediatePart decryptProtectedPacket(
+            byte[] packet,
+            byte[] expectedInitiatorSpi,
+            byte[] expectedResponderSpi,
+            byte[] encryptionKeyMaterial,
+            boolean response,
+            int expectedExchangeType,
+            int expectedMessageId,
+            boolean chacha20Poly1305) {
         return decryptProtectedPacketWithDirectionFlags(
                 packet,
                 expectedInitiatorSpi,
@@ -598,7 +698,8 @@ final class IkeV2ProtectedPacketCrypto {
                         ? IkeV2SessionCrypto.IKE_FLAG_RESPONSE
                         : IkeV2SessionCrypto.IKE_FLAG_INITIATOR,
                 expectedExchangeType,
-                expectedMessageId);
+                expectedMessageId,
+                chacha20Poly1305);
     }
 
     static IkeV2SessionCrypto.DecryptedIntermediatePart
@@ -610,6 +711,21 @@ final class IkeV2ProtectedPacketCrypto {
             int expectedDirectionFlags,
             int expectedExchangeType,
             int expectedMessageId) {
+        return decryptProtectedPacketWithDirectionFlags(packet, expectedInitiatorSpi,
+                expectedResponderSpi, encryptionKeyMaterial, expectedDirectionFlags,
+                expectedExchangeType, expectedMessageId, false);
+    }
+
+    static IkeV2SessionCrypto.DecryptedIntermediatePart
+            decryptProtectedPacketWithDirectionFlags(
+            byte[] packet,
+            byte[] expectedInitiatorSpi,
+            byte[] expectedResponderSpi,
+            byte[] encryptionKeyMaterial,
+            int expectedDirectionFlags,
+            int expectedExchangeType,
+            int expectedMessageId,
+            boolean chacha20Poly1305) {
         IkeV2SessionCrypto.requireLength("initiator SPI", expectedInitiatorSpi, 8);
         IkeV2SessionCrypto.requireLength("responder SPI", expectedResponderSpi, 8);
         IkeV2SessionCrypto.requireLength(
@@ -737,12 +853,13 @@ final class IkeV2ProtectedPacketCrypto {
                 packet,
                 ivOffset + IkeV2SessionCrypto.AES_GCM_EXPLICIT_IV_LENGTH,
                 packet.length);
-        byte[] paddedPlaintext = aesGcm(
+        byte[] paddedPlaintext = aead(
                 false,
                 encryptionKeyMaterial,
                 explicitIv,
                 aad,
-                ciphertextAndTag);
+                ciphertextAndTag,
+                chacha20Poly1305);
         if (paddedPlaintext.length < 1) {
             throw new IllegalArgumentException(
                     "Encrypted payload has no pad-length byte");
@@ -765,12 +882,13 @@ final class IkeV2ProtectedPacketCrypto {
                 plaintext);
     }
 
-    private static byte[] aesGcm(
+    private static byte[] aead(
             boolean encrypt,
             byte[] encryptionKeyMaterial,
             byte[] explicitIv,
             byte[] aad,
-            byte[] input) {
+            byte[] input,
+            boolean chacha20Poly1305) {
         byte[] cipherKey = Arrays.copyOf(
                 encryptionKeyMaterial,
                 AES_256_KEY_LENGTH);
@@ -780,8 +898,9 @@ final class IkeV2ProtectedPacketCrypto {
                         AES_256_KEY_LENGTH,
                         AES_256_KEY_LENGTH + AES_GCM_SALT_LENGTH),
                 explicitIv);
-        GCMBlockCipher cipher =
-                new GCMBlockCipher(AESEngine.newInstance());
+        var cipher = chacha20Poly1305
+                ? new ChaCha20Poly1305()
+                : new GCMBlockCipher(AESEngine.newInstance());
         cipher.init(
                 encrypt,
                 new AEADParameters(
@@ -800,7 +919,9 @@ final class IkeV2ProtectedPacketCrypto {
             length += cipher.doFinal(output, length);
         } catch (InvalidCipherTextException error) {
             throw new IllegalArgumentException(
-                    "IKE AES-GCM authentication failed",
+                    chacha20Poly1305
+                            ? "IKE ChaCha20-Poly1305 authentication failed"
+                            : "IKE AES-GCM authentication failed",
                     error);
         }
         return length == output.length

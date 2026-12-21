@@ -33,6 +33,7 @@ final class AppleNetworkRelayPairingMaterial {
             16
                     + RAW_KEY_LENGTH * 2
                     + RAW_KEY_LENGTH * 4
+                    + RAW_KEY_LENGTH * 4
                     + RAW_KEY_LENGTH * 4;
 
     private static final int NRTLV_PUBLIC_ED25519 = 1;
@@ -43,6 +44,7 @@ final class AppleNetworkRelayPairingMaterial {
     private final byte[] identityPublicX25519;
     private final DataClassMaterial classD;
     private final DataClassMaterial classC;
+    private final DataClassMaterial classA;
     private boolean destroyed;
 
     private AppleNetworkRelayPairingMaterial(
@@ -50,7 +52,8 @@ final class AppleNetworkRelayPairingMaterial {
             byte[] identityPrivateX25519,
             byte[] identityPublicX25519,
             DataClassMaterial classD,
-            DataClassMaterial classC) {
+            DataClassMaterial classC,
+            DataClassMaterial classA) {
         this.identityUuid = identityUuid.clone();
         this.identityPrivateX25519 =
                 identityPrivateX25519.clone();
@@ -58,6 +61,7 @@ final class AppleNetworkRelayPairingMaterial {
                 identityPublicX25519.clone();
         this.classD = classD;
         this.classC = classC;
+        this.classA = classA;
     }
 
     static AppleNetworkRelayPairingMaterial generate(
@@ -73,13 +77,16 @@ final class AppleNetworkRelayPairingMaterial {
                 DataClassMaterial.generate(random);
         DataClassMaterial classC =
                 DataClassMaterial.generate(random);
+        DataClassMaterial classA =
+                DataClassMaterial.generate(random);
         try {
             return new AppleNetworkRelayPairingMaterial(
                     uuid,
                     identity.privateKey,
                     identity.publicKey,
                     classD,
-                    classC);
+                    classC,
+                    classA);
         } finally {
             wipe(uuid);
             identity.destroy();
@@ -126,9 +133,22 @@ final class AppleNetworkRelayPairingMaterial {
         offset += classCPrivateX.length;
         byte[] classCPublicX =
                 slice(snapshot, offset, RAW_KEY_LENGTH);
+        offset += classCPublicX.length;
+        byte[] classAPrivateEd =
+                slice(snapshot, offset, RAW_KEY_LENGTH);
+        offset += classAPrivateEd.length;
+        byte[] classAPublicEd =
+                slice(snapshot, offset, RAW_KEY_LENGTH);
+        offset += classAPublicEd.length;
+        byte[] classAPrivateX =
+                slice(snapshot, offset, RAW_KEY_LENGTH);
+        offset += classAPrivateX.length;
+        byte[] classAPublicX =
+                slice(snapshot, offset, RAW_KEY_LENGTH);
 
         DataClassMaterial classD = null;
         DataClassMaterial classC = null;
+        DataClassMaterial classA = null;
         try {
             requireNonzero(
                     "NetworkRelay identity UUID",
@@ -147,15 +167,22 @@ final class AppleNetworkRelayPairingMaterial {
                     classCPublicEd,
                     classCPrivateX,
                     classCPublicX);
+            classA = DataClassMaterial.restore(
+                    classAPrivateEd,
+                    classAPublicEd,
+                    classAPrivateX,
+                    classAPublicX);
             AppleNetworkRelayPairingMaterial restored =
                     new AppleNetworkRelayPairingMaterial(
                             identityUuid,
                             identityPrivate,
                             identityPublic,
                             classD,
-                            classC);
+                            classC,
+                            classA);
             classD = null;
             classC = null;
+            classA = null;
             return restored;
         } finally {
             if (classD != null) {
@@ -163,6 +190,9 @@ final class AppleNetworkRelayPairingMaterial {
             }
             if (classC != null) {
                 classC.destroy();
+            }
+            if (classA != null) {
+                classA.destroy();
             }
             wipe(identityUuid);
             wipe(identityPrivate);
@@ -175,6 +205,10 @@ final class AppleNetworkRelayPairingMaterial {
             wipe(classCPublicEd);
             wipe(classCPrivateX);
             wipe(classCPublicX);
+            wipe(classAPrivateEd);
+            wipe(classAPublicEd);
+            wipe(classAPrivateX);
+            wipe(classAPublicX);
         }
     }
 
@@ -196,6 +230,9 @@ final class AppleNetworkRelayPairingMaterial {
                 output,
                 offset);
         offset = classC.putPrivateSnapshot(
+                output,
+                offset);
+        offset = classA.putPrivateSnapshot(
                 output,
                 offset);
         if (offset != output.length) {
@@ -268,20 +305,6 @@ final class AppleNetworkRelayPairingMaterial {
         return classC.legacyPublicKeysPayload();
     }
 
-    static byte[] generateLegacyPublicKeysPayload(
-            SecureRandom random) {
-        if (random == null) {
-            throw new IllegalArgumentException(
-                    "SecureRandom is required");
-        }
-        DataClassMaterial ephemeral = DataClassMaterial.generate(random);
-        try {
-            return ephemeral.legacyPublicKeysPayload();
-        } finally {
-            ephemeral.destroy();
-        }
-    }
-
     byte[] calculateIdentitySharedSecret(
             byte[] peerPublicX25519) {
         requireLive();
@@ -304,6 +327,13 @@ final class AppleNetworkRelayPairingMaterial {
                 peerPublicX25519);
     }
 
+    byte[] calculateClassASharedSecret(
+            byte[] peerPublicX25519) {
+        requireLive();
+        return classA.calculateSharedSecret(
+                peerPublicX25519);
+    }
+
     byte[] signClassD(byte[] message) {
         requireLive();
         return classD.sign(message);
@@ -312,6 +342,16 @@ final class AppleNetworkRelayPairingMaterial {
     byte[] signClassC(byte[] message) {
         requireLive();
         return classC.sign(message);
+    }
+
+    byte[] signClassA(byte[] message) {
+        requireLive();
+        return classA.sign(message);
+    }
+
+    byte[] classAPublicKeysLegacyPayload() {
+        requireLive();
+        return classA.legacyPublicKeysPayload();
     }
 
     byte[] classDPrivateEd25519() {
@@ -344,6 +384,7 @@ final class AppleNetworkRelayPairingMaterial {
         wipe(identityPublicX25519);
         classD.destroy();
         classC.destroy();
+        classA.destroy();
         destroyed = true;
     }
 
