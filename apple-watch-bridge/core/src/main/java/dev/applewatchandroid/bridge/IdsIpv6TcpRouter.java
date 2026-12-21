@@ -312,6 +312,73 @@ final class IdsIpv6TcpRouter
         }
     }
 
+    synchronized ActiveOpen openActiveAfterHandshake(
+            OrdinaryIkeAuth.DataClass dataClass,
+            int localPort,
+            int remotePort,
+            byte[] prelude) {
+        requireUsable();
+        requireDataClass(dataClass);
+        requirePort("local", localPort);
+        requireIdsListenerPort(remotePort);
+        requireConnectionRoom();
+        ConnectionKey key =
+                new ConnectionKey(
+                        dataClass,
+                        localPort,
+                        remotePort);
+        if (byTuple.containsKey(key)) {
+            throw new IllegalStateException(
+                    "IDS TCP tuple is already active");
+        }
+        Ipv6TcpStream stream =
+                Ipv6TcpStream.active(
+                        localAddress(dataClass),
+                        remoteAddress(dataClass),
+                        localPort,
+                        remotePort,
+                        randomSequence());
+        byte[] syn = null;
+        Endpoint endpoint = null;
+        try {
+            syn =
+                    stream.startActiveOpenAfterHandshake(
+                            prelude);
+            endpoint =
+                    new Endpoint(
+                            takeConnectionId(),
+                            key,
+                            stream);
+            register(endpoint);
+            java.util.function.Consumer<String> logger = diagnosticLogger;
+            if (logger != null) {
+                logger.accept(String.format(
+                        java.util.Locale.US,
+                        "[TCP Router] openActiveAfterHandshake: dc=%s %d->%d ep=id=%d seq=%d preludeLen=%d",
+                        dataClass,
+                        localPort,
+                        remotePort,
+                        endpoint.id,
+                        stream.initialSendSequence(),
+                        prelude != null ? prelude.length : 0));
+            }
+            stream = null;
+            ActiveOpen output =
+                    new ActiveOpen(
+                            endpoint.id,
+                            dataClass,
+                            syn);
+            wipe(syn);
+            syn = null;
+            return output;
+        } finally {
+            if (stream != null) {
+                stream.close();
+            }
+            wipe(syn);
+        }
+    }
+
     synchronized InboundResult accept(
             OrdinaryIkeAuth.DataClass dataClass,
             byte[] clearIpv6Packet) {

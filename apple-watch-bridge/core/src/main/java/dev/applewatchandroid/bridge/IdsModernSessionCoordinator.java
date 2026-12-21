@@ -126,6 +126,7 @@ final class IdsModernSessionCoordinator
     IdsControlChannelSession control;
     long controlConnectionId;
     boolean controlOpenRequested;
+    private boolean legacyS3ControlOnClassC;
     int controlTransientRetries;
     /** Locally issued bulletin and bulletin-settings message UUIDs that asked for an AppAck, mapped to their topic. */
     final java.util.LinkedHashMap<String, String> bulletinAppAckTopics = new java.util.LinkedHashMap<>();
@@ -193,6 +194,25 @@ final class IdsModernSessionCoordinator
         requireUsable();
         if (selected == null || control != null) throw new IllegalStateException("IDS profile already in use");
         profile = selected;
+    }
+
+    synchronized void configureLegacyS3ServiceConnector(
+            boolean classCControl,
+            boolean deferredPrelude) {
+        requireUsable();
+        if (controlOpenRequested || control != null || controlConnectionId != 0) {
+            throw new IllegalStateException(
+                    "IDS control was already started");
+        }
+        legacyS3ControlOnClassC = classCControl;
+        transport.setDeferOutgoingNormalPrelude(deferredPrelude);
+    }
+
+    synchronized IdsIpsecServiceRoute controlRoute() {
+        return legacyS3ControlOnClassC
+                ? IdsIpsecServiceRoute.controlForClass(
+                        IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_C)
+                : IdsIpsecServiceRoute.control();
     }
 
     synchronized String observedPeerProductVersion() {
@@ -285,7 +305,8 @@ final class IdsModernSessionCoordinator
     }
 
     /**
-     * Starts the Class-D cloud service for the IDS control channel.
+     * Starts the cloud service for the IDS control channel on the configured
+     * Class C/D route.
      */
     /**
      * Randomizes the IDS port cursors before the first SYN. Production hosts

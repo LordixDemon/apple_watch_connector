@@ -982,6 +982,9 @@ final class ModernIdsOutputProcessor {
                     log("IDS PASSTHROUGH IP RX: count="
                             + passthrough.size()
                             + " proto=" + nextHeader + " len=" + len + ports
+                            + "; packet=" + Ipv6PacketSummary.describe(first.packet)
+                            + " protectedByEsp=" + first.protectedByEsp
+                            + " dataClass=" + first.dataClass
                             + "; payload logged=false; consumer attached=false.");
                 }
             } finally {

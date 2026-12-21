@@ -79,6 +79,15 @@ final class IdsServiceConnectorCoordinator
             new LinkedHashMap<>();
     private IdsEncryptedChannelPolicy encryptedChannelPolicy =
             IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT;
+    private boolean deferOutgoingNormalPrelude;
+
+    synchronized void setDeferOutgoingNormalPrelude(boolean defer) {
+        this.deferOutgoingNormalPrelude = defer;
+    }
+
+    synchronized boolean deferOutgoingNormalPrelude() {
+        return deferOutgoingNormalPrelude;
+    }
 
     synchronized void setEncryptedChannelPolicy(IdsEncryptedChannelPolicy policy) {
         this.encryptedChannelPolicy =
@@ -1281,7 +1290,9 @@ final class IdsServiceConnectorCoordinator
             if (IdsIpsecServiceRoute.CONTROL_SERVICE.equals(
                     serviceName)) {
                 candidate =
-                        IdsIpsecServiceRoute.control();
+                        IdsIpsecServiceRoute.controlForClass(
+                                IdsIpsecServiceRoute.networkRelayClass(
+                                        dataClass));
             } else {
                 IdsServiceConnectorName parsed =
                         IdsServiceConnectorName.parseCanonical(
@@ -1292,7 +1303,9 @@ final class IdsServiceConnectorCoordinator
             }
         } catch (IllegalArgumentException invalid) {
             if (connector.connector == IdsIpsecServiceRoute.Connector.CLOUD) {
-                candidate = IdsIpsecServiceRoute.control();
+                candidate = IdsIpsecServiceRoute.controlForClass(
+                        IdsIpsecServiceRoute.networkRelayClass(
+                                dataClass));
             } else {
                 int protection = dataClass == OrdinaryIkeAuth.DataClass.CLASS_C
                         ? IdsUtunConnectionName.PROTECTION_CLASS_C
@@ -1323,7 +1336,9 @@ final class IdsServiceConnectorCoordinator
         if (IdsIpsecServiceRoute.CONTROL_SERVICE.equals(
                 route.service)) {
             canonical =
-                    IdsIpsecServiceRoute.control();
+                    IdsIpsecServiceRoute.controlForClass(
+                            IdsIpsecServiceRoute.networkRelayClass(
+                                    dataClass(route)));
         } else if (route.dedicatedService
                 && policy != null
                 && policy != IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT) {

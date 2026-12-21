@@ -40,6 +40,10 @@ final class NormalLinkIdsSessionBridge
     private List<NativeApplicationServiceDiscovery.Endpoint> nativeSnapshotEndpoints = List.of();
     private NativeQuicSession nativeQuic;
     private WatchInternetRelaySession internetRelay;
+    private byte[] watchLinkLocalClassC;
+    private byte[] watchLinkLocalClassD;
+    private boolean watchLinkLocalProbeSentClassC;
+    private boolean watchLinkLocalProbeSentClassD;
 
     NormalLinkIdsSessionBridge(
             NormalLinkPipeSession normalLink,
@@ -55,6 +59,16 @@ final class NormalLinkIdsSessionBridge
 
     IdsModernSessionCoordinator ids() {
         return ids;
+    }
+
+    void configureLegacyS3ServiceConnector() {
+        requireUsable();
+        if (!isLegacyS3()) {
+            throw new IllegalStateException(
+                    "Legacy S3 service-connector settings require a legacy S3 link");
+        }
+        normalLink.setForceUncompressedIpv6(true);
+        ids.configureLegacyS3ServiceConnector(true, true);
     }
 
     List<byte[]> sendCallMedia(java.util.UUID session, byte[] media) {
@@ -414,6 +428,10 @@ final class NormalLinkIdsSessionBridge
         if (internetRelay != null) {
             return;
         }
+        if (normalLink.isLegacyS3()) {
+            log.accept("INTERNET RELAY DISABLED: legacy Strategy 3 pairing; Shoes proxy announcement (0xC60D) skipped.");
+            return;
+        }
         byte[] localD = normalLink.localClassD();
         try {
             internetRelay = WatchInternetRelaySession.create(normalLink, log);
@@ -488,6 +506,23 @@ final class NormalLinkIdsSessionBridge
         return normalLink.linkDirectorStateAcknowledged();
     }
 
+    int legacySaReplacementGeneration() {
+        requireUsable();
+        return normalLink.legacySaReplacementGeneration();
+    }
+
+    boolean classAIdentityAnswered() {
+        requireUsable();
+        return normalLink.classAIdentityAnswered();
+    }
+
+    /** Allows the next Watch link-local probes after a Class-D SA replacement. */
+    void onLegacySaReplaced() {
+        requireUsable();
+        watchLinkLocalProbeSentClassD = false;
+        watchLinkLocalProbeSentClassC = false;
+    }
+
     /**
      * Unsolicited NAs for the inner Class-D and Class-C addresses so Watch
      * can open {@code ids-control-channel} (NREndpoint :61315 over IPsec)
@@ -507,6 +542,139 @@ final class NormalLinkIdsSessionBridge
                 normalLink.remoteClassC(),
                 frames);
         return frames;
+    }
+
+    /**
+     * Sends an ICMPv6 Echo Request and Neighbor Solicitation on both class
+     * SAs so a non-IDS response proves the Watch decrypts host ESP and can
+     * reach the configured inner addresses.
+     */
+    List<byte[]> sendLegacyReachabilityProbes() {
+        requireUsable();
+        List<byte[]> frames = new ArrayList<>();
+        sendReachabilityProbe(
+                OrdinaryIkeAuth.DataClass.CLASS_D,
+                normalLink.localClassD(),
+                normalLink.remoteClassD(),
+                frames);
+        sendReachabilityProbe(
+                OrdinaryIkeAuth.DataClass.CLASS_C,
+                normalLink.localClassC(),
+                normalLink.remoteClassC(),
+                frames);
+        return frames;
+    }
+
+    /**
+     * Uses the Watch link-local source observed in its MLDv2 reports to
+     * probe the interface without depending on the Class-C/D unicast address
+     * assignment.
+     */
+    List<byte[]> pollWatchLinkLocalProbes() {
+        requireUsable();
+        List<byte[]> frames = new ArrayList<>();
+        if (watchLinkLocalClassD != null
+                && !watchLinkLocalProbeSentClassD
+                && sendLinkLocalProbe(
+                        OrdinaryIkeAuth.DataClass.CLASS_D,
+                        watchLinkLocalClassD,
+                        true,
+                        frames)) {
+            watchLinkLocalProbeSentClassD = true;
+        }
+        if (watchLinkLocalClassC != null
+                && !watchLinkLocalProbeSentClassC
+                && sendLinkLocalProbe(
+                        OrdinaryIkeAuth.DataClass.CLASS_C,
+                        watchLinkLocalClassC,
+                        false,
+                        frames)) {
+            watchLinkLocalProbeSentClassC = true;
+        }
+        return frames;
+    }
+
+    private boolean sendLinkLocalProbe(
+            OrdinaryIkeAuth.DataClass dataClass,
+            byte[] watchLinkLocal,
+            boolean classD,
+            List<byte[]> frames) {
+        byte[] local = classD
+                ? normalLink.localClassD()
+                : normalLink.localClassC();
+        byte[] hostLinkLocal = new byte[16];
+        byte[] remote = watchLinkLocal.clone();
+        byte[] echo = null;
+        byte[] solicitation = null;
+        boolean sent = false;
+        try {
+            hostLinkLocal[0] = (byte) 0xfe;
+            hostLinkLocal[1] = (byte) 0x80;
+            System.arraycopy(local, 8, hostLinkLocal, 8, 8);
+            echo = Ipv6IcmpHandler.echoRequest(
+                    hostLinkLocal,
+                    remote,
+                    0x4c4c,
+                    2,
+                    new byte[]{8, 7, 6, 5, 4, 3, 2, 1});
+            byte[] echoFrame = normalLink.sendIpv6(dataClass, echo);
+            if (echoFrame != null) {
+                frames.add(echoFrame);
+                sent = true;
+            }
+            solicitation = Ipv6IcmpHandler.neighborSolicitation(
+                    hostLinkLocal,
+                    remote);
+            byte[] solicitationFrame = normalLink.sendIpv6(
+                    dataClass,
+                    solicitation);
+            if (solicitationFrame != null) {
+                frames.add(solicitationFrame);
+                sent = true;
+            }
+            return sent;
+        } finally {
+            wipe(local);
+            wipe(remote);
+            wipe(hostLinkLocal);
+            wipe(echo);
+            wipe(solicitation);
+        }
+    }
+
+    private void sendReachabilityProbe(
+            OrdinaryIkeAuth.DataClass dataClass,
+            byte[] local,
+            byte[] remote,
+            List<byte[]> frames) {
+        byte[] echo = null;
+        byte[] solicitation = null;
+        try {
+            echo = Ipv6IcmpHandler.echoRequest(
+                    local,
+                    remote,
+                    0x4157,
+                    1,
+                    new byte[]{1, 2, 3, 4, 5, 6, 7, 8});
+            byte[] echoFrame = normalLink.sendIpv6(dataClass, echo);
+            if (echoFrame != null) {
+                frames.add(echoFrame);
+            }
+            solicitation = Ipv6IcmpHandler.neighborSolicitation(
+                    local,
+                    remote);
+            byte[] solicitationFrame = normalLink.sendIpv6(
+                    dataClass,
+                    solicitation);
+            if (solicitationFrame != null) {
+                frames.add(solicitationFrame);
+            }
+        } finally {
+            wipe(local);
+            wipe(remote);
+            wipe(echo);
+            wipe(solicitation);
+        }
     }
 
     private void appendUnsolicitedNeighbor(
@@ -549,6 +717,7 @@ final class NormalLinkIdsSessionBridge
             pollInternetRelayInto(ertmFrames);
             return;
         }
+        rememberWatchLinkLocal(packet);
         byte[] icmpReply =
                 packet.packet != null
                         ? Ipv6IcmpHandler.handle(packet.packet)
@@ -570,6 +739,42 @@ final class NormalLinkIdsSessionBridge
         }
         passthroughIp.add(
                 packet.copy());
+    }
+
+    private void rememberWatchLinkLocal(
+            NormalLinkPipeSession.DeliveredIp packet) {
+        if (packet == null || packet.packet == null
+                || packet.packet.length < 40
+                || (packet.dataClass != OrdinaryIkeAuth.DataClass.CLASS_C
+                && packet.dataClass != OrdinaryIkeAuth.DataClass.CLASS_D)) {
+            return;
+        }
+        int first = packet.packet[8] & 0xff;
+        int second = packet.packet[9] & 0xff;
+        if (first != 0xfe || (second & 0xc0) != 0x80) {
+            return;
+        }
+        byte[] source = Arrays.copyOfRange(
+                packet.packet,
+                8,
+                24);
+        if (packet.dataClass == OrdinaryIkeAuth.DataClass.CLASS_D) {
+            if (Arrays.equals(watchLinkLocalClassD, source)) {
+                wipe(source);
+                return;
+            }
+            wipe(watchLinkLocalClassD);
+            watchLinkLocalClassD = source;
+            watchLinkLocalProbeSentClassD = false;
+        } else {
+            if (Arrays.equals(watchLinkLocalClassC, source)) {
+                wipe(source);
+                return;
+            }
+            wipe(watchLinkLocalClassC);
+            watchLinkLocalClassC = source;
+            watchLinkLocalProbeSentClassC = false;
+        }
     }
 
     Output retransmitTcpOutstanding() {
@@ -630,6 +835,15 @@ final class NormalLinkIdsSessionBridge
         try (NormalLinkPipeSession.InboundResult normal =
                      normalLink.acceptErtmFrame(
                              l2capPayload)) {
+            for (String observation : normal.linkDirectorObservations()) {
+                java.util.function.Consumer<String> logger =
+                        NormalLinkPipeSession.diagnosticLogger;
+                if (logger != null) {
+                    logger.accept("NORMAL LINK DIRECTOR RX: " + observation
+                            + "; protected request authenticated=true, "
+                            + "empty INFORMATIONAL ACK queued=true.");
+                }
+            }
             ertmFrames.addAll(
                     normal.immediateErtmFrames());
             normalControlMessages.addAll(
@@ -997,6 +1211,11 @@ final class NormalLinkIdsSessionBridge
         return ids.recognizesInbound(
                 dc,
                 packet.packet);
+    }
+
+    boolean isLegacyS3() {
+        requireUsable();
+        return normalLink.isLegacyS3();
     }
 
     private void requireUsable() {

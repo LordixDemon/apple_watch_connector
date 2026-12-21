@@ -18,6 +18,7 @@ final class NormalLinkIpTransport {
     private byte[] storedRemoteClassC;
     private int lastInboundEspTrafficClass;
     private boolean addressesValidated;
+    private boolean forceUncompressedIpv6;
 
     NormalLinkIpTransport(
             NrLinkBluetoothPrelude.LocalRole localRole,
@@ -50,6 +51,10 @@ final class NormalLinkIpTransport {
         return new NetworkRelayPacketCodec.StreamDecoder(
                 remoteClassD,
                 localClassD);
+    }
+
+    void setForceUncompressedIpv6(boolean force) {
+        this.forceUncompressedIpv6 = force;
     }
 
     void acceptStoredInnerAddresses(
@@ -102,6 +107,20 @@ final class NormalLinkIpTransport {
             protectedPacket =
                     session.encryptIpv6Transport(
                             clearForEsp);
+            if (NormalLinkPipeSession.diagnosticLogger != null) {
+                long espSequence = readEspSequence(protectedPacket);
+                NormalLinkPipeSession.diagnosticLogger.accept(
+                        "NORMAL ESP TX: class="
+                                + dataClass
+                                + " dscp="
+                                + dscpOf(clearForEsp)
+                                + " espSeq="
+                                + Long.toUnsignedString(espSequence)
+                                + " seqClass="
+                                + (espSequence >>> 30)
+                                + " nextHeader="
+                                + (clearForEsp[6] & 0xff));
+            }
             boolean classDAddressesOnClassC =
                     dataClass == OrdinaryIkeAuth.DataClass.CLASS_C
                             && protectedPacket.length >= 40
@@ -109,7 +128,14 @@ final class NormalLinkIpTransport {
                             == AppleNetworkRelayInnerAddresses.CLASS_D_MARKER
                             && protectedPacket[33]
                             == AppleNetworkRelayInnerAddresses.CLASS_D_MARKER;
-            if (classDAddressesOnClassC) {
+            if (forceUncompressedIpv6) {
+                relay = NetworkRelayPacketCodec.encodeUncompressedIp(
+                        protectedPacket);
+                if (NormalLinkPipeSession.diagnosticLogger != null) {
+                    NormalLinkPipeSession.diagnosticLogger.accept(
+                            "NORMAL RELAY: legacy uncompressed IPv6");
+                }
+            } else if (classDAddressesOnClassC) {
                 // The Watch type 3 decoder reads source then destination.
                 // encodeLowpanClassC writes the opposite order, so the
                 // restored header misses the Class-C SA. Type 2 keeps the
@@ -196,6 +222,22 @@ final class NormalLinkIpTransport {
         byte[] clear =
                 session.decryptIpv6Transport(
                         packet);
+        if (NormalLinkPipeSession.diagnosticLogger != null
+                && clear != null
+                && clear.length >= 40) {
+            long inboundSequence = readEspSequence(packet);
+            NormalLinkPipeSession.diagnosticLogger.accept(
+                    "NORMAL ESP RX: class="
+                            + dataClass
+                            + " dscp="
+                            + dscpOf(clear)
+                            + " espSeq="
+                            + Long.toUnsignedString(inboundSequence)
+                            + " seqClass="
+                            + (inboundSequence >>> 30)
+                            + " nextHeader="
+                            + (clear[6] & 0xff));
+        }
         if (!isLinkLocalOrMulticast(clear)
                 && (clear[6] & 0xff) == 6) {
             long espSequence = packet.length >= 48
@@ -618,6 +660,25 @@ final class NormalLinkIpTransport {
                 "Outbound IPv6 addresses do not match "
                         + dataClass
                         + " local/remote roles");
+    }
+
+    private static long readEspSequence(byte[] ipv6) {
+        if (ipv6 == null || ipv6.length < 48) {
+            return -1L;
+        }
+        return ((ipv6[44] & 0xffL) << 24)
+                | ((ipv6[45] & 0xffL) << 16)
+                | ((ipv6[46] & 0xffL) << 8)
+                | (ipv6[47] & 0xffL);
+    }
+
+    private static int dscpOf(byte[] ipv6) {
+        if (ipv6 == null || ipv6.length < 2) {
+            return -1;
+        }
+        int trafficClass = ((ipv6[0] & 0x0f) << 4)
+                | ((ipv6[1] & 0xf0) >>> 4);
+        return trafficClass >>> 2;
     }
 
     private static boolean isLinkLocalOrMulticast(byte[] packet) {

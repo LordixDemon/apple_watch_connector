@@ -46,6 +46,7 @@ final class IdsBootstrapState {
     private Phase phase =
             Phase.NEW;
     private boolean pairedMode;
+    private boolean deferControlUntilLinkReady;
     private boolean linkDirectorKeyProbeStarted;
     private int pairedKeyProbesCompleted;
     private boolean pairedControlRecoveryRequested;
@@ -63,6 +64,26 @@ final class IdsBootstrapState {
         }
         phase = Phase.CONTROL_OPENING;
         return Action.START_CONTROL;
+    }
+
+    /**
+     * Fresh legacy S3 (watchOS 6-8) variant: hold the phone-initiated
+     * {@code ids-control-channel} SYN until the Identity (Class A) IKE_AUTH
+     * has been answered and LinkDirector has been acknowledged both ways.
+     * Live watchOS 8 (19U512): the Watch's IDS listener only starts after
+     * {@code Plumbed classA keys with IDS keys}, and the real iPhone opens
+     * the control channel only after the Watch's LinkReady INFORMATIONAL —
+     * an early SYN is answered with TCP RST on :61315.
+     */
+    synchronized Action beginDeferredControl() {
+        requireOpen();
+        if (phase != Phase.NEW) {
+            throw new IllegalStateException(
+                    "IDS bootstrap was already started");
+        }
+        deferControlUntilLinkReady = true;
+        phase = Phase.CONTROL_OPENING;
+        return Action.NONE;
     }
 
     synchronized Action beginPaired() {
@@ -126,6 +147,26 @@ final class IdsBootstrapState {
     synchronized Action onLinkDirectorReady() {
         requireOpen();
         return Action.NONE;
+    }
+
+    /**
+     * Emits the deferred {@code START_CONTROL} once both release conditions
+     * hold; called after every consumed inbound frame.
+     */
+    synchronized Action pollDeferredControl(
+            boolean linkDirectorAcknowledged,
+            boolean classAIdentityAnswered) {
+        requireOpen();
+        if (!deferControlUntilLinkReady
+                || controlReady
+                || phase != Phase.CONTROL_OPENING) {
+            return Action.NONE;
+        }
+        if (!linkDirectorAcknowledged || !classAIdentityAnswered) {
+            return Action.NONE;
+        }
+        deferControlUntilLinkReady = false;
+        return Action.START_CONTROL;
     }
 
     /** One bounded recovery after the paired Setup lane's policy timeout. */

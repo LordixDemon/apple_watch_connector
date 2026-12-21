@@ -46,7 +46,7 @@ final class HalIdsBootstrapOrchestrator implements AutoCloseable {
         }
         switch (action) {
             case START_CONTROL -> {
-                logger.accept("IDS BOOTSTRAP: starting Class-D control service connector.");
+                logger.accept("IDS BOOTSTRAP: starting IDS control service connector.");
                 return bridge.startControl();
             }
             case START_KEY_PROBE -> {

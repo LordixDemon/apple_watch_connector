@@ -7,9 +7,11 @@ import java.util.Set;
  * path.
  *
  * <p>The two service connectors listen on wildcard IPv6 addresses over the
- * NetworkRelay interface subtype. Control always uses Class D and the cloud
- * connector. Local-delivery data derives Class C or D from the exact UTun
- * identifier and uses the cloud connector only for a {@code Cloud} name.</p>
+ * NetworkRelay interface subtype. Modern watchOS uses Class D and the cloud
+ * connector for control; watchOS 6-8 legacy S3 peers are switched to Class C
+ * when configured by the runtime. Local-delivery data derives Class C or D
+ * from the exact UTun identifier and uses the cloud connector only for a
+ * {@code Cloud} name.</p>
  */
 final class IdsIpsecServiceRoute {
     static final int NETWORK_RELAY_INTERFACE_SUBTYPE =
@@ -61,13 +63,49 @@ final class IdsIpsecServiceRoute {
     }
 
     static IdsIpsecServiceRoute control() {
+        return controlForClass(NETWORK_RELAY_CLASS_D);
+    }
+
+    /**
+     * Control on the requested NetworkRelay data class. watchOS 10.3.1 and
+     * newer accept the modern Class-D cloud connector; older watchOS S3
+     * implementations may only accept the control channel on Class C.
+     */
+    static IdsIpsecServiceRoute controlForClass(int networkRelayDataClass) {
+        if (networkRelayDataClass != NETWORK_RELAY_CLASS_C
+                && networkRelayDataClass != NETWORK_RELAY_CLASS_D) {
+            throw new IllegalArgumentException(
+                    "IDS control route requires Class C or Class D");
+        }
         return new IdsIpsecServiceRoute(
                 CONTROL_SERVICE,
                 Connector.CLOUD,
                 CLOUD_LISTENER_PORT,
-                NETWORK_RELAY_CLASS_D,
+                networkRelayDataClass,
                 true,
                 false);
+    }
+
+    static boolean isControlRoute(IdsIpsecServiceRoute route) {
+        return route != null
+                && CONTROL_SERVICE.equals(route.service)
+                && route.connector == Connector.CLOUD
+                && route.listenerPort == CLOUD_LISTENER_PORT
+                && (route.networkRelayDataClass == NETWORK_RELAY_CLASS_C
+                || route.networkRelayDataClass == NETWORK_RELAY_CLASS_D)
+                && route.allowsQuickRelay
+                && !route.dedicatedService;
+    }
+
+    static int networkRelayClass(OrdinaryIkeAuth.DataClass dataClass) {
+        if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_C) {
+            return NETWORK_RELAY_CLASS_C;
+        }
+        if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_D) {
+            return NETWORK_RELAY_CLASS_D;
+        }
+        throw new IllegalArgumentException(
+                "IDS route has no Class C/D NetworkRelay mapping");
     }
 
     static IdsIpsecServiceRoute dedicatedService(

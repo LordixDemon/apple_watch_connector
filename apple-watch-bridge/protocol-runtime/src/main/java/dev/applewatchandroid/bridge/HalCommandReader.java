@@ -322,7 +322,7 @@ final class HalCommandReader {
                     }
                     if ("OPEN_IDS_CONTROL".equals(line.trim())) {
                         PENDING_IDS_CONTROL_OPEN.set(true);
-                        log("COMMAND INPUT: OPEN_IDS_CONTROL queued; signed Class-D cloud request.");
+                        log("COMMAND INPUT: OPEN_IDS_CONTROL queued; signed cloud control request.");
                         continue;
                     }
                     if (line.startsWith("SEED_STALE_FLOW:")) {

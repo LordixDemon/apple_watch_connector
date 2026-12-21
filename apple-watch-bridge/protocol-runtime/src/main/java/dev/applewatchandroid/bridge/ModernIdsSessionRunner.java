@@ -60,6 +60,7 @@ final class ModernIdsSessionRunner {
     boolean idsBootstrapBarrierPassed;
     boolean idsControlReadyObserved;
     boolean neighborAdvertised;
+    int observedLegacySaGeneration;
     boolean pairedKeyProbesStarted;
     int idsControlSilenceBounces;
     boolean idsControlRejectedByPolicy;
@@ -454,6 +455,11 @@ final class ModernIdsSessionRunner {
                             pipe,
                             ids);
             ids = null;
+            if (bridge.isLegacyS3() && legacyS3WatchOs6To8Build()) {
+                bridge.configureLegacyS3ServiceConnector();
+                NormalLinkPipeSession.diagnosticLogger = ProtocolHost::log;
+                log("IDS: watchOS 6-8 legacy S3 uses Class C control, a post-handshake NWSC prelude, and uncompressed NetworkRelay IPv6 framing.");
+            }
             if (session.operationalPairingId == null
                     && isInternetRelayEnabled()) {
                 bridge.enableInternetRelay(ProtocolHost::log);
@@ -484,6 +490,28 @@ final class ModernIdsSessionRunner {
                 IdsIpv6TcpRouter.diagnosticLogger = null;
                 Ipv6TcpStream.diagnosticLogger = null;
                 IdsPortMap.diagnosticLogger = null;
+            }
+            if (bridge.isLegacyS3() && legacyS3WatchOs6To8Build()) {
+                // Keep per-packet diagnostics available for the legacy
+                // watchOS 6-8 path even in release builds so missing Watch
+                // responses can be attributed to a specific ESP/relay layer.
+                // DiagnosticLogPolicy still filters high-frequency prefixes.
+                L2capErtmSession.diagnosticLogger = ProtocolHost::log;
+                NormalLinkPipeSession.diagnosticLogger = ProtocolHost::log;
+                NetworkRelayPacketCodec.diagnosticLogger = ProtocolHost::log;
+                IdsIpv6TcpRouter.diagnosticLogger = ProtocolHost::log;
+                Ipv6TcpStream.diagnosticLogger = ProtocolHost::log;
+                IdsPortMap.diagnosticLogger = ProtocolHost::log;
+                if (!pipe.linkDirectorAnnouncementsArmed()) {
+                    // The paired reconnect flow arms the sequence when it
+                    // creates the pipe; re-arming here with a fresh seed
+                    // would desynchronize the running identifiers.
+                    pipe.enableLinkDirectorAnnouncements(
+                            LinkDirectorMessageCodec.sequenceSeed(
+                                    System.currentTimeMillis(),
+                                    BridgeClock.elapsedRealtimeNanos()),
+                            ProtocolHost::log);
+                }
             }
             IdsServiceConnectorCoordinator.diagnosticLogger =
                     ProtocolHost::log;
@@ -558,11 +586,21 @@ final class ModernIdsSessionRunner {
                 activeIdsBridge.pollLinkDirectorAnnouncements(
                         System.nanoTime() / 1_000_000L),
                 "NORMAL LINK DIRECTOR AFTER IDS");
+        announceLegacyNeighborBeforeControl(remoteCid);
+        sendLegacyS3ReachabilityProbes(remoteCid);
+        boolean deferControl = !isPairedReconnect
+                && activeIdsBridge.isLegacyS3()
+                && legacyS3WatchOs6To8Build();
         executeIdsBootstrapAction(
                 isPairedReconnect
                         ? activeIdsBootstrap.beginPairedListenImmediately()
-                        : activeIdsBootstrap.begin(),
+                        : deferControl
+                                ? activeIdsBootstrap.beginDeferredControl()
+                                : activeIdsBootstrap.begin(),
                 remoteCid);
+        if (deferControl) {
+            log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
+        }
         long idsWaitDeadline = isPairedReconnect
                 ? Long.MAX_VALUE
                 : bootstrapDeadline;
@@ -664,11 +702,21 @@ final class ModernIdsSessionRunner {
                 activeIdsBridge.pollLinkDirectorAnnouncements(
                         System.nanoTime() / 1_000_000L),
                 "NORMAL LINK DIRECTOR AFTER IDS");
+        announceLegacyNeighborBeforeControl(remoteCid);
+        sendLegacyS3ReachabilityProbes(remoteCid);
+        boolean deferControl = !isPairedReconnect
+                && activeIdsBridge.isLegacyS3()
+                && legacyS3WatchOs6To8Build();
         executeIdsBootstrapAction(
                 isPairedReconnect
                         ? activeIdsBootstrap.beginPairedListenImmediately()
-                        : activeIdsBootstrap.begin(),
+                        : deferControl
+                                ? activeIdsBootstrap.beginDeferredControl()
+                                : activeIdsBootstrap.begin(),
                 remoteCid);
+        if (deferControl) {
+            log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
+        }
         if (initialIp != null && !initialIp.isEmpty()) {
             try {
                 NormalLinkIdsSessionBridge.Output output =
@@ -1052,6 +1100,7 @@ final class ModernIdsSessionRunner {
     }
 
     private void consumeInboundIdsPayload(int remoteCid, byte[] payload, String label) throws Exception {
+        checkLegacySaReplacement(remoteCid);
         NormalLinkIdsSessionBridge.Output output =
                 activeIdsBridge.acceptErtmFrame(payload);
         if (DiagnosticLogPolicy.verbose() || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
@@ -1064,13 +1113,57 @@ final class ModernIdsSessionRunner {
                     output.passthroughIp().size()));
         }
         processModernIdsOutput(output, remoteCid, label);
+        pollDeferredControlStart(remoteCid);
         // NA before Class-D Setup so Watch NDP is warm when the
         // Urgent-D SYN to :61314 lands (live 0.2.196 wake path).
         maybeAnnounceLocalNeighbor(remoteCid);
+        sendWatchLinkLocalProbes(remoteCid);
         maybeStartPairedClassDSetup(remoteCid);
         flushPendingIdsFrames(remoteCid);
         drainOutboundAppMessages(remoteCid);
         drainStaleFlowSeeds(remoteCid);
+    }
+
+    /**
+     * Strategy 3 supersedes the first Class-D SA shortly after the handoff.
+     * Neighbor advertisements, reachability probes, and the control SYN sent
+     * on the old SA are dead once the Watch invalidates it, so re-announce
+     * them on the replacement the same way the bootstrap path did.
+     */
+    void checkLegacySaReplacement(int remoteCid) throws Exception {
+        if (activeIdsBridge == null
+                || !activeIdsBridge.isLegacyS3()) {
+            return;
+        }
+        int generation = activeIdsBridge.legacySaReplacementGeneration();
+        if (generation == observedLegacySaGeneration) {
+            return;
+        }
+        observedLegacySaGeneration = generation;
+        activeIdsBridge.onLegacySaReplaced();
+        neighborAdvertised = false;
+        log("IDS: legacy S3 Class-D SA replaced (generation=" + generation
+                + "); re-announcing reachability on the new SA.");
+        maybeAnnounceLocalNeighbor(remoteCid);
+    }
+
+    /**
+     * Fires the deferred {@code ids-control-channel} SYN once LinkDirector
+     * has been acknowledged both ways and the Watch's Identity (Class A)
+     * IKE_AUTH has been answered — the two live-capture preconditions for
+     * the Watch's IDS listener to exist on :61315.
+     */
+    void pollDeferredControlStart(int remoteCid) throws Exception {
+        if (activeIdsBootstrap == null || activeIdsBridge == null) {
+            return;
+        }
+        IdsBootstrapState.Action action = activeIdsBootstrap.pollDeferredControl(
+                activeIdsBridge.linkDirectorStateAcknowledged(),
+                activeIdsBridge.classAIdentityAnswered());
+        if (action != IdsBootstrapState.Action.NONE) {
+            log("IDS: LinkDirector ACK and Class-A identity answered; opening ids-control-channel now.");
+            executeIdsBootstrapAction(action, remoteCid);
+        }
     }
 
     /** Incoming traffic must not suppress TCP recovery after ERTM has drained. */
@@ -1193,7 +1286,8 @@ final class ModernIdsSessionRunner {
 
     void maybeAnnounceLocalNeighbor(int remoteCid) throws Exception {
         if (neighborAdvertised || activeIdsBridge == null
-                || !activeIdsBridge.linkDirectorStateAcknowledged()) {
+                || (!activeIdsBridge.linkDirectorStateAcknowledged()
+                && !activeIdsBridge.isLegacyS3())) {
             return;
         }
         // Paired resume must still advertise Class-D/C reachability.
@@ -1205,7 +1299,62 @@ final class ModernIdsSessionRunner {
                 activeIdsBridge.announceLocalNeighbor(),
                 "NORMAL NEIGHBOR ADVERTISEMENT");
         neighborAdvertised = true;
-        log("IDS: unsolicited Class-D/C Neighbor Advertisement after DeviceLinkState ACK.");
+        log(activeIdsBridge.isLegacyS3()
+                ? "IDS: unsolicited Class-D/C Neighbor Advertisement for legacy S3."
+                : "IDS: unsolicited Class-D/C Neighbor Advertisement after DeviceLinkState ACK.");
+    }
+
+    private void announceLegacyNeighborBeforeControl(int remoteCid) throws Exception {
+        if (neighborAdvertised || activeIdsBridge == null
+                || !activeIdsBridge.isLegacyS3()) {
+            return;
+        }
+        session.normalLink.sendNormalFrames(
+                remoteCid,
+                activeIdsBridge.announceLocalNeighbor(),
+                "NORMAL NEIGHBOR ADVERTISEMENT");
+        neighborAdvertised = true;
+        log("IDS: unsolicited Class-D/C Neighbor Advertisement before legacy S3 IDS bootstrap.");
+    }
+
+    private void sendLegacyS3ReachabilityProbes(int remoteCid) throws Exception {
+        if (activeIdsBridge == null || !activeIdsBridge.isLegacyS3()
+                || !legacyS3WatchOs6To8Build()) {
+            return;
+        }
+        session.normalLink.sendNormalFrames(
+                remoteCid,
+                activeIdsBridge.sendLegacyReachabilityProbes(),
+                "NORMAL IDS PROBE");
+        log("IDS PROBE: sent Class-C/Class-D ICMPv6 Echo Requests and Neighbor Solicitations.");
+    }
+
+    private void sendWatchLinkLocalProbes(int remoteCid) throws Exception {
+        if (activeIdsBridge == null || !activeIdsBridge.isLegacyS3()
+                || !legacyS3WatchOs6To8Build()) {
+            return;
+        }
+        java.util.List<byte[]> frames =
+                activeIdsBridge.pollWatchLinkLocalProbes();
+        if (frames.isEmpty()) {
+            return;
+        }
+        session.normalLink.sendNormalFrames(
+                remoteCid,
+                frames,
+                "NORMAL IDS LINK-LOCAL PROBE");
+        log("IDS PROBE: sent ICMPv6 Echo Request and Neighbor Solicitation to the Watch link-local address.");
+    }
+
+    private boolean legacyS3WatchOs6To8Build() {
+        if (session.activePairingSessionRecord == null) {
+            return false;
+        }
+        String build = session.activePairingSessionRecord.peerBuildVersion();
+        return build != null
+                && (build.startsWith("17")
+                || build.startsWith("18")
+                || build.startsWith("19"));
     }
 
     /**

@@ -510,6 +510,29 @@ public final class IdsBootstrapAndRouteTest {
         }
 
     @Test
+        public void controlCanUseClassCForOlderWatchOs() {
+            IdsIpsecServiceRoute route =
+                    IdsIpsecServiceRoute.controlForClass(
+                            IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_C);
+            assertEquals(
+                    IdsIpsecServiceRoute.CONTROL_SERVICE,
+                    route.service);
+            assertEquals(
+                    IdsIpsecServiceRoute.Connector.CLOUD,
+                    route.connector);
+            assertEquals(
+                    61315,
+                    route.listenerPort);
+            assertEquals(
+                    3,
+                    route.networkRelayDataClass);
+            assertTrue(IdsIpsecServiceRoute.isControlRoute(route));
+            assertEquals(
+                    route,
+                    IdsServiceConnectorCoordinator.requireCanonicalRoute(route));
+        }
+
+    @Test
         public void ordinaryLocalDeliveryUsesNormalPortAndNameClass() {
             IdsIpsecServiceRoute classC =
                     route(
