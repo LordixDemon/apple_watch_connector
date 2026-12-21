@@ -139,6 +139,14 @@ final class ModernIdsSessionRunner {
             activeIdsBridge = null;
         }
         modernIdsReady = false;
+        // Per-packet diagnostic loggers are process-wide statics: reset them so
+        // a later session does not inherit a stale logger after cleanup.
+        L2capErtmSession.diagnosticLogger = null;
+        NormalLinkPipeSession.diagnosticLogger = null;
+        NetworkRelayPacketCodec.diagnosticLogger = null;
+        IdsIpv6TcpRouter.diagnosticLogger = null;
+        Ipv6TcpStream.diagnosticLogger = null;
+        IdsPortMap.diagnosticLogger = null;
     }
     /**
      * Transfers the settled normal-link pipe into the long-lived IDS
@@ -248,6 +256,7 @@ final class ModernIdsSessionRunner {
         idsBootstrapBarrierPassed = false;
         idsControlReadyObserved = false;
         neighborAdvertised = false;
+        observedLegacySaGeneration = 0;
         pairedKeyProbesStarted = false;
         idsControlRejectedByPolicy = false;
         session.postCommit.activationPermitSentAtMs = -1L;
@@ -457,7 +466,6 @@ final class ModernIdsSessionRunner {
             ids = null;
             if (bridge.isLegacyS3() && legacyS3WatchOs6To8Build()) {
                 bridge.configureLegacyS3ServiceConnector();
-                NormalLinkPipeSession.diagnosticLogger = ProtocolHost::log;
                 log("IDS: watchOS 6-8 legacy S3 uses Class C control, a post-handshake NWSC prelude, and uncompressed NetworkRelay IPv6 framing.");
             }
             if (session.operationalPairingId == null
@@ -492,16 +500,6 @@ final class ModernIdsSessionRunner {
                 IdsPortMap.diagnosticLogger = null;
             }
             if (bridge.isLegacyS3() && legacyS3WatchOs6To8Build()) {
-                // Keep per-packet diagnostics available for the legacy
-                // watchOS 6-8 path even in release builds so missing Watch
-                // responses can be attributed to a specific ESP/relay layer.
-                // DiagnosticLogPolicy still filters high-frequency prefixes.
-                L2capErtmSession.diagnosticLogger = ProtocolHost::log;
-                NormalLinkPipeSession.diagnosticLogger = ProtocolHost::log;
-                NetworkRelayPacketCodec.diagnosticLogger = ProtocolHost::log;
-                IdsIpv6TcpRouter.diagnosticLogger = ProtocolHost::log;
-                Ipv6TcpStream.diagnosticLogger = ProtocolHost::log;
-                IdsPortMap.diagnosticLogger = ProtocolHost::log;
                 if (!pipe.linkDirectorAnnouncementsArmed()) {
                     // The paired reconnect flow arms the sequence when it
                     // creates the pipe; re-arming here with a fresh seed
@@ -600,6 +598,10 @@ final class ModernIdsSessionRunner {
                 remoteCid);
         if (deferControl) {
             log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
+            // If both barriers were already satisfied before the deferred
+            // control action was armed, fire it immediately instead of
+            // waiting for the next inbound frame.
+            pollDeferredControlStart(remoteCid);
         }
         long idsWaitDeadline = isPairedReconnect
                 ? Long.MAX_VALUE
@@ -716,6 +718,7 @@ final class ModernIdsSessionRunner {
                 remoteCid);
         if (deferControl) {
             log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
+            pollDeferredControlStart(remoteCid);
         }
         if (initialIp != null && !initialIp.isEmpty()) {
             try {
@@ -732,6 +735,9 @@ final class ModernIdsSessionRunner {
                         "IDS normal-link validation failed on initial IP: "
                                 + failure.getMessage(),
                         failure);
+            }
+            if (deferControl) {
+                pollDeferredControlStart(remoteCid);
             }
         }
         long idsWaitDeadline = isPairedReconnect
@@ -837,6 +843,10 @@ final class ModernIdsSessionRunner {
             throws Exception {
         long lastHoldRetransmitMs = 0L;
         while (BridgeClock.elapsedRealtime() < deadline) {
+            // Handshake SYN/SYN-ACK retransmission runs on its own bounded timer
+            // (exponential backoff, capped retries), independent of payload
+            // unacknowledged bytes and of the pendingNanoSetup payload hold.
+            retryPendingHandshakeOnTimer(remoteCid);
             if (!pendingNanoSetup) {
                 retryPendingTcpOnTimer(remoteCid);
                 retryPendingErtmOnTimer(remoteCid);
@@ -1100,9 +1110,11 @@ final class ModernIdsSessionRunner {
     }
 
     private void consumeInboundIdsPayload(int remoteCid, byte[] payload, String label) throws Exception {
-        checkLegacySaReplacement(remoteCid);
         NormalLinkIdsSessionBridge.Output output =
                 activeIdsBridge.acceptErtmFrame(payload);
+        // Detect a Class-D SA replacement after the frame that triggered it was
+        // processed, so the new generation is observed on its own frame.
+        checkLegacySaReplacement(remoteCid);
         if (DiagnosticLogPolicy.verbose() || !output.idsEvents().isEmpty() || !output.passthroughIp().isEmpty()) {
             log(String.format(
                     java.util.Locale.US,
@@ -1169,6 +1181,32 @@ final class ModernIdsSessionRunner {
     /** Incoming traffic must not suppress TCP recovery after ERTM has drained. */
     static boolean canRetryTcp(boolean operational, boolean deferredIpv6, int ertmOutstanding, long tcpUnacknowledged) {
         return !deferredIpv6 && (operational || IdsNanoSetupPacer.isErtmQuiet(ertmOutstanding)) && tcpUnacknowledged > 0;
+    }
+
+    /**
+     * Bounded retransmission of handshake SYNs (SYN_SENT/SYN_RECEIVED) that
+     * have not been acknowledged. Runs independently of payload unacknowledged
+     * bytes so modern watchOS setup pacing is not affected by a fresh
+     * connector and retries stay capped per stream.
+     */
+    void retryPendingHandshakeOnTimer(int remoteCid) throws Exception {
+        if (activeIdsBridge == null) {
+            return;
+        }
+        long nowMs = BridgeClock.elapsedRealtime();
+        activeIdsBridge.observeHandshakeRetransmitTimers(nowMs);
+        if (!activeIdsBridge.hasHandshakeInProgress()) {
+            return;
+        }
+        NormalLinkIdsSessionBridge.Output handshake = activeIdsBridge.retransmitDueHandshake(nowMs);
+        if (handshake.ertmFrames().isEmpty()) {
+            handshake.close();
+            return;
+        }
+        log("[TCP TX RETRANSMIT] handshake streams="
+                + activeIdsBridge.tcpUnacknowledgedSendSummary());
+        processModernIdsOutput(handshake, remoteCid, "NORMAL IDS TCP HANDSHAKE RETRANSMIT");
+        flushPendingIdsFrames(remoteCid);
     }
 
     void retryPendingTcpOnTimer(int remoteCid) throws Exception {

@@ -29,11 +29,17 @@ final class AppleNetworkRelayPairingMaterial {
     static final int RAW_KEY_LENGTH = 32;
     static final int IDENTITY_PAYLOAD_LENGTH = 48;
     static final int MODERN_PUBLIC_KEYS_PAYLOAD_LENGTH = 70;
-    static final int PRIVATE_SNAPSHOT_LENGTH =
+    /**
+     * Pre-Class-A snapshot layout: identity + Class D + Class C only.
+     * Persisted by earlier builds and must remain readable on upgrade.
+     */
+    static final int LEGACY_PRIVATE_SNAPSHOT_LENGTH =
             16
                     + RAW_KEY_LENGTH * 2
                     + RAW_KEY_LENGTH * 4
-                    + RAW_KEY_LENGTH * 4
+                    + RAW_KEY_LENGTH * 4;
+    static final int PRIVATE_SNAPSHOT_LENGTH =
+            LEGACY_PRIVATE_SNAPSHOT_LENGTH
                     + RAW_KEY_LENGTH * 4;
 
     private static final int NRTLV_PUBLIC_ED25519 = 1;
@@ -96,10 +102,12 @@ final class AppleNetworkRelayPairingMaterial {
     static AppleNetworkRelayPairingMaterial restorePrivateSnapshot(
             byte[] snapshot) {
         if (snapshot == null
-                || snapshot.length != PRIVATE_SNAPSHOT_LENGTH) {
+                || (snapshot.length != PRIVATE_SNAPSHOT_LENGTH
+                        && snapshot.length != LEGACY_PRIVATE_SNAPSHOT_LENGTH)) {
             throw new IllegalArgumentException(
                     "NetworkRelay private snapshot has an invalid length");
         }
+        boolean hasClassA = snapshot.length == PRIVATE_SNAPSHOT_LENGTH;
         int offset = 0;
         byte[] identityUuid =
                 slice(snapshot, offset, 16);
@@ -134,17 +142,24 @@ final class AppleNetworkRelayPairingMaterial {
         byte[] classCPublicX =
                 slice(snapshot, offset, RAW_KEY_LENGTH);
         offset += classCPublicX.length;
-        byte[] classAPrivateEd =
-                slice(snapshot, offset, RAW_KEY_LENGTH);
-        offset += classAPrivateEd.length;
-        byte[] classAPublicEd =
-                slice(snapshot, offset, RAW_KEY_LENGTH);
-        offset += classAPublicEd.length;
-        byte[] classAPrivateX =
-                slice(snapshot, offset, RAW_KEY_LENGTH);
-        offset += classAPrivateX.length;
-        byte[] classAPublicX =
-                slice(snapshot, offset, RAW_KEY_LENGTH);
+        byte[] classAPrivateEd = null;
+        byte[] classAPublicEd = null;
+        byte[] classAPrivateX = null;
+        byte[] classAPublicX = null;
+        if (hasClassA) {
+            classAPrivateEd =
+                    slice(snapshot, offset, RAW_KEY_LENGTH);
+            offset += classAPrivateEd.length;
+            classAPublicEd =
+                    slice(snapshot, offset, RAW_KEY_LENGTH);
+            offset += classAPublicEd.length;
+            classAPrivateX =
+                    slice(snapshot, offset, RAW_KEY_LENGTH);
+            offset += classAPrivateX.length;
+            classAPublicX =
+                    slice(snapshot, offset, RAW_KEY_LENGTH);
+            offset += classAPublicX.length;
+        }
 
         DataClassMaterial classD = null;
         DataClassMaterial classC = null;
@@ -167,11 +182,13 @@ final class AppleNetworkRelayPairingMaterial {
                     classCPublicEd,
                     classCPrivateX,
                     classCPublicX);
-            classA = DataClassMaterial.restore(
-                    classAPrivateEd,
-                    classAPublicEd,
-                    classAPrivateX,
-                    classAPublicX);
+            if (hasClassA) {
+                classA = DataClassMaterial.restore(
+                        classAPrivateEd,
+                        classAPublicEd,
+                        classAPrivateX,
+                        classAPublicX);
+            }
             AppleNetworkRelayPairingMaterial restored =
                     new AppleNetworkRelayPairingMaterial(
                             identityUuid,
@@ -214,8 +231,11 @@ final class AppleNetworkRelayPairingMaterial {
 
     byte[] privateSnapshot() {
         requireLive();
+        int length = classA == null
+                ? LEGACY_PRIVATE_SNAPSHOT_LENGTH
+                : PRIVATE_SNAPSHOT_LENGTH;
         byte[] output =
-                new byte[PRIVATE_SNAPSHOT_LENGTH];
+                new byte[length];
         int offset = 0;
         offset = put(output, offset, identityUuid);
         offset = put(
@@ -232,9 +252,11 @@ final class AppleNetworkRelayPairingMaterial {
         offset = classC.putPrivateSnapshot(
                 output,
                 offset);
-        offset = classA.putPrivateSnapshot(
-                output,
-                offset);
+        if (classA != null) {
+            offset = classA.putPrivateSnapshot(
+                    output,
+                    offset);
+        }
         if (offset != output.length) {
             wipe(output);
             throw new IllegalStateException(
@@ -330,6 +352,7 @@ final class AppleNetworkRelayPairingMaterial {
     byte[] calculateClassASharedSecret(
             byte[] peerPublicX25519) {
         requireLive();
+        requireClassA();
         return classA.calculateSharedSecret(
                 peerPublicX25519);
     }
@@ -346,11 +369,13 @@ final class AppleNetworkRelayPairingMaterial {
 
     byte[] signClassA(byte[] message) {
         requireLive();
+        requireClassA();
         return classA.sign(message);
     }
 
     byte[] classAPublicKeysLegacyPayload() {
         requireLive();
+        requireClassA();
         return classA.legacyPublicKeysPayload();
     }
 
@@ -384,7 +409,9 @@ final class AppleNetworkRelayPairingMaterial {
         wipe(identityPublicX25519);
         classD.destroy();
         classC.destroy();
-        classA.destroy();
+        if (classA != null) {
+            classA.destroy();
+        }
         destroyed = true;
     }
 
@@ -397,6 +424,13 @@ final class AppleNetworkRelayPairingMaterial {
             throw new IllegalStateException(
                     "NetworkRelay pairing material "
                             + "has been destroyed");
+        }
+    }
+
+    private void requireClassA() {
+        if (classA == null) {
+            throw new IllegalStateException(
+                    "Class-A pairing material is unavailable");
         }
     }
 

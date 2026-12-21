@@ -17,6 +17,18 @@ public final class IdsBootstrapAndRouteTest {
     // --- IdsBootstrapStateTest ---
 
     @Test
+    public void deferredControlStartsOnlyAfterBothBarriers() {
+        IdsBootstrapState state = new IdsBootstrapState();
+        assertEquals(IdsBootstrapState.Action.NONE, state.beginDeferredControl());
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(false, false));
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(true, false));
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(false, true));
+        assertEquals(IdsBootstrapState.Action.START_CONTROL, state.pollDeferredControl(true, true));
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(true, true));
+    }
+
+
+    @Test
         public void controlClassDAndClassCAdvanceExactlyOnce() {
             IdsBootstrapState state =
                     new IdsBootstrapState();

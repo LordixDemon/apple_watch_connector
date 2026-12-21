@@ -146,9 +146,15 @@ final class ModernIdsAppServiceBridge {
                         throw new IllegalArgumentException("No activated Health sender context");
                     }
                     OperationalSessionPolicy.requireMatchingActivatedPair(session.activePairingSessionRecord,session.operationalPairingId);
+                    String healthLocalIdsId = session.activePairingSessionRecord.localIdsDeviceUuid();
+                    String healthPeerIdsId = session.activePairingSessionRecord.peerIdsDeviceId();
+                    if (healthLocalIdsId == null || healthLocalIdsId.isBlank()
+                            || healthPeerIdsId == null || healthPeerIdsId.isBlank()) {
+                        throw new IllegalArgumentException("No activated Health endpoint identity");
+                    }
                     msg.health.requireContext(UUID.fromString(session.operationalPairingId),
-                            UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
-                            UUID.fromString(session.activePairingSessionRecord.peerIdsDeviceId()),runner.clockFaceObservationEpoch,BridgeClock.elapsedRealtime());
+                            UUID.fromString(healthLocalIdsId),
+                            UUID.fromString(healthPeerIdsId),runner.clockFaceObservationEpoch,BridgeClock.elapsedRealtime());
                     if(runner.idsDeviceInfoExchange==null || !runner.idsDeviceInfoExchange.ready()) {
                         retained=session.outboundAppMessages.offer(msg);
                         if(retained)return;
@@ -885,7 +891,7 @@ final class ModernIdsAppServiceBridge {
                     UUID.fromString(peerIdsId),snapshot);
             frame=HealthRegistryObservationCodec.encode(observation);
             System.out.println(HealthRegistryObservationCodec.PREFIX+BridgeBase64.encodeToString(frame,BridgeBase64.NO_WRAP));System.out.flush();
-        } catch(IllegalArgumentException | NullPointerException invalid) {
+        } catch(IllegalArgumentException invalid) {
             log("HEALTH registry observation unavailable: "+(snapshot==null?"snapshot malformed":HealthRegistryObservationCodec.describe(snapshot))
                     +"; values logged=false.");
         } finally { if(snapshot!=null)snapshot.destroy();HalTransportSession.wipe(payload);HalTransportSession.wipe(frame); }

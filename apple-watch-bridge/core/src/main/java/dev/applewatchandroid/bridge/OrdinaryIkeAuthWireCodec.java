@@ -354,14 +354,29 @@ final class OrdinaryIkeAuthWireCodec {
 
     static void validateLegacyS3InitiatorPayloadTypes(
             List<Payload> payloads) {
+        validateLegacyS3InitiatorPayloadTypes(
+                OrdinaryIkeAuth.DataClass.CLASS_D,
+                payloads);
+    }
+
+    static void validateLegacyS3InitiatorPayloadTypes(
+            OrdinaryIkeAuth.DataClass dataClass,
+            List<Payload> payloads) {
         // The Class-A identity request omits the CFG (CP) payload: live
-        // watchOS 8 (19U512) sends IDi,N,IDr,AUTH,N,N,N,SA,TSi,TSr,N.
-        if (payloads.size() == CLASS_A_INITIATOR_PAYLOAD_TYPES.length
+        // watchOS 8 (19U512) sends IDi,N,IDr,AUTH,N,N,N,SA,TSi,TSr,N. That
+        // 11-payload shape is valid only for the identity Class-A exchange;
+        // Class D/C must always carry the CFG payload.
+        if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_A
+                && payloads.size() == CLASS_A_INITIATOR_PAYLOAD_TYPES.length
                 && payloads.get(2).type == OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER) {
             requirePayloadTypes(
                     payloads,
                     CLASS_A_INITIATOR_PAYLOAD_TYPES);
             return;
+        }
+        if (payloads.size() == CLASS_A_INITIATOR_PAYLOAD_TYPES.length) {
+            throw new IllegalArgumentException(
+                    "Class-A identity IKE_AUTH payload shape is only valid for Class A");
         }
         if (payloads.size() == INITIATOR_PAYLOAD_TYPES.length) {
             requirePayloadTypes(

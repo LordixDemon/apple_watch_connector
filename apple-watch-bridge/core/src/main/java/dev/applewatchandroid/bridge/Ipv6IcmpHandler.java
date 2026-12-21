@@ -60,9 +60,15 @@ final class Ipv6IcmpHandler {
                 if (icmpOffset + 8 > end) {
                     return null;
                 }
-                int fragmentOffset = (((clearIpv6[icmpOffset + 2] & 0xff) << 8)
-                        | (clearIpv6[icmpOffset + 3] & 0xff)) >>> 3;
-                if (fragmentOffset != 0) {
+                int fragmentField = ((clearIpv6[icmpOffset + 2] & 0xff) << 8)
+                        | (clearIpv6[icmpOffset + 3] & 0xff);
+                int fragmentOffset = fragmentField >>> 3;
+                boolean moreFragments = (fragmentField & 0x1) != 0;
+                // RFC 6980: fragmented Neighbor Discovery (and any fragmented
+                // ICMPv6 control we would answer) must not be processed. Reject
+                // non-atomic fragments (offset == 0 with M=1) and non-first
+                // fragments (offset != 0).
+                if (fragmentOffset != 0 || moreFragments) {
                     return null;
                 }
                 nextHeader = clearIpv6[icmpOffset] & 0xff;

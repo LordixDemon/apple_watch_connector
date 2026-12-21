@@ -251,6 +251,45 @@ public final class NetworkRelayPacketAndMaterialTest {
             }
         }
 
+    @Test
+        public void legacy336BytePrivateSnapshotStillRestores() {
+            AppleNetworkRelayPairingMaterial original =
+                    AppleNetworkRelayPairingMaterial.generate(
+                            new SecureRandom());
+            byte[] full = original.privateSnapshot();
+            try {
+                // A snapshot persisted before Class-A existed is the 336-byte
+                // prefix (identity + Class D + Class C).
+                byte[] legacy = Arrays.copyOf(
+                        full,
+                        AppleNetworkRelayPairingMaterial
+                                .LEGACY_PRIVATE_SNAPSHOT_LENGTH);
+                assertEquals(336, legacy.length);
+                AppleNetworkRelayPairingMaterial restored =
+                        AppleNetworkRelayPairingMaterial
+                                .restorePrivateSnapshot(legacy);
+                try {
+                    assertArrayEquals(
+                            original.identityPayload(),
+                            restored.identityPayload());
+                    assertArrayEquals(
+                            original.classDPublicKeysPayload(),
+                            restored.classDPublicKeysPayload());
+                    assertArrayEquals(
+                            original.classCPublicKeysPayload(),
+                            restored.classCPublicKeysPayload());
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> restored.classAPublicKeysLegacyPayload());
+                } finally {
+                    restored.destroy();
+                }
+            } finally {
+                Arrays.fill(full, (byte) 0);
+                original.destroy();
+            }
+        }
+
     private static void assertModernPublicKeys(
                 byte[] payload) {
             assertEquals(

@@ -44,6 +44,11 @@ final class NormalLinkIdsSessionBridge
     private byte[] watchLinkLocalClassD;
     private boolean watchLinkLocalProbeSentClassC;
     private boolean watchLinkLocalProbeSentClassD;
+    private static final int MAX_LINK_LOCAL_PROBES_PER_GENERATION = 3;
+    private int linkLocalProbeGenerationClassC = -1;
+    private int linkLocalProbeGenerationClassD = -1;
+    private int linkLocalProbesClassC;
+    private int linkLocalProbesClassD;
 
     NormalLinkIdsSessionBridge(
             NormalLinkPipeSession normalLink,
@@ -521,6 +526,11 @@ final class NormalLinkIdsSessionBridge
         requireUsable();
         watchLinkLocalProbeSentClassD = false;
         watchLinkLocalProbeSentClassC = false;
+        linkLocalProbesClassD = 0;
+        linkLocalProbesClassC = 0;
+        int generation = normalLink.legacySaReplacementGeneration();
+        linkLocalProbeGenerationClassD = generation;
+        linkLocalProbeGenerationClassC = generation;
     }
 
     /**
@@ -573,25 +583,55 @@ final class NormalLinkIdsSessionBridge
     List<byte[]> pollWatchLinkLocalProbes() {
         requireUsable();
         List<byte[]> frames = new ArrayList<>();
+        int generation = normalLink.legacySaReplacementGeneration();
         if (watchLinkLocalClassD != null
                 && !watchLinkLocalProbeSentClassD
+                && linkLocalProbeAllowed(
+                        true, generation)
                 && sendLinkLocalProbe(
                         OrdinaryIkeAuth.DataClass.CLASS_D,
                         watchLinkLocalClassD,
                         true,
                         frames)) {
             watchLinkLocalProbeSentClassD = true;
+            if (linkLocalProbeGenerationClassD != generation) {
+                linkLocalProbesClassD = 0;
+            }
+            linkLocalProbesClassD++;
+            linkLocalProbeGenerationClassD = generation;
         }
         if (watchLinkLocalClassC != null
                 && !watchLinkLocalProbeSentClassC
+                && linkLocalProbeAllowed(
+                        false, generation)
                 && sendLinkLocalProbe(
                         OrdinaryIkeAuth.DataClass.CLASS_C,
                         watchLinkLocalClassC,
                         false,
                         frames)) {
             watchLinkLocalProbeSentClassC = true;
+            if (linkLocalProbeGenerationClassC != generation) {
+                linkLocalProbesClassC = 0;
+            }
+            linkLocalProbesClassC++;
+            linkLocalProbeGenerationClassC = generation;
         }
         return frames;
+    }
+
+    private boolean linkLocalProbeAllowed(
+            boolean classD, int generation) {
+        int lastGeneration = classD
+                ? linkLocalProbeGenerationClassD
+                : linkLocalProbeGenerationClassC;
+        int probes = classD
+                ? linkLocalProbesClassD
+                : linkLocalProbesClassC;
+        if (lastGeneration != generation) {
+            // New SA generation resets the probe budget.
+            return true;
+        }
+        return probes < MAX_LINK_LOCAL_PROBES_PER_GENERATION;
     }
 
     private boolean sendLinkLocalProbe(
@@ -744,7 +784,9 @@ final class NormalLinkIdsSessionBridge
     private void rememberWatchLinkLocal(
             NormalLinkPipeSession.DeliveredIp packet) {
         if (packet == null || packet.packet == null
+                || !packet.protectedByEsp
                 || packet.packet.length < 40
+                || (packet.packet[0] & 0xf0) != 0x60
                 || (packet.dataClass != OrdinaryIkeAuth.DataClass.CLASS_C
                 && packet.dataClass != OrdinaryIkeAuth.DataClass.CLASS_D)) {
             return;
@@ -758,6 +800,17 @@ final class NormalLinkIdsSessionBridge
                 packet.packet,
                 8,
                 24);
+        byte[] local = packet.dataClass == OrdinaryIkeAuth.DataClass.CLASS_D
+                ? normalLink.localClassD()
+                : normalLink.localClassC();
+        try {
+            if (!isUsableWatchLinkLocal(source, local)) {
+                wipe(source);
+                return;
+            }
+        } finally {
+            wipe(local);
+        }
         if (packet.dataClass == OrdinaryIkeAuth.DataClass.CLASS_D) {
             if (Arrays.equals(watchLinkLocalClassD, source)) {
                 wipe(source);
@@ -766,6 +819,8 @@ final class NormalLinkIdsSessionBridge
             wipe(watchLinkLocalClassD);
             watchLinkLocalClassD = source;
             watchLinkLocalProbeSentClassD = false;
+            linkLocalProbesClassD = 0;
+            linkLocalProbeGenerationClassD = normalLink.legacySaReplacementGeneration();
         } else {
             if (Arrays.equals(watchLinkLocalClassC, source)) {
                 wipe(source);
@@ -774,7 +829,37 @@ final class NormalLinkIdsSessionBridge
             wipe(watchLinkLocalClassC);
             watchLinkLocalClassC = source;
             watchLinkLocalProbeSentClassC = false;
+            linkLocalProbesClassC = 0;
+            linkLocalProbeGenerationClassC = normalLink.legacySaReplacementGeneration();
         }
+    }
+
+    /**
+     * True when {@code source} is a Watch link-local address we may probe:
+     * link-local prefix, non-zero interface ID, and not the host's own
+     * link-local address.
+     */
+    static boolean isUsableWatchLinkLocal(byte[] source, byte[] hostAddress) {
+        if (source == null || source.length != 16
+                || source[0] != (byte) 0xfe
+                || (source[1] & 0xc0) != 0x80) {
+            return false;
+        }
+        boolean zeroInterfaceId = true;
+        for (int i = 8; i < 16; i++) {
+            if (source[i] != 0) {
+                zeroInterfaceId = false;
+                break;
+            }
+        }
+        if (zeroInterfaceId) {
+            return false;
+        }
+        return hostAddress == null
+                || hostAddress.length != 16
+                || !Arrays.equals(
+                        Arrays.copyOfRange(source, 8, 16),
+                        Arrays.copyOfRange(hostAddress, 8, 16));
     }
 
     Output retransmitTcpOutstanding() {
@@ -797,6 +882,22 @@ final class NormalLinkIdsSessionBridge
         requireUsable();
         return route(
                 ids.retransmitDueTcpOutstanding(nowMs));
+    }
+
+    void observeHandshakeRetransmitTimers(long nowMs) {
+        requireUsable();
+        ids.observeHandshakeRetransmitTimers(nowMs);
+    }
+
+    boolean hasHandshakeInProgress() {
+        requireUsable();
+        return ids.hasHandshakeInProgress();
+    }
+
+    Output retransmitDueHandshake(long nowMs) {
+        requireUsable();
+        return route(
+                ids.retransmitDueHandshake(nowMs));
     }
 
     byte[] copyOldestUnacknowledgedErtmFrame() {
@@ -1257,6 +1358,10 @@ final class NormalLinkIdsSessionBridge
                         held.clearIpv6Packet);
             }
             deferredIpv6.clear();
+            wipe(watchLinkLocalClassC);
+            wipe(watchLinkLocalClassD);
+            watchLinkLocalClassC = null;
+            watchLinkLocalClassD = null;
             ids.close();
         } finally {
             normalLink.close();

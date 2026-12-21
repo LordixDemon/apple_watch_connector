@@ -857,6 +857,33 @@ final class IdsServiceConnectorCoordinator
         return packets;
     }
 
+    synchronized void observeHandshakeRetransmitTimers(long nowMs) {
+        if (!closed) {
+            tcp.observeHandshakeRetransmitTimers(nowMs);
+        }
+    }
+
+    synchronized boolean hasHandshakeInProgress() {
+        return !closed && tcp.hasHandshakeInProgress();
+    }
+
+    synchronized List<RoutedPacket> retransmitDueHandshake(long nowMs) {
+        if (closed) {
+            return List.of();
+        }
+        List<RoutedPacket> packets = new ArrayList<>();
+        for (IdsIpv6TcpRouter.PacketBatch batch : tcp.retransmitDueHandshake(nowMs)) {
+            try {
+                for (byte[] p : batch.packets()) {
+                    packets.add(new RoutedPacket(batch.dataClass, p));
+                }
+            } finally {
+                batch.close();
+            }
+        }
+        return packets;
+    }
+
     synchronized long unacknowledgedSendBytes() {
         if (closed) {
             return 0L;

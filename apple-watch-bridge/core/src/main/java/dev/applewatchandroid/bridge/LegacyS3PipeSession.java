@@ -827,6 +827,10 @@ final class LegacyS3PipeSession implements AutoCloseable {
             long spiKey,
             LegacyTerminusIkeCodec.ResponderSession session,
             LegacyTerminusIkeCodec.DecryptedPacket dec) {
+        if (dec.msgId() != 1) {
+            throw new IllegalArgumentException(
+                    "Class-A identity IKE_AUTH Message ID must be 1");
+        }
         try {
             boolean allowNonStandardAuth = watchTerminusVersion > 0
                     ? watchTerminusVersion < OrdinaryIkeAuth.STANDARD_ED25519_MIN_TERMINUS_VERSION
@@ -869,11 +873,12 @@ final class LegacyS3PipeSession implements AutoCloseable {
             // Dump the payload-type sequence so a shape mismatch with the
             // watch's identity request can be attributed precisely.
             String structure;
+            List<OrdinaryIkeAuthWireCodec.Payload> parsedPayloads = null;
             try {
+                parsedPayloads = OrdinaryIkeAuthWireCodec.parsePayloadChain(
+                        dec.firstInnerPayload(), dec.plaintext());
                 StringBuilder types = new StringBuilder();
-                for (OrdinaryIkeAuthWireCodec.Payload p :
-                        OrdinaryIkeAuthWireCodec.parsePayloadChain(
-                                dec.firstInnerPayload(), dec.plaintext())) {
+                for (OrdinaryIkeAuthWireCodec.Payload p : parsedPayloads) {
                     if (types.length() > 0) {
                         types.append(',');
                     }
@@ -882,6 +887,10 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 structure = " payloadTypes=[" + types + "]";
             } catch (RuntimeException ignored) {
                 structure = " payloadTypes=<unparseable>";
+            } finally {
+                if (parsedPayloads != null) {
+                    OrdinaryIkeAuthWireCodec.destroyPayloads(parsedPayloads);
+                }
             }
             return new StepOutcome(
                     "ORDINARY IKE_AUTH ClassA rejected: " + e.getMessage()
@@ -895,6 +904,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
         byte[] idPayload = null;
         byte[] classD64 = null;
         byte[] classC64 = null;
+        byte[] classA64 = null;
         byte[] parsedRemotePrelude = null;
         boolean hasClassA = false;
         List<String> unknownNotifies = new ArrayList<>();
@@ -925,8 +935,8 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     case LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS -> {
                         if (d.length == AppleNetworkRelayPairingMaterial.RAW_KEY_LENGTH * 2) {
                             hasClassA = true;
-                            wipeNullable(remoteClassA64);
-                            remoteClassA64 = d.clone();
+                            wipeNullable(classA64);
+                            classA64 = d.clone();
                         } else if (unknownNotifies.size() < MAX_UNKNOWN_NOTIFY_LOGS) {
                             unknownNotifies.add("0x" + String.format(Locale.ROOT, "%04X(%d)", t, d.length));
                         } else {
@@ -999,6 +1009,10 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     throw new IllegalArgumentException(
                             "Cannot drop established peer identity (0xC4AF) in subsequent pairing notifies");
                 }
+                if (classA64 != null) {
+                    wipeNullable(remoteClassA64);
+                    remoteClassA64 = classA64.clone();
+                }
                 // 0xC4ED (Class-A keys) may arrive in the same batch as
                 // 0xC4EB/0xC4EC — live 19U512 sends all three together. Keep
                 // whatever this batch captured so the identity IKE_AUTH can
@@ -1020,15 +1034,20 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 remoteClassC64 = (classC64 != null ? classC64 : classD64).clone();
                 remoteClassD70 = toModernPublicKeys70(remoteClassD64);
                 remoteClassC70 = toModernPublicKeys70(remoteClassC64);
-            } else if (remoteClassA64 != null && peerMaterial != null) {
+            } else if (classA64 != null) {
                 // Class-A keys can arrive in their own notify batch (0xC4ED
-                // separate from 0xC4EB/0xC4EC); refresh the peer material
-                // without disturbing the stored Class-D/C keys or identity.
-                OrdinaryIkeAuth.PeerMaterial parsed =
-                        OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
-                                remoteIdentity48, remoteClassD64, remoteClassC64, remoteClassA64);
-                peerMaterial.destroy();
-                peerMaterial = parsed;
+                // separate from 0xC4EB/0xC4EC). Only commit and rebuild the
+                // peer material when this batch actually carried them, rather
+                // than on every subsequent batch.
+                wipeNullable(remoteClassA64);
+                remoteClassA64 = classA64.clone();
+                if (peerMaterial != null) {
+                    OrdinaryIkeAuth.PeerMaterial parsed =
+                            OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                                    remoteIdentity48, remoteClassD64, remoteClassC64, remoteClassA64);
+                    peerMaterial.destroy();
+                    peerMaterial = parsed;
+                }
             }
             if (parsedDeviceName != null) {
                 watchDeviceName = parsedDeviceName;
@@ -1063,6 +1082,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
             wipeNullable(idPayload);
             wipeNullable(classD64);
             wipeNullable(classC64);
+            wipeNullable(classA64);
             wipeNullable(parsedRemotePrelude);
         }
     }
@@ -1226,6 +1246,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     remoteIdentity48,
                     remoteClassD70,
                     remoteClassC70,
+                    toModernPublicKeys70(remoteClassA64),
                     addresses,
                     watchDeviceName,
                     watchBuildVersion,

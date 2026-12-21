@@ -1168,6 +1168,10 @@ final class NormalLinkPipeSession implements AutoCloseable {
             throw new IllegalArgumentException(
                     "Apple data class is required");
         }
+        if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_A) {
+            throw new IllegalArgumentException(
+                    "Class-A identity is not an ordinary data-class session");
+        }
         return dataClass
                 == OrdinaryIkeAuth.DataClass.CLASS_D
                 ? classD

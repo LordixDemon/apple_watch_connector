@@ -261,6 +261,11 @@ final class PairingSessionRecordCodec {
                 decoded.observedSetupEvidence = (flags & PairingSessionRecord.FLAG_OBSERVED_SETUP_EVIDENCE) != 0;
                 decoded.idsDeviceInfoExchanged = (flags & PairingSessionRecord.FLAG_IDS_DEVICE_INFO_EXCHANGED) != 0;
                 decoded.peerSpsMetadata = cloneOrNull(fields.get(PairingSessionRecord.FIELD_PEER_SPS_METADATA));
+                byte[] classA = fields.get(PairingSessionRecord.FIELD_REMOTE_CLASS_A);
+                if (classA != null) {
+                    requireModernPublicKeys("remote Class A", classA);
+                    decoded.remoteClassA70 = classA.clone();
+                }
                 byte[] maximum = fields.get(PairingSessionRecord.FIELD_OBSERVED_PEER_MAXIMUM);
                 if (maximum != null) {
                     if (maximum.length != 2) throw new IllegalArgumentException("Invalid observed peer maximum");
@@ -470,6 +475,7 @@ final class PairingSessionRecordCodec {
             }
         }
         addOptional(fields, PairingSessionRecord.FIELD_STRATEGY_EXTENSION, record.strategyExtension);
+        addOptional(fields, PairingSessionRecord.FIELD_REMOTE_CLASS_A, record.remoteClassA70);
         return fields;
     }
 
@@ -558,6 +564,9 @@ final class PairingSessionRecordCodec {
                         "Legacy pairing session requires a persisted Bluetooth bond");
             }
             BluetoothBondSecretRecord.validateSerialized(record.bluetoothBond);
+            if (record.remoteClassA70 != null) {
+                requireModernPublicKeys("remote Class A", record.remoteClassA70);
+            }
             return;
         }
 
@@ -921,7 +930,8 @@ final class PairingSessionRecordCodec {
                 || type == PairingSessionRecord.FIELD_PAIRING_STRATEGY
                 || type == PairingSessionRecord.FIELD_IDS_LINK_KIND
                 || type == PairingSessionRecord.FIELD_SMP_SECURITY_PARAMS
-                || type == PairingSessionRecord.FIELD_STRATEGY_EXTENSION;
+                || type == PairingSessionRecord.FIELD_STRATEGY_EXTENSION
+                || type == PairingSessionRecord.FIELD_REMOTE_CLASS_A;
     }
 
     static int roleCode(

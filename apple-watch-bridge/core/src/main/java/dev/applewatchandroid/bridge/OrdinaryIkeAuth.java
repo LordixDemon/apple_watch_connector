@@ -285,6 +285,10 @@ final class OrdinaryIkeAuth {
             byte[] initiatorIntAuth,
             byte[] responderIntAuth,
             byte[] requestPacket) {
+        if (dataClass == DataClass.CLASS_A) {
+            throw new IllegalArgumentException(
+                    "Modern ordinary IKE_AUTH does not support Class A");
+        }
         OrdinaryIkeAuthWireCodec.requireCommonState(
                 dataClass,
                 random,
@@ -611,6 +615,10 @@ final class OrdinaryIkeAuth {
             throw new IllegalArgumentException(
                     "Complete ordinary initiator state is required");
         }
+        if (dataClass == DataClass.CLASS_A) {
+            throw new IllegalArgumentException(
+                    "Modern ordinary IKE_AUTH does not support Class A");
+        }
         if (!peerMaterial.hasIdentity()) {
             throw new IllegalArgumentException(
                     "Ordinary peer identity is required");
@@ -827,7 +835,7 @@ final class OrdinaryIkeAuth {
             boolean legacyS3,
             boolean allowNonStandardEd25519Auth) {
         if (legacyS3) {
-            OrdinaryIkeAuthWireCodec.validateLegacyS3InitiatorPayloadTypes(payloads);
+            OrdinaryIkeAuthWireCodec.validateLegacyS3InitiatorPayloadTypes(dataClass, payloads);
         } else {
             OrdinaryIkeAuthWireCodec.validateInitiatorPayloadTypes(payloads);
         }
@@ -1072,6 +1080,21 @@ final class OrdinaryIkeAuth {
                     classCPublicX25519 == null
                             ? null
                             : classCPublicX25519.clone();
+            if ((classAPublicEd25519 == null) != (classAPublicX25519 == null)) {
+                throw new IllegalArgumentException(
+                        "Peer Class-A Ed25519 and X25519 public keys must "
+                                + "both be present or both be null");
+            }
+            if (classAPublicEd25519 != null) {
+                OrdinaryIkeAuthWireCodec.requireLength(
+                        "peer Class-A Ed25519 public key",
+                        classAPublicEd25519,
+                        AppleNetworkRelayPairingMaterial.RAW_KEY_LENGTH);
+                OrdinaryIkeAuthWireCodec.requireLength(
+                        "peer Class-A X25519 public key",
+                        classAPublicX25519,
+                        AppleNetworkRelayPairingMaterial.RAW_KEY_LENGTH);
+            }
             this.classAPublicEd25519 =
                     classAPublicEd25519 == null
                             ? null
@@ -1095,6 +1118,18 @@ final class OrdinaryIkeAuth {
                 byte[] identityPayload,
                 byte[] classDPublicKeysPayload,
                 byte[] classCPublicKeysPayload) {
+            return fromPairingPayloads(
+                    identityPayload,
+                    classDPublicKeysPayload,
+                    classCPublicKeysPayload,
+                    null);
+        }
+
+        static PeerMaterial fromPairingPayloads(
+                byte[] identityPayload,
+                byte[] classDPublicKeysPayload,
+                byte[] classCPublicKeysPayload,
+                byte[] classAPublicKeysPayload) {
             OrdinaryIkeAuthWireCodec.requireLength(
                     "peer identity pairing payload",
                     identityPayload,
@@ -1109,6 +1144,12 @@ final class OrdinaryIkeAuth {
                             : parsePublicKeysPayload(
                                     "Class-C",
                                     classCPublicKeysPayload);
+            byte[][] classA =
+                    classAPublicKeysPayload == null
+                            ? null
+                            : parsePublicKeysPayload(
+                                    "Class-A",
+                                    classAPublicKeysPayload);
             byte[] identityUuid = Arrays.copyOfRange(
                     identityPayload,
                     0,
@@ -1124,7 +1165,9 @@ final class OrdinaryIkeAuth {
                         classD[0],
                         classD[1],
                         classC == null ? null : classC[0],
-                        classC == null ? null : classC[1]);
+                        classC == null ? null : classC[1],
+                        classA == null ? null : classA[0],
+                        classA == null ? null : classA[1]);
             } finally {
                 OrdinaryIkeAuthWireCodec.wipe(identityUuid);
                 OrdinaryIkeAuthWireCodec.wipe(identityPublic);
@@ -1134,6 +1177,10 @@ final class OrdinaryIkeAuth {
                     OrdinaryIkeAuthWireCodec.wipe(classC[0]);
                     OrdinaryIkeAuthWireCodec.wipe(classC[1]);
                 }
+                if (classA != null) {
+                    OrdinaryIkeAuthWireCodec.wipe(classA[0]);
+                    OrdinaryIkeAuthWireCodec.wipe(classA[1]);
+                }
             }
         }
 
@@ -1141,11 +1188,24 @@ final class OrdinaryIkeAuth {
                 byte[] identityPayload,
                 byte[] classDPublicKeysPayload,
                 byte[] classCPublicKeysPayload) {
+            return fromPairingPayloadsOptionalIdentity(
+                    identityPayload,
+                    classDPublicKeysPayload,
+                    classCPublicKeysPayload,
+                    null);
+        }
+
+        static PeerMaterial fromPairingPayloadsOptionalIdentity(
+                byte[] identityPayload,
+                byte[] classDPublicKeysPayload,
+                byte[] classCPublicKeysPayload,
+                byte[] classAPublicKeysPayload) {
             if (identityPayload != null) {
                 return fromPairingPayloads(
                         identityPayload,
                         classDPublicKeysPayload,
-                        classCPublicKeysPayload);
+                        classCPublicKeysPayload,
+                        classAPublicKeysPayload);
             }
             byte[][] classD = parsePublicKeysPayload(
                     "Class-D",
@@ -1156,6 +1216,12 @@ final class OrdinaryIkeAuth {
                             : parsePublicKeysPayload(
                                     "Class-C",
                                     classCPublicKeysPayload);
+            byte[][] classA =
+                    classAPublicKeysPayload == null
+                            ? null
+                            : parsePublicKeysPayload(
+                                    "Class-A",
+                                    classAPublicKeysPayload);
             try {
                 return new PeerMaterial(
                         null,
@@ -1163,13 +1229,19 @@ final class OrdinaryIkeAuth {
                         classD[0],
                         classD[1],
                         classC == null ? null : classC[0],
-                        classC == null ? null : classC[1]);
+                        classC == null ? null : classC[1],
+                        classA == null ? null : classA[0],
+                        classA == null ? null : classA[1]);
             } finally {
                 OrdinaryIkeAuthWireCodec.wipe(classD[0]);
                 OrdinaryIkeAuthWireCodec.wipe(classD[1]);
                 if (classC != null) {
                     OrdinaryIkeAuthWireCodec.wipe(classC[0]);
                     OrdinaryIkeAuthWireCodec.wipe(classC[1]);
+                }
+                if (classA != null) {
+                    OrdinaryIkeAuthWireCodec.wipe(classA[0]);
+                    OrdinaryIkeAuthWireCodec.wipe(classA[1]);
                 }
             }
         }

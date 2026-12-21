@@ -12,7 +12,7 @@ import org.junit.Test;
 
 public final class LegacyS3PostConnectTest {
     @Test
-    public void legacyS3PipeSkipsProxyAndLinkDirectorAnnouncements() {
+    public void legacyS3PipeSkipsProxyButEmitsLinkDirectorAnnouncements() {
         SecureRandom random = new SecureRandom();
         byte[] localUuid = new byte[16];
         Arrays.fill(localUuid, (byte) 0xAA);
@@ -213,6 +213,27 @@ public final class LegacyS3PostConnectTest {
                 Arrays.fill(classC64, (byte) 0);
             }
         }
+    }
+
+    @Test
+    public void linkLocalValidationRejectsZeroIidAndSelf() {
+        byte[] host = new byte[16];
+        host[0] = (byte) 0xfe;
+        host[1] = (byte) 0x80;
+        host[15] = 0x01;
+        byte[] validWatch = new byte[16];
+        validWatch[0] = (byte) 0xfe;
+        validWatch[1] = (byte) 0x80;
+        validWatch[15] = 0x02;
+        byte[] zeroIid = new byte[16];
+        zeroIid[0] = (byte) 0xfe;
+        zeroIid[1] = (byte) 0x80;
+        byte[] global = new byte[16];
+        global[0] = (byte) 0x20;
+        assertTrue(NormalLinkIdsSessionBridge.isUsableWatchLinkLocal(validWatch, host));
+        assertTrue(!NormalLinkIdsSessionBridge.isUsableWatchLinkLocal(zeroIid, host));
+        assertTrue(!NormalLinkIdsSessionBridge.isUsableWatchLinkLocal(host, host));
+        assertTrue(!NormalLinkIdsSessionBridge.isUsableWatchLinkLocal(global, host));
     }
 
     private static AppleNetworkRelayInnerAddresses copyAddresses(

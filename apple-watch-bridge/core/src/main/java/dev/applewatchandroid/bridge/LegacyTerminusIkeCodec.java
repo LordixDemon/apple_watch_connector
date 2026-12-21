@@ -312,6 +312,11 @@ final class LegacyTerminusIkeCodec {
 
         IkeV2SessionCrypto.IkeSaKeys toIkeSaKeys() {
             requireOpen();
+            if (suite.encrId != ENCR_AES_GCM_16
+                    && suite.encrId != ENCR_CHACHA20_POLY1305) {
+                throw new IllegalArgumentException(
+                        "Unsupported IKE encryption suite: " + suite.encrId);
+            }
             return new IkeV2SessionCrypto.IkeSaKeys(
                     skD, skEi, skEr, skPi, skPr,
                     initiatorSpi, responderSpi, initiatorNonce, responderNonce,

@@ -558,6 +558,23 @@ final class IdsModernSessionCoordinator
         return output.build();
     }
 
+    synchronized void observeHandshakeRetransmitTimers(long nowMs) {
+        requireUsable();
+        transport.observeHandshakeRetransmitTimers(nowMs);
+    }
+
+    synchronized boolean hasHandshakeInProgress() {
+        requireUsable();
+        return transport.hasHandshakeInProgress();
+    }
+
+    synchronized Output retransmitDueHandshake(long nowMs) {
+        requireUsable();
+        OutputBuilder output = new OutputBuilder();
+        addPackets(output, transport.retransmitDueHandshake(nowMs));
+        return output.build();
+    }
+
     synchronized long tcpUnacknowledgedSendBytes() {
         requireUsable();
         return transport.unacknowledgedSendBytes();

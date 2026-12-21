@@ -376,6 +376,45 @@ final class OrdinaryIkeInformational {
         }
     }
 
+    private static boolean localIsInitiatorFor(
+            NrLinkBluetoothPrelude.LocalRole localRole) {
+        return localRole
+                != NrLinkBluetoothPrelude.LocalRole.RESPONDER;
+    }
+
+    private static byte[] buildEmptyPostConnectResponse(
+            SecureRandom random,
+            IkeV2SessionCrypto.IkeSaKeys keys,
+            boolean localIsInitiator,
+            int messageId) {
+        byte[] responsePacket =
+                IkeV2SessionCrypto
+                        .encryptEmptyProtectedPayloadWithDirectionFlags(
+                                random,
+                                keys.initiatorSpi,
+                                keys.responderSpi,
+                                localIsInitiator
+                                        ? keys.skEi
+                                        : keys.skEr,
+                                (localIsInitiator
+                                        ? IkeV2Codec
+                                                .IKE_FLAG_INITIATOR
+                                        : 0)
+                                        | IkeV2Codec
+                                                .IKE_FLAG_RESPONSE,
+                                IkeV2SessionCrypto
+                                        .EXCHANGE_INFORMATIONAL,
+                                messageId,
+                                keys.isChaCha20Poly1305());
+        if (responsePacket.length
+                != EMPTY_RESPONSE_PACKET_LENGTH) {
+            throw new IllegalStateException(
+                    "Post-connect response has "
+                            + "an unexpected length");
+        }
+        return responsePacket;
+    }
+
     static PostConnectResponse
             authenticatePostConnectRequestAndCreateResponse(
             SecureRandom random,
@@ -414,34 +453,61 @@ final class OrdinaryIkeInformational {
             requireSingleNotifyRequest(
                     decrypted,
                     "Post-connect");
-        } else if (decrypted.fragmented
-                || decrypted.protectedPayloadFlags != 0
-                || decrypted.firstInnerPayload
-                != IkeV2Codec.PAYLOAD_NOTIFY) {
-            // Live watchOS 8 (19U512) sent a post-connect INFORMATIONAL on
-            // Class D whose SK framing does not fit the strict request shape
-            // (values logged below). AEAD already authenticated the peer, and
-            // the strict check is fatal on the IDS path; degrade to a plain
-            // notify parse when the chain still parses, otherwise fall back
-            // to a generic structure so the caller can ack-empty like the
-            // iPhone does (57-byte empty ACK, live capture).
-            String framing = "fragmented=" + decrypted.fragmented
-                    + " protectedPayloadFlags=" + decrypted.protectedPayloadFlags
-                    + " firstInnerPayload=0x"
-                    + Integer.toHexString(decrypted.firstInnerPayload)
-                    + " plaintextLen=" + decrypted.plaintext.length;
-            try {
-                parseNotifyChain(decrypted.plaintext);
-            } catch (IllegalArgumentException unparseable) {
+        } else {
+            if (decrypted.fragmented) {
+                wipe(decrypted.plaintext);
                 throw new IllegalArgumentException(
-                        "Post-connect INFORMATIONAL lenient framing unparseable: "
-                                + framing);
+                        "Post-connect INFORMATIONAL is fragmented");
             }
-            java.util.function.Consumer<String> logger =
-                    NormalLinkPipeSession.diagnosticLogger;
-            if (logger != null) {
-                logger.accept("POST-CONNECT LENIENT FRAMING: " + framing
-                        + "; notify chain parsed; empty ACK will follow.");
+            if (decrypted.protectedPayloadFlags != 0
+                    || decrypted.firstInnerPayload
+                    != IkeV2Codec.PAYLOAD_NOTIFY) {
+                if (decrypted.firstInnerPayload
+                        == IkeV2Codec.PAYLOAD_NONE
+                        && decrypted.plaintext.length == 0) {
+                    // Standard RFC 7296 empty DPD INFORMATIONAL: reply with an
+                    // empty ACK instead of throwing and poisoning the pipe.
+                    byte[] empty = buildEmptyPostConnectResponse(
+                            random,
+                            keys,
+                            localIsInitiatorFor(localRole),
+                            messageId);
+                    wipe(decrypted.plaintext);
+                    return new PostConnectResponse(
+                            empty,
+                            messageId,
+                            PostConnectRequestKind.EMPTY_INFORMATIONAL,
+                            false,
+                            null);
+                }
+                // Live watchOS 8 (19U512) sent a post-connect INFORMATIONAL on
+                // Class D whose SK framing does not fit the strict request shape
+                // (values logged below). AEAD already authenticated the peer, and
+                // the strict check is fatal on the IDS path; degrade to a plain
+                // notify parse when the chain still parses, otherwise fall back
+                // to a generic structure so the caller can ack-empty like the
+                // iPhone does (57-byte empty ACK, live capture).
+                String framing = "fragmented=" + decrypted.fragmented
+                        + " protectedPayloadFlags=" + decrypted.protectedPayloadFlags
+                        + " firstInnerPayload=0x"
+                        + Integer.toHexString(decrypted.firstInnerPayload)
+                        + " plaintextLen=" + decrypted.plaintext.length;
+                try {
+                    parseNotifyChain(
+                            decrypted.firstInnerPayload,
+                            decrypted.plaintext);
+                } catch (IllegalArgumentException unparseable) {
+                    wipe(decrypted.plaintext);
+                    throw new IllegalArgumentException(
+                            "Post-connect INFORMATIONAL lenient framing unparseable: "
+                                    + framing);
+                }
+                java.util.function.Consumer<String> logger =
+                        NormalLinkPipeSession.diagnosticLogger;
+                if (logger != null) {
+                    logger.accept("POST-CONNECT LENIENT FRAMING: " + framing
+                            + "; notify chain parsed; empty ACK will follow.");
+                }
             }
         }
         PostConnectRequest parsedRequest =
@@ -486,6 +552,7 @@ final class OrdinaryIkeInformational {
             return result;
         } finally {
             wipe(responsePacket);
+            wipe(decrypted.plaintext);
             for (byte[] message : parsedRequest.linkDirectorMessages) wipe(message);
         }
     }
@@ -530,13 +597,17 @@ final class OrdinaryIkeInformational {
                                         .EXCHANGE_INFORMATIONAL,
                                 messageId,
                                 keys.isChaCha20Poly1305());
-        if (decrypted.fragmented
-                || decrypted.protectedPayloadFlags != 0
-                || decrypted.firstInnerPayload
-                != IkeV2Codec.PAYLOAD_NONE
-                || decrypted.plaintext.length != 0) {
-            throw new IllegalArgumentException(
-                    "Post-connect response is not an empty SK");
+        try {
+            if (decrypted.fragmented
+                    || decrypted.protectedPayloadFlags != 0
+                    || decrypted.firstInnerPayload
+                    != IkeV2Codec.PAYLOAD_NONE
+                    || decrypted.plaintext.length != 0) {
+                throw new IllegalArgumentException(
+                        "Post-connect response is not an empty SK");
+            }
+        } finally {
+            wipe(decrypted.plaintext);
         }
     }
 
@@ -594,30 +665,37 @@ final class OrdinaryIkeInformational {
                                 keys.isChaCha20Poly1305());
         if (decrypted.fragmented
                 || decrypted.protectedPayloadFlags != 0) {
+            wipe(decrypted.plaintext);
             throw new IllegalArgumentException(
                     "Legacy post-connect response is fragmented or invalid");
         }
-        if (decrypted.firstInnerPayload == IkeV2Codec.PAYLOAD_NONE
-                && decrypted.plaintext.length == 0) {
-            return "empty";
-        }
-        List<NotifyData> notifies = null;
         try {
-            try {
-                notifies = parseNotifyChain(decrypted.plaintext);
-                return describeNotifyStructure(notifies);
-            } catch (IllegalArgumentException unparsed) {
-                // The AEAD tag already authenticated the response. Do not
-                // turn an unexpected but authentic legacy payload shape into
-                // a fatal session error; report its size instead.
-                return "non-empty len=" + decrypted.plaintext.length;
+            if (decrypted.firstInnerPayload == IkeV2Codec.PAYLOAD_NONE
+                    && decrypted.plaintext.length == 0) {
+                return "empty";
             }
-        } finally {
-            if (notifies != null) {
-                for (NotifyData notify : notifies) {
-                    notify.destroy();
+            List<NotifyData> notifies = null;
+            try {
+                try {
+                    notifies = parseNotifyChain(
+                            decrypted.firstInnerPayload,
+                            decrypted.plaintext);
+                    return describeNotifyStructure(notifies);
+                } catch (IllegalArgumentException unparsed) {
+                    // The AEAD tag already authenticated the response. Do not
+                    // turn an unexpected but authentic legacy payload shape into
+                    // a fatal session error; report its size instead.
+                    return "non-empty len=" + decrypted.plaintext.length;
+                }
+            } finally {
+                if (notifies != null) {
+                    for (NotifyData notify : notifies) {
+                        notify.destroy();
+                    }
                 }
             }
+        } finally {
+            wipe(decrypted.plaintext);
         }
     }
 
@@ -1025,13 +1103,34 @@ final class OrdinaryIkeInformational {
 
     private static List<NotifyData> parseNotifyChain(
             byte[] plaintext) {
-        if (plaintext == null || plaintext.length == 0) {
+        return parseNotifyChain(IkeV2Codec.PAYLOAD_NOTIFY, plaintext);
+    }
+
+    private static List<NotifyData> parseNotifyChain(
+            int firstInnerPayload,
+            byte[] plaintext) {
+        if (plaintext == null) {
+            throw new IllegalArgumentException(
+                    "Metadata INFORMATIONAL is empty");
+        }
+        if (firstInnerPayload == IkeV2Codec.PAYLOAD_NONE) {
+            if (plaintext.length != 0) {
+                throw new IllegalArgumentException(
+                        "Metadata INFORMATIONAL has payload after NONE");
+            }
+            return List.of();
+        }
+        if (firstInnerPayload != IkeV2Codec.PAYLOAD_NOTIFY) {
+            throw new IllegalArgumentException(
+                    "Metadata INFORMATIONAL first payload is invalid");
+        }
+        if (plaintext.length == 0) {
             throw new IllegalArgumentException(
                     "Metadata INFORMATIONAL is empty");
         }
         List<NotifyData> output =
                 new ArrayList<>();
-        int type = IkeV2Codec.PAYLOAD_NOTIFY;
+        int type = firstInnerPayload;
         int offset = 0;
         try {
             while (type != IkeV2Codec.PAYLOAD_NONE) {
@@ -1304,7 +1403,8 @@ final class OrdinaryIkeInformational {
 
     enum PostConnectRequestKind {
         CLASS_C_UNLOCK,
-        LINK_DIRECTOR
+        LINK_DIRECTOR,
+        EMPTY_INFORMATIONAL
     }
 
     private static final class PostConnectRequest {

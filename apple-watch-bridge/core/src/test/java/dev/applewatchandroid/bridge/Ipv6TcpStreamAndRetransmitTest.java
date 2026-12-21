@@ -918,8 +918,10 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                             117);
             try {
                 syn = client.startActiveOpen();
+                // Handshake SYN is not counted as established payload; it is
+                // retransmitted through the dedicated bounded handshake helper.
                 assertEquals(
-                        1L,
+                        0L,
                         client.unacknowledgedSendBytes());
                 passive =
                         Ipv6TcpStream.acceptPassive(
@@ -1482,7 +1484,7 @@ public final class Ipv6TcpStreamAndRetransmitTest {
             }
         }
 
-    @Test public void unacknowledgedControlSynArmsTimerAndRetransmits() {
+    @Test public void handshakeSynRetransmitsWithBackoffAndCap() {
             byte[] phoneD = new byte[16], watchD = new byte[16];
             phoneD[0] = (byte) 0xfd; phoneD[15] = 1;
             watchD[0] = (byte) 0xfd; watchD[15] = 2;
@@ -1492,30 +1494,39 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                 watch.listen(OrdinaryIkeAuth.DataClass.CLASS_C, 61315);
                 try (var open = phone.openActive(
                         OrdinaryIkeAuth.DataClass.CLASS_C, 15300, 61315, new byte[0])) {
-                    // The single SYN sits in SYN_SENT with one unacknowledged
-                    // sequence number, so the RFC-6298 timer arms immediately.
-                    assertEquals(1L, phone.unacknowledgedSendBytes());
+                    // Handshake SYN is not payload; payload timers stay quiet.
+                    assertEquals(0L, phone.unacknowledgedSendBytes());
                     phone.observeRetransmitTimers(0L);
                     assertTrue(phone.retransmitDueOutstanding(500L).isEmpty());
-                    var due = phone.retransmitDueOutstanding(1_000L);
+                    // Dedicated handshake timer: first retry at 1000ms.
+                    var first = phone.retransmitDueHandshake(1_000L);
                     try {
-                        assertEquals(1, due.size());
-                        assertEquals(OrdinaryIkeAuth.DataClass.CLASS_C, due.get(0).dataClass);
-                        // Retransmission must remain repeatable until the Watch answers.
-                        var again = phone.retransmitDueOutstanding(3_000L);
-                        try {
-                            assertEquals(1, again.size());
-                        } finally {
-                            for (var batch : again) batch.close();
-                        }
+                        assertEquals(1, first.size());
+                        assertEquals(OrdinaryIkeAuth.DataClass.CLASS_C, first.get(0).dataClass);
                     } finally {
-                        for (var batch : due) batch.close();
+                        for (var batch : first) batch.close();
                     }
+                    // Exponential backoff: next retry at 1000+2000=3000ms.
+                    assertTrue(phone.retransmitDueHandshake(2_500L).isEmpty());
+                    var second = phone.retransmitDueHandshake(3_000L);
+                    try {
+                        assertEquals(1, second.size());
+                    } finally {
+                        for (var batch : second) batch.close();
+                    }
+                    // Bounded retries: third at 3000+4000=7000ms, then capped.
+                    var third = phone.retransmitDueHandshake(7_000L);
+                    try {
+                        assertEquals(1, third.size());
+                    } finally {
+                        for (var batch : third) batch.close();
+                    }
+                    assertTrue(phone.retransmitDueHandshake(20_000L).isEmpty());
                 }
             }
         }
 
-    @Test public void controlSynCountsAsUnacknowledgedUntilHandshakeCompletes() {
+    @Test public void controlSynNotCountedAsPayloadDuringHandshake() {
             byte[] phoneD = new byte[16], watchD = new byte[16];
             phoneD[0] = (byte) 0xfd; phoneD[15] = 1;
             watchD[0] = (byte) 0xfd; watchD[15] = 2;
@@ -1531,16 +1542,69 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                     syn = open.packet();
                 }
                 try {
-                    assertEquals(1L, phone.unacknowledgedSendBytes());
+                    // SYN_SENT is not counted as established payload so setup
+                    // pacing is not held by a fresh connector.
+                    assertEquals(0L, phone.unacknowledgedSendBytes());
                     try (var atWatch = watch.accept(OrdinaryIkeAuth.DataClass.CLASS_C, syn);
                          var atPhone = phone.accept(OrdinaryIkeAuth.DataClass.CLASS_C, atWatch.outboundPackets().get(0));
                          var finalAtWatch = watch.accept(OrdinaryIkeAuth.DataClass.CLASS_C, atPhone.outboundPackets().get(0))) {
-                        // The completed three-way handshake retires the SYN cost.
                         assertEquals(0L, phone.unacknowledgedSendBytes());
                     }
                 } finally {
                     java.util.Arrays.fill(syn, (byte) 0);
                 }
+            }
+        }
+
+    @Test public void zeroWindowSynAckStillCompletesHandshakeAndDeliversDeferredPrelude() {
+            Ipv6TcpStream client =
+                    Ipv6TcpStream.active(
+                            ANDROID,
+                            WATCH,
+                            49160,
+                            61315,
+                            0x4455_6677L);
+            Ipv6TcpStream server = null;
+            Ipv6TcpStream.PassiveOpen passive = null;
+            byte[] prelude = sequence(0x66, 32);
+            byte[] syn = null;
+            byte[] synAck = null;
+            List<byte[]> outbound = new ArrayList<>();
+            try {
+                syn = client.startActiveOpenAfterHandshake(prelude);
+                passive = Ipv6TcpStream.acceptPassive(syn, 0x7788_99aaL);
+                server = passive.takeStream();
+                // SYN-ACK with a zero advertised window.
+                synAck = Ipv6TcpPacketCodec.encode(
+                        WATCH,
+                        ANDROID,
+                        61315,
+                        49160,
+                        0x7788_99aaL,
+                        0x4455_6678L,
+                        Ipv6TcpPacketCodec.FLAG_SYN | Ipv6TcpPacketCodec.FLAG_ACK,
+                        0,
+                        0,
+                        new byte[0],
+                        new byte[0]);
+                try (Ipv6TcpStream.InboundResult result = client.accept(synAck)) {
+                    assertEquals(Ipv6TcpStream.State.ESTABLISHED, result.state);
+                    outbound.addAll(result.outboundPackets());
+                }
+                assertTrue("zero-window SYN-ACK must still ACK the handshake",
+                        outbound.stream().anyMatch(p -> {
+                            try (Ipv6TcpPacketCodec.Packet d = Ipv6TcpPacketCodec.decode(p)) {
+                                return d.hasFlag(Ipv6TcpPacketCodec.FLAG_ACK);
+                            }
+                        }));
+            } finally {
+                client.close();
+                if (server != null) server.close();
+                if (passive != null) passive.close();
+                wipe(prelude);
+                wipe(syn);
+                wipe(synAck);
+                wipeAll(outbound);
             }
         }
 

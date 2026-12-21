@@ -82,10 +82,17 @@ Implemented across `LegacyOobkIkeHandshake`, `LegacyS3PipeSession`, `LegacyTermi
   configured to use the **Class-C** control route and to send the NWSC request
   only after the ordinary TCP three-way handshake. This follows the open
   WatchWitch implementation, which connects to the remote Class-C address on
-  61315 and writes the NWSC request after `connect()`; this repository does
-  not yet have watchOS 8 hardware verification for this path. These builds also
-  use uncompressed NetworkRelay IPv6 framing (type 2) instead of the newer
+  61315 and writes the NWSC request after `connect()`. These builds also use
+  uncompressed NetworkRelay IPv6 framing (type 2) instead of the newer
   known-header compressed types.
+- **Verified on** Apple Watch Series 3, watchOS 8.8.1 (`19U512`, `Watch3,4` /
+  `n121bap`), Linux host: pairing completes (bond → IKE/IPsec → Class C/D →
+  IDS → activation → paired-sync), OOBE enters the watch face, and paired
+  reconnect resumes via `PAIRED NORMAL PIPE RESUMED`.
+- **Deferred control barrier:** on watchOS 6–8, the `ids-control-channel` SYN
+  is deferred until LinkDirector has been acknowledged both ways **and** the
+  Watch's Class-A identity `IKE_AUTH` has been answered; the Watch RSTs an
+  early SYN to :61315 before its IDS listener exists.
 - The runtime logs the active compatibility path at IDS attach.
 
 ---

@@ -91,6 +91,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
     private int lastRemotePostConnectMessageId = -1;
     private String pendingLinkDirectorObservation;
     private long nextLinkDirectorIdentifier;
+    private boolean linkDirectorArmed;
     private OrdinaryIkeInformational.LinkDirectorRequest pendingLinkDirectorRequest;
     private int completedLinkDirectorAnnouncements;
     private final int[] acknowledgedLinkDirectorIds = {-1, -1};
@@ -310,6 +311,10 @@ final class OrdinaryClassDSession implements AutoCloseable {
                 || addresses == null) {
             throw new IllegalArgumentException(
                     "Complete legacy S3 ordinary data-class session material is required");
+        }
+        if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_A) {
+            throw new IllegalArgumentException(
+                    "Class-A identity is not an ordinary data-class session");
         }
         requirePrelude("local", localPrelude);
         if (remotePrelude == null) {
@@ -667,7 +672,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
     /** True once announcements are armed with a running sequence. */
     boolean linkDirectorAnnouncementsArmed() {
         requireLive();
-        return nextLinkDirectorIdentifier != 0;
+        return linkDirectorArmed;
     }
 
     boolean linkDirectorStateAcknowledged() {
@@ -682,16 +687,18 @@ final class OrdinaryClassDSession implements AutoCloseable {
 
     void enableLinkDirectorAnnouncements(long firstIdentifier, java.util.function.Consumer<String> logger) {
         requireLive();
-        if (dataClass != OrdinaryIkeAuth.DataClass.CLASS_D || firstIdentifier <= 0
-                || (nextLinkDirectorIdentifier != 0 && nextLinkDirectorIdentifier != firstIdentifier))
+        if (dataClass != OrdinaryIkeAuth.DataClass.CLASS_D || firstIdentifier <= 0)
             throw new IllegalStateException("Invalid LinkDirector configuration");
-        if (nextLinkDirectorIdentifier == firstIdentifier) {
+        if (linkDirectorArmed) {
             // Idempotent re-enable: the paired reconnect flow enables the
             // pipe when it is created, and attachModernIdsSession enables it
-            // again for the same session. Keep the running sequence.
+            // again for the same session (possibly with a fresh sequence
+            // seed). Keep the running sequence instead of re-arming or
+            // throwing once announcements have advanced the identifier.
             linkDirectorLogger = logger;
             return;
         }
+        linkDirectorArmed = true;
         nextLinkDirectorIdentifier = firstIdentifier;
         linkDirectorLogger = logger;
     }
@@ -1250,6 +1257,10 @@ final class OrdinaryClassDSession implements AutoCloseable {
                 incrementMessageId(
                         nextRemoteRequestMessageId);
         if (responseResult.requestKind
+                == OrdinaryIkeInformational
+                .PostConnectRequestKind.EMPTY_INFORMATIONAL) {
+            // Standard empty DPD / empty INFORMATIONAL: nothing to record.
+        } else if (responseResult.requestKind
                 == OrdinaryIkeInformational
                 .PostConnectRequestKind.CLASS_C_UNLOCK) {
             remoteClassCUnlocked =

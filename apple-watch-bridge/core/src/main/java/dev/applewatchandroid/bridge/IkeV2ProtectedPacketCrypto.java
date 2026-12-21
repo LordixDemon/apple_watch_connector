@@ -633,23 +633,29 @@ final class IkeV2ProtectedPacketCrypto {
         }
 
         byte[] aad = authenticatedHeaders.toByteArray();
-        byte[] ciphertextAndTag = aead(
-                true,
-                encryptionKeyMaterial,
-                explicitIv,
-                aad,
-                paddedPlaintext,
-                chacha20Poly1305);
-        ByteArrayOutputStream packet =
-                new ByteArrayOutputStream(packetLength);
-        packet.writeBytes(aad);
-        packet.writeBytes(explicitIv);
-        packet.writeBytes(ciphertextAndTag);
-        if (packet.size() != packetLength) {
-            throw new IllegalStateException(
-                    "Encrypted IKE packet length mismatch");
+        byte[] ciphertextAndTag = null;
+        try {
+            ciphertextAndTag = aead(
+                    true,
+                    encryptionKeyMaterial,
+                    explicitIv,
+                    aad,
+                    paddedPlaintext,
+                    chacha20Poly1305);
+            ByteArrayOutputStream packet =
+                    new ByteArrayOutputStream(packetLength);
+            packet.writeBytes(aad);
+            packet.writeBytes(explicitIv);
+            packet.writeBytes(ciphertextAndTag);
+            if (packet.size() != packetLength) {
+                throw new IllegalStateException(
+                        "Encrypted IKE packet length mismatch");
+            }
+            return packet.toByteArray();
+        } finally {
+            IkeV2SessionCrypto.wipe(paddedPlaintext);
+            IkeV2SessionCrypto.wipe(ciphertextAndTag);
         }
-        return packet.toByteArray();
     }
 
     static IkeV2SessionCrypto.DecryptedIntermediatePart decryptProtectedIntermediate(
@@ -853,33 +859,41 @@ final class IkeV2ProtectedPacketCrypto {
                 packet,
                 ivOffset + IkeV2SessionCrypto.AES_GCM_EXPLICIT_IV_LENGTH,
                 packet.length);
-        byte[] paddedPlaintext = aead(
-                false,
-                encryptionKeyMaterial,
-                explicitIv,
-                aad,
-                ciphertextAndTag,
-                chacha20Poly1305);
-        if (paddedPlaintext.length < 1) {
-            throw new IllegalArgumentException(
-                    "Encrypted payload has no pad-length byte");
+        byte[] paddedPlaintext = null;
+        try {
+            paddedPlaintext = aead(
+                    false,
+                    encryptionKeyMaterial,
+                    explicitIv,
+                    aad,
+                    ciphertextAndTag,
+                    chacha20Poly1305);
+            if (paddedPlaintext.length < 1) {
+                throw new IllegalArgumentException(
+                        "Encrypted payload has no pad-length byte");
+            }
+            int padLength =
+                    IkeV2SessionCrypto.unsigned(paddedPlaintext[paddedPlaintext.length - 1]);
+            if (padLength + 1 > paddedPlaintext.length) {
+                throw new IllegalArgumentException(
+                        "Encrypted payload padding exceeds plaintext");
+            }
+            byte[] plaintext = Arrays.copyOf(
+                    paddedPlaintext,
+                    paddedPlaintext.length - padLength - 1);
+            return new IkeV2SessionCrypto.DecryptedIntermediatePart(
+                    protectedPayloadType == IkeV2SessionCrypto.PAYLOAD_SKF,
+                    fragmentNumber,
+                    totalFragments,
+                    firstInnerPayload,
+                    protectedPayloadFlags,
+                    plaintext);
+        } finally {
+            IkeV2SessionCrypto.wipe(paddedPlaintext);
+            IkeV2SessionCrypto.wipe(aad);
+            IkeV2SessionCrypto.wipe(explicitIv);
+            IkeV2SessionCrypto.wipe(ciphertextAndTag);
         }
-        int padLength =
-                IkeV2SessionCrypto.unsigned(paddedPlaintext[paddedPlaintext.length - 1]);
-        if (padLength + 1 > paddedPlaintext.length) {
-            throw new IllegalArgumentException(
-                    "Encrypted payload padding exceeds plaintext");
-        }
-        byte[] plaintext = Arrays.copyOf(
-                paddedPlaintext,
-                paddedPlaintext.length - padLength - 1);
-        return new IkeV2SessionCrypto.DecryptedIntermediatePart(
-                protectedPayloadType == IkeV2SessionCrypto.PAYLOAD_SKF,
-                fragmentNumber,
-                totalFragments,
-                firstInnerPayload,
-                protectedPayloadFlags,
-                plaintext);
     }
 
     private static byte[] aead(
@@ -889,44 +903,58 @@ final class IkeV2ProtectedPacketCrypto {
             byte[] aad,
             byte[] input,
             boolean chacha20Poly1305) {
-        byte[] cipherKey = Arrays.copyOf(
-                encryptionKeyMaterial,
-                AES_256_KEY_LENGTH);
-        byte[] nonce = IkeV2SessionCrypto.concatenate(
-                Arrays.copyOfRange(
-                        encryptionKeyMaterial,
-                        AES_256_KEY_LENGTH,
-                        AES_256_KEY_LENGTH + AES_GCM_SALT_LENGTH),
-                explicitIv);
-        var cipher = chacha20Poly1305
-                ? new ChaCha20Poly1305()
-                : new GCMBlockCipher(AESEngine.newInstance());
-        cipher.init(
-                encrypt,
-                new AEADParameters(
-                        new KeyParameter(cipherKey),
-                        AES_GCM_TAG_LENGTH * 8,
-                        nonce,
-                        aad));
-        byte[] output = new byte[cipher.getOutputSize(input.length)];
-        int length = cipher.processBytes(
-                input,
-                0,
-                input.length,
-                output,
-                0);
+        byte[] cipherKey = null;
+        byte[] salt = null;
+        byte[] nonce = null;
+        byte[] output = null;
         try {
-            length += cipher.doFinal(output, length);
-        } catch (InvalidCipherTextException error) {
-            throw new IllegalArgumentException(
-                    chacha20Poly1305
-                            ? "IKE ChaCha20-Poly1305 authentication failed"
-                            : "IKE AES-GCM authentication failed",
-                    error);
+            cipherKey = Arrays.copyOf(
+                    encryptionKeyMaterial,
+                    AES_256_KEY_LENGTH);
+            salt = Arrays.copyOfRange(
+                    encryptionKeyMaterial,
+                    AES_256_KEY_LENGTH,
+                    AES_256_KEY_LENGTH + AES_GCM_SALT_LENGTH);
+            nonce = IkeV2SessionCrypto.concatenate(salt, explicitIv);
+            var cipher = chacha20Poly1305
+                    ? new ChaCha20Poly1305()
+                    : new GCMBlockCipher(AESEngine.newInstance());
+            cipher.init(
+                    encrypt,
+                    new AEADParameters(
+                            new KeyParameter(cipherKey),
+                            AES_GCM_TAG_LENGTH * 8,
+                            nonce,
+                            aad));
+            output = new byte[cipher.getOutputSize(input.length)];
+            int length = cipher.processBytes(
+                    input,
+                    0,
+                    input.length,
+                    output,
+                    0);
+            try {
+                length += cipher.doFinal(output, length);
+            } catch (InvalidCipherTextException error) {
+                throw new IllegalArgumentException(
+                        chacha20Poly1305
+                                ? "IKE ChaCha20-Poly1305 authentication failed"
+                                : "IKE AES-GCM authentication failed",
+                        error);
+            }
+            if (length == output.length) {
+                byte[] result = output;
+                output = null;
+                return result;
+            }
+            byte[] result = Arrays.copyOf(output, length);
+            return result;
+        } finally {
+            IkeV2SessionCrypto.wipe(output);
+            IkeV2SessionCrypto.wipe(nonce);
+            IkeV2SessionCrypto.wipe(salt);
+            IkeV2SessionCrypto.wipe(cipherKey);
         }
-        return length == output.length
-                ? output
-                : Arrays.copyOf(output, length);
     }
 
     private static IkeV2SessionCrypto.IkeSaKeys expandKeys(

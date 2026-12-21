@@ -77,6 +77,12 @@ final class Ipv6TcpStream
             new byte[0];
     private byte[] deferredInitialPayload =
             new byte[0];
+    static final int MAX_HANDSHAKE_RETRANSMITS = 3;
+    private static final long HANDSHAKE_INITIAL_RTO_MS = 1_000L;
+    private static final long HANDSHAKE_MAX_RTO_MS = 4_000L;
+    private int handshakeRetransmitCount;
+    private long handshakeRetransmitArmedAtMs = -1L;
+    private long handshakeRetransmitRtoMs = HANDSHAKE_INITIAL_RTO_MS;
     private boolean started;
     private boolean closed;
 
@@ -490,6 +496,15 @@ final class Ipv6TcpStream
                 clearOutstanding();
                 replacePendingFastOpenPayload(
                         new byte[0]);
+                Ipv6TcpSegmentBuffer.wipe(
+                        deferredInitialPayload);
+                deferredInitialPayload =
+                        new byte[0];
+                Ipv6TcpSegmentBuffer.wipe(
+                        activeFastOpenPayload);
+                activeFastOpenPayload =
+                        new byte[0];
+                resetHandshakeRetransmit();
                 return new InboundResult(
                         state,
                         outbound,
@@ -627,6 +642,10 @@ final class Ipv6TcpStream
                 receiveNext);
     }
 
+    private List<byte[]> retransmitHandshakeRetained() {
+        return segments.retransmitOutstanding(receiveNext);
+    }
+
     State state() {
         requireUsable();
         return state;
@@ -644,17 +663,12 @@ final class Ipv6TcpStream
 
     /**
      * Established-stream bytes awaiting delivery, including queued window-limited bytes.
-     * Handshake states count the SYN's one sequence number: an unacknowledged SYN must
-     * arm the retransmission timers. Live watchOS 8 (19U512) lost the single bootstrap
-     * control SYN because it raced the Watch's packet nexus before LinkDirector, and
-     * {@code una == 0} kept both the setup 1 s pass and the operational RFC-6298 timer
-     * from ever resending it.
+     * SYN-only states return 0 so Check is not held on a fresh connector; the
+     * handshake SYN is retransmitted through a dedicated bounded helper driven by
+     * the retransmission timer instead.
      */
     long unacknowledgedSendBytes() {
         requireUsable();
-        if (state == State.SYN_SENT || state == State.SYN_RECEIVED) {
-            return 1L;
-        }
         if (state != State.ESTABLISHED
                 && state != State.FIN_WAIT_1
                 && state != State.FIN_WAIT_2
@@ -665,6 +679,73 @@ final class Ipv6TcpStream
         return segments.pendingSendBytes() + Ipv6TcpSegmentBuffer.distance32(
                 sendUnacknowledged,
                 sendNext);
+    }
+
+    /** True while the three-way handshake is still in progress. */
+    boolean handshakeInProgress() {
+        requireUsable();
+        return state == State.SYN_SENT || state == State.SYN_RECEIVED;
+    }
+
+    /**
+     * Arms the dedicated handshake retransmission timer on first observation
+     * of a SYN_SENT/SYN_RECEIVED stream. Does not affect
+     * {@link #unacknowledgedSendBytes()} so setup pacing and hold
+     * retransmission are not disturbed by a fresh connector.
+     */
+    void observeHandshakeRetransmit(long nowMs) {
+        if (state != State.SYN_SENT && state != State.SYN_RECEIVED) {
+            return;
+        }
+        if (handshakeRetransmitArmedAtMs < 0L) {
+            handshakeRetransmitArmedAtMs = nowMs;
+        }
+    }
+
+    boolean handshakeRetransmitDue(long nowMs) {
+        return (state == State.SYN_SENT || state == State.SYN_RECEIVED)
+                && handshakeRetransmitArmedAtMs >= 0L
+                && handshakeRetransmitCount < MAX_HANDSHAKE_RETRANSMITS
+                && nowMs - handshakeRetransmitArmedAtMs >= handshakeRetransmitRtoMs;
+    }
+
+    /** Retransmits the retained SYN with exponential backoff and a bounded retry count. */
+    List<byte[]> handshakeRetransmit(long nowMs) {
+        requireUsable();
+        if (!handshakeRetransmitDue(nowMs)) {
+            return List.of();
+        }
+        List<byte[]> packets = retransmitHandshakeRetained();
+        if (packets.isEmpty()) {
+            return List.of();
+        }
+        handshakeRetransmitCount++;
+        handshakeRetransmitArmedAtMs = nowMs;
+        handshakeRetransmitRtoMs = Math.min(
+                HANDSHAKE_MAX_RTO_MS,
+                handshakeRetransmitRtoMs * 2);
+        return packets;
+    }
+
+    int handshakeRetransmitCount() {
+        requireUsable();
+        return handshakeRetransmitCount;
+    }
+
+    private void resetHandshakeRetransmit() {
+        handshakeRetransmitCount = 0;
+        handshakeRetransmitArmedAtMs = -1L;
+        handshakeRetransmitRtoMs = HANDSHAKE_INITIAL_RTO_MS;
+    }
+
+    private boolean flushDeferredInitialPayload() {
+        if (deferredInitialPayload.length == 0) {
+            return false;
+        }
+        segments.enqueueSend(deferredInitialPayload);
+        Ipv6TcpSegmentBuffer.wipe(deferredInitialPayload);
+        deferredInitialPayload = new byte[0];
+        return true;
     }
 
     void setPayloadFastRetransmitEnabled(
@@ -727,6 +808,7 @@ final class Ipv6TcpStream
             }
             state = State.ESTABLISHED;
             clearOutstanding();
+            resetHandshakeRetransmit();
             sendUnacknowledged =
                     ack;
             if (packet.payload.length != 0) {
@@ -753,6 +835,7 @@ final class Ipv6TcpStream
                 return;
             }
             if (packet.hasFlag(Ipv6TcpPacketCodec.FLAG_SYN)) {
+                boolean emittedFastOpenPayload = false;
                 if (activeFastOpenPayload.length != 0
                         && ack != fullAckTarget) {
                     int offset =
@@ -773,29 +856,40 @@ final class Ipv6TcpStream
                                         new byte[0],
                                         remainingPayload,
                                         sendNext));
+                        emittedFastOpenPayload = true;
                     } finally {
                             Ipv6TcpSegmentBuffer.wipe(
                                     remainingPayload);
                     }
-                } else if (deferredInitialPayload.length == 0) {
+                }
+                if (!emittedFastOpenPayload) {
+                    // Complete the three-way handshake with an ACK even when
+                    // the peer advertises a zero window or a deferred prelude
+                    // is queued: drainPendingSend may emit nothing under a
+                    // zero window, and skipping the ACK would deadlock.
                     outbound.add(
                             encodeAck());
                 }
-                if (deferredInitialPayload.length != 0) {
-                    segments.enqueueSend(
-                            deferredInitialPayload);
+                if (flushDeferredInitialPayload()) {
                     drainPendingSend(outbound);
-                    Ipv6TcpSegmentBuffer.wipe(
-                            deferredInitialPayload);
-                    deferredInitialPayload =
-                            new byte[0];
                 }
-            } else if (packet.payload.length != 0) {
-                outbound.add(encodeAck());
+            } else {
+                // ACK-only establishment (no SYN) must still deliver a queued
+                // deferred prelude and acknowledge any piggybacked payload.
+                if (flushDeferredInitialPayload()) {
+                    drainPendingSend(outbound);
+                }
+                if (packet.payload.length != 0) {
+                    outbound.add(encodeAck());
+                }
             }
             Ipv6TcpSegmentBuffer.wipe(
                     activeFastOpenPayload);
             activeFastOpenPayload =
+                    new byte[0];
+            Ipv6TcpSegmentBuffer.wipe(
+                    deferredInitialPayload);
+            deferredInitialPayload =
                     new byte[0];
             return;
         }
@@ -807,6 +901,7 @@ final class Ipv6TcpStream
         }
 
         state = State.SYN_RECEIVED;
+        resetHandshakeRetransmit();
         replacePendingFastOpenPayload(
                 packet.payload);
         clearOutstanding();
@@ -854,18 +949,22 @@ final class Ipv6TcpStream
             }
             if (!ack) {
                 outbound.addAll(
-                        retransmitOutstanding());
+                        retransmitHandshakeRetained());
                 return;
             }
             acceptAcknowledgement(
                     packet.acknowledgement,
                     true);
             state = State.ESTABLISHED;
+            resetHandshakeRetransmit();
             if (pendingFastOpenPayload.length != 0) {
                 delivered.add(
                         pendingFastOpenPayload.clone());
                 replacePendingFastOpenPayload(
                         new byte[0]);
+            }
+            if (flushDeferredInitialPayload()) {
+                drainPendingSend(outbound);
             }
             outbound.add(
                     encodeAck());
@@ -884,11 +983,15 @@ final class Ipv6TcpStream
                 packet.acknowledgement,
                 true);
         state = State.ESTABLISHED;
+        resetHandshakeRetransmit();
         if (pendingFastOpenPayload.length != 0) {
             delivered.add(
                     pendingFastOpenPayload.clone());
             replacePendingFastOpenPayload(
                     new byte[0]);
+        }
+        if (flushDeferredInitialPayload()) {
+            drainPendingSend(outbound);
         }
         if (packet.payload.length != 0) {
             delivered.add(
@@ -1158,6 +1261,7 @@ final class Ipv6TcpStream
                 deferredInitialPayload);
         deferredInitialPayload =
                 new byte[0];
+        resetHandshakeRetransmit();
     }
 
     static final class PassiveOpen

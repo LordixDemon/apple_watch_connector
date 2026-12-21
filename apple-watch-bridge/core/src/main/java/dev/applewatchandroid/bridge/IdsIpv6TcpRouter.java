@@ -606,6 +606,7 @@ final class IdsIpv6TcpRouter
     synchronized void observeRetransmitTimers(long nowMs) {
         if (closed) return;
         for (Endpoint endpoint : byId.values()) {
+            endpoint.stream.observeHandshakeRetransmit(nowMs);
             endpoint.retransmitTimer.observe(
                     nowMs,
                     endpoint.stream.unacknowledgedSendBytes(),
@@ -619,6 +620,59 @@ final class IdsIpv6TcpRouter
         for (Endpoint endpoint : byId.values()) {
             endpoint.retransmitTimer.reset();
         }
+    }
+
+    /** Arms the bounded handshake retransmission timers (SYN_SENT/SYN_RECEIVED). */
+    synchronized void observeHandshakeRetransmitTimers(long nowMs) {
+        if (closed) return;
+        for (Endpoint endpoint : byId.values()) {
+            endpoint.stream.observeHandshakeRetransmit(nowMs);
+        }
+    }
+
+    synchronized boolean hasHandshakeInProgress() {
+        if (closed) {
+            return false;
+        }
+        for (Endpoint endpoint : byId.values()) {
+            if (endpoint.stream.handshakeInProgress()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Retransmits handshake SYNs whose bounded RTO has expired. Separate from
+     * payload retransmission so modern watchOS setup pacing is not affected by
+     * a fresh connector and retries stay capped per stream.
+     */
+    synchronized List<PacketBatch> retransmitDueHandshake(long nowMs) {
+        if (closed) {
+            return List.of();
+        }
+        List<PacketBatch> batches = new ArrayList<>();
+        int emitted = 0;
+        for (Endpoint endpoint : byId.values()) {
+            if (emitted >= Ipv6TcpStream.MAX_RETRANSMIT_PER_PASS) {
+                break;
+            }
+            if (!endpoint.stream.handshakeInProgress()) {
+                continue;
+            }
+            List<byte[]> packets = endpoint.stream.handshakeRetransmit(nowMs);
+            try {
+                if (!packets.isEmpty()) {
+                    batches.add(new PacketBatch(
+                            endpoint.key.dataClass,
+                            List.of(packets.get(0))));
+                    emitted++;
+                }
+            } finally {
+                for (byte[] packet : packets) wipe(packet);
+            }
+        }
+        return batches;
     }
 
     /**

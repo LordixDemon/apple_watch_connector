@@ -80,6 +80,7 @@ final class NormalLinkIpTransport {
             OrdinaryClassDSession session,
             L2capErtmSession transport,
             byte[] clearIpv6Packet) {
+        java.util.function.Consumer<String> logger = NormalLinkPipeSession.diagnosticLogger;
         requireOutboundAddresses(
                 dataClass,
                 clearIpv6Packet);
@@ -107,9 +108,9 @@ final class NormalLinkIpTransport {
             protectedPacket =
                     session.encryptIpv6Transport(
                             clearForEsp);
-            if (NormalLinkPipeSession.diagnosticLogger != null) {
+            if (logger != null) {
                 long espSequence = readEspSequence(protectedPacket);
-                NormalLinkPipeSession.diagnosticLogger.accept(
+                logger.accept(
                         "NORMAL ESP TX: class="
                                 + dataClass
                                 + " dscp="
@@ -131,8 +132,8 @@ final class NormalLinkIpTransport {
             if (forceUncompressedIpv6) {
                 relay = NetworkRelayPacketCodec.encodeUncompressedIp(
                         protectedPacket);
-                if (NormalLinkPipeSession.diagnosticLogger != null) {
-                    NormalLinkPipeSession.diagnosticLogger.accept(
+                if (logger != null) {
+                    logger.accept(
                             "NORMAL RELAY: legacy uncompressed IPv6");
                 }
             } else if (classDAddressesOnClassC) {
@@ -142,8 +143,8 @@ final class NormalLinkIpTransport {
                 // stored quartet intact.
                 relay = NetworkRelayPacketCodec.encodeUncompressedIp(
                         protectedPacket);
-                if (NormalLinkPipeSession.diagnosticLogger != null) {
-                    NormalLinkPipeSession.diagnosticLogger.accept(
+                if (logger != null) {
+                    logger.accept(
                             "NORMAL RELAY: stored quartet on Class-C SA as type 2");
                 }
             } else if (isLinkLocalOrMulticast(clearForEsp)) {
@@ -151,8 +152,8 @@ final class NormalLinkIpTransport {
                 // Neighbor Advertisement destined to the Watch link-local.
                 relay = NetworkRelayPacketCodec.encodeUncompressedIp(
                         protectedPacket);
-                if (NormalLinkPipeSession.diagnosticLogger != null) {
-                    NormalLinkPipeSession.diagnosticLogger.accept(
+                if (logger != null) {
+                    logger.accept(
                             "NORMAL RELAY: link-local/multicast as type 2");
                 }
             } else {
@@ -181,6 +182,7 @@ final class NormalLinkIpTransport {
             L2capErtmSession transport,
             NormalLinkPipeSession.Phase phase,
             boolean ordinaryContinuationStarted) {
+        java.util.function.Consumer<String> logger = NormalLinkPipeSession.diagnosticLogger;
         byte[] packet =
                 frame.ipPacket;
         if (packet == null
@@ -222,11 +224,11 @@ final class NormalLinkIpTransport {
         byte[] clear =
                 session.decryptIpv6Transport(
                         packet);
-        if (NormalLinkPipeSession.diagnosticLogger != null
+        if (logger != null
                 && clear != null
                 && clear.length >= 40) {
             long inboundSequence = readEspSequence(packet);
-            NormalLinkPipeSession.diagnosticLogger.accept(
+            logger.accept(
                     "NORMAL ESP RX: class="
                             + dataClass
                             + " dscp="
@@ -248,8 +250,8 @@ final class NormalLinkIpTransport {
                     : 0L;
             int espClass = (int) (espSequence >>> 30);
             lastInboundEspTrafficClass = espClass;
-            if (NormalLinkPipeSession.diagnosticLogger != null) {
-                NormalLinkPipeSession.diagnosticLogger.accept(
+            if (logger != null) {
+                logger.accept(
                         "TCP CHECKSUM: "
                                 + Ipv6TcpPacketCodec.checksumFacts(clear)
                                 + " espClass="
@@ -287,7 +289,6 @@ final class NormalLinkIpTransport {
             System.arraycopy(expectedRemote, 0, clear, 8, 16);
             System.arraycopy(expectedLocal, 0, clear, 24, 16);
         }
-        java.util.function.Consumer<String> logger = NormalLinkPipeSession.diagnosticLogger;
         if (logger != null) {
             logger.accept(String.format(
                     java.util.Locale.US,
@@ -363,6 +364,7 @@ final class NormalLinkIpTransport {
     boolean validateAuthoritativeAddresses(
             OrdinaryClassDSession classD,
             int relayDecoderBufferedLength) {
+        java.util.function.Consumer<String> logger = NormalLinkPipeSession.diagnosticLogger;
         if (addressesValidated) {
             return false;
         }
@@ -410,8 +412,8 @@ final class NormalLinkIpTransport {
             boolean projectionChanged =
                     !Arrays.equals(localClassD, learnedLocalD)
                             || !Arrays.equals(remoteClassD, learnedRemoteD);
-            if (projectionChanged && NormalLinkPipeSession.diagnosticLogger != null) {
-                NormalLinkPipeSession.diagnosticLogger.accept(
+            if (projectionChanged && logger != null) {
+                logger.accept(
                         "NORMAL IKE: Watch responder quartet replaced "
                                 + "the provisional address projection.");
             }
