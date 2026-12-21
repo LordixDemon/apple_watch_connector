@@ -1262,6 +1262,12 @@ final class OrdinaryClassDSession implements AutoCloseable {
             // Standard empty DPD / empty INFORMATIONAL: nothing to record.
         } else if (responseResult.requestKind
                 == OrdinaryIkeInformational
+                .PostConnectRequestKind.IKE_DELETE) {
+            logLinkDirector(
+                    "IKE DELETE RX: authenticated " + dataClass
+                            + " Child SA deletion acknowledged; active SA retained.");
+        } else if (responseResult.requestKind
+                == OrdinaryIkeInformational
                 .PostConnectRequestKind.CLASS_C_UNLOCK) {
             remoteClassCUnlocked =
                     responseResult.peerClassCUnlocked;

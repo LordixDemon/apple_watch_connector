@@ -480,6 +480,29 @@ final class OrdinaryIkeInformational {
                             false,
                             null);
                 }
+                if (decrypted.protectedPayloadFlags == 0
+                        && decrypted.firstInnerPayload
+                        == IkeV2Codec.PAYLOAD_DELETE) {
+                    // watchOS 8 deletes the superseded Child SA with a
+                    // post-connect INFORMATIONAL carrying a DELETE payload
+                    // after the replacement IKE_AUTH. AEAD authenticated the
+                    // peer; validate the payload shape and acknowledge with
+                    // an empty response.
+                    validateDeletePayloadChain(
+                            decrypted.plaintext);
+                    byte[] empty = buildEmptyPostConnectResponse(
+                            random,
+                            keys,
+                            localIsInitiatorFor(localRole),
+                            messageId);
+                    wipe(decrypted.plaintext);
+                    return new PostConnectResponse(
+                            empty,
+                            messageId,
+                            PostConnectRequestKind.IKE_DELETE,
+                            false,
+                            null);
+                }
                 // Live watchOS 8 (19U512) sent a post-connect INFORMATIONAL on
                 // Class D whose SK framing does not fit the strict request shape
                 // (values logged below). AEAD already authenticated the peer, and
@@ -1100,6 +1123,63 @@ final class OrdinaryIkeInformational {
         }
     }
 
+    /**
+     * Validates a chain of RFC 7296 DELETE payloads (first payload type 42)
+     * carried in an authenticated post-connect INFORMATIONAL request.
+     */
+    private static void validateDeletePayloadChain(
+            byte[] plaintext) {
+        if (plaintext == null || plaintext.length == 0) {
+            throw new IllegalArgumentException(
+                    "Post-connect DELETE payload is empty");
+        }
+        int type = IkeV2Codec.PAYLOAD_DELETE;
+        int offset = 0;
+        while (type != IkeV2Codec.PAYLOAD_NONE) {
+            if (type != IkeV2Codec.PAYLOAD_DELETE
+                    || offset + 8 > plaintext.length) {
+                throw new IllegalArgumentException(
+                        "Post-connect DELETE payload chain is invalid");
+            }
+            int next = plaintext[offset] & 0xff;
+            int flags = plaintext[offset + 1] & 0xff;
+            int length = be16(plaintext, offset + 2);
+            if (flags != 0
+                    || length < 8
+                    || offset + length > plaintext.length) {
+                throw new IllegalArgumentException(
+                        "Post-connect DELETE payload is invalid");
+            }
+            int protocolId = plaintext[offset + 4] & 0xff;
+            int spiSize = plaintext[offset + 5] & 0xff;
+            int spiCount = be16(plaintext, offset + 6);
+            if (protocolId == 1) {
+                if (spiSize != 0 || spiCount != 0) {
+                    throw new IllegalArgumentException(
+                            "Post-connect IKE DELETE payload carries SPIs");
+                }
+            } else if (protocolId == 2 || protocolId == 3) {
+                if (spiSize != 4 || spiCount < 1) {
+                    throw new IllegalArgumentException(
+                            "Post-connect Child SA DELETE payload is invalid");
+                }
+            } else {
+                throw new IllegalArgumentException(
+                        "Post-connect DELETE payload protocol is invalid");
+            }
+            if (length != 8 + spiSize * spiCount) {
+                throw new IllegalArgumentException(
+                        "Post-connect DELETE payload body is invalid");
+            }
+            offset += length;
+            type = next;
+        }
+        if (offset != plaintext.length) {
+            throw new IllegalArgumentException(
+                    "Post-connect DELETE payload has trailing bytes");
+        }
+    }
+
     private static List<NotifyData> parseNotifyChain(
             byte[] plaintext) {
         return parseNotifyChain(IkeV2Codec.PAYLOAD_NOTIFY, plaintext);
@@ -1403,7 +1483,8 @@ final class OrdinaryIkeInformational {
     enum PostConnectRequestKind {
         CLASS_C_UNLOCK,
         LINK_DIRECTOR,
-        EMPTY_INFORMATIONAL
+        EMPTY_INFORMATIONAL,
+        IKE_DELETE
     }
 
     private static final class PostConnectRequest {

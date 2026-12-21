@@ -25,6 +25,7 @@ final class IkeV2Codec {
     static final int PAYLOAD_KE = 34;
     static final int PAYLOAD_NONCE = 40;
     static final int PAYLOAD_NOTIFY = 41;
+    static final int PAYLOAD_DELETE = 42;
 
     static final int EXCHANGE_IKE_SA_INIT = 34;
     static final int IKE_FLAG_INITIATOR = 0x08;
