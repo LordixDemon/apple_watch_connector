@@ -750,6 +750,7 @@ public final class PairingSessionRecord {
         next.idsDeviceInfoExchanged =
                 (idsDeviceInfoExchanged && targetState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue())
                         || hasPeerKeys;
+        next.remoteClassA70 = PairingSessionRecordCodec.cloneOrNull(remoteClassA70);
         next.validate();
         return next;
     }
@@ -1222,8 +1223,6 @@ public final class PairingSessionRecord {
     boolean hasExchangedIdsDeviceInfo() { requireLive(); return idsDeviceInfoExchanged; }
 
     byte[] peerSpsMetadata() { requireLive(); return PairingSessionRecordCodec.cloneOrNull(peerSpsMetadata); }
-
-    byte[] remoteClassA() { requireLive(); return PairingSessionRecordCodec.cloneOrNull(remoteClassA70); }
 
     PairingSessionRecord withPeerSpsMetadata(byte[] encoded) {
         requireLive();

@@ -254,7 +254,7 @@ public final class NetworkRelayPacketAndMaterialTest {
     @Test
         public void legacy336BytePrivateSnapshotStillRestores() {
             AppleNetworkRelayPairingMaterial original =
-                    AppleNetworkRelayPairingMaterial.generate(
+                    AppleNetworkRelayPairingMaterial.generateWithClassA(
                             new SecureRandom());
             byte[] full = original.privateSnapshot();
             try {
@@ -263,8 +263,9 @@ public final class NetworkRelayPacketAndMaterialTest {
                 byte[] legacy = Arrays.copyOf(
                         full,
                         AppleNetworkRelayPairingMaterial
-                                .LEGACY_PRIVATE_SNAPSHOT_LENGTH);
+                                .PRIVATE_SNAPSHOT_LENGTH);
                 assertEquals(336, legacy.length);
+                assertEquals(464, full.length);
                 AppleNetworkRelayPairingMaterial restored =
                         AppleNetworkRelayPairingMaterial
                                 .restorePrivateSnapshot(legacy);

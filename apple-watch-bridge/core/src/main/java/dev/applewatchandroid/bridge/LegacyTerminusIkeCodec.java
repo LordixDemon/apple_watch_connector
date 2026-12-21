@@ -312,8 +312,9 @@ final class LegacyTerminusIkeCodec {
 
         IkeV2SessionCrypto.IkeSaKeys toIkeSaKeys() {
             requireOpen();
-            if (suite.encrId != ENCR_AES_GCM_16
-                    && suite.encrId != ENCR_CHACHA20_POLY1305) {
+            // The protected-packet crypto only implements 256-bit AEAD
+            // (AES-256-GCM-16 or ChaCha20-Poly1305).
+            if (!suite.aead || suite.encrKeyBytes != 32) {
                 throw new IllegalArgumentException(
                         "Unsupported IKE encryption suite: " + suite.encrId);
             }

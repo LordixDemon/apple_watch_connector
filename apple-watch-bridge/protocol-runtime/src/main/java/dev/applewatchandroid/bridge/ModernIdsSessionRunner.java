@@ -1203,8 +1203,7 @@ final class ModernIdsSessionRunner {
             handshake.close();
             return;
         }
-        log("[TCP TX RETRANSMIT] handshake streams="
-                + activeIdsBridge.tcpUnacknowledgedSendSummary());
+        log("[TCP TX RETRANSMIT] handshake retransmit");
         processModernIdsOutput(handshake, remoteCid, "NORMAL IDS TCP HANDSHAKE RETRANSMIT");
         flushPendingIdsFrames(remoteCid);
     }

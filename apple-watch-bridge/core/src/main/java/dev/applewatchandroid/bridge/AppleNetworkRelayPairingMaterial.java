@@ -29,17 +29,14 @@ final class AppleNetworkRelayPairingMaterial {
     static final int RAW_KEY_LENGTH = 32;
     static final int IDENTITY_PAYLOAD_LENGTH = 48;
     static final int MODERN_PUBLIC_KEYS_PAYLOAD_LENGTH = 70;
-    /**
-     * Pre-Class-A snapshot layout: identity + Class D + Class C only.
-     * Persisted by earlier builds and must remain readable on upgrade.
-     */
-    static final int LEGACY_PRIVATE_SNAPSHOT_LENGTH =
+    static final int PRIVATE_SNAPSHOT_LENGTH =
             16
                     + RAW_KEY_LENGTH * 2
                     + RAW_KEY_LENGTH * 4
                     + RAW_KEY_LENGTH * 4;
-    static final int PRIVATE_SNAPSHOT_LENGTH =
-            LEGACY_PRIVATE_SNAPSHOT_LENGTH
+    /** Legacy Strategy 3 layout: identity + Class D + Class C + Class A. */
+    static final int CLASS_A_SNAPSHOT_LENGTH =
+            PRIVATE_SNAPSHOT_LENGTH
                     + RAW_KEY_LENGTH * 4;
 
     private static final int NRTLV_PUBLIC_ED25519 = 1;
@@ -72,6 +69,23 @@ final class AppleNetworkRelayPairingMaterial {
 
     static AppleNetworkRelayPairingMaterial generate(
             SecureRandom random) {
+        return generate(random, false);
+    }
+
+    /**
+     * Legacy Strategy 3 variant: also generates Class-A identity material so
+     * the Watch's Class-A IKE_AUTH can be answered. Modern Network Relay
+     * pairing uses {@link #generate(SecureRandom)} and keeps the shorter
+     * snapshot, so this addition stays local to the legacy path.
+     */
+    static AppleNetworkRelayPairingMaterial generateWithClassA(
+            SecureRandom random) {
+        return generate(random, true);
+    }
+
+    private static AppleNetworkRelayPairingMaterial generate(
+            SecureRandom random,
+            boolean withClassA) {
         if (random == null) {
             throw new IllegalArgumentException(
                     "SecureRandom is required");
@@ -83,8 +97,9 @@ final class AppleNetworkRelayPairingMaterial {
                 DataClassMaterial.generate(random);
         DataClassMaterial classC =
                 DataClassMaterial.generate(random);
-        DataClassMaterial classA =
-                DataClassMaterial.generate(random);
+        DataClassMaterial classA = withClassA
+                ? DataClassMaterial.generate(random)
+                : null;
         try {
             return new AppleNetworkRelayPairingMaterial(
                     uuid,
@@ -103,11 +118,11 @@ final class AppleNetworkRelayPairingMaterial {
             byte[] snapshot) {
         if (snapshot == null
                 || (snapshot.length != PRIVATE_SNAPSHOT_LENGTH
-                        && snapshot.length != LEGACY_PRIVATE_SNAPSHOT_LENGTH)) {
+                        && snapshot.length != CLASS_A_SNAPSHOT_LENGTH)) {
             throw new IllegalArgumentException(
                     "NetworkRelay private snapshot has an invalid length");
         }
-        boolean hasClassA = snapshot.length == PRIVATE_SNAPSHOT_LENGTH;
+        boolean hasClassA = snapshot.length == CLASS_A_SNAPSHOT_LENGTH;
         int offset = 0;
         byte[] identityUuid =
                 slice(snapshot, offset, 16);
@@ -232,8 +247,8 @@ final class AppleNetworkRelayPairingMaterial {
     byte[] privateSnapshot() {
         requireLive();
         int length = classA == null
-                ? LEGACY_PRIVATE_SNAPSHOT_LENGTH
-                : PRIVATE_SNAPSHOT_LENGTH;
+                ? PRIVATE_SNAPSHOT_LENGTH
+                : CLASS_A_SNAPSHOT_LENGTH;
         byte[] output =
                 new byte[length];
         int offset = 0;
@@ -425,6 +440,11 @@ final class AppleNetworkRelayPairingMaterial {
                     "NetworkRelay pairing material "
                             + "has been destroyed");
         }
+    }
+
+    boolean hasClassA() {
+        requireLive();
+        return classA != null;
     }
 
     private void requireClassA() {

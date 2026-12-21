@@ -123,7 +123,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
             throw new IllegalArgumentException("Legacy S3 pipe configuration is incomplete");
         }
         this.random = random;
-        this.localMaterial = AppleNetworkRelayPairingMaterial.generate(random);
+        this.localMaterial = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
         this.addresses = AppleNetworkRelayInnerAddresses.generate(random);
         this.localPrelude = localPrelude.clone();
         if (remotePrelude != null) {
@@ -481,6 +481,14 @@ final class LegacyS3PipeSession implements AutoCloseable {
             OrdinaryClassDSession liveClassD,
             OrdinaryClassDSession liveClassC) {
         if (OrdinaryIkeAuth.isClassARequest(dec.firstInnerPayload(), dec.plaintext())) {
+            if (!localMaterial.hasClassA()) {
+                // Records persisted before Class-A existed cannot answer the
+                // optional Class-A identity SA; ignore it as the pre-patch
+                // session did and keep the routed D/C lanes alive.
+                return new StepOutcome(
+                        "ORDINARY IKE_AUTH ignoring optional ClassA session",
+                        null, null, true, classDEsp != null, classCEsp != null);
+            }
             return processClassAIdentityAuth(spiKey, session, dec);
         }
         try {

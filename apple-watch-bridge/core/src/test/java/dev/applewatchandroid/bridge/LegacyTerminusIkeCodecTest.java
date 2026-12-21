@@ -1227,7 +1227,7 @@ public final class LegacyTerminusIkeCodecTest {
         SecureRandom random = new SecureRandom();
         byte[] localPrelude = testLocalPrelude();
         byte[] watchPrelude = testWatchPrelude();
-        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generate(random);
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
         byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
         byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
         byte[] classA64 = watchMat.classAPublicKeysLegacyPayload();
@@ -3396,6 +3396,57 @@ public final class LegacyTerminusIkeCodecTest {
                 peerNoId2.destroy();
                 peerWithId2.destroy();
                 localS4.destroy();
+            }
+        } finally {
+            Arrays.fill(watchId48, (byte) 0);
+            Arrays.fill(classD64, (byte) 0);
+            Arrays.fill(classC64, (byte) 0);
+            watchMat.destroy();
+        }
+    }
+
+    @Test
+    public void legacyS3ReconnectFromPreClassASnapshotIgnoresOptionalClassA() throws Exception {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
+        byte[] watchId48 = watchMat.identityPayload();
+        byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
+        byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
+        byte[] localPrelude = testLocalPrelude();
+        byte[] watchPrelude = testWatchPrelude();
+
+        try (LegacyTerminusPskAuth.Material material = new LegacyTerminusPskAuth.Material(null, null)) {
+            // Snapshot persisted before Class-A existed (336 bytes) has no Class-A keys.
+            AppleNetworkRelayPairingMaterial localOld =
+                    AppleNetworkRelayPairingMaterial.generate(random);
+            try {
+                assertFalse(localOld.hasClassA());
+                OrdinaryIkeAuth.PeerMaterial peer = OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                        watchId48, classD64, classC64);
+                AppleNetworkRelayInnerAddresses addrs = AppleNetworkRelayInnerAddresses.generate(random);
+                OrdinaryIkeAuth.ResponderProfile profile = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                        addrs, localPrelude, "iPhone", "23G71", java.util.UUID.randomUUID().toString(),
+                        13, true, true);
+                try (LegacyS3PipeSession reconnect = LegacyS3PipeSession.forReconnect(
+                        random, localPrelude, watchPrelude, localOld, peer, addrs, profile)) {
+                    LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                            random, reconnect, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_A,
+                            null, true, new byte[]{0x51, 0x52, 0x53, 0x54}, true, null, null);
+                    try {
+                        assertNull(authOut.relayResponseFrame);
+                        assertTrue(authOut.summary,
+                                authOut.summary.contains("ignoring optional ClassA session"));
+                        assertFalse(reconnect.classDEstablished());
+                    } finally {
+                        authOut.wipeResponse();
+                    }
+                } finally {
+                    addrs.destroy();
+                    peer.destroy();
+                    profile.destroy();
+                }
+            } finally {
+                localOld.destroy();
             }
         } finally {
             Arrays.fill(watchId48, (byte) 0);

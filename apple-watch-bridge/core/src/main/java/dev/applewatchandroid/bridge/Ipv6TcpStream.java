@@ -727,11 +727,6 @@ final class Ipv6TcpStream
         return packets;
     }
 
-    int handshakeRetransmitCount() {
-        requireUsable();
-        return handshakeRetransmitCount;
-    }
-
     private void resetHandshakeRetransmit() {
         handshakeRetransmitCount = 0;
         handshakeRetransmitArmedAtMs = -1L;
