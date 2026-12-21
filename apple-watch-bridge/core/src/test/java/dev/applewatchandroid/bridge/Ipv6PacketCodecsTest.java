@@ -85,6 +85,93 @@ public final class Ipv6PacketCodecsTest {
         }
 
     @Test
+        public void probeBuildersProduceValidEchoAndNeighborSolicitation() {
+            byte[] src = new byte[]{
+                    (byte) 0xfd, 0x74, 0x65, 0x72, 0x6d, 0x6e, 0x75, 0x73,
+                    0, 0x0c, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15
+            };
+            byte[] dst = new byte[]{
+                    (byte) 0xfd, 0x74, 0x65, 0x72, 0x6d, 0x6e, 0x75, 0x73,
+                    0, 0x0c, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25
+            };
+            byte[] echo = Ipv6IcmpHandler.echoRequest(
+                    src, dst, 0x4157, 1, new byte[]{1, 2, 3, 4, 5, 6, 7, 8});
+            assertEquals(58, echo[6] & 0xff);
+            assertEquals((byte) 128, echo[40]);
+            byte[] echoReply = Ipv6IcmpHandler.handle(echo);
+            assertNotNull(echoReply);
+            assertEquals((byte) 129, echoReply[40]);
+
+            byte[] ns = Ipv6IcmpHandler.neighborSolicitation(src, dst);
+            assertEquals(255, ns[7] & 0xff);
+            assertEquals((byte) 135, ns[40]);
+            assertEquals(24, ns[5] & 0xff);
+            byte[] na = Ipv6IcmpHandler.handle(ns);
+            assertNotNull(na);
+            assertEquals((byte) 136, na[40]);
+        }
+
+    @Test
+    public void respondsToNeighborSolicitationBehindHopByHopExtensionHeader() {
+        byte[] srcIp = new byte[]{
+                (byte) 0xfe, (byte) 0x80, 0, 0, 0, 0, 0, 0,
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
+        };
+        byte[] dstIp = new byte[]{
+                (byte) 0xff, (byte) 0x02, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0x01, (byte) 0xff, 0x06, 0x07, 0x09
+        };
+        byte[] targetIp = new byte[]{
+                (byte) 0xfe, (byte) 0x80, 0, 0, 0, 0, 0, 0,
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x09
+        };
+        byte[] packet = new byte[40 + 8 + 24];
+        packet[0] = 0x60;
+        packet[5] = (byte) (8 + 24);
+        packet[6] = 0; // Hop-by-Hop Options
+        packet[7] = (byte) 255;
+        System.arraycopy(srcIp, 0, packet, 8, 16);
+        System.arraycopy(dstIp, 0, packet, 24, 16);
+        packet[40] = 58; // next header: ICMPv6
+        packet[41] = 0; // 8-byte Hop-by-Hop header
+        packet[48] = (byte) 135; // Neighbor Solicitation
+        packet[56] = (byte) 0xfe;
+        System.arraycopy(targetIp, 0, packet, 56, 16);
+
+        byte[] reply = Ipv6IcmpHandler.handle(packet);
+        assertNotNull(reply);
+        assertEquals(64, reply.length);
+        assertEquals(58, reply[6] & 0xff);
+        assertEquals((byte) 136, reply[40]);
+        assertEquals(0, reply[41]);
+    }
+
+    @Test
+    public void summarizesMldv2ReportBehindHopByHopExtensionHeader() {
+        byte[] packet = new byte[40 + 8 + 8];
+        packet[0] = 0x60;
+        packet[5] = (byte) (8 + 8);
+        packet[6] = 0; // Hop-by-Hop Options
+        packet[7] = 1;
+        packet[8] = (byte) 0xfe;
+        packet[9] = (byte) 0x80;
+        packet[24] = (byte) 0xff;
+        packet[25] = 0x02;
+        packet[40] = 58;
+        packet[41] = 0;
+        packet[48] = (byte) 143; // MLDv2 Report
+        packet[49] = 0;
+
+        String summary = Ipv6PacketSummary.describe(packet);
+        assertTrue(summary, summary.contains("nextHeader=0"));
+        assertTrue(summary, summary.contains("chain=[0:8->58]"));
+        assertTrue(summary, summary.contains("final=58"));
+        assertTrue(summary, summary.contains("icmpv6=143/0(mldReportV2)"));
+        assertTrue(summary, summary.contains("src=linkLocal"));
+        assertTrue(summary, summary.contains("dst=multicast"));
+    }
+
+    @Test
         public void unsolicitedNeighborAdvertisementUsesAllNodesAndOverride() {
             byte[] local = {
                     (byte) 0xfd, 0x74, 0x65, 0x72, 0x6d, 0x6e, 0x75, 0x73,

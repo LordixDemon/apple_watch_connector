@@ -36,19 +36,64 @@ final class Ipv6IcmpHandler {
             return null; // Not IPv6
         }
         int nextHeader = clearIpv6[6] & 0xff;
+        int payloadLength = ((clearIpv6[4] & 0xff) << 8) | (clearIpv6[5] & 0xff);
+        int end = IPV6_HEADER_LENGTH + payloadLength;
+        if (clearIpv6.length < end) {
+            return null;
+        }
+        int icmpOffset = IPV6_HEADER_LENGTH;
+        // watchOS emits link-local ICMPv6 such as MLDv2 behind a Hop-by-Hop
+        // Options header. Walk extension headers before classifying ICMPv6.
+        for (int index = 0; index < 8 && nextHeader != NEXT_HEADER_ICMPV6; index++) {
+            if (nextHeader == 0 || nextHeader == 43 || nextHeader == 60) {
+                if (icmpOffset + 2 > end) {
+                    return null;
+                }
+                int extensionNext = clearIpv6[icmpOffset] & 0xff;
+                int extensionLength = ((clearIpv6[icmpOffset + 1] & 0xff) + 1) * 8;
+                if (icmpOffset + extensionLength > end) {
+                    return null;
+                }
+                nextHeader = extensionNext;
+                icmpOffset += extensionLength;
+            } else if (nextHeader == 44) {
+                if (icmpOffset + 8 > end) {
+                    return null;
+                }
+                int fragmentOffset = (((clearIpv6[icmpOffset + 2] & 0xff) << 8)
+                        | (clearIpv6[icmpOffset + 3] & 0xff)) >>> 3;
+                if (fragmentOffset != 0) {
+                    return null;
+                }
+                nextHeader = clearIpv6[icmpOffset] & 0xff;
+                icmpOffset += 8;
+            } else if (nextHeader == 51) {
+                if (icmpOffset + 2 > end) {
+                    return null;
+                }
+                int extensionNext = clearIpv6[icmpOffset] & 0xff;
+                int extensionLength = ((clearIpv6[icmpOffset + 1] & 0xff) + 2) * 4;
+                if (icmpOffset + extensionLength > end) {
+                    return null;
+                }
+                nextHeader = extensionNext;
+                icmpOffset += extensionLength;
+            } else {
+                return null;
+            }
+        }
         if (nextHeader != NEXT_HEADER_ICMPV6) {
             return null; // Not ICMPv6
         }
-        int payloadLength = ((clearIpv6[4] & 0xff) << 8) | (clearIpv6[5] & 0xff);
-        if (clearIpv6.length < IPV6_HEADER_LENGTH + payloadLength) {
+        int icmpLength = end - icmpOffset;
+        if (icmpLength < 4) {
             return null;
         }
-
-        int icmpType = clearIpv6[IPV6_HEADER_LENGTH] & 0xff;
+        int icmpType = clearIpv6[icmpOffset] & 0xff;
         if (icmpType == ICMPV6_TYPE_NEIGHBOR_SOLICITATION) {
-            return handleNeighborSolicitation(clearIpv6, payloadLength);
+            return handleNeighborSolicitation(clearIpv6, icmpOffset, icmpLength);
         } else if (icmpType == ICMPV6_TYPE_ECHO_REQUEST) {
-            return handleEchoRequest(clearIpv6, payloadLength);
+            return handleEchoRequest(clearIpv6, icmpOffset, icmpLength);
         }
         return null;
     }
@@ -89,12 +134,77 @@ final class Ipv6IcmpHandler {
         return unsolicitedNeighborAdvertisement(localAddress, allNodes);
     }
 
-    private static byte[] handleNeighborSolicitation(byte[] clearIpv6, int payloadLength) {
-        if (payloadLength < 24) {
+    static byte[] echoRequest(
+            byte[] source,
+            byte[] destination,
+            int identifier,
+            int sequence,
+            byte[] data) {
+        if (source == null || source.length != 16
+                || destination == null || destination.length != 16) {
+            throw new IllegalArgumentException(
+                    "Echo request source and destination are required");
+        }
+        byte[] payload = new byte[8 + (data == null ? 0 : data.length)];
+        payload[0] = (byte) ICMPV6_TYPE_ECHO_REQUEST;
+        payload[4] = (byte) (identifier >>> 8);
+        payload[5] = (byte) identifier;
+        payload[6] = (byte) (sequence >>> 8);
+        payload[7] = (byte) sequence;
+        if (data != null && data.length > 0) {
+            System.arraycopy(data, 0, payload, 8, data.length);
+        }
+        int checksum = calculateIcmpv6Checksum(
+                source, destination, payload, payload.length);
+        payload[2] = (byte) (checksum >>> 8);
+        payload[3] = (byte) checksum;
+        return buildIcmpv6Packet(
+                source, destination, payload, 64);
+    }
+
+    static byte[] neighborSolicitation(
+            byte[] source,
+            byte[] target) {
+        if (source == null || source.length != 16
+                || target == null || target.length != 16) {
+            throw new IllegalArgumentException(
+                    "Neighbor solicitation source and target are required");
+        }
+        byte[] payload = new byte[24];
+        payload[0] = (byte) ICMPV6_TYPE_NEIGHBOR_SOLICITATION;
+        System.arraycopy(target, 0, payload, 8, 16);
+        int checksum = calculateIcmpv6Checksum(
+                source, target, payload, payload.length);
+        payload[2] = (byte) (checksum >>> 8);
+        payload[3] = (byte) checksum;
+        return buildIcmpv6Packet(
+                source, target, payload, 255);
+    }
+
+    private static byte[] buildIcmpv6Packet(
+            byte[] source,
+            byte[] destination,
+            byte[] payload,
+            int hopLimit) {
+        byte[] packet = new byte[IPV6_HEADER_LENGTH + payload.length];
+        packet[0] = 0x60;
+        packet[4] = (byte) (payload.length >>> 8);
+        packet[5] = (byte) payload.length;
+        packet[6] = (byte) NEXT_HEADER_ICMPV6;
+        packet[7] = (byte) hopLimit;
+        System.arraycopy(source, 0, packet, 8, 16);
+        System.arraycopy(destination, 0, packet, 24, 16);
+        System.arraycopy(payload, 0, packet, IPV6_HEADER_LENGTH, payload.length);
+        return packet;
+    }
+
+    private static byte[] handleNeighborSolicitation(
+            byte[] clearIpv6, int icmpOffset, int icmpLength) {
+        if (icmpLength < 24) {
             return null; // NS must be at least 24 bytes (4 header + 4 reserved + 16 target)
         }
         byte[] srcIp = Arrays.copyOfRange(clearIpv6, 8, 24);
-        byte[] targetIp = Arrays.copyOfRange(clearIpv6, IPV6_HEADER_LENGTH + 8, IPV6_HEADER_LENGTH + 24);
+        byte[] targetIp = Arrays.copyOfRange(clearIpv6, icmpOffset + 8, icmpOffset + 24);
 
         boolean unspecifiedSrc = true;
         for (byte b : srcIp) {
@@ -138,11 +248,13 @@ final class Ipv6IcmpHandler {
         return packet;
     }
 
-    private static byte[] handleEchoRequest(byte[] clearIpv6, int payloadLength) {
+    private static byte[] handleEchoRequest(
+            byte[] clearIpv6, int icmpOffset, int payloadLength) {
         byte[] replySrcIp = Arrays.copyOfRange(clearIpv6, 24, 40);
         byte[] replyDstIp = Arrays.copyOfRange(clearIpv6, 8, 24);
 
-        byte[] echoPayload = Arrays.copyOfRange(clearIpv6, IPV6_HEADER_LENGTH, IPV6_HEADER_LENGTH + payloadLength);
+        byte[] echoPayload = Arrays.copyOfRange(
+                clearIpv6, icmpOffset, icmpOffset + payloadLength);
         echoPayload[0] = (byte) ICMPV6_TYPE_ECHO_REPLY;
         echoPayload[2] = 0;
         echoPayload[3] = 0;

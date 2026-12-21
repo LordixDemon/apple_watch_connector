@@ -480,6 +480,98 @@ public final class Ipv6TcpStreamAndRetransmitTest {
         }
 
     @Test
+        public void activeOpenAfterHandshakeSendsPreludeOnlyAfterSynAck() {
+            byte[] prelude =
+                    sequence(
+                            0x55,
+                            96);
+            Ipv6TcpStream client =
+                    Ipv6TcpStream.active(
+                            ANDROID,
+                            WATCH,
+                            49156,
+                            61315,
+                            0x3344_5566L);
+            Ipv6TcpStream server = null;
+            Ipv6TcpStream.PassiveOpen passive = null;
+            byte[] syn = null;
+            byte[] synAck = null;
+            List<byte[]> establishedPackets = new ArrayList<>();
+            try {
+                syn =
+                        client.startActiveOpenAfterHandshake(
+                                prelude);
+                try (Ipv6TcpPacketCodec.Packet decoded =
+                             Ipv6TcpPacketCodec.decode(
+                                     syn)) {
+                    assertEquals(
+                            0,
+                            decoded.payload.length);
+                }
+                passive =
+                        Ipv6TcpStream.acceptPassive(
+                                syn,
+                                0x5566_7788L);
+                server =
+                        passive.takeStream();
+                synAck =
+                        passive.synAcknowledgement();
+                try (Ipv6TcpStream.InboundResult result =
+                             client.accept(
+                                     synAck)) {
+                    establishedPackets.addAll(
+                            result.outboundPackets());
+                    assertEquals(
+                            Ipv6TcpStream.State.ESTABLISHED,
+                            result.state);
+                    assertTrue(
+                            !result.outboundPackets().isEmpty());
+                }
+                boolean sawPrelude = false;
+                try {
+                    for (byte[] packet : establishedPackets) {
+                        try (Ipv6TcpStream.InboundResult result =
+                                     server.accept(
+                                             packet)) {
+                            for (byte[] bytes :
+                                    result.deliveredBytes()) {
+                                try {
+                                    if (Arrays.equals(
+                                            prelude,
+                                            bytes)) {
+                                        sawPrelude = true;
+                                    }
+                                } finally {
+                                    wipe(bytes);
+                                }
+                            }
+                            wipeAll(
+                                    result.deliveredBytes());
+                        }
+                    }
+                } finally {
+                    wipeAll(
+                            establishedPackets);
+                }
+                assertTrue(
+                        "prelude must arrive after the SYN-ACK",
+                        sawPrelude);
+            } finally {
+                client.close();
+                if (server != null) {
+                    server.close();
+                }
+                if (passive != null) {
+                    passive.close();
+                }
+                wipe(prelude);
+                wipe(syn);
+                wipe(synAck);
+                wipeAll(establishedPackets);
+            }
+        }
+
+    @Test
         public void simultaneousOpenConvergesWithoutChangingInitialSequences() {
             Ipv6TcpStream android =
                     Ipv6TcpStream.active(
@@ -827,7 +919,7 @@ public final class Ipv6TcpStreamAndRetransmitTest {
             try {
                 syn = client.startActiveOpen();
                 assertEquals(
-                        0L,
+                        1L,
                         client.unacknowledgedSendBytes());
                 passive =
                         Ipv6TcpStream.acceptPassive(
@@ -1386,6 +1478,68 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                     assertEquals(OrdinaryIkeAuth.DataClass.CLASS_C, due.get(0).dataClass);
                 } finally {
                     for (var batch : due) batch.close();
+                }
+            }
+        }
+
+    @Test public void unacknowledgedControlSynArmsTimerAndRetransmits() {
+            byte[] phoneD = new byte[16], watchD = new byte[16];
+            phoneD[0] = (byte) 0xfd; phoneD[15] = 1;
+            watchD[0] = (byte) 0xfd; watchD[15] = 2;
+            var random = new java.security.SecureRandom();
+            try (var phone = new IdsIpv6TcpRouter(random, phoneD, watchD, phoneD, watchD);
+                 var watch = new IdsIpv6TcpRouter(random, watchD, phoneD, watchD, phoneD)) {
+                watch.listen(OrdinaryIkeAuth.DataClass.CLASS_C, 61315);
+                try (var open = phone.openActive(
+                        OrdinaryIkeAuth.DataClass.CLASS_C, 15300, 61315, new byte[0])) {
+                    // The single SYN sits in SYN_SENT with one unacknowledged
+                    // sequence number, so the RFC-6298 timer arms immediately.
+                    assertEquals(1L, phone.unacknowledgedSendBytes());
+                    phone.observeRetransmitTimers(0L);
+                    assertTrue(phone.retransmitDueOutstanding(500L).isEmpty());
+                    var due = phone.retransmitDueOutstanding(1_000L);
+                    try {
+                        assertEquals(1, due.size());
+                        assertEquals(OrdinaryIkeAuth.DataClass.CLASS_C, due.get(0).dataClass);
+                        // Retransmission must remain repeatable until the Watch answers.
+                        var again = phone.retransmitDueOutstanding(3_000L);
+                        try {
+                            assertEquals(1, again.size());
+                        } finally {
+                            for (var batch : again) batch.close();
+                        }
+                    } finally {
+                        for (var batch : due) batch.close();
+                    }
+                }
+            }
+        }
+
+    @Test public void controlSynCountsAsUnacknowledgedUntilHandshakeCompletes() {
+            byte[] phoneD = new byte[16], watchD = new byte[16];
+            phoneD[0] = (byte) 0xfd; phoneD[15] = 1;
+            watchD[0] = (byte) 0xfd; watchD[15] = 2;
+            var random = new java.security.SecureRandom();
+            try (var phone = new IdsIpv6TcpRouter(random, phoneD, watchD, phoneD, watchD);
+                 var watch = new IdsIpv6TcpRouter(random, watchD, phoneD, watchD, phoneD)) {
+                watch.listen(OrdinaryIkeAuth.DataClass.CLASS_C, 61315);
+                long connectionId;
+                byte[] syn = null;
+                try (var open = phone.openActive(
+                        OrdinaryIkeAuth.DataClass.CLASS_C, 15301, 61315, new byte[0])) {
+                    connectionId = open.connectionId;
+                    syn = open.packet();
+                }
+                try {
+                    assertEquals(1L, phone.unacknowledgedSendBytes());
+                    try (var atWatch = watch.accept(OrdinaryIkeAuth.DataClass.CLASS_C, syn);
+                         var atPhone = phone.accept(OrdinaryIkeAuth.DataClass.CLASS_C, atWatch.outboundPackets().get(0));
+                         var finalAtWatch = watch.accept(OrdinaryIkeAuth.DataClass.CLASS_C, atPhone.outboundPackets().get(0))) {
+                        // The completed three-way handshake retires the SYN cost.
+                        assertEquals(0L, phone.unacknowledgedSendBytes());
+                    }
+                } finally {
+                    java.util.Arrays.fill(syn, (byte) 0);
                 }
             }
         }

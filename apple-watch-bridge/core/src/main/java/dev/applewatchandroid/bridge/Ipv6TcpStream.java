@@ -22,7 +22,8 @@ import java.util.List;
  * open, TCP Fast Open payload on SYN, cumulative acknowledgements,
  * duplicate/future-segment acknowledgement, segmentation, exact
  * retransmission retention, FIN, and RST. The same state machine is used for
- * Class-D control and class-selected C/D local-delivery routes.</p>
+ * The configured IDS control route and class-selected C/D local-delivery
+ * routes.</p>
  */
 final class Ipv6TcpStream
         implements AutoCloseable {
@@ -73,6 +74,8 @@ final class Ipv6TcpStream
     private byte[] pendingFastOpenPayload =
             new byte[0];
     private byte[] activeFastOpenPayload =
+            new byte[0];
+    private byte[] deferredInitialPayload =
             new byte[0];
     private boolean started;
     private boolean closed;
@@ -387,6 +390,49 @@ final class Ipv6TcpStream
         }
     }
 
+    /**
+     * Starts an active open and sends the initial application record only
+     * after the peer completes the ordinary three-way handshake. Older
+     * watchOS IDS service connectors ignore the NWSC record when it is
+     * carried in a TCP Fast Open SYN.
+     */
+    byte[] startActiveOpenAfterHandshake(
+            byte[] initialPayload) {
+        requireUsable();
+        if (started || state != State.CLOSED) {
+            throw new IllegalStateException(
+                    "TCP active open has already started");
+        }
+        if (initialPayload == null
+                || initialPayload.length == 0
+                || initialPayload.length > SAFE_COMPANION_LINK_MSS) {
+            throw new IllegalArgumentException(
+                    "Deferred TCP prelude is absent/too large");
+        }
+        started = true;
+        state = State.SYN_SENT;
+        deferredInitialPayload = initialPayload.clone();
+        sendNext =
+                Ipv6TcpSegmentBuffer.add32(
+                        initialSendSequence,
+                        1L);
+        byte[] options =
+                Ipv6TcpPacketCodec.encodeActiveSynOptions(
+                        SAFE_COMPANION_LINK_MSS);
+        try {
+            return encodeAndRetain(
+                    initialSendSequence,
+                    0,
+                    Ipv6TcpPacketCodec.FLAG_SYN,
+                    options,
+                    new byte[0],
+                    sendNext);
+        } finally {
+            Ipv6TcpSegmentBuffer.wipe(
+                    options);
+        }
+    }
+
     InboundResult accept(
             byte[] incomingIpv6) {
         requireUsable();
@@ -598,10 +644,17 @@ final class Ipv6TcpStream
 
     /**
      * Established-stream bytes awaiting delivery, including queued window-limited bytes.
-     * SYN-only states return 0 so Check is not held on a fresh connector.
+     * Handshake states count the SYN's one sequence number: an unacknowledged SYN must
+     * arm the retransmission timers. Live watchOS 8 (19U512) lost the single bootstrap
+     * control SYN because it raced the Watch's packet nexus before LinkDirector, and
+     * {@code una == 0} kept both the setup 1 s pass and the operational RFC-6298 timer
+     * from ever resending it.
      */
     long unacknowledgedSendBytes() {
         requireUsable();
+        if (state == State.SYN_SENT || state == State.SYN_RECEIVED) {
+            return 1L;
+        }
         if (state != State.ESTABLISHED
                 && state != State.FIN_WAIT_1
                 && state != State.FIN_WAIT_2
@@ -693,14 +746,15 @@ final class Ipv6TcpStream
                         activeFastOpenPayload);
                 activeFastOpenPayload =
                         new byte[0];
+                Ipv6TcpSegmentBuffer.wipe(
+                        deferredInitialPayload);
+                deferredInitialPayload =
+                        new byte[0];
                 return;
             }
             if (packet.hasFlag(Ipv6TcpPacketCodec.FLAG_SYN)) {
-                if (ack == fullAckTarget
-                        || activeFastOpenPayload.length == 0) {
-                    outbound.add(
-                            encodeAck());
-                } else {
+                if (activeFastOpenPayload.length != 0
+                        && ack != fullAckTarget) {
                     int offset =
                             (int) Ipv6TcpSegmentBuffer.distance32(
                                     synAckTarget,
@@ -720,9 +774,21 @@ final class Ipv6TcpStream
                                         remainingPayload,
                                         sendNext));
                     } finally {
-                        Ipv6TcpSegmentBuffer.wipe(
-                                remainingPayload);
+                            Ipv6TcpSegmentBuffer.wipe(
+                                    remainingPayload);
                     }
+                } else if (deferredInitialPayload.length == 0) {
+                    outbound.add(
+                            encodeAck());
+                }
+                if (deferredInitialPayload.length != 0) {
+                    segments.enqueueSend(
+                            deferredInitialPayload);
+                    drainPendingSend(outbound);
+                    Ipv6TcpSegmentBuffer.wipe(
+                            deferredInitialPayload);
+                    deferredInitialPayload =
+                            new byte[0];
                 }
             } else if (packet.payload.length != 0) {
                 outbound.add(encodeAck());
@@ -1087,6 +1153,10 @@ final class Ipv6TcpStream
         Ipv6TcpSegmentBuffer.wipe(
                 activeFastOpenPayload);
         activeFastOpenPayload =
+                new byte[0];
+        Ipv6TcpSegmentBuffer.wipe(
+                deferredInitialPayload);
+        deferredInitialPayload =
                 new byte[0];
     }
 
