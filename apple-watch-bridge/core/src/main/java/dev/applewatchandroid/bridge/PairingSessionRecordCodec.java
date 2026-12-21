@@ -264,7 +264,7 @@ final class PairingSessionRecordCodec {
                 byte[] classA = fields.get(PairingSessionRecord.FIELD_REMOTE_CLASS_A);
                 if (classA != null) {
                     requireModernPublicKeys("remote Class A", classA);
-                    decoded.remoteClassA70 = classA.clone();
+                    decoded.remoteClassA = classA.clone();
                 }
                 byte[] maximum = fields.get(PairingSessionRecord.FIELD_OBSERVED_PEER_MAXIMUM);
                 if (maximum != null) {
@@ -475,7 +475,7 @@ final class PairingSessionRecordCodec {
             }
         }
         addOptional(fields, PairingSessionRecord.FIELD_STRATEGY_EXTENSION, record.strategyExtension);
-        addOptional(fields, PairingSessionRecord.FIELD_REMOTE_CLASS_A, record.remoteClassA70);
+        addOptional(fields, PairingSessionRecord.FIELD_REMOTE_CLASS_A, record.remoteClassA);
         return fields;
     }
 
@@ -557,6 +557,9 @@ final class PairingSessionRecordCodec {
                             + "must not be persisted");
         }
 
+        if (record.remoteClassA != null) {
+            requireModernPublicKeys("remote Class A", record.remoteClassA);
+        }
         if (legacyStrategy) {
             if (record.state.wireValue() < PairingSessionRecord.DurableState.SMP_BONDED_RAW.wireValue()
                     || record.bluetoothBond == null) {
@@ -564,9 +567,6 @@ final class PairingSessionRecordCodec {
                         "Legacy pairing session requires a persisted Bluetooth bond");
             }
             BluetoothBondSecretRecord.validateSerialized(record.bluetoothBond);
-            if (record.remoteClassA70 != null) {
-                requireModernPublicKeys("remote Class A", record.remoteClassA70);
-            }
             return;
         }
 

@@ -63,7 +63,7 @@ final class ModernIdsSessionRunner {
     int observedLegacySaGeneration;
     long legacyLinkDirectorAckAtMs = -1L;
     boolean legacyDeferredControlGraceLogged;
-    static final long LEGACY_DEFERRED_CONTROL_CLASS_A_GRACE_MS = 15_000L;
+    private static final long LEGACY_DEFERRED_CONTROL_CLASS_A_GRACE_MS = 15_000L;
     boolean pairedKeyProbesStarted;
     int idsControlSilenceBounces;
     boolean idsControlRejectedByPolicy;

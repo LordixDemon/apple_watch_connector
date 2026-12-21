@@ -367,7 +367,7 @@ final class OrdinaryIkeInformational {
                     initiator ? keys.skEi : keys.skEr,
                     initiator ? IkeV2Codec.IKE_FLAG_INITIATOR : 0,
                     IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, messageId,
-                    plaintext, 42, MAXIMUM_PACKET_SIZE, keys.isChaCha20Poly1305());
+                    plaintext, IkeV2Codec.PAYLOAD_DELETE, MAXIMUM_PACKET_SIZE, keys.isChaCha20Poly1305());
             if (packets.size() != 1) throw new IllegalStateException("IKE Delete fragmented");
             return packets.get(0).clone();
         } finally {

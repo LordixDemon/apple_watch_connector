@@ -173,7 +173,7 @@ public final class PairingSessionRecord {
     boolean idsDeviceInfoExchanged;
     byte[] peerSpsMetadata;
     /** Optional modern-format peer Class-A public keys (70-byte layout). */
-    byte[] remoteClassA70;
+    byte[] remoteClassA;
     Integer observedPeerMaximum;
     String observedPeerBuild;
     PairingStrategyId pairingStrategy = PairingStrategyId.NETWORK_RELAY_S4;
@@ -659,7 +659,7 @@ public final class PairingSessionRecord {
                     idsLinkKind,
                     strategyExtension);
             if (updatedRemoteClassA != null) {
-                next.remoteClassA70 = updatedRemoteClassA.clone();
+                next.remoteClassA = updatedRemoteClassA.clone();
                 next.validate();
             }
             return next;
@@ -750,7 +750,7 @@ public final class PairingSessionRecord {
         next.idsDeviceInfoExchanged =
                 (idsDeviceInfoExchanged && targetState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue())
                         || hasPeerKeys;
-        next.remoteClassA70 = PairingSessionRecordCodec.cloneOrNull(remoteClassA70);
+        next.remoteClassA = PairingSessionRecordCodec.cloneOrNull(remoteClassA);
         next.validate();
         return next;
     }
@@ -1427,16 +1427,16 @@ public final class PairingSessionRecord {
                             null,
                             remoteClassD,
                             remoteClassC,
-                            remoteClassA70);
+                            remoteClassA);
         }
         if (pairingStrategy == PairingStrategyId.DIRECT_IPSEC_S3
-                && remoteClassA70 != null) {
+                && remoteClassA != null) {
             return OrdinaryIkeAuth.PeerMaterial
                     .fromPairingPayloads(
                             remoteIdentity,
                             remoteClassD,
                             remoteClassC,
-                            remoteClassA70);
+                            remoteClassA);
         }
         return OrdinaryIkeAuth.PeerMaterial
                 .fromPairingPayloads(
@@ -1483,7 +1483,7 @@ public final class PairingSessionRecord {
         PairingSessionRecordCodec.wipe(initiatorClassCAddress);
         PairingSessionRecordCodec.wipe(responderClassCAddress);
         PairingSessionRecordCodec.wipe(peerSpsMetadata);
-        PairingSessionRecordCodec.wipe(remoteClassA70);
+        PairingSessionRecordCodec.wipe(remoteClassA);
         PairingSessionRecordCodec.wipe(smpRand);
         PairingSessionRecordCodec.wipe(strategyExtension);
         destroyed = true;
@@ -1580,7 +1580,7 @@ public final class PairingSessionRecord {
         copied.idsDeviceInfoExchanged = idsDeviceInfoExchanged
                 && newState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue();
         copied.peerSpsMetadata = PairingSessionRecordCodec.cloneOrNull(peerSpsMetadata);
-        copied.remoteClassA70 = PairingSessionRecordCodec.cloneOrNull(remoteClassA70);
+        copied.remoteClassA = PairingSessionRecordCodec.cloneOrNull(remoteClassA);
         if (newState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue()) {
             copied.observedPeerMaximum = observedPeerMaximum;
             copied.observedPeerBuild = observedPeerBuild;
