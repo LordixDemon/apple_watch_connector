@@ -30,12 +30,14 @@ import 'widgets/native_face_pickers.dart';
 class NativeFaceCreationScreen extends StatefulWidget {
   final NativeFaceTemplate template;
   final String? pair, epoch;
+  final bool returnAfterAdd;
 
   const NativeFaceCreationScreen({
     super.key,
     required this.template,
     this.pair,
     this.epoch,
+    this.returnAfterAdd = false,
   });
 
   @override
@@ -382,6 +384,10 @@ class _NativeFaceCreationScreenState extends State<NativeFaceCreationScreen> {
                 _result == NativeFaceResult.connectionChanged);
       });
       if (!applied || !_sameTarget(controller)) return;
+      if (widget.returnAfterAdd) {
+        Navigator.of(context).pop(true);
+        return;
+      }
       final collection = controller.collection;
       final face = collection.face(collection.selected ?? '');
       if (face == null) return;

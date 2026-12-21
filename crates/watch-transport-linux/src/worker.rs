@@ -8,6 +8,8 @@ use std::{
 };
 
 const MAX_LINE: usize = 512 * 1024;
+// Up to 512 KiB of face JSON, 256 KiB of catalog JSON plus escaping and metadata.
+const MAX_FACE_LINE: usize = 2 * 1024 * 1024;
 
 pub(crate) fn read_events(output: impl Read, state: Arc<Mutex<State>>, epoch: u64) {
     let mut reader = BufReader::new(output);
@@ -15,11 +17,12 @@ pub(crate) fn read_events(output: impl Read, state: Arc<Mutex<State>>, epoch: u6
         let mut bytes = Vec::new();
         let line = match reader
             .by_ref()
-            .take(MAX_LINE as u64 + 1)
+            .take(MAX_FACE_LINE as u64 + 1)
             .read_until(b'\n', &mut bytes)
         {
             Ok(0) => Err("Protocol event stream closed"),
-            Ok(_) if bytes.len() > MAX_LINE => Err("Protocol event exceeded limit"),
+            Ok(_) if bytes.len() > MAX_FACE_LINE
+                || (bytes.len() > MAX_LINE && !bytes.starts_with(b"DESKTOP_FACES_V1:")) => Err("Protocol event exceeded limit"),
             Ok(_) if bytes.last() != Some(&b'\n') => Err("Protocol event was truncated"),
             Ok(_) => std::str::from_utf8(&bytes).map_err(|_| "Protocol event is not UTF-8"),
             Err(_) => Err("Protocol event read failed"),

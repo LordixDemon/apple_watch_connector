@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import '../bridge_observation.dart';
 import '../bridge_transport.dart';
 import '../../l10n/strings.dart';
@@ -210,7 +212,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
               (desktopHealth['sleep'] as Map)['present'] == true
           ? desktopHealth['sleep'] as Map
           : null;
-      final desktopWatchSettings = _projectWatchSettingsMap(
+      final faces = ready ? snapshot['faceList'] as Map? : null;
+    final desktopWatchSettings = _projectWatchSettingsMap(
         snapshot['watchSettings'],
       );
       final flatWatchSettings = _projectFlatWatchSettings(snapshot);
@@ -318,7 +321,31 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         'pairId': pairId,
         'connected': ready,
         'softwareUpdate': snapshot['softwareUpdate'],
-        'faceCollectionEpoch': (snapshot['softwareUpdate'] as Map?)?['epoch'],
+        'faceCollectionEpoch': snapshot['faceEpoch'] ?? (snapshot['softwareUpdate'] as Map?)?['epoch'],
+        if (ready && snapshot['faceEpoch'] != null) 'faceCollectionPair': pairId,
+        if (faces != null && faces['pair'] == pairId && faces['epoch'] == snapshot['faceEpoch']) ...{
+          'faceCollectionKnown': true,
+          'faceCollectionObservedAt': faces['time'],
+          'faceCollectionComplete': faces['complete'],
+          'faceCollectionOrderKnown': faces['orderKnown'],
+          'faceCollectionSelectionKnown': faces['selectionKnown'],
+          'activeFaceId': faces['active'],
+          'faceCollectionOrder': faces['order'],
+          'faceCollectionFaces': [
+            for (final row in faces['rows'] as List)
+              <String, dynamic>{
+                'id': row['id'],
+                'bundle': row['bundle'],
+                'configurationBytes': row['configurationBytes'],
+                if (row['configuration'] is String)
+                  'configuration': utf8.encode(row['configuration'] as String),
+              },
+          ],
+          if (faces['catalog'] is String) ...{
+            'faceComplicationCatalog': utf8.encode(faces['catalog'] as String),
+            'faceComplicationCatalogComplete': faces['catalogComplete'] == true,
+          },
+        },
         if (snapshot['activationChallengeId'] != null)
           'activationChallengeId': snapshot['activationChallengeId'],
         if (snapshot['activationTitle'] != null)
@@ -473,7 +500,10 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           if (!_closed) {
             _events.add({
               'type': 'operation',
-              'data': {'requestId': requestId, 'status': status},
+              'data': {
+                'requestId': requestId, 'status': status,
+                if (entry['epoch'] is String) 'epoch': entry['epoch'],
+              },
             });
           }
         }
@@ -802,6 +832,25 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           return {'status': 'UNSUPPORTED_OPERATION'};
         }
         request = {'method': 'notificationDiagnostics'};
+      case 'refreshFaceCollection':
+      case 'setActiveFace':
+      case 'addNativeFace':
+        final archive = arguments?['archive'];
+        if (method == 'addNativeFace' &&
+            (archive is! Uint8List || archive.isEmpty || archive.length > 128 * 1024)) {
+          return {'status': 'REJECTED'};
+        }
+        if (_connection['connected'] != true ||
+            (_connection['features'] as Map?)?['faceSelection'] != true) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        request = {
+          'method': method,
+          'pairId': _connection['pairId'],
+          'epoch': _connection['faceCollectionEpoch'],
+          if (method == 'addNativeFace') 'archive': base64Encode(archive as Uint8List),
+          if (method == 'setActiveFace') 'faceId': arguments?['faceId'],
+        };
       case 'sendNotification':
         if (!_watchNotificationsAvailable) {
           return {'status': 'UNSUPPORTED_OPERATION'};

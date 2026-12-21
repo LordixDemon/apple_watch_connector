@@ -282,6 +282,86 @@ final class DesktopApplicationEventProjector {
         }
     }
 
+    // Catalog descriptors are validated by ClockFaceObservationCodec. Keep
+    // opaque intent strings intact and never include the native face archives.
+    private static void appendCatalogValue(StringBuilder out, Object value, int depth) {
+        if (depth > 32 || out.length() > NativeComplicationCatalog.MAX_BYTES)
+            throw new IllegalArgumentException("Complication catalog exceeds bounds");
+        if (value instanceof Map<?, ?> map) {
+            out.append('{');
+            boolean comma = false;
+            for (var entry : map.entrySet()) {
+                if (!(entry.getKey() instanceof String key)) throw new IllegalArgumentException();
+                if (comma) out.append(',');
+                appendJsonString(out, key);
+                out.append(':');
+                appendCatalogValue(out, entry.getValue(), depth + 1);
+                comma = true;
+            }
+            out.append('}');
+        } else if (value instanceof List<?> list) {
+            out.append('[');
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) out.append(',');
+                appendCatalogValue(out, list.get(i), depth + 1);
+            }
+            out.append(']');
+        } else if (value instanceof String text) {
+            appendJsonString(out, text);
+        } else if (value instanceof Boolean || value instanceof Number n && Double.isFinite(n.doubleValue())) {
+            out.append(value);
+        } else if (value == null) {
+            out.append("null");
+        } else {
+            throw new IllegalArgumentException("Unsupported complication metadata");
+        }
+    }
+
+    static String faceList(ClockFaceObservationCodec.Observation faces) {
+        StringBuilder out = new StringBuilder("DESKTOP_FACES_V1:{\"pair\":\"");
+        out.append(faces.pair()).append("\",\"epoch\":\"").append(faces.epoch())
+           .append("\",\"time\":").append(faces.observedAt())
+           .append(",\"complete\":").append(faces.complete())
+           .append(",\"orderKnown\":").append(faces.orderKnown())
+           .append(",\"selectionKnown\":").append(faces.selectionKnown())
+           .append(",\"active\":");
+        appendJsonString(out, faces.selected());
+        out.append(",\"order\":[");
+        for (int i = 0; i < faces.ordered().size(); i++) {
+            if (i > 0) out.append(',');
+            appendJsonString(out, faces.ordered().get(i));
+        }
+        out.append(']');
+        StringBuilder catalog = new StringBuilder();
+        try {
+            appendCatalogValue(catalog, faces.complicationCatalog(), 0);
+            String json = catalog.toString();
+            if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= NativeComplicationCatalog.MAX_BYTES) {
+                out.append(",\"catalog\":");
+                appendJsonString(out, json);
+                out.append(",\"catalogComplete\":").append(faces.complicationCatalogComplete());
+            }
+        } catch (IllegalArgumentException ignored) {
+            // A missing catalog must not hide installed faces.
+        }
+        out.append(",\"rows\":[");
+        for (int i = 0; i < faces.faces().size(); i++) {
+            var face = faces.faces().get(i);
+            if (i > 0) out.append(',');
+            out.append("{\"id\":");
+            appendJsonString(out, face.id());
+            out.append(",\"bundle\":");
+            appendJsonString(out, face.bundle());
+            out.append(",\"configurationBytes\":").append(face.configurationBytes());
+            if (face.configuration() != null) {
+                out.append(",\"configuration\":");
+                appendJsonString(out, face.configuration());
+            }
+            out.append('}');
+        }
+        return out.append("]}").toString();
+    }
+
     private static void appendJsonString(StringBuilder out, String value) {
         out.append('"');
         for (int i = 0; i < value.length(); i++) {

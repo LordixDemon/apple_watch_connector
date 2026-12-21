@@ -460,7 +460,7 @@ impl LinuxBackend {
             "capabilities":{"platform":if cfg!(target_os="windows") {"windows"} else {"linux"},"backend":if cfg!(target_os="windows") {"usb_hci_shared_protocol"} else {"hci_user_channel_shared_protocol"},
                 "adapterSelection":true,"discovery":available,"bluetoothLink":available,"fixedL2cap":available,"pairing":available,
                 "strategies":strategy_capabilities(),
-                "features":{"health":available,"softwareUpdates":available,"telemetry":available,"watchSettings":available,"watchNotifications":available},
+                "features":{"health":available,"softwareUpdates":available,"telemetry":available,"watchSettings":available,"watchNotifications":available,"faceSelection":available},
                 "operationalIds":available,"ownerConfirmation":true,"wifi":false,"pairingUnavailableReason":if available {None} else {Some(if cfg!(target_os="windows") {"WINDOWS_RAW_HCI_REQUIRED"} else {"LINUX_BACKEND_NOT_INSTALLED"})}}});
         let pair_id_for_health = state.pair_id.clone();
         let live_connected = self.child.is_some() && state.ready;
@@ -519,6 +519,15 @@ impl LinuxBackend {
                 }
             }
             if state.pair_id.is_some() || state.ready {
+                if state.ready && state.verified {
+                    obj.insert("faceEpoch".into(), json!(state.transport_epoch));
+                    if let Some(list) = &state.face_list
+                        && list["pair"].as_str() == state.pair_id.as_deref()
+                        && list["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        obj.insert("faceList".into(), list.clone());
+                    }
+                }
                 state.append_watch_settings_to_snapshot(obj);
             } else {
                 obj.insert("watchSettings".into(), json!({}));
@@ -923,6 +932,60 @@ impl LinuxBackend {
                     return json!({"status":"WATCH_NOT_READY"});
                 }
                 self.send(&format!("SEND_BULLETIN_SETTINGS:{proto_type}:{payload}"))
+            }
+            Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
+                let request_id = generate_uuid_v4();
+                let adding = request["method"] == "addNativeFace";
+                let (epoch, command) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none() || !state.ready || !state.verified
+                        || state.pair_id.is_none() || state.pair_id.as_deref() != request["pairId"].as_str()
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let command = if request["method"] == "refreshFaceCollection" {
+                        "REQUEST_FACE_COLLECTION".to_owned()
+                    } else if adding {
+                        if !state.face_list.as_ref().is_some_and(|f| f["complete"] == true
+                            && f["pair"] == request["pairId"] && f["epoch"] == epoch
+                            && f["order"].as_array().is_some_and(|o| !o.is_empty())) {
+                            return json!({"status":"REJECTED"});
+                        }
+                        let Some(payload) = request["archive"].as_str().filter(|s| s.len() <= 174764) else {
+                            return json!({"status":"REJECTED"});
+                        };
+                        if !crate::b64::decode(payload).is_some_and(|bytes|
+                            bytes.len() <= 128 * 1024 && bytes.starts_with(b"PK\x03\x04")
+                            && crate::b64::encode(&bytes) == payload) {
+                            return json!({"status":"REJECTED"});
+                        }
+                        format!("NATIVE_FACE_ADD:{request_id}:{payload}")
+                    } else {
+                        let Some(id) = request["faceId"].as_str().filter(|s| token(s)) else {
+                            return json!({"status":"REJECTED"});
+                        };
+                        if !state.face_list.as_ref().is_some_and(|f| f["complete"] == true
+                            && f["pair"] == request["pairId"] && f["epoch"] == epoch
+                            && f["order"].as_array().is_some_and(|o| o.iter().any(|i| i == id))
+                            && f["rows"].as_array().is_some_and(|o| o.iter().any(|i| i["id"] == id))) {
+                            return json!({"status":"REJECTED"});
+                        }
+                        format!("NATIVE_FACE_SELECT:{id}")
+                    };
+                    (epoch.to_owned(), command)
+                };
+                let mut receipt = self.send(&format!("DESKTOP_COMMAND_V1:{epoch}:{request_id}:{command}"));
+                if receipt["status"] == "QUEUED" {
+                    if adding {
+                        receipt["faceId"] = json!(request_id);
+                    }
+                    receipt["requestId"] = json!(request_id);
+                }
+                receipt
             }
             Some("sendNotification") => {
                 let Ok(section_id) =
