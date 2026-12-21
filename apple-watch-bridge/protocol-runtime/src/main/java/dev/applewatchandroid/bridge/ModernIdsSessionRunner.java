@@ -61,6 +61,9 @@ final class ModernIdsSessionRunner {
     boolean idsControlReadyObserved;
     boolean neighborAdvertised;
     int observedLegacySaGeneration;
+    long legacyLinkDirectorAckAtMs = -1L;
+    boolean legacyDeferredControlGraceLogged;
+    static final long LEGACY_DEFERRED_CONTROL_CLASS_A_GRACE_MS = 15_000L;
     boolean pairedKeyProbesStarted;
     int idsControlSilenceBounces;
     boolean idsControlRejectedByPolicy;
@@ -257,6 +260,8 @@ final class ModernIdsSessionRunner {
         idsControlReadyObserved = false;
         neighborAdvertised = false;
         observedLegacySaGeneration = 0;
+        legacyLinkDirectorAckAtMs = -1L;
+        legacyDeferredControlGraceLogged = false;
         pairedKeyProbesStarted = false;
         idsControlRejectedByPolicy = false;
         session.postCommit.activationPermitSentAtMs = -1L;
@@ -588,6 +593,7 @@ final class ModernIdsSessionRunner {
         sendLegacyS3ReachabilityProbes(remoteCid);
         boolean deferControl = !isPairedReconnect
                 && activeIdsBridge.isLegacyS3()
+                && activeIdsBridge.supportsClassAIdentity()
                 && legacyS3WatchOs6To8Build();
         executeIdsBootstrapAction(
                 isPairedReconnect
@@ -597,6 +603,8 @@ final class ModernIdsSessionRunner {
                                 : activeIdsBootstrap.begin(),
                 remoteCid);
         if (deferControl) {
+            legacyLinkDirectorAckAtMs = -1L;
+            legacyDeferredControlGraceLogged = false;
             log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
             // If both barriers were already satisfied before the deferred
             // control action was armed, fire it immediately instead of
@@ -708,6 +716,7 @@ final class ModernIdsSessionRunner {
         sendLegacyS3ReachabilityProbes(remoteCid);
         boolean deferControl = !isPairedReconnect
                 && activeIdsBridge.isLegacyS3()
+                && activeIdsBridge.supportsClassAIdentity()
                 && legacyS3WatchOs6To8Build();
         executeIdsBootstrapAction(
                 isPairedReconnect
@@ -717,6 +726,8 @@ final class ModernIdsSessionRunner {
                                 : activeIdsBootstrap.begin(),
                 remoteCid);
         if (deferControl) {
+            legacyLinkDirectorAckAtMs = -1L;
+            legacyDeferredControlGraceLogged = false;
             log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
             pollDeferredControlStart(remoteCid);
         }
@@ -847,6 +858,10 @@ final class ModernIdsSessionRunner {
             // (exponential backoff, capped retries), independent of payload
             // unacknowledged bytes and of the pendingNanoSetup payload hold.
             retryPendingHandshakeOnTimer(remoteCid);
+            // Also evaluate the bounded Class-A wait on timer slices so the
+            // deferred control SYN fires even if no inbound frame arrives
+            // after the LinkDirector ACK.
+            pollDeferredControlStart(remoteCid);
             if (!pendingNanoSetup) {
                 retryPendingTcpOnTimer(remoteCid);
                 retryPendingErtmOnTimer(remoteCid);
@@ -1169,11 +1184,32 @@ final class ModernIdsSessionRunner {
         if (activeIdsBootstrap == null || activeIdsBridge == null) {
             return;
         }
+        long nowMs = BridgeClock.elapsedRealtime();
+        boolean linkDirectorAcknowledged =
+                activeIdsBridge.linkDirectorStateAcknowledged();
+        boolean classAIdentityAnswered =
+                activeIdsBridge.classAIdentityAnswered();
+        if (linkDirectorAcknowledged && legacyLinkDirectorAckAtMs < 0L) {
+            legacyLinkDirectorAckAtMs = nowMs;
+        }
+        boolean classAWaitExpired =
+                linkDirectorAcknowledged
+                        && legacyLinkDirectorAckAtMs >= 0L
+                        && nowMs - legacyLinkDirectorAckAtMs
+                                >= LEGACY_DEFERRED_CONTROL_CLASS_A_GRACE_MS;
         IdsBootstrapState.Action action = activeIdsBootstrap.pollDeferredControl(
-                activeIdsBridge.linkDirectorStateAcknowledged(),
-                activeIdsBridge.classAIdentityAnswered());
+                linkDirectorAcknowledged,
+                classAIdentityAnswered,
+                classAWaitExpired);
         if (action != IdsBootstrapState.Action.NONE) {
-            log("IDS: LinkDirector ACK and Class-A identity answered; opening ids-control-channel now.");
+            if (classAIdentityAnswered) {
+                log("IDS: LinkDirector ACK and Class-A identity answered; opening ids-control-channel now.");
+            } else if (!legacyDeferredControlGraceLogged) {
+                legacyDeferredControlGraceLogged = true;
+                log("IDS: LinkDirector ACK seen; Class-A identity not answered within "
+                        + LEGACY_DEFERRED_CONTROL_CLASS_A_GRACE_MS
+                        + " ms; opening ids-control-channel without it.");
+            }
             executeIdsBootstrapAction(action, remoteCid);
         }
     }

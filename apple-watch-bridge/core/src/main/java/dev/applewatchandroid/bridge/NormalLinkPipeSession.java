@@ -731,6 +731,11 @@ final class NormalLinkPipeSession implements AutoCloseable {
         return legacyS3IkeHandler != null && legacyS3IkeHandler.classAIdentityAnswered();
     }
 
+    boolean supportsClassAIdentity() {
+        requireUsable();
+        return legacyS3IkeHandler != null && legacyS3IkeHandler.supportsClassAIdentity();
+    }
+
     boolean isLegacyS3() {
         return legacyS3IkeHandler != null;
     }

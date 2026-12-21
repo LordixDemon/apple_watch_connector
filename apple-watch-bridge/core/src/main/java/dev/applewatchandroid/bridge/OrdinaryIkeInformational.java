@@ -484,9 +484,8 @@ final class OrdinaryIkeInformational {
                 // Class D whose SK framing does not fit the strict request shape
                 // (values logged below). AEAD already authenticated the peer, and
                 // the strict check is fatal on the IDS path; degrade to a plain
-                // notify parse when the chain still parses, otherwise fall back
-                // to a generic structure so the caller can ack-empty like the
-                // iPhone does (57-byte empty ACK, live capture).
+                // notify parse when the chain still parses. A chain that does
+                // not parse is rejected rather than acknowledged blindly.
                 String framing = "fragmented=" + decrypted.fragmented
                         + " protectedPayloadFlags=" + decrypted.protectedPayloadFlags
                         + " firstInnerPayload=0x"

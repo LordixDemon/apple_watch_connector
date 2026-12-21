@@ -92,7 +92,10 @@ Implemented across `LegacyOobkIkeHandshake`, `LegacyS3PipeSession`, `LegacyTermi
 - **Deferred control barrier:** on watchOS 6–8, the `ids-control-channel` SYN
   is deferred until LinkDirector has been acknowledged both ways **and** the
   Watch's Class-A identity `IKE_AUTH` has been answered; the Watch RSTs an
-  early SYN to :61315 before its IDS listener exists.
+  early SYN to :61315 before its IDS listener exists. The Class-A wait is
+  bounded: once LinkDirector is acknowledged, the control SYN is released
+  after 15 s even if no Class-A request arrives, and builds without local
+  Class-A keys (pre-Class-A snapshots) skip the deferral entirely.
 - The runtime logs the active compatibility path at IDS attach.
 
 ---

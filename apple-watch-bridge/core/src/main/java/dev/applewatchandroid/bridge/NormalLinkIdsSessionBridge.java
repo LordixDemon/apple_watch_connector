@@ -521,6 +521,11 @@ final class NormalLinkIdsSessionBridge
         return normalLink.classAIdentityAnswered();
     }
 
+    boolean supportsClassAIdentity() {
+        requireUsable();
+        return normalLink.supportsClassAIdentity();
+    }
+
     /** Allows the next Watch link-local probes after a Class-D SA replacement. */
     void onLegacySaReplaced() {
         requireUsable();
@@ -819,8 +824,9 @@ final class NormalLinkIdsSessionBridge
             wipe(watchLinkLocalClassD);
             watchLinkLocalClassD = source;
             watchLinkLocalProbeSentClassD = false;
-            linkLocalProbesClassD = 0;
-            linkLocalProbeGenerationClassD = normalLink.legacySaReplacementGeneration();
+            // The probe budget is per SA generation: a changed Watch source
+            // only allows probing the new address, it must not refill the
+            // generation budget.
         } else {
             if (Arrays.equals(watchLinkLocalClassC, source)) {
                 wipe(source);
@@ -829,8 +835,6 @@ final class NormalLinkIdsSessionBridge
             wipe(watchLinkLocalClassC);
             watchLinkLocalClassC = source;
             watchLinkLocalProbeSentClassC = false;
-            linkLocalProbesClassC = 0;
-            linkLocalProbeGenerationClassC = normalLink.legacySaReplacementGeneration();
         }
     }
 

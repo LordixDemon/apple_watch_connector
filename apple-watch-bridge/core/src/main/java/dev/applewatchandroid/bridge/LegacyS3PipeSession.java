@@ -224,6 +224,11 @@ final class LegacyS3PipeSession implements AutoCloseable {
         return classAIdentityAnswered;
     }
 
+    /** True when this session holds local Class-A keys to answer the identity SA. */
+    synchronized boolean supportsClassAIdentity() {
+        return localMaterial.hasClassA();
+    }
+
     synchronized StepOutcome acceptInboundSdu(byte[] relaySdu, LegacyTerminusPskAuth.Material authMaterial) {
         return acceptInboundSdu(relaySdu, authMaterial, null, null);
     }

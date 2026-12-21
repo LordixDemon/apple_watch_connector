@@ -29,6 +29,20 @@ public final class IdsBootstrapAndRouteTest {
 
 
     @Test
+    public void deferredControlGraceReleasesWithoutClassA() {
+        IdsBootstrapState state = new IdsBootstrapState();
+        assertEquals(IdsBootstrapState.Action.NONE, state.beginDeferredControl());
+        assertEquals(IdsBootstrapState.Action.NONE,
+                state.pollDeferredControl(false, false, false));
+        assertEquals(IdsBootstrapState.Action.NONE,
+                state.pollDeferredControl(true, false, false));
+        assertEquals(IdsBootstrapState.Action.START_CONTROL,
+                state.pollDeferredControl(true, false, true));
+        assertEquals(IdsBootstrapState.Action.NONE,
+                state.pollDeferredControl(true, false, true));
+    }
+
+    @Test
         public void controlClassDAndClassCAdvanceExactlyOnce() {
             IdsBootstrapState state =
                     new IdsBootstrapState();

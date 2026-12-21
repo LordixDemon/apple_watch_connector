@@ -156,13 +156,30 @@ final class IdsBootstrapState {
     synchronized Action pollDeferredControl(
             boolean linkDirectorAcknowledged,
             boolean classAIdentityAnswered) {
+        return pollDeferredControl(
+                linkDirectorAcknowledged,
+                classAIdentityAnswered,
+                false);
+    }
+
+    /**
+     * Bounded variant: once LinkDirector has been acknowledged both ways,
+     * the Class-A wait is capped by the caller's grace window so a watchOS
+     * build that does not send a Class-A IKE_AUTH cannot hold the control
+     * channel until the bootstrap timeout.
+     */
+    synchronized Action pollDeferredControl(
+            boolean linkDirectorAcknowledged,
+            boolean classAIdentityAnswered,
+            boolean classAWaitExpired) {
         requireOpen();
         if (!deferControlUntilLinkReady
                 || controlReady
                 || phase != Phase.CONTROL_OPENING) {
             return Action.NONE;
         }
-        if (!linkDirectorAcknowledged || !classAIdentityAnswered) {
+        if (!linkDirectorAcknowledged
+                || (!classAIdentityAnswered && !classAWaitExpired)) {
             return Action.NONE;
         }
         deferControlUntilLinkReady = false;
