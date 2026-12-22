@@ -1,7 +1,7 @@
 # Experimental Legacy Apple Watch Pairing (`NRExtensiblePair`, Strategies 1–3)
 
 > **Status:**
-> - **Strategy 3 (`NRPairingStrategySequentialDirectIPSec`):** **Live-verified on physical hardware** (`Watch5,11` / Apple Watch SE 1st gen, watchOS 10.3.1 `21S651`, Linux BlueZ host) for 6-digit PIN pairing, Apple activation, IDS/NanoRegistry bootstrap, initial sync, reconnect, and survival across Watch restart. Opt-in via `--experimental-legacy-pairing` or `EXPERIMENTAL_LEGACY_PAIRING_V1:1`.
+> - **Strategy 3 (`NRPairingStrategySequentialDirectIPSec`):** **Live-verified on physical hardware**: `Watch5,11` (Apple Watch SE 1st gen, watchOS 10.3.1 `21S651`, Linux BlueZ host) for 6-digit PIN pairing, Apple activation, IDS/NanoRegistry bootstrap, initial sync, reconnect, and survival across Watch restart; and Apple Watch Series 3 (`Watch3,4` / `n121bap`, watchOS 8.8.1 `19U512`, Linux host) for pairing through activation, paired-sync, watch-face entry, and paired reconnect (see §3). Opt-in via `--experimental-legacy-pairing` or `EXPERIMENTAL_LEGACY_PAIRING_V1:1`.
 > - **Strategies 1–2 (`NRPairingStrategySimultaneous`, `NRPairingStrategySequential`):** Experimental / static firmware-derived; early community hardware runs on Series 3 (`Watch3,3` watchOS `6.1` and `Watch3,4` watchOS `5.3 / 16U569`) have reached `IDSBTLink` / Albert HTTP 200 and Activation Lock prompts, while end-to-end activation and setup completion remain work-in-progress.
 > - **Non-Linux hosts & full operational services on Strategy 3:** Android/Windows hosts, native `SETUP_COMPLETE` confirmation, and end-to-end notifications/health/watch faces on Strategy 3 remain unverified.
 

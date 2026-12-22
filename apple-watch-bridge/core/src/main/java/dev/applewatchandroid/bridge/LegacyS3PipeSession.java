@@ -1022,21 +1022,23 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     throw new IllegalArgumentException(
                             "Cannot drop established peer identity (0xC4AF) in subsequent pairing notifies");
                 }
-                if (classA64 != null) {
-                    wipeNullable(remoteClassA64);
-                    remoteClassA64 = classA64.clone();
-                }
                 // 0xC4ED (Class-A keys) may arrive in the same batch as
                 // 0xC4EB/0xC4EC — live 19U512 sends all three together. Keep
                 // whatever this batch captured so the identity IKE_AUTH can
                 // be verified against the peer's Class-A Ed25519 key.
+                // Do not wipe effectiveClassA64: when classA64 is null it aliases remoteClassA64.
+                byte[] effectiveClassA64 = classA64 != null ? classA64 : remoteClassA64;
                 OrdinaryIkeAuth.PeerMaterial parsed =
                         OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
-                                idPayload, classD64, classC64, remoteClassA64);
+                                idPayload, classD64, classC64, effectiveClassA64);
                 if (peerMaterial != null) {
                     peerMaterial.destroy();
                 }
                 peerMaterial = parsed;
+                if (classA64 != null) {
+                    wipeNullable(remoteClassA64);
+                    remoteClassA64 = classA64.clone();
+                }
                 wipeNullable(remoteIdentity48);
                 wipeNullable(remoteClassD64);
                 wipeNullable(remoteClassC64);
@@ -1052,14 +1054,19 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 // separate from 0xC4EB/0xC4EC). Only commit and rebuild the
                 // peer material when this batch actually carried them, rather
                 // than on every subsequent batch.
-                wipeNullable(remoteClassA64);
-                remoteClassA64 = classA64.clone();
                 if (peerMaterial != null) {
-                    OrdinaryIkeAuth.PeerMaterial parsed =
-                            OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
-                                    remoteIdentity48, remoteClassD64, remoteClassC64, remoteClassA64);
-                    peerMaterial.destroy();
-                    peerMaterial = parsed;
+                    if (remoteClassD64 != null) {
+                        OrdinaryIkeAuth.PeerMaterial parsed =
+                                OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                                        remoteIdentity48, remoteClassD64, remoteClassC64, classA64);
+                        peerMaterial.destroy();
+                        peerMaterial = parsed;
+                        wipeNullable(remoteClassA64);
+                        remoteClassA64 = classA64.clone();
+                    }
+                } else {
+                    wipeNullable(remoteClassA64);
+                    remoteClassA64 = classA64.clone();
                 }
             }
             if (parsedDeviceName != null) {
@@ -1253,19 +1260,22 @@ final class LegacyS3PipeSession implements AutoCloseable {
             throw new IllegalStateException("Legacy S3 pairing material is unavailable for record promotion");
         }
         byte[] localSnapshot = localMaterial.privateSnapshot();
+        byte[] remoteClassA70 = null;
         try {
+            remoteClassA70 = toModernPublicKeys70(remoteClassA64);
             return current.withLegacyS3ClassCEstablished(
                     localSnapshot,
                     remoteIdentity48,
                     remoteClassD70,
                     remoteClassC70,
-                    toModernPublicKeys70(remoteClassA64),
+                    remoteClassA70,
                     addresses,
                     watchDeviceName,
                     watchBuildVersion,
                     watchIdsDeviceId);
         } finally {
             Arrays.fill(localSnapshot, (byte) 0);
+            wipeNullable(remoteClassA70);
         }
     }
 

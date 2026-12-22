@@ -138,6 +138,10 @@ final class OrdinaryIkeAuth {
             IkeV2SessionCrypto.IkeSaKeys keys,
             byte[] initiatorIntAuth,
             byte[] responderIntAuth) {
+        if (dataClass == DataClass.CLASS_A) {
+            throw new IllegalArgumentException(
+                    "Modern ordinary IKE_AUTH does not support Class A");
+        }
         OrdinaryIkeAuthWireCodec.requireCommonState(
                 dataClass,
                 random,

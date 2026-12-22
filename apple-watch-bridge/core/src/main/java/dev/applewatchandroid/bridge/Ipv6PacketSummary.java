@@ -29,13 +29,13 @@ final class Ipv6PacketSummary {
         for (int index = 0; index < MAX_EXTENSION_HEADERS && offset < end; index++) {
             if (nextHeader == 0 || nextHeader == 43 || nextHeader == 60) {
                 if (offset + 2 > end) {
-                    chain.append("truncated");
+                    appendTruncated(chain);
                     break;
                 }
                 int next = packet[offset] & 0xff;
                 int length = ((packet[offset + 1] & 0xff) + 1) * 8;
                 if (offset + length > end) {
-                    chain.append("truncated");
+                    appendTruncated(chain);
                     break;
                 }
                 append(chain, nextHeader, length, next);
@@ -43,7 +43,7 @@ final class Ipv6PacketSummary {
                 offset += length;
             } else if (nextHeader == 44) {
                 if (offset + 8 > end) {
-                    chain.append("truncated");
+                    appendTruncated(chain);
                     break;
                 }
                 int next = packet[offset] & 0xff;
@@ -58,13 +58,13 @@ final class Ipv6PacketSummary {
                 }
             } else if (nextHeader == 51) {
                 if (offset + 2 > end) {
-                    chain.append("truncated");
+                    appendTruncated(chain);
                     break;
                 }
                 int next = packet[offset] & 0xff;
                 int length = ((packet[offset + 1] & 0xff) + 2) * 4;
                 if (offset + length > end) {
-                    chain.append("truncated");
+                    appendTruncated(chain);
                     break;
                 }
                 append(chain, nextHeader, length, next);
@@ -119,6 +119,13 @@ final class Ipv6PacketSummary {
             output.append(',');
         }
         output.append(type).append(':').append(length).append("->").append(next);
+    }
+
+    private static void appendTruncated(StringBuilder output) {
+        if (output.length() > 0) {
+            output.append(',');
+        }
+        output.append("truncated");
     }
 
     private static int port(byte[] packet, int offset) {

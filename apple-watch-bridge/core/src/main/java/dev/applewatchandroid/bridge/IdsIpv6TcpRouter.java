@@ -651,6 +651,7 @@ final class IdsIpv6TcpRouter
         if (closed) {
             return List.of();
         }
+        observeHandshakeRetransmitTimers(nowMs);
         List<PacketBatch> batches = new ArrayList<>();
         int emitted = 0;
         for (Endpoint endpoint : byId.values()) {

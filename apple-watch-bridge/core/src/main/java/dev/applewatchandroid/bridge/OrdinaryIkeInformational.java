@@ -413,6 +413,7 @@ final class OrdinaryIkeInformational {
                                 keys.isChaCha20Poly1305());
         if (responsePacket.length
                 != EMPTY_RESPONSE_PACKET_LENGTH) {
+            IkeV2SessionCrypto.wipe(responsePacket);
             throw new IllegalStateException(
                     "Post-connect response has "
                             + "an unexpected length");
@@ -454,145 +455,151 @@ final class OrdinaryIkeInformational {
                                         .EXCHANGE_INFORMATIONAL,
                                 messageId,
                                 keys.isChaCha20Poly1305());
-        if (!legacyS3) {
-            try {
+        try {
+            if (!legacyS3) {
                 requireSingleNotifyRequest(
                         decrypted,
                         "Post-connect");
-            } catch (IllegalArgumentException invalid) {
-                wipe(decrypted.plaintext);
-                throw invalid;
-            }
-        } else {
-            if (decrypted.fragmented) {
-                wipe(decrypted.plaintext);
-                throw new IllegalArgumentException(
-                        "Post-connect INFORMATIONAL is fragmented");
-            }
-            if (decrypted.protectedPayloadFlags != 0
-                    || decrypted.firstInnerPayload
-                    != IkeV2Codec.PAYLOAD_NOTIFY) {
-                if (decrypted.firstInnerPayload
-                        == IkeV2Codec.PAYLOAD_NONE
-                        && decrypted.plaintext.length == 0) {
-                    // Standard RFC 7296 empty DPD INFORMATIONAL: reply with an
-                    // empty ACK instead of throwing and poisoning the pipe.
-                    byte[] empty = buildEmptyPostConnectResponse(
-                            random,
-                            keys,
-                            localIsInitiatorFor(localRole),
-                            messageId);
-                    wipe(decrypted.plaintext);
-                    return new PostConnectResponse(
-                            empty,
-                            messageId,
-                            PostConnectRequestKind.EMPTY_INFORMATIONAL,
-                            false,
-                            null);
-                }
-                if (decrypted.protectedPayloadFlags == 0
-                        && decrypted.firstInnerPayload
-                        == IkeV2Codec.PAYLOAD_DELETE) {
-                    // watchOS 8 deletes the superseded Child SA with a
-                    // post-connect INFORMATIONAL carrying a DELETE payload
-                    // after the replacement IKE_AUTH. AEAD authenticated the
-                    // peer; validate the payload shape and acknowledge with
-                    // an empty response.
-                    validateDeletePayloadChain(
-                            decrypted.plaintext);
-                    byte[] empty = buildEmptyPostConnectResponse(
-                            random,
-                            keys,
-                            localIsInitiatorFor(localRole),
-                            messageId);
-                    wipe(decrypted.plaintext);
-                    return new PostConnectResponse(
-                            empty,
-                            messageId,
-                            PostConnectRequestKind.IKE_DELETE,
-                            false,
-                            null);
-                }
-                // Live watchOS 8 (19U512) sent a post-connect INFORMATIONAL on
-                // Class D whose SK framing does not fit the strict request shape
-                // (values logged below). AEAD already authenticated the peer, and
-                // the strict check is fatal on the IDS path; degrade to a plain
-                // notify parse when the chain still parses. A chain that does
-                // not parse is rejected rather than acknowledged blindly.
-                String framing = "fragmented=" + decrypted.fragmented
-                        + " protectedPayloadFlags=" + decrypted.protectedPayloadFlags
-                        + " firstInnerPayload=0x"
-                        + Integer.toHexString(decrypted.firstInnerPayload)
-                        + " plaintextLen=" + decrypted.plaintext.length;
-                List<NotifyData> preParsed = null;
-                try {
-                    preParsed = parseNotifyChain(
-                            decrypted.firstInnerPayload,
-                            decrypted.plaintext);
-                } catch (IllegalArgumentException unparseable) {
-                    wipe(decrypted.plaintext);
+            } else {
+                if (decrypted.fragmented) {
                     throw new IllegalArgumentException(
-                            "Post-connect INFORMATIONAL lenient framing unparseable: "
-                                    + framing);
-                } finally {
-                    if (preParsed != null) {
-                        for (NotifyData notify : preParsed) {
-                            notify.destroy();
+                            "Post-connect INFORMATIONAL is fragmented");
+                }
+                if (decrypted.protectedPayloadFlags != 0
+                        || decrypted.firstInnerPayload
+                        != IkeV2Codec.PAYLOAD_NOTIFY) {
+                    if (decrypted.firstInnerPayload
+                            == IkeV2Codec.PAYLOAD_NONE) {
+                        if (decrypted.protectedPayloadFlags != 0
+                                || decrypted.plaintext.length != 0) {
+                            throw new IllegalArgumentException(
+                                    "Post-connect empty INFORMATIONAL has invalid SK framing");
+                        }
+                        // Standard RFC 7296 empty DPD INFORMATIONAL: reply with an
+                        // empty ACK instead of throwing and poisoning the pipe.
+                        byte[] empty = buildEmptyPostConnectResponse(
+                                random,
+                                keys,
+                                localIsInitiatorFor(localRole),
+                                messageId);
+                        try {
+                            return new PostConnectResponse(
+                                    empty,
+                                    messageId,
+                                    PostConnectRequestKind.EMPTY_INFORMATIONAL,
+                                    false,
+                                    null);
+                        } finally {
+                            IkeV2SessionCrypto.wipe(empty);
                         }
                     }
-                }
-                java.util.function.Consumer<String> logger =
-                        NormalLinkPipeSession.diagnosticLogger;
-                if (logger != null) {
-                    logger.accept("POST-CONNECT LENIENT FRAMING: " + framing
-                            + "; notify chain parsed; empty ACK will follow.");
-                }
-            }
-        }
-        PostConnectRequest parsedRequest =
-                parsePostConnectPlaintext(
-                        decrypted.plaintext);
-        boolean localIsInitiator = !remoteIsInitiator;
-        byte[] responsePacket = null;
-        try {
-            responsePacket =
-                    IkeV2SessionCrypto
-                            .encryptEmptyProtectedPayloadWithDirectionFlags(
-                                    random,
-                                    keys.initiatorSpi,
-                                    keys.responderSpi,
-                                    localIsInitiator
-                                            ? keys.skEi
-                                            : keys.skEr,
-                                    (localIsInitiator
-                                            ? IkeV2Codec
-                                                    .IKE_FLAG_INITIATOR
-                                            : 0)
-                                            | IkeV2Codec
-                                                    .IKE_FLAG_RESPONSE,
-                                    IkeV2SessionCrypto
-                                            .EXCHANGE_INFORMATIONAL,
+                    if (decrypted.protectedPayloadFlags == 0
+                            && decrypted.firstInnerPayload
+                            == IkeV2Codec.PAYLOAD_DELETE) {
+                        // watchOS 8 deletes the superseded Child SA with a
+                        // post-connect INFORMATIONAL carrying a DELETE payload
+                        // after the replacement IKE_AUTH. AEAD authenticated the
+                        // peer; validate the payload shape and acknowledge with
+                        // an empty response.
+                        validateDeletePayloadChain(
+                                decrypted.plaintext);
+                        byte[] empty = buildEmptyPostConnectResponse(
+                                random,
+                                keys,
+                                localIsInitiatorFor(localRole),
+                                messageId);
+                        try {
+                            return new PostConnectResponse(
+                                    empty,
                                     messageId,
-                                    keys.isChaCha20Poly1305());
-            if (responsePacket.length
-                    != EMPTY_RESPONSE_PACKET_LENGTH) {
-                throw new IllegalStateException(
-                        "Post-connect response has "
-                                + "an unexpected length");
+                                    PostConnectRequestKind.IKE_DELETE,
+                                    false,
+                                    null);
+                        } finally {
+                            IkeV2SessionCrypto.wipe(empty);
+                        }
+                    }
+                    // Live watchOS 8 (19U512) sent a post-connect INFORMATIONAL on
+                    // Class D whose SK framing does not fit the strict request shape
+                    // (values logged below). AEAD already authenticated the peer, and
+                    // the strict check is fatal on the IDS path; degrade to a plain
+                    // notify parse when the chain still parses. A chain that does
+                    // not parse is rejected rather than acknowledged blindly.
+                    String framing = "fragmented=" + decrypted.fragmented
+                            + " protectedPayloadFlags=" + decrypted.protectedPayloadFlags
+                            + " firstInnerPayload=0x"
+                            + Integer.toHexString(decrypted.firstInnerPayload)
+                            + " plaintextLen=" + decrypted.plaintext.length;
+                    List<NotifyData> preParsed = null;
+                    try {
+                        preParsed = parseNotifyChain(
+                                decrypted.firstInnerPayload,
+                                decrypted.plaintext);
+                    } catch (IllegalArgumentException unparseable) {
+                        throw new IllegalArgumentException(
+                                "Post-connect INFORMATIONAL lenient framing unparseable: "
+                                        + framing);
+                    } finally {
+                        if (preParsed != null) {
+                            for (NotifyData notify : preParsed) {
+                                notify.destroy();
+                            }
+                        }
+                    }
+                    java.util.function.Consumer<String> logger =
+                            NormalLinkPipeSession.diagnosticLogger;
+                    if (logger != null) {
+                        logger.accept("POST-CONNECT LENIENT FRAMING: " + framing
+                                + "; notify chain parsed; empty ACK will follow.");
+                    }
+                }
             }
-            PostConnectResponse result = new PostConnectResponse(
-                    responsePacket,
-                    messageId,
-                    parsedRequest.kind,
-                    parsedRequest.peerClassCUnlocked,
-                    parsedRequest.linkDirectorStructure);
-            for (byte[] message : parsedRequest.linkDirectorMessages)
-                result.linkDirectorMessages.add(message.clone());
-            return result;
+            PostConnectRequest parsedRequest =
+                    parsePostConnectPlaintext(
+                            decrypted.plaintext);
+            boolean localIsInitiator = !remoteIsInitiator;
+            byte[] responsePacket = null;
+            try {
+                responsePacket =
+                        IkeV2SessionCrypto
+                                .encryptEmptyProtectedPayloadWithDirectionFlags(
+                                        random,
+                                        keys.initiatorSpi,
+                                        keys.responderSpi,
+                                        localIsInitiator
+                                                ? keys.skEi
+                                                : keys.skEr,
+                                        (localIsInitiator
+                                                ? IkeV2Codec
+                                                        .IKE_FLAG_INITIATOR
+                                                : 0)
+                                                | IkeV2Codec
+                                                        .IKE_FLAG_RESPONSE,
+                                        IkeV2SessionCrypto
+                                                .EXCHANGE_INFORMATIONAL,
+                                        messageId,
+                                        keys.isChaCha20Poly1305());
+                if (responsePacket.length
+                        != EMPTY_RESPONSE_PACKET_LENGTH) {
+                    throw new IllegalStateException(
+                            "Post-connect response has "
+                                    + "an unexpected length");
+                }
+                PostConnectResponse result = new PostConnectResponse(
+                        responsePacket,
+                        messageId,
+                        parsedRequest.kind,
+                        parsedRequest.peerClassCUnlocked,
+                        parsedRequest.linkDirectorStructure);
+                for (byte[] message : parsedRequest.linkDirectorMessages)
+                    result.linkDirectorMessages.add(message.clone());
+                return result;
+            } finally {
+                wipe(responsePacket);
+                for (byte[] message : parsedRequest.linkDirectorMessages) wipe(message);
+            }
         } finally {
-            wipe(responsePacket);
-            wipe(decrypted.plaintext);
-            for (byte[] message : parsedRequest.linkDirectorMessages) wipe(message);
+            IkeV2SessionCrypto.wipe(decrypted.plaintext);
         }
     }
 
@@ -1170,16 +1177,14 @@ final class OrdinaryIkeInformational {
             int protocolId = plaintext[offset + 4] & 0xff;
             int spiSize = plaintext[offset + 5] & 0xff;
             int spiCount = be16(plaintext, offset + 6);
-            if (protocolId == 1) {
-                if (spiSize != 0 || spiCount != 0) {
-                    throw new IllegalArgumentException(
-                            "Post-connect IKE DELETE payload carries SPIs");
-                }
-            } else if (protocolId == 2 || protocolId == 3) {
+            if (protocolId == 2 || protocolId == 3) {
                 if (spiSize != 4 || spiCount < 1) {
                     throw new IllegalArgumentException(
                             "Post-connect Child SA DELETE payload is invalid");
                 }
+            } else if (protocolId == 1) {
+                throw new IllegalArgumentException(
+                        "Post-connect IKE SA DELETE payload is not supported");
             } else {
                 throw new IllegalArgumentException(
                         "Post-connect DELETE payload protocol is invalid");

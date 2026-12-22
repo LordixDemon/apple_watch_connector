@@ -81,7 +81,8 @@ final class Ipv6TcpStream
     private static final long HANDSHAKE_INITIAL_RTO_MS = 1_000L;
     private static final long HANDSHAKE_MAX_RTO_MS = 4_000L;
     private int handshakeRetransmitCount;
-    private long handshakeRetransmitArmedAtMs = -1L;
+    private boolean handshakeRetransmitArmed;
+    private long handshakeRetransmitArmedAtMs;
     private long handshakeRetransmitRtoMs = HANDSHAKE_INITIAL_RTO_MS;
     private boolean started;
     private boolean closed;
@@ -697,14 +698,15 @@ final class Ipv6TcpStream
         if (state != State.SYN_SENT && state != State.SYN_RECEIVED) {
             return;
         }
-        if (handshakeRetransmitArmedAtMs < 0L) {
+        if (!handshakeRetransmitArmed) {
+            handshakeRetransmitArmed = true;
             handshakeRetransmitArmedAtMs = nowMs;
         }
     }
 
     boolean handshakeRetransmitDue(long nowMs) {
         return (state == State.SYN_SENT || state == State.SYN_RECEIVED)
-                && handshakeRetransmitArmedAtMs >= 0L
+                && handshakeRetransmitArmed
                 && handshakeRetransmitCount < MAX_HANDSHAKE_RETRANSMITS
                 && nowMs - handshakeRetransmitArmedAtMs >= handshakeRetransmitRtoMs;
     }
@@ -720,6 +722,7 @@ final class Ipv6TcpStream
             return List.of();
         }
         handshakeRetransmitCount++;
+        handshakeRetransmitArmed = true;
         handshakeRetransmitArmedAtMs = nowMs;
         handshakeRetransmitRtoMs = Math.min(
                 HANDSHAKE_MAX_RTO_MS,
@@ -729,7 +732,8 @@ final class Ipv6TcpStream
 
     private void resetHandshakeRetransmit() {
         handshakeRetransmitCount = 0;
-        handshakeRetransmitArmedAtMs = -1L;
+        handshakeRetransmitArmed = false;
+        handshakeRetransmitArmedAtMs = 0L;
         handshakeRetransmitRtoMs = HANDSHAKE_INITIAL_RTO_MS;
     }
 

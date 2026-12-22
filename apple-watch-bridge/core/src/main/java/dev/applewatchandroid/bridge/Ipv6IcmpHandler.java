@@ -151,6 +151,10 @@ final class Ipv6IcmpHandler {
             throw new IllegalArgumentException(
                     "Echo request source and destination are required");
         }
+        if (data != null && data.length > 0xffff - 8) {
+            throw new IllegalArgumentException(
+                    "ICMPv6 Echo Request payload exceeds IPv6 limit");
+        }
         byte[] payload = new byte[8 + (data == null ? 0 : data.length)];
         payload[0] = (byte) ICMPV6_TYPE_ECHO_REQUEST;
         payload[4] = (byte) (identifier >>> 8);
@@ -176,6 +180,10 @@ final class Ipv6IcmpHandler {
             throw new IllegalArgumentException(
                     "Neighbor solicitation source and target are required");
         }
+        if ((target[0] & 0xff) == 0xff) {
+            throw new IllegalArgumentException(
+                    "ICMPv6 Neighbor Solicitation target must not be multicast");
+        }
         byte[] payload = new byte[24];
         payload[0] = (byte) ICMPV6_TYPE_NEIGHBOR_SOLICITATION;
         System.arraycopy(target, 0, payload, 8, 16);
@@ -192,6 +200,10 @@ final class Ipv6IcmpHandler {
             byte[] destination,
             byte[] payload,
             int hopLimit) {
+        if (payload.length > 0xffff) {
+            throw new IllegalArgumentException(
+                    "ICMPv6 payload exceeds IPv6 limit");
+        }
         byte[] packet = new byte[IPV6_HEADER_LENGTH + payload.length];
         packet[0] = 0x60;
         packet[4] = (byte) (payload.length >>> 8);
@@ -211,6 +223,9 @@ final class Ipv6IcmpHandler {
         }
         byte[] srcIp = Arrays.copyOfRange(clearIpv6, 8, 24);
         byte[] targetIp = Arrays.copyOfRange(clearIpv6, icmpOffset + 8, icmpOffset + 24);
+        if ((targetIp[0] & 0xff) == 0xff) {
+            return null; // RFC 4861 §7.1.1: target address must not be multicast
+        }
 
         boolean unspecifiedSrc = true;
         for (byte b : srcIp) {
@@ -256,7 +271,13 @@ final class Ipv6IcmpHandler {
 
     private static byte[] handleEchoRequest(
             byte[] clearIpv6, int icmpOffset, int payloadLength) {
+        if (payloadLength < 8) {
+            return null; // RFC 4443 §4.1: Echo Request header is 8 bytes
+        }
         byte[] replySrcIp = Arrays.copyOfRange(clearIpv6, 24, 40);
+        if ((replySrcIp[0] & 0xff) == 0xff) {
+            return null; // RFC 4291: multicast address cannot be an IPv6 source
+        }
         byte[] replyDstIp = Arrays.copyOfRange(clearIpv6, 8, 24);
 
         byte[] echoPayload = Arrays.copyOfRange(

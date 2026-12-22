@@ -135,7 +135,6 @@ public final class Ipv6PacketCodecsTest {
         packet[40] = 58; // next header: ICMPv6
         packet[41] = 0; // 8-byte Hop-by-Hop header
         packet[48] = (byte) 135; // Neighbor Solicitation
-        packet[56] = (byte) 0xfe;
         System.arraycopy(targetIp, 0, packet, 56, 16);
 
         byte[] reply = Ipv6IcmpHandler.handle(packet);
@@ -204,6 +203,79 @@ public final class Ipv6PacketCodecsTest {
             // hardcoded fe80 over Class-C only.
             assertEquals((byte) 0xfd, inner[8]);
             assertEquals((byte) 0xc9, inner[18]);
+        }
+
+    @Test
+        public void rejectsFragmentedIcmpv6MulticastTargetsShortAndOversizedEcho() {
+            byte[] srcIp = new byte[]{
+                    (byte) 0xfe, (byte) 0x80, 0, 0, 0, 0, 0, 0,
+                    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
+            };
+            byte[] dstIp = new byte[]{
+                    (byte) 0xfe, (byte) 0x80, 0, 0, 0, 0, 0, 0,
+                    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x09
+            };
+            byte[] multicastIp = new byte[]{
+                    (byte) 0xff, 0x02, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0x01
+            };
+
+            // Non-atomic Fragment header (offset=0, M=1) and non-first fragment (offset>0) are rejected.
+            for (int fragField : new int[]{0x0001, 0x0008}) {
+                byte[] frag = new byte[40 + 8 + 24];
+                frag[0] = 0x60;
+                frag[5] = 32;
+                frag[6] = 44; // Fragment header
+                frag[7] = (byte) 255;
+                System.arraycopy(srcIp, 0, frag, 8, 16);
+                System.arraycopy(dstIp, 0, frag, 24, 16);
+                frag[40] = 58; // ICMPv6
+                frag[42] = (byte) (fragField >>> 8);
+                frag[43] = (byte) fragField;
+                frag[48] = (byte) 135; // Neighbor Solicitation
+                System.arraycopy(dstIp, 0, frag, 56, 16);
+                assertNull(Ipv6IcmpHandler.handle(frag));
+            }
+
+            // Multicast NS target rejected in both builder and inbound handler.
+            assertThrows(IllegalArgumentException.class,
+                    () -> Ipv6IcmpHandler.neighborSolicitation(srcIp, multicastIp));
+            byte[] multicastTargetNs = new byte[64];
+            multicastTargetNs[0] = 0x60;
+            multicastTargetNs[5] = 24;
+            multicastTargetNs[6] = 58;
+            multicastTargetNs[7] = (byte) 255;
+            System.arraycopy(srcIp, 0, multicastTargetNs, 8, 16);
+            System.arraycopy(dstIp, 0, multicastTargetNs, 24, 16);
+            multicastTargetNs[40] = (byte) 135;
+            System.arraycopy(multicastIp, 0, multicastTargetNs, 48, 16);
+            assertNull(Ipv6IcmpHandler.handle(multicastTargetNs));
+
+            // Short (< 8-byte) Echo Request rejected.
+            byte[] shortEcho = new byte[47];
+            shortEcho[0] = 0x60;
+            shortEcho[5] = 7;
+            shortEcho[6] = 58;
+            shortEcho[7] = 64;
+            System.arraycopy(srcIp, 0, shortEcho, 8, 16);
+            System.arraycopy(dstIp, 0, shortEcho, 24, 16);
+            shortEcho[40] = (byte) 128;
+            assertNull(Ipv6IcmpHandler.handle(shortEcho));
+
+            // Multicast replySrcIp (inbound Echo Request destination is multicast) rejected.
+            byte[] multicastDstEcho = new byte[48];
+            multicastDstEcho[0] = 0x60;
+            multicastDstEcho[5] = 8;
+            multicastDstEcho[6] = 58;
+            multicastDstEcho[7] = 64;
+            System.arraycopy(srcIp, 0, multicastDstEcho, 8, 16);
+            System.arraycopy(multicastIp, 0, multicastDstEcho, 24, 16);
+            multicastDstEcho[40] = (byte) 128;
+            assertNull(Ipv6IcmpHandler.handle(multicastDstEcho));
+
+            // Echo Request payload > 0xffff - 8 rejected.
+            assertThrows(IllegalArgumentException.class,
+                    () -> Ipv6IcmpHandler.echoRequest(srcIp, dstIp, 1, 1, new byte[0xffff - 7]));
         }
 
     // --- Ipv6TcpPacketCodecTest ---

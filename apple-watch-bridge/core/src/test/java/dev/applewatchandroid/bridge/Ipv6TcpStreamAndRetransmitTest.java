@@ -1503,6 +1503,10 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                     try {
                         assertEquals(1, first.size());
                         assertEquals(OrdinaryIkeAuth.DataClass.CLASS_C, first.get(0).dataClass);
+                        try (var decoded = Ipv6TcpPacketCodec.decode(first.get(0).packets().get(0))) {
+                            assertTrue(decoded.hasFlag(Ipv6TcpPacketCodec.FLAG_SYN));
+                            assertFalse(decoded.hasFlag(Ipv6TcpPacketCodec.FLAG_ACK));
+                        }
                     } finally {
                         for (var batch : first) batch.close();
                     }
@@ -1511,6 +1515,9 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                     var second = phone.retransmitDueHandshake(3_000L);
                     try {
                         assertEquals(1, second.size());
+                        try (var decoded = Ipv6TcpPacketCodec.decode(second.get(0).packets().get(0))) {
+                            assertTrue(decoded.hasFlag(Ipv6TcpPacketCodec.FLAG_SYN));
+                        }
                     } finally {
                         for (var batch : second) batch.close();
                     }
@@ -1518,10 +1525,97 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                     var third = phone.retransmitDueHandshake(7_000L);
                     try {
                         assertEquals(1, third.size());
+                        try (var decoded = Ipv6TcpPacketCodec.decode(third.get(0).packets().get(0))) {
+                            assertTrue(decoded.hasFlag(Ipv6TcpPacketCodec.FLAG_SYN));
+                        }
                     } finally {
                         for (var batch : third) batch.close();
                     }
                     assertTrue(phone.retransmitDueHandshake(20_000L).isEmpty());
+                }
+            }
+
+            // Retries stop after ESTABLISHED, RESET, and reset cleanly upon SYN_RECEIVED transition.
+            try (var phone = new IdsIpv6TcpRouter(random, phoneD, watchD, phoneD, watchD);
+                 var watch = new IdsIpv6TcpRouter(random, watchD, phoneD, watchD, phoneD)) {
+                watch.listen(OrdinaryIkeAuth.DataClass.CLASS_C, 61315);
+                establishFlow(phone, watch, OrdinaryIkeAuth.DataClass.CLASS_C, 15302, 61315);
+                assertFalse(phone.hasHandshakeInProgress());
+                assertTrue(phone.retransmitDueHandshake(10_000L).isEmpty());
+            }
+            try (Ipv6TcpStream client = Ipv6TcpStream.active(ANDROID, WATCH, 15303, 61315, 0x1000L)) {
+                byte[] syn = client.startActiveOpen();
+                byte[] rst = null;
+                try {
+                    client.observeHandshakeRetransmit(0L);
+                    assertTrue(client.handshakeRetransmitDue(1_000L));
+                    rst = Ipv6TcpPacketCodec.encode(
+                            WATCH, ANDROID, 61315, 15303, 0L, 0x1001L,
+                            Ipv6TcpPacketCodec.FLAG_RST | Ipv6TcpPacketCodec.FLAG_ACK, 0, 0,
+                            new byte[0], new byte[0]);
+                    try (var res = client.accept(rst)) {
+                        assertEquals(Ipv6TcpStream.State.RESET, res.state);
+                    }
+                    assertFalse(client.handshakeInProgress());
+                    assertFalse(client.handshakeRetransmitDue(10_000L));
+                    assertTrue(client.handshakeRetransmit(10_000L).isEmpty());
+                } finally {
+                    wipe(syn);
+                    wipe(rst);
+                }
+            }
+            try (Ipv6TcpStream client = Ipv6TcpStream.active(ANDROID, WATCH, 15304, 61315, 0x2000L)) {
+                byte[] syn = client.startActiveOpen();
+                byte[] peerSyn = null;
+                List<byte[]> out = new ArrayList<>();
+                try {
+                    client.observeHandshakeRetransmit(0L);
+                    assertTrue(client.handshakeRetransmitDue(1_000L));
+                    peerSyn = Ipv6TcpPacketCodec.encode(
+                            WATCH, ANDROID, 61315, 15304, 0x5000L, 0L,
+                            Ipv6TcpPacketCodec.FLAG_SYN, 65535, 0, new byte[0], new byte[0]);
+                    try (var res = client.accept(peerSyn)) {
+                        assertEquals(Ipv6TcpStream.State.SYN_RECEIVED, res.state);
+                        out.addAll(res.outboundPackets());
+                    }
+                    // Entering SYN_RECEIVED resets the prior SYN_SENT retry deadline.
+                    assertFalse(client.handshakeRetransmitDue(1_000L));
+                    assertTrue(client.handshakeRetransmit(1_000L).isEmpty());
+                } finally {
+                    wipe(syn);
+                    wipe(peerSyn);
+                    wipeAll(out);
+                }
+            }
+        }
+
+    @Test public void handshakeTimerArmsWithNegativeDesktopNowMsAndWithoutPriorObserve() {
+            byte[] phoneD = new byte[16], watchD = new byte[16];
+            phoneD[0] = (byte) 0xfd; phoneD[15] = 1;
+            watchD[0] = (byte) 0xfd; watchD[15] = 2;
+            var random = new java.security.SecureRandom();
+            try (var phone = new IdsIpv6TcpRouter(random, phoneD, watchD, phoneD, watchD)) {
+                try (var open = phone.openActive(
+                        OrdinaryIkeAuth.DataClass.CLASS_C, 15305, 61315, new byte[0])) {
+                    // Direct call without prior observeHandshakeRetransmitTimers arms cleanly even at negative nowMs.
+                    assertTrue(phone.retransmitDueHandshake(-50_000L).isEmpty());
+                    assertTrue(phone.retransmitDueHandshake(-49_001L).isEmpty());
+                    var due = phone.retransmitDueHandshake(-49_000L);
+                    try {
+                        assertEquals(1, due.size());
+                        try (var decoded = Ipv6TcpPacketCodec.decode(due.get(0).packets().get(0))) {
+                            assertTrue(decoded.hasFlag(Ipv6TcpPacketCodec.FLAG_SYN));
+                        }
+                    } finally {
+                        for (var batch : due) batch.close();
+                    }
+                    assertTrue(phone.retransmitDueHandshake(-47_001L).isEmpty());
+                    var second = phone.retransmitDueHandshake(-47_000L);
+                    try {
+                        assertEquals(1, second.size());
+                    } finally {
+                        for (var batch : second) batch.close();
+                    }
                 }
             }
         }
@@ -1534,11 +1628,9 @@ public final class Ipv6TcpStreamAndRetransmitTest {
             try (var phone = new IdsIpv6TcpRouter(random, phoneD, watchD, phoneD, watchD);
                  var watch = new IdsIpv6TcpRouter(random, watchD, phoneD, watchD, phoneD)) {
                 watch.listen(OrdinaryIkeAuth.DataClass.CLASS_C, 61315);
-                long connectionId;
                 byte[] syn = null;
                 try (var open = phone.openActive(
                         OrdinaryIkeAuth.DataClass.CLASS_C, 15301, 61315, new byte[0])) {
-                    connectionId = open.connectionId;
                     syn = open.packet();
                 }
                 try {
@@ -1569,7 +1661,10 @@ public final class Ipv6TcpStreamAndRetransmitTest {
             byte[] prelude = sequence(0x66, 32);
             byte[] syn = null;
             byte[] synAck = null;
+            byte[] windowOpenAck = null;
             List<byte[]> outbound = new ArrayList<>();
+            List<byte[]> preludeSegments = new ArrayList<>();
+            List<byte[]> delivered = new ArrayList<>();
             try {
                 syn = client.startActiveOpenAfterHandshake(prelude);
                 passive = Ipv6TcpStream.acceptPassive(syn, 0x7788_99aaL);
@@ -1597,6 +1692,42 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                                 return d.hasFlag(Ipv6TcpPacketCodec.FLAG_ACK);
                             }
                         }));
+                for (byte[] p : outbound) {
+                    try (Ipv6TcpPacketCodec.Packet d = Ipv6TcpPacketCodec.decode(p)) {
+                        assertEquals("zero-window peer must receive 0 payload bytes", 0, d.payload.length);
+                    }
+                }
+                assertEquals(prelude.length, client.unacknowledgedSendBytes());
+                for (byte[] p : outbound) {
+                    try (Ipv6TcpStream.InboundResult serverRes = server.accept(p)) {
+                        assertEquals(Ipv6TcpStream.State.ESTABLISHED, serverRes.state);
+                        wipeAll(serverRes.outboundPackets());
+                        wipeAll(serverRes.deliveredBytes());
+                    }
+                }
+                windowOpenAck = Ipv6TcpPacketCodec.encode(
+                        WATCH,
+                        ANDROID,
+                        61315,
+                        49160,
+                        0x7788_99abL,
+                        0x4455_6678L,
+                        Ipv6TcpPacketCodec.FLAG_ACK,
+                        4096,
+                        0,
+                        new byte[0],
+                        new byte[0]);
+                try (Ipv6TcpStream.InboundResult result = client.accept(windowOpenAck)) {
+                    preludeSegments.addAll(result.outboundPackets());
+                }
+                assertFalse("window-opening ACK must flush deferred prelude", preludeSegments.isEmpty());
+                for (byte[] seg : preludeSegments) {
+                    try (Ipv6TcpStream.InboundResult serverRes = server.accept(seg)) {
+                        delivered.addAll(serverRes.deliveredBytes());
+                        wipeAll(serverRes.outboundPackets());
+                    }
+                }
+                assertArrayEquals(prelude, concatenate(delivered));
             } finally {
                 client.close();
                 if (server != null) server.close();
@@ -1604,7 +1735,10 @@ public final class Ipv6TcpStreamAndRetransmitTest {
                 wipe(prelude);
                 wipe(syn);
                 wipe(synAck);
+                wipe(windowOpenAck);
                 wipeAll(outbound);
+                wipeAll(preludeSegments);
+                wipeAll(delivered);
             }
         }
 

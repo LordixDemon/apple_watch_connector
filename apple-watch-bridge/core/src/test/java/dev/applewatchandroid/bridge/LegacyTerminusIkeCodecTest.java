@@ -1223,7 +1223,7 @@ public final class LegacyTerminusIkeCodecTest {
     }
 
     @Test
-    public void legacyS3PipeIgnoresClassABuffersDeferredOrdinaryAuthAndDetachesChaCha20WithoutIdentity() throws Exception {
+    public void legacyS3PipeAnswersClassABuffersDeferredOrdinaryAuthAndDetachesChaCha20WithoutIdentity() throws Exception {
         SecureRandom random = new SecureRandom();
         byte[] localPrelude = testLocalPrelude();
         byte[] watchPrelude = testWatchPrelude();
@@ -1292,27 +1292,29 @@ public final class LegacyTerminusIkeCodecTest {
                 // few seconds until the companion responds; its IDS keys stay unplumbed
                 // while pending, keeping the :61315 control listener down).
                 IkeV2Codec.InitiatorState classAInit = IkeV2Codec.createControlSaInit(random);
-                LegacyS3PipeSession.StepOutcome aSaOut = pipe.acceptInboundSdu(classAInit.uikeFrame, material);
-                byte[] aSaIke = unwrapRelayIke(aSaOut.relayResponseFrame);
-                aSaOut.wipeResponse();
-                IkeV2SessionCrypto.ControlSaInitResponse parsedASa = parseSaInitResponseForTest(aSaIke, classAInit.initiatorSpi);
-                IkeV2SessionCrypto.IkeSaKeys aKeys = IkeV2ProtectedPacketCrypto.deriveInitialKeys(classAInit, parsedASa);
-                byte[] classAId = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
-                        OrdinaryIkeAuth.CLASS_A_SERVICE_KEY_ID.getBytes(StandardCharsets.UTF_8));
-                byte[] watchAChildSpi = new byte[]{0x77, (byte) 0x88, (byte) 0x99, (byte) 0xaa};
-                byte[] aSa31 = buildLegacyChildSa(watchAChildSpi,
-                        transform(1, 31, null), transform(5, 0, null));
-                byte[] aInner = buildCustomOrdinaryInner(
-                        classAInit.ikePacket, parsedASa.responderNonce, aKeys.skPi, watchMat,
-                        OrdinaryIkeAuth.DataClass.CLASS_A, classAId, classAId, aSa31,
-                        false, false);
-                LegacyS3PipeSession.StepOutcome aOut = pipe.acceptInboundSdu(
-                        encryptIkeRelay(random, aKeys, IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1,
-                                aInner, OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR),
-                        material);
+                LegacyS3PipeSession.StepOutcome aSaOut = null;
+                IkeV2SessionCrypto.IkeSaKeys aKeys = null;
                 byte[] respAIdr = null;
                 byte[] respASa = null;
+                LegacyS3PipeSession.StepOutcome aOut = null;
                 try {
+                    aSaOut = pipe.acceptInboundSdu(classAInit.uikeFrame, material);
+                    byte[] aSaIke = unwrapRelayIke(aSaOut.relayResponseFrame);
+                    IkeV2SessionCrypto.ControlSaInitResponse parsedASa = parseSaInitResponseForTest(aSaIke, classAInit.initiatorSpi);
+                    aKeys = IkeV2ProtectedPacketCrypto.deriveInitialKeys(classAInit, parsedASa);
+                    byte[] classAId = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
+                            OrdinaryIkeAuth.CLASS_A_SERVICE_KEY_ID.getBytes(StandardCharsets.UTF_8));
+                    byte[] watchAChildSpi = new byte[]{0x77, (byte) 0x88, (byte) 0x99, (byte) 0xaa};
+                    byte[] aSa31 = buildLegacyChildSa(watchAChildSpi,
+                            transform(1, 31, null), transform(5, 0, null));
+                    byte[] aInner = buildCustomOrdinaryInner(
+                            classAInit.ikePacket, parsedASa.responderNonce, aKeys.skPi, watchMat,
+                            OrdinaryIkeAuth.DataClass.CLASS_A, classAId, classAId, aSa31,
+                            false, false);
+                    aOut = pipe.acceptInboundSdu(
+                            encryptIkeRelay(random, aKeys, IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1,
+                                    aInner, OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR),
+                            material);
                     assertNotNull(aOut);
                     assertTrue(aOut.summary, aOut.summary.contains("ORDINARY_IKE_AUTH PASS class=CLASS_A"));
                     assertNotNull(aOut.relayResponseFrame);
@@ -1325,15 +1327,16 @@ public final class LegacyTerminusIkeCodecTest {
                     // The identity SA borrows the Class-D CFG addresses and child-SA shape.
                     respASa = extractSaBodyFromEncryptedResponse(aRespIke, aKeys);
                     assertEquals(28, respASa.length);
+                    // The identity SA must not replace the routed Class D/C lanes.
+                    assertTrue(pipe.classDEstablished());
+                    assertFalse(pipe.classCEstablished());
                 } finally {
                     if (respAIdr != null) java.util.Arrays.fill(respAIdr, (byte) 0);
                     if (respASa != null) java.util.Arrays.fill(respASa, (byte) 0);
-                    aOut.wipeResponse();
+                    if (aOut != null) aOut.wipeResponse();
+                    if (aSaOut != null) aSaOut.wipeResponse();
+                    if (aKeys != null) aKeys.destroy();
                 }
-                // The identity SA must not replace the routed Class D/C lanes.
-                assertTrue(pipe.classDEstablished());
-                assertFalse(pipe.classCEstablished());
-                aKeys.destroy();
 
                 // 5. Session remains usable: establish Class C with plain IDi==IDr and encr=31
                 IkeV2Codec.InitiatorState classCInit = IkeV2Codec.createControlSaInit(random);
@@ -3582,6 +3585,159 @@ public final class LegacyTerminusIkeCodecTest {
         } finally {
             Arrays.fill(initiator.x448PrivateKey, (byte) 0);
             Arrays.fill(initiator.nonce, (byte) 0);
+        }
+    }
+
+    @Test
+    public void ordinaryIkeAuthRejectsClassAInitiatorRequest() {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial localMat = AppleNetworkRelayPairingMaterial.generate(random);
+        AppleNetworkRelayPairingMaterial peerMatSource = AppleNetworkRelayPairingMaterial.generate(random);
+        byte[] peerId48 = peerMatSource.identityPayload();
+        byte[] peerD70 = peerMatSource.classDPublicKeysPayload();
+        byte[] peerC70 = peerMatSource.classCPublicKeysPayload();
+        OrdinaryIkeAuth.PeerMaterial peerMat =
+                OrdinaryIkeAuth.PeerMaterial.fromPairingPayloads(peerId48, peerD70, peerC70);
+        IkeV2SessionCrypto.IkeSaKeys keys = new IkeV2SessionCrypto.IkeSaKeys(
+                new byte[64], new byte[36], new byte[36], new byte[64], new byte[64],
+                new byte[]{1, 2, 3, 4, 5, 6, 7, 8}, new byte[]{9, 10, 11, 12, 13, 14, 15, 16},
+                new byte[32], new byte[32]);
+        try {
+            assertThrows(IllegalArgumentException.class, () ->
+                    OrdinaryIkeAuth.createInitiatorRequest(
+                            OrdinaryIkeAuth.DataClass.CLASS_A,
+                            random,
+                            localMat,
+                            peerMat,
+                            new byte[120],
+                            keys,
+                            new byte[64],
+                            new byte[64]));
+        } finally {
+            keys.destroy();
+            peerMat.destroy();
+            Arrays.fill(peerId48, (byte) 0);
+            Arrays.fill(peerD70, (byte) 0);
+            Arrays.fill(peerC70, (byte) 0);
+            peerMatSource.destroy();
+            localMat.destroy();
+        }
+    }
+
+    @Test
+    public void linkDirectorEnableIsIdempotentAndFailedReplaceDoesNotBumpGeneration() throws Exception {
+        SecureRandom random = new SecureRandom();
+        byte[] localPrelude = testLocalPrelude();
+        byte[] watchPrelude = testWatchPrelude();
+        AppleNetworkRelayPairingMaterial localMat = AppleNetworkRelayPairingMaterial.generate(random);
+        AppleNetworkRelayPairingMaterial peerSrc = AppleNetworkRelayPairingMaterial.generate(random);
+        byte[] peerD64 = peerSrc.classDPublicKeysLegacyPayload();
+        byte[] peerC64 = peerSrc.classCPublicKeysLegacyPayload();
+        OrdinaryIkeAuth.PeerMaterial peerMat =
+                OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(null, peerD64, peerC64);
+        AppleNetworkRelayInnerAddresses addresses = AppleNetworkRelayInnerAddresses.generate(random);
+        OrdinaryIkeAuth.ResponderProfile profile = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                addresses, localPrelude, "iPhone", "23G71",
+                java.util.UUID.randomUUID().toString(), 13, true, true);
+        IkeV2SessionCrypto.IkeSaKeys initialKeys = new IkeV2SessionCrypto.IkeSaKeys(
+                new byte[64], new byte[36], new byte[36], new byte[64], new byte[64],
+                new byte[]{1, 2, 3, 4, 5, 6, 7, 8}, new byte[]{11, 12, 13, 14, 15, 16, 17, 18},
+                new byte[32], new byte[32]);
+        IkeV2SessionCrypto.IkeSaKeys replacementKeys = new IkeV2SessionCrypto.IkeSaKeys(
+                new byte[64], new byte[36], new byte[36], new byte[64], new byte[64],
+                new byte[]{21, 22, 23, 24, 25, 26, 27, 28}, new byte[]{31, 32, 33, 34, 35, 36, 37, 38},
+                new byte[32], new byte[32]);
+        List<String> logged = new ArrayList<>();
+        boolean replacedOwned = false;
+        try (OrdinaryClassDSession session = OrdinaryClassDSession.createPreEstablishedLegacyS3(
+                OrdinaryIkeAuth.DataClass.CLASS_D,
+                random,
+                NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                localMat,
+                peerMat,
+                localPrelude,
+                watchPrelude,
+                profile,
+                initialKeys,
+                new byte[]{1, 2, 3, 4},
+                new byte[]{5, 6, 7, 8},
+                addresses,
+                2)) {
+            session.enableLinkDirectorAnnouncements(100L, logged::add);
+            assertTrue(session.linkDirectorAnnouncementsArmed());
+            // Re-enable before polling with fresh seed and null logger preserves running state & logger.
+            session.enableLinkDirectorAnnouncements(999L, null);
+            OrdinaryClassDSession.Outbound first = session.pollLinkDirectorAnnouncement(1_000L);
+            assertNotNull(first);
+            assertFalse(logged.isEmpty());
+            int logCountBefore = logged.size();
+            // Re-enable after polling with fresh seed and null logger stays idempotent.
+            session.enableLinkDirectorAnnouncements(12345L, null);
+            assertNull(session.pollLinkDirectorAnnouncement(2_000L));
+            assertNotNull(session.pollLinkDirectorAnnouncement(12_000L));
+            assertTrue(logged.size() > logCountBefore);
+
+            // Failed replaceLegacyS3Sa (invalid Child SPI) must NOT increment legacySaReplacementGeneration.
+            int genBefore = session.legacySaReplacementGeneration();
+            assertThrows(IllegalArgumentException.class, () ->
+                    session.replaceLegacyS3Sa(
+                            replacementKeys,
+                            new byte[]{1, 2}, // invalid length != 4
+                            new byte[]{5, 6, 7, 8}));
+            assertEquals(genBefore, session.legacySaReplacementGeneration());
+        } finally {
+            if (!replacedOwned) replacementKeys.destroy();
+            Arrays.fill(peerD64, (byte) 0);
+            Arrays.fill(peerC64, (byte) 0);
+            peerSrc.destroy();
+        }
+    }
+
+    @Test
+    public void legacyS3PipeRollsBackFailedBatchWithoutCorruptingPriorClassA() throws Exception {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial watchA1 = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
+        AppleNetworkRelayPairingMaterial watchA2 = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
+        byte[] classD64 = watchA1.classDPublicKeysLegacyPayload();
+        byte[] classC64 = watchA1.classCPublicKeysLegacyPayload();
+        byte[] classA1_64 = watchA1.classAPublicKeysLegacyPayload();
+        byte[] classA2_64 = watchA2.classAPublicKeysLegacyPayload();
+        byte[] invalidClassD64 = new byte[63]; // wrong length fails fromLegacyPairingPayloads
+        try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
+                random, testLocalPrelude(), testWatchPrelude(),
+                "iPhone", "23G71", java.util.UUID.randomUUID().toString());
+             LegacyTerminusPskAuth.Material material = new LegacyTerminusPskAuth.Material(null, null)) {
+            IkeV2SessionCrypto.IkeSaKeys pairKeys = completePairingAuth(random, pipe, material);
+            try {
+                // Batch 1 establishes valid D/C/A1.
+                sendWatchPairingNotifiesNoIdentity(random, pipe, pairKeys, material, classD64, classC64);
+                sendWatchClassAKeys(random, pipe, pairKeys, material, classA1_64);
+                assertTrue(pipe.pairingKeysReady());
+
+                // Batch 2 carries invalid D alongside A2 -> fails inside fromLegacyPairingPayloads.
+                byte[] badBatch = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                        notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, invalidClassD64),
+                        notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS, classA2_64)));
+                byte[] badSdu = encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 4,
+                        badBatch, IkeV2Codec.PAYLOAD_NOTIFY);
+                assertThrows(IllegalArgumentException.class, () -> pipe.acceptInboundSdu(badSdu, material));
+
+                // Prior remoteClassA64 must still equal A1 (not A2) and peerMaterial must stay intact.
+                var field = LegacyS3PipeSession.class.getDeclaredField("remoteClassA64");
+                field.setAccessible(true);
+                byte[] storedA = (byte[]) field.get(pipe);
+                assertArrayEquals(classA1_64, storedA);
+                assertTrue(pipe.pairingKeysReady());
+            } finally {
+                pairKeys.destroy();
+            }
+        } finally {
+            Arrays.fill(classD64, (byte) 0);
+            Arrays.fill(classC64, (byte) 0);
+            Arrays.fill(classA1_64, (byte) 0);
+            Arrays.fill(classA2_64, (byte) 0);
+            watchA1.destroy();
+            watchA2.destroy();
         }
     }
 }

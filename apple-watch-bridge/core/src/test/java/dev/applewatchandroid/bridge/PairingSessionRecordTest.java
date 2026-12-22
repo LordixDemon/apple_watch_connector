@@ -1447,6 +1447,165 @@ public final class PairingSessionRecordTest {
             }
         }
 
+    @Test
+        public void remoteClassAField49RoundTripsAndPreservesAcrossProgressAndRedrive() {
+            SecureRandom rng = new SecureRandom();
+            AppleNetworkRelayPairingMaterial localMat = AppleNetworkRelayPairingMaterial.generateWithClassA(rng);
+            AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generateWithClassA(rng);
+            AppleNetworkRelayInnerAddresses addresses = AppleNetworkRelayInnerAddresses.generate(rng);
+            byte[] localSnapshot = localMat.privateSnapshot();
+            byte[] watchId48 = watchMat.identityPayload();
+            byte[] watchD70 = watchMat.classDPublicKeysPayload();
+            byte[] watchC70 = watchMat.classCPublicKeysPayload();
+            byte[] watchA64 = watchMat.classAPublicKeysLegacyPayload();
+            byte[] watchA70 = new byte[AppleNetworkRelayPairingMaterial.MODERN_PUBLIC_KEYS_PAYLOAD_LENGTH];
+            watchA70[0] = 1;
+            watchA70[2] = 32;
+            System.arraycopy(watchA64, 0, watchA70, 3, 32);
+            watchA70[35] = 2;
+            watchA70[37] = 32;
+            System.arraycopy(watchA64, 32, watchA70, 38, 32);
+            BridgeTestBytes.wipe(watchA64);
+            byte[] bond = BluetoothBondSecretRecord.encode(
+                    1, new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, (byte) 0xC1},
+                    1, new byte[]{0x11, 0x12, 0x13, 0x14, 0x15, (byte) 0xC2},
+                    1, new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, (byte) 0xC3},
+                    randomBytes16(1), randomBytes16(2), randomBytes16(3), 16);
+            byte[] invalidClassA = new byte[10];
+            List<PairingSessionRecord> records = new ArrayList<>();
+            byte[] serializedWithA = null;
+            byte[] serializedWithoutA = null;
+            try {
+                PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                        randomBytes16(41),
+                        PairingStrategyId.DIRECT_IPSEC_S3,
+                        IdsLinkKind.DIRECT_IPSEC_OOBK,
+                        bond,
+                        true,
+                        0,
+                        new byte[8],
+                        "Apple Watch",
+                        "19U512",
+                        "Watch6,1",
+                        UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
+                        null);
+                records.add(base);
+
+                // Invalid remoteClassA is rejected cleanly without mutating base.
+                assertThrows(IllegalArgumentException.class, () ->
+                        base.withLegacyS3ClassCEstablished(
+                                localSnapshot, watchId48, watchD70, watchC70, invalidClassA,
+                                addresses, "Apple Watch", "19U512", null));
+
+                // Record without field 49 parses backward-compatibly and throws on Class-A lookup.
+                PairingSessionRecord withoutA = base.withLegacyS3ClassCEstablished(
+                        localSnapshot, watchId48, watchD70, watchC70, null,
+                        addresses, "Apple Watch", "19U512", null);
+                records.add(withoutA);
+                serializedWithoutA = withoutA.serialize();
+                assertFalse(hasAwp2Field(serializedWithoutA, PairingSessionRecord.FIELD_REMOTE_CLASS_A));
+                PairingSessionRecord parsedWithoutA = PairingSessionRecord.parse(serializedWithoutA);
+                records.add(parsedWithoutA);
+                assertNull(parsedWithoutA.remoteClassA);
+                OrdinaryIkeAuth.PeerMaterial peerWithoutA = parsedWithoutA.restoreRemotePeerMaterial();
+                try {
+                    assertThrows(IllegalArgumentException.class,
+                            () -> peerWithoutA.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_A));
+                } finally {
+                    peerWithoutA.destroy();
+                }
+
+                // Record with field 49 round-trips through AWP2 and restores Class-A keys for DIRECT_IPSEC_S3.
+                PairingSessionRecord withA = base.withLegacyS3ClassCEstablished(
+                        localSnapshot, watchId48, watchD70, watchC70, watchA70,
+                        addresses, "Apple Watch", "19U512", null);
+                records.add(withA);
+                serializedWithA = withA.serialize();
+                assertTrue(hasAwp2Field(serializedWithA, PairingSessionRecord.FIELD_REMOTE_CLASS_A));
+                PairingSessionRecord parsedWithA = PairingSessionRecord.parse(serializedWithA);
+                records.add(parsedWithA);
+                assertArrayEquals(watchA70, parsedWithA.remoteClassA);
+
+                OrdinaryIkeAuth.PeerMaterial expectedPeer = OrdinaryIkeAuth.PeerMaterial.fromPairingPayloads(
+                        watchId48, watchD70, watchC70, watchA70);
+                OrdinaryIkeAuth.PeerMaterial restoredPeer = parsedWithA.restoreRemotePeerMaterial();
+                try {
+                    assertArrayEquals(
+                            expectedPeer.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_A),
+                            restoredPeer.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_A));
+                } finally {
+                    restoredPeer.destroy();
+                    expectedPeer.destroy();
+                }
+
+                // Also verify null remoteIdentity + field 49 restores Class-A keys.
+                PairingSessionRecord noIdWithA = base.withLegacyS3ClassCEstablished(
+                        localSnapshot, null, watchD70, watchC70, watchA70,
+                        addresses, "Apple Watch", "19U512", null);
+                records.add(noIdWithA);
+                OrdinaryIkeAuth.PeerMaterial restoredNoIdPeer = noIdWithA.restoreRemotePeerMaterial();
+                OrdinaryIkeAuth.PeerMaterial expectedNoIdPeer =
+                        OrdinaryIkeAuth.PeerMaterial.fromPairingPayloadsOptionalIdentity(
+                                null, watchD70, watchC70, watchA70);
+                try {
+                    assertFalse(restoredNoIdPeer.hasIdentity());
+                    assertArrayEquals(
+                            expectedNoIdPeer.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_A),
+                            restoredNoIdPeer.publicEd25519(OrdinaryIkeAuth.DataClass.CLASS_A));
+                } finally {
+                    restoredNoIdPeer.destroy();
+                    expectedNoIdPeer.destroy();
+                }
+
+                // Preserved across withLegacyProgress, redriveInitialSyncCheckpoint, and redriveActivationCheckpoint.
+                PairingSessionRecord activated = parsedWithA.withLegacyProgress(
+                        PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                        IdsLinkKind.DIRECT_IPSEC_OOBK,
+                        "Watch6,1",
+                        "19U512",
+                        null);
+                records.add(activated);
+                assertArrayEquals(watchA70, activated.remoteClassA);
+
+                PairingSessionRecord redrivenSync = activated.redriveInitialSyncCheckpoint();
+                records.add(redrivenSync);
+                assertArrayEquals(watchA70, redrivenSync.remoteClassA);
+
+                PairingSessionRecord redrivenActivation = activated.redriveActivationCheckpoint();
+                records.add(redrivenActivation);
+                assertArrayEquals(watchA70, redrivenActivation.remoteClassA);
+            } finally {
+                for (PairingSessionRecord record : records) record.destroy();
+                localMat.destroy();
+                watchMat.destroy();
+                addresses.destroy();
+                BridgeTestBytes.wipe(localSnapshot);
+                BridgeTestBytes.wipe(watchId48);
+                BridgeTestBytes.wipe(watchD70);
+                BridgeTestBytes.wipe(watchC70);
+                BridgeTestBytes.wipe(watchA70);
+                BridgeTestBytes.wipe(bond);
+                BridgeTestBytes.wipe(invalidClassA);
+                BridgeTestBytes.wipe(serializedWithA);
+                BridgeTestBytes.wipe(serializedWithoutA);
+            }
+        }
+
+    private static boolean hasAwp2Field(byte[] serialized, int targetType) {
+            ByteBuffer buf = ByteBuffer.wrap(serialized);
+            int end = serialized.length - PairingSessionRecord.DIGEST_LENGTH;
+            buf.position(PairingSessionRecord.HEADER_LENGTH);
+            while (buf.position() + 6 <= end) {
+                int type = buf.getShort() & 0xffff;
+                int len = buf.getInt();
+                if (type == targetType) return true;
+                buf.position(buf.position() + len);
+            }
+            return false;
+        }
+
     private static void putU16String(ByteBuffer buf, String value) {
             byte[] bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             buf.putShort((short) bytes.length);

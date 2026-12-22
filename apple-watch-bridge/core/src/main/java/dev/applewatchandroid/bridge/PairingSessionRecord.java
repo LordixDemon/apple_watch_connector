@@ -659,8 +659,14 @@ public final class PairingSessionRecord {
                     idsLinkKind,
                     strategyExtension);
             if (updatedRemoteClassA != null) {
-                next.remoteClassA = updatedRemoteClassA.clone();
-                next.validate();
+                try {
+                    PairingSessionRecordCodec.wipe(next.remoteClassA);
+                    next.remoteClassA = updatedRemoteClassA.clone();
+                    next.validate();
+                } catch (Throwable t) {
+                    next.destroy();
+                    throw t;
+                }
             }
             return next;
         } finally {

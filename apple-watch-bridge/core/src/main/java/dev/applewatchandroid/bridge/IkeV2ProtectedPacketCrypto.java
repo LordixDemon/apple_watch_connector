@@ -866,6 +866,7 @@ final class IkeV2ProtectedPacketCrypto {
                 ivOffset + IkeV2SessionCrypto.AES_GCM_EXPLICIT_IV_LENGTH,
                 packet.length);
         byte[] paddedPlaintext = null;
+        byte[] plaintext = null;
         try {
             paddedPlaintext = aead(
                     false,
@@ -884,7 +885,7 @@ final class IkeV2ProtectedPacketCrypto {
                 throw new IllegalArgumentException(
                         "Encrypted payload padding exceeds plaintext");
             }
-            byte[] plaintext = Arrays.copyOf(
+            plaintext = Arrays.copyOf(
                     paddedPlaintext,
                     paddedPlaintext.length - padLength - 1);
             return new IkeV2SessionCrypto.DecryptedIntermediatePart(
@@ -895,6 +896,7 @@ final class IkeV2ProtectedPacketCrypto {
                     protectedPayloadFlags,
                     plaintext);
         } finally {
+            IkeV2SessionCrypto.wipe(plaintext);
             IkeV2SessionCrypto.wipe(paddedPlaintext);
             IkeV2SessionCrypto.wipe(aad);
             IkeV2SessionCrypto.wipe(explicitIv);

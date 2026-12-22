@@ -695,7 +695,9 @@ final class OrdinaryClassDSession implements AutoCloseable {
             // again for the same session (possibly with a fresh sequence
             // seed). Keep the running sequence instead of re-arming or
             // throwing once announcements have advanced the identifier.
-            linkDirectorLogger = logger;
+            if (logger != null) {
+                linkDirectorLogger = logger;
+            }
             return;
         }
         linkDirectorArmed = true;
@@ -1510,7 +1512,6 @@ final class OrdinaryClassDSession implements AutoCloseable {
             preEstablishedKeys.destroy();
         }
         preEstablishedKeys = newKeys;
-        legacySaReplacementGeneration++;
         AppleNetworkRelayInnerAddresses addresses = authoritativeAddresses;
         authoritativeAddresses = null;
         if (addresses == null) {
@@ -1526,6 +1527,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
             }
         }
         phase = Phase.READY;
+        legacySaReplacementGeneration++;
         logLinkDirector("LEGACY_S3 SA REPLACED: updated " + dataClass
                 + " active SA & ESP encr=" + espEncryptionId + "; msgId=0/2");
     }

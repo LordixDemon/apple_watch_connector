@@ -257,10 +257,11 @@ public final class NetworkRelayPacketAndMaterialTest {
                     AppleNetworkRelayPairingMaterial.generateWithClassA(
                             new SecureRandom());
             byte[] full = original.privateSnapshot();
+            byte[] legacy = null;
             try {
                 // A snapshot persisted before Class-A existed is the 336-byte
                 // prefix (identity + Class D + Class C).
-                byte[] legacy = Arrays.copyOf(
+                legacy = Arrays.copyOf(
                         full,
                         AppleNetworkRelayPairingMaterial
                                 .PRIVATE_SNAPSHOT_LENGTH);
@@ -286,6 +287,9 @@ public final class NetworkRelayPacketAndMaterialTest {
                     restored.destroy();
                 }
             } finally {
+                if (legacy != null) {
+                    Arrays.fill(legacy, (byte) 0);
+                }
                 Arrays.fill(full, (byte) 0);
                 original.destroy();
             }

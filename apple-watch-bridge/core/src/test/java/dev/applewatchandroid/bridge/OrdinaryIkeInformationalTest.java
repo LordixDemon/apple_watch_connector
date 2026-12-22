@@ -9,6 +9,10 @@ import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import org.bouncycastle.crypto.engines.AESEngine;
+import org.bouncycastle.crypto.modes.GCMBlockCipher;
+import org.bouncycastle.crypto.params.AEADParameters;
+import org.bouncycastle.crypto.params.KeyParameter;
 import org.junit.Test;
 
 public final class OrdinaryIkeInformationalTest {
@@ -416,13 +420,14 @@ public final class OrdinaryIkeInformationalTest {
         SecureRandom random = new SecureRandom();
         IkeV2SessionCrypto.IkeSaKeys keys = testKeys();
         OrdinaryIkeInformational.PostConnectResponse response = null;
+        // Child SA DELETE: next=0, flags=0, len=12, protocol=ESP(3),
+        // spiSize=4, spiCount=1, one 4-byte SPI.
+        byte[] deletePlaintext = {
+                0, 0, 0, 12, 3, 4, 0, 1,
+                (byte) 0x11, (byte) 0x22, (byte) 0x33, (byte) 0x44};
+        List<byte[]> packets = null;
         try {
-            // Child SA DELETE: next=0, flags=0, len=12, protocol=ESP(3),
-            // spiSize=4, spiCount=1, one 4-byte SPI.
-            byte[] deletePlaintext = {
-                    0, 0, 0, 12, 3, 4, 0, 1,
-                    (byte) 0x11, (byte) 0x22, (byte) 0x33, (byte) 0x44};
-            List<byte[]> packets = IkeV2SessionCrypto
+            packets = IkeV2SessionCrypto
                     .encryptProtectedPayloadWithDirectionFlags(
                             random,
                             keys.initiatorSpi,
@@ -449,8 +454,11 @@ public final class OrdinaryIkeInformationalTest {
             assertEquals(
                     OrdinaryIkeInformational.EMPTY_RESPONSE_PACKET_LENGTH,
                     response.packet.length);
-            for (byte[] packet : packets) wipe(packet);
         } finally {
+            if (packets != null) {
+                for (byte[] packet : packets) wipe(packet);
+            }
+            wipe(deletePlaintext);
             if (response != null) {
                 response.destroy();
             }
@@ -462,11 +470,67 @@ public final class OrdinaryIkeInformationalTest {
     public void legacyPostConnectRejectsInvalidDeletePayload() {
         SecureRandom random = new SecureRandom();
         IkeV2SessionCrypto.IkeSaKeys keys = testKeys();
-        byte[] malformed = {
-                0, 0, 0, 12, 1, 0, 0, 1,
-                0, 0, 0, 0};
+        byte[][] invalidDeletes = {
+                // Valid-shape IKE SA DELETE (protocolId=1, spiSize=0, spiCount=0) is rejected post-connect.
+                {0, 0, 0, 8, 1, 0, 0, 0},
+                // IKE DELETE with non-zero spiCount.
+                {0, 0, 0, 12, 1, 0, 0, 1, 0, 0, 0, 0},
+                // Malformed Child SA DELETE: ESP(3), spiSize=4, spiCount=0.
+                {0, 0, 0, 8, 3, 4, 0, 0},
+                // Malformed Child SA DELETE: ESP(3), spiSize=4, spiCount=1, truncated SPI.
+                {0, 0, 0, 10, 3, 4, 0, 1, (byte) 0x11, (byte) 0x22}
+        };
         try {
-            List<byte[]> packets = IkeV2SessionCrypto
+            for (byte[] malformed : invalidDeletes) {
+                List<byte[]> packets = null;
+                try {
+                    packets = IkeV2SessionCrypto
+                            .encryptProtectedPayloadWithDirectionFlags(
+                                    random,
+                                    keys.initiatorSpi,
+                                    keys.responderSpi,
+                                    keys.skEi,
+                                    IkeV2Codec.IKE_FLAG_INITIATOR,
+                                    IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
+                                    2,
+                                    malformed,
+                                    IkeV2Codec.PAYLOAD_DELETE,
+                                    OrdinaryIkeInformational.MAXIMUM_PACKET_SIZE);
+                    assertEquals(1, packets.size());
+                    byte[] packet = packets.get(0);
+                    assertThrows(
+                            IllegalArgumentException.class,
+                            () -> OrdinaryIkeInformational
+                                    .authenticatePostConnectRequestAndCreateResponse(
+                                            random,
+                                            NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                                            keys,
+                                            packet,
+                                            2,
+                                            true));
+                } finally {
+                    if (packets != null) {
+                        for (byte[] p : packets) wipe(p);
+                    }
+                }
+            }
+        } finally {
+            for (byte[] malformed : invalidDeletes) wipe(malformed);
+            keys.destroy();
+        }
+    }
+
+    @Test
+    public void nonLegacyPostConnectRejectsIkeDeleteAndEmptyDpd() {
+        SecureRandom random = new SecureRandom();
+        IkeV2SessionCrypto.IkeSaKeys keys = testKeys();
+        byte[] deletePlaintext = {
+                0, 0, 0, 12, 3, 4, 0, 1,
+                (byte) 0x11, (byte) 0x22, (byte) 0x33, (byte) 0x44};
+        List<byte[]> deletePackets = null;
+        byte[] dpdPacket = null;
+        try {
+            deletePackets = IkeV2SessionCrypto
                     .encryptProtectedPayloadWithDirectionFlags(
                             random,
                             keys.initiatorSpi,
@@ -474,12 +538,12 @@ public final class OrdinaryIkeInformationalTest {
                             keys.skEi,
                             IkeV2Codec.IKE_FLAG_INITIATOR,
                             IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
-                            2,
-                            malformed,
+                            4,
+                            deletePlaintext,
                             IkeV2Codec.PAYLOAD_DELETE,
                             OrdinaryIkeInformational.MAXIMUM_PACKET_SIZE);
-            assertEquals(1, packets.size());
-            byte[] packet = packets.get(0);
+            assertEquals(1, deletePackets.size());
+            byte[] deletePacket = deletePackets.get(0);
             assertThrows(
                     IllegalArgumentException.class,
                     () -> OrdinaryIkeInformational
@@ -487,11 +551,113 @@ public final class OrdinaryIkeInformationalTest {
                                     random,
                                     NrLinkBluetoothPrelude.LocalRole.RESPONDER,
                                     keys,
-                                    packet,
+                                    deletePacket,
+                                    4,
+                                    false));
+
+            dpdPacket = IkeV2SessionCrypto
+                    .encryptEmptyProtectedPayloadWithDirectionFlags(
+                            random,
+                            keys.initiatorSpi,
+                            keys.responderSpi,
+                            keys.skEi,
+                            IkeV2Codec.IKE_FLAG_INITIATOR,
+                            IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
+                            5);
+            byte[] emptyDpd = dpdPacket;
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> OrdinaryIkeInformational
+                            .authenticatePostConnectRequestAndCreateResponse(
+                                    random,
+                                    NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                                    keys,
+                                    emptyDpd,
+                                    5,
+                                    false));
+        } finally {
+            if (deletePackets != null) {
+                for (byte[] packet : deletePackets) wipe(packet);
+            }
+            wipe(deletePlaintext);
+            wipe(dpdPacket);
+            keys.destroy();
+        }
+    }
+
+    @Test
+    public void legacyPostConnectEmptyPayloadWithNonZeroSkFlagsThrowsInvalidSkFraming()
+            throws Exception {
+        SecureRandom random = new SecureRandom();
+        IkeV2SessionCrypto.IkeSaKeys keys = testKeys();
+        byte[] cipherKey = null;
+        byte[] salt = null;
+        byte[] explicitIv = new byte[IkeV2SessionCrypto.AES_GCM_EXPLICIT_IV_LENGTH];
+        byte[] nonce = null;
+        byte[] aad = new byte[IkeV2SessionCrypto.IKE_HEADER_LENGTH
+                + IkeV2SessionCrypto.GENERIC_PAYLOAD_HEADER_LENGTH];
+        byte[] paddedPlaintext = new byte[]{0};
+        byte[] ciphertextAndTag = null;
+        byte[] packet = null;
+        try {
+            random.nextBytes(explicitIv);
+            int protectedPayloadLength =
+                    IkeV2SessionCrypto.GENERIC_PAYLOAD_HEADER_LENGTH
+                            + explicitIv.length
+                            + paddedPlaintext.length
+                            + 16;
+            int totalLength = IkeV2SessionCrypto.IKE_HEADER_LENGTH + protectedPayloadLength;
+            System.arraycopy(keys.initiatorSpi, 0, aad, 0, 8);
+            System.arraycopy(keys.responderSpi, 0, aad, 8, 8);
+            aad[16] = IkeV2SessionCrypto.PAYLOAD_SK;
+            aad[17] = 0x20;
+            aad[18] = IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL;
+            aad[19] = IkeV2Codec.IKE_FLAG_INITIATOR;
+            aad[23] = 2; // messageId = 2
+            aad[26] = (byte) (totalLength >>> 8);
+            aad[27] = (byte) totalLength;
+            aad[28] = IkeV2Codec.PAYLOAD_NONE;
+            aad[29] = (byte) 0x80; // non-zero protectedPayloadFlags
+            putBe16(aad, 30, protectedPayloadLength);
+
+            cipherKey = Arrays.copyOf(keys.skEi, 32);
+            salt = Arrays.copyOfRange(keys.skEi, 32, 36);
+            nonce = new byte[salt.length + explicitIv.length];
+            System.arraycopy(salt, 0, nonce, 0, salt.length);
+            System.arraycopy(explicitIv, 0, nonce, salt.length, explicitIv.length);
+            GCMBlockCipher gcm = new GCMBlockCipher(AESEngine.newInstance());
+            gcm.init(true, new AEADParameters(new KeyParameter(cipherKey), 128, nonce, aad));
+            ciphertextAndTag = new byte[gcm.getOutputSize(paddedPlaintext.length)];
+            int len = gcm.processBytes(paddedPlaintext, 0, paddedPlaintext.length, ciphertextAndTag, 0);
+            len += gcm.doFinal(ciphertextAndTag, len);
+            assertEquals(ciphertextAndTag.length, len);
+
+            packet = new byte[totalLength];
+            System.arraycopy(aad, 0, packet, 0, aad.length);
+            System.arraycopy(explicitIv, 0, packet, aad.length, explicitIv.length);
+            System.arraycopy(ciphertextAndTag, 0, packet, aad.length + explicitIv.length, ciphertextAndTag.length);
+
+            byte[] invalidPacket = packet;
+            IllegalArgumentException failure = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> OrdinaryIkeInformational
+                            .authenticatePostConnectRequestAndCreateResponse(
+                                    random,
+                                    NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                                    keys,
+                                    invalidPacket,
                                     2,
                                     true));
-            for (byte[] p : packets) wipe(p);
+            assertTrue(failure.getMessage(), failure.getMessage().contains("invalid SK framing"));
         } finally {
+            wipe(packet);
+            wipe(ciphertextAndTag);
+            wipe(paddedPlaintext);
+            wipe(aad);
+            wipe(nonce);
+            wipe(explicitIv);
+            wipe(salt);
+            wipe(cipherKey);
             keys.destroy();
         }
     }
@@ -503,24 +669,23 @@ public final class OrdinaryIkeInformationalTest {
         byte[] plaintext = notifyPayload(
                 LINK_DIRECTOR_NOTIFY,
                 linkDirectorMessage(List.of(tlv(1, new byte[64]))));
-        byte[] fragment = null;
+        List<byte[]> packets = null;
         try {
-            List<byte[]> packets = IkeV2SessionCrypto
+            packets = IkeV2SessionCrypto
                     .encryptProtectedPayloadWithDirectionFlags(
                             random,
                             keys.initiatorSpi,
                             keys.responderSpi,
-                            keys.skEr,
-                            0,
+                            keys.skEi,
+                            IkeV2Codec.IKE_FLAG_INITIATOR,
                             IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
                             2,
                             plaintext,
                             IkeV2Codec.PAYLOAD_NOTIFY,
                             100);
             assertTrue(packets.size() > 1);
-            fragment = packets.get(0);
-            byte[] fragmented = fragment;
-            assertThrows(
+            byte[] fragmented = packets.get(0);
+            IllegalArgumentException failure = assertThrows(
                     IllegalArgumentException.class,
                     () -> OrdinaryIkeInformational
                             .authenticatePostConnectRequestAndCreateResponse(
@@ -530,9 +695,12 @@ public final class OrdinaryIkeInformationalTest {
                                     fragmented,
                                     2,
                                     true));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("fragmented"));
         } finally {
+            if (packets != null) {
+                for (byte[] p : packets) wipe(p);
+            }
             wipe(plaintext);
-            wipe(fragment);
             keys.destroy();
         }
     }
@@ -542,43 +710,69 @@ public final class OrdinaryIkeInformationalTest {
         SecureRandom random = new SecureRandom();
         IkeV2SessionCrypto.IkeSaKeys keys = testKeys(true);
         OrdinaryIkeInformational.PostConnectResponse ack = null;
+        byte[] plaintext = notifyPayload(
+                LINK_DIRECTOR_NOTIFY,
+                linkDirectorMessage(List.of(tlv(1, new byte[0]))));
+        List<byte[]> packets = null;
+        byte[] tampered = null;
         try {
-            byte[] plaintext = notifyPayload(
-                    LINK_DIRECTOR_NOTIFY,
-                    linkDirectorMessage(List.of(tlv(1, new byte[0]))));
-            List<byte[]> packets = IkeV2SessionCrypto
+            packets = IkeV2SessionCrypto
                     .encryptProtectedPayloadWithDirectionFlags(
                             random,
                             keys.initiatorSpi,
                             keys.responderSpi,
-                            keys.skEr,
-                            0,
+                            keys.skEi,
+                            IkeV2Codec.IKE_FLAG_INITIATOR,
                             IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
                             2,
                             plaintext,
                             IkeV2Codec.PAYLOAD_NOTIFY,
                             OrdinaryIkeInformational.MAXIMUM_PACKET_SIZE,
                             true);
+            assertEquals(1, packets.size());
             byte[] request = packets.get(0);
-            byte[] tampered = request.clone();
+            ack = OrdinaryIkeInformational
+                    .authenticatePostConnectRequestAndCreateResponse(
+                            random,
+                            NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                            keys,
+                            request,
+                            2,
+                            true);
+            assertEquals(
+                    OrdinaryIkeInformational.PostConnectRequestKind.LINK_DIRECTOR,
+                    ack.requestKind);
+            assertEquals(
+                    OrdinaryIkeInformational.EMPTY_RESPONSE_PACKET_LENGTH,
+                    ack.packet.length);
+            OrdinaryIkeInformational.authenticatePostConnectResponse(
+                    NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                    keys,
+                    ack.packet,
+                    2);
+
+            tampered = request.clone();
             tampered[tampered.length - 1] ^= 0x01;
-            try {
-                assertThrows(
-                        IllegalArgumentException.class,
-                        () -> OrdinaryIkeInformational
-                                .authenticatePostConnectRequestAndCreateResponse(
-                                        random,
-                                        NrLinkBluetoothPrelude.LocalRole.RESPONDER,
-                                        keys,
-                                        tampered,
-                                        2,
-                                        true));
-            } finally {
-                wipe(tampered);
-                wipe(request);
-                wipe(plaintext);
-            }
+            byte[] tamperedRequest = tampered;
+            IllegalArgumentException failure = assertThrows(
+                    IllegalArgumentException.class,
+                    () -> OrdinaryIkeInformational
+                            .authenticatePostConnectRequestAndCreateResponse(
+                                    random,
+                                    NrLinkBluetoothPrelude.LocalRole.RESPONDER,
+                                    keys,
+                                    tamperedRequest,
+                                    2,
+                                    true));
+            assertTrue(
+                    failure.getMessage(),
+                    failure.getMessage().contains("ChaCha20-Poly1305 authentication failed"));
         } finally {
+            wipe(tampered);
+            if (packets != null) {
+                for (byte[] p : packets) wipe(p);
+            }
+            wipe(plaintext);
             if (ack != null) {
                 ack.destroy();
             }
