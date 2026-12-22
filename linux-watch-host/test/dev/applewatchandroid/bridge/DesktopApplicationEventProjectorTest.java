@@ -13,6 +13,7 @@ public final class DesktopApplicationEventProjectorTest {
         testWatchSettingsProjectionTypedValuesAndPairedSyncTopic();
         testInboundBulletinActionProjectionsAndZeroPiiLeakage();
         testInboundBulletinSettingsProjections();
+        testFaceListAndCatalogOverflowHandling();
         testUnrelatedAndMalformedPayloads();
         System.out.println("Desktop application event projector: PASS");
     }
@@ -465,6 +466,59 @@ public final class DesktopApplicationEventProjectorTest {
                 fieldString(2, pubMatchId),
                 fieldString(3, sectionId),
                 fieldString(5, replyToken));
+    }
+
+    private static void testFaceListAndCatalogOverflowHandling() {
+        UUID pair = UUID.fromString("11111111-2222-4333-8444-555555555555");
+        UUID epoch = UUID.fromString("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+        String faceId = "22222222-3333-4444-8555-666666666666";
+        String config = "{\"bundle id\":\"com.apple.testface\"}";
+        ClockFaceObservationCodec.Face face = new ClockFaceObservationCodec.Face(
+                faceId, "com.apple.testface", config.length(), config, null, null);
+        java.util.Map<String, Object> smallCatalog = java.util.Map.of(
+                "com.apple.test",
+                java.util.Map.of("c1", java.util.Map.of(
+                        "identifier", "c1",
+                        "families", List.of(1L, 2L),
+                        "opaque", "line1\nline2\"quoted\"")));
+        ClockFaceObservationCodec.Observation obs = new ClockFaceObservationCodec.Observation(
+                pair, epoch, 1_750_000_050_000L, true, true, true,
+                faceId, List.of(faceId), List.of(face), smallCatalog, true);
+
+        String withCatalog = DesktopApplicationEventProjector.faceList(obs, true);
+        assertTrue(withCatalog.startsWith("DESKTOP_FACES_V1:{")
+                && withCatalog.contains("\"catalog\":")
+                && withCatalog.contains("\"catalogComplete\":true")
+                && withCatalog.contains("line1\\\\nline2\\\\\\\"quoted\\\\\\\"")
+                && withCatalog.contains("\"configuration\":\"{\\\"bundle id\\\":\\\"com.apple.testface\\\"}\""),
+                "Unexpected faceList(true): " + withCatalog);
+
+        String withoutCatalog = DesktopApplicationEventProjector.faceList(obs, false);
+        assertTrue(withoutCatalog.startsWith("DESKTOP_FACES_V1:{")
+                && !withoutCatalog.contains("\"catalog\":")
+                && !withoutCatalog.contains("\"catalogComplete\":")
+                && withoutCatalog.contains("\"id\":\"" + faceId + "\""),
+                "Unexpected faceList(false): " + withoutCatalog);
+
+        // Catalog whose binary plist is well under 256 KiB but expands > 256 KiB when JSON-escaped
+        // (control byte 0x01 -> "\\u0001", 6x) triggers appendCatalogValue's bound exception,
+        // which faceList catches cleanly so installed faces remain visible without catalog.
+        String expanding = "\u0001".repeat(45_000);
+        java.util.Map<String, Object> expandingCatalog = java.util.Map.of(
+                "com.apple.test",
+                java.util.Map.of("big", java.util.Map.of(
+                        "identifier", "big",
+                        "families", List.of(1L),
+                        "payload", expanding)));
+        ClockFaceObservationCodec.Observation expandingObs = new ClockFaceObservationCodec.Observation(
+                pair, epoch, 1_750_000_050_100L, true, true, true,
+                faceId, List.of(faceId), List.of(face), expandingCatalog, true);
+        String omitted = DesktopApplicationEventProjector.faceList(expandingObs, true);
+        assertTrue(omitted.startsWith("DESKTOP_FACES_V1:{")
+                && !omitted.contains("\"catalog\":")
+                && !omitted.contains("\"catalogComplete\":")
+                && omitted.contains("\"id\":\"" + faceId + "\""),
+                "Expected catalog omission on appendCatalogValue overflow: " + omitted.substring(0, Math.min(200, omitted.length())));
     }
 
     private static void testUnrelatedAndMalformedPayloads() {

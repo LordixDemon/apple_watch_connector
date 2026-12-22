@@ -1117,5 +1117,12 @@
   "wifiSecurityWpa2Wpa3": "WPA2/3",
   "wifiSecurityWpa3": "WPA3",
   "wifiHiddenNetwork": "Скрытая сеть",
-  "healthConnectNewPermissionsHint": "Доступны новые разрешения Health Connect для предоставления."
+  "healthConnectNewPermissionsHint": "Доступны новые разрешения Health Connect для предоставления.",
+  "desktopFacesConnectToLoad": "Подключите часы, чтобы загрузить их циферблаты.",
+  "desktopFacesRefreshForComplete": "Обновите, чтобы загрузить полную коллекцию.",
+  "desktopFacesNoneReported": "Установленные циферблаты не найдены.",
+  "desktopFacesTapToSelect": "Нажмите на циферблат, чтобы сделать его текущим. Отметка обновляется после подтверждения часами.",
+  "desktopFacesRefresh": "Обновить циферблаты",
+  "desktopFacesAddMakesCurrent": "Добавленный циферблат станет текущим на часах.",
+  "desktopFacesTemplatesLoadError": "Не удалось загрузить шаблоны циферблатов."
 }

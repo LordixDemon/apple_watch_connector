@@ -113,22 +113,36 @@ mod control {
     }
 }
 
+const MAX_STANDARD_REQUEST_BYTES: usize = 16384;
+const MAX_ADD_FACE_REQUEST_BYTES: usize = 178 * 1024;
+
+fn parse_command_request(bytes: &[u8]) -> Option<serde_json::Value> {
+    if bytes.len() > MAX_ADD_FACE_REQUEST_BYTES {
+        return None;
+    }
+    let request: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if bytes.len() > MAX_STANDARD_REQUEST_BYTES && request["method"] != "addNativeFace" {
+        return None;
+    }
+    Some(request)
+}
+
 /// # Safety
 /// pointer addresses length readable bytes. Returned output belongs to aw_core_free.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aw_core_command(pointer: *const u8, length: usize) -> *mut c_char {
     let output = catch_unwind(AssertUnwindSafe(|| {
-        if pointer.is_null() || length > 16384 {
+        if pointer.is_null() || length > MAX_ADD_FACE_REQUEST_BYTES {
             return json!({"status":"INVALID_REQUEST"});
         }
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
-        match serde_json::from_slice(bytes) {
-            Ok(request) => backend()
-                .lock()
-                .map(|mut backend| backend.command(request))
-                .unwrap_or_else(|_| json!({"status":"CORE_UNAVAILABLE"})),
-            Err(_) => json!({"status":"INVALID_REQUEST"}),
-        }
+        let Some(request) = parse_command_request(bytes) else {
+            return json!({"status":"INVALID_REQUEST"});
+        };
+        backend()
+            .lock()
+            .map(|mut backend| backend.command(request))
+            .unwrap_or_else(|_| json!({"status":"CORE_UNAVAILABLE"}))
     }))
     .unwrap_or_else(|_| json!({"status":"CORE_UNAVAILABLE"}));
     CString::new(output.to_string())
@@ -193,5 +207,50 @@ mod tests {
         unsafe {
             aw_core_free(std::ptr::null_mut());
         }
+    }
+
+    fn json_with_exact_len(method: &str, total_len: usize) -> Vec<u8> {
+        let prefix = format!(r#"{{"method":"{method}","pad":""#);
+        let suffix = r#""}"#;
+        let pad_len = total_len
+            .checked_sub(prefix.len() + suffix.len())
+            .expect("total_len too small");
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(prefix.as_bytes());
+        out.resize(prefix.len() + pad_len, b'a');
+        out.extend_from_slice(suffix.as_bytes());
+        assert_eq!(out.len(), total_len);
+        out
+    }
+
+    #[test]
+    fn request_size_limits_allow_large_payload_only_for_add_native_face_without_backend() {
+        let std_max = json_with_exact_len("snapshot", MAX_STANDARD_REQUEST_BYTES);
+        let std_over = json_with_exact_len("snapshot", MAX_STANDARD_REQUEST_BYTES + 1);
+        let set_face_over = json_with_exact_len("setActiveFace", MAX_STANDARD_REQUEST_BYTES + 1);
+        let add_mid = json_with_exact_len("addNativeFace", MAX_STANDARD_REQUEST_BYTES + 1);
+        let add_max = json_with_exact_len("addNativeFace", MAX_ADD_FACE_REQUEST_BYTES);
+        let add_over = json_with_exact_len("addNativeFace", MAX_ADD_FACE_REQUEST_BYTES + 1);
+        let std_at_add_max = json_with_exact_len("snapshot", MAX_ADD_FACE_REQUEST_BYTES);
+
+        assert!(parse_command_request(&std_max).is_some());
+        assert!(parse_command_request(&std_over).is_none());
+        assert!(parse_command_request(&set_face_over).is_none());
+        assert!(parse_command_request(&std_at_add_max).is_none());
+        assert!(parse_command_request(&add_mid).is_some());
+        assert!(parse_command_request(&add_max).is_some());
+        assert!(parse_command_request(&add_over).is_none());
+
+        for oversized in [&std_over, &set_face_over, &add_over] {
+            let pointer = unsafe { aw_core_command(oversized.as_ptr(), oversized.len()) };
+            let result: serde_json::Value = unsafe {
+                serde_json::from_slice(std::ffi::CStr::from_ptr(pointer).to_bytes()).unwrap()
+            };
+            assert_eq!(result["status"], "INVALID_REQUEST");
+            unsafe {
+                aw_core_free(pointer);
+            }
+        }
+        assert!(BACKEND.get().is_none());
     }
 }

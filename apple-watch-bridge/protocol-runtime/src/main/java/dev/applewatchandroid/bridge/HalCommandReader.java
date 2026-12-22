@@ -606,8 +606,13 @@ final class HalCommandReader {
                 allowed = true;
             }
             if (!allowed) throw new IllegalArgumentException();
+            long timeoutMs = ("REQUEST_FACE_COLLECTION".equals(command)
+                    || command.startsWith(ClockFaceDeltaCommand.SELECT)
+                    || command.startsWith(ClockFaceDeltaCommand.ADD))
+                    ? 60_000L
+                    : 20_000L;
             queueStructuredRequest(new BridgeCommandCodec.Request(requestId, epoch,
-                    BridgeClock.elapsedRealtime() + 20_000, command), outboundAppMessages);
+                    BridgeClock.elapsedRealtime() + timeoutMs, command), outboundAppMessages);
         } catch (IllegalArgumentException invalid) {
             if (explicitRequestId != null && epoch != null) {
                 publishCommandStatus(new BridgeCommandCodec.Status(

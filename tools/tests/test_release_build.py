@@ -112,6 +112,45 @@ class ProtocolBuildTest(unittest.TestCase):
                 has_helper = any(arg.startswith("-Dwatch.test.helper=") for arg in java_runs[0])
                 self.assertEqual(has_helper, windows)
 
+    def test_windows_stages_under_output_parent_and_cleans_up_pb_dirs(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            workspace = Path(scratch)
+            root = workspace / "repo"
+            for src_dir in ("src", "windows-watch-host/src"):
+                p = root / src_dir / "Host.java"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("class Host {}", encoding="utf-8")
+            deps = workspace / "deps"
+            deps.mkdir()
+            write_jar(deps / "dependency.jar")
+            output = workspace / "out/nested/runtime"
+            observed = []
+            real_temp_dir = protocol.tempfile.TemporaryDirectory
+
+            def recording_temp_dir(*args, **kwargs):
+                observed.append((kwargs.get("prefix"), kwargs.get("dir")))
+                return real_temp_dir(*args, **kwargs)
+
+            def compile_fixture(command, **kwargs):
+                if command[0] == "jar":
+                    write_jar(
+                        Path(command[command.index("--file") + 1]),
+                        ("WindowsProtocolHost", "WindowsBluetoothController", "WindowsSecretStore"),
+                    )
+
+            with patch.object(protocol, "ROOT", root), patch.object(protocol, "SOURCE_ROOTS", ("src",)):
+                with patch.object(protocol.tempfile, "TemporaryDirectory", side_effect=recording_temp_dir):
+                    with patch.object(protocol.subprocess, "run", side_effect=compile_fixture):
+                        protocol.build(output, deps, windows=True)
+                    with patch.object(protocol.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "javac")):
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            protocol.build(output, deps, windows=True)
+
+            self.assertEqual(observed, [(".pb-", output.parent), (".pb-", output.parent)])
+            self.assertNotEqual(output.parent, root.parent)
+            self.assertFalse(list(output.parent.glob(".pb-*")))
+            self.assertFalse(list(root.parent.glob(".pb-*")))
+
 
 class ReleaseAuditTest(unittest.TestCase):
     def test_distribution_requires_non_debug_single_matching_certificates(self):

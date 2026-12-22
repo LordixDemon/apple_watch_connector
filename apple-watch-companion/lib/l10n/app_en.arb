@@ -2827,5 +2827,12 @@
   "wifiSecurityWpa2Wpa3": "WPA2/3",
   "wifiSecurityWpa3": "WPA3",
   "wifiHiddenNetwork": "Hidden Network",
-  "healthConnectNewPermissionsHint": "New Health Connect permissions are available to grant."
+  "healthConnectNewPermissionsHint": "New Health Connect permissions are available to grant.",
+  "desktopFacesConnectToLoad": "Connect your watch to load its faces.",
+  "desktopFacesRefreshForComplete": "Refresh to load the complete collection.",
+  "desktopFacesNoneReported": "No installed faces were reported.",
+  "desktopFacesTapToSelect": "Tap a face to make it current. The checkmark follows the watch.",
+  "desktopFacesRefresh": "Refresh faces",
+  "desktopFacesAddMakesCurrent": "Adding a face makes it current on your watch.",
+  "desktopFacesTemplatesLoadError": "Unable to load face templates."
 }

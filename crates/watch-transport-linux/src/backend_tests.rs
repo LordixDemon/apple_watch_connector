@@ -1471,3 +1471,251 @@ fn reboot_and_sysdiagnose_commands_gate_readiness_emit_wire_format_and_stay_ffi_
         "DESKTOP_COMMAND_V1:{epoch}:{collect_id}:COLLECT_WATCH_DIAGNOSTIC\n"
     )));
 }
+
+#[test]
+fn face_commands_validate_session_archive_and_collection_and_clear_face_list_lifecycle() {
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let wrong_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let wrong_epoch = "88888888-8888-4888-8888-888888888888";
+    let installed_id = "33333333-3333-4333-8333-333333333333";
+    let order_only_id = "55555555-5555-4555-8555-555555555555";
+    let rows_only_id = "66666666-6666-4666-8666-666666666666";
+    let missing_id = "77777777-7777-4777-8777-777777777777";
+
+    let out_file = std::env::temp_dir().join(format!(
+        "watch-face-cmds-{}.txt",
+        std::process::id()
+    ));
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > \"{}\"", out_file.display()),
+    ]));
+    {
+        let mut state = backend.state.lock().unwrap();
+        state.verified = true;
+        state.activated = true;
+        state.transport_epoch = Some(epoch.into());
+        state.set_face_list(json!({
+            "pair": pair,
+            "epoch": epoch,
+            "time": 100,
+            "complete": true,
+            "orderKnown": true,
+            "selectionKnown": true,
+            "active": installed_id,
+            "order": [installed_id, order_only_id],
+            "rows": [
+                {"id": installed_id, "bundle": "test", "configurationBytes": 2},
+                {"id": rows_only_id, "bundle": "test", "configurationBytes": 2},
+            ],
+        }));
+    }
+
+    let valid_zip = b"PK\x03\x04minimal-archive";
+    let valid_b64 = crate::b64::encode(valid_zip);
+
+    // Wrong pairId or wrong epoch -> UNAVAILABLE for all three methods.
+    for (req_pair, req_epoch) in [(wrong_pair, epoch), (pair, wrong_epoch)] {
+        assert_eq!(
+            backend.command(json!({"method":"refreshFaceCollection","pairId":req_pair,"epoch":req_epoch}))["status"],
+            "UNAVAILABLE"
+        );
+        assert_eq!(
+            backend.command(json!({"method":"setActiveFace","pairId":req_pair,"epoch":req_epoch,"faceId":installed_id}))["status"],
+            "UNAVAILABLE"
+        );
+        assert_eq!(
+            backend.command(json!({"method":"addNativeFace","pairId":req_pair,"epoch":req_epoch,"archive":valid_b64}))["status"],
+            "UNAVAILABLE"
+        );
+    }
+
+    // Uninstalled / mismatched faceId -> REJECTED.
+    for bad_id in [missing_id, order_only_id, rows_only_id, "not-a-uuid"] {
+        assert_eq!(
+            backend.command(json!({
+                "method": "setActiveFace",
+                "pairId": pair,
+                "epoch": epoch,
+                "faceId": bad_id
+            }))["status"],
+            "REJECTED"
+        );
+    }
+
+    // Non-ZIP, non-canonical base64, and oversized (> 128 KiB) archive -> REJECTED.
+    let non_zip_b64 = crate::b64::encode(b"NOTAZIP!");
+    let mut non_canon_bits = crate::b64::encode(b"PK\x03\x04");
+    assert!(non_canon_bits.ends_with("A=="));
+    non_canon_bits.replace_range(non_canon_bits.len() - 3..non_canon_bits.len() - 2, "B");
+    let unpadded = crate::b64::encode(b"PK\x03\x04").trim_end_matches('=').to_owned();
+    let padded_ws = format!("{valid_b64} ");
+    let with_nl = format!("{}\n{}", &valid_b64[..4], &valid_b64[4..]);
+    let mut oversized_zip = b"PK\x03\x04".to_vec();
+    oversized_zip.resize(128 * 1024 + 1, 0x42);
+    let oversized_b64 = crate::b64::encode(&oversized_zip);
+    for bad_archive in [non_zip_b64, non_canon_bits, unpadded, padded_ws, with_nl, oversized_b64] {
+        assert_eq!(
+            backend.command(json!({
+                "method": "addNativeFace",
+                "pairId": pair,
+                "epoch": epoch,
+                "archive": bad_archive
+            }))["status"],
+            "REJECTED"
+        );
+    }
+
+    // Incomplete collection rejects setActiveFace and addNativeFace.
+    {
+        let mut state = backend.state.lock().unwrap();
+        let mut incomplete = state.face_list.clone().unwrap();
+        incomplete["complete"] = json!(false);
+        state.set_face_list(incomplete);
+    }
+    assert_eq!(
+        backend.command(json!({
+            "method": "setActiveFace",
+            "pairId": pair,
+            "epoch": epoch,
+            "faceId": installed_id
+        }))["status"],
+        "REJECTED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method": "addNativeFace",
+            "pairId": pair,
+            "epoch": epoch,
+            "archive": valid_b64
+        }))["status"],
+        "REJECTED"
+    );
+
+    // Restore complete collection and test all three happy paths.
+    {
+        let mut state = backend.state.lock().unwrap();
+        let mut complete = state.face_list.clone().unwrap();
+        complete["complete"] = json!(true);
+        state.set_face_list(complete);
+    }
+    let refresh = backend.command(json!({
+        "method": "refreshFaceCollection",
+        "pairId": pair,
+        "epoch": epoch
+    }));
+    assert_eq!(refresh["status"], "QUEUED");
+    let refresh_id = refresh["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&refresh_id));
+
+    let select = backend.command(json!({
+        "method": "setActiveFace",
+        "pairId": pair,
+        "epoch": epoch,
+        "faceId": installed_id
+    }));
+    assert_eq!(select["status"], "QUEUED");
+    let select_id = select["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&select_id));
+
+    let add = backend.command(json!({
+        "method": "addNativeFace",
+        "pairId": pair,
+        "epoch": epoch,
+        "archive": valid_b64
+    }));
+    assert_eq!(add["status"], "QUEUED");
+    let add_id = add["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&add_id));
+    assert_eq!(add["faceId"], add_id);
+
+    // Close stdin and wait for `cat` to flush all recorded commands deterministically.
+    backend.input = None;
+    let _ = crate::worker::finish_child(&mut backend.child.take().unwrap(), Duration::from_secs(2));
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    let _ = std::fs::remove_file(&out_file);
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{refresh_id}:REQUEST_FACE_COLLECTION\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{select_id}:NATIVE_FACE_SELECT:{installed_id}\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{add_id}:NATIVE_FACE_ADD:{add_id}:{valid_b64}\n"
+    )));
+
+    // begin_stop() and reap() each clear face_list and bump face_list_seq.
+    let mut stop_backend = with_child(Command::new("/bin/sleep").arg("30"));
+    let seq_before_stop = {
+        let mut state = stop_backend.state.lock().unwrap();
+        state.set_face_list(json!({"pair": pair, "epoch": epoch, "complete": true}));
+        state.face_list_seq
+    };
+    stop_backend.begin_stop();
+    let seq_after_stop = {
+        let state = stop_backend.state.lock().unwrap();
+        assert!(state.face_list.is_none());
+        assert_eq!(state.face_list_seq, seq_before_stop + 1);
+        state.face_list_seq
+    };
+    stop_backend.stop_deadline = Some(Instant::now());
+    stop_backend.reap();
+    {
+        let state = stop_backend.state.lock().unwrap();
+        assert!(state.face_list.is_none());
+        assert_eq!(state.face_list_seq, seq_after_stop + 1);
+    }
+
+    // Reap alone (without begin_stop) also clears face_list and bumps face_list_seq.
+    let mut crash_backend = with_child(Command::new("/bin/sh").args(["-c", "exit 0"]));
+    let _ = crash_backend.child.as_mut().unwrap().wait().unwrap();
+    let seq_before_crash_reap = {
+        let mut state = crash_backend.state.lock().unwrap();
+        state.set_face_list(json!({"pair": pair, "epoch": epoch, "complete": true}));
+        state.face_list_seq
+    };
+    crash_backend.reap();
+    {
+        let state = crash_backend.state.lock().unwrap();
+        assert!(state.face_list.is_none());
+        // reap() calls clear_face_list() and then fail() (which also clears face_list).
+        assert_eq!(state.face_list_seq, seq_before_crash_reap + 2);
+    }
+
+    // unpairWatch clears face_list and bumps face_list_seq.
+    let dir = std::env::temp_dir().join(format!(
+        "watch-face-unpair-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut offline = LinuxBackend::new();
+    offline.state_dir = dir.clone();
+    let seq_before_unpair = {
+        let mut state = offline.state.lock().unwrap();
+        state.pair_id = Some(pair.into());
+        state.set_face_list(json!({"pair": pair, "epoch": epoch, "complete": true}));
+        state.face_list_seq
+    };
+    assert_eq!(
+        offline.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    let seq_after_unpair = {
+        let state = offline.state.lock().unwrap();
+        assert!(state.face_list.is_none());
+        assert_eq!(state.face_list_seq, seq_before_unpair + 1);
+        state.face_list_seq
+    };
+
+    // reset_state_for_start preserves monotonic face_list_seq for both fresh and resume starts.
+    offline.reset_state_for_start(false);
+    let seq_after_fresh = offline.state.lock().unwrap().face_list_seq;
+    assert_eq!(seq_after_fresh, seq_after_unpair + 1);
+    offline.reset_state_for_start(true);
+    let seq_after_resume = offline.state.lock().unwrap().face_list_seq;
+    assert_eq!(seq_after_resume, seq_after_fresh + 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

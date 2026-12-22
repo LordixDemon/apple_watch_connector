@@ -135,6 +135,119 @@ mod tests {
         }
     }
 
+    #[test]
+    fn desktop_faces_line_obeys_max_face_line_boundary() {
+        let pair = "11111111-1111-4111-8111-111111111111";
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        let base_json = serde_json::json!({
+            "pair": pair,
+            "epoch": epoch,
+            "time": 100,
+            "complete": true,
+            "orderKnown": true,
+            "selectionKnown": true,
+            "active": pair,
+            "order": [pair],
+            "catalog": "{}",
+            "catalogComplete": true,
+            "rows": [{"id": pair, "bundle": "test", "configurationBytes": 2, "configuration": "{}"}]
+        })
+        .to_string();
+        let make_line = |total_len: usize| {
+            let prefix = format!("DESKTOP_FACES_V1:{base_json}");
+            let mut bytes = prefix.into_bytes();
+            assert!(total_len > bytes.len() + 1);
+            bytes.resize(total_len - 1, b' ');
+            bytes.push(b'\n');
+            assert_eq!(bytes.len(), total_len);
+            bytes
+        };
+
+        struct ObservingReader {
+            data: Cursor<Vec<u8>>,
+            state: Arc<Mutex<State>>,
+            observed_face_list: Option<serde_json::Value>,
+        }
+        impl Read for ObservingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.data.read(buf)?;
+                if n == 0 && self.observed_face_list.is_none() {
+                    self.observed_face_list = self.state.lock().unwrap().face_list.clone();
+                }
+                Ok(n)
+            }
+        }
+
+        // Between MAX_LINE and MAX_FACE_LINE, and at exact MAX_FACE_LINE boundary.
+        // Snapshot state.face_list when EOF is next read (after observe ran, before fail clears it).
+        for accepted_len in [MAX_LINE + 1024, MAX_FACE_LINE] {
+            let state = Arc::new(Mutex::new(State {
+                epoch: 7,
+                phase: "OPERATIONAL".into(),
+                ready: true,
+                verified: true,
+                activated: true,
+                pair_id: Some(pair.into()),
+                transport_epoch: Some(epoch.into()),
+                ..State::default()
+            }));
+            let reader = ObservingReader {
+                data: Cursor::new(make_line(accepted_len)),
+                state: Arc::clone(&state),
+                observed_face_list: None,
+            };
+            // Capture via a channel so read_events consumes reader and we inspect observed_face_list.
+            let observed = Arc::new(Mutex::new(None));
+            struct SharedObservingReader {
+                inner: ObservingReader,
+                observed: Arc<Mutex<Option<serde_json::Value>>>,
+            }
+            impl Read for SharedObservingReader {
+                fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                    let n = self.inner.read(buf)?;
+                    if n == 0 && self.observed.lock().unwrap().is_none() {
+                        *self.observed.lock().unwrap() = self.inner.observed_face_list.clone();
+                    }
+                    Ok(n)
+                }
+            }
+            read_events(
+                SharedObservingReader {
+                    inner: reader,
+                    observed: Arc::clone(&observed),
+                },
+                Arc::clone(&state),
+                7,
+            );
+            let captured = observed.lock().unwrap().clone().expect("face_list must be accepted before EOF");
+            assert_eq!(captured["active"], pair);
+            assert_eq!(captured["time"], 100);
+            let state = state.lock().unwrap();
+            assert_eq!(state.error.as_deref(), Some("Protocol event stream closed"));
+            assert!(state.face_list.is_none());
+        }
+
+        // One byte past MAX_FACE_LINE fails cleanly before closing.
+        let state = Arc::new(Mutex::new(State {
+            epoch: 8,
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            ids_ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch.into()),
+            ..State::default()
+        }));
+        read_events(Cursor::new(make_line(MAX_FACE_LINE + 1)), Arc::clone(&state), 8);
+        let state = state.lock().unwrap();
+        assert_eq!(state.phase, "FAILED");
+        assert!(!state.ready);
+        assert!(!state.ids_ready);
+        assert!(state.face_list.is_none());
+        assert_eq!(state.error.as_deref(), Some("Protocol event exceeded limit"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn child_receives_eof_and_is_reaped_before_deadline() {

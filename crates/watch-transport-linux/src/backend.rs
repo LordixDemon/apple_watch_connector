@@ -233,6 +233,7 @@ impl LinuxBackend {
             state.clear_device_properties();
             state.clear_sysdiagnose_inventory();
             state.clear_notification_state();
+            state.clear_face_list();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.adapter = "UNKNOWN".into();
@@ -311,6 +312,7 @@ impl LinuxBackend {
     fn reset_state_for_start(&self, resume: bool) -> u64 {
         let mut state = self.state.lock().unwrap();
         let epoch = state.epoch + 1;
+        let next_face_list_seq = state.face_list_seq.wrapping_add(1);
         let prev_pair_id = state.pair_id.clone();
         let preserved_settings = if resume && prev_pair_id.is_some() {
             state.watch_settings.clone()
@@ -320,6 +322,7 @@ impl LinuxBackend {
         *state = State {
             epoch,
             phase: if resume { "CONNECTING" } else { "DISCOVERING" }.into(),
+            face_list_seq: next_face_list_seq,
             watch_settings: preserved_settings,
             ..State::default()
         };
@@ -456,6 +459,7 @@ impl LinuxBackend {
             "watchReady":state.ready,"operationalEligible":state.verified,"pinRequired":state.phase=="PIN_REQUIRED",
             "pairingStreamOpen":self.child.is_some() && !["IDLE","DISCOVERING","CONNECTING","DISCONNECTING","FAILED"].contains(&state.phase.as_str()),
             "pairingStage":state.phase,"error":state.error,"journal":state.journal.iter().cloned().collect::<Vec<_>>().join("\n"),
+            "faceListSeq":state.face_list_seq,
             "operationStatuses":state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities":{"platform":if cfg!(target_os="windows") {"windows"} else {"linux"},"backend":if cfg!(target_os="windows") {"usb_hci_shared_protocol"} else {"hci_user_channel_shared_protocol"},
                 "adapterSelection":true,"discovery":available,"bluetoothLink":available,"fixedL2cap":available,"pairing":available,
@@ -1148,6 +1152,7 @@ impl LinuxBackend {
                 state.clear_sysdiagnose_inventory();
                 state.clear_watch_settings();
                 state.clear_notification_state();
+                state.clear_face_list();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
                 state.pending_initial_about_epoch = None;

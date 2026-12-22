@@ -19,6 +19,11 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
 /** Consumes private persistence envelopes before stdout, Rust or the disk journal. */
 final class LinuxProtocolOutput implements AutoCloseable {
     private static final int MAX_LINE = 512 * 1024;
+    private static final byte[] CLOCK_FACE_PREFIX_BYTES =
+            ClockFaceObservationCodec.PREFIX.getBytes(StandardCharsets.US_ASCII);
+    private static final int MAX_FACE_WIRE_LINE =
+            4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32;
+    private static final int MAX_FACE_PROJECTION_BYTES = 2 * 1024 * 1024 - 1;
     private final PrintStream previous;
     private final PrintStream filtered;
     private final Journal journal;
@@ -38,17 +43,28 @@ final class LinuxProtocolOutput implements AutoCloseable {
         journal = new Journal(path, 16 * 1024 * 1024);
         filtered = new PrintStream(new OutputStream() {
             private final ByteArrayOutputStream line = new ByteArrayOutputStream();
+            private boolean clockFacePrefix = true;
             @Override public synchronized void write(int value) throws IOException {
+                int size = line.size();
                 // Full face envelopes can exceed the normal journal line bound.
-                if (line.size() == MAX_LINE && !line.toString(StandardCharsets.US_ASCII)
-                        .startsWith(ClockFaceObservationCodec.PREFIX)
-                        || line.size() >= 4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32) {
+                if (size >= MAX_FACE_WIRE_LINE
+                        || (size >= MAX_LINE
+                            && !(clockFacePrefix && size >= CLOCK_FACE_PREFIX_BYTES.length))) {
                     stop.set(true);
                     throw new IOException("Protocol line exceeded limit");
                 }
-                if (value != '\n') { line.write(value); return; }
+                if (value != '\n') {
+                    if (clockFacePrefix
+                            && size < CLOCK_FACE_PREFIX_BYTES.length
+                            && (byte) value != CLOCK_FACE_PREFIX_BYTES[size]) {
+                        clockFacePrefix = false;
+                    }
+                    line.write(value);
+                    return;
+                }
                 byte[] bytes = line.toByteArray();
                 line.reset();
+                clockFacePrefix = true;
                 try {
                     // Strip trailing CR so Windows PrintStream.println ("\r\n") matches exact markers
                     // such as BRIDGE_TRANSPORT_V1:DOWN and keeps protocol.log LF-normalized.
@@ -104,8 +120,14 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 try {
                     frame = java.util.Base64.getDecoder().decode(
                             text.substring(ClockFaceObservationCodec.PREFIX.length()));
-                    projection = DesktopApplicationEventProjector.faceList(
-                            ClockFaceObservationCodec.decode(frame));
+                    ClockFaceObservationCodec.Observation decoded = ClockFaceObservationCodec.decode(frame);
+                    projection = DesktopApplicationEventProjector.faceList(decoded, true);
+                    if (projection.getBytes(StandardCharsets.UTF_8).length > MAX_FACE_PROJECTION_BYTES) {
+                        projection = DesktopApplicationEventProjector.faceList(decoded, false);
+                    }
+                    if (projection.getBytes(StandardCharsets.UTF_8).length > MAX_FACE_PROJECTION_BYTES) {
+                        return;
+                    }
                 } catch (IOException | IllegalArgumentException malformed) {
                     return;
                 } finally {

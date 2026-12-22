@@ -47,6 +47,8 @@ class MyWatchSettingsGroups extends StatelessWidget {
         // Group 1: Watch interactive surfaces (Notifications, Health, Clock, App View)
         if (connection.features.notifications ||
             connection.features.watchNotifications ||
+            (connection.features.supports('faceSelection') &&
+                !connection.features.nativeFaces) ||
             connection.features.health ||
             connection.features.phoneServices ||
             connection.features.watchSettings ||
@@ -67,9 +69,10 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   title: s.notifications,
                   onTap: () => onPushScreen(const NotificationsScreen()),
                 ),
-              if (connection.features.supports('faceSelection'))
+              if (connection.features.supports('faceSelection') &&
+                  !connection.features.nativeFaces)
                 IosListTile(
-                  icon: CupertinoIcons.clock_fill,
+                  icon: CupertinoIcons.square_grid_2x2_fill,
                   iconBackgroundColor: IosColors.systemOrange,
                   title: s.myFaces,
                   onTap: () => onPushScreen(const DesktopFacesScreen()),
@@ -243,6 +246,15 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           icon: CupertinoIcons.square_grid_2x2_fill,
           color: IosColors.systemOrange,
           onTap: onOpenFaceLibrary,
+        ),
+      if (connection.features.supports('faceSelection') &&
+          !connection.features.nativeFaces)
+        (
+          title: s.myFaces,
+          keywords: 'faces циферблаты select add switch',
+          icon: CupertinoIcons.square_grid_2x2_fill,
+          color: IosColors.systemOrange,
+          onTap: () => onPushScreen(const DesktopFacesScreen()),
         ),
       if (defaultTargetPlatform == TargetPlatform.android)
         (

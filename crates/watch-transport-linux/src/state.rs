@@ -6,7 +6,7 @@ use crate::watch_settings::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     time::Instant,
 };
 
@@ -93,6 +93,7 @@ pub(crate) struct State {
     pub(crate) ready: bool,
     pub(crate) transport_epoch: Option<String>,
     pub(crate) face_list: Option<Value>,
+    pub(crate) face_list_seq: u64,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -132,6 +133,7 @@ impl Default for State {
             ready: false,
             transport_epoch: None,
             face_list: None,
+            face_list_seq: 0,
             update: None,
             about: None,
             serial_number: None,
@@ -351,6 +353,16 @@ fn sanitize_diagnostic_entry(row: &Value) -> Option<Value> {
 }
 
 impl State {
+    pub(crate) fn set_face_list(&mut self, value: Value) {
+        self.face_list = Some(value);
+        self.face_list_seq = self.face_list_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_face_list(&mut self) {
+        self.face_list = None;
+        self.face_list_seq = self.face_list_seq.wrapping_add(1);
+    }
+
     pub(crate) fn clear_notification_state(&mut self) {
         self.notification_diagnostics.clear();
         self.last_lights_observed_ms = None;
@@ -432,6 +444,7 @@ impl State {
         self.clear_device_properties();
         self.clear_sysdiagnose_inventory();
         self.clear_notification_state();
+        self.clear_face_list();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
     }
@@ -444,6 +457,7 @@ impl State {
         self.clear_device_properties();
         self.clear_sysdiagnose_inventory();
         self.clear_notification_state();
+        self.clear_face_list();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
     }
@@ -476,6 +490,7 @@ impl State {
             self.clear_watch_settings();
             self.clear_device_properties();
             self.clear_sysdiagnose_inventory();
+            self.clear_face_list();
         }
         self.pair_id = Some(id.into());
         self.pairing_strategy = match value.get("pairingStrategy") {
@@ -519,7 +534,7 @@ impl State {
             .filter(|s| token(s))
         {
             if self.transport_epoch.as_deref() != Some(epoch) {
-                self.face_list = None;
+                self.clear_face_list();
             }
             self.transport_epoch = Some(epoch.to_owned());
             if self.ready && self.about.is_none() {
@@ -908,7 +923,10 @@ impl State {
                 self.operation_statuses.push_back(json!({
                     "seq": seq,
                     "requestId": request_id,
-                    "epoch": map.get("epoch").and_then(Value::as_str).filter(|e| token(e)),
+                    "epoch": map
+                        .get("epoch")
+                        .and_then(Value::as_str)
+                        .filter(|e| lowercase_token(e)),
                     "status": status,
                 }));
                 while self.operation_statuses.len() > OPERATION_STATUS_MAX_ITEMS {
@@ -918,28 +936,21 @@ impl State {
             return;
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_FACES_V1:") {
-            if self.ready && self.verified && raw.len() <= 2 * 1024 * 1024
-                && let Ok(v) = serde_json::from_str::<Value>(raw)
-                && self.pair_id.is_some() && self.pair_id.as_deref() == v["pair"].as_str()
-                && self.transport_epoch.is_some() && self.transport_epoch.as_deref() == v["epoch"].as_str()
-                && let Some(time) = v["time"].as_u64()
-                && time > 0 && time <= MAX_EPOCH_MS as u64
-                && time >= self.face_list.as_ref().and_then(|f| f["time"].as_u64()).unwrap_or(0)
-                && let Some(rows) = v["rows"].as_array()
-                && let Some(order) = v["order"].as_array()
-                && rows.len() <= 256 && order.len() <= 256
-                && rows.iter().all(|row| row["id"].as_str().is_some_and(token)
-                    && row["bundle"].as_str().is_some_and(|s| s.chars().count() <= 255)
-                    && matches!(row["configurationBytes"].as_u64(), Some(1..=131072))
-                    && row.get("configuration").is_none_or(|c| c.as_str().is_some_and(|s|
-                        Some(s.len() as u64) == row["configurationBytes"].as_u64())))
-                && v.get("catalog").is_none_or(|c| c.as_str().is_some_and(|s| s.len() <= 256 * 1024))
-                && v.get("catalogComplete").is_none_or(Value::is_boolean)
-                && order.iter().all(|id| id.as_str().is_some_and(token))
-                && ["complete", "orderKnown", "selectionKnown"].iter().all(|k| v[*k].is_boolean())
-                && v["active"].as_str().is_some_and(|s| s.is_empty() || token(s))
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
             {
-                self.face_list = Some(v);
+                let min_time = self
+                    .face_list
+                    .as_ref()
+                    .and_then(|f| f["time"].as_u64())
+                    .unwrap_or(0);
+                if let Some(projected) =
+                    parse_desktop_faces(raw, expected_pair, expected_epoch, min_time)
+                {
+                    self.set_face_list(projected);
+                }
             }
             return;
         }
@@ -1003,6 +1014,7 @@ impl State {
                 self.clear_watch_settings();
                 self.clear_device_properties();
                 self.clear_sysdiagnose_inventory();
+                self.clear_face_list();
             }
             self.pair_id = Some(pair.into());
         }
@@ -1058,6 +1070,7 @@ impl State {
             self.clear_device_properties();
             self.clear_sysdiagnose_inventory();
             self.clear_notification_state();
+            self.clear_face_list();
             self.pending_initial_about_epoch = None;
             self.le_link_summary = None;
             self.phase = "PAIRING_SECURITY".into();
@@ -1072,7 +1085,7 @@ impl State {
         }
         if line == "BRIDGE_TRANSPORT_V1:DOWN" {
             self.transport_epoch = None;
-            self.face_list = None;
+            self.clear_face_list();
             self.update = None;
             self.about = None;
             self.clear_device_properties();
@@ -1175,6 +1188,119 @@ impl State {
             self.push_journal(line);
         }
     }
+}
+
+const MAX_FACE_CONFIG_TOTAL_BYTES: u64 = 512 * 1024;
+
+fn lowercase_token(value: &str) -> bool {
+    token(value) && value.bytes().all(|b| !b.is_ascii_uppercase())
+}
+
+fn parse_desktop_faces(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: &str,
+    min_time: u64,
+) -> Option<Value> {
+    if raw.len() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| *s == expected_pair)?;
+    let epoch = map
+        .get("epoch")
+        .and_then(Value::as_str)
+        .filter(|s| *s == expected_epoch)?;
+    let time = map
+        .get("time")
+        .and_then(Value::as_u64)
+        .filter(|&t| t > 0 && t <= MAX_EPOCH_MS as u64 && t >= min_time)?;
+    let complete = map.get("complete").and_then(Value::as_bool)?;
+    let order_known = map.get("orderKnown").and_then(Value::as_bool)?;
+    let selection_known = map.get("selectionKnown").and_then(Value::as_bool)?;
+    let active = match map.get("active")? {
+        Value::Null => Value::Null,
+        Value::String(s) if s.is_empty() || lowercase_token(s) => Value::String(s.clone()),
+        _ => return None,
+    };
+    let raw_order = map.get("order").and_then(Value::as_array)?;
+    if raw_order.len() > 256 {
+        return None;
+    }
+    let mut seen_order = HashSet::with_capacity(raw_order.len());
+    let mut clean_order = Vec::with_capacity(raw_order.len());
+    for item in raw_order {
+        let id = item.as_str().filter(|s| lowercase_token(s))?;
+        if !seen_order.insert(id) {
+            return None;
+        }
+        clean_order.push(Value::String(id.to_owned()));
+    }
+    let raw_rows = map.get("rows").and_then(Value::as_array)?;
+    if raw_rows.len() > 256 {
+        return None;
+    }
+    let mut seen_rows = HashSet::with_capacity(raw_rows.len());
+    let mut clean_rows = Vec::with_capacity(raw_rows.len());
+    let mut total_config_bytes: u64 = 0;
+    for row in raw_rows {
+        let Value::Object(row_map) = row else {
+            return None;
+        };
+        let id = row_map
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| lowercase_token(s))?;
+        if !seen_rows.insert(id) {
+            return None;
+        }
+        let bundle = row_map
+            .get("bundle")
+            .and_then(Value::as_str)
+            .filter(|s| s.chars().count() <= 255 && !s.contains('\0'))?;
+        let config_bytes = row_map
+            .get("configurationBytes")
+            .and_then(Value::as_u64)
+            .filter(|n| (1..=131_072).contains(n))?;
+        total_config_bytes = total_config_bytes
+            .checked_add(config_bytes)
+            .filter(|&sum| sum <= MAX_FACE_CONFIG_TOTAL_BYTES)?;
+        let mut clean_row = serde_json::Map::with_capacity(4);
+        clean_row.insert("id".into(), Value::String(id.to_owned()));
+        clean_row.insert("bundle".into(), Value::String(bundle.to_owned()));
+        clean_row.insert("configurationBytes".into(), json!(config_bytes));
+        if let Some(cfg) = row_map.get("configuration") {
+            let cfg_str = cfg.as_str().filter(|s| s.len() as u64 == config_bytes)?;
+            clean_row.insert("configuration".into(), Value::String(cfg_str.to_owned()));
+        }
+        clean_rows.push(Value::Object(clean_row));
+    }
+    let mut projected = serde_json::Map::with_capacity(11);
+    projected.insert("pair".into(), Value::String(pair.to_owned()));
+    projected.insert("epoch".into(), Value::String(epoch.to_owned()));
+    projected.insert("time".into(), json!(time));
+    projected.insert("complete".into(), json!(complete));
+    projected.insert("orderKnown".into(), json!(order_known));
+    projected.insert("selectionKnown".into(), json!(selection_known));
+    projected.insert("active".into(), active);
+    projected.insert("order".into(), Value::Array(clean_order));
+    projected.insert("rows".into(), Value::Array(clean_rows));
+    if let Some(catalog) = map.get("catalog") {
+        let catalog_str = catalog.as_str().filter(|s| s.len() <= 256 * 1024)?;
+        projected.insert("catalog".into(), Value::String(catalog_str.to_owned()));
+    }
+    if let Some(catalog_complete) = map.get("catalogComplete") {
+        projected.insert(
+            "catalogComplete".into(),
+            json!(catalog_complete.as_bool()?),
+        );
+    }
+    Some(Value::Object(projected))
 }
 
 #[cfg(test)]

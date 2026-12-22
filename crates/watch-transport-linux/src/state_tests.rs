@@ -1198,3 +1198,166 @@ fn sysdiagnose_inventory_v1_parses_caps_at_64_rejects_invalid_basenames_clears_a
     assert!(state.sysdiagnose_entry_count.is_none());
     assert!(state.sysdiagnose_archives.is_empty());
 }
+
+#[test]
+fn desktop_faces_allowlist_limits_and_seq_transitions() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let other_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let id1 = "33333333-3333-4333-8333-333333333333";
+    let id2 = "44444444-4444-4444-8444-444444444444";
+    let id3 = "55555555-5555-4555-8555-555555555555";
+    let id4 = "66666666-6666-4666-8666-666666666666";
+    let id5 = "77777777-7777-4777-8777-777777777777";
+
+    let ready_state = || {
+        let mut state = State {
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some(pair.into()),
+            ..State::default()
+        };
+        state.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+        state
+    };
+
+    let make_event = |time: u64, order: Value, rows: Value| {
+        json!({
+            "pair": pair,
+            "epoch": epoch,
+            "time": time,
+            "complete": true,
+            "orderKnown": true,
+            "selectionKnown": true,
+            "active": id1,
+            "order": order,
+            "catalog": "{}",
+            "catalogComplete": true,
+            "rows": rows,
+            "extraTop": "strip-me",
+        })
+    };
+
+    // Ingestion strips unknown top-level and row keys and bumps face_list_seq.
+    let mut state = ready_state();
+    let seq_after_ready = state.face_list_seq;
+    assert!(seq_after_ready >= 1);
+    let event = make_event(
+        100,
+        json!([id1]),
+        json!([{
+            "id": id1,
+            "bundle": "com.apple.test",
+            "configurationBytes": 2,
+            "configuration": "{}",
+            "extraRow": 42,
+        }]),
+    );
+    state.observe(&format!("DESKTOP_FACES_V1:{event}"));
+    let seq_after_ingest = state.face_list_seq;
+    assert_eq!(seq_after_ingest, seq_after_ready + 1);
+    let list = state.face_list.as_ref().unwrap();
+    assert!(list.get("extraTop").is_none());
+    assert!(list["rows"][0].get("extraRow").is_none());
+
+    // Reject NUL in bundle, duplicate order IDs, duplicate row IDs, and total configurationBytes > 512 KiB.
+    let bad_events = [
+        make_event(
+            101,
+            json!([id1]),
+            json!([{"id": id1, "bundle": "com.apple.\0bad", "configurationBytes": 2}]),
+        ),
+        make_event(
+            102,
+            json!([id1, id1]),
+            json!([{"id": id1, "bundle": "ok", "configurationBytes": 2}]),
+        ),
+        make_event(
+            103,
+            json!([id1]),
+            json!([
+                {"id": id1, "bundle": "ok", "configurationBytes": 2},
+                {"id": id1, "bundle": "ok2", "configurationBytes": 2},
+            ]),
+        ),
+        make_event(
+            104,
+            json!([id1, id2, id3, id4, id5]),
+            json!([
+                {"id": id1, "bundle": "b1", "configurationBytes": 131_072},
+                {"id": id2, "bundle": "b2", "configurationBytes": 131_072},
+                {"id": id3, "bundle": "b3", "configurationBytes": 131_072},
+                {"id": id4, "bundle": "b4", "configurationBytes": 131_072},
+                {"id": id5, "bundle": "b5", "configurationBytes": 1},
+            ]),
+        ),
+    ];
+    for bad in bad_events {
+        state.observe(&format!("DESKTOP_FACES_V1:{bad}"));
+        assert_eq!(state.face_list_seq, seq_after_ingest);
+        assert_eq!(state.face_list.as_ref().unwrap()["time"], 100);
+    }
+
+    // Exact 512 KiB total configurationBytes succeeds and bumps face_list_seq.
+    let exact_limit = make_event(
+        105,
+        json!([id1, id2, id3, id4]),
+        json!([
+            {"id": id1, "bundle": "b1", "configurationBytes": 131_072},
+            {"id": id2, "bundle": "b2", "configurationBytes": 131_072},
+            {"id": id3, "bundle": "b3", "configurationBytes": 131_072},
+            {"id": id4, "bundle": "b4", "configurationBytes": 131_072},
+        ]),
+    );
+    state.observe(&format!("DESKTOP_FACES_V1:{exact_limit}"));
+    assert_eq!(state.face_list_seq, seq_after_ingest + 1);
+    assert_eq!(state.face_list.as_ref().unwrap()["time"], 105);
+
+    // fail() clears face_list and bumps face_list_seq.
+    let before_fail = state.face_list_seq;
+    state.fail("boom");
+    assert!(state.face_list.is_none());
+    assert_eq!(state.face_list_seq, before_fail + 1);
+
+    // begin_stop() clears face_list and bumps face_list_seq.
+    let mut stop_state = ready_state();
+    stop_state.observe(&format!("DESKTOP_FACES_V1:{event}"));
+    let before_stop = stop_state.face_list_seq;
+    stop_state.begin_stop();
+    assert!(stop_state.face_list.is_none());
+    assert_eq!(stop_state.face_list_seq, before_stop + 1);
+
+    // LE ACL CONNECTED: clears face_list and bumps face_list_seq.
+    let mut acl_state = ready_state();
+    acl_state.observe(&format!("DESKTOP_FACES_V1:{event}"));
+    let before_acl = acl_state.face_list_seq;
+    acl_state.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+    assert!(acl_state.face_list.is_none());
+    assert_eq!(acl_state.face_list_seq, before_acl + 1);
+
+    // Pair change clears face_list and bumps face_list_seq.
+    let mut pair_state = ready_state();
+    pair_state.observe(&format!("DESKTOP_FACES_V1:{event}"));
+    let before_pair = pair_state.face_list_seq;
+    pair_state.observe(&format!("LINUX_PAIR_ID_V1:{other_pair}"));
+    assert!(pair_state.face_list.is_none());
+    assert_eq!(pair_state.face_list_seq, before_pair + 1);
+}
+
+#[test]
+fn operation_status_strips_uppercase_hex_epoch_and_keeps_lowercase() {
+    let mut state = State::default();
+    let lower_epoch = "22222222-2222-4222-8222-222222222222";
+    let upper_epoch = "22222222-2222-4222-8222-22222222222A";
+    state.observe(&format!(
+        r#"DESKTOP_OPERATION_STATUS_V1:{{"requestId":"11111111-2222-4333-8444-555555555551","epoch":"{lower_epoch}","status":"NATIVE_FACE_APPLIED"}}"#
+    ));
+    state.observe(&format!(
+        r#"DESKTOP_OPERATION_STATUS_V1:{{"requestId":"11111111-2222-4333-8444-555555555552","epoch":"{upper_epoch}","status":"NATIVE_FACE_APPLIED"}}"#
+    ));
+    assert_eq!(state.operation_statuses.len(), 2);
+    assert_eq!(state.operation_statuses[0]["epoch"], lower_epoch);
+    assert!(state.operation_statuses[1]["epoch"].is_null());
+}

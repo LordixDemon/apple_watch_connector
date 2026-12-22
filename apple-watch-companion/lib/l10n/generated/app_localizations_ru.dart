@@ -3700,4 +3700,30 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get healthConnectNewPermissionsHint =>
       'Доступны новые разрешения Health Connect для предоставления.';
+
+  @override
+  String get desktopFacesConnectToLoad =>
+      'Подключите часы, чтобы загрузить их циферблаты.';
+
+  @override
+  String get desktopFacesRefreshForComplete =>
+      'Обновите, чтобы загрузить полную коллекцию.';
+
+  @override
+  String get desktopFacesNoneReported => 'Установленные циферблаты не найдены.';
+
+  @override
+  String get desktopFacesTapToSelect =>
+      'Нажмите на циферблат, чтобы сделать его текущим. Отметка обновляется после подтверждения часами.';
+
+  @override
+  String get desktopFacesRefresh => 'Обновить циферблаты';
+
+  @override
+  String get desktopFacesAddMakesCurrent =>
+      'Добавленный циферблат станет текущим на часах.';
+
+  @override
+  String get desktopFacesTemplatesLoadError =>
+      'Не удалось загрузить шаблоны циферблатов.';
 }

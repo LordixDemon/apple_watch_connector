@@ -6778,6 +6778,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'New Health Connect permissions are available to grant.'**
   String get healthConnectNewPermissionsHint;
+
+  /// No description provided for @desktopFacesConnectToLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your watch to load its faces.'**
+  String get desktopFacesConnectToLoad;
+
+  /// No description provided for @desktopFacesRefreshForComplete.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh to load the complete collection.'**
+  String get desktopFacesRefreshForComplete;
+
+  /// No description provided for @desktopFacesNoneReported.
+  ///
+  /// In en, this message translates to:
+  /// **'No installed faces were reported.'**
+  String get desktopFacesNoneReported;
+
+  /// No description provided for @desktopFacesTapToSelect.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a face to make it current. The checkmark follows the watch.'**
+  String get desktopFacesTapToSelect;
+
+  /// No description provided for @desktopFacesRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh faces'**
+  String get desktopFacesRefresh;
+
+  /// No description provided for @desktopFacesAddMakesCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'Adding a face makes it current on your watch.'**
+  String get desktopFacesAddMakesCurrent;
+
+  /// No description provided for @desktopFacesTemplatesLoadError.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to load face templates.'**
+  String get desktopFacesTemplatesLoadError;
 }
 
 class _AppLocalizationsDelegate

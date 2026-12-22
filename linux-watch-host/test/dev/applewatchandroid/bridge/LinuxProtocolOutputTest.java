@@ -138,9 +138,9 @@ public final class LinuxProtocolOutputTest {
             }
             String opVisible = opOut.toString(StandardCharsets.UTF_8);
             String opJournal = Files.readString(root.resolve("op-protocol.log"), StandardCharsets.UTF_8);
-            assertTrue(opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"status\":\"HAL_ACCEPTED\"}")
-                    && opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"status\":\"APP_ACK_RECEIVED\"}")
-                    && opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"status\":\"EXPIRED\"}"),
+            assertTrue(opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"epoch\":\"" + opEpoch + "\",\"status\":\"HAL_ACCEPTED\"}")
+                    && opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"epoch\":\"" + opEpoch + "\",\"status\":\"APP_ACK_RECEIVED\"}")
+                    && opVisible.contains("DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\"" + opReqId + "\",\"epoch\":\"" + opEpoch + "\",\"status\":\"EXPIRED\"}"),
                     "Missing projected DESKTOP_OPERATION_STATUS_V1 JSON: " + opVisible);
             assertNotContains(opVisible, BridgeCommandCodec.STATUS_PREFIX, "Raw BRIDGE_COMMAND_STATUS_V1 leaked to stdout: " + opVisible);
             assertNotContains(opVisible, rawAckStatusB64, "Raw BRIDGE_COMMAND_STATUS_V1 leaked to stdout: " + opVisible);
@@ -197,6 +197,78 @@ public final class LinuxProtocolOutputTest {
                     "Missing redacted sysdiagnose log summary");
             assertContains(propJournal, "DESKTOP SYSDIAGNOSE INVENTORY rejected; names logged=false.",
                     "Missing rejected sysdiagnose log summary");
+
+            // Verify BRIDGE_CLOCKFACE_V1: -> DESKTOP_FACES_V1: projection, non-leak to protocol.log,
+            // malformed frame drop, and > 512 KiB wire-line acceptance.
+            ByteArrayOutputStream faceOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(faceOut, true, StandardCharsets.UTF_8));
+            UUID facePair = UUID.fromString("11111111-2222-4333-8444-555555555555");
+            UUID faceEpoch = UUID.fromString("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+            String faceId = "22222222-3333-4444-8555-666666666666";
+            String secretConfig = "{\"bundle id\":\"com.apple.ClockFace.Secret\",\"secretMarker\":\"FACE_CFG_PRIVATE\"}";
+            ClockFaceObservationCodec.Observation faceObs = new ClockFaceObservationCodec.Observation(
+                    facePair,
+                    faceEpoch,
+                    1_750_000_000_555L,
+                    true,
+                    true,
+                    true,
+                    faceId,
+                    java.util.List.of(faceId),
+                    java.util.List.of(new ClockFaceObservationCodec.Face(
+                            faceId,
+                            "com.apple.ClockFace.Secret",
+                            secretConfig.getBytes(StandardCharsets.UTF_8).length,
+                            secretConfig,
+                            null,
+                            null)),
+                    java.util.Map.of("com.apple.test", java.util.Map.of(
+                            "desc1", java.util.Map.of("identifier", "desc1", "families", java.util.List.of(1L)))),
+                    true);
+            String faceLine = ClockFaceObservationCodec.PREFIX
+                    + java.util.Base64.getEncoder().encodeToString(ClockFaceObservationCodec.encode(faceObs));
+
+            // Large valid face observation exceeding MAX_LINE (512 KiB) in base64 wire form.
+            java.util.List<ClockFaceObservationCodec.Face> largeFaces = new java.util.ArrayList<>();
+            java.util.List<String> largeOrder = new java.util.ArrayList<>();
+            String padValue = "A".repeat(120_000);
+            String largeCfg = "{\"bundle id\":\"com.apple.large\",\"pad\":\"" + padValue + "\"}";
+            int largeCfgLen = largeCfg.getBytes(StandardCharsets.UTF_8).length;
+            for (int i = 0; i < 4; i++) {
+                String id = String.format("00000000-0000-4000-8000-%012d", i + 1);
+                largeOrder.add(id);
+                largeFaces.add(new ClockFaceObservationCodec.Face(
+                        id, "com.apple.large", largeCfgLen, largeCfg, null, null));
+            }
+            ClockFaceObservationCodec.Observation largeObs = new ClockFaceObservationCodec.Observation(
+                    facePair, faceEpoch, 1_750_000_001_000L, true, true, true,
+                    largeOrder.get(0), largeOrder, largeFaces);
+            String largeFaceLine = ClockFaceObservationCodec.PREFIX
+                    + java.util.Base64.getEncoder().encodeToString(ClockFaceObservationCodec.encode(largeObs));
+            assertTrue(largeFaceLine.length() > 512 * 1024,
+                    "Expected large face wire line > 512 KiB, got " + largeFaceLine.length());
+
+            try (var output = new LinuxProtocolOutput(root.resolve("face-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(faceLine);
+                System.out.println(ClockFaceObservationCodec.PREFIX + "!!!BAD_FACE!!!");
+                System.out.println(largeFaceLine);
+            }
+            String faceVisible = faceOut.toString(StandardCharsets.UTF_8);
+            String faceJournal = Files.readString(root.resolve("face-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(faceVisible.contains("DESKTOP_FACES_V1:{\"pair\":\"" + facePair + "\",\"epoch\":\"" + faceEpoch + "\"")
+                    && faceVisible.contains("\"active\":\"" + faceId + "\"")
+                    && faceVisible.contains("\"catalog\":")
+                    && faceVisible.contains("\"catalogComplete\":true")
+                    && faceVisible.contains("FACE_CFG_PRIVATE")
+                    && faceVisible.contains("com.apple.large"),
+                    "Missing projected DESKTOP_FACES_V1 JSON");
+            assertNotContains(faceVisible, ClockFaceObservationCodec.PREFIX, "Raw BRIDGE_CLOCKFACE_V1 leaked to stdout");
+            assertNotContains(faceVisible, "!!!BAD_FACE!!!", "Malformed BRIDGE_CLOCKFACE_V1 leaked to stdout");
+            assertNotContains(faceJournal, ClockFaceObservationCodec.PREFIX, "Raw BRIDGE_CLOCKFACE_V1 leaked to protocol.log");
+            assertNotContains(faceJournal, "FACE_CFG_PRIVATE", "Face configuration leaked to protocol.log");
+            assertNotContains(faceJournal, "com.apple.large", "Large face bundle leaked to protocol.log");
+            assertNotContains(faceJournal, "!!!BAD_FACE!!!", "Malformed face line leaked to protocol.log");
+            assertNotContains(faceJournal, "AAAA", "Large face config bytes leaked to protocol.log");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

@@ -318,6 +318,10 @@ final class DesktopApplicationEventProjector {
     }
 
     static String faceList(ClockFaceObservationCodec.Observation faces) {
+        return faceList(faces, true);
+    }
+
+    static String faceList(ClockFaceObservationCodec.Observation faces, boolean includeCatalog) {
         StringBuilder out = new StringBuilder("DESKTOP_FACES_V1:{\"pair\":\"");
         out.append(faces.pair()).append("\",\"epoch\":\"").append(faces.epoch())
            .append("\",\"time\":").append(faces.observedAt())
@@ -332,17 +336,19 @@ final class DesktopApplicationEventProjector {
             appendJsonString(out, faces.ordered().get(i));
         }
         out.append(']');
-        StringBuilder catalog = new StringBuilder();
-        try {
-            appendCatalogValue(catalog, faces.complicationCatalog(), 0);
-            String json = catalog.toString();
-            if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= NativeComplicationCatalog.MAX_BYTES) {
-                out.append(",\"catalog\":");
-                appendJsonString(out, json);
-                out.append(",\"catalogComplete\":").append(faces.complicationCatalogComplete());
+        if (includeCatalog) {
+            StringBuilder catalog = new StringBuilder();
+            try {
+                appendCatalogValue(catalog, faces.complicationCatalog(), 0);
+                String json = catalog.toString();
+                if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= NativeComplicationCatalog.MAX_BYTES) {
+                    out.append(",\"catalog\":");
+                    appendJsonString(out, json);
+                    out.append(",\"catalogComplete\":").append(faces.complicationCatalogComplete());
+                }
+            } catch (IllegalArgumentException ignored) {
+                // A missing catalog must not hide installed faces.
             }
-        } catch (IllegalArgumentException ignored) {
-            // A missing catalog must not hide installed faces.
         }
         out.append(",\"rows\":[");
         for (int i = 0; i < faces.faces().size(); i++) {

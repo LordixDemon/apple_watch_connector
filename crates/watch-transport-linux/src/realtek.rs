@@ -197,7 +197,9 @@ pub(super) fn initialize(
     }
     let updated = command(handle, pipes, 0x1001, &[])?;
     let verified = updated.len() == 9 && if product_id == 0x5852 {
-        updated[5..7] == [0x5d, 0] && updated[7..9] == bytes[bytes.len() - 4..bytes.len() - 2]
+        bytes.len() >= 4
+            && updated[5..7] == [0x5d, 0]
+            && updated[7..9] == bytes[bytes.len() - 4..bytes.len() - 2]
     } else {
         updated[2..4] == firmware[10..12] && updated[7..9] == firmware[8..10]
     };

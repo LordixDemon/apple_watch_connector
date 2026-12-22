@@ -3695,4 +3695,29 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get healthConnectNewPermissionsHint =>
       'New Health Connect permissions are available to grant.';
+
+  @override
+  String get desktopFacesConnectToLoad =>
+      'Connect your watch to load its faces.';
+
+  @override
+  String get desktopFacesRefreshForComplete =>
+      'Refresh to load the complete collection.';
+
+  @override
+  String get desktopFacesNoneReported => 'No installed faces were reported.';
+
+  @override
+  String get desktopFacesTapToSelect =>
+      'Tap a face to make it current. The checkmark follows the watch.';
+
+  @override
+  String get desktopFacesRefresh => 'Refresh faces';
+
+  @override
+  String get desktopFacesAddMakesCurrent =>
+      'Adding a face makes it current on your watch.';
+
+  @override
+  String get desktopFacesTemplatesLoadError => 'Unable to load face templates.';
 }

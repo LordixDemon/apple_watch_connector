@@ -52,8 +52,21 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
   int _epoch = -1;
   int _lastOperationSeq = 0;
   final Map<String, String> _discoveredIds = {};
+  (String, String, int)? _faceCacheKey;
+  List<Map<String, dynamic>>? _cachedFaceRows;
+  Uint8List? _cachedFaceCatalog;
+  bool? _cachedFaceCatalogComplete;
+  List<Object?>? _cachedFaceOrder;
   Map<String, dynamic> _connection = const {};
   final Duration? pollInterval;
+
+  void _clearFaceCache() {
+    _faceCacheKey = null;
+    _cachedFaceRows = null;
+    _cachedFaceCatalog = null;
+    _cachedFaceCatalogComplete = null;
+    _cachedFaceOrder = null;
+  }
 
   RustBridgeTransport(
     this._api, {
@@ -84,20 +97,27 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       if (snapshot['apiVersion'] != 1) {
         throw StateError('Unsupported Rust core API');
       }
-      final capabilities = snapshot['capabilities'] as Map? ?? const {};
-      final phase = snapshot['phase'] as String? ?? 'IDLE';
-      final adapter = snapshot['adapterState'] as String? ?? 'UNKNOWN';
-      final epoch = snapshot['epoch'] as int? ?? 0;
+      final capabilities = snapshot['capabilities'] is Map
+          ? snapshot['capabilities'] as Map
+          : const {};
+      final phase = snapshot['phase'] is String
+          ? snapshot['phase'] as String
+          : 'IDLE';
+      final adapter = snapshot['adapterState'] is String
+          ? snapshot['adapterState'] as String
+          : 'UNKNOWN';
+      final epoch = snapshot['epoch'] is int ? snapshot['epoch'] as int : 0;
       if (epoch != _epoch) {
         _epoch = epoch;
         _lastOperationSeq = 0;
+        _clearFaceCache();
       }
       final watches = <Map<String, dynamic>>[];
       Map? selected;
       _discoveredIds.clear();
-      for (final device in (snapshot['devices'] as List? ?? const []).take(
-        64,
-      )) {
+      final rawDevices = snapshot['devices'];
+      for (final device
+          in (rawDevices is List ? rawDevices : const []).take(64)) {
         if (device is! Map ||
             device['id'] is! String ||
             device['rssi'] is! int) {
@@ -146,7 +166,9 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           phase == 'BLUETOOTH_LINK' || snapshot['pairingStreamOpen'] == true;
       final pairing = capabilities['pairing'] == true;
       _operationalIdsAvailable = capabilities['operationalIds'] == true;
-      final pairId = snapshot['pairId'] as String? ?? '';
+      final pairId = snapshot['pairId'] is String
+          ? snapshot['pairId'] as String
+          : '';
       if (!_initialConnectionChecked &&
           (capabilities['adapterSelection'] != true ||
               snapshot['adapterSelectionStatus'] == 'READY')) {
@@ -172,11 +194,15 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         'PIN_AUTHENTICATED' => 'BOND_REQUIRED',
         _ => phase,
       };
-      final coreGitRev = (snapshot['coreGitRev'] as String?)?.trim() ?? '';
-      final protocolFingerprint =
-          (snapshot['protocolFingerprint'] as String?)?.trim() ?? '';
-      final leLinkSummary =
-          (snapshot['leLinkSummary'] as String?)?.trim() ?? '';
+      final coreGitRev = snapshot['coreGitRev'] is String
+          ? (snapshot['coreGitRev'] as String).trim()
+          : '';
+      final protocolFingerprint = snapshot['protocolFingerprint'] is String
+          ? (snapshot['protocolFingerprint'] as String).trim()
+          : '';
+      final leLinkSummary = snapshot['leLinkSummary'] is String
+          ? (snapshot['leLinkSummary'] as String).trim()
+          : '';
       final coreHeader = StringBuffer(
         'Core ${snapshot['coreVersion'] ?? '—'} • API 1',
       );
@@ -186,13 +212,20 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       if (protocolFingerprint.isNotEmpty) {
         coreHeader.write(' • jar $protocolFingerprint');
       }
-      final selectedProduct = selected?['productType'] as String?;
-      final selectedDisplay = selected?['displayName'] as String?;
+      final selectedProduct = selected?['productType'] is String
+          ? selected!['productType'] as String
+          : null;
+      final selectedDisplay = selected?['displayName'] is String
+          ? selected!['displayName'] as String
+          : null;
       final desktopHealth = snapshot['health'] is Map
           ? snapshot['health'] as Map
           : null;
-      final healthFeatureEnabled =
-          (capabilities['features'] as Map?)?['health'] == true;
+      final rawFeatures = capabilities['features'];
+      final featuresMap = rawFeatures is Map
+          ? rawFeatures
+          : const <String, bool>{};
+      final healthFeatureEnabled = featuresMap['health'] == true;
       final desktopHistoryStatus =
           desktopHealth != null &&
               desktopHealth['healthHistoryStatus'] is String
@@ -212,8 +245,81 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
               (desktopHealth['sleep'] as Map)['present'] == true
           ? desktopHealth['sleep'] as Map
           : null;
-      final faces = ready ? snapshot['faceList'] as Map? : null;
-    final desktopWatchSettings = _projectWatchSettingsMap(
+      final rawFaceEpoch = snapshot['faceEpoch'];
+      final validFaceEpoch =
+          rawFaceEpoch is String && _uuidPattern.hasMatch(rawFaceEpoch)
+          ? rawFaceEpoch
+          : null;
+      final softwareUpdateMap = snapshot['softwareUpdate'] is Map
+          ? snapshot['softwareUpdate'] as Map
+          : null;
+      final rawUpdateEpoch = softwareUpdateMap?['epoch'];
+      final faceCollectionEpoch =
+          validFaceEpoch ?? (rawUpdateEpoch is String ? rawUpdateEpoch : null);
+      final faces = ready && snapshot['faceList'] is Map
+          ? snapshot['faceList'] as Map
+          : null;
+      final facesMatch =
+          faces != null &&
+          validFaceEpoch != null &&
+          faces['pair'] == pairId &&
+          faces['epoch'] == validFaceEpoch;
+      List<Map<String, dynamic>>? projectedFaceRows;
+      Uint8List? projectedFaceCatalog;
+      bool? projectedFaceCatalogComplete;
+      List<Object?>? projectedFaceOrder;
+      if (facesMatch) {
+        final rawFaceListSeq = snapshot['faceListSeq'];
+        final cacheKey = rawFaceListSeq is int
+            ? (pairId, validFaceEpoch, rawFaceListSeq)
+            : null;
+        if (cacheKey != null &&
+            _faceCacheKey == cacheKey &&
+            _cachedFaceRows != null) {
+          projectedFaceRows = _cachedFaceRows;
+          projectedFaceCatalog = _cachedFaceCatalog;
+          projectedFaceCatalogComplete = _cachedFaceCatalogComplete;
+          projectedFaceOrder = _cachedFaceOrder;
+        } else {
+          final rawRows = faces['rows'];
+          projectedFaceRows = List<Map<String, dynamic>>.unmodifiable([
+            if (rawRows is List)
+              for (final row in rawRows.whereType<Map>())
+                Map<String, dynamic>.unmodifiable({
+                  'id': row['id'],
+                  'bundle': row['bundle'],
+                  'configurationBytes': row['configurationBytes'],
+                  if (row['configuration'] is String)
+                    'configuration': utf8
+                        .encode(row['configuration'] as String)
+                        .asUnmodifiableView(),
+                }),
+          ]);
+          final rawCatalog = faces['catalog'];
+          if (rawCatalog is String) {
+            projectedFaceCatalog = utf8
+                .encode(rawCatalog)
+                .asUnmodifiableView();
+            projectedFaceCatalogComplete = faces['catalogComplete'] == true;
+          }
+          final rawOrder = faces['order'];
+          projectedFaceOrder = rawOrder is List
+              ? List<Object?>.unmodifiable(rawOrder)
+              : null;
+          if (cacheKey != null) {
+            _faceCacheKey = cacheKey;
+            _cachedFaceRows = projectedFaceRows;
+            _cachedFaceCatalog = projectedFaceCatalog;
+            _cachedFaceCatalogComplete = projectedFaceCatalogComplete;
+            _cachedFaceOrder = projectedFaceOrder;
+          } else {
+            _clearFaceCache();
+          }
+        }
+      } else {
+        _clearFaceCache();
+      }
+      final desktopWatchSettings = _projectWatchSettingsMap(
         snapshot['watchSettings'],
       );
       final flatWatchSettings = _projectFlatWatchSettings(snapshot);
@@ -252,9 +358,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         'identityKnown': true,
         // This backend exposes connection/setup commands only. IDS readiness
         // does not imply that application services have been wired into FFI.
-        'features': capabilities['features'] is Map
-            ? capabilities['features'] as Map
-            : <String, bool>{},
+        'features': featuresMap,
         'health': ?desktopHealth,
         'healthHistoryStatus': ?desktopHistoryStatus,
         if (ready && desktopHealth != null) ...{
@@ -307,12 +411,18 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         'wifiAvailable': capabilities['wifi'] == true,
         'ownerConfirmationAvailable': capabilities['ownerConfirmation'] == true,
         'adapterSelectionAvailable': capabilities['adapterSelection'] == true,
-        'bluetoothAdapters': snapshot['bluetoothAdapters'] as List? ?? const [],
-        'selectedAdapterId': snapshot['selectedAdapterId'] as String? ?? '',
-        'adapterSelectionStatus':
-            snapshot['adapterSelectionStatus'] as String? ?? '',
-        'adapterSelectionError':
-            snapshot['adapterSelectionError'] as String? ?? '',
+        'bluetoothAdapters': snapshot['bluetoothAdapters'] is List
+            ? snapshot['bluetoothAdapters'] as List
+            : const [],
+        'selectedAdapterId': snapshot['selectedAdapterId'] is String
+            ? snapshot['selectedAdapterId'] as String
+            : '',
+        'adapterSelectionStatus': snapshot['adapterSelectionStatus'] is String
+            ? snapshot['adapterSelectionStatus'] as String
+            : '',
+        'adapterSelectionError': snapshot['adapterSelectionError'] is String
+            ? snapshot['adapterSelectionError'] as String
+            : '',
         'adapterSelectionBusy': snapshot['adapterSelectionBusy'] == true,
         'adapterInventoryRefreshing':
             snapshot['adapterInventoryRefreshing'] == true,
@@ -321,29 +431,21 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         'pairId': pairId,
         'connected': ready,
         'softwareUpdate': snapshot['softwareUpdate'],
-        'faceCollectionEpoch': snapshot['faceEpoch'] ?? (snapshot['softwareUpdate'] as Map?)?['epoch'],
-        if (ready && snapshot['faceEpoch'] != null) 'faceCollectionPair': pairId,
-        if (faces != null && faces['pair'] == pairId && faces['epoch'] == snapshot['faceEpoch']) ...{
+        'faceCollectionEpoch': faceCollectionEpoch,
+        if (ready && validFaceEpoch != null) 'faceCollectionPair': pairId,
+        if (facesMatch) ...{
           'faceCollectionKnown': true,
           'faceCollectionObservedAt': faces['time'],
           'faceCollectionComplete': faces['complete'],
           'faceCollectionOrderKnown': faces['orderKnown'],
           'faceCollectionSelectionKnown': faces['selectionKnown'],
           'activeFaceId': faces['active'],
-          'faceCollectionOrder': faces['order'],
-          'faceCollectionFaces': [
-            for (final row in faces['rows'] as List)
-              <String, dynamic>{
-                'id': row['id'],
-                'bundle': row['bundle'],
-                'configurationBytes': row['configurationBytes'],
-                if (row['configuration'] is String)
-                  'configuration': utf8.encode(row['configuration'] as String),
-              },
-          ],
-          if (faces['catalog'] is String) ...{
-            'faceComplicationCatalog': utf8.encode(faces['catalog'] as String),
-            'faceComplicationCatalogComplete': faces['catalogComplete'] == true,
+          'faceCollectionOrder': projectedFaceOrder,
+          'faceCollectionFaces': projectedFaceRows,
+          if (projectedFaceCatalog != null) ...{
+            'faceComplicationCatalog': projectedFaceCatalog,
+            'faceComplicationCatalogComplete':
+                projectedFaceCatalogComplete == true,
           },
         },
         if (snapshot['activationChallengeId'] != null)
@@ -445,8 +547,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             ? selectedProduct
             : (selectedDisplay ?? ''),
         'discoveredWatchOs': selected?['watchOs'] as String? ?? '',
-        'productType': pairId.isNotEmpty
-            ? snapshot['productType'] as String? ?? ''
+        'productType': pairId.isNotEmpty && snapshot['productType'] is String
+            ? snapshot['productType'] as String
             : '',
         'discoveredWatches': watches,
         if (capabilities['strategies'] is List)
@@ -455,19 +557,19 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           'pairingStrategy': snapshot['pairingStrategy']
         else if (selected?['strategy'] is int)
           'pairingStrategy': selected!['strategy'],
-        'backendError':
-            snapshot['error'] as String? ??
-            switch (capabilities['pairingUnavailableReason']) {
-              'MACOS_PAIRING_BOOTSTRAP_RESTRICTED' =>
-                Strings.current.macosPairingBootstrapRestricted,
-              'WINDOWS_PAIRING_BOOTSTRAP_RESTRICTED' =>
-                Strings.current.windowsPairingBootstrapRestricted,
-              'WINDOWS_RAW_HCI_REQUIRED' =>
-                Strings.current.windowsRawHciRequired,
-              'LINUX_BACKEND_NOT_INSTALLED' =>
-                Strings.current.desktopCoreUnavailable,
-              _ => '',
-            },
+        'backendError': snapshot['error'] is String
+            ? snapshot['error'] as String
+            : switch (capabilities['pairingUnavailableReason']) {
+                'MACOS_PAIRING_BOOTSTRAP_RESTRICTED' =>
+                  Strings.current.macosPairingBootstrapRestricted,
+                'WINDOWS_PAIRING_BOOTSTRAP_RESTRICTED' =>
+                  Strings.current.windowsPairingBootstrapRestricted,
+                'WINDOWS_RAW_HCI_REQUIRED' =>
+                  Strings.current.windowsRawHciRequired,
+                'LINUX_BACKEND_NOT_INSTALLED' =>
+                  Strings.current.desktopCoreUnavailable,
+                _ => '',
+              },
         'bridgeJournal':
             '$coreHeader\n'
             'Adapter: $adapter\nPhase: $phase • epoch: $epoch\n'
@@ -478,8 +580,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             'Pairing restriction: ${capabilities['pairingUnavailableReason'] ?? '—'}\n'
             '${leLinkSummary.isNotEmpty ? 'LE link: $leLinkSummary\n' : ''}'
             'Log file: ${snapshot['logPath'] ?? '—'}\n'
-            '${snapshot['error'] as String? ?? ''}\n'
-            '${snapshot['journal'] as String? ?? ''}',
+            '${snapshot['error'] is String ? snapshot['error'] as String : ''}\n'
+            '${snapshot['journal'] is String ? snapshot['journal'] as String : ''}',
       });
       final rawOperations = snapshot['operationStatuses'];
       if (rawOperations is List) {
@@ -498,11 +600,17 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           }
           _lastOperationSeq = seq;
           if (!_closed) {
+            final rawOpEpoch = entry['epoch'];
+            final validOpEpoch =
+                rawOpEpoch is String && _uuidPattern.hasMatch(rawOpEpoch)
+                ? rawOpEpoch
+                : null;
             _events.add({
               'type': 'operation',
               'data': {
-                'requestId': requestId, 'status': status,
-                if (entry['epoch'] is String) 'epoch': entry['epoch'],
+                'requestId': requestId,
+                'status': status,
+                'epoch': ?validOpEpoch,
               },
             });
           }
@@ -512,6 +620,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       _discoveredIds.clear();
       _operationalIdsAvailable = false;
       _lastOperationSeq = 0;
+      _clearFaceCache();
       _publish({
         'bridgeAvailable': false,
         'identityKnown': false,
@@ -644,6 +753,9 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     Map<String, dynamic>? arguments,
   ]) async {
     if (_closed) return {'status': 'UNAVAILABLE'};
+    final preRefreshConnected = _connection['connected'] == true;
+    final preRefreshPair = _connection['pairId'];
+    final preRefreshEpoch = _connection['faceCollectionEpoch'];
     refresh();
     if (_connection['bridgeAvailable'] != true && method != 'disconnectWatch') {
       return {'status': 'UNAVAILABLE'};
@@ -840,16 +952,54 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             (archive is! Uint8List || archive.isEmpty || archive.length > 128 * 1024)) {
           return {'status': 'REJECTED'};
         }
+        if (method == 'setActiveFace') {
+          final faceId = arguments?['faceId'];
+          if (faceId is! String || !_uuidPattern.hasMatch(faceId)) {
+            return {'status': 'REJECTED'};
+          }
+        }
+        final faceFeatures = _connection['features'];
         if (_connection['connected'] != true ||
-            (_connection['features'] as Map?)?['faceSelection'] != true) {
+            faceFeatures is! Map ||
+            faceFeatures['faceSelection'] != true) {
           return {'status': 'UNAVAILABLE'};
+        }
+        final currentPair = _connection['pairId'];
+        final currentEpoch = _connection['faceCollectionEpoch'];
+        if (currentPair is! String ||
+            !_uuidPattern.hasMatch(currentPair) ||
+            currentEpoch is! String ||
+            !_uuidPattern.hasMatch(currentEpoch)) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        final argPair = arguments?['pairId'];
+        if (argPair != null && argPair != currentPair) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        final argEpoch = arguments?['epoch'];
+        if (argEpoch != null && argEpoch != currentEpoch) {
+          return {'status': 'UNAVAILABLE'};
+        }
+        if (method == 'refreshFaceCollection') {
+          if ((preRefreshConnected ||
+                  (preRefreshPair is String && preRefreshPair.isNotEmpty) ||
+                  preRefreshEpoch != null) &&
+              (preRefreshPair != currentPair || preRefreshEpoch != currentEpoch)) {
+            return {'status': 'UNAVAILABLE'};
+          }
+        } else {
+          if (!preRefreshConnected ||
+              preRefreshPair != currentPair ||
+              preRefreshEpoch != currentEpoch) {
+            return {'status': 'UNAVAILABLE'};
+          }
         }
         request = {
           'method': method,
-          'pairId': _connection['pairId'],
-          'epoch': _connection['faceCollectionEpoch'],
+          'pairId': currentPair,
+          'epoch': currentEpoch,
           if (method == 'addNativeFace') 'archive': base64Encode(archive as Uint8List),
-          if (method == 'setActiveFace') 'faceId': arguments?['faceId'],
+          if (method == 'setActiveFace') 'faceId': arguments!['faceId'],
         };
       case 'sendNotification':
         if (!_watchNotificationsAvailable) {
@@ -910,6 +1060,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       _discoveredIds.clear();
       _operationalIdsAvailable = false;
       _lastOperationSeq = 0;
+      _clearFaceCache();
       _publish({
         'bridgeAvailable': false,
         'identityKnown': false,
@@ -935,6 +1086,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     _discoveredIds.clear();
     _operationalIdsAvailable = false;
     _lastOperationSeq = 0;
+    _clearFaceCache();
     _connection = const {};
     try {
       _api.command({'method': 'stop'});

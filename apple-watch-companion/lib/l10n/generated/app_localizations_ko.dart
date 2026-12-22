@@ -3603,4 +3603,26 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get healthConnectNewPermissionsHint => '허용할 수 있는 새 헬스 커넥트 권한이 있습니다.';
+
+  @override
+  String get desktopFacesConnectToLoad => '워치를 연결해 페이스를 불러오세요.';
+
+  @override
+  String get desktopFacesRefreshForComplete => '전체 모음을 불러오려면 새로 고치세요.';
+
+  @override
+  String get desktopFacesNoneReported => '설치된 페이스가 보고되지 않았습니다.';
+
+  @override
+  String get desktopFacesTapToSelect =>
+      '페이스를 탭하여 현재 페이스로 설정하세요. 확인 표시는 워치 상태를 따릅니다.';
+
+  @override
+  String get desktopFacesRefresh => '페이스 새로 고침';
+
+  @override
+  String get desktopFacesAddMakesCurrent => '페이스를 추가하면 워치의 현재 페이스로 설정됩니다.';
+
+  @override
+  String get desktopFacesTemplatesLoadError => '페이스 템플릿을 불러올 수 없습니다.';
 }

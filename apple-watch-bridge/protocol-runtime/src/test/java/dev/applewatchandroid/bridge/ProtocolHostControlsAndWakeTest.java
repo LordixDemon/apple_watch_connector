@@ -303,4 +303,53 @@ public final class ProtocolHostControlsAndWakeTest {
                 "DESKTOP_COMMAND_V1:" + epoch + ":" + UUID.randomUUID() + ":ERASE_WATCH", queue));
         assertTrue(queue.isEmpty());
     }
+
+    @Test
+    public void desktopFaceCommandsUse60SecondDeadlineWhileOtherCommandsUse20Seconds() throws Exception {
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        var queue = new java.util.concurrent.LinkedBlockingQueue<ProtocolHost.OutboundAppMessage>(8);
+
+        java.io.ByteArrayOutputStream zipBytes = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(zipBytes)) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("face.json"));
+            zip.write("{\"bundle id\":\"com.apple.testface\"}".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        String faceZipB64 = BridgeBase64.encodeToString(zipBytes.toByteArray(), BridgeBase64.NO_WRAP);
+        String faceId = "22222222-3333-4444-8555-666666666666";
+
+        String[] sixtySecCommands = {
+                "REQUEST_FACE_COLLECTION",
+                ClockFaceDeltaCommand.SELECT + faceId,
+                ClockFaceDeltaCommand.ADD + faceId + ":" + faceZipB64
+        };
+        for (String command : sixtySecCommands) {
+            long before = BridgeClock.elapsedRealtime();
+            assertTrue(HalCommandReader.handleDesktopCommand(
+                    "DESKTOP_COMMAND_V1:" + epoch + ":" + UUID.randomUUID() + ":" + command, queue));
+            long after = BridgeClock.elapsedRealtime();
+            ProtocolHost.OutboundAppMessage msg = queue.poll();
+            assertTrue("Expected queued message for " + command, msg != null && msg.request != null);
+            long ttl = msg.request.deadlineMs() - before;
+            assertTrue("Expected ~60s deadline for " + command + ", got " + ttl,
+                    ttl >= 59_000L && msg.request.deadlineMs() <= after + 60_000L);
+        }
+
+        String[] twentySecCommands = {
+                "REQUEST_DEVICE_ABOUT",
+                "PING_WATCH",
+                NativeWatchReboot.COMMAND
+        };
+        for (String command : twentySecCommands) {
+            long before = BridgeClock.elapsedRealtime();
+            assertTrue(HalCommandReader.handleDesktopCommand(
+                    "DESKTOP_COMMAND_V1:" + epoch + ":" + UUID.randomUUID() + ":" + command, queue));
+            long after = BridgeClock.elapsedRealtime();
+            ProtocolHost.OutboundAppMessage msg = queue.poll();
+            assertTrue("Expected queued message for " + command, msg != null && msg.request != null);
+            long ttl = msg.request.deadlineMs() - before;
+            assertTrue("Expected ~20s deadline for " + command + ", got " + ttl,
+                    ttl >= 19_000L && msg.request.deadlineMs() <= after + 20_000L);
+        }
+    }
 }

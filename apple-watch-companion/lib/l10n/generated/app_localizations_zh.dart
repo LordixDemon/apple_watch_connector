@@ -3532,4 +3532,25 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get healthConnectNewPermissionsHint => '有新的 Health Connect 权限可供授予。';
+
+  @override
+  String get desktopFacesConnectToLoad => '连接手表以加载表盘。';
+
+  @override
+  String get desktopFacesRefreshForComplete => '刷新以加载完整表盘合集。';
+
+  @override
+  String get desktopFacesNoneReported => '未报告已安装的表盘。';
+
+  @override
+  String get desktopFacesTapToSelect => '轻点表盘即可设为当前表盘。勾选标记以手表确认为准。';
+
+  @override
+  String get desktopFacesRefresh => '刷新表盘';
+
+  @override
+  String get desktopFacesAddMakesCurrent => '添加表盘后，它会成为手表上的当前表盘。';
+
+  @override
+  String get desktopFacesTemplatesLoadError => '无法加载表盘模板。';
 }
