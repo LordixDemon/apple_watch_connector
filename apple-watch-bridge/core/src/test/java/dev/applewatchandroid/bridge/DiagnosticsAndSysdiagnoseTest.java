@@ -90,6 +90,7 @@ public final class DiagnosticsAndSysdiagnoseTest {
             "NORMAL RX: cid=0x0041 payloadBytes=2; bytes logged=false",
             "HCI ACL CREDIT STATUS: used=1/4 sent=10953 completed=10952 reclaimed=0",
             "[TCP RX] port 61314->50281: seq=1 ack=2 len=0 flags=0x10",
+            "[TCP Router] accept: dc=CLASS_D 61314->50281 ep=id=1 seq=1 ackNum=2 syn=false ack=true fin=false rst=false payloadLen=0 win=1024 optLen=2 optHex=[01 01] srcIp=fe80::1 dstIp=fe80::2 localC=x remoteC=y localD=x remoteD=y",
             "[Lowpan OUT] src=a dst=b nextHdr=6 hopL=64 upLen=20",
             "[LiveIds] acceptFrame: rxPayload=12 -> ertmFrames=1 idsEvents=0 passthroughIp=0",
             "IDS EVENT: type=ACK_SENT service=nano-class-c topic=none protobufType=none",

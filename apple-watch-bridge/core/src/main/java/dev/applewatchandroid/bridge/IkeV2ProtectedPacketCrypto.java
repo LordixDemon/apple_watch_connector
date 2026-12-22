@@ -544,22 +544,27 @@ final class IkeV2ProtectedPacketCrypto {
                     end);
             byte[] iv = new byte[IkeV2SessionCrypto.AES_GCM_EXPLICIT_IV_LENGTH];
             random.nextBytes(iv);
-            packets.add(encryptProtectedPacket(
-                    initiatorSpi,
-                    responderSpi,
-                    directionFlags,
-                    exchangeType,
-                    messageId,
-                    IkeV2SessionCrypto.PAYLOAD_SKF,
-                    fragmentNumber == 1
-                            ? firstInnerPayload
-                            : IkeV2Codec.PAYLOAD_NONE,
-                    fragmentNumber,
-                    totalFragments,
-                    chunk,
-                    encryptionKeyMaterial,
-                    iv,
-                    chacha20Poly1305));
+            try {
+                packets.add(encryptProtectedPacket(
+                        initiatorSpi,
+                        responderSpi,
+                        directionFlags,
+                        exchangeType,
+                        messageId,
+                        IkeV2SessionCrypto.PAYLOAD_SKF,
+                        fragmentNumber == 1
+                                ? firstInnerPayload
+                                : IkeV2Codec.PAYLOAD_NONE,
+                        fragmentNumber,
+                        totalFragments,
+                        chunk,
+                        encryptionKeyMaterial,
+                        iv,
+                        chacha20Poly1305));
+            } finally {
+                IkeV2SessionCrypto.wipe(chunk);
+                IkeV2SessionCrypto.wipe(iv);
+            }
             offset = end;
         }
         return List.copyOf(packets);
@@ -655,6 +660,7 @@ final class IkeV2ProtectedPacketCrypto {
         } finally {
             IkeV2SessionCrypto.wipe(paddedPlaintext);
             IkeV2SessionCrypto.wipe(ciphertextAndTag);
+            IkeV2SessionCrypto.wipe(aad);
         }
     }
 

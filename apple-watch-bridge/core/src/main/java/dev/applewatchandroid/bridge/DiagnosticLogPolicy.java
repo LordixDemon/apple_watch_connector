@@ -18,6 +18,7 @@ public final class DiagnosticLogPolicy {
             "[ERTM TX] RR", "[ERTM RX cid=", "[ERTM ACK", "[ERTM RR-STALE", "[ERTM RX] SREJ ignored",
             "PAIRED NORMAL ERTM RX:", "NORMAL ERTM KEEPALIVE", "NORMAL IDS RX", "NORMAL RX:",
             "NORMAL OUTBOUND APP TX", "NORMAL LINK DIRECTOR CONTROL", "[LiveIds]", "[NormalLink", "[TCP RX",
+            "[TCP Router] accept:",
             "[Lowpan", "[KnownIp", "[NR RX]", "[OUTBOUND APP TX]", "TCP CHECKSUM:", "HCI ACL CREDIT STATUS",
             "IDS EVENT: type=ACK_SENT", "IDS EVENT: type=ACK_RECEIVED", "IDS EVENT: type=APP_ACK_SENT",
             "IDS EVENT: type=APP_ACK_RECEIVED", "IDS EVENT: type=PROTOBUF_SENT",

@@ -123,20 +123,20 @@ final class OrdinaryIkeInformational {
                         IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
                         messageId,
                         keys.isChaCha20Poly1305());
-        if (decrypted.fragmented
-                || decrypted.protectedPayloadFlags != 0
-                || decrypted.firstInnerPayload
-                != IkeV2Codec.PAYLOAD_NOTIFY) {
-            throw new IllegalArgumentException(
-                    "Metadata INFORMATIONAL request "
-                            + "has invalid SK framing");
-        }
-        OrdinaryIkeAuth.ResponderMetadata metadata =
-                parseMetadataPlaintext(
-                        decrypted.plaintext,
-                        expectedRemotePrelude);
         byte[] responsePacket = null;
+        OrdinaryIkeAuth.ResponderMetadata metadata = null;
         try {
+            if (decrypted.fragmented
+                    || decrypted.protectedPayloadFlags != 0
+                    || decrypted.firstInnerPayload
+                    != IkeV2Codec.PAYLOAD_NOTIFY) {
+                throw new IllegalArgumentException(
+                        "Metadata INFORMATIONAL request "
+                                + "has invalid SK framing");
+            }
+            metadata = parseMetadataPlaintext(
+                    decrypted.plaintext,
+                    expectedRemotePrelude);
             responsePacket =
                     IkeV2SessionCrypto
                             .encryptEmptyProtectedPayload(
@@ -163,6 +163,7 @@ final class OrdinaryIkeInformational {
             if (metadata != null) {
                 metadata.destroy();
             }
+            wipe(decrypted.plaintext);
         }
     }
 
@@ -202,13 +203,17 @@ final class OrdinaryIkeInformational {
                         IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL,
                         messageId,
                         keys.isChaCha20Poly1305());
-        if (decrypted.fragmented
-                || decrypted.protectedPayloadFlags != 0
-                || decrypted.firstInnerPayload
-                != IkeV2Codec.PAYLOAD_NONE
-                || decrypted.plaintext.length != 0) {
-            throw new IllegalArgumentException(
-                    "INFORMATIONAL response is not an empty SK");
+        try {
+            if (decrypted.fragmented
+                    || decrypted.protectedPayloadFlags != 0
+                    || decrypted.firstInnerPayload
+                    != IkeV2Codec.PAYLOAD_NONE
+                    || decrypted.plaintext.length != 0) {
+                throw new IllegalArgumentException(
+                        "INFORMATIONAL response is not an empty SK");
+            }
+        } finally {
+            wipe(decrypted.plaintext);
         }
     }
 
@@ -450,9 +455,14 @@ final class OrdinaryIkeInformational {
                                 messageId,
                                 keys.isChaCha20Poly1305());
         if (!legacyS3) {
-            requireSingleNotifyRequest(
-                    decrypted,
-                    "Post-connect");
+            try {
+                requireSingleNotifyRequest(
+                        decrypted,
+                        "Post-connect");
+            } catch (IllegalArgumentException invalid) {
+                wipe(decrypted.plaintext);
+                throw invalid;
+            }
         } else {
             if (decrypted.fragmented) {
                 wipe(decrypted.plaintext);
@@ -514,8 +524,9 @@ final class OrdinaryIkeInformational {
                         + " firstInnerPayload=0x"
                         + Integer.toHexString(decrypted.firstInnerPayload)
                         + " plaintextLen=" + decrypted.plaintext.length;
+                List<NotifyData> preParsed = null;
                 try {
-                    parseNotifyChain(
+                    preParsed = parseNotifyChain(
                             decrypted.firstInnerPayload,
                             decrypted.plaintext);
                 } catch (IllegalArgumentException unparseable) {
@@ -523,6 +534,12 @@ final class OrdinaryIkeInformational {
                     throw new IllegalArgumentException(
                             "Post-connect INFORMATIONAL lenient framing unparseable: "
                                     + framing);
+                } finally {
+                    if (preParsed != null) {
+                        for (NotifyData notify : preParsed) {
+                            notify.destroy();
+                        }
+                    }
                 }
                 java.util.function.Consumer<String> logger =
                         NormalLinkPipeSession.diagnosticLogger;
