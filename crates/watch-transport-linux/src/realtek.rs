@@ -1,5 +1,8 @@
-//! Restore the installed RTL8821C RAM patch after WinUSB power transitions.
+//! Restore the installed Realtek RAM patch after WinUSB power transitions.
 //! Uses the existing OEM firmware, never writes flash or changes the BD_ADDR.
+#[path = "rtl8852ce.rs"]
+mod rtl8852ce;
+
 use super::{Decoder, Endpoints, usb_error};
 use rusb::{Context, DeviceHandle};
 use std::{
@@ -141,6 +144,11 @@ pub(super) fn initialize(
             "rtl8852b_mp_chip_bt40_fw_asic_rom_patch_new",
             version[5..9] == [0x5d, 0, 0x52, 0x88],
         ),
+        0x5852 => (
+            25u8,
+            "rtl8852c_mp_chip_bt40_fw_asic_rom_patch_new",
+            rtl8852ce::unpatched(&version),
+        ),
         _ => return Ok(()),
     };
     // Loaded firmware has another revision/subversion and is left in place.
@@ -166,7 +174,11 @@ pub(super) fn initialize(
         return Err(io::Error::other("Installed Realtek firmware is oversized"));
     }
     let firmware = std::fs::read(file)?;
-    let bytes = patch(&firmware, rom[1], expected_project)?;
+    let bytes = if product_id == 0x5852 {
+        rtl8852ce::select(&firmware, rom[1])?
+    } else {
+        patch(&firmware, rom[1], expected_project)?
+    };
     // The final fragment is required even for an exact multiple of 252 bytes.
     let fragments = bytes.len() / 252 + 1;
     let mut sequence = 0u8;
@@ -184,7 +196,12 @@ pub(super) fn initialize(
         sequence = if sequence == 0x7f { 1 } else { sequence + 1 };
     }
     let updated = command(handle, pipes, 0x1001, &[])?;
-    if updated.len() != 9 || updated[2..4] != firmware[10..12] || updated[7..9] != firmware[8..10] {
+    let verified = updated.len() == 9 && if product_id == 0x5852 {
+        updated[5..7] == [0x5d, 0] && updated[7..9] == bytes[bytes.len() - 4..bytes.len() - 2]
+    } else {
+        updated[2..4] == firmware[10..12] && updated[7..9] == firmware[8..10]
+    };
+    if !verified {
         return Err(io::Error::other("Realtek firmware version readback failed"));
     }
     eprintln!("Realtek 0bda:{product_id:04x} firmware restored and verified");
