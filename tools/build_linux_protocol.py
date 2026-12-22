@@ -71,7 +71,7 @@ def build(destination, dependencies, run_tests=False, windows=False):
     classpath = os.pathsep.join(str(path) for path in jars)
     # A fresh compiler directory prevents removed/renamed classes from surviving.
     # Stage the entire runtime before replacing it; compilation failure preserves it.
-    with tempfile.TemporaryDirectory(prefix=".protocol-build-", dir=destination.parent) as scratch:
+    with tempfile.TemporaryDirectory(prefix=".protocol-build-", dir=ROOT.parent if windows else destination.parent) as scratch:
         stage = pathlib.Path(scratch)
         classes, runtime = stage / "classes", stage / "runtime"
         classes.mkdir()

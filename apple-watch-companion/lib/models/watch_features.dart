@@ -38,6 +38,8 @@ final class WatchFeatures {
 
   bool supportsCommand(String method, [Map<String, dynamic>? arguments]) {
     if (!known) return true;
+    if ((method == 'refreshFaceCollection' || method == 'setActiveFace' || method == 'addNativeFace') &&
+        supports('faceSelection')) return true;
     if (method == 'setNotificationRelay' &&
         arguments?['mode'] == 'watchNotificationSetting') {
       return supports('notificationRelay') || supports('watchSettings');

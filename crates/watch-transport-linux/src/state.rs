@@ -92,6 +92,7 @@ pub(crate) struct State {
     pub(crate) ids_ready: bool,
     pub(crate) ready: bool,
     pub(crate) transport_epoch: Option<String>,
+    pub(crate) face_list: Option<Value>,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -130,6 +131,7 @@ impl Default for State {
             ids_ready: false,
             ready: false,
             transport_epoch: None,
+            face_list: None,
             update: None,
             about: None,
             serial_number: None,
@@ -516,6 +518,9 @@ impl State {
             .strip_prefix("BRIDGE_TRANSPORT_V1:READY:")
             .filter(|s| token(s))
         {
+            if self.transport_epoch.as_deref() != Some(epoch) {
+                self.face_list = None;
+            }
             self.transport_epoch = Some(epoch.to_owned());
             if self.ready && self.about.is_none() {
                 self.pending_initial_about_epoch = Some(epoch.to_owned());
@@ -903,11 +908,38 @@ impl State {
                 self.operation_statuses.push_back(json!({
                     "seq": seq,
                     "requestId": request_id,
+                    "epoch": map.get("epoch").and_then(Value::as_str).filter(|e| token(e)),
                     "status": status,
                 }));
                 while self.operation_statuses.len() > OPERATION_STATUS_MAX_ITEMS {
                     self.operation_statuses.pop_front();
                 }
+            }
+            return;
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_FACES_V1:") {
+            if self.ready && self.verified && raw.len() <= 2 * 1024 * 1024
+                && let Ok(v) = serde_json::from_str::<Value>(raw)
+                && self.pair_id.is_some() && self.pair_id.as_deref() == v["pair"].as_str()
+                && self.transport_epoch.is_some() && self.transport_epoch.as_deref() == v["epoch"].as_str()
+                && let Some(time) = v["time"].as_u64()
+                && time > 0 && time <= MAX_EPOCH_MS as u64
+                && time >= self.face_list.as_ref().and_then(|f| f["time"].as_u64()).unwrap_or(0)
+                && let Some(rows) = v["rows"].as_array()
+                && let Some(order) = v["order"].as_array()
+                && rows.len() <= 256 && order.len() <= 256
+                && rows.iter().all(|row| row["id"].as_str().is_some_and(token)
+                    && row["bundle"].as_str().is_some_and(|s| s.chars().count() <= 255)
+                    && matches!(row["configurationBytes"].as_u64(), Some(1..=131072))
+                    && row.get("configuration").is_none_or(|c| c.as_str().is_some_and(|s|
+                        Some(s.len() as u64) == row["configurationBytes"].as_u64())))
+                && v.get("catalog").is_none_or(|c| c.as_str().is_some_and(|s| s.len() <= 256 * 1024))
+                && v.get("catalogComplete").is_none_or(Value::is_boolean)
+                && order.iter().all(|id| id.as_str().is_some_and(token))
+                && ["complete", "orderKnown", "selectionKnown"].iter().all(|k| v[*k].is_boolean())
+                && v["active"].as_str().is_some_and(|s| s.is_empty() || token(s))
+            {
+                self.face_list = Some(v);
             }
             return;
         }
@@ -1040,6 +1072,7 @@ impl State {
         }
         if line == "BRIDGE_TRANSPORT_V1:DOWN" {
             self.transport_epoch = None;
+            self.face_list = None;
             self.update = None;
             self.about = None;
             self.clear_device_properties();

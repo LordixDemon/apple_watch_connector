@@ -17,6 +17,7 @@ import 'general_settings_screen.dart';
 import 'gestures_screen.dart';
 import 'health_activity_screen.dart';
 import 'notifications_screen.dart';
+import 'desktop_faces_screen.dart';
 import 'orientation_screen.dart';
 import 'phone_services_screen.dart';
 import 'privacy_sensors_screen.dart';
@@ -65,6 +66,13 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.systemRed,
                   title: s.notifications,
                   onTap: () => onPushScreen(const NotificationsScreen()),
+                ),
+              if (connection.features.supports('faceSelection'))
+                IosListTile(
+                  icon: CupertinoIcons.clock_fill,
+                  iconBackgroundColor: IosColors.systemOrange,
+                  title: s.myFaces,
+                  onTap: () => onPushScreen(const DesktopFacesScreen()),
                 ),
               if (connection.features.phoneServices)
                 IosListTile(

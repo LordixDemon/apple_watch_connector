@@ -12,11 +12,13 @@ static BACKEND: OnceLock<Mutex<LinuxBackend>> = OnceLock::new();
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aw_core_command(pointer: *const u8, length: usize) -> *mut c_char {
     let output = catch_unwind(AssertUnwindSafe(|| {
-        if pointer.is_null() || length > 16384 {
+        if pointer.is_null() || length > 178 * 1024 {
             return json!({"status":"INVALID_REQUEST"});
         }
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
-        match serde_json::from_slice(bytes) {
+        match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(request) if length > 16384 && request["method"] != "addNativeFace" =>
+                json!({"status":"INVALID_REQUEST"}),
             Ok(request) => BACKEND
                 .get_or_init(|| Mutex::new(LinuxBackend::new()))
                 .lock()

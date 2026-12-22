@@ -586,11 +586,17 @@ final class HalCommandReader {
                 requestId = java.util.UUID.randomUUID();
                 command = rest;
             }
-            boolean allowed = "REQUEST_DEVICE_ABOUT".equals(command)
+            boolean allowed = "REQUEST_FACE_COLLECTION".equals(command)
+                    || "REQUEST_DEVICE_ABOUT".equals(command)
                     || "PING_WATCH".equals(command)
                     || NativeWatchReboot.COMMAND.equals(command)
                     || SysdiagnoseArchiveInventory.COMMAND.equals(command)
                     || SysdiagnoseCollection.COMMAND.equals(command);
+            if (!allowed && (command.startsWith(ClockFaceDeltaCommand.SELECT)
+                    || command.startsWith(ClockFaceDeltaCommand.ADD))) {
+                ClockFaceDeltaCommand.parse(command);
+                allowed = true;
+            }
             if (!allowed && command.startsWith(WatchSettingsCodec.COMMAND_PREFIX)) {
                 WatchSettingsCodec.parseCommand(command);
                 allowed = true;

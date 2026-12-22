@@ -39,7 +39,10 @@ final class LinuxProtocolOutput implements AutoCloseable {
         filtered = new PrintStream(new OutputStream() {
             private final ByteArrayOutputStream line = new ByteArrayOutputStream();
             @Override public synchronized void write(int value) throws IOException {
-                if (line.size() >= MAX_LINE) {
+                // Full face envelopes can exceed the normal journal line bound.
+                if (line.size() == MAX_LINE && !line.toString(StandardCharsets.US_ASCII)
+                        .startsWith(ClockFaceObservationCodec.PREFIX)
+                        || line.size() >= 4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32) {
                     stop.set(true);
                     throw new IOException("Protocol line exceeded limit");
                 }
@@ -94,6 +97,24 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 // Consume raw Health IPC frames inside JVM without exposing key/ciphertext to stdout or journal.
                 return;
             }
+            if (text.startsWith(ClockFaceObservationCodec.PREFIX)) {
+                // Consume archives locally. Never write a face package to the journal.
+                byte[] frame = null;
+                String projection;
+                try {
+                    frame = java.util.Base64.getDecoder().decode(
+                            text.substring(ClockFaceObservationCodec.PREFIX.length()));
+                    projection = DesktopApplicationEventProjector.faceList(
+                            ClockFaceObservationCodec.decode(frame));
+                } catch (IOException | IllegalArgumentException malformed) {
+                    return;
+                } finally {
+                    if (frame != null) Arrays.fill(frame, (byte) 0);
+                }
+                writeUtf8Line(projection);
+                previous.flush();
+                return;
+            }
             if (text.startsWith(WatchHardwareProperties.PREFIX)) {
                 try {
                     WatchHardwareProperties.Properties props = WatchHardwareProperties.decodeJson(
@@ -139,6 +160,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     BridgeCommandCodec.Status status = BridgeCommandCodec.decodeStatus(frame);
                     String wireJson = "DESKTOP_OPERATION_STATUS_V1:{\"requestId\":\""
                             + status.id().toString()
+                            + "\",\"epoch\":\"" + status.epoch().toString()
                             + "\",\"status\":\""
                             + status.stage().name()
                             + "\"}";

@@ -6,6 +6,29 @@ fn accepts_every_field_the_protocol_publishes() {
 }
 use super::*;
 #[test]
+fn desktop_face_list_requires_current_verified_session() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let mut state = State { ready:true, verified:true, activated:true,
+        pair_id:Some(pair.into()), ..State::default() };
+    state.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+    let event = json!({"pair":pair,"epoch":epoch,"time":100,"complete":true,
+        "orderKnown":true,"selectionKnown":true,"active":pair,"order":[pair],
+        "catalog":"{}","catalogComplete":true,
+        "rows":[{"id":pair,"bundle":"test","configurationBytes":2,"configuration":"{}"}]});
+    let line = format!("DESKTOP_FACES_V1:{event}");
+    state.observe(&line.replace(epoch, pair));
+    assert!(state.face_list.is_none());
+    state.observe(&line);
+    assert_eq!(state.face_list.as_ref().unwrap()["active"], pair);
+    assert_eq!(state.face_list.as_ref().unwrap()["catalog"], "{}");
+    state.observe(&line.replace("configurationBytes\":2", "configurationBytes\":3").replace("time\":100","time\":101"));
+    assert_eq!(state.face_list.as_ref().unwrap()["time"], 100);
+    state.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{pair}"));
+    assert!(state.face_list.is_none());
+}
+
+#[test]
 fn ota_observations_are_owned_by_both_pair_and_transport_epoch() {
     let pair = "11111111-1111-4111-8111-111111111111";
     let epoch = "22222222-2222-4222-8222-222222222222";
