@@ -12,9 +12,50 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
  */
 final class HalLeLinkConfigurator {
     private final HalTransportSession session;
+    private boolean leLinkNegotiationFallback;
 
     HalLeLinkConfigurator(HalTransportSession session) {
         this.session = session;
+    }
+
+    static boolean isLeLinkNegotiationPropertyEnabled() {
+        return !"false".equalsIgnoreCase(System.getProperty("watch.le.link.negotiation", "true").trim());
+    }
+
+    boolean isLeLinkNegotiationEnabled() {
+        return isLeLinkNegotiationPropertyEnabled() && !leLinkNegotiationFallback;
+    }
+
+    boolean isFallbackArmed() {
+        return leLinkNegotiationFallback;
+    }
+
+    private void armFallbackOn0x3E(int handle, String context) {
+        leLinkNegotiationFallback = true;
+        log("LE LINK NEGOTIATION FALLBACK ARMED: " + context
+                + " failed with 0x3E; disabling LE 2M PHY and Data Length tuning on retry.");
+    }
+
+    void resetControllerLeDefaultsAfterFallback() {
+        try {
+            if (session.localLeDataLengthSupported) {
+                sendOptionalCommandComplete(
+                        HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH,
+                        HciCodec.buildLeWriteSuggestedDefaultDataLengthParameters(
+                                HciCodec.LE_MIN_DATA_OCTETS, HciCodec.LE_MIN_DATA_TIME_US),
+                        -1);
+            }
+            if (session.localLe2mPhySupported) {
+                sendOptionalCommandComplete(
+                        HciCodec.OPCODE_LE_SET_DEFAULT_PHY,
+                        HciCodec.buildLeSetDefaultPhyParameters(
+                                0, HciCodec.LE_PHY_1M_BIT, HciCodec.LE_PHY_1M_BIT),
+                        -1);
+            }
+        } catch (Exception resetError) {
+            log("LE LINK NEGOTIATION FALLBACK: failed to reset controller LE defaults ("
+                    + safeMessage(resetError) + "); continuing.");
+        }
     }
 
     void disconnectBeforeFreshPairing() throws Exception {
@@ -89,6 +130,11 @@ final class HalLeLinkConfigurator {
                     HciCodec.leEventMask());
         }
 
+        if (!isLeLinkNegotiationEnabled()) {
+            log("LE CAPABILITIES: LE 2M PHY and Data Length defaults skipped (negotiation disabled).");
+            return;
+        }
+
         if (session.localLeDataLengthSupported) {
             HciCodec.CommandComplete maxLengthComplete = sendOptionalCommandComplete(
                     HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH, new byte[0], -1);
@@ -133,6 +179,13 @@ final class HalLeLinkConfigurator {
         if (handle < 0) {
             return;
         }
+        if (!isLeLinkNegotiationEnabled()) {
+            log(String.format(
+                    Locale.US,
+                    "LE LINK NEGOTIATION SKIPPED: handle=0x%04X LE 2M PHY and Data Length tuning disabled.",
+                    handle));
+            return;
+        }
         if (!session.localLe2mPhySupported && !session.localLeDataLengthSupported) {
             log(String.format(
                     Locale.US,
@@ -169,6 +222,17 @@ final class HalLeLinkConfigurator {
                                     : String.format(Locale.US, "0x%02X", phyStatus)));
                 }
             }
+        }
+
+        if (session.leObservedHandle == handle
+                && session.lePhyUpdateObserved
+                && session.leObservedPhyStatus == 0x3E) {
+            armFallbackOn0x3E(handle, "LE PHY Update Complete");
+            log(String.format(
+                    Locale.US,
+                    "LE LINK NEGOTIATION DONE: handle=0x%04X fallback=0x3E (DLE skipped).",
+                    handle));
+            return;
         }
 
         if (session.localLeDataLengthSupported) {
@@ -243,7 +307,12 @@ final class HalLeLinkConfigurator {
                 if (packet.kind == HalTransportSession.PacketKind.EVENT) {
                     HciCodec.DisconnectionComplete disconnected =
                             HciCodec.parseDisconnectionComplete(packet.bytes);
-                    if (disconnected != null && disconnected.connectionHandle == handle) {
+                    if (handle >= 0 && disconnected != null && disconnected.connectionHandle == handle) {
+                        session.connectionHandle = -1;
+                        if (disconnected.reason == 0x3E) {
+                            armFallbackOn0x3E(handle, "LE link negotiation");
+                            resetControllerLeDefaultsAfterFallback();
+                        }
                         throw new HostException(String.format(
                                 Locale.US,
                                 "Watch disconnected during LE link negotiation (reason=0x%02X)",
@@ -281,6 +350,13 @@ final class HalLeLinkConfigurator {
                     HciCodec.DisconnectionComplete disconnected =
                             HciCodec.parseDisconnectionComplete(packet.bytes);
                     if (disconnected != null && disconnected.connectionHandle == activeHandle) {
+                        session.connectionHandle = -1;
+                        if (disconnected.reason == 0x3E) {
+                            armFallbackOn0x3E(
+                                    activeHandle,
+                                    String.format(Locale.US, "HCI command 0x%04X", opcode));
+                            resetControllerLeDefaultsAfterFallback();
+                        }
                         throw new HostException(String.format(
                                 Locale.US,
                                 "Watch disconnected while awaiting HCI command 0x%04X (reason=0x%02X)",
@@ -331,6 +407,13 @@ final class HalLeLinkConfigurator {
                     HciCodec.DisconnectionComplete disconnected =
                             HciCodec.parseDisconnectionComplete(packet.bytes);
                     if (disconnected != null && disconnected.connectionHandle == activeHandle) {
+                        session.connectionHandle = -1;
+                        if (disconnected.reason == 0x3E) {
+                            armFallbackOn0x3E(
+                                    activeHandle,
+                                    String.format(Locale.US, "HCI command 0x%04X", opcode));
+                            resetControllerLeDefaultsAfterFallback();
+                        }
                         throw new HostException(String.format(
                                 Locale.US,
                                 "Watch disconnected while awaiting HCI command 0x%04X (reason=0x%02X)",
@@ -439,8 +522,16 @@ final class HalLeLinkConfigurator {
         }
         HciCodec.DisconnectionComplete disconnected =
                 HciCodec.parseDisconnectionComplete(packet.bytes);
-        if (disconnected != null && disconnected.connectionHandle == session.leObservedHandle) {
-            resetObservedLeLinkState();
+        if (disconnected != null) {
+            log(String.format(
+                    Locale.US,
+                    "HCI DISCONNECTION COMPLETE: handle=0x%04X status=0x%02X reason=0x%02X.",
+                    disconnected.connectionHandle,
+                    disconnected.status,
+                    disconnected.reason));
+            if (disconnected.connectionHandle == session.leObservedHandle) {
+                resetObservedLeLinkState();
+            }
         }
         Integer hardwareError =
                 HciCodec.parseHardwareError(packet.bytes);

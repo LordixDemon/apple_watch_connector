@@ -751,6 +751,8 @@ public final class PairingSmpHandoffTest {
         };
 
         invoke("negotiateLeLinkParameters", HANDLE);
+        assertTrue(controller.sentOpcodes().contains(HciCodec.OPCODE_LE_SET_DATA_LENGTH));
+        assertFalse(session.leConfig.isFallbackArmed());
         assertTrue(logs().contains("LE_Set_Data_Length status=0x01; continuing."));
 
         initSession();
@@ -765,6 +767,189 @@ public final class PairingSmpHandoffTest {
         Exception failed = assertThrows(Exception.class,
                 () -> invoke("negotiateLeLinkParameters", HANDLE));
         assertTrue(failed.getMessage().contains("Watch disconnected during LE link negotiation"));
+        assertFalse(session.leConfig.isFallbackArmed());
+    }
+
+    @Test public void disabledLeLinkNegotiationPropertyPreservesCapabilitiesAndSkipsTuning() throws Exception {
+        String previous = System.getProperty("watch.le.link.negotiation");
+        System.setProperty("watch.le.link.negotiation", "false");
+        try {
+            controller.commandHandler = (opcode, cmd) -> {
+                if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
+                    callbacks.hciEventReceived(new byte[]{
+                            0x0E, 0x0C, 0x01, 0x03, 0x20, 0x00,
+                            0x20, 0x01, 0, 0, 0, 0, 0, 0});
+                } else if (opcode == HciCodec.OPCODE_LE_SET_EVENT_MASK) {
+                    emitComplete(opcode, 0x00);
+                } else {
+                    throw new AssertionError("Unexpected HCI opcode when negotiation disabled: 0x"
+                            + Integer.toHexString(opcode));
+                }
+            };
+            invoke("configureLocalLeCapabilities");
+            assertTrue(field("localLe2mPhySupported").getBoolean(session));
+            assertTrue(field("localLeDataLengthSupported").getBoolean(session));
+            assertEquals(List.of(
+                    HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES,
+                    HciCodec.OPCODE_LE_SET_EVENT_MASK), controller.sentOpcodes());
+
+            controller.sentCommands.clear();
+            invoke("negotiateLeLinkParameters", HANDLE);
+            assertTrue(controller.sentOpcodes().isEmpty());
+            assertTrue(logs().contains("LE LINK NEGOTIATION SKIPPED:"));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("watch.le.link.negotiation");
+            } else {
+                System.setProperty("watch.le.link.negotiation", previous);
+            }
+        }
+    }
+
+    @Test public void phyStatus0x3EArmsFallbackAndSkipsDataLength() throws Exception {
+        field("localLeDataLengthSupported").setBoolean(session, true);
+        field("localLe2mPhySupported").setBoolean(session, true);
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
+                callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x3E, HANDLE, 0x00, 0x01, 0x01});
+            } else {
+                throw new AssertionError("Unexpected HCI opcode after PHY 0x3E: 0x"
+                        + Integer.toHexString(opcode));
+            }
+        };
+
+        invoke("negotiateLeLinkParameters", HANDLE);
+        assertTrue(session.leConfig.isFallbackArmed());
+        assertEquals(List.of(HciCodec.OPCODE_LE_SET_PHY), controller.sentOpcodes());
+        assertTrue(logs().contains("LE LINK NEGOTIATION DONE:"));
+        assertTrue(logs().contains("fallback=0x3E"));
+    }
+
+    @Test public void disconnect0x3EDuringAllNegotiationStagesArmsFallbackAndResetsDefaults() throws Exception {
+        // 1. sendOptionalCommandStatus(0x2032)
+        runDisconnectFallbackCase(
+                (opcode, cmd) -> {
+                    if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                        disconnectWithReason(0x3E);
+                    } else {
+                        emitComplete(opcode, 0x00);
+                    }
+                },
+                () -> session.leConfig.sendOptionalCommandStatus(
+                        HciCodec.OPCODE_LE_SET_PHY,
+                        HciCodec.buildLeSetPhyParameters(HANDLE, 0, HciCodec.LE_PHY_2M_BIT, HciCodec.LE_PHY_2M_BIT, 0),
+                        HANDLE),
+                true);
+
+        // 2. awaitObservedLeEvent(true)
+        runDisconnectFallbackCase(
+                (opcode, cmd) -> {
+                    if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                        callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
+                        disconnectWithReason(0x3E);
+                    } else {
+                        emitComplete(opcode, 0x00);
+                    }
+                },
+                () -> invoke("negotiateLeLinkParameters", HANDLE),
+                true);
+
+        // 3. sendOptionalCommandComplete(0x2022)
+        runDisconnectFallbackCase(
+                (opcode, cmd) -> {
+                    if (opcode == HciCodec.OPCODE_LE_SET_DATA_LENGTH) {
+                        disconnectWithReason(0x3E);
+                    } else {
+                        emitComplete(opcode, 0x00);
+                    }
+                },
+                () -> session.leConfig.sendOptionalCommandComplete(
+                        HciCodec.OPCODE_LE_SET_DATA_LENGTH,
+                        HciCodec.buildLeSetDataLengthParameters(HANDLE, 251, 2120),
+                        HANDLE),
+                true);
+
+        // 4. awaitObservedLeEvent(false)
+        runDisconnectFallbackCase(
+                (opcode, cmd) -> {
+                    if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                        callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
+                        callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x00, HANDLE, 0x00, 0x02, 0x02});
+                    } else if (opcode == HciCodec.OPCODE_LE_SET_DATA_LENGTH) {
+                        emitComplete(opcode, 0x00);
+                        disconnectWithReason(0x3E);
+                    } else {
+                        emitComplete(opcode, 0x00);
+                    }
+                },
+                () -> invoke("negotiateLeLinkParameters", HANDLE),
+                true);
+
+        // Non-0x3E disconnect (reason=0x13) must NOT arm fallback or reset controller defaults.
+        runDisconnectFallbackCase(
+                (opcode, cmd) -> {
+                    if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                        disconnectWithReason(0x13);
+                    } else {
+                        emitComplete(opcode, 0x00);
+                    }
+                },
+                () -> session.leConfig.sendOptionalCommandStatus(
+                        HciCodec.OPCODE_LE_SET_PHY,
+                        HciCodec.buildLeSetPhyParameters(HANDLE, 0, HciCodec.LE_PHY_2M_BIT, HciCodec.LE_PHY_2M_BIT, 0),
+                        HANDLE),
+                false);
+    }
+
+    @Test public void nextPacketLogsDisconnectionCompleteOnce() throws Exception {
+        disconnectWithReason(0x13);
+        Method nextPacket = HalTransportSession.class.getDeclaredMethod("nextPacket", long.class);
+        nextPacket.setAccessible(true);
+        nextPacket.invoke(session, BridgeClock.elapsedRealtime() + 500L);
+        String logText = logs();
+        String marker = "HCI DISCONNECTION COMPLETE:";
+        int first = logText.indexOf(marker);
+        assertTrue("Expected disconnection log", first >= 0);
+        assertEquals("Expected single disconnection log", -1, logText.indexOf(marker, first + marker.length()));
+    }
+
+    @FunctionalInterface
+    private interface ThrowingVoid {
+        void run() throws Exception;
+    }
+
+    private void runDisconnectFallbackCase(
+            java.util.function.BiConsumer<Integer, byte[]> handler,
+            ThrowingVoid action,
+            boolean expectFallback) throws Exception {
+        initSession();
+        field("localLeDataLengthSupported").setBoolean(session, true);
+        field("localLe2mPhySupported").setBoolean(session, true);
+        controller.commandHandler = handler;
+        Exception error = assertThrows(Exception.class, action::run);
+        assertTrue(error.getMessage(), error instanceof HostException);
+        assertEquals(-1, field("connectionHandle").getInt(session));
+        assertEquals(expectFallback, session.leConfig.isFallbackArmed());
+        if (expectFallback) {
+            int dleResetIdx = controller.sentOpcodes().indexOf(HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH);
+            int phyResetIdx = controller.sentOpcodes().indexOf(HciCodec.OPCODE_LE_SET_DEFAULT_PHY);
+            assertTrue("Expected 0x2024 default reset", dleResetIdx >= 0);
+            assertTrue("Expected 0x2031 default reset", phyResetIdx >= 0);
+            assertArrayEquals(
+                    new byte[]{27, 0x00, 0x48, 0x01},
+                    Arrays.copyOfRange(controller.sentCommands.get(dleResetIdx), 3, controller.sentCommands.get(dleResetIdx).length));
+            assertArrayEquals(
+                    new byte[]{0x00, 0x01, 0x01},
+                    Arrays.copyOfRange(controller.sentCommands.get(phyResetIdx), 3, controller.sentCommands.get(phyResetIdx).length));
+        } else {
+            assertFalse(controller.sentOpcodes().contains(HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH));
+            assertFalse(controller.sentOpcodes().contains(HciCodec.OPCODE_LE_SET_DEFAULT_PHY));
+        }
+    }
+
+    private void disconnectWithReason(int reason) {
+        callbacks.hciEventReceived(new byte[]{5, 4, 0, (byte) HANDLE, 0, (byte) reason});
     }
 
     @Test public void preClearsLegacyLeStateWithSpecCorrectLengthsBeforeScanParameters() throws Exception {

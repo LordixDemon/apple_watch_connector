@@ -12,6 +12,8 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
     static final String TOPIC = "com.apple.private.alloy.idscredentials";
     static final long REQUEST_DEVICE_INFO = 11;
     static final long RESPONSE_DEVICE_INFO = 12;
+    static final long RETRY_INTERVAL_MS = 12_000L;
+    static final int MAX_RETRIES = 3;
     private final Map<String, byte[]> localKeys;
     private final String localIdentifier;
     private final String expectedPeerIdentifier;
@@ -20,6 +22,9 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
     private final Set<Long> localResponseSequences = new HashSet<>();
     private Map<String, byte[]> peerKeys;
     private boolean started;
+    private boolean retryClockArmed;
+    private long lastRequestSentAtMs;
+    private int retryCount;
     private boolean peerInfoReceived;
     private boolean localInfoDelivered;
     private boolean closed;
@@ -42,6 +47,37 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
         requireOpen();
         if (started) return null;
         started = true;
+        return encodeRequest(requestId);
+    }
+
+    byte[] begin(long nowMs) {
+        requireOpen();
+        if (started) return null;
+        started = true;
+        retryClockArmed = true;
+        lastRequestSentAtMs = nowMs;
+        return encodeRequest(requestId);
+    }
+
+    byte[] nextRetryRequest(long nowMs) {
+        requireOpen();
+        if (!started || peerInfoReceived || retryCount >= MAX_RETRIES) return null;
+        if (!retryClockArmed) {
+            lastRequestSentAtMs = nowMs;
+            retryClockArmed = true;
+            return null;
+        }
+        if (nowMs < lastRequestSentAtMs || nowMs - lastRequestSentAtMs < RETRY_INTERVAL_MS) return null;
+        retryCount++;
+        lastRequestSentAtMs = nowMs;
+        return encodeRequest(requestId);
+    }
+
+    int retryCount() {
+        return retryCount;
+    }
+
+    private static byte[] encodeRequest(String requestId) {
         return AppleBinaryPropertyList.encode(Map.of("command", REQUEST_DEVICE_INFO, "unique-id", requestId));
     }
 

@@ -155,6 +155,36 @@ public final class RuntimeTransportGuardsTest {
     }
 
     @Test
+    public void handshakeRetryBackpressureGateAndRunnerCleanupResetLegacyFields() throws Exception {
+        assertFalse(ModernIdsSessionRunner.canRetryHandshake(false, false, true, 0));
+        assertFalse(ModernIdsSessionRunner.canRetryHandshake(true, true, true, 0));
+        assertFalse(ModernIdsSessionRunner.canRetryHandshake(true, true, false, 0));
+        for (int outstanding = 5; outstanding <= 15; outstanding++) {
+            assertFalse(ModernIdsSessionRunner.canRetryHandshake(true, false, false, outstanding));
+        }
+        assertTrue(ModernIdsSessionRunner.canRetryHandshake(true, false, false, 1));
+        assertTrue(ModernIdsSessionRunner.canRetryHandshake(true, false, true, 12));
+
+        HalTransportSession session = newSession();
+        ModernIdsSessionRunner runner = new ModernIdsSessionRunner(session);
+        runner.observedLegacySaGeneration = 7;
+        runner.legacyDeferredControlGraceLogged = true;
+        var ackRecordedField = ModernIdsSessionRunner.class.getDeclaredField("legacyLinkDirectorAckRecorded");
+        var ackAtMsField = ModernIdsSessionRunner.class.getDeclaredField("legacyLinkDirectorAckAtMs");
+        ackRecordedField.setAccessible(true);
+        ackAtMsField.setAccessible(true);
+        ackRecordedField.setBoolean(runner, true);
+        ackAtMsField.setLong(runner, 98765L);
+
+        runner.cleanup();
+
+        assertEquals(0, runner.observedLegacySaGeneration);
+        assertFalse(runner.legacyDeferredControlGraceLogged);
+        assertFalse(ackRecordedField.getBoolean(runner));
+        assertEquals(0L, ackAtMsField.getLong(runner));
+    }
+
+    @Test
     public void respondsToWatchGattDiscoveryAndReads() {
         byte[] mtuRsp = HalGattServer.handleRequest(new byte[]{0x02, (byte) 0xFB, 0x00});
         assertArrayEquals(new byte[]{0x03, (byte) 0xFB, 0x00}, mtuRsp);

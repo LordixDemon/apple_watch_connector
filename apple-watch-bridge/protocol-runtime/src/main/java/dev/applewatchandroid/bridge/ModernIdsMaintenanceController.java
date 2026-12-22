@@ -362,6 +362,10 @@ final class ModernIdsMaintenanceController {
     }
 
     void sendIdsDeviceInfo(byte[] payload, boolean response, int remoteCid) throws Exception {
+        sendIdsDeviceInfo(payload, response, 0, remoteCid);
+    }
+
+    void sendIdsDeviceInfo(byte[] payload, boolean response, int retryAttempt, int remoteCid) throws Exception {
         try (NormalLinkIdsSessionBridge.Output sent = runner.activeIdsBridge.sendApplicationData(IdsDeviceInfoExchange.TOPIC, payload)) {
             if (response) {
                 for (IdsModernSessionCoordinator.SessionEvent event : sent.idsEvents()) {
@@ -370,8 +374,13 @@ final class ModernIdsMaintenanceController {
                     }
                 }
             }
-            log("IDS DEVICE INFO TX: command=" + (response ? 12 : 11)
-                    + "; public identities and correlation values logged=false.");
+            if (!response && retryAttempt > 0) {
+                log("IDS DEVICE INFO RETRY TX: command=11 attempt=" + retryAttempt
+                        + "; public identities and correlation values logged=false.");
+            } else {
+                log("IDS DEVICE INFO TX: command=" + (response ? 12 : 11)
+                        + "; public identities and correlation values logged=false.");
+            }
             runner.processModernIdsOutput(sent, remoteCid, "NORMAL IDS DEVICE INFO");
         }
     }
@@ -381,10 +390,17 @@ final class ModernIdsMaintenanceController {
                 || !runner.activeIdsBootstrap.ready() || !runner.activeIdsBridge.dataLanesReadyForApplication()) return;
         runner.publishHealthPeerIdentity();
         if (IdsNanoSetupPacer.isTransportQuiet(runner.activeIdsBridge.ertmOutstandingCount(), runner.activeIdsBridge.tcpUnacknowledgedSendBytes())) {
-            byte[] request = runner.idsDeviceInfoExchange.begin();
+            long nowMs = BridgeClock.elapsedRealtime();
+            byte[] request = runner.idsDeviceInfoExchange.begin(nowMs);
             if (request != null) {
-                try { sendIdsDeviceInfo(request, false, remoteCid); }
+                try { sendIdsDeviceInfo(request, false, 0, remoteCid); }
                 finally { HalTransportSession.wipe(request); }
+            } else {
+                byte[] retry = runner.idsDeviceInfoExchange.nextRetryRequest(nowMs);
+                if (retry != null) {
+                    try { sendIdsDeviceInfo(retry, false, runner.idsDeviceInfoExchange.retryCount(), remoteCid); }
+                    finally { HalTransportSession.wipe(retry); }
+                }
             }
         }
         if (runner.idsDeviceInfoExchange.ready() && !session.activePairingSessionRecord.hasExchangedIdsDeviceInfo()) {
@@ -418,18 +434,31 @@ final class ModernIdsMaintenanceController {
             return;
         }
         maybeProgressIdsDeviceInfo(remoteCid);
+        long nowMs = BridgeClock.elapsedRealtime();
+        long waitMs = !runner.pendingNanoSetupAtArmed
+                ? 0L
+                : Math.max(0L, nowMs - runner.pendingNanoSetupAtMs);
         // Ping is a diagnostic, not a prerequisite for sending Check. The
         // 0.2.146 gate disconnected healthy IDS links before setup began.
-        if (runner.idsDeviceInfoExchange == null || !runner.idsDeviceInfoExchange.ready()) return;
+        if (runner.idsDeviceInfoExchange == null || !runner.idsDeviceInfoExchange.ready()) {
+            if (!runner.deviceInfoWaitLogArmed
+                    || nowMs < runner.lastDeviceInfoWaitLogMs
+                    || nowMs - runner.lastDeviceInfoWaitLogMs >= 5_000L) {
+                runner.deviceInfoWaitLogArmed = true;
+                runner.lastDeviceInfoWaitLogMs = nowMs;
+                log("INITIAL NANO SETUP WAIT: device-info exchange not ready ("
+                        + (runner.idsDeviceInfoExchange == null
+                                ? "exchange=null"
+                                : runner.idsDeviceInfoExchange.summary())
+                        + "); waitMs=" + waitMs);
+            }
+            return;
+        }
         int outstanding =
                 runner.activeIdsBridge.ertmOutstandingCount();
         long tcpUna =
                 runner.activeIdsBridge.tcpUnacknowledgedSendBytes();
-        long elapsedMs =
-                runner.pendingNanoSetupAtMs < 0
-                        ? 0L
-                        : BridgeClock.elapsedRealtime()
-                                - runner.pendingNanoSetupAtMs;
+        long elapsedMs = waitMs;
         boolean ertmQuiet =
                 IdsNanoSetupPacer.isErtmQuiet(
                         outstanding);
@@ -443,9 +472,11 @@ final class ModernIdsMaintenanceController {
                 quiet,
                 elapsedMs)) {
             if (elapsedMs >= 1_000L
-                    && (runner.lastNanoSetupWaitLogMs < 0
-                    || elapsedMs - runner.lastNanoSetupWaitLogMs >= 1_000L)) {
-                runner.lastNanoSetupWaitLogMs = elapsedMs;
+                    && (!runner.nanoSetupWaitLogArmed
+                    || nowMs < runner.lastNanoSetupWaitLogMs
+                    || nowMs - runner.lastNanoSetupWaitLogMs >= 5_000L)) {
+                runner.nanoSetupWaitLogArmed = true;
+                runner.lastNanoSetupWaitLogMs = nowMs;
                 log("INITIAL NANO SETUP WAIT: still holding Check; "
                         + "ERTM outstanding="
                         + outstanding
@@ -464,6 +495,12 @@ final class ModernIdsMaintenanceController {
             return;
         }
         runner.pendingNanoSetup = false;
+        runner.pendingNanoSetupAtArmed = false;
+        runner.pendingNanoSetupAtMs = 0L;
+        runner.nanoSetupWaitLogArmed = false;
+        runner.lastNanoSetupWaitLogMs = 0L;
+        runner.deviceInfoWaitLogArmed = false;
+        runner.lastDeviceInfoWaitLogMs = 0L;
         runner.activeIdsBridge.setPayloadFastRetransmitEnabled(
                 true);
         log("INITIAL NANO SETUP RELEASE: ERTM outstanding="

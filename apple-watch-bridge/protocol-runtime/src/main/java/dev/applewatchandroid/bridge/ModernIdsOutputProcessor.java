@@ -710,6 +710,12 @@ final class ModernIdsOutputProcessor {
                         // Restored setup may have joined data lanes before the Hello
                         // supplied an observed version. Retry without invented metadata.
                         runner.pendingNanoSetup = true;
+                        if (!runner.pendingNanoSetupAtArmed) {
+                            runner.pendingNanoSetupAtMs = BridgeClock.elapsedRealtime();
+                            runner.pendingNanoSetupAtArmed = true;
+                            runner.nanoSetupWaitLogArmed = false;
+                            runner.deviceInfoWaitLogArmed = false;
+                        }
                     }
                     if (session.activePairingSessionRecord != null) {
                         log("IDS PEER IDENTITY RELATION: " + runner.activeIdsBridge.ids().peerIdentitySummary(
@@ -747,8 +753,13 @@ final class ModernIdsOutputProcessor {
                                 && !runner.pendingNanoSetup) {
                             runner.modernIdsReady = true;
                             runner.pendingNanoSetup = true;
-                            runner.pendingNanoSetupAtMs =
-                                    BridgeClock.elapsedRealtime();
+                            if (!runner.pendingNanoSetupAtArmed) {
+                                runner.pendingNanoSetupAtMs =
+                                        BridgeClock.elapsedRealtime();
+                                runner.pendingNanoSetupAtArmed = true;
+                                runner.nanoSetupWaitLogArmed = false;
+                                runner.deviceInfoWaitLogArmed = false;
+                            }
                             if (runner.activeIdsBridge != null) {
                                 runner.activeIdsBridge
                                         .setPayloadFastRetransmitEnabled(

@@ -198,7 +198,8 @@ final class DesktopProtocolHost {
                     + " jarSha12=" + currentProtocolFingerprint()
                     + " gitRev=" + currentProtocolGitRevision()
                     + " smpTimeoutMs=" + SMP_RESPONSE_TIMEOUT_MS
-                    + " leLinkNegotiation=2M+DLE.");
+                    + " leLinkNegotiation="
+                    + (HalLeLinkConfigurator.isLeLinkNegotiationPropertyEnabled() ? "2M+DLE" : "disabled") + ".");
             RootWifiNetworkReader.installPlatformReader(platform.wifiReader());
             identities.offer(installation.bluetoothRecord());
             ids.offer(installation.idsPublicBundle());

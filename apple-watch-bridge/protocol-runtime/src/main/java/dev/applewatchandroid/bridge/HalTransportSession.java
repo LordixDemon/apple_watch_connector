@@ -542,39 +542,56 @@ final class HalTransportSession {
 
         setLeScanEnabled(false);
 
-        resetObservedLeLinkState();
-        createPending = true;
-        sendLeCreateConnection(target, localIdentity.addressType());
-        HciCodec.LeConnectionComplete connection =
-                normalLink.awaitConnectionComplete(target);
-        createPending = false;
-        connectionHandle = connection.connectionHandle;
-        leLinkScheduler.connected(connectionHandle, BridgeClock.elapsedRealtime());
-        peerConnectionAddressType =
-                connection.peerAddressType;
-        peerConnectionAddress =
-                connection.peerAddress.clone();
-        log(String.format(
-                Locale.US,
-                "LE ACL CONNECTED: handle=0x%04X; peer address "
-                        + "logged=false.",
-                connectionHandle));
+        boolean retriedLeFallback = false;
+        while (true) {
+            resetObservedLeLinkState();
+            createPending = true;
+            sendLeCreateConnection(target, localIdentity.addressType());
+            HciCodec.LeConnectionComplete connection =
+                    normalLink.awaitConnectionComplete(target);
+            createPending = false;
+            connectionHandle = connection.connectionHandle;
+            leLinkScheduler.connected(connectionHandle, BridgeClock.elapsedRealtime());
+            peerConnectionAddressType =
+                    connection.peerAddressType;
+            peerConnectionAddress =
+                    connection.peerAddress.clone();
+            log(String.format(
+                    Locale.US,
+                    "LE ACL CONNECTED: handle=0x%04X; peer address "
+                            + "logged=false.",
+                    connectionHandle));
 
-        if (recoveryOnly) {
-            sendL2cap(
-                    BluetoothSmpCodec.FIXED_CID,
-                    BluetoothSmpCodec.pairingFailed(
-                            BluetoothSmpCodec
-                                    .FAILURE_UNSPECIFIED_REASON),
-                    "SMP STALE-TRANSACTION RECOVERY");
-            BridgeClock.sleep(500);
-            log("SMP RECOVERY SENT: standard Pairing Failed "
-                    + "reason=Unspecified; no secret-bearing "
-                    + "SMP or IKE payload was sent.");
-            return;
+            if (recoveryOnly) {
+                sendL2cap(
+                        BluetoothSmpCodec.FIXED_CID,
+                        BluetoothSmpCodec.pairingFailed(
+                                BluetoothSmpCodec
+                                        .FAILURE_UNSPECIFIED_REASON),
+                        "SMP STALE-TRANSACTION RECOVERY");
+                BridgeClock.sleep(500);
+                log("SMP RECOVERY SENT: standard Pairing Failed "
+                        + "reason=Unspecified; no secret-bearing "
+                        + "SMP or IKE payload was sent.");
+                return;
+            }
+
+            try {
+                negotiateLeLinkParameters(connectionHandle);
+                break;
+            } catch (HostException e) {
+                if (leConfig.isFallbackArmed() && !retriedLeFallback) {
+                    retriedLeFallback = true;
+                    connectionHandle = -1;
+                    aclReassembler.reset();
+                    normalLink.fixedChannelRouter.reset();
+                    normalLink.normalAttServer.reset();
+                    log("LE LINK NEGOTIATION FALLBACK RETRY: reconnecting directly to locked Watch target without LE 2M PHY/DLE tuning.");
+                    continue;
+                }
+                throw e;
+            }
         }
-
-        negotiateLeLinkParameters(connectionHandle);
         if (legacyTargetSelected) {
             runExperimentalLegacyPairing(target);
             return;

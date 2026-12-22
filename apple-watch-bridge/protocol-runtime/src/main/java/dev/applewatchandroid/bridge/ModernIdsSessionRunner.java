@@ -61,16 +61,21 @@ final class ModernIdsSessionRunner {
     boolean idsControlReadyObserved;
     boolean neighborAdvertised;
     int observedLegacySaGeneration;
-    long legacyLinkDirectorAckAtMs = -1L;
+    private boolean legacyLinkDirectorAckRecorded;
+    private long legacyLinkDirectorAckAtMs;
     boolean legacyDeferredControlGraceLogged;
     private static final long LEGACY_DEFERRED_CONTROL_CLASS_A_GRACE_MS = 15_000L;
     boolean pairedKeyProbesStarted;
     int idsControlSilenceBounces;
     boolean idsControlRejectedByPolicy;
     boolean pendingNanoSetup;
-    long pendingNanoSetupAtMs = -1L;
-    long lastNanoSetupWaitLogMs = -1L;
-    long lastPendingStallLogMs = -1L;
+    boolean pendingNanoSetupAtArmed;
+    long pendingNanoSetupAtMs;
+    boolean nanoSetupWaitLogArmed;
+    long lastNanoSetupWaitLogMs;
+    boolean deviceInfoWaitLogArmed;
+    long lastDeviceInfoWaitLogMs;
+    long lastPendingStallLogMs;
     long lastKeepalivePollMs = 0L;
     long lastTcpRetransmitMs;
     /** Effective link-power mode of the attached link; set on attach from the owning strategy. */
@@ -142,6 +147,18 @@ final class ModernIdsSessionRunner {
             activeIdsBridge = null;
         }
         modernIdsReady = false;
+        pendingNanoSetup = false;
+        pendingNanoSetupAtArmed = false;
+        pendingNanoSetupAtMs = 0L;
+        nanoSetupWaitLogArmed = false;
+        lastNanoSetupWaitLogMs = 0L;
+        deviceInfoWaitLogArmed = false;
+        lastDeviceInfoWaitLogMs = 0L;
+        lastPendingStallLogMs = 0L;
+        observedLegacySaGeneration = 0;
+        legacyLinkDirectorAckRecorded = false;
+        legacyLinkDirectorAckAtMs = 0L;
+        legacyDeferredControlGraceLogged = false;
         // Per-packet diagnostic loggers are process-wide statics: reset them so
         // a later session does not inherit a stale logger after cleanup.
         L2capErtmSession.diagnosticLogger = null;
@@ -232,6 +249,14 @@ final class ModernIdsSessionRunner {
         session.postCommit.activePostCommitCoordinator = null;
         session.postCommit.activePostCommitAdapter = null;
         modernIdsReady = false;
+        pendingNanoSetup = false;
+        pendingNanoSetupAtArmed = false;
+        pendingNanoSetupAtMs = 0L;
+        nanoSetupWaitLogArmed = false;
+        lastNanoSetupWaitLogMs = 0L;
+        deviceInfoWaitLogArmed = false;
+        lastDeviceInfoWaitLogMs = 0L;
+        lastPendingStallLogMs = 0L;
         initialWifiSync.close();
         initialWifiSync = new InitialWifiSyncWorker(RootWifiNetworkReader::currentArchive);
         initialWifiMessageUuid = null;
@@ -260,7 +285,8 @@ final class ModernIdsSessionRunner {
         idsControlReadyObserved = false;
         neighborAdvertised = false;
         observedLegacySaGeneration = 0;
-        legacyLinkDirectorAckAtMs = -1L;
+        legacyLinkDirectorAckRecorded = false;
+        legacyLinkDirectorAckAtMs = 0L;
         legacyDeferredControlGraceLogged = false;
         pairedKeyProbesStarted = false;
         idsControlRejectedByPolicy = false;
@@ -483,6 +509,7 @@ final class ModernIdsSessionRunner {
             }
             activeIdsBridge =
                     bridge;
+            observedLegacySaGeneration = bridge.legacySaReplacementGeneration();
             if (DiagnosticLogPolicy.verbose()) {
                 L2capErtmSession.diagnosticLogger =
                         ProtocolHost::log;
@@ -603,7 +630,8 @@ final class ModernIdsSessionRunner {
                                 : activeIdsBootstrap.begin(),
                 remoteCid);
         if (deferControl) {
-            legacyLinkDirectorAckAtMs = -1L;
+            legacyLinkDirectorAckRecorded = false;
+            legacyLinkDirectorAckAtMs = 0L;
             legacyDeferredControlGraceLogged = false;
             log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
             // If both barriers were already satisfied before the deferred
@@ -726,7 +754,8 @@ final class ModernIdsSessionRunner {
                                 : activeIdsBootstrap.begin(),
                 remoteCid);
         if (deferControl) {
-            legacyLinkDirectorAckAtMs = -1L;
+            legacyLinkDirectorAckRecorded = false;
+            legacyLinkDirectorAckAtMs = 0L;
             legacyDeferredControlGraceLogged = false;
             log("IDS: deferring ids-control-channel until LinkDirector ACK and the Class-A identity IKE_AUTH are answered (watchOS 8 19U512 RSTs an early SYN).");
             pollDeferredControlStart(remoteCid);
@@ -926,6 +955,8 @@ final class ModernIdsSessionRunner {
                         if (holding && !pendingNanoSetup) {
                             continue;
                         }
+                    } else if (idsDeviceInfoExchange != null && !idsDeviceInfoExchange.ready()) {
+                        maybeProgressIdsDeviceInfo(remoteCid);
                     }
                     if (activeIdsBridge != null) {
                         try {
@@ -1167,6 +1198,8 @@ final class ModernIdsSessionRunner {
             return;
         }
         observedLegacySaGeneration = generation;
+        legacyLinkDirectorAckRecorded = false;
+        legacyLinkDirectorAckAtMs = 0L;
         activeIdsBridge.onLegacySaReplaced();
         neighborAdvertised = false;
         log("IDS: legacy S3 Class-D SA replaced (generation=" + generation
@@ -1189,12 +1222,13 @@ final class ModernIdsSessionRunner {
                 activeIdsBridge.linkDirectorStateAcknowledged();
         boolean classAIdentityAnswered =
                 activeIdsBridge.classAIdentityAnswered();
-        if (linkDirectorAcknowledged && legacyLinkDirectorAckAtMs < 0L) {
+        if (linkDirectorAcknowledged && !legacyLinkDirectorAckRecorded) {
+            legacyLinkDirectorAckRecorded = true;
             legacyLinkDirectorAckAtMs = nowMs;
         }
         boolean classAWaitExpired =
                 linkDirectorAcknowledged
-                        && legacyLinkDirectorAckAtMs >= 0L
+                        && legacyLinkDirectorAckRecorded
                         && nowMs - legacyLinkDirectorAckAtMs
                                 >= LEGACY_DEFERRED_CONTROL_CLASS_A_GRACE_MS;
         IdsBootstrapState.Action action = activeIdsBootstrap.pollDeferredControl(
@@ -1219,6 +1253,17 @@ final class ModernIdsSessionRunner {
         return !deferredIpv6 && (operational || IdsNanoSetupPacer.isErtmQuiet(ertmOutstanding)) && tcpUnacknowledged > 0;
     }
 
+    /** Bounded handshake retries must wait for deferred IPv6 drain and quiet ERTM during setup. */
+    static boolean canRetryHandshake(
+            boolean hasHandshakeInProgress,
+            boolean hasDeferredIpv6,
+            boolean operationalLink,
+            int ertmOutstanding) {
+        return hasHandshakeInProgress
+                && !hasDeferredIpv6
+                && (operationalLink || IdsNanoSetupPacer.isErtmQuiet(ertmOutstanding));
+    }
+
     /**
      * Bounded retransmission of handshake SYNs (SYN_SENT/SYN_RECEIVED) that
      * have not been acknowledged. Runs independently of payload unacknowledged
@@ -1231,7 +1276,11 @@ final class ModernIdsSessionRunner {
         }
         long nowMs = BridgeClock.elapsedRealtime();
         activeIdsBridge.observeHandshakeRetransmitTimers(nowMs);
-        if (!activeIdsBridge.hasHandshakeInProgress()) {
+        if (!canRetryHandshake(
+                activeIdsBridge.hasHandshakeInProgress(),
+                activeIdsBridge.hasDeferredIpv6(),
+                operationalLink(),
+                activeIdsBridge.ertmOutstandingCount())) {
             return;
         }
         NormalLinkIdsSessionBridge.Output handshake = activeIdsBridge.retransmitDueHandshake(nowMs);

@@ -258,6 +258,98 @@ public final class IdsCredentialsAndDeviceInfoTest {
             }
         }
 
+    @Test
+        public void deviceInfoRetryClockHandlesIntervalCapNegativeTimeNonMonotonicAndClose() {
+            byte[] first = null;
+            byte[] retry1 = null;
+            byte[] retry2 = null;
+            byte[] retry3 = null;
+            byte[] watchReply = null;
+            try (IdsDeviceInfoExchange phone = new IdsDeviceInfoExchange(phoneKeys, PHONE, WATCH, false);
+                 IdsDeviceInfoExchange watch = new IdsDeviceInfoExchange(watchKeys, WATCH, PHONE, false)) {
+                first = phone.begin();
+                assertNotNull(first);
+                assertNull(phone.begin());
+                String requestId = (String) ((Map<?, ?>) AppleBinaryPropertyList.decode(first)).get("unique-id");
+
+                // Zero-arg begin() does not arm clock; first nextRetryRequest(t0) arms without emitting.
+                assertNull(phone.nextRetryRequest(10_000L));
+                assertNull(phone.nextRetryRequest(21_999L));
+                assertEquals(0, phone.retryCount());
+
+                // Non-monotonic timestamp returns null and does not advance retryCount.
+                assertNull(phone.nextRetryRequest(5_000L));
+                assertEquals(0, phone.retryCount());
+
+                // First retry at >= 12_000ms reuses exact unique-id and command=11.
+                retry1 = phone.nextRetryRequest(22_000L);
+                assertNotNull(retry1);
+                Map<?, ?> d1 = (Map<?, ?>) AppleBinaryPropertyList.decode(retry1);
+                assertEquals(11L, d1.get("command"));
+                assertEquals(requestId, d1.get("unique-id"));
+                assertEquals(1, phone.retryCount());
+
+                // localInfoDelivered is preserved across retries.
+                phone.onResponseQueued(42L);
+                assertTrue(phone.onAcknowledgement(D, 42L));
+                assertTrue(phone.summary().contains("localInfoDelivered=true"));
+
+                assertNull(phone.nextRetryRequest(33_999L));
+                retry2 = phone.nextRetryRequest(34_000L);
+                assertNotNull(retry2);
+                assertEquals(requestId, ((Map<?, ?>) AppleBinaryPropertyList.decode(retry2)).get("unique-id"));
+                assertTrue(phone.summary().contains("localInfoDelivered=true"));
+
+                retry3 = phone.nextRetryRequest(46_000L);
+                assertNotNull(retry3);
+                assertEquals(requestId, ((Map<?, ?>) AppleBinaryPropertyList.decode(retry3)).get("unique-id"));
+                assertEquals(IdsDeviceInfoExchange.MAX_RETRIES, phone.retryCount());
+                assertTrue(phone.summary().contains("localInfoDelivered=true"));
+
+                // MAX_RETRIES = 3 cap stops further retries.
+                assertNull(phone.nextRetryRequest(100_000L));
+                assertEquals(IdsDeviceInfoExchange.MAX_RETRIES, phone.retryCount());
+            } finally {
+                java.util.Arrays.fill(first == null ? new byte[0] : first, (byte) 0);
+                java.util.Arrays.fill(retry1 == null ? new byte[0] : retry1, (byte) 0);
+                java.util.Arrays.fill(retry2 == null ? new byte[0] : retry2, (byte) 0);
+                java.util.Arrays.fill(retry3 == null ? new byte[0] : retry3, (byte) 0);
+            }
+
+            // begin(nowMs) with negative desktop timestamps, duplicate begin(nowMs2), peerInfoReceived, and close().
+            byte[] negFirst = null;
+            byte[] negRetry = null;
+            byte[] negReply = null;
+            IdsDeviceInfoExchange negPhone = new IdsDeviceInfoExchange(phoneKeys, PHONE, WATCH, false);
+            try (IdsDeviceInfoExchange watch = new IdsDeviceInfoExchange(watchKeys, WATCH, PHONE, false)) {
+                negFirst = negPhone.begin(-50_000L);
+                assertNotNull(negFirst);
+                String negId = (String) ((Map<?, ?>) AppleBinaryPropertyList.decode(negFirst)).get("unique-id");
+
+                // Duplicate begin(nowMs2) returns null without resetting the clock.
+                assertNull(negPhone.begin(-40_000L));
+                assertNull(negPhone.nextRetryRequest(-38_001L));
+                assertNull(negPhone.nextRetryRequest(-60_000L)); // non-monotonic
+                negRetry = negPhone.nextRetryRequest(-38_000L);
+                assertNotNull(negRetry);
+                assertEquals(11L, ((Map<?, ?>) AppleBinaryPropertyList.decode(negRetry)).get("command"));
+                assertEquals(negId, ((Map<?, ?>) AppleBinaryPropertyList.decode(negRetry)).get("unique-id"));
+
+                // peerInfoReceived stops further retries.
+                negReply = watch.accept(negFirst);
+                negPhone.accept(negReply);
+                assertNull(negPhone.nextRetryRequest(-10_000L));
+            } finally {
+                negPhone.close();
+                if (negFirst != null) java.util.Arrays.fill(negFirst, (byte) 0);
+                if (negRetry != null) java.util.Arrays.fill(negRetry, (byte) 0);
+                if (negReply != null) java.util.Arrays.fill(negReply, (byte) 0);
+                if (watchReply != null) java.util.Arrays.fill(watchReply, (byte) 0);
+            }
+            assertThrows(IllegalStateException.class, () -> negPhone.begin(0L));
+            assertThrows(IllegalStateException.class, () -> negPhone.nextRetryRequest(0L));
+        }
+
     // --- IdsRemoteAccountExchangeTest ---
 
     private static final String REQUEST = "00112233-4455-6677-8899-aabbccddeeff";
