@@ -74,6 +74,8 @@ final class IdsServiceConnectorState {
             return switch (dataClass) {
                 case CLASS_D -> classDEndpointIdentifier;
                 case CLASS_C -> classCEndpointIdentifier;
+                // The identity SA carries no service connector.
+                case CLASS_A -> null;
             };
         }
 

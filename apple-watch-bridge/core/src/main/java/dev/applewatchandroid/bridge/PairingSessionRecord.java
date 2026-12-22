@@ -75,6 +75,8 @@ public final class PairingSessionRecord {
     static final int FIELD_SMP_SECURITY_PARAMS = 47;
     /** Optional bounded (<= 2048 bytes) strategy-specific extension payload. */
     static final int FIELD_STRATEGY_EXTENSION = 48;
+    /** Optional 70-byte modern peer Class-A public keys (NRTLV Ed25519 + X25519). */
+    static final int FIELD_REMOTE_CLASS_A = 49;
 
     static final int MAX_TEXT_BYTES = 1024;
 
@@ -170,6 +172,8 @@ public final class PairingSessionRecord {
     boolean observedSetupEvidence;
     boolean idsDeviceInfoExchanged;
     byte[] peerSpsMetadata;
+    /** Optional modern-format peer Class-A public keys (70-byte layout). */
+    byte[] remoteClassA;
     Integer observedPeerMaximum;
     String observedPeerBuild;
     PairingStrategyId pairingStrategy = PairingStrategyId.NETWORK_RELAY_S4;
@@ -604,6 +608,28 @@ public final class PairingSessionRecord {
             String updatedDeviceName,
             String updatedBuildVersion,
             String updatedIdsDeviceId) {
+        return withLegacyS3ClassCEstablished(
+                updatedLocalNetworkMaterial,
+                updatedRemoteIdentity,
+                updatedRemoteClassD,
+                updatedRemoteClassC,
+                null,
+                addresses,
+                updatedDeviceName,
+                updatedBuildVersion,
+                updatedIdsDeviceId);
+    }
+
+    PairingSessionRecord withLegacyS3ClassCEstablished(
+            byte[] updatedLocalNetworkMaterial,
+            byte[] updatedRemoteIdentity,
+            byte[] updatedRemoteClassD,
+            byte[] updatedRemoteClassC,
+            byte[] updatedRemoteClassA,
+            AppleNetworkRelayInnerAddresses addresses,
+            String updatedDeviceName,
+            String updatedBuildVersion,
+            String updatedIdsDeviceId) {
         requireLive();
         if (addresses == null) {
             throw new IllegalArgumentException("Inner addresses are required");
@@ -613,7 +639,7 @@ public final class PairingSessionRecord {
         byte[] initC = addresses.initiatorClassC();
         byte[] respC = addresses.responderClassC();
         try {
-            return withLegacyProgress(
+            PairingSessionRecord next = withLegacyProgress(
                     DurableState.CLASS_C_ESTABLISHED,
                     true,
                     true,
@@ -632,6 +658,11 @@ public final class PairingSessionRecord {
                     productType,
                     idsLinkKind,
                     strategyExtension);
+            if (updatedRemoteClassA != null) {
+                next.remoteClassA = updatedRemoteClassA.clone();
+                next.validate();
+            }
+            return next;
         } finally {
             PairingSessionRecordCodec.wipe(initD);
             PairingSessionRecordCodec.wipe(respD);
@@ -719,6 +750,7 @@ public final class PairingSessionRecord {
         next.idsDeviceInfoExchanged =
                 (idsDeviceInfoExchanged && targetState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue())
                         || hasPeerKeys;
+        next.remoteClassA = PairingSessionRecordCodec.cloneOrNull(remoteClassA);
         next.validate();
         return next;
     }
@@ -1394,7 +1426,17 @@ public final class PairingSessionRecord {
                     .fromPairingPayloadsOptionalIdentity(
                             null,
                             remoteClassD,
-                            remoteClassC);
+                            remoteClassC,
+                            remoteClassA);
+        }
+        if (pairingStrategy == PairingStrategyId.DIRECT_IPSEC_S3
+                && remoteClassA != null) {
+            return OrdinaryIkeAuth.PeerMaterial
+                    .fromPairingPayloads(
+                            remoteIdentity,
+                            remoteClassD,
+                            remoteClassC,
+                            remoteClassA);
         }
         return OrdinaryIkeAuth.PeerMaterial
                 .fromPairingPayloads(
@@ -1441,6 +1483,7 @@ public final class PairingSessionRecord {
         PairingSessionRecordCodec.wipe(initiatorClassCAddress);
         PairingSessionRecordCodec.wipe(responderClassCAddress);
         PairingSessionRecordCodec.wipe(peerSpsMetadata);
+        PairingSessionRecordCodec.wipe(remoteClassA);
         PairingSessionRecordCodec.wipe(smpRand);
         PairingSessionRecordCodec.wipe(strategyExtension);
         destroyed = true;
@@ -1537,6 +1580,7 @@ public final class PairingSessionRecord {
         copied.idsDeviceInfoExchanged = idsDeviceInfoExchanged
                 && newState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue();
         copied.peerSpsMetadata = PairingSessionRecordCodec.cloneOrNull(peerSpsMetadata);
+        copied.remoteClassA = PairingSessionRecordCodec.cloneOrNull(remoteClassA);
         if (newState.wireValue() >= DurableState.IDS_CONTROL_READY.wireValue()) {
             copied.observedPeerMaximum = observedPeerMaximum;
             copied.observedPeerBuild = observedPeerBuild;

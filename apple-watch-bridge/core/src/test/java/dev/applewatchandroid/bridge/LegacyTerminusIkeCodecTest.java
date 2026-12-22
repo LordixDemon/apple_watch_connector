@@ -1227,9 +1227,10 @@ public final class LegacyTerminusIkeCodecTest {
         SecureRandom random = new SecureRandom();
         byte[] localPrelude = testLocalPrelude();
         byte[] watchPrelude = testWatchPrelude();
-        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generate(random);
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
         byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
         byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
+        byte[] classA64 = watchMat.classAPublicKeysLegacyPayload();
         byte[] keyLen256 = new byte[]{(byte) 0x80, 0x0E, 0x01, 0x00};
 
         try (LegacyS3PipeSession pipe = new LegacyS3PipeSession(
@@ -1262,8 +1263,9 @@ public final class LegacyTerminusIkeCodecTest {
                 assertFalse(pipe.pairingKeysReady());
                 assertFalse(pipe.classDEstablished());
 
-                // 2. Send PAIRING_NOTIFIES_RX without 0xC4AF
+                // 2. Send PAIRING_NOTIFIES_RX without 0xC4AF (with Class-A keys)
                 sendWatchPairingNotifiesNoIdentity(random, pipe, pairKeys, material, classD64, classC64);
+                sendWatchClassAKeys(random, pipe, pairKeys, material, classA64);
                 assertTrue(pipe.pairingKeysReady());
                 assertFalse(pipe.classDEstablished());
 
@@ -1286,7 +1288,9 @@ public final class LegacyTerminusIkeCodecTest {
                 }
                 assertTrue(pipe.drainDeferredOrdinaryAuth().isEmpty());
 
-                // 4. Optional ClassA request (without CP payload) is ignored cleanly
+                // 4. ClassA identity IKE_AUTH is now ANSWERED (19U512 retries it every
+                // few seconds until the companion responds; its IDS keys stay unplumbed
+                // while pending, keeping the :61315 control listener down).
                 IkeV2Codec.InitiatorState classAInit = IkeV2Codec.createControlSaInit(random);
                 LegacyS3PipeSession.StepOutcome aSaOut = pipe.acceptInboundSdu(classAInit.uikeFrame, material);
                 byte[] aSaIke = unwrapRelayIke(aSaOut.relayResponseFrame);
@@ -1295,19 +1299,39 @@ public final class LegacyTerminusIkeCodecTest {
                 IkeV2SessionCrypto.IkeSaKeys aKeys = IkeV2ProtectedPacketCrypto.deriveInitialKeys(classAInit, parsedASa);
                 byte[] classAId = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
                         OrdinaryIkeAuth.CLASS_A_SERVICE_KEY_ID.getBytes(StandardCharsets.UTF_8));
-                byte[] aInner = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
-                        new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR, classAId),
-                        notifyTyped(OrdinaryIkeAuth.NOTIFY_INITIAL_CONTACT, new byte[0]),
-                        new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER, classAId),
-                        new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_AUTH,
-                                AppleIkeEd25519Auth.buildAuthBody(new byte[64]))));
+                byte[] watchAChildSpi = new byte[]{0x77, (byte) 0x88, (byte) 0x99, (byte) 0xaa};
+                byte[] aSa31 = buildLegacyChildSa(watchAChildSpi,
+                        transform(1, 31, null), transform(5, 0, null));
+                byte[] aInner = buildCustomOrdinaryInner(
+                        classAInit.ikePacket, parsedASa.responderNonce, aKeys.skPi, watchMat,
+                        OrdinaryIkeAuth.DataClass.CLASS_A, classAId, classAId, aSa31,
+                        false, false);
                 LegacyS3PipeSession.StepOutcome aOut = pipe.acceptInboundSdu(
                         encryptIkeRelay(random, aKeys, IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1,
                                 aInner, OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR),
                         material);
-                assertNotNull(aOut);
-                assertTrue(aOut.summary, aOut.summary.contains("ignoring optional ClassA session"));
-                assertNull(aOut.relayResponseFrame);
+                byte[] respAIdr = null;
+                byte[] respASa = null;
+                try {
+                    assertNotNull(aOut);
+                    assertTrue(aOut.summary, aOut.summary.contains("ORDINARY_IKE_AUTH PASS class=CLASS_A"));
+                    assertNotNull(aOut.relayResponseFrame);
+                    // IDr must echo the Class-A service identifier.
+                    byte[] aRespIke = unwrapRelayIke(aOut.relayResponseFrame);
+                    respAIdr = extractServiceIdentifierBodyFromIkeAuthResponse(aRespIke, aKeys);
+                    byte[] expectedAIdr = OrdinaryIkeAuthWireCodec.serviceIdentifierBody(
+                            OrdinaryIkeAuth.CLASS_A_SERVICE_KEY_ID.getBytes(StandardCharsets.UTF_8));
+                    assertArrayEquals(expectedAIdr, respAIdr);
+                    // The identity SA borrows the Class-D CFG addresses and child-SA shape.
+                    respASa = extractSaBodyFromEncryptedResponse(aRespIke, aKeys);
+                    assertEquals(28, respASa.length);
+                } finally {
+                    if (respAIdr != null) java.util.Arrays.fill(respAIdr, (byte) 0);
+                    if (respASa != null) java.util.Arrays.fill(respASa, (byte) 0);
+                    aOut.wipeResponse();
+                }
+                // The identity SA must not replace the routed Class D/C lanes.
+                assertTrue(pipe.classDEstablished());
                 assertFalse(pipe.classCEstablished());
                 aKeys.destroy();
 
@@ -2208,6 +2232,19 @@ public final class LegacyTerminusIkeCodecTest {
         out.wipeResponse();
     }
 
+    private static void sendWatchClassAKeys(
+            SecureRandom random, LegacyS3PipeSession pipe, IkeV2SessionCrypto.IkeSaKeys pairKeys,
+            LegacyTerminusPskAuth.Material material, byte[] classA64) {
+        byte[] inner = OrdinaryIkeAuthWireCodec.encodePayloadChain(List.of(
+                notifyTyped(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS, classA64)));
+        LegacyS3PipeSession.StepOutcome out = pipe.acceptInboundSdu(
+                encryptIkeRelay(random, pairKeys, IkeV2SessionCrypto.EXCHANGE_INFORMATIONAL, 3,
+                        inner, IkeV2Codec.PAYLOAD_NOTIFY),
+                material);
+        assertNotNull(out);
+        out.wipeResponse();
+    }
+
     private static OrdinaryIkeAuthWireCodec.TypedBody notifyTyped(int type, byte[] data) {
         return new OrdinaryIkeAuthWireCodec.TypedBody(
                 IkeV2Codec.PAYLOAD_NOTIFY, OrdinaryIkeAuthWireCodec.notifyBody(type, data));
@@ -2229,21 +2266,39 @@ public final class LegacyTerminusIkeCodecTest {
             byte[] idiBody, byte[] idrBody, byte[] saBody,
             boolean nonStandardAuth,
             OrdinaryIkeAuthWireCodec.TypedBody... trailingPayloads) {
+        return buildCustomOrdinaryInner(
+                initiatorSaInit, responderNonce, skPi, signer, signClass,
+                idiBody, idrBody, saBody, nonStandardAuth, true, trailingPayloads);
+    }
+
+    /** Variant with {@code includeConfiguration=false}: the watch's Class-A
+     * identity request shape (11 payloads, no CFG). */
+    private static byte[] buildCustomOrdinaryInner(
+            byte[] initiatorSaInit, byte[] responderNonce, byte[] skPi,
+            AppleNetworkRelayPairingMaterial signer, OrdinaryIkeAuth.DataClass signClass,
+            byte[] idiBody, byte[] idrBody, byte[] saBody,
+            boolean nonStandardAuth, boolean includeConfiguration,
+            OrdinaryIkeAuthWireCodec.TypedBody... trailingPayloads) {
         byte[] signedOctets = null;
         byte[] sig = null;
         byte[] authBody = null;
         try {
             signedOctets = AppleIkeEd25519Auth.buildSignedOctets(initiatorSaInit, responderNonce, skPi, idiBody);
-            sig = signClass == OrdinaryIkeAuth.DataClass.CLASS_D
-                    ? signer.signClassD(signedOctets) : signer.signClassC(signedOctets);
+            sig = switch (signClass) {
+                case CLASS_D -> signer.signClassD(signedOctets);
+                case CLASS_A -> signer.signClassA(signedOctets);
+                case CLASS_C -> signer.signClassC(signedOctets);
+            };
             authBody = AppleIkeEd25519Auth.buildAuthBody(sig, nonStandardAuth);
             List<OrdinaryIkeAuthWireCodec.TypedBody> bodies = new ArrayList<>();
             bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_INITIATOR, idiBody));
             bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_INITIAL_CONTACT, new byte[0]));
             bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER, idrBody));
             bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(OrdinaryIkeAuth.PAYLOAD_AUTH, authBody));
-            bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
-                    OrdinaryIkeAuth.PAYLOAD_CONFIGURATION, OrdinaryIkeAuthWireCodec.configurationRequestBody()));
+            if (includeConfiguration) {
+                bodies.add(new OrdinaryIkeAuthWireCodec.TypedBody(
+                        OrdinaryIkeAuth.PAYLOAD_CONFIGURATION, OrdinaryIkeAuthWireCodec.configurationRequestBody()));
+            }
             bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_USE_TRANSPORT_MODE, new byte[0]));
             bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_ESP_TFC_PADDING_NOT_SUPPORTED, new byte[0]));
             bodies.add(notifyTyped(OrdinaryIkeAuth.NOTIFY_NON_FIRST_FRAGMENTS_ALSO, new byte[0]));
@@ -3350,6 +3405,57 @@ public final class LegacyTerminusIkeCodecTest {
         }
     }
 
+    @Test
+    public void legacyS3ReconnectFromPreClassASnapshotIgnoresOptionalClassA() throws Exception {
+        SecureRandom random = new SecureRandom();
+        AppleNetworkRelayPairingMaterial watchMat = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
+        byte[] watchId48 = watchMat.identityPayload();
+        byte[] classD64 = watchMat.classDPublicKeysLegacyPayload();
+        byte[] classC64 = watchMat.classCPublicKeysLegacyPayload();
+        byte[] localPrelude = testLocalPrelude();
+        byte[] watchPrelude = testWatchPrelude();
+
+        try (LegacyTerminusPskAuth.Material material = new LegacyTerminusPskAuth.Material(null, null)) {
+            // Snapshot persisted before Class-A existed (336 bytes) has no Class-A keys.
+            AppleNetworkRelayPairingMaterial localOld =
+                    AppleNetworkRelayPairingMaterial.generate(random);
+            try {
+                assertFalse(localOld.hasClassA());
+                OrdinaryIkeAuth.PeerMaterial peer = OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                        watchId48, classD64, classC64);
+                AppleNetworkRelayInnerAddresses addrs = AppleNetworkRelayInnerAddresses.generate(random);
+                OrdinaryIkeAuth.ResponderProfile profile = OrdinaryIkeAuth.ResponderProfile.createLegacyS3(
+                        addrs, localPrelude, "iPhone", "23G71", java.util.UUID.randomUUID().toString(),
+                        13, true, true);
+                try (LegacyS3PipeSession reconnect = LegacyS3PipeSession.forReconnect(
+                        random, localPrelude, watchPrelude, localOld, peer, addrs, profile)) {
+                    LegacyS3PipeSession.StepOutcome authOut = sendOrdinaryAuthAttempt(
+                            random, reconnect, material, watchMat, OrdinaryIkeAuth.DataClass.CLASS_A,
+                            null, true, new byte[]{0x51, 0x52, 0x53, 0x54}, true, null, null);
+                    try {
+                        assertNull(authOut.relayResponseFrame);
+                        assertTrue(authOut.summary,
+                                authOut.summary.contains("ignoring optional ClassA session"));
+                        assertFalse(reconnect.classDEstablished());
+                    } finally {
+                        authOut.wipeResponse();
+                    }
+                } finally {
+                    addrs.destroy();
+                    peer.destroy();
+                    profile.destroy();
+                }
+            } finally {
+                localOld.destroy();
+            }
+        } finally {
+            Arrays.fill(watchId48, (byte) 0);
+            Arrays.fill(classD64, (byte) 0);
+            Arrays.fill(classC64, (byte) 0);
+            watchMat.destroy();
+        }
+    }
+
     private static byte[] transform(int type, int id, byte[] attrs) {
         int attrLen = attrs == null ? 0 : attrs.length;
         int len = 8 + attrLen;
@@ -3400,6 +3506,19 @@ public final class LegacyTerminusIkeCodecTest {
             }
         }
         throw new AssertionError("Missing SA payload in encrypted IKE_AUTH response");
+    }
+
+    private static byte[] extractServiceIdentifierBodyFromIkeAuthResponse(byte[] respIke, IkeV2SessionCrypto.IkeSaKeys keys) {
+        IkeV2SessionCrypto.DecryptedIntermediatePart dec = IkeV2ProtectedPacketCrypto.decryptProtectedPacket(
+                respIke, keys.initiatorSpi, keys.responderSpi, keys.skEr, true,
+                IkeV2SessionCrypto.EXCHANGE_IKE_AUTH, 1);
+        for (OrdinaryIkeAuthWireCodec.Payload p : OrdinaryIkeAuthWireCodec.parsePayloadChain(
+                dec.firstInnerPayload, dec.plaintext)) {
+            if (p.type == OrdinaryIkeAuth.PAYLOAD_ID_RESPONDER) {
+                return p.body.clone();
+            }
+        }
+        throw new AssertionError("Missing IDr payload in encrypted IKE_AUTH response");
     }
 
     @Test

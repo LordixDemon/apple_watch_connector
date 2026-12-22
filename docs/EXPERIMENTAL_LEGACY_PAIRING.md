@@ -73,6 +73,31 @@ Implemented across `LegacyOobkIkeHandshake`, `LegacyS3PipeSession`, `LegacyTermi
    - `CompanionProtocolProfile.IOS_LEGACY_S3` (`minimum=17`, `maximum=26`, `serviceMinimum=17`) handles legacy `pairingVersion` values (`17..21`).
    - `AppleWatchInitialSetupIdsAdapter` sends the phone NanoRegistry property snapshot on Check ACK even if Watch properties arrived first (`!snapshotSent`).
 
+### watchOS 6–8 Legacy S3 IDS service connector
+
+- The verified watchOS 10.3.1 (`21S651`) path uses the **Class-D cloud
+  connector** for `ids-control-channel` on port 61315 and queues the signed
+  NWSC request in a TCP Fast Open SYN.
+- watchOS 6–8 builds (`17*`, `18*`, `19*`, e.g. watchOS 8.8.1 `19U512`) are
+  configured to use the **Class-C** control route and to send the NWSC request
+  only after the ordinary TCP three-way handshake. This follows the open
+  WatchWitch implementation, which connects to the remote Class-C address on
+  61315 and writes the NWSC request after `connect()`. These builds also use
+  uncompressed NetworkRelay IPv6 framing (type 2) instead of the newer
+  known-header compressed types.
+- **Verified on** Apple Watch Series 3, watchOS 8.8.1 (`19U512`, `Watch3,4` /
+  `n121bap`), Linux host: pairing completes (bond → IKE/IPsec → Class C/D →
+  IDS → activation → paired-sync), OOBE enters the watch face, and paired
+  reconnect resumes via `PAIRED NORMAL PIPE RESUMED`.
+- **Deferred control barrier:** on watchOS 6–8, the `ids-control-channel` SYN
+  is deferred until LinkDirector has been acknowledged both ways **and** the
+  Watch's Class-A identity `IKE_AUTH` has been answered; the Watch RSTs an
+  early SYN to :61315 before its IDS listener exists. The Class-A wait is
+  bounded: once LinkDirector is acknowledged, the control SYN is released
+  after 15 s even if no Class-A request arrives, and builds without local
+  Class-A keys (pre-Class-A snapshots) skip the deferral entirely.
+- The runtime logs the active compatibility path at IDS attach.
+
 ---
 
 ## 4. Software Update Terms & Diagnostics

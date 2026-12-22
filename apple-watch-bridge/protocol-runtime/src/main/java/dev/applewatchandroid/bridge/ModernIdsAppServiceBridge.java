@@ -146,9 +146,15 @@ final class ModernIdsAppServiceBridge {
                         throw new IllegalArgumentException("No activated Health sender context");
                     }
                     OperationalSessionPolicy.requireMatchingActivatedPair(session.activePairingSessionRecord,session.operationalPairingId);
+                    String healthLocalIdsId = session.activePairingSessionRecord.localIdsDeviceUuid();
+                    String healthPeerIdsId = session.activePairingSessionRecord.peerIdsDeviceId();
+                    if (healthLocalIdsId == null || healthLocalIdsId.isBlank()
+                            || healthPeerIdsId == null || healthPeerIdsId.isBlank()) {
+                        throw new IllegalArgumentException("No activated Health endpoint identity");
+                    }
                     msg.health.requireContext(UUID.fromString(session.operationalPairingId),
-                            UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
-                            UUID.fromString(session.activePairingSessionRecord.peerIdsDeviceId()),runner.clockFaceObservationEpoch,BridgeClock.elapsedRealtime());
+                            UUID.fromString(healthLocalIdsId),
+                            UUID.fromString(healthPeerIdsId),runner.clockFaceObservationEpoch,BridgeClock.elapsedRealtime());
                     if(runner.idsDeviceInfoExchange==null || !runner.idsDeviceInfoExchange.ready()) {
                         retained=session.outboundAppMessages.offer(msg);
                         if(retained)return;
@@ -868,9 +874,21 @@ final class ModernIdsAppServiceBridge {
         try {
             snapshot=NanoRegistryPropertyCodec.decodePropertiesChanged(payload);
             publishWatchDeviceProperties(snapshot);
+            // A health observation needs both endpoint UUIDs. Legacy S3 pairs
+            // may carry no peer IDS identifier on the record (it lives in the
+            // strategy extension or the IDS device-info exchange); calling
+            // UUID.fromString(null) throws an NPE that aborts the entire paired
+            // reconnect. Skip this optional observation instead of crashing.
+            String localIdsId = session.activePairingSessionRecord.localIdsDeviceUuid();
+            String peerIdsId = session.activePairingSessionRecord.peerIdsDeviceId();
+            if (localIdsId == null || localIdsId.isBlank()
+                    || peerIdsId == null || peerIdsId.isBlank()) {
+                log("HEALTH registry observation unavailable: endpoint IDS identity unknown; values logged=false.");
+                return;
+            }
             var observation=HealthRegistryObservationCodec.fromSnapshot(UUID.fromString(session.operationalPairingId),
-                    runner.clockFaceObservationEpoch,UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
-                    UUID.fromString(session.activePairingSessionRecord.peerIdsDeviceId()),snapshot);
+                    runner.clockFaceObservationEpoch,UUID.fromString(localIdsId),
+                    UUID.fromString(peerIdsId),snapshot);
             frame=HealthRegistryObservationCodec.encode(observation);
             System.out.println(HealthRegistryObservationCodec.PREFIX+BridgeBase64.encodeToString(frame,BridgeBase64.NO_WRAP));System.out.flush();
         } catch(IllegalArgumentException invalid) {

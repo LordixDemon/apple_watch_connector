@@ -50,7 +50,6 @@ final class LegacyS3PipeSession implements AutoCloseable {
 
     private final SecureRandom random;
     private final AppleNetworkRelayPairingMaterial localMaterial;
-    private final byte[] classAPublicKeys64;
     private final AppleNetworkRelayInnerAddresses addresses;
     private final byte[] localPrelude;
     private final String deviceName;
@@ -78,6 +77,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
     private byte[] remoteClassC64;
     private byte[] remoteClassD70;
     private byte[] remoteClassC70;
+    private byte[] remoteClassA64;
     private String watchDeviceName;
     private String watchBuildVersion;
     private String watchIdsDeviceId;
@@ -92,6 +92,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
     private byte[] classCRespSpi;
     private int classDNextRemoteMsgId = 2;
     private int classCNextRemoteMsgId = 2;
+    private boolean classAIdentityAnswered;
     private OrdinaryChildSaCrypto.ChildSaKeys classDKeys;
     private OrdinaryChildSaCrypto.ChildSaKeys classCKeys;
     private OrdinaryChildSaCrypto.EspSession classDEsp;
@@ -122,8 +123,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
             throw new IllegalArgumentException("Legacy S3 pipe configuration is incomplete");
         }
         this.random = random;
-        this.localMaterial = AppleNetworkRelayPairingMaterial.generate(random);
-        this.classAPublicKeys64 = AppleNetworkRelayPairingMaterial.generateLegacyPublicKeysPayload(random);
+        this.localMaterial = AppleNetworkRelayPairingMaterial.generateWithClassA(random);
         this.addresses = AppleNetworkRelayInnerAddresses.generate(random);
         this.localPrelude = localPrelude.clone();
         if (remotePrelude != null) {
@@ -170,7 +170,6 @@ final class LegacyS3PipeSession implements AutoCloseable {
         NrLinkBluetoothPrelude.parse(remotePrelude);
         this.random = random;
         this.localMaterial = localMaterial;
-        this.classAPublicKeys64 = new byte[0];
         this.addresses = addresses;
         this.localPrelude = localPrelude.clone();
         this.remotePrelude = remotePrelude.clone();
@@ -218,6 +217,16 @@ final class LegacyS3PipeSession implements AutoCloseable {
 
     synchronized boolean classCEstablished() {
         return classCEsp != null;
+    }
+
+    /** True once the Watch's Identity (Class A) IKE_AUTH has been answered. */
+    synchronized boolean classAIdentityAnswered() {
+        return classAIdentityAnswered;
+    }
+
+    /** True when this session holds local Class-A keys to answer the identity SA. */
+    synchronized boolean supportsClassAIdentity() {
+        return localMaterial.hasClassA();
     }
 
     synchronized StepOutcome acceptInboundSdu(byte[] relaySdu, LegacyTerminusPskAuth.Material authMaterial) {
@@ -477,9 +486,15 @@ final class LegacyS3PipeSession implements AutoCloseable {
             OrdinaryClassDSession liveClassD,
             OrdinaryClassDSession liveClassC) {
         if (OrdinaryIkeAuth.isClassARequest(dec.firstInnerPayload(), dec.plaintext())) {
-            return new StepOutcome(
-                    "ORDINARY IKE_AUTH ignoring optional ClassA session",
-                    null, null, true, classDEsp != null, classCEsp != null);
+            if (!localMaterial.hasClassA()) {
+                // Records persisted before Class-A existed cannot answer the
+                // optional Class-A identity SA; ignore it as the pre-patch
+                // session did and keep the routed D/C lanes alive.
+                return new StepOutcome(
+                        "ORDINARY IKE_AUTH ignoring optional ClassA session",
+                        null, null, true, classDEsp != null, classCEsp != null);
+            }
+            return processClassAIdentityAuth(spiKey, session, dec);
         }
         try {
             OrdinaryIkeAuth.DataClass dataClass =
@@ -806,10 +821,103 @@ final class LegacyS3PipeSession implements AutoCloseable {
         }
     }
 
+    /**
+     * Answers the Watch's Identity (Class A) {@code IKE_AUTH}. Live watchOS 8
+     * (19U512) retries this request every few seconds until the companion
+     * responds; while it is pending the Watch never plumbs its IDS keys
+     * ("Plumbed classA keys with IDS keys") and its control listener stays
+     * down, so control-channel SYNs to :61315 are answered with TCP RST.
+     *
+     * <p>The reply mirrors the Class D/C responder shape (live capture:
+     * Identity SA response SK(729) is byte-count identical to the C/D ones)
+     * with {@code IDr = com.apple.networkrelay.companionlink.classA}, the
+     * Class-D inner addresses in the CFG reply, and a throwaway Child-SA
+     * proposal — the Watch invalidates this SA as soon as its real Class-D
+     * session connects (capture: {@code IKEv2Session[3]} invalidated after
+     * {@code [5]}), so the derived ESP keys are installed but never routed.</p>
+     */
+    private StepOutcome processClassAIdentityAuth(
+            long spiKey,
+            LegacyTerminusIkeCodec.ResponderSession session,
+            LegacyTerminusIkeCodec.DecryptedPacket dec) {
+        if (dec.msgId() != 1) {
+            throw new IllegalArgumentException(
+                    "Class-A identity IKE_AUTH Message ID must be 1");
+        }
+        try {
+            boolean allowNonStandardAuth = watchTerminusVersion > 0
+                    ? watchTerminusVersion < OrdinaryIkeAuth.STANDARD_ED25519_MIN_TERMINUS_VERSION
+                    : !peerMaterial.hasIdentity();
+            IkeV2SessionCrypto.IkeSaKeys keys = session.toIkeSaKeys();
+            byte[] initSaInit = session.initiatorSaInitRaw();
+            byte[] respSaInit = session.responderSaInitRaw();
+            OrdinaryIkeAuth.ResponderResult result = null;
+            try {
+                result = OrdinaryIkeAuth.authenticateDecryptedLegacyS3Request(
+                        OrdinaryIkeAuth.DataClass.CLASS_A, random, localMaterial, peerMaterial,
+                        responderProfile, initSaInit, respSaInit, keys,
+                        dec.firstInnerPayload(), dec.plaintext(),
+                        allowNonStandardAuth);
+                // Keep the SA bookkeeping without touching the routed D/C lanes:
+                // installChildSa only supports D/C, and the Watch discards the
+                // identity SA right after its Class-D session supersedes it.
+                byte[] respFrame = session.encryptProtectedResponderRelaySdu(
+                        random, 35, dec.msgId(), IkeV2Codec.PAYLOAD_NOTIFY, result.plaintext);
+                classAIdentityAnswered = true;
+                return new StepOutcome(
+                        "ORDINARY_IKE_AUTH PASS class=CLASS_A"
+                                + " encr=" + result.espEncryptionId
+                                + " auth=" + (result.nonStandardEd25519Auth ? "nonstd" : "std")
+                                + " rspBytes=" + respFrame.length,
+                        null,
+                        respFrame,
+                        true,
+                        classDEsp != null,
+                        classCEsp != null);
+            } finally {
+                if (result != null) {
+                    result.destroy();
+                }
+                keys.destroy();
+                Arrays.fill(initSaInit, (byte) 0);
+                Arrays.fill(respSaInit, (byte) 0);
+            }
+        } catch (IllegalArgumentException e) {
+            // Dump the payload-type sequence so a shape mismatch with the
+            // watch's identity request can be attributed precisely.
+            String structure;
+            List<OrdinaryIkeAuthWireCodec.Payload> parsedPayloads = null;
+            try {
+                parsedPayloads = OrdinaryIkeAuthWireCodec.parsePayloadChain(
+                        dec.firstInnerPayload(), dec.plaintext());
+                StringBuilder types = new StringBuilder();
+                for (OrdinaryIkeAuthWireCodec.Payload p : parsedPayloads) {
+                    if (types.length() > 0) {
+                        types.append(',');
+                    }
+                    types.append("0x").append(Integer.toHexString(p.type));
+                }
+                structure = " payloadTypes=[" + types + "]";
+            } catch (RuntimeException ignored) {
+                structure = " payloadTypes=<unparseable>";
+            } finally {
+                if (parsedPayloads != null) {
+                    OrdinaryIkeAuthWireCodec.destroyPayloads(parsedPayloads);
+                }
+            }
+            return new StepOutcome(
+                    "ORDINARY IKE_AUTH ClassA rejected: " + e.getMessage()
+                            + structure,
+                    null, null,
+                    peerMaterial != null, classDEsp != null, classCEsp != null);
+        }
+    }
+
     private String processWatchPairingNotifies(List<LegacyTerminusIkeCodec.NotifyItem> notifies) {
         byte[] idPayload = null;
         byte[] classD64 = null;
         byte[] classC64 = null;
+        byte[] classA64 = null;
         byte[] parsedRemotePrelude = null;
         boolean hasClassA = false;
         List<String> unknownNotifies = new ArrayList<>();
@@ -840,6 +948,8 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     case LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS -> {
                         if (d.length == AppleNetworkRelayPairingMaterial.RAW_KEY_LENGTH * 2) {
                             hasClassA = true;
+                            wipeNullable(classA64);
+                            classA64 = d.clone();
                         } else if (unknownNotifies.size() < MAX_UNKNOWN_NOTIFY_LOGS) {
                             unknownNotifies.add("0x" + String.format(Locale.ROOT, "%04X(%d)", t, d.length));
                         } else {
@@ -912,8 +1022,17 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     throw new IllegalArgumentException(
                             "Cannot drop established peer identity (0xC4AF) in subsequent pairing notifies");
                 }
+                if (classA64 != null) {
+                    wipeNullable(remoteClassA64);
+                    remoteClassA64 = classA64.clone();
+                }
+                // 0xC4ED (Class-A keys) may arrive in the same batch as
+                // 0xC4EB/0xC4EC — live 19U512 sends all three together. Keep
+                // whatever this batch captured so the identity IKE_AUTH can
+                // be verified against the peer's Class-A Ed25519 key.
                 OrdinaryIkeAuth.PeerMaterial parsed =
-                        OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(idPayload, classD64, classC64);
+                        OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                                idPayload, classD64, classC64, remoteClassA64);
                 if (peerMaterial != null) {
                     peerMaterial.destroy();
                 }
@@ -928,6 +1047,20 @@ final class LegacyS3PipeSession implements AutoCloseable {
                 remoteClassC64 = (classC64 != null ? classC64 : classD64).clone();
                 remoteClassD70 = toModernPublicKeys70(remoteClassD64);
                 remoteClassC70 = toModernPublicKeys70(remoteClassC64);
+            } else if (classA64 != null) {
+                // Class-A keys can arrive in their own notify batch (0xC4ED
+                // separate from 0xC4EB/0xC4EC). Only commit and rebuild the
+                // peer material when this batch actually carried them, rather
+                // than on every subsequent batch.
+                wipeNullable(remoteClassA64);
+                remoteClassA64 = classA64.clone();
+                if (peerMaterial != null) {
+                    OrdinaryIkeAuth.PeerMaterial parsed =
+                            OrdinaryIkeAuth.PeerMaterial.fromLegacyPairingPayloads(
+                                    remoteIdentity48, remoteClassD64, remoteClassC64, remoteClassA64);
+                    peerMaterial.destroy();
+                    peerMaterial = parsed;
+                }
             }
             if (parsedDeviceName != null) {
                 watchDeviceName = parsedDeviceName;
@@ -962,6 +1095,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
             wipeNullable(idPayload);
             wipeNullable(classD64);
             wipeNullable(classC64);
+            wipeNullable(classA64);
             wipeNullable(parsedRemotePrelude);
         }
     }
@@ -970,6 +1104,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
         List<LegacyTerminusIkeCodec.NotifyItem> items = new ArrayList<>(16);
         byte[] d64 = localMaterial.classDPublicKeysLegacyPayload();
         byte[] c64 = localMaterial.classCPublicKeysLegacyPayload();
+        byte[] a64 = localMaterial.classAPublicKeysLegacyPayload();
         byte[] id48 = localMaterial.identityPayload();
         byte[] dAddrI = addresses.initiatorClassD();
         byte[] dAddrR = addresses.responderClassD();
@@ -977,7 +1112,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
         byte[] cAddrR = addresses.responderClassC();
         items.add(new LegacyTerminusIkeCodec.NotifyItem(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_D_KEYS, d64));
         items.add(new LegacyTerminusIkeCodec.NotifyItem(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_C_KEYS, c64));
-        items.add(new LegacyTerminusIkeCodec.NotifyItem(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS, classAPublicKeys64.clone()));
+        items.add(new LegacyTerminusIkeCodec.NotifyItem(LegacyWatchPairingCodec.LEGACY_NOTIFY_CLASS_A_KEYS, a64));
         items.add(new LegacyTerminusIkeCodec.NotifyItem(LegacyWatchPairingCodec.LEGACY_NOTIFY_IDENTITY, id48));
         items.add(new LegacyTerminusIkeCodec.NotifyItem(ApplePairingNotifyPayloads.TERMINUS_VERSION, new byte[]{0, 20}));
         items.add(new LegacyTerminusIkeCodec.NotifyItem(ApplePairingNotifyPayloads.DEVICE_NAME, deviceName.getBytes(StandardCharsets.UTF_8)));
@@ -1124,6 +1259,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
                     remoteIdentity48,
                     remoteClassD70,
                     remoteClassC70,
+                    toModernPublicKeys70(remoteClassA64),
                     addresses,
                     watchDeviceName,
                     watchBuildVersion,
@@ -1190,7 +1326,6 @@ final class LegacyS3PipeSession implements AutoCloseable {
         }
         sessionsBySpi.clear();
         pairingSession = null;
-        Arrays.fill(classAPublicKeys64, (byte) 0);
         Arrays.fill(localPrelude, (byte) 0);
         wipeNullable(remotePrelude);
         wipeNullable(remoteIdentity48);
@@ -1198,6 +1333,7 @@ final class LegacyS3PipeSession implements AutoCloseable {
         wipeNullable(remoteClassC64);
         wipeNullable(remoteClassD70);
         wipeNullable(remoteClassC70);
+        wipeNullable(remoteClassA64);
         wipeNullable(classDInitSpi);
         wipeNullable(classDRespSpi);
         wipeNullable(classCInitSpi);

@@ -312,9 +312,16 @@ final class LegacyTerminusIkeCodec {
 
         IkeV2SessionCrypto.IkeSaKeys toIkeSaKeys() {
             requireOpen();
+            // The protected-packet crypto only implements 256-bit AEAD
+            // (AES-256-GCM-16 or ChaCha20-Poly1305).
+            if (!suite.aead || suite.encrKeyBytes != 32) {
+                throw new IllegalArgumentException(
+                        "Unsupported IKE encryption suite: " + suite.encrId);
+            }
             return new IkeV2SessionCrypto.IkeSaKeys(
                     skD, skEi, skEr, skPi, skPr,
-                    initiatorSpi, responderSpi, initiatorNonce, responderNonce);
+                    initiatorSpi, responderSpi, initiatorNonce, responderNonce,
+                    suite.encrId == ENCR_CHACHA20_POLY1305);
         }
 
         DecryptedPacket decryptProtectedInitiatorPacket(byte[] relaySdu) {
@@ -664,16 +671,24 @@ final class LegacyTerminusIkeCodec {
             }
             int innerFirstPayload = ike[skOffset] & 0xff;
             int ivOffset = skOffset + skHeaderLen;
+            byte[] iv = null;
+            byte[] aad = null;
+            byte[] cipherAndTag = null;
+            byte[] macInput = null;
+            byte[] expectedIcv = null;
+            byte[] computedIcv = null;
+            byte[] padded = null;
+            try {
             if (suite.aead) {
                 int ivLen = 8;
                 int tagLen = 16;
                 if (skPayloadLen < skHeaderLen + ivLen + tagLen) {
                     throw new IllegalArgumentException("Truncated AEAD SK payload");
                 }
-                byte[] iv = Arrays.copyOfRange(ike, ivOffset, ivOffset + ivLen);
-                byte[] aad = Arrays.copyOfRange(ike, 0, skOffset + skHeaderLen);
-                byte[] cipherAndTag = Arrays.copyOfRange(ike, ivOffset + ivLen, ike.length);
-                byte[] padded = aeadTransform(false, suite.encrId, skEi, iv, aad, cipherAndTag);
+                iv = Arrays.copyOfRange(ike, ivOffset, ivOffset + ivLen);
+                aad = Arrays.copyOfRange(ike, 0, skOffset + skHeaderLen);
+                cipherAndTag = Arrays.copyOfRange(ike, ivOffset + ivLen, ike.length);
+                padded = aeadTransform(false, suite.encrId, skEi, iv, aad, cipherAndTag);
                 return stripIkePadding(innerFirstPayload, padded);
             }
             int ivLen = 16;
@@ -681,19 +696,35 @@ final class LegacyTerminusIkeCodec {
             if (skPayloadLen < skHeaderLen + ivLen + icvLen) {
                 throw new IllegalArgumentException("Truncated CBC SK payload");
             }
-            byte[] macInput = Arrays.copyOfRange(ike, 0, ike.length - icvLen);
-            byte[] expectedIcv = Arrays.copyOfRange(ike, ike.length - icvLen, ike.length);
-            byte[] computedIcv = computePrf(suite.integId == INTEG_AUTH_HMAC_SHA2_512_256
+            macInput = Arrays.copyOfRange(ike, 0, ike.length - icvLen);
+            expectedIcv = Arrays.copyOfRange(ike, ike.length - icvLen, ike.length);
+            computedIcv = computePrf(suite.integId == INTEG_AUTH_HMAC_SHA2_512_256
                     ? PRF_HMAC_SHA2_512
                     : (suite.integId == INTEG_AUTH_HMAC_SHA2_256_128 ? PRF_HMAC_SHA2_256 : PRF_HMAC_SHA1),
                     skAi, macInput);
-            if (!constantTimeEquals(Arrays.copyOf(computedIcv, icvLen), expectedIcv)) {
+            byte[] truncatedIcv = Arrays.copyOf(computedIcv, icvLen);
+            boolean icvMatches = constantTimeEquals(truncatedIcv, expectedIcv);
+            Arrays.fill(truncatedIcv, (byte) 0);
+            if (!icvMatches) {
                 throw new IllegalArgumentException("IKE CBC integrity check failed");
             }
-            byte[] iv = Arrays.copyOfRange(ike, ivOffset, ivOffset + ivLen);
+            iv = Arrays.copyOfRange(ike, ivOffset, ivOffset + ivLen);
             byte[] ciphertext = Arrays.copyOfRange(ike, ivOffset + ivLen, ike.length - icvLen);
-            byte[] padded = aesCbcCrypt(false, skEi, iv, ciphertext);
+            try {
+                padded = aesCbcCrypt(false, skEi, iv, ciphertext);
+            } finally {
+                Arrays.fill(ciphertext, (byte) 0);
+            }
             return stripIkePadding(innerFirstPayload, padded);
+            } finally {
+                if (iv != null) Arrays.fill(iv, (byte) 0);
+                if (aad != null) Arrays.fill(aad, (byte) 0);
+                if (cipherAndTag != null) Arrays.fill(cipherAndTag, (byte) 0);
+                if (macInput != null) Arrays.fill(macInput, (byte) 0);
+                if (expectedIcv != null) Arrays.fill(expectedIcv, (byte) 0);
+                if (computedIcv != null) Arrays.fill(computedIcv, (byte) 0);
+                if (padded != null) Arrays.fill(padded, (byte) 0);
+            }
         }
 
         private void requireOpen() {
@@ -1006,9 +1037,13 @@ final class LegacyTerminusIkeCodec {
     }
 
     private static boolean isSupportedEncr(Transform t) {
+        // Protected-packet crypto (toIkeSaKeys / aeadTransform) only implements
+        // 256-bit AEAD (AES-256-GCM-16 or ChaCha20-Poly1305). Do not negotiate
+        // AES-CBC or 128-bit AEAD: toIkeSaKeys would reject the suite later,
+        // leaving a half-established SA after a seemingly successful SA_INIT.
         if (t.id == ENCR_CHACHA20_POLY1305) return true;
-        if (t.id == ENCR_AES_GCM_16 || t.id == ENCR_AES_CBC) {
-            return t.keyBits == 128 || t.keyBits == 256;
+        if (t.id == ENCR_AES_GCM_16) {
+            return t.keyBits == 256;
         }
         return false;
     }

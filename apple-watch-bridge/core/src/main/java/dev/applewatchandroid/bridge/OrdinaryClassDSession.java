@@ -91,9 +91,11 @@ final class OrdinaryClassDSession implements AutoCloseable {
     private int lastRemotePostConnectMessageId = -1;
     private String pendingLinkDirectorObservation;
     private long nextLinkDirectorIdentifier;
+    private boolean linkDirectorArmed;
     private OrdinaryIkeInformational.LinkDirectorRequest pendingLinkDirectorRequest;
     private int completedLinkDirectorAnnouncements;
     private final int[] acknowledgedLinkDirectorIds = {-1, -1};
+    private int legacySaReplacementGeneration;
     private long lastLinkDirectorSendMillis;
     private int linkDirectorAttempts;
     private boolean linkDirectorRetryLimitLogged;
@@ -309,6 +311,10 @@ final class OrdinaryClassDSession implements AutoCloseable {
                 || addresses == null) {
             throw new IllegalArgumentException(
                     "Complete legacy S3 ordinary data-class session material is required");
+        }
+        if (dataClass == OrdinaryIkeAuth.DataClass.CLASS_A) {
+            throw new IllegalArgumentException(
+                    "Class-A identity is not an ordinary data-class session");
         }
         requirePrelude("local", localPrelude);
         if (remotePrelude == null) {
@@ -663,14 +669,36 @@ final class OrdinaryClassDSession implements AutoCloseable {
         return completedLinkDirectorAnnouncements > 0;
     }
 
+    /** True once announcements are armed with a running sequence. */
+    boolean linkDirectorAnnouncementsArmed() {
+        requireLive();
+        return linkDirectorArmed;
+    }
+
     boolean linkDirectorStateAcknowledged() {
         return completedLinkDirectorAnnouncements >= 2;
     }
 
+    /** Counts how often the Watch superseded this session's active Class-D SA. */
+    int legacySaReplacementGeneration() {
+        requireLive();
+        return legacySaReplacementGeneration;
+    }
+
     void enableLinkDirectorAnnouncements(long firstIdentifier, java.util.function.Consumer<String> logger) {
         requireLive();
-        if (dataClass != OrdinaryIkeAuth.DataClass.CLASS_D || firstIdentifier <= 0
-                || nextLinkDirectorIdentifier != 0) throw new IllegalStateException("Invalid LinkDirector configuration");
+        if (dataClass != OrdinaryIkeAuth.DataClass.CLASS_D || firstIdentifier <= 0)
+            throw new IllegalStateException("Invalid LinkDirector configuration");
+        if (linkDirectorArmed) {
+            // Idempotent re-enable: the paired reconnect flow enables the
+            // pipe when it is created, and attachModernIdsSession enables it
+            // again for the same session (possibly with a fresh sequence
+            // seed). Keep the running sequence instead of re-arming or
+            // throwing once announcements have advanced the identifier.
+            linkDirectorLogger = logger;
+            return;
+        }
+        linkDirectorArmed = true;
         nextLinkDirectorIdentifier = firstIdentifier;
         linkDirectorLogger = logger;
     }
@@ -1076,8 +1104,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
         if (pendingDeleteMessageId >= 0
                 && readInformationalMessageId(packet) == pendingDeleteMessageId
                 && (packet[19] & IkeV2Codec.IKE_FLAG_RESPONSE) != 0) {
-            OrdinaryIkeInformational.authenticatePostConnectResponse(
-                    localRole, activeKeys(), packet, pendingDeleteMessageId);
+            authenticatePostConnectResponseForCurrentSession(packet, pendingDeleteMessageId);
             logLinkDirector("IKE DELETE ACK: authenticated " + dataClass + " session closure; pairing keys retained.");
             return null;
         }
@@ -1085,8 +1112,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
             int respId = readInformationalMessageId(packet);
             if ((packet[19] & IkeV2Codec.IKE_FLAG_RESPONSE) != 0) {
                 if (pendingProxyNotifyRequest != null && respId == pendingProxyNotifyRequest.messageId) {
-                    OrdinaryIkeInformational.authenticatePostConnectResponse(
-                            localRole, activeKeys(), packet, respId);
+                    authenticatePostConnectResponseForCurrentSession(packet, respId);
                     acknowledgedProxyNotifyId = respId;
                     proxyNotifyAcknowledged = true;
                     int ackPort = pendingProxyNotifyRequest.port;
@@ -1097,8 +1123,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
                     return null;
                 }
                 if (acknowledgedProxyNotifyId >= 0 && respId == acknowledgedProxyNotifyId) {
-                    OrdinaryIkeInformational.authenticatePostConnectResponse(
-                            localRole, activeKeys(), packet, respId);
+                    authenticatePostConnectResponseForCurrentSession(packet, respId);
                     return null;
                 }
             }
@@ -1154,7 +1179,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
 
         if (response) {
             if (pendingApplicationServiceRequest != null && messageId == pendingApplicationServiceRequest.messageId) {
-                OrdinaryIkeInformational.authenticatePostConnectResponse(localRole, activeKeys(), packet, messageId);
+                authenticatePostConnectResponseForCurrentSession(packet, messageId);
                 acknowledgedApplicationServiceId = messageId;
                 pendingApplicationServiceRequest.destroy();
                 pendingApplicationServiceRequest = null;
@@ -1162,11 +1187,11 @@ final class OrdinaryClassDSession implements AutoCloseable {
                 return null;
             }
             if (messageId == acknowledgedApplicationServiceId && acknowledgedApplicationServiceId >= 0) {
-                OrdinaryIkeInformational.authenticatePostConnectResponse(localRole, activeKeys(), packet, messageId);
+                authenticatePostConnectResponseForCurrentSession(packet, messageId);
                 return null;
             }
             if (pendingLinkDirectorRequest != null && messageId == pendingLinkDirectorRequest.messageId) {
-                OrdinaryIkeInformational.authenticatePostConnectResponse(localRole, activeKeys(), packet, messageId);
+                authenticatePostConnectResponseForCurrentSession(packet, messageId);
                 logLinkDirector("LINK DIRECTOR ACK: " + LinkDirectorMessageCodec.name(pendingLinkDirectorRequest.type)
                         + "; peer IKE receipt authenticated; setup state unchanged.");
                 acknowledgedLinkDirectorIds[completedLinkDirectorAnnouncements++] = messageId;
@@ -1176,7 +1201,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
             }
             for (int acknowledgedId : acknowledgedLinkDirectorIds) {
                 if (acknowledgedId >= 0 && messageId == acknowledgedId) {
-                    OrdinaryIkeInformational.authenticatePostConnectResponse(localRole, activeKeys(), packet, messageId);
+                    authenticatePostConnectResponseForCurrentSession(packet, messageId);
                     return null;
                 }
             }
@@ -1187,12 +1212,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
                         "Unexpected Class-C unlock "
                                 + "INFORMATIONAL response");
             }
-            OrdinaryIkeInformational
-                    .authenticatePostConnectResponse(
-                            localRole,
-                            activeKeys(),
-                            packet,
-                            messageId);
+            authenticatePostConnectResponseForCurrentSession(packet, messageId);
             pendingUnlockRequest.destroy();
             pendingUnlockRequest = null;
             return null;
@@ -1223,7 +1243,8 @@ final class OrdinaryClassDSession implements AutoCloseable {
                                 localRole,
                                 activeKeys(),
                                 packet,
-                                messageId);
+                                messageId,
+                                legacyS3);
         if (lastPostConnectResponse != null) {
             lastPostConnectResponse.destroy();
         }
@@ -1236,6 +1257,16 @@ final class OrdinaryClassDSession implements AutoCloseable {
                 incrementMessageId(
                         nextRemoteRequestMessageId);
         if (responseResult.requestKind
+                == OrdinaryIkeInformational
+                .PostConnectRequestKind.EMPTY_INFORMATIONAL) {
+            // Standard empty DPD / empty INFORMATIONAL: nothing to record.
+        } else if (responseResult.requestKind
+                == OrdinaryIkeInformational
+                .PostConnectRequestKind.IKE_DELETE) {
+            logLinkDirector(
+                    "IKE DELETE RX: authenticated " + dataClass
+                            + " Child SA deletion acknowledged; active SA retained.");
+        } else if (responseResult.requestKind
                 == OrdinaryIkeInformational
                 .PostConnectRequestKind.CLASS_C_UNLOCK) {
             remoteClassCUnlocked =
@@ -1256,6 +1287,35 @@ final class OrdinaryClassDSession implements AutoCloseable {
         return new Outbound(
                 Exchange.INFORMATIONAL,
                 responseResult.packet);
+    }
+
+    private String authenticatePostConnectResponseForCurrentSession(
+            byte[] packet,
+            int messageId) {
+        if (!legacyS3) {
+            OrdinaryIkeInformational.authenticatePostConnectResponse(
+                    localRole,
+                    activeKeys(),
+                    packet,
+                    messageId);
+            return "empty";
+        }
+        String structure =
+                OrdinaryIkeInformational.authenticateLegacyPostConnectResponse(
+                        localRole,
+                        activeKeys(),
+                        packet,
+                        messageId);
+        if (!"empty".equals(structure)) {
+            logLinkDirector(
+                    "LEGACY POST-CONNECT RESPONSE: "
+                            + dataClass
+                            + " msgId="
+                            + messageId
+                            + " "
+                            + structure);
+        }
+        return structure;
     }
 
     private void markClassDReady() {
@@ -1450,6 +1510,7 @@ final class OrdinaryClassDSession implements AutoCloseable {
             preEstablishedKeys.destroy();
         }
         preEstablishedKeys = newKeys;
+        legacySaReplacementGeneration++;
         AppleNetworkRelayInnerAddresses addresses = authoritativeAddresses;
         authoritativeAddresses = null;
         if (addresses == null) {

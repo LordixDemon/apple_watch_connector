@@ -101,7 +101,9 @@ final class IdsServiceConnectorHandshakeEngine {
                         ? IdsUtunConnectionName.PROTECTION_CLASS_C
                         : IdsUtunConnectionName.PROTECTION_CLASS_D;
                 state.route = state.connector == coordinator.cloud
-                        ? IdsIpsecServiceRoute.control()
+                        ? IdsIpsecServiceRoute.controlForClass(
+                                IdsIpsecServiceRoute.networkRelayClass(
+                                        state.dataClass))
                         : IdsIpsecServiceRoute.localDelivery(
                                 IdsServiceConnectorName.localDelivery(
                                         IdsUtunConnectionName.defaultPaired(
@@ -900,7 +902,7 @@ final class IdsServiceConnectorHandshakeEngine {
                         frame);
             }
             try (IdsIpv6TcpRouter.ActiveOpen active =
-                         coordinator.tcp.openActive(
+                         openNwscTransport(
                                  dataClass,
                                  dynamicPort,
                                  connector.listenerPort,
@@ -1008,7 +1010,7 @@ final class IdsServiceConnectorHandshakeEngine {
                 IdsServiceConnectorCoordinator.dataClass(
                         attempt.route);
         try (IdsIpv6TcpRouter.ActiveOpen active =
-                     coordinator.tcp.openActive(
+                     openNwscTransport(
                              dataClass,
                              dynamicPort,
                              attempt.route.listenerPort,
@@ -1031,6 +1033,25 @@ final class IdsServiceConnectorHandshakeEngine {
                     active.dataClass,
                     active.packet());
         }
+    }
+
+    private IdsIpv6TcpRouter.ActiveOpen openNwscTransport(
+            OrdinaryIkeAuth.DataClass dataClass,
+            int localPort,
+            int remotePort,
+            byte[] prelude) {
+        if (coordinator.deferOutgoingNormalPrelude()) {
+            return coordinator.tcp.openActiveAfterHandshake(
+                    dataClass,
+                    localPort,
+                    remotePort,
+                    prelude);
+        }
+        return coordinator.tcp.openActive(
+                dataClass,
+                localPort,
+                remotePort,
+                prelude);
     }
 
     IdsServiceConnectorState.ActiveTransport startAttemptTransport(

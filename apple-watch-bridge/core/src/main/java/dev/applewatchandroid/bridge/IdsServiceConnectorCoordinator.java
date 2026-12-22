@@ -79,6 +79,15 @@ final class IdsServiceConnectorCoordinator
             new LinkedHashMap<>();
     private IdsEncryptedChannelPolicy encryptedChannelPolicy =
             IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT;
+    private boolean deferOutgoingNormalPrelude;
+
+    synchronized void setDeferOutgoingNormalPrelude(boolean defer) {
+        this.deferOutgoingNormalPrelude = defer;
+    }
+
+    synchronized boolean deferOutgoingNormalPrelude() {
+        return deferOutgoingNormalPrelude;
+    }
 
     synchronized void setEncryptedChannelPolicy(IdsEncryptedChannelPolicy policy) {
         this.encryptedChannelPolicy =
@@ -848,6 +857,33 @@ final class IdsServiceConnectorCoordinator
         return packets;
     }
 
+    synchronized void observeHandshakeRetransmitTimers(long nowMs) {
+        if (!closed) {
+            tcp.observeHandshakeRetransmitTimers(nowMs);
+        }
+    }
+
+    synchronized boolean hasHandshakeInProgress() {
+        return !closed && tcp.hasHandshakeInProgress();
+    }
+
+    synchronized List<RoutedPacket> retransmitDueHandshake(long nowMs) {
+        if (closed) {
+            return List.of();
+        }
+        List<RoutedPacket> packets = new ArrayList<>();
+        for (IdsIpv6TcpRouter.PacketBatch batch : tcp.retransmitDueHandshake(nowMs)) {
+            try {
+                for (byte[] p : batch.packets()) {
+                    packets.add(new RoutedPacket(batch.dataClass, p));
+                }
+            } finally {
+                batch.close();
+            }
+        }
+        return packets;
+    }
+
     synchronized long unacknowledgedSendBytes() {
         if (closed) {
             return 0L;
@@ -1281,7 +1317,9 @@ final class IdsServiceConnectorCoordinator
             if (IdsIpsecServiceRoute.CONTROL_SERVICE.equals(
                     serviceName)) {
                 candidate =
-                        IdsIpsecServiceRoute.control();
+                        IdsIpsecServiceRoute.controlForClass(
+                                IdsIpsecServiceRoute.networkRelayClass(
+                                        dataClass));
             } else {
                 IdsServiceConnectorName parsed =
                         IdsServiceConnectorName.parseCanonical(
@@ -1292,7 +1330,9 @@ final class IdsServiceConnectorCoordinator
             }
         } catch (IllegalArgumentException invalid) {
             if (connector.connector == IdsIpsecServiceRoute.Connector.CLOUD) {
-                candidate = IdsIpsecServiceRoute.control();
+                candidate = IdsIpsecServiceRoute.controlForClass(
+                        IdsIpsecServiceRoute.networkRelayClass(
+                                dataClass));
             } else {
                 int protection = dataClass == OrdinaryIkeAuth.DataClass.CLASS_C
                         ? IdsUtunConnectionName.PROTECTION_CLASS_C
@@ -1323,7 +1363,9 @@ final class IdsServiceConnectorCoordinator
         if (IdsIpsecServiceRoute.CONTROL_SERVICE.equals(
                 route.service)) {
             canonical =
-                    IdsIpsecServiceRoute.control();
+                    IdsIpsecServiceRoute.controlForClass(
+                            IdsIpsecServiceRoute.networkRelayClass(
+                                    dataClass(route)));
         } else if (route.dedicatedService
                 && policy != null
                 && policy != IdsEncryptedChannelPolicy.PRODUCTION_DEFAULT) {

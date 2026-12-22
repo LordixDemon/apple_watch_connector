@@ -31,7 +31,7 @@ final class IdsModernControlExchange {
                 new IdsModernSessionCoordinator.OutputBuilder();
         try (IdsServiceConnectorCoordinator.OpenResult opened =
                      coord.transport.openService(
-                             IdsIpsecServiceRoute.control())) {
+                             coord.controlRoute())) {
             IdsModernSessionCoordinator.addPacket(
                     output,
                     opened.packet());
@@ -265,9 +265,7 @@ final class IdsModernControlExchange {
             IdsServiceConnectorCoordinator.ConnectionEvent event,
             IdsModernSessionCoordinator.OutputBuilder output) {
         if (event.route == null
-                || !IdsModernSessionCoordinator.sameRoute(
-                        event.route,
-                        IdsIpsecServiceRoute.control())) {
+                || !IdsIpsecServiceRoute.isControlRoute(event.route)) {
             throw new IllegalArgumentException(
                     "IDS control service arrived on the wrong route");
         }
@@ -909,7 +907,7 @@ final class IdsModernControlExchange {
             IdsModernSessionCoordinator.OutputBuilder output) {
         try (IdsServiceConnectorCoordinator.OpenResult opened =
                      coord.transport.openService(
-                             IdsIpsecServiceRoute.control())) {
+                             coord.controlRoute())) {
             coord.controlConnectionId = opened.connectionId;
             coord.controlOpenRequested = true;
             IdsModernSessionCoordinator.addPacket(

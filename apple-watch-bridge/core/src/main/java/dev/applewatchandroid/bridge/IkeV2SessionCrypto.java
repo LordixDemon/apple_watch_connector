@@ -299,7 +299,24 @@ final class IkeV2SessionCrypto {
             byte[] innerPayloadBytes,
             int firstInnerPayload,
             int maximumPacketSize) {
-        return IkeV2ProtectedPacketCrypto.encryptProtectedPayload(random, initiatorSpi, responderSpi, encryptionKeyMaterial, response, exchangeType, messageId, innerPayloadBytes, firstInnerPayload, maximumPacketSize);
+        return encryptProtectedPayload(random, initiatorSpi, responderSpi, encryptionKeyMaterial,
+                response, exchangeType, messageId, innerPayloadBytes, firstInnerPayload,
+                maximumPacketSize, false);
+    }
+
+    static List<byte[]> encryptProtectedPayload(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            boolean response,
+            int exchangeType,
+            int messageId,
+            byte[] innerPayloadBytes,
+            int firstInnerPayload,
+            int maximumPacketSize,
+            boolean chacha20Poly1305) {
+        return IkeV2ProtectedPacketCrypto.encryptProtectedPayload(random, initiatorSpi, responderSpi, encryptionKeyMaterial, response, exchangeType, messageId, innerPayloadBytes, firstInnerPayload, maximumPacketSize, chacha20Poly1305);
     }
 
     static byte[] encryptEmptyProtectedPayload(
@@ -310,7 +327,20 @@ final class IkeV2SessionCrypto {
             boolean response,
             int exchangeType,
             int messageId) {
-        return IkeV2ProtectedPacketCrypto.encryptEmptyProtectedPayload(random, initiatorSpi, responderSpi, encryptionKeyMaterial, response, exchangeType, messageId);
+        return encryptEmptyProtectedPayload(random, initiatorSpi, responderSpi, encryptionKeyMaterial,
+                response, exchangeType, messageId, false);
+    }
+
+    static byte[] encryptEmptyProtectedPayload(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            boolean response,
+            int exchangeType,
+            int messageId,
+            boolean chacha20Poly1305) {
+        return IkeV2ProtectedPacketCrypto.encryptEmptyProtectedPayload(random, initiatorSpi, responderSpi, encryptionKeyMaterial, response, exchangeType, messageId, chacha20Poly1305);
     }
 
     static byte[] encryptEmptyProtectedPayloadWithDirectionFlags(
@@ -321,7 +351,20 @@ final class IkeV2SessionCrypto {
             int directionFlags,
             int exchangeType,
             int messageId) {
-        return IkeV2ProtectedPacketCrypto.encryptEmptyProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi, encryptionKeyMaterial, directionFlags, exchangeType, messageId);
+        return encryptEmptyProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi,
+                encryptionKeyMaterial, directionFlags, exchangeType, messageId, false);
+    }
+
+    static byte[] encryptEmptyProtectedPayloadWithDirectionFlags(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            int directionFlags,
+            int exchangeType,
+            int messageId,
+            boolean chacha20Poly1305) {
+        return IkeV2ProtectedPacketCrypto.encryptEmptyProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi, encryptionKeyMaterial, directionFlags, exchangeType, messageId, chacha20Poly1305);
     }
 
     static List<byte[]>
@@ -336,7 +379,24 @@ final class IkeV2SessionCrypto {
             byte[] innerPayloadBytes,
             int firstInnerPayload,
             int maximumPacketSize) {
-        return IkeV2ProtectedPacketCrypto.encryptProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi, encryptionKeyMaterial, directionFlags, exchangeType, messageId, innerPayloadBytes, firstInnerPayload, maximumPacketSize);
+        return encryptProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi,
+                encryptionKeyMaterial, directionFlags, exchangeType, messageId,
+                innerPayloadBytes, firstInnerPayload, maximumPacketSize, false);
+    }
+
+    static List<byte[]> encryptProtectedPayloadWithDirectionFlags(
+            SecureRandom random,
+            byte[] initiatorSpi,
+            byte[] responderSpi,
+            byte[] encryptionKeyMaterial,
+            int directionFlags,
+            int exchangeType,
+            int messageId,
+            byte[] innerPayloadBytes,
+            int firstInnerPayload,
+            int maximumPacketSize,
+            boolean chacha20Poly1305) {
+        return IkeV2ProtectedPacketCrypto.encryptProtectedPayloadWithDirectionFlags(random, initiatorSpi, responderSpi, encryptionKeyMaterial, directionFlags, exchangeType, messageId, innerPayloadBytes, firstInnerPayload, maximumPacketSize, chacha20Poly1305);
     }
 
     static byte[] encryptProtectedPacket(
@@ -372,7 +432,20 @@ final class IkeV2SessionCrypto {
             boolean response,
             int expectedExchangeType,
             int expectedMessageId) {
-        return IkeV2ProtectedPacketCrypto.decryptProtectedPacket(packet, expectedInitiatorSpi, expectedResponderSpi, encryptionKeyMaterial, response, expectedExchangeType, expectedMessageId);
+        return decryptProtectedPacket(packet, expectedInitiatorSpi, expectedResponderSpi,
+                encryptionKeyMaterial, response, expectedExchangeType, expectedMessageId, false);
+    }
+
+    static DecryptedIntermediatePart decryptProtectedPacket(
+            byte[] packet,
+            byte[] expectedInitiatorSpi,
+            byte[] expectedResponderSpi,
+            byte[] encryptionKeyMaterial,
+            boolean response,
+            int expectedExchangeType,
+            int expectedMessageId,
+            boolean chacha20Poly1305) {
+        return IkeV2ProtectedPacketCrypto.decryptProtectedPacket(packet, expectedInitiatorSpi, expectedResponderSpi, encryptionKeyMaterial, response, expectedExchangeType, expectedMessageId, chacha20Poly1305);
     }
 
     static DecryptedIntermediatePart
@@ -384,7 +457,22 @@ final class IkeV2SessionCrypto {
             int expectedDirectionFlags,
             int expectedExchangeType,
             int expectedMessageId) {
-        return IkeV2ProtectedPacketCrypto.decryptProtectedPacketWithDirectionFlags(packet, expectedInitiatorSpi, expectedResponderSpi, encryptionKeyMaterial, expectedDirectionFlags, expectedExchangeType, expectedMessageId);
+        return decryptProtectedPacketWithDirectionFlags(packet, expectedInitiatorSpi,
+                expectedResponderSpi, encryptionKeyMaterial, expectedDirectionFlags,
+                expectedExchangeType, expectedMessageId, false);
+    }
+
+    static DecryptedIntermediatePart
+            decryptProtectedPacketWithDirectionFlags(
+            byte[] packet,
+            byte[] expectedInitiatorSpi,
+            byte[] expectedResponderSpi,
+            byte[] encryptionKeyMaterial,
+            int expectedDirectionFlags,
+            int expectedExchangeType,
+            int expectedMessageId,
+            boolean chacha20Poly1305) {
+        return IkeV2ProtectedPacketCrypto.decryptProtectedPacketWithDirectionFlags(packet, expectedInitiatorSpi, expectedResponderSpi, encryptionKeyMaterial, expectedDirectionFlags, expectedExchangeType, expectedMessageId, chacha20Poly1305);
     }
 
     static byte[] prf(byte[] key, byte[] data) {
@@ -507,6 +595,7 @@ final class IkeV2SessionCrypto {
         final byte[] responderSpi;
         final byte[] initiatorNonce;
         final byte[] responderNonce;
+        final boolean chacha20Poly1305;
 
         IkeSaKeys(
                 byte[] skD,
@@ -518,6 +607,22 @@ final class IkeV2SessionCrypto {
                 byte[] responderSpi,
                 byte[] initiatorNonce,
                 byte[] responderNonce) {
+            this(skD, skEi, skEr, skPi, skPr,
+                    initiatorSpi, responderSpi,
+                    initiatorNonce, responderNonce, false);
+        }
+
+        IkeSaKeys(
+                byte[] skD,
+                byte[] skEi,
+                byte[] skEr,
+                byte[] skPi,
+                byte[] skPr,
+                byte[] initiatorSpi,
+                byte[] responderSpi,
+                byte[] initiatorNonce,
+                byte[] responderNonce,
+                boolean chacha20Poly1305) {
             this.skD = Arrays.copyOf(skD, skD.length);
             this.skEi = Arrays.copyOf(skEi, skEi.length);
             this.skEr = Arrays.copyOf(skEr, skEr.length);
@@ -531,6 +636,11 @@ final class IkeV2SessionCrypto {
                     Arrays.copyOf(initiatorNonce, initiatorNonce.length);
             this.responderNonce =
                     Arrays.copyOf(responderNonce, responderNonce.length);
+            this.chacha20Poly1305 = chacha20Poly1305;
+        }
+
+        boolean isChaCha20Poly1305() {
+            return chacha20Poly1305;
         }
 
         void destroy() {

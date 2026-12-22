@@ -511,8 +511,12 @@ final class PairedWatchReconnectFlow {
 
         NrLinkBluetoothPipeBootstrap.PreludeHandoff preludeHandoff =
                 bootstrap.detach();
-        NormalLinkPipeSession.diagnosticLogger =
-                ProtocolHost::log;
+        if (DiagnosticLogPolicy.verbose()) {
+            NormalLinkPipeSession.diagnosticLogger =
+                    ProtocolHost::log;
+        } else {
+            NormalLinkPipeSession.diagnosticLogger = null;
+        }
         NormalLinkPipeSession pipe =
                 NormalLinkPipeSession.resumeFromPairingRecord(
                         new SecureRandom(),

@@ -17,6 +17,32 @@ public final class IdsBootstrapAndRouteTest {
     // --- IdsBootstrapStateTest ---
 
     @Test
+    public void deferredControlStartsOnlyAfterBothBarriers() {
+        IdsBootstrapState state = new IdsBootstrapState();
+        assertEquals(IdsBootstrapState.Action.NONE, state.beginDeferredControl());
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(false, false));
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(true, false));
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(false, true));
+        assertEquals(IdsBootstrapState.Action.START_CONTROL, state.pollDeferredControl(true, true));
+        assertEquals(IdsBootstrapState.Action.NONE, state.pollDeferredControl(true, true));
+    }
+
+
+    @Test
+    public void deferredControlGraceReleasesWithoutClassA() {
+        IdsBootstrapState state = new IdsBootstrapState();
+        assertEquals(IdsBootstrapState.Action.NONE, state.beginDeferredControl());
+        assertEquals(IdsBootstrapState.Action.NONE,
+                state.pollDeferredControl(false, false, false));
+        assertEquals(IdsBootstrapState.Action.NONE,
+                state.pollDeferredControl(true, false, false));
+        assertEquals(IdsBootstrapState.Action.START_CONTROL,
+                state.pollDeferredControl(true, false, true));
+        assertEquals(IdsBootstrapState.Action.NONE,
+                state.pollDeferredControl(true, false, true));
+    }
+
+    @Test
         public void controlClassDAndClassCAdvanceExactlyOnce() {
             IdsBootstrapState state =
                     new IdsBootstrapState();
@@ -507,6 +533,29 @@ public final class IdsBootstrapAndRouteTest {
             assertEquals(
                     900,
                     IdsIpsecServiceRoute.TRAFFIC_CLASS);
+        }
+
+    @Test
+        public void controlCanUseClassCForOlderWatchOs() {
+            IdsIpsecServiceRoute route =
+                    IdsIpsecServiceRoute.controlForClass(
+                            IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_C);
+            assertEquals(
+                    IdsIpsecServiceRoute.CONTROL_SERVICE,
+                    route.service);
+            assertEquals(
+                    IdsIpsecServiceRoute.Connector.CLOUD,
+                    route.connector);
+            assertEquals(
+                    61315,
+                    route.listenerPort);
+            assertEquals(
+                    3,
+                    route.networkRelayDataClass);
+            assertTrue(IdsIpsecServiceRoute.isControlRoute(route));
+            assertEquals(
+                    route,
+                    IdsServiceConnectorCoordinator.requireCanonicalRoute(route));
         }
 
     @Test

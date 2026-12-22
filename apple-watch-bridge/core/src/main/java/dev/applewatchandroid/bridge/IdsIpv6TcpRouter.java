@@ -312,6 +312,73 @@ final class IdsIpv6TcpRouter
         }
     }
 
+    synchronized ActiveOpen openActiveAfterHandshake(
+            OrdinaryIkeAuth.DataClass dataClass,
+            int localPort,
+            int remotePort,
+            byte[] prelude) {
+        requireUsable();
+        requireDataClass(dataClass);
+        requirePort("local", localPort);
+        requireIdsListenerPort(remotePort);
+        requireConnectionRoom();
+        ConnectionKey key =
+                new ConnectionKey(
+                        dataClass,
+                        localPort,
+                        remotePort);
+        if (byTuple.containsKey(key)) {
+            throw new IllegalStateException(
+                    "IDS TCP tuple is already active");
+        }
+        Ipv6TcpStream stream =
+                Ipv6TcpStream.active(
+                        localAddress(dataClass),
+                        remoteAddress(dataClass),
+                        localPort,
+                        remotePort,
+                        randomSequence());
+        byte[] syn = null;
+        Endpoint endpoint = null;
+        try {
+            syn =
+                    stream.startActiveOpenAfterHandshake(
+                            prelude);
+            endpoint =
+                    new Endpoint(
+                            takeConnectionId(),
+                            key,
+                            stream);
+            register(endpoint);
+            java.util.function.Consumer<String> logger = diagnosticLogger;
+            if (logger != null) {
+                logger.accept(String.format(
+                        java.util.Locale.US,
+                        "[TCP Router] openActiveAfterHandshake: dc=%s %d->%d ep=id=%d seq=%d preludeLen=%d",
+                        dataClass,
+                        localPort,
+                        remotePort,
+                        endpoint.id,
+                        stream.initialSendSequence(),
+                        prelude != null ? prelude.length : 0));
+            }
+            stream = null;
+            ActiveOpen output =
+                    new ActiveOpen(
+                            endpoint.id,
+                            dataClass,
+                            syn);
+            wipe(syn);
+            syn = null;
+            return output;
+        } finally {
+            if (stream != null) {
+                stream.close();
+            }
+            wipe(syn);
+        }
+    }
+
     synchronized InboundResult accept(
             OrdinaryIkeAuth.DataClass dataClass,
             byte[] clearIpv6Packet) {
@@ -539,6 +606,7 @@ final class IdsIpv6TcpRouter
     synchronized void observeRetransmitTimers(long nowMs) {
         if (closed) return;
         for (Endpoint endpoint : byId.values()) {
+            endpoint.stream.observeHandshakeRetransmit(nowMs);
             endpoint.retransmitTimer.observe(
                     nowMs,
                     endpoint.stream.unacknowledgedSendBytes(),
@@ -552,6 +620,59 @@ final class IdsIpv6TcpRouter
         for (Endpoint endpoint : byId.values()) {
             endpoint.retransmitTimer.reset();
         }
+    }
+
+    /** Arms the bounded handshake retransmission timers (SYN_SENT/SYN_RECEIVED). */
+    synchronized void observeHandshakeRetransmitTimers(long nowMs) {
+        if (closed) return;
+        for (Endpoint endpoint : byId.values()) {
+            endpoint.stream.observeHandshakeRetransmit(nowMs);
+        }
+    }
+
+    synchronized boolean hasHandshakeInProgress() {
+        if (closed) {
+            return false;
+        }
+        for (Endpoint endpoint : byId.values()) {
+            if (endpoint.stream.handshakeInProgress()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Retransmits handshake SYNs whose bounded RTO has expired. Separate from
+     * payload retransmission so modern watchOS setup pacing is not affected by
+     * a fresh connector and retries stay capped per stream.
+     */
+    synchronized List<PacketBatch> retransmitDueHandshake(long nowMs) {
+        if (closed) {
+            return List.of();
+        }
+        List<PacketBatch> batches = new ArrayList<>();
+        int emitted = 0;
+        for (Endpoint endpoint : byId.values()) {
+            if (emitted >= Ipv6TcpStream.MAX_RETRANSMIT_PER_PASS) {
+                break;
+            }
+            if (!endpoint.stream.handshakeInProgress()) {
+                continue;
+            }
+            List<byte[]> packets = endpoint.stream.handshakeRetransmit(nowMs);
+            try {
+                if (!packets.isEmpty()) {
+                    batches.add(new PacketBatch(
+                            endpoint.key.dataClass,
+                            List.of(packets.get(0))));
+                    emitted++;
+                }
+            } finally {
+                for (byte[] packet : packets) wipe(packet);
+            }
+        }
+        return batches;
     }
 
     /**
