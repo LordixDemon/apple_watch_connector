@@ -12,6 +12,10 @@ shared Rust crates **0.1.1**. Automated verification across 6 toolchains:
   applied to the Watch Calendar store only after an accepted reset `END`. The
   Companion Phone Services screen requests calendar access and reports the final
   Watch outcome. No Android calendar data is written or modified.
+- Advertise the iPhone Calendar counterpart (`com.apple.mobilecal`) in the AppSync
+  companion catalog for Watch Calendar (`com.apple.NanoCalendar`). watchOS
+  `appconduitd` checks that counterpart before keeping the Calendar app enabled;
+  omitting it caused Watch to remove/disable Calendar and ask for an iPhone.
 - **Apple Account, Wallet `.pkpass` & Autonomous Apple Pay / App Store Readiness (Phases A1–A5 + full refactor):**
   - Read Watch `AKDevice` + active accounts via `NSSAccountsInfo` (`com.apple.private.alloy.systemsettings` types 9/10) and fetch fresh Apple Silicon hardware `AKAnisetteData` directly from the Watch over `com.apple.private.alloy.anisette` (with optional Companion Anisette server URL fallback).
   - Implement RFC 5054 2048-bit GSA SRP-6a + HSA2 2FA (Trusted Device & SMS) sign-in with Android Keystore AES-GCM and private Desktop vaults, strict zero-secret/zero-PII hygiene, and unconditional buffer wiping.

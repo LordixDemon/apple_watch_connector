@@ -1258,6 +1258,9 @@ final class ModernIdsOutputProcessor {
                                             remoteCid, "WEATHER COUNTERPART REPLY");
                                     runner.flushPendingIdsFrames(remoteCid);
                                 }
+                            } catch (RuntimeException invalid) {
+                                log("WEATHER COUNTERPART ignored unsupported catalog request: "
+                                        + safeMessage(invalid));
                             } finally {
                                 HalTransportSession.wipe(reply);
                             }

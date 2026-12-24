@@ -789,12 +789,16 @@ final class AppSyncConduitCodec {
                 Object value = map.get(listKey);
                 if (value instanceof List<?> list) {
                     summary.append(' ').append(listKey).append("Count=").append(list.size());
+                    if ("BL".equals(listKey)) {
+                        if (list.contains("com.apple.NanoCalendar")) summary.append(" watchCalendar=true");
+                        if (list.contains("com.apple.mobilecal")) summary.append(" phoneCalendar=true");
+                    }
                 } else if (value instanceof Map<?, ?> sub) {
                     summary.append(' ').append(listKey).append("Count=").append(sub.size());
                 }
             }
             return summary.toString();
-        } catch (IllegalArgumentException malformed) {
+        } catch (RuntimeException malformed) {
             return "undecodable bytes=" + payload.length;
         } finally {
             IdsMessageProtectionIdentity.wipeValues(decoded);

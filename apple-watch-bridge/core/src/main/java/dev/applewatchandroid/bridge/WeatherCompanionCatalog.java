@@ -5,7 +5,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** Virtual Weather/Compass/Shortcuts counterparts for native companion-app availability checks. */
+/**
+ * Virtual phone counterparts for native Watch companion-app availability checks.
+ * Weather/Compass/Shortcuts keep their existing entries; Calendar is the real phone
+ * counterpart (`com.apple.mobilecal`) for the Calendar app populated by EventKitSync.
+ */
 final class WeatherCompanionCatalog {
     static final String DISABLE = "STOP_WEATHER_COMPANION";
     static final String COMMAND = "SYNC_WEATHER_COMPANION";
@@ -15,8 +19,11 @@ final class WeatherCompanionCatalog {
     static final String COMPASS_WATCH_APP = "com.apple.NanoCompass.watchkitapp";
     static final String SHORTCUTS_PHONE_APP = "com.apple.shortcuts";
     static final String SHORTCUTS_WATCH_APP = "com.apple.shortcuts.watch";
-    private static final long SEQUENCE = 3;
-    private static final List<String> PHONE_APPS = List.of(PHONE_APP, COMPASS_PHONE_APP, SHORTCUTS_PHONE_APP);
+    static final String CALENDAR_PHONE_APP = "com.apple.mobilecal";
+    static final String CALENDAR_WATCH_APP = "com.apple.NanoCalendar";
+    private static final long SEQUENCE = 4;
+    private static final List<String> PHONE_APPS = List.of(PHONE_APP, COMPASS_PHONE_APP,
+            SHORTCUTS_PHONE_APP, CALENDAR_PHONE_APP);
     private final String database;
     private long acknowledgedSequence;
 
@@ -42,9 +49,9 @@ final class WeatherCompanionCatalog {
     }
 
     Result receive(byte[] payload) {
-        if (payload == null || payload.length > 64 * 1024) {
-            throw new IllegalArgumentException("App sync message exceeds limit");
-        }
+        // Watch-originated app-list snapshots (T=31/35) share this conduit and can be
+        // larger than phone counterpart requests; they are not phone catalog queries.
+        if (payload == null || payload.length > 64 * 1024) return new Result(0, 0, null, false);
         Object decoded = AppleBinaryPropertyList.decode(payload);
         try {
             if (!(decoded instanceof Map<?, ?> message) || !(message.get("T") instanceof Long type)
@@ -73,6 +80,7 @@ final class WeatherCompanionCatalog {
                 var events = new java.util.ArrayList<Map<String, Object>>();
                 if (acknowledgedSequence < 2) events.add(Map.of("R", 0L, "B", COMPASS_PHONE_APP, "S", 2L));
                 if (acknowledgedSequence < 3) events.add(Map.of("R", 0L, "B", SHORTCUTS_PHONE_APP, "S", 3L));
+                if (acknowledgedSequence < 4) events.add(Map.of("R", 0L, "B", CALENDAR_PHONE_APP, "S", 4L));
                 // appconduitd checks DBS (startingSequenceNumber) <= lastSequenceNumber + 1.
                 long startingSequence = events.isEmpty() ? SEQUENCE + 1 : (Long) events.get(0).get("S");
                 reply = Map.of("T", 26L, "DBU", database, "DBS", startingSequence,
@@ -95,10 +103,15 @@ final class WeatherCompanionCatalog {
     private Map<String, Object> counterpart(String bundle) {
         boolean weather = PHONE_APP.equals(bundle);
         boolean compass = COMPASS_PHONE_APP.equals(bundle);
+        boolean shortcuts = SHORTCUTS_PHONE_APP.equals(bundle);
         return Map.of("CFBundleIdentifier", bundle, "DBUUID", database,
-                "sequenceNumber", weather ? 1L : compass ? 2L : 3L,
-                "counterpartIdentifiers", List.of(weather ? WATCH_APP : compass ? COMPASS_WATCH_APP : SHORTCUTS_WATCH_APP),
+                "sequenceNumber", weather ? 1L : compass ? 2L : shortcuts ? 3L : 4L,
+                "counterpartIdentifiers", List.of(weather ? WATCH_APP
+                        : compass ? COMPASS_WATCH_APP
+                        : shortcuts ? SHORTCUTS_WATCH_APP : CALENDAR_WATCH_APP),
                 "applicationType", 1L, "isDeletable", false,
-                "n", (weather ? "Weather" : compass ? "Compass" : "Shortcuts") + " (Android compatibility)");
+                "n", (weather ? "Weather"
+                        : compass ? "Compass"
+                        : shortcuts ? "Shortcuts" : "Calendar") + " (Android compatibility)");
     }
 }
