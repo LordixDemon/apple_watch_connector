@@ -63,6 +63,7 @@ final class OperationalCommandPolicy {
         if (WatchAppInstallCodec.isCommand(line)) return true;
         if (WatchWalletSyncCodec.isCommand(line)) return true;
         if (line.equals("PING_WATCH")) return true;
+        if (line.equals(EventKitSyncProbe.COMMAND)) return true;
         if (line.equals("REQUEST_REGISTRY")) return true;
         if (line.equals("REQUEST_DEVICE_ABOUT")) return true;
         if (line.equals(WifiNetworkSyncCodec.COMMAND)) return true;

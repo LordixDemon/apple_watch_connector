@@ -59,6 +59,8 @@ final class ModernIdsSessionRunner {
     BridgeCommandCodec.Request clockFaceDeltaRequest;
     BridgeCommandCodec.Request pendingSelectRequest;
     boolean clockFaceDeltaReadRequested;
+    EventKitSyncSession eventKitSync;
+    BridgeCommandCodec.Request eventKitSyncRequest;
     final BulletinTransportSession bulletinTransport = new BulletinTransportSession();
     final BulletinTransportSession bulletinSettingsTransport = new BulletinTransportSession();
     IdsDeviceInfoExchange idsDeviceInfoExchange;
@@ -144,6 +146,7 @@ final class ModernIdsSessionRunner {
             idsDeviceInfoExchange.close();
         }
         clearClockFaceDeltaOnDisconnect();
+        clearEventKitSyncOnDisconnect();
         if (activeIdsBootstrap != null) {
             activeIdsBootstrap.close();
             activeIdsBootstrap = null;
@@ -244,6 +247,7 @@ final class ModernIdsSessionRunner {
             activeIdsBridge = null;
         }
         clearClockFaceDeltaOnDisconnect();
+        clearEventKitSyncOnDisconnect();
         if (airTrafficSession != null) {
             airTrafficSession.close();
             airTrafficSession = null;
@@ -1772,6 +1776,10 @@ final class ModernIdsSessionRunner {
     void beginClockFaceDelta(BridgeCommandCodec.Request request, int remoteCid) throws Exception { appServices.beginClockFaceDelta(request, remoteCid); }
     void advanceClockFaceDelta(int remoteCid) { appServices.advanceClockFaceDelta(remoteCid); }
     void clearClockFaceDeltaOnDisconnect() { appServices.clearClockFaceDeltaOnDisconnect(); }
+    void beginEventKitSyncProbe(BridgeCommandCodec.Request request, int remoteCid) throws Exception { appServices.beginEventKitSyncProbe(request, remoteCid); }
+    void advanceEventKitSync(int remoteCid) { appServices.advanceEventKitSync(remoteCid); }
+    void clearEventKitSyncOnDisconnect() { appServices.clearEventKitSyncOnDisconnect(); }
+    void finishEventKitSyncIfTerminal() { appServices.finishEventKitSyncIfTerminal(); }
     ClockFaceSyncClient clockFaceClient() { return appServices.clockFaceClient(); }
     ClockFaceSyncReceiver clockFaceReceiver() { return appServices.clockFaceReceiver(); }
     void forwardEncryptedHealthData(IdsModernSessionCoordinator.SessionEvent event) { appServices.forwardEncryptedHealthData(event); }

@@ -166,6 +166,11 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendClockFaceDeltaRequest(payload));
     }
 
+    Output sendEventKitSyncRequest(byte[] payload) {
+        requireUsable();
+        return route(ids.sendEventKitSyncRequest(payload));
+    }
+
     Output sendApplicationDataResponse(
             String topic,
             byte[] payload,

@@ -498,6 +498,13 @@ final class IdsModernApplicationSender {
                 IdsSocketPairCodec.COMMAND_DATA, true);
     }
 
+    /** CompanionSync start/batch/end request for EventKitSync; waits for peer reply. */
+    IdsModernSessionCoordinator.Output sendEventKitSyncRequest(byte[] payload) {
+        EventKitSyncProtocol.parseRequest(payload);
+        return sendApplicationData(NativeEventKitSyncCodec.TOPIC, payload,
+                IdsSocketPairCodec.COMMAND_DATA, true);
+    }
+
     /**
      * One-way data reply correlated to the Watch message UUID.
      * Flags stay clear of {@code EXPECTS_PEER_RESPONSE}: this is the response.

@@ -51,7 +51,7 @@
 - **Android (Google Pixel — без root на встроенном Bluetooth + Wireless CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(патчсет AOSP / GrapheneOS 17 QPR2 с `HciBackendMux` + iAP2 RFCOMM SCN 19 для Pixel 6a `bluejay` и Pixel 9a `tegu` — позволяет без root и без USB-адаптера одновременно использовать Apple Watch Companion, беспроводной CarPlay и все штатные профили Bluetooth на одном встроенном контроллере)*
 - **Linux / Windows / macOS:** [Установка и сборка с чистой машины](docs/GETTING_STARTED.md#start-from-a-clean-machine)
 
-> **Статус релиза:** Активный релиз-кандидат с проверкой на реальном железе. Версии в исходниках: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. См. [матрицу поддержки платформ и версий](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) и [CHANGELOG.md](CHANGELOG.md).
+> **Статус релиза:** Активный релиз-кандидат с проверкой на реальном железе. Версии в исходниках: Bridge **0.2.432 (code 632)** · Companion **1.0.89+90** · Rust workspace **0.1.1**. См. [матрицу поддержки платформ и версий](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) и [CHANGELOG.md](CHANGELOG.md).
 
 ---
 

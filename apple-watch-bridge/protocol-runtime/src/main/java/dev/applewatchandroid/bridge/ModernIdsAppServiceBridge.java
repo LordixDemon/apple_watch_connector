@@ -136,6 +136,7 @@ final class ModernIdsAppServiceBridge {
         runner.callRelay.poll(remoteCid);
         drainPhonePingReplies(remoteCid);
         advanceClockFaceDelta(remoteCid);
+        advanceEventKitSync(remoteCid);
         drainPendingFaceSelect(remoteCid);
         if (runner.activeIdsBridge == null
                 || (session.priorityOutboundAppMessages.isEmpty() && session.outboundAppMessages.isEmpty())) {
@@ -251,6 +252,10 @@ final class ModernIdsAppServiceBridge {
                 if (msg.request != null && ClockFaceDeltaCommand.matches(msg.request.command())) {
                     if (maybeParkFaceSelect(msg.request)) continue;
                     beginClockFaceDelta(msg.request, remoteCid);
+                    continue;
+                }
+                if (msg.request != null && EventKitSyncProbe.COMMAND.equals(msg.request.command())) {
+                    beginEventKitSyncProbe(msg.request, remoteCid);
                     continue;
                 }
                 if ((NativeAutoUnlockWire.topic(msg.topic) || NativePairedUnlockAction.TOPIC.equals(msg.topic))
@@ -776,6 +781,116 @@ final class ModernIdsAppServiceBridge {
             runner.pendingSelectRequest = null;
         }
         if (runner.clockFaceDelta != null) { runner.clockFaceDelta.disconnected(); finishClockFaceDeltaIfTerminal(); }
+    }
+
+    void beginEventKitSyncProbe(BridgeCommandCodec.Request request, int remoteCid) throws Exception {
+        if (request == null || !EventKitSyncProbe.COMMAND.equals(request.command())) {
+            throw new IllegalArgumentException("Expected EventKit sync probe command");
+        }
+        if (session.activePairingSessionRecord == null || session.operationalPairingId == null
+                || runner.clockFaceObservationEpoch == null || runner.activeIdsBridge == null
+                || !runner.operationalSnapshotPublished
+                || !request.epoch().equals(runner.clockFaceObservationEpoch)) {
+            throw new IllegalStateException("EventKit sync outside active operational transport");
+        }
+        if (runner.eventKitSync != null && !runner.eventKitSync.terminal()) {
+            throw new IllegalStateException("EventKit sync is already active");
+        }
+        UUID pair = UUID.fromString(session.operationalPairingId);
+        long unixMs = System.currentTimeMillis();
+        var changes = EventKitSyncProbe.changes(pair, request.id(), unixMs);
+        String syncSession = java.time.format.DateTimeFormatter.ofPattern("'P'uuuu-MM-dd'T'HH:mm:ss.SSS", Locale.ROOT)
+                .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(unixMs));
+        EventKitSyncSession sync = new EventKitSyncSession(pair, request.epoch(), null, syncSession,
+                true, 120.0, changes, BridgeClock.elapsedRealtime());
+        runner.eventKitSync = sync;
+        runner.eventKitSyncRequest = request;
+        log("EVENTKIT SYNC begin: session=" + syncSession + " changes=" + changes.size()
+                + " reset=true; probe payload logged=false.");
+        advanceEventKitSync(remoteCid);
+    }
+
+    void advanceEventKitSync(int remoteCid) {
+        EventKitSyncSession sync = runner.eventKitSync;
+        if (sync == null) return;
+        try {
+            sync.tick(BridgeClock.elapsedRealtime());
+            if (runner.activeIdsBridge == null || session.operationalPairingId == null
+                    || !sync.pair().toString().equals(session.operationalPairingId)
+                    || !sync.epoch().equals(runner.clockFaceObservationEpoch)) {
+                sync.disconnected();
+            }
+            var stage = sync.stage();
+            if (stage == EventKitSyncSession.Stage.START_READY
+                    || stage == EventKitSyncSession.Stage.BATCH_READY
+                    || stage == EventKitSyncSession.Stage.END_READY) {
+                byte[] header = clockFaceClient().reserveHeader(System.currentTimeMillis(), false);
+                byte[] packet = null;
+                try {
+                    var identity = ClockFaceSyncHeaderCodec.decode(header);
+                    log("EVENTKIT SYNC header: stage=" + stage + " seq=" + identity.sequence()
+                            + " clocks=" + identity.clocks().size()
+                            + " selfClock=" + identity.clocks().get(identity.peer())
+                            + " watchPeerKnown=" + (sync.watchPeer() != null)
+                            + " ageMs=" + (System.currentTimeMillis()
+                            - Math.round(identity.timestamp() * 1000.0 + ClockFaceSyncHeaderCodec.APPLE_EPOCH_MS)));
+                    packet = sync.prepare(header, BridgeClock.elapsedRealtime());
+                    try (var out = runner.activeIdsBridge.sendEventKitSyncRequest(packet)) {
+                        String identifier = null;
+                        for (var event : out.idsEvents()) {
+                            if (event.type == IdsModernSessionCoordinator.EventType.DATA_SENT
+                                    && NativeEventKitSyncCodec.TOPIC.equals(event.topic)) {
+                                identifier = event.messageUuid;
+                                break;
+                            }
+                        }
+                        if (identifier == null) throw new IllegalStateException("EventKit sync has no IDS response identifier");
+                        sync.sent(UUID.fromString(identifier), BridgeClock.elapsedRealtime());
+                        if (stage == EventKitSyncSession.Stage.START_READY && runner.eventKitSyncRequest != null) {
+                            OPERATIONAL_REQUESTS.idsQueued(runner.eventKitSyncRequest, NativeEventKitSyncCodec.TOPIC,
+                                    identifier, EventKitSyncProtocol.START);
+                        }
+                        log("EVENTKIT SYNC TX: stage=" + sync.stage() + " bytes=" + packet.length
+                                + " session=" + sync.session());
+                        runner.outputProcessor.processModernIdsOutput(out, remoteCid, "EVENTKIT SYNC TX");
+                        runner.flushPendingIdsFrames(remoteCid);
+                    }
+                } finally {
+                    HalTransportSession.wipe(header);
+                    HalTransportSession.wipe(packet);
+                }
+            }
+        } catch (Exception failure) {
+            if (runner.eventKitSync != null) runner.eventKitSync.disconnected();
+            log("EVENTKIT SYNC outcome unknown: " + safeMessage(failure));
+        }
+        finishEventKitSyncIfTerminal();
+    }
+
+    void finishEventKitSyncIfTerminal() {
+        EventKitSyncSession sync = runner.eventKitSync;
+        if (sync == null || !sync.terminal()) return;
+        log("EVENTKIT SYNC result: stage=" + sync.stage() + " session=" + sync.session()
+                + (sync.stage() == EventKitSyncSession.Stage.APPLIED
+                ? "; Watch accepted reset END." : "; not applied."));
+        if (runner.eventKitSyncRequest != null) {
+            var status = sync.stage() == EventKitSyncSession.Stage.APPLIED
+                    ? BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED
+                    : sync.stage() == EventKitSyncSession.Stage.REJECTED
+                    ? BridgeCommandCodec.Stage.REJECTED : BridgeCommandCodec.Stage.UNKNOWN;
+            publishCommandStatus(new BridgeCommandCodec.Status(runner.eventKitSyncRequest.id(),
+                    runner.eventKitSyncRequest.epoch(), status));
+        }
+        sync.close();
+        runner.eventKitSync = null;
+        runner.eventKitSyncRequest = null;
+    }
+
+    void clearEventKitSyncOnDisconnect() {
+        if (runner.eventKitSync != null) {
+            runner.eventKitSync.disconnected();
+            finishEventKitSyncIfTerminal();
+        }
     }
 
     ClockFaceSyncClient clockFaceClient() {

@@ -92,6 +92,25 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
     }
   }
 
+  Future<void> _syncEventKitProbe() async {
+    if (_busy) return;
+    final bridge = context.read<WatchProvider>();
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      final result = await bridge.phoneServicesCommand('syncEventKitProbe');
+      if (result['status'] != 'QUEUED') {
+        throw PlatformException(code: 'UNAVAILABLE');
+      }
+    } on PlatformException {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   String? _status(AppLocalizations s, Map<String, dynamic> status) =>
       switch (status['featureStatus']) {
         'SYNCING' => s.phoneSyncRunning,
@@ -221,6 +240,17 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
                   'syncContacts',
                   'requestContactsPermission',
                   _contacts,
+                ),
+                IosListSection(
+                  children: [
+                    IosListTile(
+                      title: '${s.calendar} · ${s.phoneSyncNow}',
+                      showChevron: false,
+                      isAccentAction: true,
+                      enabled: !_busy,
+                      onTap: _syncEventKitProbe,
+                    ),
+                  ],
                 ),
                 syncSection(
                   s.phoneCallHistory,

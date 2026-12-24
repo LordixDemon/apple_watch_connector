@@ -51,7 +51,7 @@
 - **Android (Google Pixel — No-Root Built-in Bluetooth + Wireless CarPlay):** [pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt) *(rootless AOSP / GrapheneOS 17 QPR2 patchset with `HciBackendMux` + iAP2 RFCOMM SCN 19 for Pixel 6a `bluejay` & Pixel 9a `tegu` — runs Apple Watch Companion, Wireless CarPlay, and all stock Android Bluetooth profiles simultaneously on the single built-in BT controller with no root and no USB dongle)*
 - **Linux / Windows / macOS:** [Clean-machine setup & build guide](docs/GETTING_STARTED.md#start-from-a-clean-machine)
 
-> **Release status:** Active hardware-verified release candidate. Source versions: Bridge **0.2.431 (code 631)** · Companion **1.0.88+89** · Rust workspace **0.1.1**. See the [platform support matrix and tested versions](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) and [Changelog](CHANGELOG.md).
+> **Release status:** Active hardware-verified release candidate. Source versions: Bridge **0.2.432 (code 632)** · Companion **1.0.89+90** · Rust workspace **0.1.1**. See the [platform support matrix and tested versions](docs/BUILD_AND_RELEASE.md#candidate-versions-and-support) and [Changelog](CHANGELOG.md).
 
 ---
 

@@ -158,6 +158,7 @@ final class WatchFeatures {
     'getContactsStatus' ||
     'setContactsEnabled' ||
     'syncContacts' ||
+    'syncEventKitProbe' ||
     'requestContactsPermission' ||
     'getCallHistoryStatus' ||
     'setCallHistoryEnabled' ||

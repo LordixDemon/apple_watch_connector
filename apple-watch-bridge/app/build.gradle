@@ -20,8 +20,8 @@ android {
         applicationId "dev.applewatchandroid.bridge"
         minSdk 33
         targetSdk 37
-        versionCode 631
-        versionName "0.2.431"
+        versionCode 632
+        versionName "0.2.432"
 
         testInstrumentationRunner "dev.applewatchandroid.bridge.HealthDefaultsInstrumentation"
     }

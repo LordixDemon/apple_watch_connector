@@ -14,7 +14,7 @@ internal object CompanionBridgeContract {
         "pingWatch", "setActiveFace", "duplicateNativeFace", "removeNativeFace",
         "reorderNativeFaces", "updateNativeFace", "addNativeFace", "exportNativeFace",
         "beginNativeFaceImport", "appendNativeFaceImport", "finishNativeFaceImport", "cancelNativeFaceImport", "sendNotification",
-        "refreshWatchState", "refreshFaceCollection", "pullHealth", "backfillHealthHistory", "setHealthConnectExport", "retryHealthConnectExport", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing",
+        "refreshWatchState", "refreshFaceCollection", "syncEventKitProbe", "pullHealth", "backfillHealthHistory", "setHealthConnectExport", "retryHealthConnectExport", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing",
         "setNotificationRelay", "listNotificationApps", "getNotificationAppIcons", "notificationDiagnostics", "retryPendingNotifications",
         "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
         "getCallsStatus", "setCallsEnabled", "getContactsStatus", "setContactsEnabled", "syncContacts",
