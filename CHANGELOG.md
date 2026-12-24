@@ -7,6 +7,11 @@ shared Rust crates **0.1.1**. Automated verification across 6 toolchains:
 **3,479 tests passing** (`2,470` Java Bridge, `30` Android Kotlin, `186` Desktop Rust,
 `784` Flutter, `9` Linux Desktop Protocol). Licensed under **PolyForm Noncommercial License 1.0.0**.
 
+- Add read-only Android `CalendarContract` reset sync through native EventKitSync:
+  visible calendars and upcoming events are exported into bounded ICS changes and
+  applied to the Watch Calendar store only after an accepted reset `END`. The
+  Companion Phone Services screen requests calendar access and reports the final
+  Watch outcome. No Android calendar data is written or modified.
 - **Apple Account, Wallet `.pkpass` & Autonomous Apple Pay / App Store Readiness (Phases A1–A5 + full refactor):**
   - Read Watch `AKDevice` + active accounts via `NSSAccountsInfo` (`com.apple.private.alloy.systemsettings` types 9/10) and fetch fresh Apple Silicon hardware `AKAnisetteData` directly from the Watch over `com.apple.private.alloy.anisette` (with optional Companion Anisette server URL fallback).
   - Implement RFC 5054 2048-bit GSA SRP-6a + HSA2 2FA (Trusted Device & SMS) sign-in with Android Keystore AES-GCM and private Desktop vaults, strict zero-secret/zero-PII hygiene, and unconditional buffer wiping.

@@ -62,6 +62,8 @@ public final class BridgePermissionActivity extends Activity {
                 ? new String[]{Manifest.permission.READ_CALL_LOG}
                 : "contacts".equals(getIntent().getStringExtra("scope"))
                 ? new String[]{Manifest.permission.READ_CONTACTS}
+                : "calendar".equals(getIntent().getStringExtra("scope"))
+                ? new String[]{Manifest.permission.READ_CALENDAR}
                 : "flash".equals(getIntent().getStringExtra("scope"))
                 ? new String[]{Manifest.permission.CAMERA}
                 : new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN,
@@ -92,6 +94,7 @@ public final class BridgePermissionActivity extends Activity {
             OperationalWatchService.refreshSms();
             OperationalWatchService.refreshCallHistory();
             OperationalWatchService.refreshContacts();
+            OperationalWatchService.refreshCalendar();
             BridgeIpcDispatcher.getInstance().refreshPhoneFindState();
             finish();
         }

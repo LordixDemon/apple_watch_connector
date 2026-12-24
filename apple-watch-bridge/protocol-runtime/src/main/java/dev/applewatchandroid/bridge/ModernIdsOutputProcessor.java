@@ -123,7 +123,6 @@ final class ModernIdsOutputProcessor {
                                 + " bytes=" + eventKitPayload.length
                                 + " active=" + (runner.eventKitSync != null));
                         if (event.peerResponseIdentifier != null && runner.eventKitSync != null) {
-                            var previous = runner.eventKitSync.stage();
                             boolean matched;
                             try {
                                 matched = runner.eventKitSync.response(event.topic, event.flags,
@@ -134,10 +133,6 @@ final class ModernIdsOutputProcessor {
                                 matched = false;
                             }
                             if (matched) {
-                                if (previous == EventKitSyncSession.Stage.START_WAIT) {
-                                    OPERATIONAL_REQUESTS.appResponse(event.topic, event.peerResponseIdentifier,
-                                            EventKitSyncProtocol.START, true, BridgeClock.elapsedRealtime());
-                                }
                                 log("EVENTKIT SYNC RESPONSE: stage=" + runner.eventKitSync.stage()
                                         + " bytes=" + eventKitPayload.length);
                                 runner.appServices.finishEventKitSyncIfTerminal();

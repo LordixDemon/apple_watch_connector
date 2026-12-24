@@ -340,6 +340,11 @@ final class OperationalRequestTracker {
         Entry entry = entries.get(request.id());
         if (entry != null && entry.pending()) emit(entry, entry.stage == HAL_ACCEPTED ? FAILED : UNKNOWN);
     }
+    /** Marks a long multi-frame operation terminal before publishing its final status. */
+    synchronized void complete(UUID requestId, UUID requestEpoch, BridgeCommandCodec.Stage stage) {
+        Entry entry = entries.get(requestId);
+        if (entry != null && entry.epoch.equals(requestEpoch) && stage != null) entry.stage = stage;
+    }
     synchronized void expire(long now) {
         for (Entry entry : entries.values()) {
             if (entry.pending() && now >= entry.deadlineMs) {

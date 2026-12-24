@@ -22,6 +22,7 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
   final _number = TextEditingController();
   Map<String, dynamic> _calls = const {};
   Map<String, dynamic> _contacts = const {};
+  Map<String, dynamic> _calendar = const {};
   Map<String, dynamic> _history = const {};
   Map<String, dynamic> _sms = const {};
   bool _busy = false;
@@ -68,6 +69,7 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
       final values = await Future.wait([
         bridge.phoneServicesCommand('getCallsStatus'),
         bridge.phoneServicesCommand('getContactsStatus'),
+        bridge.phoneServicesCommand('getCalendarStatus'),
         bridge.phoneServicesCommand('getCallHistoryStatus'),
         bridge.phoneServicesCommand('getSmsStatus'),
       ]);
@@ -78,8 +80,9 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
       setState(() {
         _calls = values[0];
         _contacts = values[1];
-        _history = values[2];
-        _sms = values[3];
+        _calendar = values[2];
+        _history = values[3];
+        _sms = values[4];
         if (!_numberEdited) {
           final saved = _sms['receivingNumber'] as String? ?? '';
           if (_number.text != saved) _number.text = saved;
@@ -92,7 +95,7 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
     }
   }
 
-  Future<void> _syncEventKitProbe() async {
+  Future<void> _syncCalendar() async {
     if (_busy) return;
     final bridge = context.read<WatchProvider>();
     setState(() {
@@ -100,9 +103,17 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
       _failed = false;
     });
     try {
-      final result = await bridge.phoneServicesCommand('syncEventKitProbe');
-      if (result['status'] != 'QUEUED') {
+      final result = await bridge.phoneServicesCommand('syncCalendar');
+      if (result['status'] != 'OK') {
         throw PlatformException(code: 'UNAVAILABLE');
+      }
+      for (var attempt = 0; attempt < 30; attempt++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        if (!mounted) return;
+        final status = await bridge.phoneServicesCommand('getCalendarStatus');
+        if (!mounted) return;
+        setState(() => _calendar = status);
+        if (status['featureStatus'] != 'SYNCING') break;
       }
     } on PlatformException {
       if (mounted) setState(() => _failed = true);
@@ -242,14 +253,22 @@ class _PhoneServicesScreenState extends State<PhoneServicesScreen>
                   _contacts,
                 ),
                 IosListSection(
+                  footer: _status(s, _calendar),
                   children: [
-                    IosListTile(
-                      title: '${s.calendar} · ${s.phoneSyncNow}',
-                      showChevron: false,
-                      isAccentAction: true,
-                      enabled: !_busy,
-                      onTap: _syncEventKitProbe,
-                    ),
+                    if (_calendar['featureStatus'] == 'PERMISSION_REQUIRED')
+                      _action(
+                        '${s.calendar} · ${s.phoneGrantPermission}',
+                        'requestCalendarPermission',
+                      )
+                    else
+                      IosListTile(
+                        title: '${s.calendar} · ${s.phoneSyncNow}',
+                        showChevron: false,
+                        isAccentAction: true,
+                        enabled: !_busy &&
+                            _calendar['featureStatus'] != 'WAITING_FOR_WATCH',
+                        onTap: _syncCalendar,
+                      ),
                   ],
                 ),
                 syncSection(

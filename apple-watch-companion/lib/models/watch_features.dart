@@ -159,6 +159,9 @@ final class WatchFeatures {
     'setContactsEnabled' ||
     'syncContacts' ||
     'syncEventKitProbe' ||
+    'getCalendarStatus' ||
+    'syncCalendar' ||
+    'requestCalendarPermission' ||
     'requestContactsPermission' ||
     'getCallHistoryStatus' ||
     'setCallHistoryEnabled' ||

@@ -340,6 +340,21 @@ public final class OperationalPolicyAndTrackerTest {
     }
 
     @Test
+    public void completeMarksMultiFrameRequestTerminalWithoutExtraReceipt() {
+        UUID epoch = tracker.newEpoch();
+        var request = request(epoch, 60_000);
+        assertTrue(tracker.accept(request, 0, () -> true));
+        tracker.idsQueued(request, NativeEventKitSyncCodec.TOPIC, "eventkit-message", EventKitSyncProtocol.START);
+        tracker.appAck(NativeEventKitSyncCodec.TOPIC, "eventkit-message", 1);
+        int count = receipts.size();
+        tracker.complete(request.id(), epoch, BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED);
+        assertEquals(count, receipts.size());
+        tracker.expire(60_001);
+        assertEquals(count, receipts.size());
+        assertFalse(tracker.canSend(request, 60_001));
+    }
+
+    @Test
     public void duplicateIdsDoNotEnqueueOrResendIncludingAfterAck() {
         var request = request(tracker.newEpoch(), 60_000);
         AtomicInteger offers = new AtomicInteger();

@@ -84,6 +84,7 @@ public final class OperationalWatchService extends Service implements Operationa
     private AndroidSmsSender smsSender;
     private AndroidCallHistorySync callHistory;
     private AndroidContactsSync contacts;
+    private AndroidCalendarSync calendar;
 
     private volatile String sessionPairing;
     private volatile String sessionProductType;
@@ -237,6 +238,7 @@ public final class OperationalWatchService extends Service implements Operationa
         if (stopping || !connected || epoch == null) return;
         contacts.refresh();
         callHistory.refresh();
+        calendar.refresh(false);
         sms.refresh();
         if (reconnectGate.due("device-about", sessionPairing, android.os.SystemClock.elapsedRealtime(),
                 ReconnectSyncGate.DEVICE_ABOUT_INTERVAL_MS)) {
@@ -252,6 +254,19 @@ public final class OperationalWatchService extends Service implements Operationa
     static void refreshCallHistory() {
         OperationalWatchService service = active;
         if (service != null && !service.stopping) service.main.post(service.callHistory::refresh);
+    }
+
+    static void refreshCalendar() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping) service.main.post(() -> service.calendar.refresh(false));
+    }
+
+    static void syncCalendar() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping) {
+            AndroidCalendarSync.markSyncing(service);
+            service.main.post(() -> service.calendar.refresh(true));
+        }
     }
 
     static void refreshSms() {
@@ -1001,6 +1016,7 @@ public final class OperationalWatchService extends Service implements Operationa
         smsSender = new AndroidSmsSender(this);
         callHistory = new AndroidCallHistorySync(this);
         contacts = new AndroidContactsSync(this);
+        calendar = new AndroidCalendarSync(this);
         clocks = new OperationalClockSync(this);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,
@@ -2020,6 +2036,7 @@ public final class OperationalWatchService extends Service implements Operationa
         smsSender.close();
         callHistory.close();
         contacts.close();
+        calendar.close();
         clocks.close();
         if (phone != null) phone.close();
         sessionExecutor.shutdown();

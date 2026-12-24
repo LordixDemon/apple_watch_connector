@@ -10,7 +10,7 @@ import java.util.UUID;
 /**
  * Diagnostic full-sync trigger used to validate the EventKitSync transport against a live Watch.
  * It creates one deterministic local source, one blue default calendar and one upcoming probe
- * event. The real Android CalendarContract source will replace this payload builder.
+ * event. Real Android calendar data uses {@link EventKitCalendarCommand} instead.
  */
 final class EventKitSyncProbe {
     static final String COMMAND = "EVENTKIT_SYNC_PROBE";

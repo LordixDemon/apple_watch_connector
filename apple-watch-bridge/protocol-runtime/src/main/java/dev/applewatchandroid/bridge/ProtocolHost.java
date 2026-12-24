@@ -304,6 +304,10 @@ class ProtocolHost {
                 topic = NativeEventKitSyncCodec.TOPIC;
                 type = EventKitSyncProtocol.START;
                 payload = new byte[0]; // Probe changes/session header are generated on the HAL send thread.
+            } else if (command.startsWith(EventKitCalendarCommand.PREFIX)) {
+                topic = NativeEventKitSyncCodec.TOPIC;
+                type = EventKitSyncProtocol.START;
+                payload = new byte[0]; // Calendar changes/session header are generated on the HAL send thread.
             } else if (command.equals(WifiNetworkSyncCodec.COMMAND)) {
                 topic = WifiNetworkSyncCodec.TOPIC;
                 type = -1;
@@ -449,6 +453,7 @@ class ProtocolHost {
                     || WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL.equals(command)
                     || command.equals(WifiNetworkSyncCodec.COMMAND)
                     || command.equals(EventKitSyncProbe.COMMAND)
+                    || command.startsWith(EventKitCalendarCommand.PREFIX)
                     || ClockFaceDeltaCommand.matches(command), request);
             OutboundAppMessage outgoing = message;
             boolean accepted = OPERATIONAL_REQUESTS.accept(request, BridgeClock.elapsedRealtime(),
