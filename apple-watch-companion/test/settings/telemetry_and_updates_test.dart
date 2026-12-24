@@ -18,6 +18,7 @@ import 'package:apple_watch_companion/services/bridge_observation.dart';
 import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/widgets/ios_nav_bar.dart';
+import 'package:apple_watch_companion/widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'package:apple_watch_companion/widgets/watch_telemetry_panel.dart';
 import '../support/channel_mocks.dart';
 import '../support/fake_bridge_transport.dart';
@@ -942,6 +943,101 @@ void main() {
 
         await tester.tap(find.text('Agree'));
         await tester.pumpAndSettle();
+        expect(
+          transport.calls.any(
+            (c) =>
+                c.method == 'acceptSoftwareUpdateTerms' &&
+                c.arguments?['build'] == '24R365',
+          ),
+          isTrue,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'SoftwareUpdateScreen terms actions clear the floating tab bar and remain tappable',
+      tags: ['widget'],
+      (tester) async {
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async {
+            if (method == 'readSoftwareUpdateTerms') {
+              return {
+                'status': 'OK',
+                'termsUtf8': Uint8List.fromList(
+                  utf8.encode('Apple Watch Software License Agreement'),
+                ),
+              };
+            }
+            return {'status': 'QUEUED'};
+          },
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'AVAILABLE'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+            'termsAccepted': false,
+            'termsAvailable': true,
+          }),
+        );
+
+        var tabBarTaps = 0;
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: CupertinoApp(
+              builder: (context, child) => Stack(
+                children: [
+                  Positioned.fill(
+                    child: LiquidGlassChromeScope(
+                      bottomClearance: 106,
+                      child: child!,
+                    ),
+                  ),
+                  Positioned(
+                    left: 20,
+                    right: 20,
+                    bottom: 14,
+                    height: 62,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => tabBarTaps++,
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ],
+              ),
+              home: const SoftwareUpdateScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Read Terms and Conditions'));
+        await tester.pumpAndSettle();
+
+        final agree = find.text('Agree');
+        expect(agree, findsOneWidget);
+        final agreeRect = tester.getRect(agree);
+        expect(
+          agreeRect.bottom,
+          lessThanOrEqualTo(600 - 14 - 62),
+          reason: 'Terms actions must sit above the floating tab bar',
+        );
+        await tester.tap(agree);
+        await tester.pumpAndSettle();
+        expect(tabBarTaps, 0);
         expect(
           transport.calls.any(
             (c) =>
