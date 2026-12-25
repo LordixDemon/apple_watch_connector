@@ -3771,4 +3771,121 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get watchAppsRefreshButton => '새로 고침';
+
+  @override
+  String watchStorageUsedOfCapacity(String used, String capacity) {
+    return '$capacity 중 $used 사용됨';
+  }
+
+  @override
+  String get watchStorageCalculatingBanner => 'Apple Watch 저장 공간 계산 중…';
+
+  @override
+  String get watchStorageOfflineBanner =>
+      '마지막으로 저장된 저장 공간 정보를 표시하고 있습니다. 새로 고치거나 캐시를 비우려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchStorageConnectToLoad =>
+      '저장 공간 세부 정보를 보려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchStorageAppsSection => '앱';
+
+  @override
+  String get watchStorageEmptyApps => 'Apple Watch에서 앱별 저장 공간 정보를 보고하지 않았습니다.';
+
+  @override
+  String get watchStorageAppBreakdownSection => '저장 공간 사용량';
+
+  @override
+  String get watchStorageAppSize => '앱 크기';
+
+  @override
+  String get watchStorageDocsAndData => '문서 및 데이터';
+
+  @override
+  String get watchStoragePurgeableCache => '정리 가능한 캐시';
+
+  @override
+  String get watchStorageVendorLabel => '개발자';
+
+  @override
+  String get watchStoragePurgeButton => '캐시 비우기';
+
+  @override
+  String watchStoragePurgeConfirmTitle(String appName) {
+    return '“$appName” 캐시를 비우시겠습니까?';
+  }
+
+  @override
+  String watchStoragePurgeConfirmMessage(String appName) {
+    return 'Apple Watch에 “$appName”의 임시 캐시 파일을 지우도록 요청합니다. 앱과 계정 데이터는 그대로 유지됩니다.';
+  }
+
+  @override
+  String get watchStoragePurgeConfirmAction => '캐시 비우기';
+
+  @override
+  String get watchStorageOfflineCannotPurge =>
+      '캐시 데이터를 비우려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchStoragePurgeNotSupported =>
+      '이 앱은 watchOS에서 수동 캐시 비우기를 지원하지 않습니다.';
+
+  @override
+  String get watchStorageStatusQueued => 'Apple Watch로 요청을 보냈습니다…';
+
+  @override
+  String get watchStorageStatusConfirmed => 'Apple Watch에서 저장 공간 정보를 업데이트했습니다.';
+
+  @override
+  String get watchStorageStatusPurgeConfirmed =>
+      'Apple Watch에서 캐시 비우기가 확인되었습니다.';
+
+  @override
+  String get watchStorageStatusRejected =>
+      '요청이 거부되었습니다. 저장 공간 정보를 새로 고친 후 다시 시도하세요.';
+
+  @override
+  String get watchStorageStatusFailed => 'Apple Watch에서 저장 공간 요청을 완료할 수 없었습니다.';
+
+  @override
+  String get watchStorageStatusUnavailable =>
+      'Apple Watch를 사용할 수 없습니다. 연결을 확인한 후 다시 시도하세요.';
+
+  @override
+  String watchStoragePurgeErrorBanner(String appName, String code) {
+    return '$appName의 캐시를 비울 수 없습니다(오류 $code).';
+  }
+
+  @override
+  String get watchStorageCategoryApps => '앱';
+
+  @override
+  String get watchStorageCategoryPhotos => '사진';
+
+  @override
+  String get watchStorageCategoryMedia => '미디어';
+
+  @override
+  String get watchStorageCategoryMessages => '메시지';
+
+  @override
+  String get watchStorageCategoryBooks => '도서';
+
+  @override
+  String get watchStorageCategoryMail => 'Mail';
+
+  @override
+  String get watchStorageCategoryCloud => 'iCloud';
+
+  @override
+  String get watchStorageCategorySystem => 'watchOS';
+
+  @override
+  String get watchStorageCategoryOther => '기타';
+
+  @override
+  String get watchStorageCategoryUsed => '사용됨';
 }

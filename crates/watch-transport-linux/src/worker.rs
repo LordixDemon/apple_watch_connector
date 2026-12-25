@@ -1,5 +1,5 @@
 //! Bounded event input and deterministic child-process cleanup.
-use crate::state::{State, WATCH_APPS_MAX_JSON_BYTES};
+use crate::state::{State, WATCH_APPS_MAX_JSON_BYTES, WATCH_STORAGE_MAX_JSON_BYTES};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -43,6 +43,7 @@ pub(crate) fn read_events(
             return;
         }
         let prev_apps_seq = state.watch_apps_seq;
+        let prev_storage_seq = state.watch_storage_seq;
         match line {
             Ok(line) => state.observe(line.trim_end()),
             Err(reason) => state.fail(reason),
@@ -58,18 +59,58 @@ pub(crate) fn read_events(
         {
             persist_watch_apps_catalog(&state_dir, snapshot, state.watch_apps_seq);
         }
+        if state.epoch == epoch
+            && state.watch_storage_seq != prev_storage_seq
+            && !state_dir.as_os_str().is_empty()
+            && let Some(snapshot) = state.watch_storage.as_ref()
+            && state.pair_id.as_deref() == snapshot.get("pair").and_then(serde_json::Value::as_str)
+        {
+            persist_watch_storage_usage(&state_dir, snapshot, state.watch_storage_seq);
+        }
     }
 }
 
 fn persist_watch_apps_catalog(state_dir: &Path, snapshot: &serde_json::Value, seq: u64) {
+    persist_atomic_json(
+        state_dir,
+        "apps",
+        "catalog.json",
+        ".catalog",
+        snapshot,
+        seq,
+        WATCH_APPS_MAX_JSON_BYTES,
+    );
+}
+
+fn persist_watch_storage_usage(state_dir: &Path, snapshot: &serde_json::Value, seq: u64) {
+    persist_atomic_json(
+        state_dir,
+        "storage",
+        "usage.json",
+        ".usage",
+        snapshot,
+        seq,
+        WATCH_STORAGE_MAX_JSON_BYTES,
+    );
+}
+
+fn persist_atomic_json(
+    state_dir: &Path,
+    subdir: &str,
+    filename: &str,
+    temp_prefix: &str,
+    snapshot: &serde_json::Value,
+    seq: u64,
+    max_bytes: usize,
+) {
     let Ok(bytes) = serde_json::to_vec(snapshot) else {
         return;
     };
-    if bytes.is_empty() || bytes.len() > WATCH_APPS_MAX_JSON_BYTES {
+    if bytes.is_empty() || bytes.len() > max_bytes {
         return;
     }
-    let apps_dir = state_dir.join("apps");
-    if let Ok(meta) = std::fs::symlink_metadata(&apps_dir)
+    let dir = state_dir.join(subdir);
+    if let Ok(meta) = std::fs::symlink_metadata(&dir)
         && (meta.file_type().is_symlink() || !meta.is_dir())
     {
         return;
@@ -81,10 +122,10 @@ fn persist_watch_apps_catalog(state_dir: &Path, snapshot: &serde_json::Value, se
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    if builder.create(&apps_dir).is_err() {
+    if builder.create(&dir).is_err() {
         return;
     }
-    if !std::fs::symlink_metadata(&apps_dir)
+    if !std::fs::symlink_metadata(&dir)
         .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
     {
         return;
@@ -92,9 +133,9 @@ fn persist_watch_apps_catalog(state_dir: &Path, snapshot: &serde_json::Value, se
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&apps_dir, std::fs::Permissions::from_mode(0o700));
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
-    let target = apps_dir.join("catalog.json");
+    let target = dir.join(filename);
     if let Ok(meta) = std::fs::symlink_metadata(&target)
         && meta.file_type().is_symlink()
     {
@@ -104,7 +145,7 @@ fn persist_watch_apps_catalog(state_dir: &Path, snapshot: &serde_json::Value, se
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let temporary = apps_dir.join(format!(".catalog-{}-{seq}-{nonce}.tmp", std::process::id()));
+    let temporary = dir.join(format!("{temp_prefix}-{}-{seq}-{nonce}.tmp", std::process::id()));
     let write_result = (|| -> io::Result<()> {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -120,7 +161,7 @@ fn persist_watch_apps_catalog(state_dir: &Path, snapshot: &serde_json::Value, se
         std::fs::rename(&temporary, &target)?;
         #[cfg(unix)]
         {
-            if let Ok(dir_file) = std::fs::File::open(&apps_dir) {
+            if let Ok(dir_file) = std::fs::File::open(&dir) {
                 let _ = dir_file.sync_all();
             }
         }
@@ -418,6 +459,87 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let file_mode = std::fs::metadata(&catalog_path).unwrap().permissions().mode() & 0o777;
             let dir_mode = std::fs::metadata(dir.join("apps")).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_storage_event_persists_usage_atomically_for_matching_epoch_only() {
+        let pair = "11111111-1111-4111-8111-111111111111";
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        let dir = std::env::temp_dir().join(format!(
+            "watch-worker-storage-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let payload = serde_json::json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": 2,
+            "observedAt": 1_766_690_000_000i64,
+            "capacityBytes": 34_359_738_368i64,
+            "usedBytes": 12_884_901_888i64,
+            "availableBytes": 21_474_836_480i64,
+            "trusted": true,
+            "partiallyCharged": false,
+            "categories": [{
+                "id": "CAT_APPS",
+                "name": "Apps",
+                "fixedBytes": 1_000_000i64,
+                "docsAndDataBytes": 500_000i64,
+                "purgeableBytes": 100_000i64
+            }],
+            "apps": [{
+                "bundleId": "com.apple.NanoMusic",
+                "name": "Music",
+                "fixedBytes": 5_242_880i64,
+                "docsAndDataBytes": 104_857_600i64,
+                "purgeableBytes": 52_428_800i64,
+                "supportsManualPurge": true,
+                "canPurge": true
+            }]
+        });
+        let line = format!("DESKTOP_STORAGE_V1:{payload}\n");
+
+        let state = Arc::new(Mutex::new(State {
+            epoch: 6,
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch.into()),
+            ..State::default()
+        }));
+
+        // Stale worker epoch must NOT persist storage/usage.json.
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 5, dir.clone());
+        assert!(!dir.join("storage/usage.json").exists());
+
+        // Matching worker epoch persists storage/usage.json with 0600/0700 permissions on Unix.
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 6, dir.clone());
+        let usage_path = dir.join("storage/usage.json");
+        assert!(usage_path.is_file());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&usage_path).unwrap()).unwrap();
+        assert_eq!(saved["pair"], pair);
+        assert_eq!(saved["revision"], 2);
+        assert_eq!(saved["apps"][0]["bundleId"], "com.apple.NanoMusic");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&usage_path).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(dir.join("storage")).unwrap().permissions().mode() & 0o777;
             assert_eq!(file_mode, 0o600);
             assert_eq!(dir_mode, 0o700);
         }

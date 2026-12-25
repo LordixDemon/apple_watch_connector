@@ -127,6 +127,18 @@ final class OperationalRequestTracker {
             emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
         }
     }
+    synchronized void completeNssStorageRequest(UUID requestId, boolean success, long now) {
+        expire(now);
+        if (requestId == null) return;
+        Entry entry = entries.get(requestId);
+        if (entry != null && entry.epoch.equals(epoch)
+                && NanoSystemSettingsDiagnostics.TOPIC.equals(entry.topic)
+                && (entry.responseType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
+                        || entry.responseType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE)
+                && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
+            emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
+        }
+    }
     synchronized boolean expectsResponse(String topic, String responseId, int responseType, long now) {
         expire(now);
         Entry entry = matching(topic, responseId);

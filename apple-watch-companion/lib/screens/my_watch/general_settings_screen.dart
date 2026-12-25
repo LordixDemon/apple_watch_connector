@@ -127,7 +127,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
                     );
                   },
                 ),
-              if (telemetryAvailable || !features.known)
+              if (telemetryAvailable || features.appStorage || !features.known)
                 IosListTile(
                   title: s.storage,
                   onTap: () {

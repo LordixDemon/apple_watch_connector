@@ -132,6 +132,7 @@ class MyWatchSettingsGroups extends StatelessWidget {
         // Orientation, Updates, Storage)
         if (connection.features.watchSettings ||
             connection.features.telemetry ||
+            connection.features.appStorage ||
             connection.features.softwareUpdates)
           IosListSection(
             margin: const EdgeInsets.fromLTRB(
@@ -200,7 +201,8 @@ class MyWatchSettingsGroups extends StatelessWidget {
                       : null,
                   onTap: () => onPushScreen(const SoftwareUpdateScreen()),
                 ),
-              if (connection.features.telemetry)
+              if (connection.features.telemetry ||
+                  connection.features.appStorage)
                 IosListTile(
                   icon: CupertinoIcons.tray_full_fill,
                   iconBackgroundColor: IosColors.systemTeal,
@@ -343,6 +345,7 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
         ),
       if (connection.features.watchSettings ||
           connection.features.telemetry ||
+          connection.features.appStorage ||
           connection.features.softwareUpdates) ...[
         (
           title: s.general,
@@ -445,10 +448,12 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           color: IosColors.systemIndigo,
           onTap: () => onPushScreen(const SoftwareUpdateScreen()),
         ),
-      if (connection.features.telemetry)
+      if (connection.features.telemetry || connection.features.appStorage)
         (
           title: s.storage,
-          keywords: 'storage capacity memory songs photos хранилище память',
+          keywords:
+              'storage capacity memory songs photos apps cache purge '
+              'хранилище память кэш приложения 저장 공간 캐시 储存空间 缓存',
           icon: CupertinoIcons.tray_full_fill,
           color: IosColors.systemTeal,
           onTap: () => onPushScreen(const StorageScreen()),

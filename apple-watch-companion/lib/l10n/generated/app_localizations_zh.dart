@@ -3695,4 +3695,115 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get watchAppsRefreshButton => '刷新';
+
+  @override
+  String watchStorageUsedOfCapacity(String used, String capacity) {
+    return '已使用 $used / $capacity';
+  }
+
+  @override
+  String get watchStorageCalculatingBanner => '正在计算 Apple Watch 储存空间…';
+
+  @override
+  String get watchStorageOfflineBanner =>
+      '当前显示上次保存的储存空间数据。连接 Apple Watch 后可刷新或清理缓存。';
+
+  @override
+  String get watchStorageConnectToLoad => '连接 Apple Watch 以查看储存空间详情。';
+
+  @override
+  String get watchStorageAppsSection => 'App';
+
+  @override
+  String get watchStorageEmptyApps => 'Apple Watch 未报告各 App 的储存空间占用。';
+
+  @override
+  String get watchStorageAppBreakdownSection => '储存空间占用';
+
+  @override
+  String get watchStorageAppSize => 'App 大小';
+
+  @override
+  String get watchStorageDocsAndData => '文稿与数据';
+
+  @override
+  String get watchStoragePurgeableCache => '可清理缓存';
+
+  @override
+  String get watchStorageVendorLabel => '开发者';
+
+  @override
+  String get watchStoragePurgeButton => '清理缓存';
+
+  @override
+  String watchStoragePurgeConfirmTitle(String appName) {
+    return '清理“$appName”的缓存？';
+  }
+
+  @override
+  String watchStoragePurgeConfirmMessage(String appName) {
+    return '这将请求 Apple Watch 清除“$appName”的临时缓存文件。App 本身和您的账户数据将会保留。';
+  }
+
+  @override
+  String get watchStoragePurgeConfirmAction => '清理缓存';
+
+  @override
+  String get watchStorageOfflineCannotPurge => '连接 Apple Watch 后即可清理缓存数据。';
+
+  @override
+  String get watchStoragePurgeNotSupported => '此 App 在 watchOS 上不支持手动清理缓存。';
+
+  @override
+  String get watchStorageStatusQueued => '请求已发送至 Apple Watch…';
+
+  @override
+  String get watchStorageStatusConfirmed => '已从 Apple Watch 更新储存空间数据。';
+
+  @override
+  String get watchStorageStatusPurgeConfirmed => 'Apple Watch 已确认缓存清理。';
+
+  @override
+  String get watchStorageStatusRejected => '请求已被拒绝。请刷新储存空间数据后重试。';
+
+  @override
+  String get watchStorageStatusFailed => 'Apple Watch 无法完成储存空间请求。';
+
+  @override
+  String get watchStorageStatusUnavailable => 'Apple Watch 不可用。请检查连接后重试。';
+
+  @override
+  String watchStoragePurgeErrorBanner(String appName, String code) {
+    return '无法清理 $appName 的缓存（错误 $code）。';
+  }
+
+  @override
+  String get watchStorageCategoryApps => 'App';
+
+  @override
+  String get watchStorageCategoryPhotos => '照片';
+
+  @override
+  String get watchStorageCategoryMedia => '媒体';
+
+  @override
+  String get watchStorageCategoryMessages => '信息';
+
+  @override
+  String get watchStorageCategoryBooks => '图书';
+
+  @override
+  String get watchStorageCategoryMail => '邮件';
+
+  @override
+  String get watchStorageCategoryCloud => 'iCloud';
+
+  @override
+  String get watchStorageCategorySystem => 'watchOS';
+
+  @override
+  String get watchStorageCategoryOther => '其他';
+
+  @override
+  String get watchStorageCategoryUsed => '已用';
 }

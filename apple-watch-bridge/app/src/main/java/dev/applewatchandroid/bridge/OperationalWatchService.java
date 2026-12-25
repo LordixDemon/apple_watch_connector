@@ -810,6 +810,32 @@ public final class OperationalWatchService extends Service implements Operationa
                         } catch (IllegalArgumentException invalid) {
                             log("OPERATIONAL Watch apps IPC rejected; values logged=false.");
                         }
+                    } else if (line.startsWith(WatchStorageCodec.BRIDGE_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
+                                throw new IllegalArgumentException("Watch storage outside ready epoch");
+                            }
+                            WatchStorageCodec.Snapshot snapshot = WatchStorageCodec.decodeJson(
+                                    line.substring(WatchStorageCodec.BRIDGE_PREFIX.length()));
+                            if (!snapshot.pair().toString().equals(pairing)
+                                    || !snapshot.epoch().equals(transportEpoch)) {
+                                throw new IllegalArgumentException("Foreign Watch storage snapshot");
+                            }
+                            BridgeIpcDispatcher.getInstance().observeWatchStorage(snapshot);
+                            java.io.File filesDir = getFilesDir();
+                            if (filesDir != null) {
+                                try {
+                                    WatchStorageStore.save(filesDir.toPath(), snapshot);
+                                } catch (IOException diskError) {
+                                    log("OPERATIONAL Watch storage cache write unavailable; live state retained; values logged=false.");
+                                }
+                            }
+                            log("OPERATIONAL Watch storage usage: rev=" + snapshot.revision()
+                                    + " apps=" + snapshot.apps().size()
+                                    + " categories=" + snapshot.categories().size() + "; names logged=false.");
+                        } catch (IllegalArgumentException invalid) {
+                            log("OPERATIONAL Watch storage IPC rejected; values logged=false.");
+                        }
                     } else if (line.equals(WorldClockSourceIpc.PREFERENCES_CHANGED)) {
                         var epoch = transportEpoch;
                         if (ready && rootClockTransport && epoch != null) main.post(() -> {

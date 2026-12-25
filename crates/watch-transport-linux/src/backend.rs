@@ -1,6 +1,9 @@
 //! Linux command facade and ownership of the portable protocol worker.
 use crate::{
-    state::{State, WATCH_APPS_MAX_JSON_BYTES, parse_watch_apps_json, token, valid_bundle_id},
+    state::{
+        State, WATCH_APPS_MAX_JSON_BYTES, WATCH_STORAGE_MAX_JSON_BYTES, parse_watch_apps_json,
+        parse_watch_storage_json, token, valid_bundle_id,
+    },
     watch_settings::find_spec,
 };
 use serde_json::{Value, json};
@@ -235,6 +238,7 @@ impl LinuxBackend {
             state.clear_notification_state();
             state.clear_face_list();
             state.clear_watch_apps();
+            state.clear_watch_storage();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.pending_initial_apps_epoch = None;
@@ -316,6 +320,7 @@ impl LinuxBackend {
         let epoch = state.epoch + 1;
         let next_face_list_seq = state.face_list_seq.wrapping_add(1);
         let next_watch_apps_seq = state.watch_apps_seq.wrapping_add(1);
+        let next_watch_storage_seq = state.watch_storage_seq.wrapping_add(1);
         let prev_pair_id = state.pair_id.clone();
         let preserved_settings = if resume && prev_pair_id.is_some() {
             state.watch_settings.clone()
@@ -327,6 +332,7 @@ impl LinuxBackend {
             phase: if resume { "CONNECTING" } else { "DISCOVERING" }.into(),
             face_list_seq: next_face_list_seq,
             watch_apps_seq: next_watch_apps_seq,
+            watch_storage_seq: next_watch_storage_seq,
             watch_settings: preserved_settings,
             ..State::default()
         };
@@ -487,6 +493,7 @@ impl LinuxBackend {
             "watchNotifications": available,
             "faceSelection": available,
             "appManagement": available,
+            "appStorage": available,
         });
         let capabilities = json!({
             "platform": if cfg!(target_os="windows") {"windows"} else {"linux"},
@@ -529,6 +536,7 @@ impl LinuxBackend {
             "journal": state.journal.iter().cloned().collect::<Vec<_>>().join("\n"),
             "faceListSeq": state.face_list_seq,
             "watchAppsSeq": state.watch_apps_seq,
+            "watchStorageSeq": state.watch_storage_seq,
             "operationStatuses": state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities": capabilities,
         });
@@ -625,6 +633,36 @@ impl LinuxBackend {
                         }
                         if let Some(epoch) = apps["epoch"].as_str() {
                             obj.insert("watchAppsEpoch".into(), json!(epoch));
+                        }
+                    }
+                    if let Some(storage) = &state.watch_storage
+                        && storage["pair"].as_str() == state.pair_id.as_deref()
+                        && storage["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        if let Some(ts) = state.watch_storage_observed_at {
+                            obj.insert("watchStorageObservedAt".into(), json!(ts));
+                        }
+                        if let Some(rev) = state.watch_storage_revision {
+                            obj.insert("watchStorageRevision".into(), json!(rev));
+                        }
+                        if let Some(cap) = state.watch_storage_capacity_bytes {
+                            obj.insert("watchStorageCapacityBytes".into(), json!(cap));
+                        }
+                        if let Some(used) = state.watch_storage_used_bytes {
+                            obj.insert("watchStorageUsedBytes".into(), json!(used));
+                        }
+                        if let Some(avail) = state.watch_storage_available_bytes {
+                            obj.insert("watchStorageAvailableBytes".into(), json!(avail));
+                        }
+                        obj.insert(
+                            "watchStorageAppCount".into(),
+                            json!(state.watch_storage_app_count),
+                        );
+                        if let Some(pair) = storage["pair"].as_str() {
+                            obj.insert("watchStoragePair".into(), json!(pair));
+                        }
+                        if let Some(epoch) = storage["epoch"].as_str() {
+                            obj.insert("watchStorageEpoch".into(), json!(epoch));
                         }
                     }
                 }
@@ -1213,6 +1251,132 @@ impl LinuxBackend {
                     result
                 }
             }
+            Some("getWatchStorage") => {
+                let (live_result, pair_id, seq) = {
+                    let state = self.state.lock().unwrap();
+                    let seq = state.watch_storage_seq;
+                    if self.child.is_some()
+                        && state.ready
+                        && state.verified
+                        && let Some(storage) = &state.watch_storage
+                        && storage["pair"].as_str() == state.pair_id.as_deref()
+                        && storage["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        (
+                            Some(json!({
+                                "status": "OK",
+                                "watchStorage": storage.clone(),
+                                "watchStorageLive": true,
+                                "watchStorageSeq": seq,
+                                "watchStorageRevision": state.watch_storage_revision,
+                                "watchStorageObservedAt": state.watch_storage_observed_at,
+                            })),
+                            None,
+                            seq,
+                        )
+                    } else {
+                        (None, state.pair_id.clone(), seq)
+                    }
+                };
+                if let Some(live) = live_result {
+                    return live;
+                }
+                if let Some(pair) = pair_id.as_deref().filter(|p| token(p))
+                    && let Some(offline) = read_watch_storage_usage_file(&self.state_dir, pair)
+                {
+                    let rev = offline.get("revision").and_then(Value::as_i64);
+                    let observed_at = offline.get("observedAt").and_then(Value::as_i64);
+                    return json!({
+                        "status": "OK",
+                        "watchStorage": offline,
+                        "watchStorageLive": false,
+                        "watchStorageSeq": seq,
+                        "watchStorageRevision": rev,
+                        "watchStorageObservedAt": observed_at,
+                    });
+                }
+                json!({
+                    "status": "OK",
+                    "watchStorage": Value::Null,
+                    "watchStorageLive": false,
+                    "watchStorageSeq": seq,
+                    "watchStorageRevision": Value::Null,
+                    "watchStorageObservedAt": Value::Null,
+                })
+            }
+            Some("refreshWatchStorage") => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || state.pair_id.is_none()
+                        || state.pair_id.as_deref() != request["pairId"].as_str()
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    epoch.to_owned()
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!("DESKTOP_COMMAND_V1:{epoch}:{request_id}:REQUEST_WATCH_STORAGE");
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
+            Some("purgeWatchStorageCache") => {
+                let (epoch, bundle_id) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || state.pair_id.is_none()
+                        || state.pair_id.as_deref() != request["pairId"].as_str()
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let Some(bundle_id) =
+                        request["bundleId"].as_str().filter(|b| valid_bundle_id(b))
+                    else {
+                        return json!({"status":"REJECTED"});
+                    };
+                    let allowed = state.watch_storage.as_ref().is_some_and(|storage| {
+                        storage["pair"].as_str() == state.pair_id.as_deref()
+                            && storage["epoch"].as_str() == Some(epoch)
+                            && storage["apps"].as_array().is_some_and(|list| {
+                                list.iter().any(|entry| {
+                                    entry["bundleId"].as_str() == Some(bundle_id)
+                                        && entry["supportsManualPurge"] == true
+                                        && entry["canPurge"] == true
+                                })
+                            })
+                    });
+                    if !allowed {
+                        return json!({"status":"REJECTED"});
+                    }
+                    (epoch.to_owned(), bundle_id.to_owned())
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:PURGE_WATCH_STORAGE_CACHE:{bundle_id}"
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
             Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
                 let request_id = generate_uuid_v4();
                 let adding = request["method"] == "addNativeFace";
@@ -1421,6 +1585,12 @@ impl LinuxBackend {
                 {
                     let _ = std::fs::remove_file(&catalog_path);
                 }
+                let storage_path = self.state_dir.join("storage/usage.json");
+                if let Ok(meta) = std::fs::symlink_metadata(&storage_path)
+                    && meta.is_file()
+                {
+                    let _ = std::fs::remove_file(&storage_path);
+                }
                 state.pair_id = None;
                 state.pairing_strategy = None;
                 state.product = None;
@@ -1436,6 +1606,7 @@ impl LinuxBackend {
                 state.clear_notification_state();
                 state.clear_face_list();
                 state.clear_watch_apps();
+                state.clear_watch_storage();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
                 state.pending_initial_about_epoch = None;
@@ -1671,6 +1842,65 @@ fn read_watch_apps_catalog_file(state_dir: &std::path::Path, expected_pair: &str
         for entry in available {
             if let Some(obj) = entry.as_object_mut() {
                 obj.insert("canReinstall".into(), Value::Bool(false));
+            }
+        }
+    }
+    Some(parsed)
+}
+
+fn read_watch_storage_usage_file(
+    state_dir: &std::path::Path,
+    expected_pair: &str,
+) -> Option<Value> {
+    use std::io::Read;
+    if !token(expected_pair) {
+        return None;
+    }
+    let storage_dir = state_dir.join("storage");
+    let dir_meta = std::fs::symlink_metadata(&storage_dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
+    let path = storage_dir.join("usage.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    let ft = meta.file_type();
+    if ft.is_symlink()
+        || !ft.is_file()
+        || meta.len() == 0
+        || meta.len() > WATCH_STORAGE_MAX_JSON_BYTES as u64
+    {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match opts.open(&path) {
+        Ok(file) => file,
+        #[cfg(target_os = "linux")]
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return None,
+        Err(_) => return None,
+    };
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return None;
+    }
+    let cap = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take((WATCH_STORAGE_MAX_JSON_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > WATCH_STORAGE_MAX_JSON_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let mut parsed = parse_watch_storage_json(&text, expected_pair, None)?;
+    if let Some(apps) = parsed.get_mut("apps").and_then(Value::as_array_mut) {
+        for entry in apps {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("canPurge".into(), Value::Bool(false));
             }
         }
     }

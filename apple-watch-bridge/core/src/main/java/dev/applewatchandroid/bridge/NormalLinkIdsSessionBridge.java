@@ -373,6 +373,11 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendWatchReboot());
     }
 
+    Output sendWatchStoragePurge(byte[] payload) {
+        requireUsable();
+        return route(ids.sendWatchStoragePurge(payload));
+    }
+
     Output pollRetransmissions() {
         requireUsable();
         return route(

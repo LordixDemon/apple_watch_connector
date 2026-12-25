@@ -143,7 +143,10 @@ final class ModernIdsOutputProcessor {
                         log("WIFI SETUP AUTO APP ACK: Watch received the network archive; joining the network remains unconfirmed.");
                     }
                 } else if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED
-                        && !IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(event.topic)) {
+                        && !IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(event.topic)
+                        && !(NanoSystemSettingsDiagnostics.TOPIC.equals(event.topic)
+                                && (event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
+                                        || event.protobufType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE))) {
                     OPERATIONAL_REQUESTS.appResponse(event.topic, event.peerResponseIdentifier,
                             event.protobufType, event.response, BridgeClock.elapsedRealtime());
                 }
@@ -269,23 +272,86 @@ final class ModernIdsOutputProcessor {
                     } else if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED) {
                         byte[] nssPayload = event.payload();
                         try {
-                            String observation = runner.nssDiagnostics.response(event.protobufType,
-                                    event.response, event.peerResponseIdentifier, nssPayload);
-                            log("NSS DIAGNOSTIC RX: type=" + event.protobufType + " correlated="
-                                    + (observation != null) + (observation != null ? "; " + observation : "")
-                                    + "; pairing/setup state unchanged.");
-                            // Only this verified response is forwarded; unsolicited About frames
-                            // cannot become device telemetry in the APK.
-                            if (observation != null && event.protobufType == NanoSystemSettingsDiagnostics.ABOUT_RESPONSE) {
-                                byte[] frame = null;
-                                try (BridgeApplicationEventCodec.Event aboutEvent =
-                                             new BridgeApplicationEventCodec.Event(event.topic,
-                                                     event.protobufType, true, nssPayload)) {
-                                    frame = BridgeApplicationEventCodec.encode(aboutEvent);
-                                    System.out.println(BridgeApplicationEventCodec.PREFIX
-                                            + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
-                                    System.out.flush();
-                                } finally { HalTransportSession.wipe(frame); }
+                            if (event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
+                                    || event.protobufType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE) {
+                                if (event.response
+                                        && runner.operationalSnapshotPublished
+                                        && session.operationalPairingId != null
+                                        && runner.clockFaceObservationEpoch != null
+                                        && runner.activeIdsBridge != null) {
+                                    UUID pair = UUID.fromString(session.operationalPairingId);
+                                    UUID epoch = runner.clockFaceObservationEpoch;
+                                    WatchStorageSession storage = runner.ensureWatchStorageSession(pair, epoch);
+                                    long monoNow = BridgeClock.elapsedRealtime();
+                                    long wallNow = System.currentTimeMillis();
+                                    WatchStorageSession.ReceiveResult result =
+                                            event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
+                                                    ? storage.receiveUsageResponse(
+                                                            nssPayload, event.peerResponseIdentifier, monoNow, wallNow)
+                                                    : storage.receivePurgeResponse(
+                                                            nssPayload, event.peerResponseIdentifier, monoNow, wallNow);
+                                    for (WatchStorageSession.CompletedRequest completed : result.completedRequests()) {
+                                        OPERATIONAL_REQUESTS.completeNssStorageRequest(
+                                                completed.requestId(), completed.success(), monoNow);
+                                    }
+                                    if (result.snapshotChanged()) {
+                                        try {
+                                            WatchStorageCodec.Snapshot snap = storage.snapshot();
+                                            if (snap != null) {
+                                                String json = WatchStorageCodec.encodeJson(snap);
+                                                System.out.println(WatchStorageCodec.BRIDGE_PREFIX + json);
+                                                System.out.flush();
+                                                log("WATCH STORAGE PUBLISHED: rev=" + snap.revision()
+                                                        + " apps=" + snap.apps().size()
+                                                        + " categories=" + snap.categories().size()
+                                                        + " capacity=" + snap.capacityBytes()
+                                                        + " used=" + snap.usedBytes()
+                                                        + "; app names logged=false.");
+                                            }
+                                        } catch (IllegalArgumentException invalid) {
+                                            log("WATCH STORAGE publish skipped: snapshot encoding rejected; app names logged=false.");
+                                        }
+                                    }
+                                    if (result.followUpRefresh()) {
+                                        WatchStorageSession.RefreshPlan followUp =
+                                                storage.prepareRefresh(null, BridgeClock.elapsedRealtime());
+                                        if (followUp.shouldSend()) {
+                                            try {
+                                                runner.appServices.sendWatchStorageProtobuf(
+                                                        storage,
+                                                        WatchStorageSession.Kind.USAGE_REQUEST,
+                                                        new byte[0],
+                                                        null,
+                                                        null,
+                                                        remoteCid,
+                                                        "WATCH STORAGE FOLLOWUP");
+                                                log("WATCH STORAGE FOLLOWUP REFRESH queued after purge; app names logged=false.");
+                                            } catch (Exception followUpError) {
+                                                log("WATCH STORAGE FOLLOWUP REFRESH unavailable: "
+                                                        + safeMessage(followUpError) + "; app names logged=false.");
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                String observation = runner.nssDiagnostics.response(event.protobufType,
+                                        event.response, event.peerResponseIdentifier, nssPayload);
+                                log("NSS DIAGNOSTIC RX: type=" + event.protobufType + " correlated="
+                                        + (observation != null) + (observation != null ? "; " + observation : "")
+                                        + "; pairing/setup state unchanged.");
+                                // Only this verified response is forwarded; unsolicited About frames
+                                // cannot become device telemetry in the APK.
+                                if (observation != null && event.protobufType == NanoSystemSettingsDiagnostics.ABOUT_RESPONSE) {
+                                    byte[] frame = null;
+                                    try (BridgeApplicationEventCodec.Event aboutEvent =
+                                                 new BridgeApplicationEventCodec.Event(event.topic,
+                                                         event.protobufType, true, nssPayload)) {
+                                        frame = BridgeApplicationEventCodec.encode(aboutEvent);
+                                        System.out.println(BridgeApplicationEventCodec.PREFIX
+                                                + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
+                                        System.out.flush();
+                                    } finally { HalTransportSession.wipe(frame); }
+                                }
                             }
                         } catch (IllegalArgumentException invalid) {
                             log("NSS DIAGNOSTIC RX REJECTED: " + invalid.getMessage());

@@ -10,6 +10,7 @@ import '../models/native_watch_settings.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
 import '../models/watch_app_catalog.dart';
+import '../models/watch_storage.dart';
 import 'native_monogram_text_rules.dart';
 
 /// Commands return delivery receipts; only observations establish Watch state.
@@ -47,16 +48,29 @@ mixin BridgeCommands {
   NativePigmentMirror? get pigmentMirror;
   NativeMonogramMirror? get monogramMirror;
   WatchAppsMetadata get watchApps => const WatchAppsMetadata();
+  WatchStorageMetadata get watchStorage => const WatchStorageMetadata();
   String? nativeFaceRequestId;
 
   String? get sessionPairId =>
-      faceCollection.pair ?? softwareUpdate.pair ?? watchApps.pair;
+      faceCollection.pair ??
+      softwareUpdate.pair ??
+      watchApps.pair ??
+      watchStorage.pair;
   String? get sessionEpoch =>
-      faceCollection.epoch ?? softwareUpdate.epoch ?? watchApps.epoch;
+      faceCollection.epoch ??
+      softwareUpdate.epoch ??
+      watchApps.epoch ??
+      watchStorage.epoch;
 
   bool _sameActiveWatchAppsSession(String pair, String epoch) {
     final currentPair = watchApps.pair ?? sessionPairId;
     final currentEpoch = watchApps.epoch ?? sessionEpoch;
+    return currentPair == pair && currentEpoch == epoch;
+  }
+
+  bool _sameActiveWatchStorageSession(String pair, String epoch) {
+    final currentPair = watchStorage.pair ?? sessionPairId;
+    final currentEpoch = watchStorage.epoch ?? sessionEpoch;
     return currentPair == pair && currentEpoch == epoch;
   }
 
@@ -628,6 +642,58 @@ mixin BridgeCommands {
       {'pairId': pair, 'epoch': ep, 'bundleId': bundleId},
       isStaleAfterCall: (status) =>
           status == 'QUEUED' && !_sameActiveWatchAppsSession(pair, ep),
+    );
+  }
+
+  /// Loads the on-demand live or offline cached Watch storage usage snapshot.
+  Future<WatchStorageSnapshot?> getWatchStorage() async {
+    try {
+      final response = await invokeBridgeMethod('getWatchStorage');
+      return WatchStorageSnapshot.fromBridgeResponse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Requests an on-demand `NSSUsage` storage scan from the connected Watch.
+  Future<({String status, String? requestId})> refreshWatchStorage({
+    String? pairId,
+    String? epoch,
+  }) {
+    final pair = pairId ?? watchStorage.pair ?? sessionPairId;
+    final ep = epoch ?? watchStorage.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'refreshWatchStorage',
+      {'pairId': pair, 'epoch': ep},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchStorageSession(pair, ep),
+    );
+  }
+
+  /// Requests purging cache for a Watch app (`NSSUsagePurgeBundleReqMsg`).
+  Future<({String status, String? requestId})> purgeWatchStorageCache(
+    String bundleId, {
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!WatchStorageSnapshot.isValidBundleId(bundleId)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final pair = pairId ?? watchStorage.pair ?? sessionPairId;
+    final ep = epoch ?? watchStorage.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'purgeWatchStorageCache',
+      {'pairId': pair, 'epoch': ep, 'bundleId': bundleId},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchStorageSession(pair, ep),
     );
   }
 

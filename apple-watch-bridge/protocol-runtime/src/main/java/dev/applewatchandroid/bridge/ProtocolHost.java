@@ -235,6 +235,15 @@ class ProtocolHost {
                 topic = NanoSystemSettingsDiagnostics.TOPIC;
                 type = NanoSystemSettingsDiagnostics.ABOUT_REQUEST;
                 payload = new byte[0];
+            } else if (WatchStorageCodec.COMMAND_REFRESH.equals(command)) {
+                topic = NanoSystemSettingsDiagnostics.TOPIC;
+                type = NanoSystemSettingsDiagnostics.USAGE_REQUEST;
+                payload = new byte[0];
+            } else if (command.startsWith(WatchStorageCodec.COMMAND_PURGE_PREFIX)) {
+                WatchStorageCodec.parsePurgeBundleId(command);
+                topic = NanoSystemSettingsDiagnostics.TOPIC;
+                type = NanoSystemSettingsDiagnostics.PURGE_USAGE_REQUEST;
+                payload = new byte[0];
             } else if (command.equals(NativeWatchReboot.COMMAND)) {
                 topic = NativeWatchReboot.TOPIC;
                 type = NativeWatchReboot.TYPE;

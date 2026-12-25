@@ -2900,5 +2900,73 @@
     }
   },
   "watchAppsStatusUnavailable": "Apple Watch is unavailable. Check the connection and try again.",
-  "watchAppsRefreshButton": "Refresh"
+  "watchAppsRefreshButton": "Refresh",
+  "watchStorageUsedOfCapacity": "{used} of {capacity} Used",
+  "@watchStorageUsedOfCapacity": {
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "capacity": {
+        "type": "String"
+      }
+    }
+  },
+  "watchStorageCalculatingBanner": "Calculating Apple Watch storage…",
+  "watchStorageOfflineBanner": "Showing last saved storage usage. Connect Apple Watch to refresh or purge cache.",
+  "watchStorageConnectToLoad": "Connect your Apple Watch to view storage breakdown.",
+  "watchStorageAppsSection": "Apps",
+  "watchStorageEmptyApps": "No per-app storage breakdown was reported by Apple Watch.",
+  "watchStorageAppBreakdownSection": "Storage Usage",
+  "watchStorageAppSize": "App Size",
+  "watchStorageDocsAndData": "Documents & Data",
+  "watchStoragePurgeableCache": "Purgeable Cache",
+  "watchStorageVendorLabel": "Developer",
+  "watchStoragePurgeButton": "Purge Cache",
+  "watchStoragePurgeConfirmTitle": "Purge cache for “{appName}”?",
+  "@watchStoragePurgeConfirmTitle": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "watchStoragePurgeConfirmMessage": "This asks your Apple Watch to clear temporary cached files for “{appName}”. The app and your account data remain installed.",
+  "@watchStoragePurgeConfirmMessage": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "watchStoragePurgeConfirmAction": "Purge Cache",
+  "watchStorageOfflineCannotPurge": "Connect Apple Watch to purge cached data.",
+  "watchStoragePurgeNotSupported": "This app does not support manual cache purging on watchOS.",
+  "watchStorageStatusQueued": "Request sent to Apple Watch…",
+  "watchStorageStatusConfirmed": "Storage usage updated from Apple Watch.",
+  "watchStorageStatusPurgeConfirmed": "Cache purge confirmed by Apple Watch.",
+  "watchStorageStatusRejected": "Request was rejected. Refresh storage data and try again.",
+  "watchStorageStatusFailed": "Apple Watch could not complete the storage request.",
+  "watchStorageStatusUnavailable": "Apple Watch is unavailable. Check the connection and try again.",
+  "watchStoragePurgeErrorBanner": "Could not purge cache for {appName} (error {code}).",
+  "@watchStoragePurgeErrorBanner": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "watchStorageCategoryApps": "Apps",
+  "watchStorageCategoryPhotos": "Photos",
+  "watchStorageCategoryMedia": "Media",
+  "watchStorageCategoryMessages": "Messages",
+  "watchStorageCategoryBooks": "Books",
+  "watchStorageCategoryMail": "Mail",
+  "watchStorageCategoryCloud": "iCloud",
+  "watchStorageCategorySystem": "watchOS",
+  "watchStorageCategoryOther": "Other",
+  "watchStorageCategoryUsed": "Used"
 }

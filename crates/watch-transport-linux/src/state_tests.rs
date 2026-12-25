@@ -1619,3 +1619,249 @@ fn desktop_apps_validates_invariants_never_logs_to_journal_and_clears_on_resets(
     assert!(s_epoch.watch_apps.is_none());
     assert_eq!(s_epoch.pending_initial_apps_epoch.as_deref(), Some(epoch2));
 }
+
+#[test]
+fn desktop_storage_validates_invariants_never_logs_and_resets_on_all_paths() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let other_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch1 = "22222222-2222-4222-8222-222222222222";
+    let epoch2 = "33333333-3333-4333-8333-333333333333";
+
+    let mut s = State {
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch1.into()),
+        ready: true,
+        verified: true,
+        activated: true,
+        phase: "OPERATIONAL".into(),
+        ..State::default()
+    };
+
+    let make_snapshot = |rev: i64, supports_purge: bool, can_purge: bool| {
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch1,
+            "revision": rev,
+            "observedAt": 1_766_690_000_000i64,
+            "capacityBytes": 34_359_738_368i64,
+            "usedBytes": 12_884_901_888i64,
+            "availableBytes": 21_474_836_480i64,
+            "usageTimeSeconds": 14_400i64,
+            "standbyTimeSeconds": 43_200i64,
+            "trusted": true,
+            "partiallyCharged": false,
+            "categories": [{
+                "id": "CAT_APPS",
+                "name": "Apps",
+                "fixedBytes": 1_000_000i64,
+                "docsAndDataBytes": 500_000i64,
+                "purgeableBytes": 100_000i64,
+                "extraCatField": "strip"
+            }],
+            "apps": [{
+                "bundleId": "com.apple.NanoMusic",
+                "name": "Music",
+                "bundleVersion": "1.0",
+                "vendor": "Apple Inc.",
+                "fixedBytes": 5_242_880i64,
+                "docsAndDataBytes": 104_857_600i64,
+                "purgeableBytes": 52_428_800i64,
+                "supportsManualPurge": supports_purge,
+                "canPurge": can_purge,
+                "extraAppField": "strip"
+            }],
+            "lastPurgeError": {
+                "bundleId": "com.apple.NanoMusic",
+                "code": 2,
+                "domain": "NSSErrorDomain"
+            }
+        })
+    };
+
+    // Valid snapshot is accepted, stripped of unknown fields, and NEVER logged to journal.
+    let journal_before = s.journal.len();
+    let seq_before = s.watch_storage_seq;
+    let valid = make_snapshot(2, true, true);
+    s.observe(&format!("DESKTOP_STORAGE_V1:{valid}"));
+    assert_eq!(s.watch_storage_seq, seq_before + 1);
+    assert_eq!(s.watch_storage_revision, Some(2));
+    assert_eq!(s.watch_storage_observed_at, Some(1_766_690_000_000));
+    assert_eq!(s.watch_storage_capacity_bytes, Some(34_359_738_368));
+    assert_eq!(s.watch_storage_used_bytes, Some(12_884_901_888));
+    assert_eq!(s.watch_storage_available_bytes, Some(21_474_836_480));
+    assert_eq!(s.watch_storage_app_count, 1);
+    assert_eq!(s.journal.len(), journal_before);
+    assert!(s.watch_storage.as_ref().unwrap()["categories"][0].get("extraCatField").is_none());
+    assert!(s.watch_storage.as_ref().unwrap()["apps"][0].get("extraAppField").is_none());
+
+    // Raw BRIDGE_STORAGE_V1 is fenced out of the journal.
+    s.observe(&format!("BRIDGE_STORAGE_V1:{valid}"));
+    assert_eq!(s.journal.len(), journal_before);
+
+    // Reject invariant violations and stale revisions fail-closed.
+    let bad_snapshots = [
+        // Stale lower revision
+        make_snapshot(1, true, true),
+        // canPurge=true without supportsManualPurge=true
+        make_snapshot(3, false, true),
+        // Wrong version
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["version"] = json!(2);
+            v
+        },
+        // Wrong pair
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["pair"] = json!(other_pair);
+            v
+        },
+        // Wrong epoch
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["epoch"] = json!(epoch2);
+            v
+        },
+        // Byte count > 2^53
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["capacityBytes"] = json!(9_007_199_254_740_993i64);
+            v
+        },
+        // Negative byte count
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["usedBytes"] = json!(-1);
+            v
+        },
+        // Float usageTimeSeconds (must be integer)
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["usageTimeSeconds"] = json!(14.5);
+            v
+        },
+        // Duplicate category IDs
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["categories"] = json!([
+                {"id": "CAT_APPS", "name": "Apps", "fixedBytes": 1, "docsAndDataBytes": 0, "purgeableBytes": 0},
+                {"id": "CAT_APPS", "name": "Apps 2", "fixedBytes": 1, "docsAndDataBytes": 0, "purgeableBytes": 0}
+            ]);
+            v
+        },
+        // Category id > 128 chars
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["categories"][0]["id"] = json!("A".repeat(129));
+            v
+        },
+        // Control char in category name (C1 control U+0085)
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["categories"][0]["name"] = json!("Apps\u{0085}");
+            v
+        },
+        // Duplicate app bundleIds
+        {
+            let mut v = make_snapshot(3, true, true);
+            let app = v["apps"][0].clone();
+            v["apps"] = json!([app.clone(), app]);
+            v
+        },
+        // Path traversal bundleId
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["apps"][0]["bundleId"] = json!("com.apple..evil");
+            v
+        },
+        // Empty lastPurgeError domain
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["lastPurgeError"]["domain"] = json!("   ");
+            v
+        },
+        // Out-of-range lastPurgeError code
+        {
+            let mut v = make_snapshot(3, true, true);
+            v["lastPurgeError"]["code"] = json!(-9_007_199_254_740_993i64);
+            v
+        },
+    ];
+    let seq_accepted = s.watch_storage_seq;
+    for bad in bad_snapshots {
+        s.observe(&format!("DESKTOP_STORAGE_V1:{bad}"));
+        assert_eq!(s.watch_storage_seq, seq_accepted);
+        assert_eq!(s.watch_storage_revision, Some(2));
+        assert_eq!(s.journal.len(), journal_before);
+    }
+
+    // All 7 lifecycle reset paths clear watch_storage.
+    let seeded = || {
+        let mut st = State {
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch1.into()),
+            ready: true,
+            verified: true,
+            activated: true,
+            phase: "OPERATIONAL".into(),
+            ..State::default()
+        };
+        st.observe(&format!("DESKTOP_STORAGE_V1:{valid}"));
+        assert!(st.watch_storage.is_some());
+        st
+    };
+
+    // 1. fail
+    let mut s_fail = seeded();
+    s_fail.fail("err");
+    assert!(s_fail.watch_storage.is_none() && s_fail.watch_storage_revision.is_none());
+
+    // 2. begin_stop
+    let mut s_stop = seeded();
+    s_stop.begin_stop();
+    assert!(s_stop.watch_storage.is_none() && s_stop.watch_storage_revision.is_none());
+
+    // 3. restore_public_pair on pair change
+    let dir = std::env::temp_dir().join(format!(
+        "watch-state-storage-reset-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("identity")).unwrap();
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        serde_json::to_vec(&json!({
+            "pairId": other_pair,
+            "productType": "Watch7,5",
+            "activationConfirmed": true,
+            "protocolVerified": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut s_restore = seeded();
+    s_restore.restore_public_pair(&dir);
+    assert!(s_restore.watch_storage.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 4. READY epoch change
+    let mut s_epoch = seeded();
+    s_epoch.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch2}"));
+    assert!(s_epoch.watch_storage.is_none());
+
+    // 5. LINUX_PAIR_ID_V1 pair change
+    let mut s_pair = seeded();
+    s_pair.observe(&format!("LINUX_PAIR_ID_V1:{other_pair}"));
+    assert!(s_pair.watch_storage.is_none());
+
+    // 6. LE ACL CONNECTED
+    let mut s_acl = seeded();
+    s_acl.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+    assert!(s_acl.watch_storage.is_none());
+
+    // 7. BRIDGE_TRANSPORT_V1:DOWN
+    let mut s_down = seeded();
+    s_down.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(s_down.watch_storage.is_none());
+}

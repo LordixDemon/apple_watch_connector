@@ -14,6 +14,10 @@ import java.util.UUID;
 /** Read-only NSS requests verified against Watch7,5 23S303 nanosystemsettingsd. */
 final class NanoSystemSettingsDiagnostics {
     static final String TOPIC = "com.apple.private.alloy.systemsettings";
+    static final int USAGE_REQUEST = 1;
+    static final int USAGE_RESPONSE = 2;
+    static final int PURGE_USAGE_REQUEST = 3;
+    static final int PURGE_USAGE_RESPONSE = 4;
     static final int ABOUT_REQUEST = 5;
     static final int ABOUT_RESPONSE = 6;
     static final int LOGS_REQUEST = 24;
@@ -26,9 +30,10 @@ final class NanoSystemSettingsDiagnostics {
     private About about;
 
     static void requireReadOnlyRequest(int type, byte[] payload) {
-        if ((type != ABOUT_REQUEST && type != LOGS_REQUEST)
+        if ((type != USAGE_REQUEST && type != ABOUT_REQUEST && type != LOGS_REQUEST)
                 || payload == null || payload.length != 0) {
-            throw new IllegalArgumentException("Only empty NSS About and diagnostic-list requests are supported");
+            throw new IllegalArgumentException(
+                    "Only empty NSS Usage, About, and diagnostic-list requests are supported");
         }
     }
 

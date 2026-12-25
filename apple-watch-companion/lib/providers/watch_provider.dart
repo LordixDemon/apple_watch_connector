@@ -7,6 +7,7 @@ import '../models/watch_app_catalog.dart';
 import '../models/watch_device.dart';
 import '../models/watch_face.dart';
 import '../models/watch_features.dart';
+import '../models/watch_storage.dart';
 import '../controllers/face_library_controller.dart';
 import '../controllers/native_face_controller.dart';
 import '../controllers/native_face_autosave_controller.dart';
@@ -82,6 +83,19 @@ class WatchProvider extends ChangeNotifier {
   String? _failedWatchAppsEpoch;
   bool? _failedWatchAppsLive;
   Future<WatchAppCatalog?>? _inFlightWatchAppsFetch;
+  WatchStorageSnapshot? _watchStorageSnapshot;
+  bool _watchStorageLoading = false;
+  bool _watchStorageRequested = false;
+  bool _lastWatchStorageConnected = false;
+  int _watchStorageGeneration = 0;
+  int _loadedWatchStorageRevision = -1;
+  String? _loadedWatchStoragePair;
+  String? _loadedWatchStorageEpoch;
+  bool _loadedWatchStorageLive = false;
+  int? _failedWatchStorageRevision;
+  String? _failedWatchStorageEpoch;
+  bool? _failedWatchStorageLive;
+  Future<WatchStorageSnapshot?>? _inFlightWatchStorageFetch;
 
   WatchProvider({
     required SettingsStorage storage,
@@ -139,6 +153,7 @@ class WatchProvider extends ChangeNotifier {
     _syncCachedHealthDashboard();
     _syncNotificationCatalog();
     _syncWatchAppsState();
+    _syncWatchStorageState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -368,12 +383,106 @@ class WatchProvider extends ChangeNotifier {
     }
   }
 
+  bool get _hasWatchStorageFailure => _failedWatchStorageLive != null;
+
+  bool _matchesFailedWatchStorage(int? revision, String? epoch, bool live) =>
+      _hasWatchStorageFailure &&
+      _failedWatchStorageRevision == revision &&
+      _failedWatchStorageEpoch == epoch &&
+      _failedWatchStorageLive == live;
+
+  void _recordWatchStorageFailure(int? revision, String? epoch, bool live) {
+    _failedWatchStorageRevision = revision;
+    _failedWatchStorageEpoch = epoch;
+    _failedWatchStorageLive = live;
+  }
+
+  void _clearWatchStorageFailure() {
+    _failedWatchStorageRevision = null;
+    _failedWatchStorageEpoch = null;
+    _failedWatchStorageLive = null;
+  }
+
+  bool _watchStorageNeedsRefresh(WatchStorageMetadata meta) =>
+      meta.revision != _loadedWatchStorageRevision ||
+      (meta.epoch != null && meta.epoch != _loadedWatchStorageEpoch) ||
+      !_loadedWatchStorageLive;
+
+  void _clearWatchStorageCache() {
+    _watchStorageGeneration++;
+    _watchStorageSnapshot = null;
+    _watchStorageLoading = false;
+    _watchStorageRequested = false;
+    _lastWatchStorageConnected = false;
+    _loadedWatchStorageRevision = -1;
+    _loadedWatchStoragePair = null;
+    _loadedWatchStorageEpoch = null;
+    _loadedWatchStorageLive = false;
+    _clearWatchStorageFailure();
+    _inFlightWatchStorageFetch = null;
+  }
+
+  void _syncWatchStorageState() {
+    if (!features.appStorage ||
+        (!hasPair && !_observations.device.isConnected)) {
+      _lastWatchStorageConnected = false;
+      if (_watchStorageSnapshot != null ||
+          _watchStorageLoading ||
+          _watchStorageRequested ||
+          _hasWatchStorageFailure ||
+          _loadedWatchStoragePair != null) {
+        _clearWatchStorageCache();
+      }
+      return;
+    }
+    final currentPair = _observations.device.id;
+    if (currentPair.isNotEmpty &&
+        _loadedWatchStoragePair != null &&
+        currentPair != _loadedWatchStoragePair) {
+      _clearWatchStorageCache();
+      _lastWatchStorageConnected = _observations.device.isConnected;
+      return;
+    }
+    final connected = _observations.device.isConnected;
+    final reconnected = !_lastWatchStorageConnected && connected;
+    _lastWatchStorageConnected = connected;
+    if (!connected) {
+      if (_hasWatchStorageFailure && _failedWatchStorageLive == true) {
+        _clearWatchStorageFailure();
+      }
+      if (_watchStorageSnapshot != null && _watchStorageSnapshot!.live) {
+        _watchStorageSnapshot = _watchStorageSnapshot!.asOfflineReadOnly();
+        _loadedWatchStorageLive = false;
+      }
+      return;
+    }
+    final meta = _observations.watchStorage;
+    if (reconnected) {
+      _clearWatchStorageFailure();
+    } else if (_hasWatchStorageFailure &&
+        !_matchesFailedWatchStorage(
+          meta.observed ? meta.revision : null,
+          meta.observed ? meta.epoch : null,
+          true,
+        )) {
+      _clearWatchStorageFailure();
+    }
+    if ((_watchStorageSnapshot != null || _watchStorageRequested) &&
+        meta.observed &&
+        _inFlightWatchStorageFetch == null &&
+        _watchStorageNeedsRefresh(meta) &&
+        !_matchesFailedWatchStorage(meta.revision, meta.epoch, true)) {
+      unawaited(_startWatchStorageFetch());
+    }
+  }
+
   void _changed() {
     if (_disposed) return;
     _syncCachedFaceCollection();
     _syncCachedHealthDashboard();
     _syncNotificationCatalog();
     _syncWatchAppsState();
+    _syncWatchStorageState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -622,6 +731,163 @@ class WatchProvider extends ChangeNotifier {
       bundleId,
       pairId: catalog.pair,
       epoch: catalog.epoch,
+    );
+  }
+
+  WatchStorageMetadata get watchStorageMetadata => _observations.watchStorage;
+  WatchStorageSnapshot? get watchStorageSnapshot => _watchStorageSnapshot;
+  bool get watchStorageLoading => _watchStorageLoading;
+
+  Future<WatchStorageSnapshot?> getWatchStorage({bool force = false}) {
+    if (_disposed) return Future.value(null);
+    _watchStorageRequested = true;
+    if (force) {
+      _clearWatchStorageFailure();
+    }
+    final meta = _observations.watchStorage;
+    if (!force &&
+        _watchStorageSnapshot != null &&
+        _observations.device.isConnected == _loadedWatchStorageLive &&
+        (!_observations.device.isConnected ||
+            (meta.observed && !_watchStorageNeedsRefresh(meta)))) {
+      return Future.value(_watchStorageSnapshot);
+    }
+    final existing = _inFlightWatchStorageFetch;
+    if (existing != null && !force) return existing;
+    return _startWatchStorageFetch();
+  }
+
+  Future<WatchStorageSnapshot?> _startWatchStorageFetch() {
+    final generation = ++_watchStorageGeneration;
+    final request = _fetchWatchStorage(generation);
+    if (generation == _watchStorageGeneration && _watchStorageLoading) {
+      _inFlightWatchStorageFetch = request;
+    }
+    return request;
+  }
+
+  Future<WatchStorageSnapshot?> _fetchWatchStorage(int generation) async {
+    final targetPair = _observations.device.id;
+    final targetLive = _observations.device.isConnected;
+    final targetMeta = _observations.watchStorage;
+    final targetRevision = targetMeta.observed ? targetMeta.revision : null;
+    final targetEpoch = targetMeta.observed ? targetMeta.epoch : null;
+
+    final wasLoading = _watchStorageLoading;
+    _watchStorageLoading = true;
+    if (!wasLoading && !_disposed) notifyListeners();
+    var succeeded = false;
+    try {
+      if (_disposed || generation != _watchStorageGeneration) return null;
+      final snapshot = await _bridge.getWatchStorage();
+      if (_disposed || generation != _watchStorageGeneration) return null;
+      final currentPair = _observations.device.id;
+      if (currentPair.isNotEmpty &&
+          snapshot != null &&
+          snapshot.pair != currentPair) {
+        return null;
+      }
+      if (snapshot != null) {
+        final effective = _observations.device.isConnected
+            ? snapshot
+            : snapshot.asOfflineReadOnly();
+        _watchStorageSnapshot = effective;
+        _loadedWatchStorageRevision = effective.revision;
+        _loadedWatchStoragePair = effective.pair;
+        _loadedWatchStorageEpoch = effective.epoch;
+        _loadedWatchStorageLive = effective.live;
+        final currentLive = _observations.device.isConnected;
+        final currentMeta = _observations.watchStorage;
+        final matchesCurrent =
+            currentMeta.observed &&
+            effective.revision == currentMeta.revision &&
+            (currentMeta.epoch == null || effective.epoch == currentMeta.epoch);
+        final matchesTarget =
+            targetLive &&
+            targetRevision != null &&
+            effective.revision == targetRevision &&
+            (targetEpoch == null || effective.epoch == targetEpoch);
+        final noExpectedMeta = !currentMeta.observed && targetRevision == null;
+        final isFresh =
+            !currentLive ||
+            (effective.live &&
+                (matchesCurrent || matchesTarget || noExpectedMeta));
+        if (isFresh) {
+          _clearWatchStorageFailure();
+          succeeded = true;
+        } else {
+          _recordWatchStorageFailure(targetRevision, targetEpoch, targetLive);
+        }
+        return effective;
+      }
+      _recordWatchStorageFailure(targetRevision, targetEpoch, targetLive);
+      return _watchStorageSnapshot;
+    } finally {
+      if (generation == _watchStorageGeneration) {
+        final currentPair = _observations.device.id;
+        final pairChanged =
+            currentPair.isNotEmpty && currentPair != targetPair;
+        if (!succeeded && !pairChanged && !_disposed) {
+          _recordWatchStorageFailure(targetRevision, targetEpoch, targetLive);
+        }
+        _inFlightWatchStorageFetch = null;
+        _watchStorageLoading = false;
+        if (!_disposed) {
+          notifyListeners();
+          final meta = _observations.watchStorage;
+          final metaAdvanced =
+              meta.observed &&
+              (pairChanged ||
+                  meta.revision != targetRevision ||
+                  meta.epoch != targetEpoch ||
+                  !targetLive);
+          if (_observations.device.isConnected &&
+              metaAdvanced &&
+              _watchStorageNeedsRefresh(meta) &&
+              !_matchesFailedWatchStorage(meta.revision, meta.epoch, true)) {
+            unawaited(_startWatchStorageFetch());
+          }
+        }
+      }
+    }
+  }
+
+  Future<({String status, String? requestId})> refreshWatchStorage() {
+    if (_disposed || !_observations.device.isConnected) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    final pairId =
+        _observations.watchStorage.pair ??
+        _bridge.sessionPairId ??
+        (_observations.device.id.isNotEmpty ? _observations.device.id : null);
+    final epoch =
+        _observations.watchStorage.epoch ??
+        _bridge.sessionEpoch ??
+        (_watchStorageSnapshot?.live == true
+            ? _watchStorageSnapshot?.epoch
+            : null);
+    return _bridge.refreshWatchStorage(pairId: pairId, epoch: epoch);
+  }
+
+  Future<({String status, String? requestId})> purgeWatchStorageCache(
+    String bundleId,
+  ) {
+    if (_disposed || !_observations.device.isConnected) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    final snapshot = _watchStorageSnapshot;
+    if (snapshot == null || !snapshot.canPurgeBundle(bundleId)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final pairId = _observations.watchStorage.pair ?? _bridge.sessionPairId;
+    final epoch = _observations.watchStorage.epoch ?? _bridge.sessionEpoch;
+    if (pairId != snapshot.pair || epoch != snapshot.epoch) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _bridge.purgeWatchStorageCache(
+      bundleId,
+      pairId: snapshot.pair,
+      epoch: snapshot.epoch,
     );
   }
   int? get sysdiagnoseObservedAt => _observations.sysdiagnose.observedAt;
@@ -950,6 +1216,7 @@ class WatchProvider extends ChangeNotifier {
     _lastSavedHealthDashboardJson = null;
     _clearNotificationCaches();
     _clearWatchAppsCache();
+    _clearWatchStorageCache();
     await _storage.clearCachedFaceCollection();
     await _storage.clearCachedHealthDashboard();
     _observations.disconnectLocally();
@@ -972,6 +1239,7 @@ class WatchProvider extends ChangeNotifier {
         _lastSavedHealthDashboardJson = null;
         _clearNotificationCaches();
         _clearWatchAppsCache();
+        _clearWatchStorageCache();
         await _storage.clearCachedFaceCollection();
         await _storage.clearCachedHealthDashboard();
         _observations.disconnectLocally();

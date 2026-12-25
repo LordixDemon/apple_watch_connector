@@ -4,6 +4,7 @@ import 'pairing_strategy.dart';
 import 'watch_app_catalog.dart';
 import 'watch_features.dart';
 import 'watch_model_catalog.dart';
+import 'watch_storage.dart';
 
 final class DiscoveredWatch {
   final String token, productType, watchOs;
@@ -120,6 +121,7 @@ final class DiscoveredWatch {
 final class WatchConnectionState {
   final WatchFeatures features;
   final WatchAppsMetadata watchApps;
+  final WatchStorageMetadata watchStorage;
   final bool bridgeAvailable,
       identityKnown,
       hasPair,
@@ -160,6 +162,7 @@ final class WatchConnectionState {
   const WatchConnectionState({
     this.features = const WatchFeatures.unknown(),
     this.watchApps = const WatchAppsMetadata(),
+    this.watchStorage = const WatchStorageMetadata(),
     this.bridgeAvailable = false,
     this.identityKnown = false,
     this.hasPair = false,
@@ -233,6 +236,7 @@ final class WatchConnectionState {
       data['features'] is Map ? data['features'] as Map : null,
     ),
     watchApps: WatchAppsMetadata.fromBridge(data),
+    watchStorage: WatchStorageMetadata.fromBridge(data),
     bridgeAvailable: data['bridgeAvailable'] == true,
     identityKnown: data['identityKnown'] == true,
     hasPair: data['hasPair'] == true,
@@ -391,6 +395,7 @@ final class WatchConnectionState {
       identical(this, other) ||
       features == other.features &&
           watchApps == other.watchApps &&
+          watchStorage == other.watchStorage &&
           bridgeAvailable == other.bridgeAvailable &&
           identityKnown == other.identityKnown &&
           hasPair == other.hasPair &&

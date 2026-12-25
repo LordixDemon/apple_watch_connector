@@ -388,6 +388,7 @@ final class IdsModernSessionCoordinator
     synchronized Output sendAppAck(String topic, String outgoingResponseIdentifier) { return appSender.sendAppAck(topic, outgoingResponseIdentifier); }
     synchronized Output sendApplicationProtobuf(String topic, int protobufType, byte[] payload) { return appSender.sendApplicationProtobuf(topic, protobufType, payload); }
     synchronized Output sendWatchReboot() { return appSender.sendWatchReboot(); }
+    synchronized Output sendWatchStoragePurge(byte[] payload) { return appSender.sendWatchStoragePurge(payload); }
     synchronized Output sendFindMyLocalResponse(int protobufType, byte[] payload, String responseId) { return appSender.sendFindMyLocalResponse(protobufType, payload, responseId); }
     synchronized Output sendCallSessionData(int command, byte[] payload) {
         if (!IdsSocketPairCodec.isSessionCommand(command)) throw new IllegalArgumentException("Invalid IDS call session command");

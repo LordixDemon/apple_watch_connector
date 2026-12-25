@@ -23,6 +23,7 @@ internal object CompanionBridgeContract {
         "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction", "clockAlarmAction",
         "querySoftwareUpdate", "checkSoftwareUpdate", "acceptSoftwareUpdateTerms", "readSoftwareUpdateTerms", "downloadSoftwareUpdate", "installSoftwareUpdate",
         "getWatchApps", "refreshWatchApps", "uninstallWatchApp", "installSystemWatchApp",
+        "getWatchStorage", "refreshWatchStorage", "purgeWatchStorageCache",
         "rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose",
         "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
         "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",

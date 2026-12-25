@@ -326,6 +326,65 @@ public final class LinuxProtocolOutputTest {
             assertNotContains(appsJournal, "com.example.privatewatchapp", "Watch app bundleId leaked to protocol.log");
             assertNotContains(appsJournal, "Private Watch App", "Watch app name leaked to protocol.log");
             assertNotContains(appsJournal, "LEAK_TEST", "Malformed Watch apps payload leaked to protocol.log");
+
+            // Verify BRIDGE_STORAGE_V1: -> DESKTOP_STORAGE_V1: projection, UTF-8 preservation on non-UTF-8
+            // PrintStream, non-leak to protocol.log, and malformed/C1-control drop.
+            ByteArrayOutputStream storageOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(storageOut, true, nonUtf8));
+            WatchStorageCodec.Snapshot storageSnapshot = new WatchStorageCodec.Snapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    4L,
+                    1_750_000_003_000L,
+                    34_359_738_368L,
+                    12_884_901_888L,
+                    21_474_836_480L,
+                    14_400L,
+                    43_200L,
+                    true,
+                    false,
+                    java.util.List.of(new WatchStorageCodec.CategoryEntry(
+                            "CAT_APPS", "Приложения アプリ", 5_000_000L, 100_000_000L, 50_000_000L)),
+                    java.util.List.of(new WatchStorageCodec.AppUsageEntry(
+                            "com.example.privatestorageapp",
+                            "Private Storage App Музыка 音楽",
+                            "2.0",
+                            "Secret Vendor",
+                            5_000_000L,
+                            100_000_000L,
+                            50_000_000L,
+                            true,
+                            true)),
+                    null);
+            String storageJson = WatchStorageCodec.encodeJson(storageSnapshot);
+            String storageLine = WatchStorageCodec.BRIDGE_PREFIX + storageJson;
+            String c1BadStorageLine = WatchStorageCodec.BRIDGE_PREFIX
+                    + storageJson.replace("Secret Vendor", "Bad\\u0085Vendor");
+            try (var output = new LinuxProtocolOutput(root.resolve("storage-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(storageLine);
+                System.out.println(c1BadStorageLine);
+                System.out.println(WatchStorageCodec.BRIDGE_PREFIX + "{\"bad\":true,\"secret\":\"STORAGE_LEAK\"}");
+            }
+            String storageVisible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(storageOut.toByteArray()))
+                    .toString();
+            String storageJournal = Files.readString(root.resolve("storage-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(storageVisible.contains(WatchStorageCodec.DESKTOP_PREFIX)
+                    && storageVisible.contains("com.example.privatestorageapp")
+                    && storageVisible.contains("Private Storage App Музыка 音楽")
+                    && storageVisible.contains("Приложения アプリ"),
+                    "Missing projected UTF-8 DESKTOP_STORAGE_V1 JSON: " + storageVisible);
+            assertNotContains(storageVisible, "Bad\u0085Vendor", "C1 control storage payload leaked to stdout");
+            assertNotContains(storageVisible, WatchStorageCodec.BRIDGE_PREFIX, "Raw BRIDGE_STORAGE_V1 leaked to stdout");
+            assertNotContains(storageVisible, "STORAGE_LEAK", "Malformed BRIDGE_STORAGE_V1 leaked to stdout");
+            assertNotContains(storageJournal, WatchStorageCodec.BRIDGE_PREFIX, "BRIDGE_STORAGE_V1 leaked to protocol.log");
+            assertNotContains(storageJournal, "com.example.privatestorageapp", "Watch storage bundleId leaked to protocol.log");
+            assertNotContains(storageJournal, "Private Storage App", "Watch storage app name leaked to protocol.log");
+            assertNotContains(storageJournal, "Secret Vendor", "Watch storage vendor leaked to protocol.log");
+            assertNotContains(storageJournal, "STORAGE_LEAK", "Malformed Watch storage payload leaked to protocol.log");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

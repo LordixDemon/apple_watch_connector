@@ -278,6 +278,64 @@ final class ModernIdsAppServiceBridge {
                     OPERATIONAL_REQUESTS.counterpartConsumed(msg.request);
                     continue;
                 }
+                if (msg.request != null
+                        && NanoSystemSettingsDiagnostics.TOPIC.equals(msg.topic)
+                        && WatchStorageCodec.isCommand(msg.request.command())) {
+                    if (!runner.operationalSnapshotPublished
+                            || session.activePairingSessionRecord == null
+                            || session.operationalPairingId == null
+                            || runner.clockFaceObservationEpoch == null
+                            || !msg.request.epoch().equals(runner.clockFaceObservationEpoch)) {
+                        throw new IllegalArgumentException("Watch storage command outside active transport");
+                    }
+                    OperationalSessionPolicy.requireMatchingActivatedPair(
+                            session.activePairingSessionRecord, session.operationalPairingId);
+                    UUID pair = UUID.fromString(session.operationalPairingId);
+                    UUID epoch = runner.clockFaceObservationEpoch;
+                    WatchStorageSession storage = runner.ensureWatchStorageSession(pair, epoch);
+                    String cmd = msg.request.command();
+                    long elapsedMs = BridgeClock.elapsedRealtime();
+                    if (WatchStorageCodec.COMMAND_REFRESH.equals(cmd)) {
+                        WatchStorageSession.RefreshPlan plan = storage.prepareRefresh(msg.request.id(), elapsedMs);
+                        if (!plan.shouldSend()) {
+                            OPERATIONAL_REQUESTS.idsQueued(
+                                    msg.request,
+                                    NanoSystemSettingsDiagnostics.TOPIC,
+                                    plan.coalescedMessageUuid(),
+                                    NanoSystemSettingsDiagnostics.USAGE_RESPONSE);
+                            log("WATCH STORAGE REFRESH coalesced onto in-flight NSSUsage scan; app names logged=false.");
+                        } else {
+                            sendWatchStorageProtobuf(
+                                    storage,
+                                    WatchStorageSession.Kind.USAGE_REQUEST,
+                                    new byte[0],
+                                    msg.request,
+                                    null,
+                                    remoteCid,
+                                    "WATCH STORAGE REFRESH TX");
+                            log("WATCH STORAGE REFRESH queued: NSS type=1 empty; app names logged=false.");
+                        }
+                    } else if (cmd.startsWith(WatchStorageCodec.COMMAND_PURGE_PREFIX)) {
+                        String bundleId = WatchStorageCodec.parsePurgeBundleId(cmd);
+                        byte[] purgePayload = storage.preparePurge(bundleId, elapsedMs);
+                        try {
+                            sendWatchStorageProtobuf(
+                                    storage,
+                                    WatchStorageSession.Kind.PURGE_BUNDLE,
+                                    purgePayload,
+                                    msg.request,
+                                    bundleId,
+                                    remoteCid,
+                                    "WATCH STORAGE PURGE TX");
+                            log("WATCH STORAGE PURGE queued: NSS type=3; bundleId logged=false.");
+                        } finally {
+                            HalTransportSession.wipe(purgePayload);
+                        }
+                    } else {
+                        throw new IllegalArgumentException("Unsupported Watch storage command");
+                    }
+                    continue;
+                }
                 if (msg.request != null && CallRelayCodec.TOPIC.equals(msg.topic)) {
                     runner.callRelay.snapshot(msg.request, msg.payload, remoteCid);
                     continue;
@@ -496,6 +554,79 @@ final class ModernIdsAppServiceBridge {
             }
         }
         return null;
+    }
+
+    static String extractProtobufSentUuid(
+            NormalLinkIdsSessionBridge.Output sent,
+            String topic,
+            int protobufType) {
+        if (sent == null || topic == null) {
+            return null;
+        }
+        for (IdsModernSessionCoordinator.SessionEvent event : sent.idsEvents()) {
+            if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_SENT
+                    && topic.equals(event.topic)
+                    && event.protobufType == protobufType
+                    && event.messageUuid != null
+                    && !event.messageUuid.isEmpty()) {
+                return event.messageUuid;
+            }
+        }
+        return null;
+    }
+
+    void sendWatchStorageProtobuf(
+            WatchStorageSession storage,
+            WatchStorageSession.Kind kind,
+            byte[] payload,
+            BridgeCommandCodec.Request request,
+            String bundleId,
+            int remoteCid,
+            String label) throws Exception {
+        int expectedType = kind == WatchStorageSession.Kind.PURGE_BUNDLE
+                ? NanoSystemSettingsDiagnostics.PURGE_USAGE_REQUEST
+                : NanoSystemSettingsDiagnostics.USAGE_REQUEST;
+        int responseType = kind == WatchStorageSession.Kind.PURGE_BUNDLE
+                ? NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE
+                : NanoSystemSettingsDiagnostics.USAGE_RESPONSE;
+        boolean processed = false;
+        NormalLinkIdsSessionBridge.Output out = kind == WatchStorageSession.Kind.PURGE_BUNDLE
+                ? runner.activeIdsBridge.sendWatchStoragePurge(payload)
+                : runner.activeIdsBridge.sendApplicationProtobuf(
+                        NanoSystemSettingsDiagnostics.TOPIC,
+                        NanoSystemSettingsDiagnostics.USAGE_REQUEST,
+                        payload);
+        try {
+            String messageUuid;
+            try {
+                messageUuid = extractProtobufSentUuid(out, NanoSystemSettingsDiagnostics.TOPIC, expectedType);
+                if (messageUuid == null) {
+                    throw new IllegalStateException("Watch storage protobuf had no IDS message UUID");
+                }
+            } catch (RuntimeException earlyFailure) {
+                out.close();
+                throw earlyFailure;
+            }
+            runner.outputProcessor.processModernIdsOutput(out, remoteCid, label);
+            processed = true;
+            storage.registerSent(
+                    kind,
+                    messageUuid,
+                    request != null ? request.id() : null,
+                    bundleId,
+                    BridgeClock.elapsedRealtime());
+            if (request != null) {
+                OPERATIONAL_REQUESTS.idsQueued(
+                        request,
+                        NanoSystemSettingsDiagnostics.TOPIC,
+                        messageUuid,
+                        responseType);
+            }
+        } finally {
+            if (processed) {
+                runner.flushPendingIdsFrames(remoteCid);
+            }
+        }
     }
 
     String sendAppConduitFrames(

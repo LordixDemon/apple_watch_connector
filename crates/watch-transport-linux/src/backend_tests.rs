@@ -1975,3 +1975,213 @@ fn watch_apps_commands_offline_cache_fail_closed_gating_and_unpair_cleanup() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn watch_storage_commands_offline_cache_fail_closed_gating_and_unpair_cleanup() {
+    for method in [
+        "getWatchStorage",
+        "refreshWatchStorage",
+        "purgeWatchStorageCache",
+    ] {
+        assert!(
+            !is_control_socket_method(method),
+            "{method} must stay FFI-only and never enter CONTROL_SOCKET_METHODS"
+        );
+    }
+
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let wrong_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let wrong_epoch = "88888888-8888-4888-8888-888888888888";
+
+    let dir = std::env::temp_dir().join(format!(
+        "watch-storage-backend-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_file = dir.join("commands.txt");
+
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > \"{}\"", out_file.display()),
+    ]));
+    backend.state_dir = dir.clone();
+    {
+        let mut state = backend.state.lock().unwrap();
+        state.verified = true;
+        state.activated = true;
+        state.transport_epoch = Some(epoch.into());
+    }
+
+    // Snapshot exposes appStorage feature and watchStorageSeq, NEVER embeds full storage payload,
+    // and NEVER auto-requests REQUEST_WATCH_STORAGE on connect.
+    let snap_before = backend.command(json!({"method": "snapshot"}));
+    assert!(snap_before.get("watchStorage").is_none());
+    assert!(snap_before["capabilities"]["features"].get("appStorage").is_some());
+    assert!(snap_before.get("watchStorageSeq").is_some());
+
+    let live_storage = json!({
+        "version": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 3,
+        "observedAt": 1_766_690_000_000i64,
+        "capacityBytes": 34_359_738_368i64,
+        "usedBytes": 12_884_901_888i64,
+        "availableBytes": 21_474_836_480i64,
+        "trusted": true,
+        "partiallyCharged": false,
+        "categories": [
+            {
+                "id": "CAT_APPS",
+                "name": "Apps",
+                "fixedBytes": 1_000_000i64,
+                "docsAndDataBytes": 500_000i64,
+                "purgeableBytes": 100_000i64
+            }
+        ],
+        "apps": [
+            {
+                "bundleId": "com.apple.NanoMusic",
+                "name": "Music",
+                "bundleVersion": "1.0",
+                "vendor": "Apple Inc.",
+                "fixedBytes": 5_242_880i64,
+                "docsAndDataBytes": 104_857_600i64,
+                "purgeableBytes": 52_428_800i64,
+                "supportsManualPurge": true,
+                "canPurge": true
+            },
+            {
+                "bundleId": "com.apple.NanoPhotos",
+                "name": "Photos",
+                "fixedBytes": 2_000_000i64,
+                "docsAndDataBytes": 50_000_000i64,
+                "purgeableBytes": 10_000_000i64,
+                "supportsManualPurge": false,
+                "canPurge": false
+            }
+        ]
+    });
+    backend.state.lock().unwrap().set_watch_storage(live_storage.clone());
+
+    // Snapshot emits compact metadata only.
+    let snap = backend.command(json!({"method": "snapshot"}));
+    assert!(snap.get("watchStorage").is_none());
+    assert_eq!(snap["watchStorageRevision"], 3);
+    assert_eq!(snap["watchStorageObservedAt"], 1_766_690_000_000i64);
+    assert_eq!(snap["watchStorageCapacityBytes"], 34_359_738_368i64);
+    assert_eq!(snap["watchStorageUsedBytes"], 12_884_901_888i64);
+    assert_eq!(snap["watchStorageAvailableBytes"], 21_474_836_480i64);
+    assert_eq!(snap["watchStorageAppCount"], 2);
+    assert_eq!(snap["watchStoragePair"], pair);
+    assert_eq!(snap["watchStorageEpoch"], epoch);
+
+    // Live getWatchStorage returns watchStorageLive: true with canPurge preserved.
+    let live_resp = backend.command(json!({"method": "getWatchStorage"}));
+    assert_eq!(live_resp["status"], "OK");
+    assert_eq!(live_resp["watchStorageLive"], true);
+    assert_eq!(live_resp["watchStorageRevision"], 3);
+    assert_eq!(live_resp["watchStorage"]["apps"][0]["canPurge"], true);
+
+    // Session mismatch rejects refresh and purge.
+    for (req_pair, req_epoch) in [(wrong_pair, epoch), (pair, wrong_epoch)] {
+        assert_eq!(
+            backend.command(json!({"method": "refreshWatchStorage", "pairId": req_pair, "epoch": req_epoch}))["status"],
+            "UNAVAILABLE"
+        );
+        assert_eq!(
+            backend.command(json!({"method": "purgeWatchStorageCache", "pairId": req_pair, "epoch": req_epoch, "bundleId": "com.apple.NanoMusic"}))["status"],
+            "UNAVAILABLE"
+        );
+    }
+
+    // Fail-closed purge checks: supportsManualPurge=false, missing app, traversal, empty.
+    for bad_bundle in ["com.apple.NanoPhotos", "com.example.missing", "../evil", ""] {
+        assert_eq!(
+            backend.command(json!({
+                "method": "purgeWatchStorageCache",
+                "pairId": pair,
+                "epoch": epoch,
+                "bundleId": bad_bundle
+            }))["status"],
+            "REJECTED"
+        );
+    }
+
+    // Happy paths emit exact DESKTOP_COMMAND_V1 lines.
+    let refresh = backend.command(json!({"method": "refreshWatchStorage", "pairId": pair, "epoch": epoch}));
+    assert_eq!(refresh["status"], "QUEUED");
+    let refresh_id = refresh["requestId"].as_str().unwrap().to_owned();
+
+    let purge = backend.command(json!({
+        "method": "purgeWatchStorageCache",
+        "pairId": pair,
+        "epoch": epoch,
+        "bundleId": "com.apple.NanoMusic"
+    }));
+    assert_eq!(purge["status"], "QUEUED");
+    let purge_id = purge["requestId"].as_str().unwrap().to_owned();
+
+    backend.input = None;
+    let _ = crate::worker::finish_child(
+        &mut backend.child.take().unwrap(),
+        Duration::from_secs(2),
+    );
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    // Exactly one REQUEST_WATCH_STORAGE (from explicit refreshWatchStorage, NOT auto-connect).
+    assert_eq!(recorded.matches(":REQUEST_WATCH_STORAGE\n").count(), 1);
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{refresh_id}:REQUEST_WATCH_STORAGE\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{purge_id}:PURGE_WATCH_STORAGE_CACHE:com.apple.NanoMusic\n"
+    )));
+
+    // Offline read from storage/usage.json forces canPurge=false on all apps.
+    std::fs::create_dir_all(dir.join("storage")).unwrap();
+    let usage_path = dir.join("storage/usage.json");
+    std::fs::write(&usage_path, serde_json::to_vec(&live_storage).unwrap()).unwrap();
+
+    let mut offline = LinuxBackend::new();
+    offline.state_dir = dir.clone();
+    offline.state.lock().unwrap().pair_id = Some(pair.into());
+    let cached_resp = offline.command(json!({"method": "getWatchStorage"}));
+    assert_eq!(cached_resp["status"], "OK");
+    assert_eq!(cached_resp["watchStorageLive"], false);
+    assert_eq!(cached_resp["watchStorageRevision"], 3);
+    assert_eq!(cached_resp["watchStorage"]["apps"][0]["supportsManualPurge"], true);
+    assert_eq!(cached_resp["watchStorage"]["apps"][0]["canPurge"], false);
+
+    // Pair mismatch on disk returns null.
+    offline.state.lock().unwrap().pair_id = Some(wrong_pair.into());
+    assert!(offline.command(json!({"method": "getWatchStorage"}))["watchStorage"].is_null());
+
+    // Symlink at usage.json is rejected.
+    offline.state.lock().unwrap().pair_id = Some(pair.into());
+    let link_target = dir.join("storage/other.json");
+    std::fs::rename(&usage_path, &link_target).unwrap();
+    std::os::unix::fs::symlink(&link_target, &usage_path).unwrap();
+    assert!(offline.command(json!({"method": "getWatchStorage"}))["watchStorage"].is_null());
+    std::fs::remove_file(&usage_path).unwrap();
+    std::fs::rename(&link_target, &usage_path).unwrap();
+
+    // unpairWatch deletes storage/usage.json and clears state; reset_state_for_start bumps watch_storage_seq.
+    let seq_before_unpair = offline.state.lock().unwrap().watch_storage_seq;
+    assert_eq!(
+        offline.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    assert!(!usage_path.exists());
+    let seq_after_unpair = offline.state.lock().unwrap().watch_storage_seq;
+    assert_eq!(seq_after_unpair, seq_before_unpair + 1);
+    offline.reset_state_for_start(true);
+    assert_eq!(
+        offline.state.lock().unwrap().watch_storage_seq,
+        seq_after_unpair + 1
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

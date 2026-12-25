@@ -125,6 +125,7 @@ final class BridgeIdentityStore {
         File filesDir = context.getFilesDir();
         if (filesDir != null) {
             WatchAppCatalogStore.clearAll(filesDir.toPath());
+            WatchStorageStore.clearAll(filesDir.toPath());
         }
         HealthObservationDatabase.clearMemoryCacheAndKeys();
         if (!removed) return false;
@@ -529,6 +530,7 @@ final class BridgeIdentityStore {
         File filesDir = context.getFilesDir();
         if (filesDir != null) {
             WatchAppCatalogStore.clearAll(filesDir.toPath());
+            WatchStorageStore.clearAll(filesDir.toPath());
         }
     }
 

@@ -426,6 +426,19 @@ final class IdsModernApplicationSender {
                 false, new byte[0]);
     }
 
+    /** Validated native NSS cache purge (type 3). Generic NSS requests stay read-only. */
+    IdsModernSessionCoordinator.Output sendWatchStoragePurge(byte[] payload) {
+        coord.requireUsable();
+        coord.requireControlReady();
+        WatchStorageCodec.decodePurgeBundleRequest(payload);
+        return sendApplicationProtobuf(
+                NanoSystemSettingsDiagnostics.TOPIC,
+                coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck(),
+                NanoSystemSettingsDiagnostics.PURGE_USAGE_REQUEST,
+                false,
+                payload);
+    }
+
     IdsModernSessionCoordinator.Output sendFindMyLocalResponse(int protobufType, byte[] payload, String responseId) {
         coord.requireUsable();
         FindMyLocalDeviceCodec.requireSoundType(protobufType);

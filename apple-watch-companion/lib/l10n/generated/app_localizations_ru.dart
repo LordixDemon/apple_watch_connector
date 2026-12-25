@@ -3878,4 +3878,124 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get watchAppsRefreshButton => 'Обновить';
+
+  @override
+  String watchStorageUsedOfCapacity(String used, String capacity) {
+    return 'Занято $used из $capacity';
+  }
+
+  @override
+  String get watchStorageCalculatingBanner => 'Подсчёт хранилища Apple Watch…';
+
+  @override
+  String get watchStorageOfflineBanner =>
+      'Показаны последние сохранённые данные хранилища. Подключите Apple Watch для обновления или очистки кэша.';
+
+  @override
+  String get watchStorageConnectToLoad =>
+      'Подключите Apple Watch, чтобы просмотреть использование хранилища.';
+
+  @override
+  String get watchStorageAppsSection => 'Приложения';
+
+  @override
+  String get watchStorageEmptyApps =>
+      'Apple Watch не передали статистику по приложениям.';
+
+  @override
+  String get watchStorageAppBreakdownSection => 'Использование хранилища';
+
+  @override
+  String get watchStorageAppSize => 'Размер приложения';
+
+  @override
+  String get watchStorageDocsAndData => 'Документы и данные';
+
+  @override
+  String get watchStoragePurgeableCache => 'Очищаемый кэш';
+
+  @override
+  String get watchStorageVendorLabel => 'Разработчик';
+
+  @override
+  String get watchStoragePurgeButton => 'Очистить кэш';
+
+  @override
+  String watchStoragePurgeConfirmTitle(String appName) {
+    return 'Очистить кэш «$appName»?';
+  }
+
+  @override
+  String watchStoragePurgeConfirmMessage(String appName) {
+    return 'На Apple Watch будет отправлен запрос на удаление временных кэшированных файлов «$appName». Само приложение и ваши данные сохранятся.';
+  }
+
+  @override
+  String get watchStoragePurgeConfirmAction => 'Очистить кэш';
+
+  @override
+  String get watchStorageOfflineCannotPurge =>
+      'Подключите Apple Watch, чтобы очистить кэш.';
+
+  @override
+  String get watchStoragePurgeNotSupported =>
+      'Это приложение не поддерживает ручную очистку кэша в watchOS.';
+
+  @override
+  String get watchStorageStatusQueued => 'Запрос отправлен на Apple Watch…';
+
+  @override
+  String get watchStorageStatusConfirmed =>
+      'Данные хранилища обновлены с Apple Watch.';
+
+  @override
+  String get watchStorageStatusPurgeConfirmed =>
+      'Очистка кэша подтверждена Apple Watch.';
+
+  @override
+  String get watchStorageStatusRejected =>
+      'Запрос отклонён. Обновите данные хранилища и попробуйте снова.';
+
+  @override
+  String get watchStorageStatusFailed =>
+      'Apple Watch не удалось выполнить запрос хранилища.';
+
+  @override
+  String get watchStorageStatusUnavailable =>
+      'Apple Watch недоступны. Проверьте подключение и попробуйте снова.';
+
+  @override
+  String watchStoragePurgeErrorBanner(String appName, String code) {
+    return 'Не удалось очистить кэш $appName (ошибка $code).';
+  }
+
+  @override
+  String get watchStorageCategoryApps => 'Приложения';
+
+  @override
+  String get watchStorageCategoryPhotos => 'Фото';
+
+  @override
+  String get watchStorageCategoryMedia => 'Медиа';
+
+  @override
+  String get watchStorageCategoryMessages => 'Сообщения';
+
+  @override
+  String get watchStorageCategoryBooks => 'Книги';
+
+  @override
+  String get watchStorageCategoryMail => 'Почта';
+
+  @override
+  String get watchStorageCategoryCloud => 'iCloud';
+
+  @override
+  String get watchStorageCategorySystem => 'watchOS';
+
+  @override
+  String get watchStorageCategoryOther => 'Другое';
+
+  @override
+  String get watchStorageCategoryUsed => 'Занято';
 }

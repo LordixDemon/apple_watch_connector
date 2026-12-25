@@ -3871,4 +3871,125 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get watchAppsRefreshButton => 'Refresh';
+
+  @override
+  String watchStorageUsedOfCapacity(String used, String capacity) {
+    return '$used of $capacity Used';
+  }
+
+  @override
+  String get watchStorageCalculatingBanner =>
+      'Calculating Apple Watch storage…';
+
+  @override
+  String get watchStorageOfflineBanner =>
+      'Showing last saved storage usage. Connect Apple Watch to refresh or purge cache.';
+
+  @override
+  String get watchStorageConnectToLoad =>
+      'Connect your Apple Watch to view storage breakdown.';
+
+  @override
+  String get watchStorageAppsSection => 'Apps';
+
+  @override
+  String get watchStorageEmptyApps =>
+      'No per-app storage breakdown was reported by Apple Watch.';
+
+  @override
+  String get watchStorageAppBreakdownSection => 'Storage Usage';
+
+  @override
+  String get watchStorageAppSize => 'App Size';
+
+  @override
+  String get watchStorageDocsAndData => 'Documents & Data';
+
+  @override
+  String get watchStoragePurgeableCache => 'Purgeable Cache';
+
+  @override
+  String get watchStorageVendorLabel => 'Developer';
+
+  @override
+  String get watchStoragePurgeButton => 'Purge Cache';
+
+  @override
+  String watchStoragePurgeConfirmTitle(String appName) {
+    return 'Purge cache for “$appName”?';
+  }
+
+  @override
+  String watchStoragePurgeConfirmMessage(String appName) {
+    return 'This asks your Apple Watch to clear temporary cached files for “$appName”. The app and your account data remain installed.';
+  }
+
+  @override
+  String get watchStoragePurgeConfirmAction => 'Purge Cache';
+
+  @override
+  String get watchStorageOfflineCannotPurge =>
+      'Connect Apple Watch to purge cached data.';
+
+  @override
+  String get watchStoragePurgeNotSupported =>
+      'This app does not support manual cache purging on watchOS.';
+
+  @override
+  String get watchStorageStatusQueued => 'Request sent to Apple Watch…';
+
+  @override
+  String get watchStorageStatusConfirmed =>
+      'Storage usage updated from Apple Watch.';
+
+  @override
+  String get watchStorageStatusPurgeConfirmed =>
+      'Cache purge confirmed by Apple Watch.';
+
+  @override
+  String get watchStorageStatusRejected =>
+      'Request was rejected. Refresh storage data and try again.';
+
+  @override
+  String get watchStorageStatusFailed =>
+      'Apple Watch could not complete the storage request.';
+
+  @override
+  String get watchStorageStatusUnavailable =>
+      'Apple Watch is unavailable. Check the connection and try again.';
+
+  @override
+  String watchStoragePurgeErrorBanner(String appName, String code) {
+    return 'Could not purge cache for $appName (error $code).';
+  }
+
+  @override
+  String get watchStorageCategoryApps => 'Apps';
+
+  @override
+  String get watchStorageCategoryPhotos => 'Photos';
+
+  @override
+  String get watchStorageCategoryMedia => 'Media';
+
+  @override
+  String get watchStorageCategoryMessages => 'Messages';
+
+  @override
+  String get watchStorageCategoryBooks => 'Books';
+
+  @override
+  String get watchStorageCategoryMail => 'Mail';
+
+  @override
+  String get watchStorageCategoryCloud => 'iCloud';
+
+  @override
+  String get watchStorageCategorySystem => 'watchOS';
+
+  @override
+  String get watchStorageCategoryOther => 'Other';
+
+  @override
+  String get watchStorageCategoryUsed => 'Used';
 }

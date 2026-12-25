@@ -7090,6 +7090,210 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Refresh'**
   String get watchAppsRefreshButton;
+
+  /// No description provided for @watchStorageUsedOfCapacity.
+  ///
+  /// In en, this message translates to:
+  /// **'{used} of {capacity} Used'**
+  String watchStorageUsedOfCapacity(String used, String capacity);
+
+  /// No description provided for @watchStorageCalculatingBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Calculating Apple Watch storage…'**
+  String get watchStorageCalculatingBanner;
+
+  /// No description provided for @watchStorageOfflineBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing last saved storage usage. Connect Apple Watch to refresh or purge cache.'**
+  String get watchStorageOfflineBanner;
+
+  /// No description provided for @watchStorageConnectToLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to view storage breakdown.'**
+  String get watchStorageConnectToLoad;
+
+  /// No description provided for @watchStorageAppsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Apps'**
+  String get watchStorageAppsSection;
+
+  /// No description provided for @watchStorageEmptyApps.
+  ///
+  /// In en, this message translates to:
+  /// **'No per-app storage breakdown was reported by Apple Watch.'**
+  String get watchStorageEmptyApps;
+
+  /// No description provided for @watchStorageAppBreakdownSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage Usage'**
+  String get watchStorageAppBreakdownSection;
+
+  /// No description provided for @watchStorageAppSize.
+  ///
+  /// In en, this message translates to:
+  /// **'App Size'**
+  String get watchStorageAppSize;
+
+  /// No description provided for @watchStorageDocsAndData.
+  ///
+  /// In en, this message translates to:
+  /// **'Documents & Data'**
+  String get watchStorageDocsAndData;
+
+  /// No description provided for @watchStoragePurgeableCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Purgeable Cache'**
+  String get watchStoragePurgeableCache;
+
+  /// No description provided for @watchStorageVendorLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Developer'**
+  String get watchStorageVendorLabel;
+
+  /// No description provided for @watchStoragePurgeButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Purge Cache'**
+  String get watchStoragePurgeButton;
+
+  /// No description provided for @watchStoragePurgeConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Purge cache for “{appName}”?'**
+  String watchStoragePurgeConfirmTitle(String appName);
+
+  /// No description provided for @watchStoragePurgeConfirmMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This asks your Apple Watch to clear temporary cached files for “{appName}”. The app and your account data remain installed.'**
+  String watchStoragePurgeConfirmMessage(String appName);
+
+  /// No description provided for @watchStoragePurgeConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Purge Cache'**
+  String get watchStoragePurgeConfirmAction;
+
+  /// No description provided for @watchStorageOfflineCannotPurge.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Apple Watch to purge cached data.'**
+  String get watchStorageOfflineCannotPurge;
+
+  /// No description provided for @watchStoragePurgeNotSupported.
+  ///
+  /// In en, this message translates to:
+  /// **'This app does not support manual cache purging on watchOS.'**
+  String get watchStoragePurgeNotSupported;
+
+  /// No description provided for @watchStorageStatusQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Request sent to Apple Watch…'**
+  String get watchStorageStatusQueued;
+
+  /// No description provided for @watchStorageStatusConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Storage usage updated from Apple Watch.'**
+  String get watchStorageStatusConfirmed;
+
+  /// No description provided for @watchStorageStatusPurgeConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache purge confirmed by Apple Watch.'**
+  String get watchStorageStatusPurgeConfirmed;
+
+  /// No description provided for @watchStorageStatusRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Request was rejected. Refresh storage data and try again.'**
+  String get watchStorageStatusRejected;
+
+  /// No description provided for @watchStorageStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch could not complete the storage request.'**
+  String get watchStorageStatusFailed;
+
+  /// No description provided for @watchStorageStatusUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch is unavailable. Check the connection and try again.'**
+  String get watchStorageStatusUnavailable;
+
+  /// No description provided for @watchStoragePurgeErrorBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not purge cache for {appName} (error {code}).'**
+  String watchStoragePurgeErrorBanner(String appName, String code);
+
+  /// No description provided for @watchStorageCategoryApps.
+  ///
+  /// In en, this message translates to:
+  /// **'Apps'**
+  String get watchStorageCategoryApps;
+
+  /// No description provided for @watchStorageCategoryPhotos.
+  ///
+  /// In en, this message translates to:
+  /// **'Photos'**
+  String get watchStorageCategoryPhotos;
+
+  /// No description provided for @watchStorageCategoryMedia.
+  ///
+  /// In en, this message translates to:
+  /// **'Media'**
+  String get watchStorageCategoryMedia;
+
+  /// No description provided for @watchStorageCategoryMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages'**
+  String get watchStorageCategoryMessages;
+
+  /// No description provided for @watchStorageCategoryBooks.
+  ///
+  /// In en, this message translates to:
+  /// **'Books'**
+  String get watchStorageCategoryBooks;
+
+  /// No description provided for @watchStorageCategoryMail.
+  ///
+  /// In en, this message translates to:
+  /// **'Mail'**
+  String get watchStorageCategoryMail;
+
+  /// No description provided for @watchStorageCategoryCloud.
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud'**
+  String get watchStorageCategoryCloud;
+
+  /// No description provided for @watchStorageCategorySystem.
+  ///
+  /// In en, this message translates to:
+  /// **'watchOS'**
+  String get watchStorageCategorySystem;
+
+  /// No description provided for @watchStorageCategoryOther.
+  ///
+  /// In en, this message translates to:
+  /// **'Other'**
+  String get watchStorageCategoryOther;
+
+  /// No description provided for @watchStorageCategoryUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Used'**
+  String get watchStorageCategoryUsed;
 }
 
 class _AppLocalizationsDelegate

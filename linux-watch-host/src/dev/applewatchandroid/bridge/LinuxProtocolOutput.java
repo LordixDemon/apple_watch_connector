@@ -23,6 +23,8 @@ final class LinuxProtocolOutput implements AutoCloseable {
             ClockFaceObservationCodec.PREFIX.getBytes(StandardCharsets.US_ASCII);
     private static final byte[] DESKTOP_APPS_PREFIX_BYTES =
             WatchAppCatalogCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] DESKTOP_STORAGE_PREFIX_BYTES =
+            WatchStorageCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII);
     private static final int MAX_FACE_WIRE_LINE =
             4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32;
     private static final int MAX_FACE_PROJECTION_BYTES = 2 * 1024 * 1024 - 1;
@@ -153,6 +155,27 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     }
                 } catch (IllegalArgumentException invalid) {
                     // Malformed Watch apps payload is dropped silently and never written to protocol.log.
+                } finally {
+                    if (utf8 != null) {
+                        Arrays.fill(utf8, (byte) 0);
+                    }
+                }
+                return;
+            }
+            if (text.startsWith(WatchStorageCodec.BRIDGE_PREFIX)) {
+                byte[] utf8 = null;
+                try {
+                    WatchStorageCodec.Snapshot snapshot = WatchStorageCodec.decodeJson(
+                            text.substring(WatchStorageCodec.BRIDGE_PREFIX.length()));
+                    utf8 = WatchStorageCodec.encodeUtf8(snapshot);
+                    if (utf8.length <= WatchStorageCodec.MAX_JSON_BYTES) {
+                        previous.write(DESKTOP_STORAGE_PREFIX_BYTES);
+                        previous.write(utf8);
+                        previous.write('\n');
+                        previous.flush();
+                    }
+                } catch (IllegalArgumentException invalid) {
+                    // Malformed Watch storage payload is dropped silently and never written to protocol.log.
                 } finally {
                     if (utf8 != null) {
                         Arrays.fill(utf8, (byte) 0);

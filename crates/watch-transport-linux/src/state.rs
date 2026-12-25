@@ -27,6 +27,15 @@ const WATCH_APPS_MAX_LOCALE_KEY_CHARS: usize = 32;
 const WATCH_APPS_MAX_VERSION_CHARS: usize = 64;
 const WATCH_APPS_MAX_BUNDLE_ID_LEN: usize = 255;
 const WATCH_APPS_MAX_ERROR_DOMAIN_CHARS: usize = 128;
+pub(crate) const WATCH_STORAGE_MAX_JSON_BYTES: usize = 256 * 1024;
+pub(crate) const WATCH_STORAGE_MAX_CATEGORIES: usize = 32;
+pub(crate) const WATCH_STORAGE_MAX_APPS: usize = 512;
+const WATCH_STORAGE_MAX_SAFE_INT: i64 = 9_007_199_254_740_992;
+const WATCH_STORAGE_MAX_CATEGORY_ID_CHARS: usize = 128;
+const WATCH_STORAGE_MAX_NAME_CHARS: usize = 255;
+const WATCH_STORAGE_MAX_VERSION_CHARS: usize = 128;
+const WATCH_STORAGE_MAX_VENDOR_CHARS: usize = 255;
+const WATCH_STORAGE_MAX_ERROR_DOMAIN_CHARS: usize = 128;
 
 const OPERATION_STATUS_ALLOWLIST: [&str; 10] = [
     "HAL_ACCEPTED",
@@ -111,6 +120,14 @@ pub(crate) struct State {
     pub(crate) watch_apps_available_system_count: usize,
     pub(crate) watch_apps_removability_observed: bool,
     pub(crate) watch_apps_complete: bool,
+    pub(crate) watch_storage: Option<Value>,
+    pub(crate) watch_storage_seq: u64,
+    pub(crate) watch_storage_observed_at: Option<i64>,
+    pub(crate) watch_storage_revision: Option<i64>,
+    pub(crate) watch_storage_capacity_bytes: Option<i64>,
+    pub(crate) watch_storage_used_bytes: Option<i64>,
+    pub(crate) watch_storage_available_bytes: Option<i64>,
+    pub(crate) watch_storage_app_count: usize,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -160,6 +177,14 @@ impl Default for State {
             watch_apps_available_system_count: 0,
             watch_apps_removability_observed: false,
             watch_apps_complete: false,
+            watch_storage: None,
+            watch_storage_seq: 0,
+            watch_storage_observed_at: None,
+            watch_storage_revision: None,
+            watch_storage_capacity_bytes: None,
+            watch_storage_used_bytes: None,
+            watch_storage_available_bytes: None,
+            watch_storage_app_count: 0,
             update: None,
             about: None,
             serial_number: None,
@@ -444,6 +469,31 @@ impl State {
         self.watch_apps_seq = self.watch_apps_seq.wrapping_add(1);
     }
 
+    pub(crate) fn set_watch_storage(&mut self, value: Value) {
+        self.watch_storage_observed_at = value.get("observedAt").and_then(Value::as_i64);
+        self.watch_storage_revision = value.get("revision").and_then(Value::as_i64);
+        self.watch_storage_capacity_bytes = value.get("capacityBytes").and_then(Value::as_i64);
+        self.watch_storage_used_bytes = value.get("usedBytes").and_then(Value::as_i64);
+        self.watch_storage_available_bytes = value.get("availableBytes").and_then(Value::as_i64);
+        self.watch_storage_app_count = value
+            .get("apps")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.watch_storage = Some(value);
+        self.watch_storage_seq = self.watch_storage_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_watch_storage(&mut self) {
+        self.watch_storage = None;
+        self.watch_storage_observed_at = None;
+        self.watch_storage_revision = None;
+        self.watch_storage_capacity_bytes = None;
+        self.watch_storage_used_bytes = None;
+        self.watch_storage_available_bytes = None;
+        self.watch_storage_app_count = 0;
+        self.watch_storage_seq = self.watch_storage_seq.wrapping_add(1);
+    }
+
     pub(crate) fn clear_notification_state(&mut self) {
         self.notification_diagnostics.clear();
         self.last_lights_observed_ms = None;
@@ -527,6 +577,7 @@ impl State {
         self.clear_notification_state();
         self.clear_face_list();
         self.clear_watch_apps();
+        self.clear_watch_storage();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -542,6 +593,7 @@ impl State {
         self.clear_notification_state();
         self.clear_face_list();
         self.clear_watch_apps();
+        self.clear_watch_storage();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -577,6 +629,7 @@ impl State {
             self.clear_sysdiagnose_inventory();
             self.clear_face_list();
             self.clear_watch_apps();
+            self.clear_watch_storage();
             self.pending_initial_apps_epoch = None;
         }
         self.pair_id = Some(id.into());
@@ -623,6 +676,7 @@ impl State {
             if self.transport_epoch.as_deref() != Some(epoch) {
                 self.clear_face_list();
                 self.clear_watch_apps();
+                self.clear_watch_storage();
                 self.pending_initial_apps_epoch = None;
             }
             self.transport_epoch = Some(epoch.to_owned());
@@ -1027,6 +1081,30 @@ impl State {
             }
             return;
         }
+        if line.starts_with("BRIDGE_STORAGE_V1:") {
+            return; // Defensive fence: raw storage snapshots are never logged to the journal.
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_STORAGE_V1:") {
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+                && let Some(projected) =
+                    parse_watch_storage_json(raw, expected_pair, Some(expected_epoch))
+            {
+                let next_rev = projected
+                    .get("revision")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if self
+                    .watch_storage_revision
+                    .is_none_or(|prev| next_rev >= prev)
+                {
+                    self.set_watch_storage(projected);
+                }
+            }
+            return;
+        }
         if line.starts_with("BRIDGE_APPS_V1:") {
             return; // Defensive fence: raw app catalogs are never logged to the journal.
         }
@@ -1127,6 +1205,7 @@ impl State {
                 self.clear_sysdiagnose_inventory();
                 self.clear_face_list();
                 self.clear_watch_apps();
+                self.clear_watch_storage();
                 self.pending_initial_apps_epoch = None;
             }
             self.pair_id = Some(pair.into());
@@ -1185,6 +1264,7 @@ impl State {
             self.clear_notification_state();
             self.clear_face_list();
             self.clear_watch_apps();
+            self.clear_watch_storage();
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
             self.le_link_summary = None;
@@ -1202,6 +1282,7 @@ impl State {
             self.transport_epoch = None;
             self.clear_face_list();
             self.clear_watch_apps();
+            self.clear_watch_storage();
             self.update = None;
             self.about = None;
             self.clear_device_properties();
@@ -1701,6 +1782,181 @@ pub(crate) fn parse_watch_apps_json(
     projected.insert("availableSystem".into(), Value::Array(clean_available));
     if let Some(err) = clean_last_error {
         projected.insert("lastError".into(), err);
+    }
+    Some(Value::Object(projected))
+}
+
+fn parse_safe_non_negative_int(value: Option<&Value>) -> Option<i64> {
+    value
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=WATCH_STORAGE_MAX_SAFE_INT).contains(&v))
+}
+
+fn parse_optional_safe_non_negative_int(value: Option<&Value>) -> Result<Option<i64>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => parse_safe_non_negative_int(Some(v)).map(Some).ok_or(()),
+    }
+}
+
+pub(crate) fn parse_watch_storage_json(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: Option<&str>,
+) -> Option<Value> {
+    if raw.len() > WATCH_STORAGE_MAX_JSON_BYTES {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    if map.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_pair)?;
+    let epoch = map.get("epoch").and_then(Value::as_str).filter(|s| {
+        token(s) && expected_epoch.is_none_or(|expected| *s == expected)
+    })?;
+    let revision = parse_safe_non_negative_int(map.get("revision"))?;
+    let observed_at = map
+        .get("observedAt")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let capacity_bytes = parse_safe_non_negative_int(map.get("capacityBytes"))?;
+    let used_bytes = parse_safe_non_negative_int(map.get("usedBytes"))?;
+    let available_bytes = parse_safe_non_negative_int(map.get("availableBytes"))?;
+    let usage_time_seconds =
+        parse_optional_safe_non_negative_int(map.get("usageTimeSeconds")).ok()?;
+    let standby_time_seconds =
+        parse_optional_safe_non_negative_int(map.get("standbyTimeSeconds")).ok()?;
+    let trusted = map.get("trusted").and_then(Value::as_bool)?;
+    let partially_charged = map.get("partiallyCharged").and_then(Value::as_bool)?;
+
+    let raw_categories = map.get("categories").and_then(Value::as_array)?;
+    if raw_categories.len() > WATCH_STORAGE_MAX_CATEGORIES {
+        return None;
+    }
+    let mut category_ids = HashSet::with_capacity(raw_categories.len());
+    let mut clean_categories = Vec::with_capacity(raw_categories.len());
+    for entry in raw_categories {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let id = parse_bounded_chars(row.get("id"), WATCH_STORAGE_MAX_CATEGORY_ID_CHARS).ok()??;
+        if !category_ids.insert(id.clone()) {
+            return None;
+        }
+        let name = parse_bounded_chars(row.get("name"), WATCH_STORAGE_MAX_NAME_CHARS).ok()??;
+        let fixed_bytes = parse_safe_non_negative_int(row.get("fixedBytes"))?;
+        let docs_and_data_bytes = parse_safe_non_negative_int(row.get("docsAndDataBytes"))?;
+        let purgeable_bytes = parse_safe_non_negative_int(row.get("purgeableBytes"))?;
+
+        let mut clean = serde_json::Map::with_capacity(5);
+        clean.insert("id".into(), Value::String(id));
+        clean.insert("name".into(), Value::String(name));
+        clean.insert("fixedBytes".into(), json!(fixed_bytes));
+        clean.insert("docsAndDataBytes".into(), json!(docs_and_data_bytes));
+        clean.insert("purgeableBytes".into(), json!(purgeable_bytes));
+        clean_categories.push(Value::Object(clean));
+    }
+
+    let raw_apps = map.get("apps").and_then(Value::as_array)?;
+    if raw_apps.len() > WATCH_STORAGE_MAX_APPS {
+        return None;
+    }
+    let mut app_bundle_ids = HashSet::with_capacity(raw_apps.len());
+    let mut clean_apps = Vec::with_capacity(raw_apps.len());
+    for entry in raw_apps {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let bundle_id = row
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .filter(|b| valid_bundle_id(b))?;
+        if !app_bundle_ids.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        let name = parse_bounded_chars(row.get("name"), WATCH_STORAGE_MAX_NAME_CHARS).ok()??;
+        let bundle_version =
+            parse_bounded_chars(row.get("bundleVersion"), WATCH_STORAGE_MAX_VERSION_CHARS).ok()?;
+        let vendor = parse_bounded_chars(row.get("vendor"), WATCH_STORAGE_MAX_VENDOR_CHARS).ok()?;
+        let fixed_bytes = parse_safe_non_negative_int(row.get("fixedBytes"))?;
+        let docs_and_data_bytes = parse_safe_non_negative_int(row.get("docsAndDataBytes"))?;
+        let purgeable_bytes = parse_safe_non_negative_int(row.get("purgeableBytes"))?;
+        let supports_manual_purge = row
+            .get("supportsManualPurge")
+            .and_then(Value::as_bool)?;
+        let can_purge = row.get("canPurge").and_then(Value::as_bool)?;
+
+        if can_purge && !supports_manual_purge {
+            return None;
+        }
+
+        let mut clean = serde_json::Map::with_capacity(9);
+        clean.insert("bundleId".into(), Value::String(bundle_id.to_owned()));
+        clean.insert("name".into(), Value::String(name));
+        if let Some(v) = bundle_version {
+            clean.insert("bundleVersion".into(), Value::String(v));
+        }
+        if let Some(v) = vendor {
+            clean.insert("vendor".into(), Value::String(v));
+        }
+        clean.insert("fixedBytes".into(), json!(fixed_bytes));
+        clean.insert("docsAndDataBytes".into(), json!(docs_and_data_bytes));
+        clean.insert("purgeableBytes".into(), json!(purgeable_bytes));
+        clean.insert("supportsManualPurge".into(), json!(supports_manual_purge));
+        clean.insert("canPurge".into(), json!(can_purge));
+        clean_apps.push(Value::Object(clean));
+    }
+
+    let clean_last_purge_error = match map.get("lastPurgeError") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(err)) => {
+            let bundle_id = err
+                .get("bundleId")
+                .and_then(Value::as_str)
+                .filter(|b| valid_bundle_id(b))?;
+            let code = err
+                .get("code")
+                .and_then(Value::as_i64)
+                .filter(|&v| (-WATCH_STORAGE_MAX_SAFE_INT..=WATCH_STORAGE_MAX_SAFE_INT).contains(&v))?;
+            let domain =
+                parse_bounded_chars(err.get("domain"), WATCH_STORAGE_MAX_ERROR_DOMAIN_CHARS)
+                    .ok()??;
+            let mut clean_err = serde_json::Map::with_capacity(3);
+            clean_err.insert("bundleId".into(), Value::String(bundle_id.to_owned()));
+            clean_err.insert("code".into(), json!(code));
+            clean_err.insert("domain".into(), Value::String(domain));
+            Some(Value::Object(clean_err))
+        }
+        _ => return None,
+    };
+
+    let mut projected = serde_json::Map::with_capacity(15);
+    projected.insert("version".into(), json!(1));
+    projected.insert("pair".into(), Value::String(pair.to_owned()));
+    projected.insert("epoch".into(), Value::String(epoch.to_owned()));
+    projected.insert("revision".into(), json!(revision));
+    projected.insert("observedAt".into(), json!(observed_at));
+    projected.insert("capacityBytes".into(), json!(capacity_bytes));
+    projected.insert("usedBytes".into(), json!(used_bytes));
+    projected.insert("availableBytes".into(), json!(available_bytes));
+    if let Some(secs) = usage_time_seconds {
+        projected.insert("usageTimeSeconds".into(), json!(secs));
+    }
+    if let Some(secs) = standby_time_seconds {
+        projected.insert("standbyTimeSeconds".into(), json!(secs));
+    }
+    projected.insert("trusted".into(), json!(trusted));
+    projected.insert("partiallyCharged".into(), json!(partially_charged));
+    projected.insert("categories".into(), Value::Array(clean_categories));
+    projected.insert("apps".into(), Value::Array(clean_apps));
+    if let Some(err) = clean_last_purge_error {
+        projected.insert("lastPurgeError".into(), err);
     }
     Some(Value::Object(projected))
 }

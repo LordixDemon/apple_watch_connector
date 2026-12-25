@@ -54,6 +54,8 @@ internal object BridgeStateProjection {
     internal const val MAX_SYSDIAGNOSE_FILENAME_CHARS = 200
     internal const val MAX_SOFTWARE_UPDATE_TERMS_BYTES = 262_144
     internal const val MAX_WATCH_APPS_BYTES = 256 * 1024
+    internal const val MAX_WATCH_STORAGE_BYTES = 256 * 1024
+    private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_992L
     private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
     private val WATCH_SETTING_NAME_PATTERN = Regex("^[A-Z][A-Z0-9_]{1,63}$")
     private val VALID_WATCH_SETTING_VALUE_TYPES = setOf("BOOLEAN", "INTEGER", "FLOAT", "DOUBLE", "STRING")
@@ -161,7 +163,7 @@ internal object BridgeStateProjection {
         put("features", mapOf(
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
-            "health" to true, "appManagement" to true,
+            "health" to true, "appManagement" to true, "appStorage" to true,
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -304,6 +306,34 @@ internal object BridgeStateProjection {
             put("watchAppsComplete", data.getBoolean("watchAppsComplete"))
         }
         for (key in listOf("watchAppsPair", "watchAppsEpoch")) {
+            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
+        }
+        if (data.containsKey("watchStorageObservedAt")) {
+            val observedAt = data.getLong("watchStorageObservedAt")
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put("watchStorageObservedAt", observedAt)
+            }
+        }
+        for (key in listOf(
+            "watchStorageRevision",
+            "watchStorageCapacityBytes",
+            "watchStorageUsedBytes",
+            "watchStorageAvailableBytes",
+        )) {
+            if (data.containsKey(key)) {
+                val value = data.getLong(key)
+                if (value in 0L..MAX_SAFE_JSON_INT) {
+                    put(key, value)
+                }
+            }
+        }
+        if (data.containsKey("watchStorageAppCount")) {
+            val count = data.getInt("watchStorageAppCount")
+            if (count >= 0) {
+                put("watchStorageAppCount", count)
+            }
+        }
+        for (key in listOf("watchStoragePair", "watchStorageEpoch")) {
             sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
         }
         if (data.containsKey("sysdiagnoseEntryCount")) {
@@ -473,6 +503,26 @@ internal object BridgeStateProjection {
                 val observedAt = data.getLong("watchAppsObservedAt")
                 if (observedAt in 0L..MAX_EPOCH_MS) {
                     put("watchAppsObservedAt", observedAt)
+                }
+            }
+            data.getByteArray("watchStorageUtf8")?.let { raw ->
+                decodeStrictUtf8(raw, MAX_WATCH_STORAGE_BYTES)?.let { decoded ->
+                    put("watchStorageJson", decoded)
+                }
+            }
+            if (data.containsKey("watchStorageLive")) {
+                put("watchStorageLive", data.getBoolean("watchStorageLive"))
+            }
+            if (data.containsKey("watchStorageRevision")) {
+                val rev = data.getLong("watchStorageRevision")
+                if (rev in 0L..MAX_SAFE_JSON_INT) {
+                    put("watchStorageRevision", rev)
+                }
+            }
+            if (data.containsKey("watchStorageObservedAt")) {
+                val observedAt = data.getLong("watchStorageObservedAt")
+                if (observedAt in 0L..MAX_EPOCH_MS) {
+                    put("watchStorageObservedAt", observedAt)
                 }
             }
             for (key in listOf("featureStatus", "receivingNumber", "setting", "packageName")) {

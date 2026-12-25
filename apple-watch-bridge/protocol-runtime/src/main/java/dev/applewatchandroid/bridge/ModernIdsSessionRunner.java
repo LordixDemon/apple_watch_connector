@@ -35,6 +35,7 @@ final class ModernIdsSessionRunner {
     final Object softwareUpdatePublishLock = new Object();
     boolean healthPeerIdentityPublished;
     AppConduitCatalogSession appConduitCatalog;
+    WatchStorageSession watchStorageSession;
     UUID clockFaceObservationEpoch;
     ClockFaceSyncReceiver retainedClockFaceReceiver;
     String retainedClockFacePair;
@@ -129,6 +130,7 @@ final class ModernIdsSessionRunner {
             activeIdsBootstrap = null;
         }
         appConduitCatalog = null;
+        watchStorageSession = null;
         if (airTrafficSession != null) {
             log("IDS AIRTRAFFIC FINAL: " + airTrafficSession.summary());
             airTrafficSession.close();
@@ -239,6 +241,7 @@ final class ModernIdsSessionRunner {
         if (closingUpdate != null) closingUpdate.close();
         healthPeerIdentityPublished = false;
         appConduitCatalog = null;
+        watchStorageSession = null;
         bulletinTransport.reset();
         bulletinSettingsTransport.reset();
         session.clearPriorityOutboundAppMessages();
@@ -1544,6 +1547,17 @@ final class ModernIdsSessionRunner {
             appConduitCatalog = new AppConduitCatalogSession(pair, epoch);
         }
         return appConduitCatalog;
+    }
+    WatchStorageSession ensureWatchStorageSession(UUID pair, UUID epoch) {
+        if (pair == null || epoch == null) {
+            throw new IllegalArgumentException("Missing Watch storage session context");
+        }
+        if (watchStorageSession == null
+                || !pair.equals(watchStorageSession.pairId())
+                || !epoch.equals(watchStorageSession.epoch())) {
+            watchStorageSession = new WatchStorageSession(pair, epoch);
+        }
+        return watchStorageSession;
     }
     void publishClockFaceObservation(UUID epoch) { appServices.publishClockFaceObservation(epoch); }
     void beginClockFaceDelta(BridgeCommandCodec.Request request, int remoteCid) throws Exception { appServices.beginClockFaceDelta(request, remoteCid); }

@@ -592,7 +592,8 @@ final class HalCommandReader {
                     || NativeWatchReboot.COMMAND.equals(command)
                     || SysdiagnoseArchiveInventory.COMMAND.equals(command)
                     || SysdiagnoseCollection.COMMAND.equals(command)
-                    || WatchAppCatalogCodec.isCommand(command);
+                    || WatchAppCatalogCodec.isCommand(command)
+                    || WatchStorageCodec.isCommand(command);
             if (!allowed && (command.startsWith(ClockFaceDeltaCommand.SELECT)
                     || command.startsWith(ClockFaceDeltaCommand.ADD))) {
                 ClockFaceDeltaCommand.parse(command);
@@ -610,7 +611,8 @@ final class HalCommandReader {
             long timeoutMs = ("REQUEST_FACE_COLLECTION".equals(command)
                     || command.startsWith(ClockFaceDeltaCommand.SELECT)
                     || command.startsWith(ClockFaceDeltaCommand.ADD)
-                    || WatchAppCatalogCodec.isCommand(command))
+                    || WatchAppCatalogCodec.isCommand(command)
+                    || WatchStorageCodec.isCommand(command))
                     ? 60_000L
                     : 20_000L;
             queueStructuredRequest(new BridgeCommandCodec.Request(requestId, epoch,
