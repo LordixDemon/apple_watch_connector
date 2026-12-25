@@ -135,6 +135,8 @@ final class PostCommitActivationRunner {
                 catch (IOException invalidMirror) { log("PIGMENT MIRROR unavailable; no baseline seeded; values logged=false."); }
                 try { session.idsSession.publishMonogramMirror(); }
                 catch (IOException invalidMirror) { log("MONOGRAM MIRROR unavailable; values logged=false."); }
+                try { session.idsSession.publishAppPreferencesMirror(); }
+                catch (IOException invalidMirror) { log("APP PREFERENCES MIRROR unavailable; values logged=false."); }
                 log("OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.");
                 if (ModernIdsSessionRunner.isInternetRelayEnabled()) {
                     session.idsSession.activeIdsBridge.enableInternetRelay(ProtocolHost::log);

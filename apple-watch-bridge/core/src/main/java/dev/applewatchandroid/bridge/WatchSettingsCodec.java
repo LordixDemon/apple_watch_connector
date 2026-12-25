@@ -70,8 +70,9 @@ final class WatchSettingsCodec {
                 "UICTContentSizeCategoryAccessibilityXL"),
         BOLD_TEXT("com.apple.Accessibility", "EnhancedTextLegibilityEnabled", true),
 
-        // App View (1)
+        // App View (2)
         APP_VIEW_MODE("com.apple.Carousel", "LauncherViewMode", true, 1L, 2L),
+        APP_SWITCHER_MODE("com.apple.Carousel", "AppSwitcherMode", true, 0L, 1L),
 
         // General & Units (11)
         RETURN_TO_CLOCK("com.apple.nano", "OnWakeTimeoutSeconds", true, -1L, 5L, 120L, 3600L),

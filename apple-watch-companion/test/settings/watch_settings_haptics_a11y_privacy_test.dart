@@ -718,7 +718,7 @@ void main() {
     );
 
     testWidgets(
-      '71/71 Catalog Coverage Audit: every NativeWatchSetting is mounted on a live My Watch screen with zero orphans',
+      '72/72 Catalog Coverage Audit: every NativeWatchSetting is mounted on a live My Watch screen with zero orphans',
       tags: ['widget'],
       (tester) async {
         // Use a tall surface so every ListView child on every settings screen mounts cleanly.
@@ -726,7 +726,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        expect(NativeWatchSetting.values.length, 71);
+        expect(NativeWatchSetting.values.length, 72);
 
         final covered = <NativeWatchSetting>{};
 
@@ -797,7 +797,7 @@ void main() {
           reason:
               'Orphaned NativeWatchSetting entries with no UI control: $orphaned',
         );
-        expect(covered.length, 71);
+        expect(covered.length, 72);
         await tester.pumpWidget(const SizedBox());
       },
     );

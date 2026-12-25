@@ -336,6 +336,69 @@ final class ModernIdsAppServiceBridge {
                     }
                     continue;
                 }
+                if (msg.request != null
+                        && IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(msg.topic)
+                        && WatchAppPreferencesCodec.isCommand(msg.request.command())) {
+                    if (!runner.operationalSnapshotPublished
+                            || session.activePairingSessionRecord == null
+                            || session.operationalPairingId == null
+                            || runner.clockFaceObservationEpoch == null
+                            || !msg.request.epoch().equals(runner.clockFaceObservationEpoch)) {
+                        throw new IllegalArgumentException("Watch app preferences command outside active transport");
+                    }
+                    OperationalSessionPolicy.requireMatchingActivatedPair(
+                            session.activePairingSessionRecord, session.operationalPairingId);
+                    UUID pair = UUID.fromString(session.operationalPairingId);
+                    WatchAppPreferencesCodec.UpdateDelta delta =
+                            WatchAppPreferencesCodec.parseUpdateCommand(msg.request.command());
+                    WatchAppPreferencesMirror mirror = appPreferencesMirror(pair);
+                    boolean processed = false;
+                    try (WatchAppPreferencesMirror.StagedUpdate staged =
+                                 mirror.stageUpdate(delta, runner.clockFaceObservationEpoch, System.currentTimeMillis())) {
+                        byte[] payload = staged.npsProtobufPayload();
+                        NormalLinkIdsSessionBridge.Output out;
+                        try {
+                            out = runner.activeIdsBridge.sendApplicationProtobuf(
+                                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                                    PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS,
+                                    payload);
+                        } finally {
+                            HalTransportSession.wipe(payload);
+                        }
+                        String messageUuid;
+                        try {
+                            messageUuid = extractProtobufSentUuid(
+                                    out,
+                                    IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                                    PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+                            if (messageUuid == null) {
+                                throw new IllegalStateException("Watch app preferences protobuf had no IDS message UUID");
+                            }
+                        } catch (RuntimeException earlyFailure) {
+                            out.close();
+                            throw earlyFailure;
+                        }
+                        runner.outputProcessor.processModernIdsOutput(out, remoteCid, "WATCH APP PREFS TX");
+                        processed = true;
+                        OPERATIONAL_REQUESTS.idsQueued(
+                                msg.request,
+                                IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                                messageUuid,
+                                OperationalRequestTracker.TERMINAL_AT_APP_ACK);
+                        try {
+                            mirror.commitStagedUpdate(staged);
+                            publishAppPreferencesMirror();
+                        } catch (IOException localPersistFailure) {
+                            log("WATCH APP PREFS mirror commit/publish warning; IDS request remains queued; values logged=false.");
+                        }
+                        log("WATCH APP PREFS TX queued: kind=" + delta.kind() + "; values logged=false.");
+                    } finally {
+                        if (processed) {
+                            runner.flushPendingIdsFrames(remoteCid);
+                        }
+                    }
+                    continue;
+                }
                 if (msg.request != null && CallRelayCodec.TOPIC.equals(msg.topic)) {
                     runner.callRelay.snapshot(msg.request, msg.payload, remoteCid);
                     continue;
@@ -997,6 +1060,42 @@ final class ModernIdsAppServiceBridge {
         } finally { HalTransportSession.wipe(frame); }
     }
 
+    WatchAppPreferencesMirror appPreferencesMirror(UUID pair) throws IOException {
+        if (runner.appPreferencesMirror == null
+                || !runner.appPreferencesMirror.available()
+                || !pair.equals(runner.appPreferencesMirrorPair)) {
+            if (runner.appPreferencesMirror != null) {
+                runner.appPreferencesMirror.destroy();
+                runner.appPreferencesMirror = null;
+                runner.appPreferencesMirrorPair = null;
+            }
+            WatchAppPreferencesMirror next = new WatchAppPreferencesMirror(BridgePaths.files(), pair);
+            runner.appPreferencesMirror = next;
+            runner.appPreferencesMirrorPair = pair;
+        }
+        return runner.appPreferencesMirror;
+    }
+
+    void publishAppPreferencesMirror() throws IOException {
+        if (!runner.operationalSnapshotPublished
+                || session.operationalPairingId == null
+                || runner.clockFaceObservationEpoch == null) {
+            return;
+        }
+        WatchAppPreferencesMirror mirror = appPreferencesMirror(UUID.fromString(session.operationalPairingId));
+        if (!mirror.hasState()) {
+            return;
+        }
+        WatchAppPreferencesCodec.Snapshot snapshot = mirror.snapshot(runner.clockFaceObservationEpoch, true);
+        byte[] utf8 = WatchAppPreferencesCodec.encodeUtf8(snapshot);
+        try {
+            System.out.println(WatchAppPreferencesCodec.BRIDGE_PREFIX + new String(utf8, StandardCharsets.UTF_8));
+            System.out.flush();
+        } finally {
+            HalTransportSession.wipe(utf8);
+        }
+    }
+
     void publishApplicationEvent(String topic, int type, boolean response, byte[] payload) {
         byte[] frame = null;
         try (var application = new BridgeApplicationEventCodec.Event(topic, type, response, payload)) {
@@ -1013,10 +1112,15 @@ final class ModernIdsAppServiceBridge {
             return;
         }
         publishHealthRegistryObservation(event);
-        UUID pigmentOwner = runner.activeIdsBridge == null
-                || !PigmentPreferenceCodec.isObservationEnvelope(event.topic, event.protobufType, event.response)
+        UUID prefOwner = runner.activeIdsBridge == null
+                || event.response
+                || !PairedSyncCodec.isService(event.topic)
+                || !PairedSyncCodec.isInboundUserDefaults(event.protobufType)
                 ? null : PigmentPreferenceOwnerPolicy.owner(
                         session.activePairingSessionRecord, session.operationalPairingId, runner.idsControlReadyObserved);
+        UUID pigmentOwner = prefOwner != null
+                && PigmentPreferenceCodec.isObservationEnvelope(event.topic, event.protobufType, event.response)
+                ? prefOwner : null;
         if (pigmentOwner != null) {
             byte[] payload = event.payload();
             try (var envelope = NtkPreferenceEnvelope.decode(payload, System.currentTimeMillis())) {
@@ -1030,10 +1134,33 @@ final class ModernIdsAppServiceBridge {
                 } } catch (IOException invalid) { log("PIGMENT MIRROR update unavailable; values logged=false."); }
                 try { if (monogramMirror(pigmentOwner).observe(MonogramPreferenceCodec.decodeObserved(envelope), now)) publishMonogramMirror(); }
                 catch (IOException invalid) { log("MONOGRAM MIRROR update unavailable; values logged=false."); }
+                try { if (appPreferencesMirror(pigmentOwner).observe(envelope.message, false, now)) publishAppPreferencesMirror(); }
+                catch (IOException invalid) { log("APP PREFERENCES MIRROR update unavailable; values logged=false."); }
             } catch (IllegalArgumentException invalid) {
                 log("NATIVE PREFERENCE MIRROR receipt refused; values logged=false.");
             }
             finally { HalTransportSession.wipe(payload); }
+        } else if (prefOwner != null && event.protobufType == PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULT_BACKUP) {
+            byte[] backupPayload = event.payload();
+            PairedSyncCodec.UserDefaultsMessage backup = null;
+            try {
+                backup = PairedSyncCodec.decodeBackup(backupPayload);
+                long now = System.currentTimeMillis();
+                try {
+                    if (appPreferencesMirror(prefOwner).observe(backup, true, now)) {
+                        publishAppPreferencesMirror();
+                    }
+                } catch (IOException invalid) {
+                    log("APP PREFERENCES MIRROR backup update unavailable; values logged=false.");
+                }
+            } catch (IllegalArgumentException invalid) {
+                log("APP PREFERENCES MIRROR backup receipt refused; values logged=false.");
+            } finally {
+                if (backup != null) {
+                    backup.destroy();
+                }
+                HalTransportSession.wipe(backupPayload);
+            }
         }
         String bulletinTopic = event.topic;
         if (event.protobufType == BulletinDistributorCodec.TYPE_ACK_INITIAL_SEQUENCE && !event.response

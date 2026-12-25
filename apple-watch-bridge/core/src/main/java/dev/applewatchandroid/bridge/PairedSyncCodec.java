@@ -228,6 +228,160 @@ final class PairedSyncCodec {
                 false);
     }
 
+    /**
+     * Decodes {@code NPSUserDefaultsBackupMsg} (protobuf type {@code 2}):
+     * {@code field 1} optional {@code container}, {@code field 2} required {@code domain},
+     * {@code field 3} repeated {@code NPSUserDefaultsBackupMsgKey} ({@code key=1},
+     * optional {@code value=2}, optional {@code twoWaySync=3}).
+     * Returns a non-strict {@link UserDefaultsMessage} with {@code timestamp = 0.0}.
+     */
+    static UserDefaultsMessage decodeBackup(
+            byte[] payload) {
+        Reader reader =
+                new Reader(
+                        requirePayload(
+                                payload));
+        String container = null;
+        String domain = null;
+        List<UserDefaultsKey> keys =
+                new ArrayList<>();
+        try {
+            while (reader.hasRemaining()) {
+                int tag =
+                        reader.readTag();
+                int field =
+                        tag >>> 3;
+                if (field == 1) {
+                    rejectDuplicate(
+                            container != null,
+                            "backup container");
+                    requireWire(
+                            tag,
+                            WIRE_LENGTH_DELIMITED);
+                    container =
+                            reader.readString();
+                } else if (field == 2) {
+                    rejectDuplicate(
+                            domain != null,
+                            "backup domain");
+                    requireWire(
+                            tag,
+                            WIRE_LENGTH_DELIMITED);
+                    domain =
+                            reader.readString();
+                } else if (field == 3) {
+                    requireWire(
+                            tag,
+                            WIRE_LENGTH_DELIMITED);
+                    if (keys.size() >= MAX_KEYS) {
+                        throw new IllegalArgumentException(
+                                "PairedSync backup key count is too large");
+                    }
+                    byte[] nested =
+                            reader.readBytes();
+                    try {
+                        keys.add(
+                                decodeBackupKey(
+                                        nested));
+                    } finally {
+                        wipe(
+                                nested);
+                    }
+                } else {
+                    reader.skipField(
+                            tag);
+                }
+            }
+            if (domain == null
+                    || domain.isEmpty()
+                    || keys.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "PairedSync user-defaults backup message is incomplete");
+            }
+            UserDefaultsMessage decoded =
+                    new UserDefaultsMessage(
+                            0.0,
+                            domain,
+                            keys,
+                            false);
+            destroyKeys(
+                    keys);
+            return decoded;
+        } catch (RuntimeException failure) {
+            destroyKeys(
+                    keys);
+            throw failure;
+        }
+    }
+
+    private static UserDefaultsKey decodeBackupKey(
+            byte[] payload) {
+        Reader reader =
+                new Reader(
+                        requirePayload(
+                                payload));
+        String key = null;
+        byte[] value = null;
+        Boolean twoWaySync = null;
+        try {
+            while (reader.hasRemaining()) {
+                int tag =
+                        reader.readTag();
+                int field =
+                        tag >>> 3;
+                if (field == 1) {
+                    rejectDuplicate(
+                            key != null,
+                            "backup key name");
+                    requireWire(
+                            tag,
+                            WIRE_LENGTH_DELIMITED);
+                    key =
+                            reader.readString();
+                } else if (field == 2) {
+                    rejectDuplicate(
+                            value != null,
+                            "backup key value");
+                    requireWire(
+                            tag,
+                            WIRE_LENGTH_DELIMITED);
+                    value =
+                            reader.readBytes();
+                } else if (field == 3) {
+                    rejectDuplicate(
+                            twoWaySync != null,
+                            "backup two-way flag");
+                    requireWire(
+                            tag,
+                            WIRE_VARINT);
+                    long encoded =
+                            reader.readVarint();
+                    if (encoded > 1) {
+                        throw new IllegalArgumentException(
+                                "PairedSync backup two-way flag is not boolean");
+                    }
+                    twoWaySync =
+                            encoded != 0;
+                } else {
+                    reader.skipField(
+                            tag);
+                }
+            }
+            if (key == null || key.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "PairedSync backup key name is absent");
+            }
+            return new UserDefaultsKey(
+                    key,
+                    value,
+                    twoWaySync,
+                    null);
+        } finally {
+            wipe(
+                    value);
+        }
+    }
+
     private static UserDefaultsMessage decode(
             byte[] payload,
             boolean strict) {

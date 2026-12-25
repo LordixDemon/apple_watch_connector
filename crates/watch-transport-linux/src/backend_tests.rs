@@ -2185,3 +2185,411 @@ fn watch_storage_commands_offline_cache_fail_closed_gating_and_unpair_cleanup() 
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn watch_app_prefs_commands_offline_cache_fail_closed_gating_and_unpair_mirror_cleanup() {
+    for method in ["getWatchAppPreferences", "updateWatchAppPreferences"] {
+        assert!(
+            !is_control_socket_method(method),
+            "{method} must stay FFI-only and never enter CONTROL_SOCKET_METHODS"
+        );
+    }
+
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let wrong_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let wrong_epoch = "88888888-8888-4888-8888-888888888888";
+
+    let dir = std::env::temp_dir().join(format!(
+        "watch-app-prefs-backend-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_file = dir.join("commands.txt");
+
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > \"{}\"", out_file.display()),
+    ]));
+    backend.state_dir = dir.clone();
+    {
+        let mut state = backend.state.lock().unwrap();
+        state.verified = true;
+        state.activated = true;
+        state.transport_epoch = Some(epoch.into());
+    }
+
+    // Snapshot exposes appLayout feature and watchAppPrefsSeq, NEVER embeds full prefs payload.
+    let snap_before = backend.command(json!({"method": "snapshot"}));
+    assert!(snap_before.get("watchAppPrefs").is_none());
+    assert!(snap_before["capabilities"]["features"].get("appLayout").is_some());
+    assert!(snap_before.get("watchAppPrefsSeq").is_some());
+
+    let live_prefs = json!({
+        "version": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 5,
+        "observedAt": 1_766_700_000_000i64,
+        "canEdit": true,
+        "appStore": {
+            "observed": true,
+            "activeDsidPresent": true,
+            "autoDownloadsEnabled": false,
+            "autoUpdatesEnabled": true
+        },
+        "iconPositions": {
+            "observed": true,
+            "verticalOnly": true,
+            "lastReason": 2,
+            "nodes": [
+                {"bundleId": "com.apple.NanoClock", "q": 0, "r": 0},
+                {"bundleId": "com.apple.NanoMusic", "q": 1, "r": 0}
+            ]
+        },
+        "favorites": {
+            "observed": true,
+            "maxFavorites": 10,
+            "bundleIds": ["com.apple.ActivityMonitorApp"]
+        },
+        "liveActivities": {
+            "observed": true,
+            "globalAllow": true,
+            "globalAutoLaunch": true,
+            "apps": []
+        },
+        "backlightPrivacy": {
+            "observed": true,
+            "globalPrivateForApp": false,
+            "globalPrivateForNotification": false,
+            "globalPrivateForLiveActivities": false,
+            "apps": []
+        },
+        "returnToApp": {
+            "observed": true,
+            "apps": []
+        },
+        "depthAutoLaunch": {
+            "observed": true,
+            "behavior": 0,
+            "threshold": 0
+        },
+        "stingQuickSwitch": {
+            "observed": true,
+            "enabled": true,
+            "actionAvailability": {"StartWorkout": true}
+        }
+    });
+    backend.state.lock().unwrap().set_watch_app_prefs(live_prefs.clone());
+
+    // Snapshot emits compact metadata only.
+    let snap = backend.command(json!({"method": "snapshot"}));
+    assert!(snap.get("watchAppPrefs").is_none());
+    assert_eq!(snap["watchAppPrefsRevision"], 5);
+    assert_eq!(snap["watchAppPrefsObservedAt"], 1_766_700_000_000i64);
+    assert_eq!(snap["watchAppPrefsIconCount"], 2);
+    assert_eq!(snap["watchAppPrefsFavoritesCount"], 1);
+    assert_eq!(snap["watchAppPrefsAppStoreReady"], true);
+    assert_eq!(snap["watchAppPrefsPair"], pair);
+    assert_eq!(snap["watchAppPrefsEpoch"], epoch);
+
+    // Live getWatchAppPreferences returns watchAppPrefsLive: true with canEdit preserved.
+    let live_resp = backend.command(json!({"method": "getWatchAppPreferences"}));
+    assert_eq!(live_resp["status"], "OK");
+    assert_eq!(live_resp["watchAppPrefsLive"], true);
+    assert_eq!(live_resp["watchAppPrefsRevision"], 5);
+    assert_eq!(live_resp["watchAppPrefs"]["canEdit"], true);
+
+    // Session mismatch rejects updates.
+    for (req_pair, req_epoch) in [(wrong_pair, epoch), (pair, wrong_epoch)] {
+        assert_eq!(
+            backend.command(json!({
+                "method": "updateWatchAppPreferences",
+                "pairId": req_pair,
+                "epoch": req_epoch,
+                "payloadJson": r#"{"kind":"appStore","autoDownloadsEnabled":true}"#
+            }))["status"],
+            "UNAVAILABLE"
+        );
+    }
+
+    // Fail-closed payload checks: invalid JSON, unknown kind, >12 KiB, invalid icon move index.
+    let oversized_delta = format!(
+        r#"{{"kind":"favoriteApplications","bundleIds":["{}"]}}"#,
+        "a".repeat(12 * 1024)
+    );
+    for bad_payload in [
+        "{",
+        r#"{"kind":"unknownKind"}"#,
+        r#"{"kind":"iconPositions","moveBundleId":"com.apple.NanoClock","toIndex":5}"#,
+        r#"{"kind":"depthAutoLaunch","behavior":1,"threshold":0}"#,
+        &oversized_delta,
+    ] {
+        assert_eq!(
+            backend.command(json!({
+                "method": "updateWatchAppPreferences",
+                "pairId": pair,
+                "epoch": epoch,
+                "payloadJson": bad_payload
+            }))["status"],
+            "REJECTED",
+            "expected REJECTED for {bad_payload}"
+        );
+    }
+
+    // Synchronous live precondition: appStore update rejects when activeDsidPresent is false.
+    {
+        let mut no_dsid = live_prefs.clone();
+        no_dsid["appStore"]["activeDsidPresent"] = json!(false);
+        backend.state.lock().unwrap().set_watch_app_prefs(no_dsid);
+    }
+    assert_eq!(
+        backend.command(json!({
+            "method": "updateWatchAppPreferences",
+            "pairId": pair,
+            "epoch": epoch,
+            "payloadJson": r#"{"kind":"appStore","autoDownloadsEnabled":true}"#
+        }))["status"],
+        "REJECTED"
+    );
+    backend.state.lock().unwrap().set_watch_app_prefs(live_prefs.clone());
+
+    // Happy path emits DESKTOP_COMMAND_V1:{epoch}:{reqId}:UPDATE_WATCH_APP_PREF:{base64}.
+    let delta = r#"{"kind":"iconPositions","moveBundleId":"com.apple.NanoMusic","toIndex":0}"#;
+    let upd = backend.command(json!({
+        "method": "updateWatchAppPreferences",
+        "pairId": pair,
+        "epoch": epoch,
+        "payloadJson": delta
+    }));
+    assert_eq!(upd["status"], "QUEUED");
+    let req_id = upd["requestId"].as_str().unwrap().to_owned();
+
+    backend.input = None;
+    let _ = crate::worker::finish_child(
+        &mut backend.child.take().unwrap(),
+        Duration::from_secs(2),
+    );
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    let expected_b64 = crate::b64::encode(delta.as_bytes());
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{req_id}:UPDATE_WATCH_APP_PREF:{expected_b64}\n"
+    )));
+
+    // Offline read from apps/prefs.json forces canEdit=false.
+    std::fs::create_dir_all(dir.join("apps")).unwrap();
+    let prefs_path = dir.join("apps/prefs.json");
+    std::fs::write(&prefs_path, serde_json::to_vec(&live_prefs).unwrap()).unwrap();
+
+    let mut offline = LinuxBackend::new();
+    offline.state_dir = dir.clone();
+    offline.state.lock().unwrap().pair_id = Some(pair.into());
+    let cached_resp = offline.command(json!({"method": "getWatchAppPreferences"}));
+    assert_eq!(cached_resp["status"], "OK");
+    assert_eq!(cached_resp["watchAppPrefsLive"], false);
+    assert_eq!(cached_resp["watchAppPrefsRevision"], 5);
+    assert_eq!(cached_resp["watchAppPrefs"]["canEdit"], false);
+
+    // Pair mismatch on disk returns null.
+    offline.state.lock().unwrap().pair_id = Some(wrong_pair.into());
+    assert!(offline.command(json!({"method": "getWatchAppPreferences"}))["watchAppPrefs"].is_null());
+
+    // Symlink at prefs.json is rejected.
+    offline.state.lock().unwrap().pair_id = Some(pair.into());
+    let link_target = dir.join("apps/other-prefs.json");
+    std::fs::rename(&prefs_path, &link_target).unwrap();
+    std::os::unix::fs::symlink(&link_target, &prefs_path).unwrap();
+    assert!(offline.command(json!({"method": "getWatchAppPreferences"}))["watchAppPrefs"].is_null());
+    std::fs::remove_file(&prefs_path).unwrap();
+    std::fs::rename(&link_target, &prefs_path).unwrap();
+
+    // Seed private mirror directory + symlink trap to verify symlink-safe cleanup on unpairWatch.
+    let mirror_pair_dir = dir.join("app-prefs-mirror").join(pair);
+    std::fs::create_dir_all(&mirror_pair_dir).unwrap();
+    let mirror_bin = mirror_pair_dir.join("mirror.bin");
+    std::fs::write(&mirror_bin, b"SECRET_DSID_BPLIST").unwrap();
+    let outside_secret = dir.join("outside.txt");
+    std::fs::write(&outside_secret, b"DO_NOT_DELETE").unwrap();
+    std::os::unix::fs::symlink(&outside_secret, mirror_pair_dir.join("escape.bin")).unwrap();
+
+    let seq_before_unpair = offline.state.lock().unwrap().watch_app_prefs_seq;
+    assert_eq!(
+        offline.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    assert!(!prefs_path.exists());
+    assert!(!mirror_bin.exists());
+    assert_eq!(std::fs::read(&outside_secret).unwrap(), b"DO_NOT_DELETE");
+    let seq_after_unpair = offline.state.lock().unwrap().watch_app_prefs_seq;
+    assert_eq!(seq_after_unpair, seq_before_unpair + 1);
+    offline.reset_state_for_start(true);
+    assert_eq!(
+        offline.state.lock().unwrap().watch_app_prefs_seq,
+        seq_after_unpair + 1
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn watch_app_prefs_delta_validation_parity_and_apps_dir_symlink_unpair() {
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let live_prefs = json!({
+        "version": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 7,
+        "observedAt": 1_766_700_000_000i64,
+        "canEdit": true,
+        "appStore": {
+            "observed": true,
+            "activeDsidPresent": true,
+            "autoDownloadsEnabled": false,
+            "autoUpdatesEnabled": true
+        },
+        "iconPositions": {
+            "observed": true,
+            "verticalOnly": true,
+            "lastReason": 2,
+            "nodes": [
+                {"bundleId": "com.apple.NanoClock", "q": 0, "r": 0},
+                {"bundleId": "com.apple.NanoMusic", "q": 1, "r": 0}
+            ]
+        },
+        "favorites": {
+            "observed": true,
+            "maxFavorites": 10,
+            "bundleIds": ["com.apple.NanoClock"]
+        },
+        "liveActivities": {
+            "observed": true,
+            "globalAllow": true,
+            "globalAutoLaunch": true,
+            "apps": []
+        },
+        "backlightPrivacy": {
+            "observed": true,
+            "globalPrivateForApp": false,
+            "globalPrivateForNotification": false,
+            "globalPrivateForLiveActivities": false,
+            "apps": []
+        },
+        "returnToApp": {
+            "observed": true,
+            "apps": [
+                {
+                    "bundleId": "com.apple.SessionTrackerApp",
+                    "customTimeoutSeconds": 3600,
+                    "sessionCapable": true,
+                    "alwaysReturnInSession": false
+                },
+                {
+                    "bundleId": "com.apple.NanoClock",
+                    "sessionCapable": false,
+                    "alwaysReturnInSession": false
+                }
+            ]
+        },
+        "depthAutoLaunch": {
+            "observed": true,
+            "behavior": 0,
+            "threshold": 0
+        },
+        "stingQuickSwitch": {
+            "observed": true,
+            "enabled": true,
+            "actionAvailability": {"StartWorkout": true}
+        }
+    });
+
+    // Rejections matching Track A contract:
+    let rejected_deltas = [
+        // 1. returnToApp non-allowlisted write timeout (60s)
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","customTimeoutSeconds":60}"#,
+        // 2. returnToApp alwaysReturnInSession:true on non-sessionCapable or unobserved app
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","alwaysReturnInSession":true}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.UnknownApp","alwaysReturnInSession":true}"#,
+        // 3. GLOBAL_ALL_APPS rejected as per-app bundleId across all 3 per-app delta kinds
+        r#"{"kind":"liveActivitiesApp","bundleId":"com.apple.Carousel.AllApps","allow":true}"#,
+        r#"{"kind":"backlightPrivacyApp","bundleId":"com.apple.Carousel.AllApps","privateForApp":true}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.Carousel.AllApps","customTimeoutSeconds":120}"#,
+        // 4. Empty stingQuickSwitch actionAvailability without enabled
+        r#"{"kind":"stingQuickSwitch","actionAvailability":{}}"#,
+        // 5. Unknown extra keys across delta kinds
+        r#"{"kind":"appStore","autoDownloadsEnabled":true,"extra":1}"#,
+        r#"{"kind":"iconPositions","moveBundleId":"com.apple.NanoMusic","toIndex":0,"extra":true}"#,
+        r#"{"kind":"favoriteApplications","bundleIds":[],"extra":"x"}"#,
+        r#"{"kind":"liveActivitiesGlobal","allow":true,"autoLaunch":false,"extra":1}"#,
+        r#"{"kind":"liveActivitiesApp","bundleId":"com.apple.NanoMusic","allow":true,"extra":1}"#,
+        r#"{"kind":"backlightPrivacyGlobal","privateForApp":true,"privateForNotification":false,"privateForLiveActivities":false,"extra":1}"#,
+        r#"{"kind":"backlightPrivacyApp","bundleId":"com.apple.NanoMusic","privateForApp":true,"extra":1}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","customTimeoutSeconds":120,"extra":1}"#,
+        r#"{"kind":"depthAutoLaunch","behavior":0,"threshold":0,"extra":1}"#,
+        r#"{"kind":"stingQuickSwitch","enabled":true,"extra":1}"#,
+        // 6. iconPositions strict XOR (orderedBundleIds combined with toIndex or moveBundleId)
+        r#"{"kind":"iconPositions","orderedBundleIds":["com.apple.NanoMusic","com.apple.NanoClock"],"toIndex":0}"#,
+        r#"{"kind":"iconPositions","orderedBundleIds":["com.apple.NanoMusic","com.apple.NanoClock"],"moveBundleId":"com.apple.NanoMusic","toIndex":0}"#,
+        r#"{"kind":"iconPositions","orderedBundleIds":["com.apple.NanoMusic","com.apple.NanoClock"],"toIndex":null}"#,
+        // 7. resetToDefault:true still validates bad sibling field types/ranges
+        r#"{"kind":"liveActivitiesApp","bundleId":"com.apple.NanoMusic","resetToDefault":true,"allow":"yes"}"#,
+        r#"{"kind":"liveActivitiesApp","bundleId":"com.apple.NanoMusic","resetToDefault":true,"autoLaunchBehavior":9}"#,
+        r#"{"kind":"backlightPrivacyApp","bundleId":"com.apple.NanoMusic","resetToDefault":true,"privateForApp":"no"}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","resetToDefault":true,"customTimeoutSeconds":60}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","resetToDefault":true,"alwaysReturnInSession":"bad"}"#,
+    ];
+    for bad in rejected_deltas {
+        assert!(
+            !validate_watch_app_pref_delta(bad, Some(&live_prefs), Some(pair), epoch),
+            "expected delta to be rejected: {bad}"
+        );
+    }
+
+    // Accepted valid deltas matching Track A contract:
+    let accepted_deltas = [
+        r#"{"kind":"returnToApp","bundleId":"com.apple.SessionTrackerApp","alwaysReturnInSession":true}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","alwaysReturnInSession":false}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","customTimeoutSeconds":null}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","customTimeoutSeconds":-1}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","customTimeoutSeconds":120}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","customTimeoutSeconds":3600}"#,
+        r#"{"kind":"returnToApp","bundleId":"com.apple.NanoClock","resetToDefault":true}"#,
+        r#"{"kind":"liveActivitiesApp","bundleId":"com.apple.NanoMusic","resetToDefault":true}"#,
+        r#"{"kind":"backlightPrivacyApp","bundleId":"com.apple.NanoMusic","resetToDefault":true}"#,
+        r#"{"kind":"stingQuickSwitch","enabled":false,"actionAvailability":{}}"#,
+        r#"{"kind":"stingQuickSwitch","actionAvailability":{"StartWorkout":false}}"#,
+        r#"{"kind":"iconPositions","orderedBundleIds":["com.apple.NanoMusic","com.apple.NanoClock"]}"#,
+        r#"{"kind":"iconPositions","moveBundleId":"com.apple.NanoMusic","toIndex":0}"#,
+    ];
+    for good in accepted_deltas {
+        assert!(
+            validate_watch_app_pref_delta(good, Some(&live_prefs), Some(pair), epoch),
+            "expected delta to be accepted: {good}"
+        );
+    }
+
+    // unpairWatch must NOT follow a symlinked `apps/` directory when deleting prefs.json/catalog.json.
+    let dir = std::env::temp_dir().join(format!(
+        "watch-app-prefs-symlink-dir-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let outside_dir = dir.join("outside-target");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let victim_prefs = outside_dir.join("prefs.json");
+    std::fs::write(&victim_prefs, b"KEEP_ME").unwrap();
+    std::os::unix::fs::symlink(&outside_dir, dir.join("apps")).unwrap();
+
+    let mut offline = LinuxBackend::new();
+    offline.state_dir = dir.clone();
+    offline.state.lock().unwrap().pair_id = Some(pair.into());
+    assert_eq!(
+        offline.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    assert_eq!(std::fs::read(&victim_prefs).unwrap(), b"KEEP_ME");
+    let _ = std::fs::remove_dir_all(&dir);
+}

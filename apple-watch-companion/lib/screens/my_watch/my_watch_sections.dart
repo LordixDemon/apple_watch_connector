@@ -10,6 +10,7 @@ import '../../widgets/liquid_glass/liquid_glass_surface.dart';
 import '../connection/watch_diagnostics_screen.dart';
 import 'about_device_screen.dart';
 import 'accessibility_screen.dart';
+import 'app_store_screen.dart';
 import 'app_view_screen.dart';
 import 'clock_sync_screen.dart';
 import 'display_brightness_screen.dart';
@@ -53,6 +54,7 @@ class MyWatchSettingsGroups extends StatelessWidget {
             connection.features.health ||
             connection.features.phoneServices ||
             connection.features.appManagement ||
+            connection.features.appLayout ||
             connection.features.watchSettings ||
             defaultTargetPlatform == TargetPlatform.android)
           IosListSection(
@@ -108,7 +110,8 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   title: s.watchClockTitle,
                   onTap: () => onPushScreen(const ClockSyncScreen()),
                 ),
-              if (connection.features.watchSettings)
+              if (connection.features.watchSettings ||
+                  connection.features.appLayout)
                 IosListTile(
                   icon: CupertinoIcons.circle_grid_hex_fill,
                   iconBackgroundColor: IosColors.systemBlue,
@@ -133,6 +136,7 @@ class MyWatchSettingsGroups extends StatelessWidget {
         if (connection.features.watchSettings ||
             connection.features.telemetry ||
             connection.features.appStorage ||
+            connection.features.appLayout ||
             connection.features.softwareUpdates)
           IosListSection(
             margin: const EdgeInsets.fromLTRB(
@@ -190,6 +194,13 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.systemBlue,
                   title: s.watchOrientationTitle,
                   onTap: () => onPushScreen(const OrientationScreen()),
+                ),
+              if (connection.features.appLayout)
+                IosListTile(
+                  icon: CupertinoIcons.bag_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.appStoreTitle,
+                  onTap: () => onPushScreen(const AppStoreScreen()),
                 ),
               if (connection.features.softwareUpdates)
                 IosListTile(
@@ -321,12 +332,14 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           color: IosColors.systemOrange,
           onTap: () => onPushScreen(const ClockSyncScreen()),
         ),
-      if (connection.features.watchSettings)
+      if (connection.features.watchSettings || connection.features.appLayout)
         (
           title: s.appViewTitle,
           keywords:
-              'app view grid list launcher apps icons вид приложений сетка список '
-              '앱 보기 격자 목록 App 视图 网格 列表',
+              'app view grid list launcher apps icons switcher dock favorites arrangement '
+              'вид приложений сетка список переключатель избранное расположение '
+              '앱 보기 격자 목록 전환기 즐겨찾기 배치 '
+              'App 视图 网格 列表 切换器 个人收藏 排列',
           icon: CupertinoIcons.circle_grid_hex_fill,
           color: IosColors.systemBlue,
           onTap: () => onPushScreen(const AppViewScreen()),
@@ -439,6 +452,18 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           icon: CupertinoIcons.arrow_2_circlepath,
           color: IosColors.systemBlue,
           onTap: () => onPushScreen(const OrientationScreen()),
+        ),
+      if (connection.features.appLayout)
+        (
+          title: s.appStoreTitle,
+          keywords:
+              'app store automatic downloads updates '
+              'автоматические загрузки обновления приложения '
+              '앱 스토어 자동 다운로드 업데이트 '
+              '应用商店 自动下载 自动更新',
+          icon: CupertinoIcons.bag_fill,
+          color: IosColors.systemBlue,
+          onTap: () => onPushScreen(const AppStoreScreen()),
         ),
       if (connection.features.softwareUpdates)
         (

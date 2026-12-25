@@ -7294,6 +7294,372 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Used'**
   String get watchStorageCategoryUsed;
+
+  /// No description provided for @appLayoutFeature.
+  ///
+  /// In en, this message translates to:
+  /// **'App Layout & Preferences'**
+  String get appLayoutFeature;
+
+  /// No description provided for @appStoreTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'App Store'**
+  String get appStoreTitle;
+
+  /// No description provided for @appStoreAutomaticDownloadsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic Downloads'**
+  String get appStoreAutomaticDownloadsSection;
+
+  /// No description provided for @appStoreAutoDownloads.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic Downloads'**
+  String get appStoreAutoDownloads;
+
+  /// No description provided for @appStoreAutoUpdates.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic Updates'**
+  String get appStoreAutoUpdates;
+
+  /// No description provided for @appStoreFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically download new apps purchased on your other devices and install watchOS app updates.'**
+  String get appStoreFooter;
+
+  /// No description provided for @appStoreAccountNotReadyBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to the App Store on Apple Watch to configure automatic downloads and updates.'**
+  String get appStoreAccountNotReadyBanner;
+
+  /// No description provided for @appStoreOfflineBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing last saved App Store settings. Connect Apple Watch to make changes.'**
+  String get appStoreOfflineBanner;
+
+  /// No description provided for @appStoreConnectToLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to view App Store settings.'**
+  String get appStoreConnectToLoad;
+
+  /// No description provided for @appPrefsStatusQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Saving preference to Apple Watch…'**
+  String get appPrefsStatusQueued;
+
+  /// No description provided for @appPrefsStatusConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved on Apple Watch.'**
+  String get appPrefsStatusConfirmed;
+
+  /// No description provided for @appPrefsStatusRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Change was rejected by Apple Watch.'**
+  String get appPrefsStatusRejected;
+
+  /// No description provided for @appPrefsStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch could not apply the preference.'**
+  String get appPrefsStatusFailed;
+
+  /// No description provided for @appPrefsStatusUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Apple Watch to update this preference.'**
+  String get appPrefsStatusUnavailable;
+
+  /// No description provided for @appPrefsOfflineBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing last saved preferences. Connect Apple Watch to make changes.'**
+  String get appPrefsOfflineBanner;
+
+  /// No description provided for @appSwitcherHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'App Switcher'**
+  String get appSwitcherHeader;
+
+  /// No description provided for @appSwitcherFavorites.
+  ///
+  /// In en, this message translates to:
+  /// **'Favorites'**
+  String get appSwitcherFavorites;
+
+  /// No description provided for @appSwitcherRecents.
+  ///
+  /// In en, this message translates to:
+  /// **'Most Recently Used'**
+  String get appSwitcherRecents;
+
+  /// No description provided for @appSwitcherFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose whether the App Switcher shows your favorite apps or most recently used apps.'**
+  String get appSwitcherFooter;
+
+  /// No description provided for @appLayoutFavoritesHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Favorites Order'**
+  String get appLayoutFavoritesHeader;
+
+  /// No description provided for @appLayoutFavoritesFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to {count} favorite apps can be pinned in the App Switcher.'**
+  String appLayoutFavoritesFooter(int count);
+
+  /// No description provided for @appLayoutFavoritesEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No favorite apps configured on Apple Watch.'**
+  String get appLayoutFavoritesEmpty;
+
+  /// No description provided for @appLayoutAddFavorite.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Favorite App'**
+  String get appLayoutAddFavorite;
+
+  /// No description provided for @appLayoutArrangementHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Home Screen Arrangement'**
+  String get appLayoutArrangementHeader;
+
+  /// No description provided for @appLayoutArrangementFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Reorder apps as they appear in the Apple Watch Grid View.'**
+  String get appLayoutArrangementFooter;
+
+  /// No description provided for @appLayoutArrangementEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Apple Watch to load the Home Screen app layout.'**
+  String get appLayoutArrangementEmpty;
+
+  /// No description provided for @appLayoutMoveUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Move Up'**
+  String get appLayoutMoveUp;
+
+  /// No description provided for @appLayoutMoveDown.
+  ///
+  /// In en, this message translates to:
+  /// **'Move Down'**
+  String get appLayoutMoveDown;
+
+  /// No description provided for @appLayoutRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get appLayoutRemove;
+
+  /// No description provided for @appPrefsSectionHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'App Preferences'**
+  String get appPrefsSectionHeader;
+
+  /// No description provided for @appPrefsReturnToClock.
+  ///
+  /// In en, this message translates to:
+  /// **'Return to Clock'**
+  String get appPrefsReturnToClock;
+
+  /// No description provided for @appPrefsReturnDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Default'**
+  String get appPrefsReturnDefault;
+
+  /// No description provided for @appPrefsReturnAlwaysInSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Return to App in Session'**
+  String get appPrefsReturnAlwaysInSession;
+
+  /// No description provided for @appPrefsAlwaysOnHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Always On Privacy'**
+  String get appPrefsAlwaysOnHeader;
+
+  /// No description provided for @appPrefsHideAppData.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide App Data'**
+  String get appPrefsHideAppData;
+
+  /// No description provided for @appPrefsHideNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide Notifications'**
+  String get appPrefsHideNotifications;
+
+  /// No description provided for @appPrefsHideLiveActivities.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide Live Activities'**
+  String get appPrefsHideLiveActivities;
+
+  /// No description provided for @appPrefsLiveActivitiesHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Live Activities'**
+  String get appPrefsLiveActivitiesHeader;
+
+  /// No description provided for @appPrefsAllowLiveActivities.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Live Activities'**
+  String get appPrefsAllowLiveActivities;
+
+  /// No description provided for @appPrefsAutoLaunchBehavior.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Launch Live Activities'**
+  String get appPrefsAutoLaunchBehavior;
+
+  /// No description provided for @appPrefsAutoLaunchOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get appPrefsAutoLaunchOff;
+
+  /// No description provided for @appPrefsAutoLaunchSmartStack.
+  ///
+  /// In en, this message translates to:
+  /// **'Smart Stack'**
+  String get appPrefsAutoLaunchSmartStack;
+
+  /// No description provided for @appPrefsAutoLaunchApp.
+  ///
+  /// In en, this message translates to:
+  /// **'App'**
+  String get appPrefsAutoLaunchApp;
+
+  /// No description provided for @appPrefsResetToDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to Default'**
+  String get appPrefsResetToDefault;
+
+  /// No description provided for @appPrefsNotificationsLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Notification Settings'**
+  String get appPrefsNotificationsLink;
+
+  /// No description provided for @displayAlwaysOnPrivacyHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Always On Privacy Defaults'**
+  String get displayAlwaysOnPrivacyHeader;
+
+  /// No description provided for @displayAlwaysOnPrivacyFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide app content, notifications, or Live Activities when your wrist is down.'**
+  String get displayAlwaysOnPrivacyFooter;
+
+  /// No description provided for @displayLiveActivitiesHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Live Activities Defaults'**
+  String get displayLiveActivitiesHeader;
+
+  /// No description provided for @displayAutoLaunchLiveActivities.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Launch Live Activities'**
+  String get displayAutoLaunchLiveActivities;
+
+  /// No description provided for @generalDepthAutoLaunchHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'When Submerged'**
+  String get generalDepthAutoLaunchHeader;
+
+  /// No description provided for @generalDepthAutoLaunchBehavior.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-Launch App'**
+  String get generalDepthAutoLaunchBehavior;
+
+  /// No description provided for @generalDepthBehaviorOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get generalDepthBehaviorOff;
+
+  /// No description provided for @generalDepthBehaviorSelectedApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected App'**
+  String get generalDepthBehaviorSelectedApp;
+
+  /// No description provided for @generalDepthBehaviorWatchFace.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Face'**
+  String get generalDepthBehaviorWatchFace;
+
+  /// No description provided for @generalDepthThreshold.
+  ///
+  /// In en, this message translates to:
+  /// **'Launch Threshold'**
+  String get generalDepthThreshold;
+
+  /// No description provided for @generalDepthThresholdImmediate.
+  ///
+  /// In en, this message translates to:
+  /// **'Immediately'**
+  String get generalDepthThresholdImmediate;
+
+  /// No description provided for @generalDepthThresholdOneMeter.
+  ///
+  /// In en, this message translates to:
+  /// **'At 1 Meter'**
+  String get generalDepthThresholdOneMeter;
+
+  /// No description provided for @generalDepthSelectedApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected App'**
+  String get generalDepthSelectedApp;
+
+  /// No description provided for @generalQuickSwitchHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Action Button Quick Switch'**
+  String get generalQuickSwitchHeader;
+
+  /// No description provided for @generalQuickSwitchEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick Switch'**
+  String get generalQuickSwitchEnabled;
+
+  /// No description provided for @generalQuickSwitchFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Press and hold the Action Button on Apple Watch Ultra to switch between enabled actions.'**
+  String get generalQuickSwitchFooter;
 }
 
 class _AppLocalizationsDelegate

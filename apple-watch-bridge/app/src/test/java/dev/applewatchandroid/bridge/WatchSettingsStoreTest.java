@@ -36,8 +36,8 @@ public final class WatchSettingsStoreTest {
     private static final long BASE_NOW_MS = 1_791_253_000_000L;
 
     @Test
-    public void allSeventyOneSettingsAndValueTypesRoundTripLosslessly() {
-        assertEquals(71, WatchSettingsCodec.Setting.values().length);
+    public void allSeventyTwoSettingsAndValueTypesRoundTripLosslessly() {
+        assertEquals(72, WatchSettingsCodec.Setting.values().length);
         var watchPrefs = new InMemorySharedPreferences();
         var store = new WatchSettingsStore(watchPrefs, null);
 
@@ -87,9 +87,9 @@ public final class WatchSettingsStoreTest {
                 Double.doubleToRawLongBits(store.get(WatchSettingsCodec.Setting.AUDIO_BALANCE).doubleValue()));
         expected.put(WatchSettingsCodec.Setting.AUDIO_BALANCE, Double.valueOf(0.0));
 
-        // Verify snapshotAll returns all 71 immutable entries with matching values.
+        // Verify snapshotAll returns all 72 immutable entries with matching values.
         Map<WatchSettingsCodec.Setting, WatchSettingsStore.StoredSetting> snapshot = store.snapshotAll();
-        assertEquals(71, snapshot.size());
+        assertEquals(72, snapshot.size());
         for (Map.Entry<WatchSettingsCodec.Setting, Object> e : expected.entrySet()) {
             assertEquals("Snapshot mismatch for " + e.getKey(), e.getValue(), snapshot.get(e.getKey()).value());
         }

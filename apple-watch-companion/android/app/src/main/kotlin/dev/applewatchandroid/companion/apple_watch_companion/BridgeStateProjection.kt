@@ -55,6 +55,7 @@ internal object BridgeStateProjection {
     internal const val MAX_SOFTWARE_UPDATE_TERMS_BYTES = 262_144
     internal const val MAX_WATCH_APPS_BYTES = 256 * 1024
     internal const val MAX_WATCH_STORAGE_BYTES = 256 * 1024
+    internal const val MAX_WATCH_APP_PREFS_BYTES = 256 * 1024
     private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_992L
     private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
     private val WATCH_SETTING_NAME_PATTERN = Regex("^[A-Z][A-Z0-9_]{1,63}$")
@@ -163,7 +164,7 @@ internal object BridgeStateProjection {
         put("features", mapOf(
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
-            "health" to true, "appManagement" to true, "appStorage" to true,
+            "health" to true, "appManagement" to true, "appStorage" to true, "appLayout" to true,
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -334,6 +335,36 @@ internal object BridgeStateProjection {
             }
         }
         for (key in listOf("watchStoragePair", "watchStorageEpoch")) {
+            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
+        }
+        if (data.containsKey("watchAppPrefsObservedAt")) {
+            val observedAt = data.getLong("watchAppPrefsObservedAt")
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put("watchAppPrefsObservedAt", observedAt)
+            }
+        }
+        if (data.containsKey("watchAppPrefsRevision")) {
+            val rev = data.getLong("watchAppPrefsRevision")
+            if (rev in 0L..MAX_SAFE_JSON_INT) {
+                put("watchAppPrefsRevision", rev)
+            }
+        }
+        if (data.containsKey("watchAppPrefsIconCount")) {
+            val count = data.getInt("watchAppPrefsIconCount")
+            if (count >= 0) {
+                put("watchAppPrefsIconCount", count)
+            }
+        }
+        if (data.containsKey("watchAppPrefsFavoritesCount")) {
+            val count = data.getInt("watchAppPrefsFavoritesCount")
+            if (count >= 0) {
+                put("watchAppPrefsFavoritesCount", count)
+            }
+        }
+        if (data.containsKey("watchAppPrefsAppStoreReady")) {
+            put("watchAppPrefsAppStoreReady", data.getBoolean("watchAppPrefsAppStoreReady"))
+        }
+        for (key in listOf("watchAppPrefsPair", "watchAppPrefsEpoch")) {
             sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
         }
         if (data.containsKey("sysdiagnoseEntryCount")) {
@@ -523,6 +554,26 @@ internal object BridgeStateProjection {
                 val observedAt = data.getLong("watchStorageObservedAt")
                 if (observedAt in 0L..MAX_EPOCH_MS) {
                     put("watchStorageObservedAt", observedAt)
+                }
+            }
+            data.getByteArray("watchAppPrefsUtf8")?.let { raw ->
+                decodeStrictUtf8(raw, MAX_WATCH_APP_PREFS_BYTES)?.let { decoded ->
+                    put("watchAppPrefsJson", decoded)
+                }
+            }
+            if (data.containsKey("watchAppPrefsLive")) {
+                put("watchAppPrefsLive", data.getBoolean("watchAppPrefsLive"))
+            }
+            if (data.containsKey("watchAppPrefsRevision")) {
+                val rev = data.getLong("watchAppPrefsRevision")
+                if (rev in 0L..MAX_SAFE_JSON_INT) {
+                    put("watchAppPrefsRevision", rev)
+                }
+            }
+            if (data.containsKey("watchAppPrefsObservedAt")) {
+                val observedAt = data.getLong("watchAppPrefsObservedAt")
+                if (observedAt in 0L..MAX_EPOCH_MS) {
+                    put("watchAppPrefsObservedAt", observedAt)
                 }
             }
             for (key in listOf("featureStatus", "receivingNumber", "setting", "packageName")) {

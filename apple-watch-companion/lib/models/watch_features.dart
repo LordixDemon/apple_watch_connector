@@ -25,6 +25,7 @@ final class WatchFeatures {
   bool get health => supports('health');
   bool get appManagement => supports('appManagement');
   bool get appStorage => supports('appStorage');
+  bool get appLayout => supports('appLayout');
   bool get phoneServices => supports('phoneServices');
 
   @override
@@ -89,6 +90,7 @@ final class WatchFeatures {
     'getWatchStorage' ||
     'refreshWatchStorage' ||
     'purgeWatchStorageCache' => 'appStorage',
+    'getWatchAppPreferences' || 'updateWatchAppPreferences' => 'appLayout',
     'pingWatch' ||
     'rebootWatch' ||
     'listWatchSysdiagnose' ||

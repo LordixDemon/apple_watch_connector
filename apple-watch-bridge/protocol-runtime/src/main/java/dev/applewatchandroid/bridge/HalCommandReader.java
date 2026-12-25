@@ -593,7 +593,8 @@ final class HalCommandReader {
                     || SysdiagnoseArchiveInventory.COMMAND.equals(command)
                     || SysdiagnoseCollection.COMMAND.equals(command)
                     || WatchAppCatalogCodec.isCommand(command)
-                    || WatchStorageCodec.isCommand(command);
+                    || WatchStorageCodec.isCommand(command)
+                    || WatchAppPreferencesCodec.isCommand(command);
             if (!allowed && (command.startsWith(ClockFaceDeltaCommand.SELECT)
                     || command.startsWith(ClockFaceDeltaCommand.ADD))) {
                 ClockFaceDeltaCommand.parse(command);

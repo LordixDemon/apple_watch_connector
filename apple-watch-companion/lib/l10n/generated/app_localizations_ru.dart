@@ -3998,4 +3998,203 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get watchStorageCategoryUsed => 'Занято';
+
+  @override
+  String get appLayoutFeature => 'Раскладка и настройки приложений';
+
+  @override
+  String get appStoreTitle => 'App Store';
+
+  @override
+  String get appStoreAutomaticDownloadsSection => 'Автоматические загрузки';
+
+  @override
+  String get appStoreAutoDownloads => 'Автоматические загрузки';
+
+  @override
+  String get appStoreAutoUpdates => 'Автоматические обновления';
+
+  @override
+  String get appStoreFooter =>
+      'Автоматически загружайте новые приложения, купленные на других устройствах, и устанавливайте обновления приложений watchOS.';
+
+  @override
+  String get appStoreAccountNotReadyBanner =>
+      'Войдите в App Store на Apple Watch, чтобы настроить автоматические загрузки и обновления.';
+
+  @override
+  String get appStoreOfflineBanner =>
+      'Показаны последние сохранённые настройки App Store. Подключите Apple Watch для внесения изменений.';
+
+  @override
+  String get appStoreConnectToLoad =>
+      'Подключите Apple Watch, чтобы просмотреть настройки App Store.';
+
+  @override
+  String get appPrefsStatusQueued => 'Сохранение настройки на Apple Watch…';
+
+  @override
+  String get appPrefsStatusConfirmed => 'Сохранено на Apple Watch.';
+
+  @override
+  String get appPrefsStatusRejected => 'Изменение отклонено Apple Watch.';
+
+  @override
+  String get appPrefsStatusFailed =>
+      'Apple Watch не удалось применить настройку.';
+
+  @override
+  String get appPrefsStatusUnavailable =>
+      'Подключите Apple Watch, чтобы изменить эту настройку.';
+
+  @override
+  String get appPrefsOfflineBanner =>
+      'Показаны последние сохранённые настройки. Подключите Apple Watch для внесения изменений.';
+
+  @override
+  String get appSwitcherHeader => 'Переключатель приложений';
+
+  @override
+  String get appSwitcherFavorites => 'Избранное';
+
+  @override
+  String get appSwitcherRecents => 'Недавние';
+
+  @override
+  String get appSwitcherFooter =>
+      'Выберите, будет ли переключатель приложений показывать избранные или недавно использованные приложения.';
+
+  @override
+  String get appLayoutFavoritesHeader => 'Порядок избранных';
+
+  @override
+  String appLayoutFavoritesFooter(int count) {
+    return 'В переключателе приложений можно закрепить до $count избранных приложений.';
+  }
+
+  @override
+  String get appLayoutFavoritesEmpty =>
+      'На Apple Watch не выбраны избранные приложения.';
+
+  @override
+  String get appLayoutAddFavorite => 'Добавить в избранное';
+
+  @override
+  String get appLayoutArrangementHeader => 'Расположение на экране «Домой»';
+
+  @override
+  String get appLayoutArrangementFooter =>
+      'Измените порядок приложений в сетке на экране Apple Watch.';
+
+  @override
+  String get appLayoutArrangementEmpty =>
+      'Подключите Apple Watch, чтобы загрузить расположение приложений.';
+
+  @override
+  String get appLayoutMoveUp => 'Вверх';
+
+  @override
+  String get appLayoutMoveDown => 'Вниз';
+
+  @override
+  String get appLayoutRemove => 'Удалить';
+
+  @override
+  String get appPrefsSectionHeader => 'Настройки приложения';
+
+  @override
+  String get appPrefsReturnToClock => 'Возврат к циферблату';
+
+  @override
+  String get appPrefsReturnDefault => 'По умолчанию';
+
+  @override
+  String get appPrefsReturnAlwaysInSession => 'Возврат во время сеанса';
+
+  @override
+  String get appPrefsAlwaysOnHeader => 'Конфиденциальность Always-On';
+
+  @override
+  String get appPrefsHideAppData => 'Скрывать данные приложения';
+
+  @override
+  String get appPrefsHideNotifications => 'Скрывать уведомления';
+
+  @override
+  String get appPrefsHideLiveActivities => 'Скрывать Live Activities';
+
+  @override
+  String get appPrefsLiveActivitiesHeader => 'Live Activities';
+
+  @override
+  String get appPrefsAllowLiveActivities => 'Разрешить Live Activities';
+
+  @override
+  String get appPrefsAutoLaunchBehavior => 'Автозапуск Live Activities';
+
+  @override
+  String get appPrefsAutoLaunchOff => 'Выкл.';
+
+  @override
+  String get appPrefsAutoLaunchSmartStack => 'Смарт-стопка';
+
+  @override
+  String get appPrefsAutoLaunchApp => 'Приложение';
+
+  @override
+  String get appPrefsResetToDefault => 'Сбросить по умолчанию';
+
+  @override
+  String get appPrefsNotificationsLink => 'Настройки уведомлений';
+
+  @override
+  String get displayAlwaysOnPrivacyHeader =>
+      'Приватность Always-On по умолчанию';
+
+  @override
+  String get displayAlwaysOnPrivacyFooter =>
+      'Скрывайте содержимое приложений, уведомления или Live Activities, когда запястье опущено.';
+
+  @override
+  String get displayLiveActivitiesHeader => 'Live Activities по умолчанию';
+
+  @override
+  String get displayAutoLaunchLiveActivities => 'Автозапуск Live Activities';
+
+  @override
+  String get generalDepthAutoLaunchHeader => 'При погружении под воду';
+
+  @override
+  String get generalDepthAutoLaunchBehavior => 'Автозапуск приложения';
+
+  @override
+  String get generalDepthBehaviorOff => 'Выкл.';
+
+  @override
+  String get generalDepthBehaviorSelectedApp => 'Выбранное приложение';
+
+  @override
+  String get generalDepthBehaviorWatchFace => 'Циферблат';
+
+  @override
+  String get generalDepthThreshold => 'Порог запуска';
+
+  @override
+  String get generalDepthThresholdImmediate => 'Сразу';
+
+  @override
+  String get generalDepthThresholdOneMeter => 'На глубине 1 м';
+
+  @override
+  String get generalDepthSelectedApp => 'Выбранное приложение';
+
+  @override
+  String get generalQuickSwitchHeader => 'Быстрое переключение кнопки действия';
+
+  @override
+  String get generalQuickSwitchEnabled => 'Быстрое переключение';
+
+  @override
+  String get generalQuickSwitchFooter =>
+      'Удерживайте кнопку действия на Apple Watch Ultra для переключения между включёнными действиями.';
 }

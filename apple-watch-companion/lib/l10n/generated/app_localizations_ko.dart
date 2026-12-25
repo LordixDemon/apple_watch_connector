@@ -3888,4 +3888,197 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get watchStorageCategoryUsed => '사용됨';
+
+  @override
+  String get appLayoutFeature => '앱 레이아웃 및 환경설정';
+
+  @override
+  String get appStoreTitle => 'App Store';
+
+  @override
+  String get appStoreAutomaticDownloadsSection => '자동 다운로드';
+
+  @override
+  String get appStoreAutoDownloads => '자동 다운로드';
+
+  @override
+  String get appStoreAutoUpdates => '자동 업데이트';
+
+  @override
+  String get appStoreFooter =>
+      '다른 기기에서 구입한 새 앱을 자동으로 다운로드하고 watchOS 앱 업데이트를 자동으로 설치합니다.';
+
+  @override
+  String get appStoreAccountNotReadyBanner =>
+      '자동 다운로드 및 업데이트를 구성하려면 Apple Watch에서 App Store에 로그인하세요.';
+
+  @override
+  String get appStoreOfflineBanner =>
+      '마지막으로 저장된 App Store 설정을 표시하고 있습니다. 변경하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get appStoreConnectToLoad => 'App Store 설정을 보려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get appPrefsStatusQueued => 'Apple Watch에 환경설정 저장 중…';
+
+  @override
+  String get appPrefsStatusConfirmed => 'Apple Watch에 저장되었습니다.';
+
+  @override
+  String get appPrefsStatusRejected => 'Apple Watch에서 변경 사항이 거부되었습니다.';
+
+  @override
+  String get appPrefsStatusFailed => 'Apple Watch에서 환경설정을 적용할 수 없었습니다.';
+
+  @override
+  String get appPrefsStatusUnavailable => '이 환경설정을 업데이트하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get appPrefsOfflineBanner =>
+      '마지막으로 저장된 환경설정을 표시하고 있습니다. 변경하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get appSwitcherHeader => '앱 전환기';
+
+  @override
+  String get appSwitcherFavorites => '즐겨찾기';
+
+  @override
+  String get appSwitcherRecents => '최근 사용';
+
+  @override
+  String get appSwitcherFooter => '앱 전환기에 즐겨찾는 앱을 표시할지 최근 사용한 앱을 표시할지 선택합니다.';
+
+  @override
+  String get appLayoutFavoritesHeader => '즐겨찾기 순서';
+
+  @override
+  String appLayoutFavoritesFooter(int count) {
+    return '앱 전환기에 즐겨찾는 앱을 최대 $count개까지 고정할 수 있습니다.';
+  }
+
+  @override
+  String get appLayoutFavoritesEmpty => 'Apple Watch에 설정된 즐겨찾는 앱이 없습니다.';
+
+  @override
+  String get appLayoutAddFavorite => '즐겨찾는 앱 추가';
+
+  @override
+  String get appLayoutArrangementHeader => '홈 화면 배치';
+
+  @override
+  String get appLayoutArrangementFooter =>
+      'Apple Watch 격자 보기에 표시되는 앱 순서를 재정렬합니다.';
+
+  @override
+  String get appLayoutArrangementEmpty =>
+      '홈 화면 앱 레이아웃을 불러오려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get appLayoutMoveUp => '위로 이동';
+
+  @override
+  String get appLayoutMoveDown => '아래로 이동';
+
+  @override
+  String get appLayoutRemove => '제거';
+
+  @override
+  String get appPrefsSectionHeader => '앱 환경설정';
+
+  @override
+  String get appPrefsReturnToClock => '시계로 돌아가기';
+
+  @override
+  String get appPrefsReturnDefault => '기본값';
+
+  @override
+  String get appPrefsReturnAlwaysInSession => '세션 중 앱으로 돌아가기';
+
+  @override
+  String get appPrefsAlwaysOnHeader => '항상 표시 개인정보 보호';
+
+  @override
+  String get appPrefsHideAppData => '앱 데이터 가리기';
+
+  @override
+  String get appPrefsHideNotifications => '알림 가리기';
+
+  @override
+  String get appPrefsHideLiveActivities => '실시간 현황 가리기';
+
+  @override
+  String get appPrefsLiveActivitiesHeader => '실시간 현황';
+
+  @override
+  String get appPrefsAllowLiveActivities => '실시간 현황 허용';
+
+  @override
+  String get appPrefsAutoLaunchBehavior => '실시간 현황 자동 실행';
+
+  @override
+  String get appPrefsAutoLaunchOff => '끔';
+
+  @override
+  String get appPrefsAutoLaunchSmartStack => '스마트 스택';
+
+  @override
+  String get appPrefsAutoLaunchApp => '앱';
+
+  @override
+  String get appPrefsResetToDefault => '기본값으로 재설정';
+
+  @override
+  String get appPrefsNotificationsLink => '알림 설정';
+
+  @override
+  String get displayAlwaysOnPrivacyHeader => '항상 표시 기본 개인정보 보호';
+
+  @override
+  String get displayAlwaysOnPrivacyFooter =>
+      '손목을 내렸을 때 앱 콘텐츠, 알림 또는 실시간 현황을 가립니다.';
+
+  @override
+  String get displayLiveActivitiesHeader => '실시간 현황 기본값';
+
+  @override
+  String get displayAutoLaunchLiveActivities => '실시간 현황 자동 실행';
+
+  @override
+  String get generalDepthAutoLaunchHeader => '수중 진입 시';
+
+  @override
+  String get generalDepthAutoLaunchBehavior => '앱 자동 실행';
+
+  @override
+  String get generalDepthBehaviorOff => '끔';
+
+  @override
+  String get generalDepthBehaviorSelectedApp => '선택한 앱';
+
+  @override
+  String get generalDepthBehaviorWatchFace => '시계 페이스';
+
+  @override
+  String get generalDepthThreshold => '실행 기준';
+
+  @override
+  String get generalDepthThresholdImmediate => '즉시';
+
+  @override
+  String get generalDepthThresholdOneMeter => '수심 1m에서';
+
+  @override
+  String get generalDepthSelectedApp => '선택한 앱';
+
+  @override
+  String get generalQuickSwitchHeader => '동작 버튼 빠른 전환';
+
+  @override
+  String get generalQuickSwitchEnabled => '빠른 전환';
+
+  @override
+  String get generalQuickSwitchFooter =>
+      'Apple Watch Ultra에서 동작 버튼을 길게 눌러 활성화된 동작 간에 전환합니다.';
 }

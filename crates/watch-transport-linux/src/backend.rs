@@ -1,8 +1,12 @@
 //! Linux command facade and ownership of the portable protocol worker.
 use crate::{
     state::{
-        State, WATCH_APPS_MAX_JSON_BYTES, WATCH_STORAGE_MAX_JSON_BYTES, parse_watch_apps_json,
-        parse_watch_storage_json, token, valid_bundle_id,
+        State, WATCH_APP_PREFS_MAX_COMMAND_JSON_BYTES, WATCH_APP_PREFS_MAX_FAVORITES,
+        WATCH_APP_PREFS_MAX_JSON_BYTES, WATCH_APP_PREFS_MAX_NODES,
+        WATCH_APP_PREFS_MAX_STING_ACTIONS, WATCH_APPS_MAX_JSON_BYTES,
+        WATCH_STORAGE_MAX_JSON_BYTES, parse_watch_app_prefs_json, parse_watch_apps_json,
+        parse_watch_storage_json, token, valid_bundle_id, valid_per_app_bundle_id,
+        valid_sting_action_key,
     },
     watch_settings::find_spec,
 };
@@ -239,6 +243,7 @@ impl LinuxBackend {
             state.clear_face_list();
             state.clear_watch_apps();
             state.clear_watch_storage();
+            state.clear_watch_app_prefs();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.pending_initial_apps_epoch = None;
@@ -321,6 +326,7 @@ impl LinuxBackend {
         let next_face_list_seq = state.face_list_seq.wrapping_add(1);
         let next_watch_apps_seq = state.watch_apps_seq.wrapping_add(1);
         let next_watch_storage_seq = state.watch_storage_seq.wrapping_add(1);
+        let next_watch_app_prefs_seq = state.watch_app_prefs_seq.wrapping_add(1);
         let prev_pair_id = state.pair_id.clone();
         let preserved_settings = if resume && prev_pair_id.is_some() {
             state.watch_settings.clone()
@@ -333,6 +339,7 @@ impl LinuxBackend {
             face_list_seq: next_face_list_seq,
             watch_apps_seq: next_watch_apps_seq,
             watch_storage_seq: next_watch_storage_seq,
+            watch_app_prefs_seq: next_watch_app_prefs_seq,
             watch_settings: preserved_settings,
             ..State::default()
         };
@@ -494,6 +501,7 @@ impl LinuxBackend {
             "faceSelection": available,
             "appManagement": available,
             "appStorage": available,
+            "appLayout": available,
         });
         let capabilities = json!({
             "platform": if cfg!(target_os="windows") {"windows"} else {"linux"},
@@ -537,6 +545,7 @@ impl LinuxBackend {
             "faceListSeq": state.face_list_seq,
             "watchAppsSeq": state.watch_apps_seq,
             "watchStorageSeq": state.watch_storage_seq,
+            "watchAppPrefsSeq": state.watch_app_prefs_seq,
             "operationStatuses": state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities": capabilities,
         });
@@ -663,6 +672,35 @@ impl LinuxBackend {
                         }
                         if let Some(epoch) = storage["epoch"].as_str() {
                             obj.insert("watchStorageEpoch".into(), json!(epoch));
+                        }
+                    }
+                    if let Some(prefs) = &state.watch_app_prefs
+                        && prefs["pair"].as_str() == state.pair_id.as_deref()
+                        && prefs["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        if let Some(ts) = state.watch_app_prefs_observed_at {
+                            obj.insert("watchAppPrefsObservedAt".into(), json!(ts));
+                        }
+                        if let Some(rev) = state.watch_app_prefs_revision {
+                            obj.insert("watchAppPrefsRevision".into(), json!(rev));
+                        }
+                        obj.insert(
+                            "watchAppPrefsIconCount".into(),
+                            json!(state.watch_app_prefs_icon_count),
+                        );
+                        obj.insert(
+                            "watchAppPrefsFavoritesCount".into(),
+                            json!(state.watch_app_prefs_favorites_count),
+                        );
+                        obj.insert(
+                            "watchAppPrefsAppStoreReady".into(),
+                            json!(state.watch_app_prefs_app_store_ready),
+                        );
+                        if let Some(pair) = prefs["pair"].as_str() {
+                            obj.insert("watchAppPrefsPair".into(), json!(pair));
+                        }
+                        if let Some(epoch) = prefs["epoch"].as_str() {
+                            obj.insert("watchAppPrefsEpoch".into(), json!(epoch));
                         }
                     }
                 }
@@ -1377,6 +1415,98 @@ impl LinuxBackend {
                     result
                 }
             }
+            Some("getWatchAppPreferences") => {
+                let (live_result, pair_id, seq) = {
+                    let state = self.state.lock().unwrap();
+                    let seq = state.watch_app_prefs_seq;
+                    if self.child.is_some()
+                        && state.ready
+                        && state.verified
+                        && let Some(prefs) = &state.watch_app_prefs
+                        && prefs["pair"].as_str() == state.pair_id.as_deref()
+                        && prefs["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        (
+                            Some(json!({
+                                "status": "OK",
+                                "watchAppPrefs": prefs.clone(),
+                                "watchAppPrefsLive": true,
+                                "watchAppPrefsSeq": seq,
+                                "watchAppPrefsRevision": state.watch_app_prefs_revision,
+                                "watchAppPrefsObservedAt": state.watch_app_prefs_observed_at,
+                            })),
+                            None,
+                            seq,
+                        )
+                    } else {
+                        (None, state.pair_id.clone(), seq)
+                    }
+                };
+                if let Some(live) = live_result {
+                    return live;
+                }
+                if let Some(pair) = pair_id.as_deref().filter(|p| token(p))
+                    && let Some(offline) = read_watch_app_prefs_file(&self.state_dir, pair)
+                {
+                    let rev = offline.get("revision").and_then(Value::as_i64);
+                    let observed_at = offline.get("observedAt").and_then(Value::as_i64);
+                    return json!({
+                        "status": "OK",
+                        "watchAppPrefs": offline,
+                        "watchAppPrefsLive": false,
+                        "watchAppPrefsSeq": seq,
+                        "watchAppPrefsRevision": rev,
+                        "watchAppPrefsObservedAt": observed_at,
+                    });
+                }
+                json!({
+                    "status": "OK",
+                    "watchAppPrefs": Value::Null,
+                    "watchAppPrefsLive": false,
+                    "watchAppPrefsSeq": seq,
+                    "watchAppPrefsRevision": Value::Null,
+                    "watchAppPrefsObservedAt": Value::Null,
+                })
+            }
+            Some("updateWatchAppPreferences") => {
+                let (epoch, encoded_delta) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || state.pair_id.is_none()
+                        || state.pair_id.as_deref() != request["pairId"].as_str()
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let Some(payload_json) = request["payloadJson"].as_str() else {
+                        return json!({"status":"REJECTED"});
+                    };
+                    if !validate_watch_app_pref_delta(
+                        payload_json,
+                        state.watch_app_prefs.as_ref(),
+                        state.pair_id.as_deref(),
+                        epoch,
+                    ) {
+                        return json!({"status":"REJECTED"});
+                    }
+                    (epoch.to_owned(), crate::b64::encode(payload_json.as_bytes()))
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:UPDATE_WATCH_APP_PREF:{encoded_delta}"
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
             Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
                 let request_id = generate_uuid_v4();
                 let adding = request["method"] == "addNativeFace";
@@ -1579,12 +1709,27 @@ impl LinuxBackend {
                         let _ = std::fs::remove_file(&path);
                     }
                 }
-                let catalog_path = self.state_dir.join("apps/catalog.json");
-                if let Ok(meta) = std::fs::symlink_metadata(&catalog_path)
-                    && meta.is_file()
+                let apps_dir = self.state_dir.join("apps");
+                if let Ok(dir_meta) = std::fs::symlink_metadata(&apps_dir)
+                    && !dir_meta.file_type().is_symlink()
+                    && dir_meta.is_dir()
                 {
-                    let _ = std::fs::remove_file(&catalog_path);
+                    let catalog_path = apps_dir.join("catalog.json");
+                    if let Ok(meta) = std::fs::symlink_metadata(&catalog_path)
+                        && !meta.file_type().is_symlink()
+                        && meta.is_file()
+                    {
+                        let _ = std::fs::remove_file(&catalog_path);
+                    }
+                    let prefs_path = apps_dir.join("prefs.json");
+                    if let Ok(meta) = std::fs::symlink_metadata(&prefs_path)
+                        && !meta.file_type().is_symlink()
+                        && meta.is_file()
+                    {
+                        let _ = std::fs::remove_file(&prefs_path);
+                    }
                 }
+                secure_remove_app_prefs_mirror(&self.state_dir.join("app-prefs-mirror"));
                 let storage_path = self.state_dir.join("storage/usage.json");
                 if let Ok(meta) = std::fs::symlink_metadata(&storage_path)
                     && meta.is_file()
@@ -1607,6 +1752,7 @@ impl LinuxBackend {
                 state.clear_face_list();
                 state.clear_watch_apps();
                 state.clear_watch_storage();
+                state.clear_watch_app_prefs();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
                 state.pending_initial_about_epoch = None;
@@ -1905,6 +2051,474 @@ fn read_watch_storage_usage_file(
         }
     }
     Some(parsed)
+}
+
+fn only_allowed_keys(map: &serde_json::Map<String, Value>, allowed: &[&str]) -> bool {
+    map.keys().all(|k| allowed.contains(&k.as_str()))
+}
+
+fn validate_watch_app_pref_delta(
+    payload_json: &str,
+    live_prefs: Option<&Value>,
+    expected_pair: Option<&str>,
+    expected_epoch: &str,
+) -> bool {
+    if payload_json.is_empty()
+        || payload_json.len() > WATCH_APP_PREFS_MAX_COMMAND_JSON_BYTES
+        || payload_json.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let Ok(Value::Object(delta)) = serde_json::from_str::<Value>(payload_json) else {
+        return false;
+    };
+    let Some(kind) = delta.get("kind").and_then(Value::as_str) else {
+        return false;
+    };
+    let matching_live = live_prefs.filter(|p| {
+        p["pair"].as_str() == expected_pair && p["epoch"].as_str() == Some(expected_epoch)
+    });
+    match kind {
+        "appStore" => {
+            if !only_allowed_keys(&delta, &["kind", "autoDownloadsEnabled", "autoUpdatesEnabled"]) {
+                return false;
+            }
+            if !matching_live.is_some_and(|p| p["appStore"]["activeDsidPresent"] == true) {
+                return false;
+            }
+            let dl = match delta.get("autoDownloadsEnabled") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                _ => return false,
+            };
+            let up = match delta.get("autoUpdatesEnabled") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                _ => return false,
+            };
+            dl.is_some() || up.is_some()
+        }
+        "iconPositions" => {
+            if !only_allowed_keys(
+                &delta,
+                &["kind", "orderedBundleIds", "moveBundleId", "toIndex"],
+            ) {
+                return false;
+            }
+            let has_ordered = delta.get("orderedBundleIds").is_some_and(|v| !v.is_null());
+            let has_move = delta.contains_key("moveBundleId") || delta.contains_key("toIndex");
+            if has_ordered == has_move {
+                return false;
+            }
+            let Some(nodes) = matching_live
+                .and_then(|p| p["iconPositions"]["nodes"].as_array())
+                .filter(|n| !n.is_empty())
+            else {
+                return false;
+            };
+            let observed_ids: std::collections::HashSet<&str> = nodes
+                .iter()
+                .filter_map(|n| n["bundleId"].as_str())
+                .collect();
+            if observed_ids.len() != nodes.len() {
+                return false;
+            }
+            if has_move {
+                let Some(bid) = delta
+                    .get("moveBundleId")
+                    .and_then(Value::as_str)
+                    .filter(|b| valid_bundle_id(b))
+                else {
+                    return false;
+                };
+                if !observed_ids.contains(bid) {
+                    return false;
+                }
+                let Some(to_idx) = delta
+                    .get("toIndex")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                else {
+                    return false;
+                };
+                return to_idx < nodes.len() && to_idx < WATCH_APP_PREFS_MAX_NODES;
+            }
+            let Some(ordered) = delta.get("orderedBundleIds").and_then(Value::as_array) else {
+                return false;
+            };
+            if ordered.is_empty()
+                || ordered.len() > WATCH_APP_PREFS_MAX_NODES
+                || ordered.len() != observed_ids.len()
+            {
+                return false;
+            }
+            let mut seen = std::collections::HashSet::with_capacity(ordered.len());
+            for item in ordered {
+                let Some(bid) = item.as_str().filter(|b| valid_bundle_id(b)) else {
+                    return false;
+                };
+                if !observed_ids.contains(bid) || !seen.insert(bid) {
+                    return false;
+                }
+            }
+            seen.len() == observed_ids.len()
+        }
+        "favoriteApplications" => {
+            if !only_allowed_keys(&delta, &["kind", "bundleIds"]) {
+                return false;
+            }
+            let Some(ids) = delta.get("bundleIds").and_then(Value::as_array) else {
+                return false;
+            };
+            let max_fav = matching_live
+                .and_then(|p| p["favorites"]["maxFavorites"].as_u64())
+                .and_then(|n| usize::try_from(n).ok())
+                .map_or(WATCH_APP_PREFS_MAX_FAVORITES, |n| {
+                    n.clamp(1, WATCH_APP_PREFS_MAX_FAVORITES)
+                });
+            if ids.len() > max_fav {
+                return false;
+            }
+            let mut seen = std::collections::HashSet::with_capacity(ids.len());
+            for item in ids {
+                let Some(bid) = item.as_str().filter(|b| valid_bundle_id(b)) else {
+                    return false;
+                };
+                if !seen.insert(bid) {
+                    return false;
+                }
+            }
+            true
+        }
+        "liveActivitiesGlobal" => {
+            if !only_allowed_keys(&delta, &["kind", "allow", "autoLaunch"]) {
+                return false;
+            }
+            delta.get("allow").is_some_and(Value::is_boolean)
+                && delta.get("autoLaunch").is_some_and(Value::is_boolean)
+        }
+        "liveActivitiesApp" => {
+            if !only_allowed_keys(
+                &delta,
+                &["kind", "bundleId", "resetToDefault", "allow", "autoLaunchBehavior"],
+            ) {
+                return false;
+            }
+            if !delta
+                .get("bundleId")
+                .and_then(Value::as_str)
+                .is_some_and(valid_per_app_bundle_id)
+            {
+                return false;
+            }
+            let reset = match delta.get("resetToDefault") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                _ => return false,
+            };
+            let allow = match delta.get("allow") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                _ => return false,
+            };
+            let behavior = match delta.get("autoLaunchBehavior") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_i64().filter(|&n| (0..=2).contains(&n)) {
+                    Some(n) => Some(n),
+                    None => return false,
+                },
+            };
+            reset || allow.is_some() || behavior.is_some()
+        }
+        "backlightPrivacyGlobal" => {
+            if !only_allowed_keys(
+                &delta,
+                &[
+                    "kind",
+                    "privateForApp",
+                    "privateForNotification",
+                    "privateForLiveActivities",
+                ],
+            ) {
+                return false;
+            }
+            delta.get("privateForApp").is_some_and(Value::is_boolean)
+                && delta
+                    .get("privateForNotification")
+                    .is_some_and(Value::is_boolean)
+                && delta
+                    .get("privateForLiveActivities")
+                    .is_some_and(Value::is_boolean)
+        }
+        "backlightPrivacyApp" => {
+            if !only_allowed_keys(
+                &delta,
+                &[
+                    "kind",
+                    "bundleId",
+                    "resetToDefault",
+                    "privateForApp",
+                    "privateForNotification",
+                    "privateForLiveActivities",
+                ],
+            ) {
+                return false;
+            }
+            if !delta
+                .get("bundleId")
+                .and_then(Value::as_str)
+                .is_some_and(valid_per_app_bundle_id)
+            {
+                return false;
+            }
+            let reset = match delta.get("resetToDefault") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                _ => return false,
+            };
+            let mut any = false;
+            for key in [
+                "privateForApp",
+                "privateForNotification",
+                "privateForLiveActivities",
+            ] {
+                match delta.get(key) {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Bool(_)) => any = true,
+                    _ => return false,
+                }
+            }
+            reset || any
+        }
+        "returnToApp" => {
+            if !only_allowed_keys(
+                &delta,
+                &[
+                    "kind",
+                    "bundleId",
+                    "resetToDefault",
+                    "customTimeoutSeconds",
+                    "alwaysReturnInSession",
+                ],
+            ) {
+                return false;
+            }
+            let Some(bundle_id) = delta
+                .get("bundleId")
+                .and_then(Value::as_str)
+                .filter(|b| valid_per_app_bundle_id(b))
+            else {
+                return false;
+            };
+            let reset = match delta.get("resetToDefault") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                _ => return false,
+            };
+            let has_timeout_key = delta.contains_key("customTimeoutSeconds");
+            if let Some(raw_timeout) = delta.get("customTimeoutSeconds")
+                && !raw_timeout.is_null()
+                && !matches!(raw_timeout.as_i64(), Some(-1 | 120 | 3600))
+            {
+                return false;
+            }
+            let always_in_session = match delta.get("alwaysReturnInSession") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                _ => return false,
+            };
+            if !reset && !has_timeout_key && always_in_session.is_none() {
+                return false;
+            }
+            if !reset && always_in_session == Some(true) {
+                let session_capable = matching_live
+                    .and_then(|p| p["returnToApp"]["apps"].as_array())
+                    .is_some_and(|apps| {
+                        apps.iter().any(|entry| {
+                            entry["bundleId"].as_str() == Some(bundle_id)
+                                && entry["sessionCapable"] == true
+                        })
+                    });
+                if !session_capable {
+                    return false;
+                }
+            }
+            true
+        }
+        "depthAutoLaunch" => {
+            if !only_allowed_keys(&delta, &["kind", "behavior", "bundleId", "threshold"]) {
+                return false;
+            }
+            let Some(behavior) = delta
+                .get("behavior")
+                .and_then(Value::as_i64)
+                .filter(|&v| (0..=2).contains(&v))
+            else {
+                return false;
+            };
+            if !delta
+                .get("threshold")
+                .and_then(Value::as_i64)
+                .is_some_and(|v| (0..=1).contains(&v))
+            {
+                return false;
+            }
+            match delta.get("bundleId") {
+                None | Some(Value::Null) => behavior != 1,
+                Some(Value::String(s)) => valid_bundle_id(s),
+                _ => false,
+            }
+        }
+        "stingQuickSwitch" => {
+            if !only_allowed_keys(&delta, &["kind", "enabled", "actionAvailability"]) {
+                return false;
+            }
+            let has_enabled = match delta.get("enabled") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(_)) => true,
+                _ => return false,
+            };
+            let has_actions = match delta.get("actionAvailability") {
+                None | Some(Value::Null) => false,
+                Some(Value::Object(map)) => {
+                    if map.len() > WATCH_APP_PREFS_MAX_STING_ACTIONS {
+                        return false;
+                    }
+                    for (k, v) in map {
+                        if !valid_sting_action_key(k) || !v.is_boolean() {
+                            return false;
+                        }
+                    }
+                    !map.is_empty()
+                }
+                _ => return false,
+            };
+            has_enabled || has_actions
+        }
+        _ => false,
+    }
+}
+
+fn read_watch_app_prefs_file(state_dir: &std::path::Path, expected_pair: &str) -> Option<Value> {
+    use std::io::Read;
+    if !token(expected_pair) {
+        return None;
+    }
+    let apps_dir = state_dir.join("apps");
+    let dir_meta = std::fs::symlink_metadata(&apps_dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
+    let path = apps_dir.join("prefs.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    let ft = meta.file_type();
+    if ft.is_symlink()
+        || !ft.is_file()
+        || meta.len() == 0
+        || meta.len() > WATCH_APP_PREFS_MAX_JSON_BYTES as u64
+    {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match opts.open(&path) {
+        Ok(file) => file,
+        #[cfg(target_os = "linux")]
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return None,
+        Err(_) => return None,
+    };
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return None;
+    }
+    let cap = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take((WATCH_APP_PREFS_MAX_JSON_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > WATCH_APP_PREFS_MAX_JSON_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let mut parsed = parse_watch_app_prefs_json(&text, expected_pair, None)?;
+    if let Some(obj) = parsed.as_object_mut() {
+        obj.insert("canEdit".into(), Value::Bool(false));
+    }
+    Some(parsed)
+}
+
+fn zero_and_remove_regular_file(path: &std::path::Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    if let Ok(mut file) = opts.open(path)
+        && let Ok(fmeta) = file.metadata()
+        && fmeta.file_type().is_file()
+    {
+        let mut remaining = fmeta.len().min(16 * 1024 * 1024);
+        let zeros = [0u8; 4096];
+        while remaining > 0 {
+            let n = remaining.min(zeros.len() as u64) as usize;
+            if file.write_all(&zeros[..n]).is_err() {
+                break;
+            }
+            remaining -= n as u64;
+        }
+        let _ = file.sync_all();
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+fn secure_remove_app_prefs_mirror(mirror_root: &std::path::Path) {
+    let Ok(root_meta) = std::fs::symlink_metadata(mirror_root) else {
+        return;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(mirror_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        let Ok(entry_meta) = std::fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if entry_meta.file_type().is_symlink() {
+            continue;
+        }
+        if entry_meta.is_file() {
+            zero_and_remove_regular_file(&entry_path);
+        } else if entry_meta.is_dir() {
+            if let Ok(children) = std::fs::read_dir(&entry_path) {
+                for child in children.flatten() {
+                    let child_path = child.path();
+                    let Ok(child_meta) = std::fs::symlink_metadata(&child_path) else {
+                        continue;
+                    };
+                    if !child_meta.file_type().is_symlink() && child_meta.is_file() {
+                        zero_and_remove_regular_file(&child_path);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(&entry_path);
+        }
+    }
+    let _ = std::fs::remove_dir(mirror_root);
 }
 
 fn read_software_update_terms_file(state_dir: &std::path::Path, build: &str) -> Value {

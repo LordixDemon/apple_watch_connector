@@ -3992,4 +3992,202 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get watchStorageCategoryUsed => 'Used';
+
+  @override
+  String get appLayoutFeature => 'App Layout & Preferences';
+
+  @override
+  String get appStoreTitle => 'App Store';
+
+  @override
+  String get appStoreAutomaticDownloadsSection => 'Automatic Downloads';
+
+  @override
+  String get appStoreAutoDownloads => 'Automatic Downloads';
+
+  @override
+  String get appStoreAutoUpdates => 'Automatic Updates';
+
+  @override
+  String get appStoreFooter =>
+      'Automatically download new apps purchased on your other devices and install watchOS app updates.';
+
+  @override
+  String get appStoreAccountNotReadyBanner =>
+      'Sign in to the App Store on Apple Watch to configure automatic downloads and updates.';
+
+  @override
+  String get appStoreOfflineBanner =>
+      'Showing last saved App Store settings. Connect Apple Watch to make changes.';
+
+  @override
+  String get appStoreConnectToLoad =>
+      'Connect your Apple Watch to view App Store settings.';
+
+  @override
+  String get appPrefsStatusQueued => 'Saving preference to Apple Watch…';
+
+  @override
+  String get appPrefsStatusConfirmed => 'Saved on Apple Watch.';
+
+  @override
+  String get appPrefsStatusRejected => 'Change was rejected by Apple Watch.';
+
+  @override
+  String get appPrefsStatusFailed =>
+      'Apple Watch could not apply the preference.';
+
+  @override
+  String get appPrefsStatusUnavailable =>
+      'Connect Apple Watch to update this preference.';
+
+  @override
+  String get appPrefsOfflineBanner =>
+      'Showing last saved preferences. Connect Apple Watch to make changes.';
+
+  @override
+  String get appSwitcherHeader => 'App Switcher';
+
+  @override
+  String get appSwitcherFavorites => 'Favorites';
+
+  @override
+  String get appSwitcherRecents => 'Most Recently Used';
+
+  @override
+  String get appSwitcherFooter =>
+      'Choose whether the App Switcher shows your favorite apps or most recently used apps.';
+
+  @override
+  String get appLayoutFavoritesHeader => 'Favorites Order';
+
+  @override
+  String appLayoutFavoritesFooter(int count) {
+    return 'Up to $count favorite apps can be pinned in the App Switcher.';
+  }
+
+  @override
+  String get appLayoutFavoritesEmpty =>
+      'No favorite apps configured on Apple Watch.';
+
+  @override
+  String get appLayoutAddFavorite => 'Add Favorite App';
+
+  @override
+  String get appLayoutArrangementHeader => 'Home Screen Arrangement';
+
+  @override
+  String get appLayoutArrangementFooter =>
+      'Reorder apps as they appear in the Apple Watch Grid View.';
+
+  @override
+  String get appLayoutArrangementEmpty =>
+      'Connect Apple Watch to load the Home Screen app layout.';
+
+  @override
+  String get appLayoutMoveUp => 'Move Up';
+
+  @override
+  String get appLayoutMoveDown => 'Move Down';
+
+  @override
+  String get appLayoutRemove => 'Remove';
+
+  @override
+  String get appPrefsSectionHeader => 'App Preferences';
+
+  @override
+  String get appPrefsReturnToClock => 'Return to Clock';
+
+  @override
+  String get appPrefsReturnDefault => 'Default';
+
+  @override
+  String get appPrefsReturnAlwaysInSession => 'Return to App in Session';
+
+  @override
+  String get appPrefsAlwaysOnHeader => 'Always On Privacy';
+
+  @override
+  String get appPrefsHideAppData => 'Hide App Data';
+
+  @override
+  String get appPrefsHideNotifications => 'Hide Notifications';
+
+  @override
+  String get appPrefsHideLiveActivities => 'Hide Live Activities';
+
+  @override
+  String get appPrefsLiveActivitiesHeader => 'Live Activities';
+
+  @override
+  String get appPrefsAllowLiveActivities => 'Allow Live Activities';
+
+  @override
+  String get appPrefsAutoLaunchBehavior => 'Auto-Launch Live Activities';
+
+  @override
+  String get appPrefsAutoLaunchOff => 'Off';
+
+  @override
+  String get appPrefsAutoLaunchSmartStack => 'Smart Stack';
+
+  @override
+  String get appPrefsAutoLaunchApp => 'App';
+
+  @override
+  String get appPrefsResetToDefault => 'Reset to Default';
+
+  @override
+  String get appPrefsNotificationsLink => 'Notification Settings';
+
+  @override
+  String get displayAlwaysOnPrivacyHeader => 'Always On Privacy Defaults';
+
+  @override
+  String get displayAlwaysOnPrivacyFooter =>
+      'Hide app content, notifications, or Live Activities when your wrist is down.';
+
+  @override
+  String get displayLiveActivitiesHeader => 'Live Activities Defaults';
+
+  @override
+  String get displayAutoLaunchLiveActivities => 'Auto-Launch Live Activities';
+
+  @override
+  String get generalDepthAutoLaunchHeader => 'When Submerged';
+
+  @override
+  String get generalDepthAutoLaunchBehavior => 'Auto-Launch App';
+
+  @override
+  String get generalDepthBehaviorOff => 'Off';
+
+  @override
+  String get generalDepthBehaviorSelectedApp => 'Selected App';
+
+  @override
+  String get generalDepthBehaviorWatchFace => 'Watch Face';
+
+  @override
+  String get generalDepthThreshold => 'Launch Threshold';
+
+  @override
+  String get generalDepthThresholdImmediate => 'Immediately';
+
+  @override
+  String get generalDepthThresholdOneMeter => 'At 1 Meter';
+
+  @override
+  String get generalDepthSelectedApp => 'Selected App';
+
+  @override
+  String get generalQuickSwitchHeader => 'Action Button Quick Switch';
+
+  @override
+  String get generalQuickSwitchEnabled => 'Quick Switch';
+
+  @override
+  String get generalQuickSwitchFooter =>
+      'Press and hold the Action Button on Apple Watch Ultra to switch between enabled actions.';
 }

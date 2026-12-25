@@ -29,6 +29,7 @@ class WatchFeaturesPanel extends StatelessWidget {
           s.activityHealth: features.health,
           s.installedOnAppleWatch: features.appManagement,
           s.storage: features.appStorage,
+          s.appLayoutFeature: features.appLayout,
           s.wiFi: state.wifiAvailable && features.known,
         }.entries)
           IosListTile(

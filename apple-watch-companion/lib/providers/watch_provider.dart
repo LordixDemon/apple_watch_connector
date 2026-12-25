@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import '../controllers/watch_observation_controller.dart';
 import '../controllers/native_pigment_sync_controller.dart';
 import '../controllers/native_monogram_sync_controller.dart';
 import 'package:flutter/foundation.dart';
 import '../models/watch_app_catalog.dart';
+import '../models/watch_app_preferences.dart';
 import '../models/watch_device.dart';
 import '../models/watch_face.dart';
 import '../models/watch_features.dart';
@@ -96,6 +98,19 @@ class WatchProvider extends ChangeNotifier {
   String? _failedWatchStorageEpoch;
   bool? _failedWatchStorageLive;
   Future<WatchStorageSnapshot?>? _inFlightWatchStorageFetch;
+  WatchAppPreferencesSnapshot? _watchAppPrefsSnapshot;
+  bool _watchAppPrefsLoading = false;
+  bool _watchAppPrefsRequested = false;
+  bool _lastWatchAppPrefsConnected = false;
+  int _watchAppPrefsGeneration = 0;
+  int _loadedWatchAppPrefsRevision = -1;
+  String? _loadedWatchAppPrefsPair;
+  String? _loadedWatchAppPrefsEpoch;
+  bool _loadedWatchAppPrefsLive = false;
+  int? _failedWatchAppPrefsRevision;
+  String? _failedWatchAppPrefsEpoch;
+  bool? _failedWatchAppPrefsLive;
+  Future<WatchAppPreferencesSnapshot?>? _inFlightWatchAppPrefsFetch;
 
   WatchProvider({
     required SettingsStorage storage,
@@ -154,6 +169,7 @@ class WatchProvider extends ChangeNotifier {
     _syncNotificationCatalog();
     _syncWatchAppsState();
     _syncWatchStorageState();
+    _syncWatchAppPrefsState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -476,6 +492,99 @@ class WatchProvider extends ChangeNotifier {
     }
   }
 
+  bool get _hasWatchAppPrefsFailure => _failedWatchAppPrefsLive != null;
+
+  bool _matchesFailedWatchAppPrefs(int? revision, String? epoch, bool live) =>
+      _hasWatchAppPrefsFailure &&
+      _failedWatchAppPrefsRevision == revision &&
+      _failedWatchAppPrefsEpoch == epoch &&
+      _failedWatchAppPrefsLive == live;
+
+  void _recordWatchAppPrefsFailure(int? revision, String? epoch, bool live) {
+    _failedWatchAppPrefsRevision = revision;
+    _failedWatchAppPrefsEpoch = epoch;
+    _failedWatchAppPrefsLive = live;
+  }
+
+  void _clearWatchAppPrefsFailure() {
+    _failedWatchAppPrefsRevision = null;
+    _failedWatchAppPrefsEpoch = null;
+    _failedWatchAppPrefsLive = null;
+  }
+
+  bool _watchAppPrefsNeedsRefresh(WatchAppPreferencesMetadata meta) =>
+      meta.revision != _loadedWatchAppPrefsRevision ||
+      (meta.epoch != null && meta.epoch != _loadedWatchAppPrefsEpoch) ||
+      !_loadedWatchAppPrefsLive;
+
+  void _clearWatchAppPrefsCache() {
+    _watchAppPrefsGeneration++;
+    _watchAppPrefsSnapshot = null;
+    _watchAppPrefsLoading = false;
+    _watchAppPrefsRequested = false;
+    _lastWatchAppPrefsConnected = false;
+    _loadedWatchAppPrefsRevision = -1;
+    _loadedWatchAppPrefsPair = null;
+    _loadedWatchAppPrefsEpoch = null;
+    _loadedWatchAppPrefsLive = false;
+    _clearWatchAppPrefsFailure();
+    _inFlightWatchAppPrefsFetch = null;
+  }
+
+  void _syncWatchAppPrefsState() {
+    if (!features.appLayout ||
+        (!hasPair && !_observations.device.isConnected)) {
+      _lastWatchAppPrefsConnected = false;
+      if (_watchAppPrefsSnapshot != null ||
+          _watchAppPrefsLoading ||
+          _watchAppPrefsRequested ||
+          _hasWatchAppPrefsFailure ||
+          _loadedWatchAppPrefsPair != null) {
+        _clearWatchAppPrefsCache();
+      }
+      return;
+    }
+    final currentPair = _observations.device.id;
+    if (currentPair.isNotEmpty &&
+        _loadedWatchAppPrefsPair != null &&
+        currentPair != _loadedWatchAppPrefsPair) {
+      _clearWatchAppPrefsCache();
+      _lastWatchAppPrefsConnected = _observations.device.isConnected;
+      return;
+    }
+    final connected = _observations.device.isConnected;
+    final reconnected = !_lastWatchAppPrefsConnected && connected;
+    _lastWatchAppPrefsConnected = connected;
+    if (!connected) {
+      if (_hasWatchAppPrefsFailure && _failedWatchAppPrefsLive == true) {
+        _clearWatchAppPrefsFailure();
+      }
+      if (_watchAppPrefsSnapshot != null && _watchAppPrefsSnapshot!.live) {
+        _watchAppPrefsSnapshot = _watchAppPrefsSnapshot!.asOfflineReadOnly();
+        _loadedWatchAppPrefsLive = false;
+      }
+      return;
+    }
+    final meta = _observations.watchAppPrefs;
+    if (reconnected) {
+      _clearWatchAppPrefsFailure();
+    } else if (_hasWatchAppPrefsFailure &&
+        !_matchesFailedWatchAppPrefs(
+          meta.observed ? meta.revision : null,
+          meta.observed ? meta.epoch : null,
+          true,
+        )) {
+      _clearWatchAppPrefsFailure();
+    }
+    if ((_watchAppPrefsSnapshot != null || _watchAppPrefsRequested) &&
+        meta.observed &&
+        _inFlightWatchAppPrefsFetch == null &&
+        _watchAppPrefsNeedsRefresh(meta) &&
+        !_matchesFailedWatchAppPrefs(meta.revision, meta.epoch, true)) {
+      unawaited(_startWatchAppPrefsFetch());
+    }
+  }
+
   void _changed() {
     if (_disposed) return;
     _syncCachedFaceCollection();
@@ -483,6 +592,7 @@ class WatchProvider extends ChangeNotifier {
     _syncNotificationCatalog();
     _syncWatchAppsState();
     _syncWatchStorageState();
+    _syncWatchAppPrefsState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -890,6 +1000,207 @@ class WatchProvider extends ChangeNotifier {
       epoch: snapshot.epoch,
     );
   }
+
+  WatchAppPreferencesMetadata get watchAppPrefsMetadata =>
+      _observations.watchAppPrefs;
+  WatchAppPreferencesSnapshot? get watchAppPrefsSnapshot =>
+      _watchAppPrefsSnapshot;
+  bool get watchAppPrefsLoading => _watchAppPrefsLoading;
+
+  /// Active connected `(pair, epoch)` session key for Watch app preferences,
+  /// matching the session identity checked by [updateWatchAppPreferences].
+  ({String pair, String epoch})? get activeWatchAppPrefsSession {
+    if (!_observations.device.isConnected) return null;
+    final snap = _watchAppPrefsSnapshot;
+    final pair =
+        _observations.watchAppPrefs.pair ??
+        _bridge.sessionPairId ??
+        (_observations.device.id.isNotEmpty ? _observations.device.id : null) ??
+        (snap != null && snap.live ? snap.pair : null);
+    final epoch =
+        _observations.watchAppPrefs.epoch ??
+        _bridge.sessionEpoch ??
+        (snap != null && snap.live ? snap.epoch : null);
+    if (pair == null || epoch == null) return null;
+    return (pair: pair, epoch: epoch);
+  }
+
+  Future<WatchAppPreferencesSnapshot?> getWatchAppPreferences({
+    bool force = false,
+  }) {
+    if (_disposed) return Future.value(null);
+    _watchAppPrefsRequested = true;
+    if (force) {
+      _clearWatchAppPrefsFailure();
+    }
+    final meta = _observations.watchAppPrefs;
+    if (!force &&
+        _watchAppPrefsSnapshot != null &&
+        _observations.device.isConnected == _loadedWatchAppPrefsLive &&
+        (!_observations.device.isConnected ||
+            (meta.observed && !_watchAppPrefsNeedsRefresh(meta)))) {
+      return Future.value(_watchAppPrefsSnapshot);
+    }
+    final existing = _inFlightWatchAppPrefsFetch;
+    if (existing != null && !force) return existing;
+    return _startWatchAppPrefsFetch();
+  }
+
+  Future<WatchAppPreferencesSnapshot?> _startWatchAppPrefsFetch() {
+    final generation = ++_watchAppPrefsGeneration;
+    final request = _fetchWatchAppPrefs(generation);
+    if (generation == _watchAppPrefsGeneration && _watchAppPrefsLoading) {
+      _inFlightWatchAppPrefsFetch = request;
+    }
+    return request;
+  }
+
+  Future<WatchAppPreferencesSnapshot?> _fetchWatchAppPrefs(
+    int generation,
+  ) async {
+    final targetPair = _observations.device.id;
+    final targetLive = _observations.device.isConnected;
+    final targetMeta = _observations.watchAppPrefs;
+    final targetRevision = targetMeta.observed ? targetMeta.revision : null;
+    final targetEpoch = targetMeta.observed ? targetMeta.epoch : null;
+
+    final wasLoading = _watchAppPrefsLoading;
+    _watchAppPrefsLoading = true;
+    if (!wasLoading && !_disposed) notifyListeners();
+    var succeeded = false;
+    try {
+      if (_disposed || generation != _watchAppPrefsGeneration) return null;
+      final snapshot = await _bridge.getWatchAppPreferences();
+      if (_disposed || generation != _watchAppPrefsGeneration) return null;
+      final currentPair = _observations.device.id;
+      if (currentPair.isNotEmpty &&
+          snapshot != null &&
+          snapshot.pair != currentPair) {
+        return null;
+      }
+      if (snapshot != null) {
+        final effective = _observations.device.isConnected
+            ? snapshot
+            : snapshot.asOfflineReadOnly();
+        _watchAppPrefsSnapshot = effective;
+        _loadedWatchAppPrefsRevision = effective.revision;
+        _loadedWatchAppPrefsPair = effective.pair;
+        _loadedWatchAppPrefsEpoch = effective.epoch;
+        _loadedWatchAppPrefsLive = effective.live;
+        final currentLive = _observations.device.isConnected;
+        final currentMeta = _observations.watchAppPrefs;
+        final matchesCurrent =
+            currentMeta.observed &&
+            effective.revision == currentMeta.revision &&
+            (currentMeta.epoch == null || effective.epoch == currentMeta.epoch);
+        final matchesTarget =
+            targetLive &&
+            targetRevision != null &&
+            effective.revision == targetRevision &&
+            (targetEpoch == null || effective.epoch == targetEpoch);
+        final noExpectedMeta = !currentMeta.observed && targetRevision == null;
+        final isFresh =
+            !currentLive ||
+            (effective.live &&
+                (matchesCurrent || matchesTarget || noExpectedMeta));
+        if (isFresh) {
+          _clearWatchAppPrefsFailure();
+          succeeded = true;
+        } else {
+          _recordWatchAppPrefsFailure(targetRevision, targetEpoch, targetLive);
+        }
+        return effective;
+      }
+      _recordWatchAppPrefsFailure(targetRevision, targetEpoch, targetLive);
+      return _watchAppPrefsSnapshot;
+    } finally {
+      if (generation == _watchAppPrefsGeneration) {
+        final currentPair = _observations.device.id;
+        final pairChanged =
+            currentPair.isNotEmpty && currentPair != targetPair;
+        if (!succeeded && !pairChanged && !_disposed) {
+          _recordWatchAppPrefsFailure(targetRevision, targetEpoch, targetLive);
+        }
+        _inFlightWatchAppPrefsFetch = null;
+        _watchAppPrefsLoading = false;
+        if (!_disposed) {
+          notifyListeners();
+          final meta = _observations.watchAppPrefs;
+          final metaAdvanced =
+              meta.observed &&
+              (pairChanged ||
+                  meta.revision != targetRevision ||
+                  meta.epoch != targetEpoch ||
+                  !targetLive);
+          if (_observations.device.isConnected &&
+              metaAdvanced &&
+              _watchAppPrefsNeedsRefresh(meta) &&
+              !_matchesFailedWatchAppPrefs(meta.revision, meta.epoch, true)) {
+            unawaited(_startWatchAppPrefsFetch());
+          }
+        }
+      }
+    }
+  }
+
+  Future<({String status, String? requestId})> updateWatchAppPreferences(
+    String payloadJson,
+  ) {
+    if (_disposed || !_observations.device.isConnected) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    if (payloadJson.isEmpty ||
+        utf8.encode(payloadJson).length >
+            WatchAppPreferencesSnapshot.maxCommandJsonBytes) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    String? kind;
+    try {
+      final decoded = jsonDecode(payloadJson);
+      if (decoded is! Map || decoded['kind'] is! String) {
+        return Future.value((status: 'REJECTED', requestId: null));
+      }
+      kind = decoded['kind'] as String;
+    } on FormatException {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final snapshot = _watchAppPrefsSnapshot;
+    if (kind == 'appStore' &&
+        (snapshot == null ||
+            !snapshot.live ||
+            !snapshot.canEdit ||
+            !snapshot.appStore.activeDsidPresent)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    if (kind == 'iconPositions' &&
+        (snapshot == null ||
+            !snapshot.live ||
+            !snapshot.canEdit ||
+            snapshot.iconPositions.nodes.isEmpty)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final pairId =
+        _observations.watchAppPrefs.pair ??
+        _bridge.sessionPairId ??
+        (_observations.device.id.isNotEmpty ? _observations.device.id : null);
+    final epoch =
+        _observations.watchAppPrefs.epoch ??
+        _bridge.sessionEpoch ??
+        (snapshot?.live == true ? snapshot?.epoch : null);
+    if (pairId == null || epoch == null) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    if (snapshot != null &&
+        snapshot.live &&
+        (pairId != snapshot.pair || epoch != snapshot.epoch)) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _bridge.updateWatchAppPreferences(
+      payloadJson,
+      pairId: pairId,
+      epoch: epoch,
+    );
+  }
   int? get sysdiagnoseObservedAt => _observations.sysdiagnose.observedAt;
   int? get sysdiagnoseEntryCount => _observations.sysdiagnose.entryCount;
   List<String> get sysdiagnoseArchives => _observations.sysdiagnose.archives;
@@ -1217,6 +1528,7 @@ class WatchProvider extends ChangeNotifier {
     _clearNotificationCaches();
     _clearWatchAppsCache();
     _clearWatchStorageCache();
+    _clearWatchAppPrefsCache();
     await _storage.clearCachedFaceCollection();
     await _storage.clearCachedHealthDashboard();
     _observations.disconnectLocally();
@@ -1240,6 +1552,7 @@ class WatchProvider extends ChangeNotifier {
         _clearNotificationCaches();
         _clearWatchAppsCache();
         _clearWatchStorageCache();
+        _clearWatchAppPrefsCache();
         await _storage.clearCachedFaceCollection();
         await _storage.clearCachedHealthDashboard();
         _observations.disconnectLocally();

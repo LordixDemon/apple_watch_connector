@@ -36,6 +36,16 @@ const WATCH_STORAGE_MAX_NAME_CHARS: usize = 255;
 const WATCH_STORAGE_MAX_VERSION_CHARS: usize = 128;
 const WATCH_STORAGE_MAX_VENDOR_CHARS: usize = 255;
 const WATCH_STORAGE_MAX_ERROR_DOMAIN_CHARS: usize = 128;
+pub(crate) const WATCH_APP_PREFS_MAX_JSON_BYTES: usize = 256 * 1024;
+pub(crate) const WATCH_APP_PREFS_MAX_COMMAND_JSON_BYTES: usize = 12 * 1024;
+pub(crate) const WATCH_APP_PREFS_MAX_NODES: usize = 512;
+pub(crate) const WATCH_APP_PREFS_MAX_FAVORITES: usize = 32;
+pub(crate) const WATCH_APP_PREFS_MAX_APPS: usize = 512;
+pub(crate) const WATCH_APP_PREFS_MAX_STING_ACTIONS: usize = 64;
+pub(crate) const WATCH_APP_PREFS_GLOBAL_ALL_APPS: &str = "com.apple.Carousel.AllApps";
+const WATCH_APP_PREFS_MIN_HEX: i64 = -1000;
+const WATCH_APP_PREFS_MAX_HEX: i64 = 1000;
+const WATCH_APP_PREFS_MAX_RETURN_TIMEOUT: i64 = 86_400;
 
 const OPERATION_STATUS_ALLOWLIST: [&str; 10] = [
     "HAL_ACCEPTED",
@@ -128,6 +138,13 @@ pub(crate) struct State {
     pub(crate) watch_storage_used_bytes: Option<i64>,
     pub(crate) watch_storage_available_bytes: Option<i64>,
     pub(crate) watch_storage_app_count: usize,
+    pub(crate) watch_app_prefs: Option<Value>,
+    pub(crate) watch_app_prefs_seq: u64,
+    pub(crate) watch_app_prefs_observed_at: Option<i64>,
+    pub(crate) watch_app_prefs_revision: Option<i64>,
+    pub(crate) watch_app_prefs_icon_count: usize,
+    pub(crate) watch_app_prefs_favorites_count: usize,
+    pub(crate) watch_app_prefs_app_store_ready: bool,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -185,6 +202,13 @@ impl Default for State {
             watch_storage_used_bytes: None,
             watch_storage_available_bytes: None,
             watch_storage_app_count: 0,
+            watch_app_prefs: None,
+            watch_app_prefs_seq: 0,
+            watch_app_prefs_observed_at: None,
+            watch_app_prefs_revision: None,
+            watch_app_prefs_icon_count: 0,
+            watch_app_prefs_favorites_count: 0,
+            watch_app_prefs_app_store_ready: false,
             update: None,
             about: None,
             serial_number: None,
@@ -223,6 +247,18 @@ pub(crate) fn valid_bundle_id(value: &str) -> bool {
         }
     }
     has_alnum
+}
+
+pub(crate) fn valid_per_app_bundle_id(value: &str) -> bool {
+    valid_bundle_id(value) && value != WATCH_APP_PREFS_GLOBAL_ALL_APPS
+}
+
+pub(crate) fn valid_sting_action_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 pub(crate) fn token(value: &str) -> bool {
@@ -494,6 +530,38 @@ impl State {
         self.watch_storage_seq = self.watch_storage_seq.wrapping_add(1);
     }
 
+    pub(crate) fn set_watch_app_prefs(&mut self, value: Value) {
+        self.watch_app_prefs_observed_at = value.get("observedAt").and_then(Value::as_i64);
+        self.watch_app_prefs_revision = value.get("revision").and_then(Value::as_i64);
+        self.watch_app_prefs_icon_count = value
+            .get("iconPositions")
+            .and_then(|v| v.get("nodes"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.watch_app_prefs_favorites_count = value
+            .get("favorites")
+            .and_then(|v| v.get("bundleIds"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.watch_app_prefs_app_store_ready = value
+            .get("appStore")
+            .and_then(|v| v.get("activeDsidPresent"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.watch_app_prefs = Some(value);
+        self.watch_app_prefs_seq = self.watch_app_prefs_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_watch_app_prefs(&mut self) {
+        self.watch_app_prefs = None;
+        self.watch_app_prefs_observed_at = None;
+        self.watch_app_prefs_revision = None;
+        self.watch_app_prefs_icon_count = 0;
+        self.watch_app_prefs_favorites_count = 0;
+        self.watch_app_prefs_app_store_ready = false;
+        self.watch_app_prefs_seq = self.watch_app_prefs_seq.wrapping_add(1);
+    }
+
     pub(crate) fn clear_notification_state(&mut self) {
         self.notification_diagnostics.clear();
         self.last_lights_observed_ms = None;
@@ -578,6 +646,7 @@ impl State {
         self.clear_face_list();
         self.clear_watch_apps();
         self.clear_watch_storage();
+        self.clear_watch_app_prefs();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -594,6 +663,7 @@ impl State {
         self.clear_face_list();
         self.clear_watch_apps();
         self.clear_watch_storage();
+        self.clear_watch_app_prefs();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -630,6 +700,7 @@ impl State {
             self.clear_face_list();
             self.clear_watch_apps();
             self.clear_watch_storage();
+            self.clear_watch_app_prefs();
             self.pending_initial_apps_epoch = None;
         }
         self.pair_id = Some(id.into());
@@ -677,6 +748,7 @@ impl State {
                 self.clear_face_list();
                 self.clear_watch_apps();
                 self.clear_watch_storage();
+                self.clear_watch_app_prefs();
                 self.pending_initial_apps_epoch = None;
             }
             self.transport_epoch = Some(epoch.to_owned());
@@ -1081,6 +1153,30 @@ impl State {
             }
             return;
         }
+        if line.starts_with("BRIDGE_APP_PREFS_V1:") {
+            return; // Defensive fence: raw app preference snapshots are never logged to the journal.
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_APP_PREFS_V1:") {
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+                && let Some(projected) =
+                    parse_watch_app_prefs_json(raw, expected_pair, Some(expected_epoch))
+            {
+                let next_rev = projected
+                    .get("revision")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if self
+                    .watch_app_prefs_revision
+                    .is_none_or(|prev| next_rev >= prev)
+                {
+                    self.set_watch_app_prefs(projected);
+                }
+            }
+            return;
+        }
         if line.starts_with("BRIDGE_STORAGE_V1:") {
             return; // Defensive fence: raw storage snapshots are never logged to the journal.
         }
@@ -1206,6 +1302,7 @@ impl State {
                 self.clear_face_list();
                 self.clear_watch_apps();
                 self.clear_watch_storage();
+                self.clear_watch_app_prefs();
                 self.pending_initial_apps_epoch = None;
             }
             self.pair_id = Some(pair.into());
@@ -1265,6 +1362,7 @@ impl State {
             self.clear_face_list();
             self.clear_watch_apps();
             self.clear_watch_storage();
+            self.clear_watch_app_prefs();
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
             self.le_link_summary = None;
@@ -1283,6 +1381,7 @@ impl State {
             self.clear_face_list();
             self.clear_watch_apps();
             self.clear_watch_storage();
+            self.clear_watch_app_prefs();
             self.update = None;
             self.about = None;
             self.clear_device_properties();
@@ -1958,6 +2057,332 @@ pub(crate) fn parse_watch_storage_json(
     if let Some(err) = clean_last_purge_error {
         projected.insert("lastPurgeError".into(), err);
     }
+    Some(Value::Object(projected))
+}
+
+pub(crate) fn parse_watch_app_prefs_json(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: Option<&str>,
+) -> Option<Value> {
+    if raw.is_empty()
+        || raw.len() > WATCH_APP_PREFS_MAX_JSON_BYTES
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    if map.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_pair)?;
+    let epoch = map.get("epoch").and_then(Value::as_str).filter(|s| {
+        token(s) && expected_epoch.is_none_or(|expected| *s == expected)
+    })?;
+    let revision = parse_safe_non_negative_int(map.get("revision"))?;
+    let observed_at = map
+        .get("observedAt")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let can_edit = map.get("canEdit").and_then(Value::as_bool)?;
+    let truncated = match map.get("truncated") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return None,
+    };
+
+    // 1. appStore (never expose or accept raw Apple DSID fields)
+    let app_store_obj = map.get("appStore").and_then(Value::as_object)?;
+    if app_store_obj.contains_key("activeDsid")
+        || app_store_obj.contains_key("ActiveDSID")
+        || app_store_obj.contains_key("dsid")
+    {
+        return None;
+    }
+    let app_store = json!({
+        "observed": app_store_obj.get("observed").and_then(Value::as_bool)?,
+        "activeDsidPresent": app_store_obj.get("activeDsidPresent").and_then(Value::as_bool)?,
+        "autoDownloadsEnabled": app_store_obj.get("autoDownloadsEnabled").and_then(Value::as_bool)?,
+        "autoUpdatesEnabled": app_store_obj.get("autoUpdatesEnabled").and_then(Value::as_bool)?,
+    });
+
+    // 2. iconPositions
+    let icon_obj = map.get("iconPositions").and_then(Value::as_object)?;
+    let icon_observed = icon_obj.get("observed").and_then(Value::as_bool)?;
+    let icon_vertical_only = icon_obj.get("verticalOnly").and_then(Value::as_bool)?;
+    let icon_last_reason = parse_safe_non_negative_int(icon_obj.get("lastReason"))?;
+    let raw_nodes = icon_obj.get("nodes").and_then(Value::as_array)?;
+    if raw_nodes.len() > WATCH_APP_PREFS_MAX_NODES {
+        return None;
+    }
+    let mut seen_nodes = HashSet::with_capacity(raw_nodes.len());
+    let mut clean_nodes = Vec::with_capacity(raw_nodes.len());
+    for entry in raw_nodes {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let bundle_id = row
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .filter(|b| valid_bundle_id(b))?;
+        if !seen_nodes.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        let q = row
+            .get("q")
+            .and_then(Value::as_i64)
+            .filter(|&v| (WATCH_APP_PREFS_MIN_HEX..=WATCH_APP_PREFS_MAX_HEX).contains(&v))?;
+        let r = row
+            .get("r")
+            .and_then(Value::as_i64)
+            .filter(|&v| (WATCH_APP_PREFS_MIN_HEX..=WATCH_APP_PREFS_MAX_HEX).contains(&v))?;
+        clean_nodes.push(json!({
+            "bundleId": bundle_id,
+            "q": q,
+            "r": r,
+        }));
+    }
+    let icon_positions = json!({
+        "observed": icon_observed,
+        "verticalOnly": icon_vertical_only,
+        "lastReason": icon_last_reason,
+        "nodes": clean_nodes,
+    });
+
+    // 3. favorites
+    let fav_obj = map.get("favorites").and_then(Value::as_object)?;
+    let fav_observed = fav_obj.get("observed").and_then(Value::as_bool)?;
+    let fav_max = fav_obj
+        .get("maxFavorites")
+        .and_then(Value::as_i64)
+        .filter(|&v| (1..=(WATCH_APP_PREFS_MAX_FAVORITES as i64)).contains(&v))?;
+    let raw_fav_ids = fav_obj.get("bundleIds").and_then(Value::as_array)?;
+    if raw_fav_ids.len() > WATCH_APP_PREFS_MAX_FAVORITES {
+        return None;
+    }
+    let mut seen_favs = HashSet::with_capacity(raw_fav_ids.len());
+    let mut clean_fav_ids = Vec::with_capacity(raw_fav_ids.len());
+    for entry in raw_fav_ids {
+        let bundle_id = entry.as_str().filter(|b| valid_bundle_id(b))?;
+        if !seen_favs.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        clean_fav_ids.push(Value::String(bundle_id.to_owned()));
+    }
+    let favorites = json!({
+        "observed": fav_observed,
+        "maxFavorites": fav_max,
+        "bundleIds": clean_fav_ids,
+    });
+
+    // 4. liveActivities
+    let la_obj = map.get("liveActivities").and_then(Value::as_object)?;
+    let la_observed = la_obj.get("observed").and_then(Value::as_bool)?;
+    let la_global_allow = la_obj.get("globalAllow").and_then(Value::as_bool)?;
+    let la_global_auto_launch = la_obj.get("globalAutoLaunch").and_then(Value::as_bool)?;
+    let raw_la_apps = la_obj.get("apps").and_then(Value::as_array)?;
+    if raw_la_apps.len() > WATCH_APP_PREFS_MAX_APPS {
+        return None;
+    }
+    let mut seen_la = HashSet::with_capacity(raw_la_apps.len());
+    let mut clean_la_apps = Vec::with_capacity(raw_la_apps.len());
+    for entry in raw_la_apps {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let bundle_id = row
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .filter(|b| valid_per_app_bundle_id(b))?;
+        if !seen_la.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        let allow = row.get("allow").and_then(Value::as_bool)?;
+        let auto_launch_behavior = row
+            .get("autoLaunchBehavior")
+            .and_then(Value::as_i64)
+            .filter(|&v| (0..=2).contains(&v))?;
+        clean_la_apps.push(json!({
+            "bundleId": bundle_id,
+            "allow": allow,
+            "autoLaunchBehavior": auto_launch_behavior,
+        }));
+    }
+    let live_activities = json!({
+        "observed": la_observed,
+        "globalAllow": la_global_allow,
+        "globalAutoLaunch": la_global_auto_launch,
+        "apps": clean_la_apps,
+    });
+
+    // 5. backlightPrivacy
+    let bp_obj = map.get("backlightPrivacy").and_then(Value::as_object)?;
+    let bp_observed = bp_obj.get("observed").and_then(Value::as_bool)?;
+    let bp_global_app = bp_obj.get("globalPrivateForApp").and_then(Value::as_bool)?;
+    let bp_global_notif = bp_obj
+        .get("globalPrivateForNotification")
+        .and_then(Value::as_bool)?;
+    let bp_global_la = bp_obj
+        .get("globalPrivateForLiveActivities")
+        .and_then(Value::as_bool)?;
+    let raw_bp_apps = bp_obj.get("apps").and_then(Value::as_array)?;
+    if raw_bp_apps.len() > WATCH_APP_PREFS_MAX_APPS {
+        return None;
+    }
+    let mut seen_bp = HashSet::with_capacity(raw_bp_apps.len());
+    let mut clean_bp_apps = Vec::with_capacity(raw_bp_apps.len());
+    for entry in raw_bp_apps {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let bundle_id = row
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .filter(|b| valid_per_app_bundle_id(b))?;
+        if !seen_bp.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        let private_for_app = row.get("privateForApp").and_then(Value::as_bool)?;
+        let private_for_notif = row.get("privateForNotification").and_then(Value::as_bool)?;
+        let private_for_la = row
+            .get("privateForLiveActivities")
+            .and_then(Value::as_bool)?;
+        clean_bp_apps.push(json!({
+            "bundleId": bundle_id,
+            "privateForApp": private_for_app,
+            "privateForNotification": private_for_notif,
+            "privateForLiveActivities": private_for_la,
+        }));
+    }
+    let backlight_privacy = json!({
+        "observed": bp_observed,
+        "globalPrivateForApp": bp_global_app,
+        "globalPrivateForNotification": bp_global_notif,
+        "globalPrivateForLiveActivities": bp_global_la,
+        "apps": clean_bp_apps,
+    });
+
+    // 6. returnToApp
+    let rta_obj = map.get("returnToApp").and_then(Value::as_object)?;
+    let rta_observed = rta_obj.get("observed").and_then(Value::as_bool)?;
+    let raw_rta_apps = rta_obj.get("apps").and_then(Value::as_array)?;
+    if raw_rta_apps.len() > WATCH_APP_PREFS_MAX_APPS {
+        return None;
+    }
+    let mut seen_rta = HashSet::with_capacity(raw_rta_apps.len());
+    let mut clean_rta_apps = Vec::with_capacity(raw_rta_apps.len());
+    for entry in raw_rta_apps {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let bundle_id = row
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .filter(|b| valid_per_app_bundle_id(b))?;
+        if !seen_rta.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        let custom_timeout = match row.get("customTimeoutSeconds") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let secs = v
+                    .as_i64()
+                    .filter(|&n| n == -1 || (0..=WATCH_APP_PREFS_MAX_RETURN_TIMEOUT).contains(&n))?;
+                Some(secs)
+            }
+        };
+        let session_capable = row.get("sessionCapable").and_then(Value::as_bool)?;
+        let always_return_in_session = row
+            .get("alwaysReturnInSession")
+            .and_then(Value::as_bool)?;
+        let mut clean = serde_json::Map::with_capacity(4);
+        clean.insert("bundleId".into(), Value::String(bundle_id.to_owned()));
+        if let Some(secs) = custom_timeout {
+            clean.insert("customTimeoutSeconds".into(), json!(secs));
+        }
+        clean.insert("sessionCapable".into(), json!(session_capable));
+        clean.insert(
+            "alwaysReturnInSession".into(),
+            json!(always_return_in_session),
+        );
+        clean_rta_apps.push(Value::Object(clean));
+    }
+    let return_to_app = json!({
+        "observed": rta_observed,
+        "apps": clean_rta_apps,
+    });
+
+    // 7. depthAutoLaunch
+    let depth_obj = map.get("depthAutoLaunch").and_then(Value::as_object)?;
+    let depth_observed = depth_obj.get("observed").and_then(Value::as_bool)?;
+    let depth_behavior = depth_obj
+        .get("behavior")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=2).contains(&v))?;
+    let depth_bundle_id = match depth_obj.get("bundleId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if valid_bundle_id(s) => Some(s.clone()),
+        _ => return None,
+    };
+    let depth_threshold = depth_obj
+        .get("threshold")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=1).contains(&v))?;
+    let mut clean_depth = serde_json::Map::with_capacity(4);
+    clean_depth.insert("observed".into(), json!(depth_observed));
+    clean_depth.insert("behavior".into(), json!(depth_behavior));
+    if let Some(bid) = depth_bundle_id {
+        clean_depth.insert("bundleId".into(), Value::String(bid));
+    }
+    clean_depth.insert("threshold".into(), json!(depth_threshold));
+
+    // 8. stingQuickSwitch
+    let sting_obj = map.get("stingQuickSwitch").and_then(Value::as_object)?;
+    let sting_observed = sting_obj.get("observed").and_then(Value::as_bool)?;
+    let sting_enabled = sting_obj.get("enabled").and_then(Value::as_bool)?;
+    let raw_actions = sting_obj
+        .get("actionAvailability")
+        .and_then(Value::as_object)?;
+    if raw_actions.len() > WATCH_APP_PREFS_MAX_STING_ACTIONS {
+        return None;
+    }
+    let mut clean_actions = serde_json::Map::with_capacity(raw_actions.len());
+    for (k, v) in raw_actions {
+        if !valid_sting_action_key(k) {
+            return None;
+        }
+        let enabled = v.as_bool()?;
+        clean_actions.insert(k.clone(), json!(enabled));
+    }
+    let sting_quick_switch = json!({
+        "observed": sting_observed,
+        "enabled": sting_enabled,
+        "actionAvailability": Value::Object(clean_actions),
+    });
+
+    let mut projected = serde_json::Map::with_capacity(15);
+    projected.insert("version".into(), json!(1));
+    projected.insert("pair".into(), Value::String(pair.to_owned()));
+    projected.insert("epoch".into(), Value::String(epoch.to_owned()));
+    projected.insert("revision".into(), json!(revision));
+    projected.insert("observedAt".into(), json!(observed_at));
+    projected.insert("canEdit".into(), json!(can_edit));
+    if let Some(flag) = truncated {
+        projected.insert("truncated".into(), json!(flag));
+    }
+    projected.insert("appStore".into(), app_store);
+    projected.insert("iconPositions".into(), icon_positions);
+    projected.insert("favorites".into(), favorites);
+    projected.insert("liveActivities".into(), live_activities);
+    projected.insert("backlightPrivacy".into(), backlight_privacy);
+    projected.insert("returnToApp".into(), return_to_app);
+    projected.insert("depthAutoLaunch".into(), Value::Object(clean_depth));
+    projected.insert("stingQuickSwitch".into(), sting_quick_switch);
     Some(Value::Object(projected))
 }
 

@@ -385,6 +385,61 @@ public final class LinuxProtocolOutputTest {
             assertNotContains(storageJournal, "Private Storage App", "Watch storage app name leaked to protocol.log");
             assertNotContains(storageJournal, "Secret Vendor", "Watch storage vendor leaked to protocol.log");
             assertNotContains(storageJournal, "STORAGE_LEAK", "Malformed Watch storage payload leaked to protocol.log");
+
+            // Verify BRIDGE_APP_PREFS_V1: -> DESKTOP_APP_PREFS_V1: projection, UTF-8 preservation on non-UTF-8
+            // PrintStream, non-leak to protocol.log, and malformed/C1-control drop.
+            ByteArrayOutputStream prefsOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(prefsOut, true, nonUtf8));
+            WatchAppPreferencesCodec.Snapshot prefsSnapshot = new WatchAppPreferencesCodec.Snapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    5L,
+                    1_750_000_004_000L,
+                    true,
+                    new WatchAppPreferencesCodec.AppStoreState(true, true, false, true),
+                    new WatchAppPreferencesCodec.IconPositionsState(
+                            true,
+                            true,
+                            2L,
+                            java.util.List.of(new WatchAppPreferencesCodec.IconNode(
+                                    "com.example.privateprefsicon", 0, 0))),
+                    new WatchAppPreferencesCodec.FavoritesState(
+                            true, 10, java.util.List.of("com.example.privatefavapp")),
+                    WatchAppPreferencesCodec.LiveActivitiesState.UNOBSERVED,
+                    WatchAppPreferencesCodec.BacklightPrivacyState.UNOBSERVED,
+                    WatchAppPreferencesCodec.ReturnToAppState.UNOBSERVED,
+                    new WatchAppPreferencesCodec.DepthAutoLaunchState(
+                            true, 1, "com.apple.Depth", 0),
+                    new WatchAppPreferencesCodec.StingQuickSwitchState(
+                            true, true, java.util.Map.of("StartWorkout", true)));
+            String prefsJson = WatchAppPreferencesCodec.encodeJson(prefsSnapshot);
+            String prefsLine = WatchAppPreferencesCodec.BRIDGE_PREFIX + prefsJson;
+            String c1BadPrefsLine = WatchAppPreferencesCodec.BRIDGE_PREFIX
+                    + prefsJson.replace("StartWorkout", "Bad\\u0085Action");
+            try (var output = new LinuxProtocolOutput(root.resolve("prefs-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(prefsLine);
+                System.out.println(c1BadPrefsLine);
+                System.out.println(WatchAppPreferencesCodec.BRIDGE_PREFIX + "{\"bad\":true,\"secret\":\"PREFS_LEAK\"}");
+            }
+            String prefsVisible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(prefsOut.toByteArray()))
+                    .toString();
+            String prefsJournal = Files.readString(root.resolve("prefs-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(prefsVisible.contains(WatchAppPreferencesCodec.DESKTOP_PREFIX)
+                    && prefsVisible.contains("com.example.privateprefsicon")
+                    && prefsVisible.contains("com.example.privatefavapp")
+                    && prefsVisible.contains("\"activeDsidPresent\":true"),
+                    "Missing projected UTF-8 DESKTOP_APP_PREFS_V1 JSON: " + prefsVisible);
+            assertNotContains(prefsVisible, "Bad\u0085Action", "C1 control app prefs payload leaked to stdout");
+            assertNotContains(prefsVisible, WatchAppPreferencesCodec.BRIDGE_PREFIX, "Raw BRIDGE_APP_PREFS_V1 leaked to stdout");
+            assertNotContains(prefsVisible, "PREFS_LEAK", "Malformed BRIDGE_APP_PREFS_V1 leaked to stdout");
+            assertNotContains(prefsJournal, WatchAppPreferencesCodec.BRIDGE_PREFIX, "BRIDGE_APP_PREFS_V1 leaked to protocol.log");
+            assertNotContains(prefsJournal, "com.example.privateprefsicon", "Watch app prefs bundleId leaked to protocol.log");
+            assertNotContains(prefsJournal, "com.example.privatefavapp", "Watch app prefs favorite leaked to protocol.log");
+            assertNotContains(prefsJournal, "PREFS_LEAK", "Malformed Watch app prefs payload leaked to protocol.log");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

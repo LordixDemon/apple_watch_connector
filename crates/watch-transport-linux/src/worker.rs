@@ -1,5 +1,8 @@
 //! Bounded event input and deterministic child-process cleanup.
-use crate::state::{State, WATCH_APPS_MAX_JSON_BYTES, WATCH_STORAGE_MAX_JSON_BYTES};
+use crate::state::{
+    State, WATCH_APP_PREFS_MAX_JSON_BYTES, WATCH_APPS_MAX_JSON_BYTES,
+    WATCH_STORAGE_MAX_JSON_BYTES,
+};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -44,6 +47,7 @@ pub(crate) fn read_events(
         }
         let prev_apps_seq = state.watch_apps_seq;
         let prev_storage_seq = state.watch_storage_seq;
+        let prev_app_prefs_seq = state.watch_app_prefs_seq;
         match line {
             Ok(line) => state.observe(line.trim_end()),
             Err(reason) => state.fail(reason),
@@ -66,6 +70,14 @@ pub(crate) fn read_events(
             && state.pair_id.as_deref() == snapshot.get("pair").and_then(serde_json::Value::as_str)
         {
             persist_watch_storage_usage(&state_dir, snapshot, state.watch_storage_seq);
+        }
+        if state.epoch == epoch
+            && state.watch_app_prefs_seq != prev_app_prefs_seq
+            && !state_dir.as_os_str().is_empty()
+            && let Some(snapshot) = state.watch_app_prefs.as_ref()
+            && state.pair_id.as_deref() == snapshot.get("pair").and_then(serde_json::Value::as_str)
+        {
+            persist_watch_app_prefs(&state_dir, snapshot, state.watch_app_prefs_seq);
         }
     }
 }
@@ -91,6 +103,18 @@ fn persist_watch_storage_usage(state_dir: &Path, snapshot: &serde_json::Value, s
         snapshot,
         seq,
         WATCH_STORAGE_MAX_JSON_BYTES,
+    );
+}
+
+fn persist_watch_app_prefs(state_dir: &Path, snapshot: &serde_json::Value, seq: u64) {
+    persist_atomic_json(
+        state_dir,
+        "apps",
+        "prefs.json",
+        ".prefs",
+        snapshot,
+        seq,
+        WATCH_APP_PREFS_MAX_JSON_BYTES,
     );
 }
 
@@ -540,6 +564,111 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let file_mode = std::fs::metadata(&usage_path).unwrap().permissions().mode() & 0o777;
             let dir_mode = std::fs::metadata(dir.join("storage")).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn desktop_app_prefs_event_persists_atomically_for_matching_epoch_only() {
+        let pair = "11111111-1111-4111-8111-111111111111";
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        let dir = std::env::temp_dir().join(format!(
+            "watch-worker-app-prefs-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let payload = serde_json::json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": 4,
+            "observedAt": 1_766_700_000_000i64,
+            "canEdit": true,
+            "appStore": {
+                "observed": true,
+                "activeDsidPresent": true,
+                "autoDownloadsEnabled": false,
+                "autoUpdatesEnabled": true
+            },
+            "iconPositions": {
+                "observed": true,
+                "verticalOnly": true,
+                "lastReason": 2,
+                "nodes": [{"bundleId": "com.apple.NanoClock", "q": 0, "r": 0}]
+            },
+            "favorites": {
+                "observed": true,
+                "maxFavorites": 10,
+                "bundleIds": ["com.apple.ActivityMonitorApp"]
+            },
+            "liveActivities": {
+                "observed": true,
+                "globalAllow": true,
+                "globalAutoLaunch": true,
+                "apps": []
+            },
+            "backlightPrivacy": {
+                "observed": true,
+                "globalPrivateForApp": false,
+                "globalPrivateForNotification": false,
+                "globalPrivateForLiveActivities": false,
+                "apps": []
+            },
+            "returnToApp": {
+                "observed": true,
+                "apps": []
+            },
+            "depthAutoLaunch": {
+                "observed": true,
+                "behavior": 0,
+                "threshold": 0
+            },
+            "stingQuickSwitch": {
+                "observed": true,
+                "enabled": true,
+                "actionAvailability": {"StartWorkout": true}
+            }
+        });
+        let line = format!("DESKTOP_APP_PREFS_V1:{payload}\n");
+
+        let state = Arc::new(Mutex::new(State {
+            epoch: 9,
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch.into()),
+            ..State::default()
+        }));
+
+        // Stale worker epoch must NOT write apps/prefs.json.
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 8, dir.clone());
+        assert!(!dir.join("apps/prefs.json").exists());
+
+        // Matching worker epoch persists apps/prefs.json with 0600/0700 permissions on Unix.
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 9, dir.clone());
+        let prefs_path = dir.join("apps/prefs.json");
+        assert!(prefs_path.is_file());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&prefs_path).unwrap()).unwrap();
+        assert_eq!(saved["pair"], pair);
+        assert_eq!(saved["revision"], 4);
+        assert_eq!(saved["appStore"]["activeDsidPresent"], true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&prefs_path).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(dir.join("apps")).unwrap().permissions().mode() & 0o777;
             assert_eq!(file_mode, 0o600);
             assert_eq!(dir_mode, 0o700);
         }

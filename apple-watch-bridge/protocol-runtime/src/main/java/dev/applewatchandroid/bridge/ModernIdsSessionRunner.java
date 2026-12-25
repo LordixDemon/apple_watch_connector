@@ -41,8 +41,10 @@ final class ModernIdsSessionRunner {
     String retainedClockFacePair;
     PigmentPreferenceMirror pigmentMirror;
     MonogramPreferenceMirror monogramMirror;
+    WatchAppPreferencesMirror appPreferencesMirror;
     UUID monogramMirrorPair;
     UUID pigmentMirrorPair;
+    UUID appPreferencesMirrorPair;
     ClockFaceDeltaSession clockFaceDelta;
     BridgeCommandCodec.Request clockFaceDeltaRequest;
     BridgeCommandCodec.Request pendingSelectRequest;
@@ -131,6 +133,11 @@ final class ModernIdsSessionRunner {
         }
         appConduitCatalog = null;
         watchStorageSession = null;
+        if (appPreferencesMirror != null) {
+            appPreferencesMirror.destroy();
+            appPreferencesMirror = null;
+        }
+        appPreferencesMirrorPair = null;
         if (airTrafficSession != null) {
             log("IDS AIRTRAFFIC FINAL: " + airTrafficSession.summary());
             airTrafficSession.close();
@@ -242,6 +249,11 @@ final class ModernIdsSessionRunner {
         healthPeerIdentityPublished = false;
         appConduitCatalog = null;
         watchStorageSession = null;
+        if (appPreferencesMirror != null) {
+            appPreferencesMirror.destroy();
+            appPreferencesMirror = null;
+        }
+        appPreferencesMirrorPair = null;
         bulletinTransport.reset();
         bulletinSettingsTransport.reset();
         session.clearPriorityOutboundAppMessages();
@@ -1571,6 +1583,8 @@ final class ModernIdsSessionRunner {
     void publishPigmentMirror() throws IOException { appServices.publishPigmentMirror(); }
     MonogramPreferenceMirror monogramMirror(UUID pair) throws IOException { return appServices.monogramMirror(pair); }
     void publishMonogramMirror() throws IOException { appServices.publishMonogramMirror(); }
+    WatchAppPreferencesMirror appPreferencesMirror(UUID pair) throws IOException { return appServices.appPreferencesMirror(pair); }
+    void publishAppPreferencesMirror() throws IOException { appServices.publishAppPreferencesMirror(); }
     void handleIncomingProtobufEvent(IdsModernSessionCoordinator.SessionEvent event) { appServices.handleIncomingProtobufEvent(event); }
     void publishHealthRegistryObservation(IdsModernSessionCoordinator.SessionEvent event) { appServices.publishHealthRegistryObservation(event); }
     void drainPhonePingReplies(int remoteCid) { appServices.drainPhonePingReplies(remoteCid); }

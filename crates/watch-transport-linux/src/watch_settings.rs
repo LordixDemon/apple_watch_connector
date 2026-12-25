@@ -1,6 +1,6 @@
 //! Typed watchOS 23S303 NanoPreferencesSync Tier 1 settings catalog and validation.
 //!
-//! Matches `WatchSettingsCodec.java` character-for-character across all 71 binary-verified
+//! Matches `WatchSettingsCodec.java` character-for-character across all 72 binary-verified
 //! settings so Desktop Rust, Android Bridge, and Flutter Companion enforce one exact contract.
 use serde_json::{Map, Value, json};
 
@@ -279,8 +279,8 @@ const fn string_spec(
     }
 }
 
-/// Complete 71-entry watchOS 23S303 NanoPreferencesSync Tier 1 settings table.
-pub(crate) const WATCH_SETTINGS: [WatchSettingSpec; 71] = [
+/// Complete 72-entry watchOS 23S303 NanoPreferencesSync Tier 1 settings table.
+pub(crate) const WATCH_SETTINGS: [WatchSettingSpec; 72] = [
     // Existing 7 settings
     bool_spec("RIGHT_WRIST", true),
     bool_spec("INVERT_SCREEN", true),
@@ -298,8 +298,9 @@ pub(crate) const WATCH_SETTINGS: [WatchSettingSpec; 71] = [
     int_spec("WAKE_DURATION", true, &[15, 70]),
     string_spec("TEXT_SIZE", true, TEXT_SIZE_VALUES),
     bool_spec("BOLD_TEXT", true),
-    // App View (1)
+    // App View (2)
     int_spec("APP_VIEW_MODE", true, &[1, 2]),
+    int_spec("APP_SWITCHER_MODE", true, &[0, 1]),
     // General & Units (11)
     int_spec("RETURN_TO_CLOCK", true, &[-1, 5, 120, 3600]),
     bool_spec("AUTO_LAUNCH_AUDIO_APPS", true),
@@ -368,10 +369,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn catalog_has_exact_71_unique_verified_settings() {
-        assert_eq!(WATCH_SETTINGS.len(), 71);
+    fn catalog_has_exact_72_unique_verified_settings() {
+        assert_eq!(WATCH_SETTINGS.len(), 72);
         let names: BTreeSet<&str> = WATCH_SETTINGS.iter().map(|s| s.name).collect();
-        assert_eq!(names.len(), 71);
+        assert_eq!(names.len(), 72);
         for spec in &WATCH_SETTINGS {
             assert!(find_spec(spec.name).is_some(), "lookup failed for {}", spec.name);
         }
@@ -398,6 +399,15 @@ mod tests {
         }
         for bad in [json!(0), json!(-2), json!(60), json!(5.0), json!(true), json!("-1")] {
             assert!(rtc.validate_json(&bad).is_none(), "expected rejection for {bad}");
+        }
+
+        // APP_SWITCHER_MODE allows {0, 1} only (0=Favorites, 1=MRU)
+        let switcher = find_spec("APP_SWITCHER_MODE").unwrap();
+        assert!(switcher.two_way);
+        assert_eq!(switcher.validate_json(&json!(0)), Some(WatchSettingValue::Int(0)));
+        assert_eq!(switcher.validate_json(&json!(1)), Some(WatchSettingValue::Int(1)));
+        for bad in [json!(-1), json!(2), json!(true), json!("0")] {
+            assert!(switcher.validate_json(&bad).is_none());
         }
 
         // DOUBLE_TAP_SMART_STACK_ACTION allows {1, 2} only (rejects 0)

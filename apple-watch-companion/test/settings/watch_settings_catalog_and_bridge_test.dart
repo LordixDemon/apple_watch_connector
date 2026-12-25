@@ -111,14 +111,14 @@ void main() {
     );
 
     test(
-      'NativeWatchSetting catalog matches all 71 WatchSettingsCodec settings and strict validators',
+      'NativeWatchSetting catalog matches all 72 WatchSettingsCodec settings and strict validators',
       tags: ['unit'],
       () {
-        expect(NativeWatchSetting.values.length, 71);
+        expect(NativeWatchSetting.values.length, 72);
         final wireNames = NativeWatchSetting.values
             .map((s) => s.wireName)
             .toSet();
-        expect(wireNames.length, 71);
+        expect(wireNames.length, 72);
 
         const expectedWireNames = <String>{
           'RIGHT_WRIST',
@@ -137,6 +137,7 @@ void main() {
           'TEXT_SIZE',
           'BOLD_TEXT',
           'APP_VIEW_MODE',
+          'APP_SWITCHER_MODE',
           'RETURN_TO_CLOCK',
           'AUTO_LAUNCH_AUDIO_APPS',
           'AUTO_LAUNCH_PHONE',
@@ -239,6 +240,12 @@ void main() {
           NativeWatchSetting.doubleTapSmartStackAction.isValidValue(3),
           isFalse,
         );
+
+        expect(NativeWatchSetting.appSwitcherMode.twoWay, isTrue);
+        expect(NativeWatchSetting.appSwitcherMode.isValidValue(0), isTrue);
+        expect(NativeWatchSetting.appSwitcherMode.isValidValue(1), isTrue);
+        expect(NativeWatchSetting.appSwitcherMode.isValidValue(2), isFalse);
+        expect(NativeWatchSetting.appSwitcherMode.isValidValue(-1), isFalse);
 
         for (final ok in [100, 110, 120, 130, 140, 150]) {
           expect(NativeWatchSetting.highHrAlertBpm.isValidValue(ok), isTrue);

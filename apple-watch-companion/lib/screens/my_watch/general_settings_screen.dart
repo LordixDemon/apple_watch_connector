@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/native_watch_settings.dart';
 import '../../models/notification_relay_state.dart';
+import '../../models/watch_app_catalog.dart';
+import '../../models/watch_app_preferences.dart';
 import '../../models/watch_features.dart';
 import '../../providers/watch_provider.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
@@ -24,6 +28,8 @@ typedef _GeneralSlice = ({
   bool updateAvailable,
   NotificationRelayState notifications,
   WatchFeatures features,
+  WatchAppPreferencesSnapshot? appPrefs,
+  WatchAppCatalog? appCatalog,
 });
 
 class GeneralSettingsScreen extends StatefulWidget {
@@ -35,9 +41,304 @@ class GeneralSettingsScreen extends StatefulWidget {
 
 class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
     with WatchSettingsScreenControllerMixin<GeneralSettingsScreen> {
+  WatchProvider? _provider;
+  StreamSubscription<Map<String, dynamic>>? _opSub;
+  bool _prefSubmitting = false;
+  String? _prefRequestId;
+  ({String pair, String epoch})? _submittedPrefSession;
+  String? _prefStatusMessage;
+  bool _prefStatusIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _provider = context.read<WatchProvider>();
+    _provider!.addListener(_handleSessionChanged);
+    _opSub = _provider!.operationStatusStream.listen(_handleOperationStatus);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final provider = context.read<WatchProvider>();
+      if (provider.features.appLayout) {
+        unawaited(provider.getWatchAppPreferences());
+        if (provider.features.appManagement &&
+            provider.watchAppCatalog == null) {
+          unawaited(provider.getWatchApps());
+        }
+      }
+    });
+  }
+
+  bool _isActivePrefSession(
+    WatchProvider provider,
+    ({String pair, String epoch})? expected,
+  ) {
+    if (!provider.device.isConnected) return false;
+    final snap = provider.watchAppPrefsSnapshot;
+    if (snap == null || !snap.live) return false;
+    if (expected == null) return true;
+    final current = provider.activeWatchAppPrefsSession;
+    if (current != expected) return false;
+    return snap.pair == expected.pair && snap.epoch == expected.epoch;
+  }
+
+  void _handleSessionChanged() {
+    if (!mounted) return;
+    final provider = _provider;
+    if (provider == null) return;
+    if ((_prefSubmitting || _prefRequestId != null) &&
+        !_isActivePrefSession(provider, _submittedPrefSession)) {
+      setState(() {
+        _prefSubmitting = false;
+        _prefRequestId = null;
+        _submittedPrefSession = null;
+        _prefStatusMessage = null;
+        _prefStatusIsError = false;
+      });
+    }
+  }
+
+  void _handleOperationStatus(Map<String, dynamic> event) {
+    if (!mounted || _prefRequestId == null) return;
+    if (event['requestId'] != _prefRequestId) return;
+    final status = event['status'];
+    if (status is! String) return;
+    final s = Strings.of(context);
+    switch (status) {
+      case 'HAL_ACCEPTED':
+      case 'IDS_QUEUED':
+        setState(() {
+          _prefStatusMessage = s.appPrefsStatusQueued;
+          _prefStatusIsError = false;
+        });
+      case 'APP_ACK_RECEIVED':
+      case 'APP_RESPONSE_RECEIVED':
+        setState(() {
+          _prefRequestId = null;
+          _prefSubmitting = false;
+          _submittedPrefSession = null;
+          _prefStatusMessage = s.appPrefsStatusConfirmed;
+          _prefStatusIsError = false;
+        });
+        unawaited(
+          context.read<WatchProvider>().getWatchAppPreferences(force: true),
+        );
+      case 'REJECTED':
+        setState(() {
+          _prefRequestId = null;
+          _prefSubmitting = false;
+          _submittedPrefSession = null;
+          _prefStatusMessage = s.appPrefsStatusRejected;
+          _prefStatusIsError = true;
+        });
+      case 'FAILED':
+      case 'EXPIRED':
+      case 'UNKNOWN':
+        setState(() {
+          _prefRequestId = null;
+          _prefSubmitting = false;
+          _submittedPrefSession = null;
+          _prefStatusMessage = s.appPrefsStatusFailed;
+          _prefStatusIsError = true;
+        });
+    }
+  }
+
+  Future<void> _submitPrefDelta(String? payloadJson) async {
+    if (_prefSubmitting || payloadJson == null) return;
+    final s = Strings.of(context);
+    final provider = context.read<WatchProvider>();
+    final snap = provider.watchAppPrefsSnapshot;
+    final submittedSession = provider.activeWatchAppPrefsSession;
+    if (snap == null ||
+        !snap.live ||
+        !snap.canEdit ||
+        submittedSession == null ||
+        !_isActivePrefSession(provider, submittedSession)) {
+      return;
+    }
+    setState(() {
+      _prefSubmitting = true;
+      _prefRequestId = null;
+      _submittedPrefSession = submittedSession;
+      _prefStatusMessage = null;
+      _prefStatusIsError = false;
+    });
+    final receipt = await provider.updateWatchAppPreferences(payloadJson);
+    if (!mounted) return;
+    if (!_isActivePrefSession(provider, submittedSession)) {
+      setState(() {
+        _prefSubmitting = false;
+        _prefRequestId = null;
+        _submittedPrefSession = null;
+        _prefStatusMessage = null;
+        _prefStatusIsError = false;
+      });
+      return;
+    }
+    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
+      setState(() {
+        _prefRequestId = receipt.requestId;
+        _prefStatusMessage = s.appPrefsStatusQueued;
+        _prefStatusIsError = false;
+      });
+      return;
+    }
+    setState(() {
+      _prefSubmitting = false;
+      _prefRequestId = null;
+      _submittedPrefSession = null;
+      _prefStatusIsError = true;
+      _prefStatusMessage = receipt.status == 'REJECTED'
+          ? s.appPrefsStatusRejected
+          : s.appPrefsStatusUnavailable;
+    });
+  }
+
+  String _depthBehaviorLabel(AppLocalizations s, int behavior) =>
+      switch (behavior) {
+        0 => s.generalDepthBehaviorOff,
+        1 => s.generalDepthBehaviorSelectedApp,
+        2 => s.generalDepthBehaviorWatchFace,
+        _ => s.generalDepthBehaviorOff,
+      };
+
+  String _depthThresholdLabel(AppLocalizations s, int threshold) =>
+      switch (threshold) {
+        0 => s.generalDepthThresholdImmediate,
+        1 => s.generalDepthThresholdOneMeter,
+        _ => s.generalDepthThresholdImmediate,
+      };
+
+  Future<void> _pickDepthBehavior(
+    WatchDepthAutoLaunchPreferences current,
+  ) async {
+    final s = Strings.of(context);
+    final picked = await showCupertinoModalPopup<int>(
+      context: context,
+      builder: (sheetCtx) => CupertinoActionSheet(
+        title: Text(s.generalDepthAutoLaunchBehavior),
+        actions: [
+          for (final opt in [
+            (value: 0, label: s.generalDepthBehaviorOff),
+            (value: 1, label: s.generalDepthBehaviorSelectedApp),
+            (value: 2, label: s.generalDepthBehaviorWatchFace),
+          ])
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(sheetCtx).pop(opt.value),
+              child: Text(opt.label),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.of(sheetCtx).pop(),
+          child: Text(s.cancel),
+        ),
+      ),
+    );
+    if (picked == null || picked == current.behavior || !mounted) return;
+    final bundleId = picked == 1
+        ? (current.bundleId ?? 'com.apple.Depth')
+        : current.bundleId;
+    await _submitPrefDelta(
+      WatchAppPreferencesSnapshot.encodeDepthAutoLaunchDelta(
+        behavior: picked,
+        bundleId: bundleId,
+        threshold: current.threshold,
+      ),
+    );
+  }
+
+  Future<void> _pickDepthThreshold(
+    WatchDepthAutoLaunchPreferences current,
+  ) async {
+    final s = Strings.of(context);
+    final picked = await showCupertinoModalPopup<int>(
+      context: context,
+      builder: (sheetCtx) => CupertinoActionSheet(
+        title: Text(s.generalDepthThreshold),
+        actions: [
+          for (final opt in [
+            (value: 0, label: s.generalDepthThresholdImmediate),
+            (value: 1, label: s.generalDepthThresholdOneMeter),
+          ])
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(sheetCtx).pop(opt.value),
+              child: Text(opt.label),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.of(sheetCtx).pop(),
+          child: Text(s.cancel),
+        ),
+      ),
+    );
+    if (picked == null || picked == current.threshold || !mounted) return;
+    final bundleId = current.behavior == 1
+        ? (current.bundleId ?? 'com.apple.Depth')
+        : current.bundleId;
+    await _submitPrefDelta(
+      WatchAppPreferencesSnapshot.encodeDepthAutoLaunchDelta(
+        behavior: current.behavior,
+        bundleId: bundleId,
+        threshold: picked,
+      ),
+    );
+  }
+
+  Future<void> _pickDepthApp(
+    WatchDepthAutoLaunchPreferences current,
+    WatchAppCatalog? catalog,
+    Locale locale,
+  ) async {
+    final s = Strings.of(context);
+    final candidates = <String>['com.apple.Depth'];
+    if (current.bundleId != null && !candidates.contains(current.bundleId)) {
+      candidates.add(current.bundleId!);
+    }
+    if (catalog != null) {
+      for (final app in catalog.installed) {
+        if (!candidates.contains(app.bundleId)) {
+          candidates.add(app.bundleId);
+        }
+      }
+    }
+    final picked = await showCupertinoModalPopup<String>(
+      context: context,
+      builder: (sheetCtx) => CupertinoActionSheet(
+        title: Text(s.generalDepthSelectedApp),
+        actions: [
+          for (final bid in candidates.take(40))
+            CupertinoActionSheetAction(
+              onPressed: () => Navigator.of(sheetCtx).pop(bid),
+              child: Text(catalog?.findInstalled(bid)?.resolvedName(locale) ?? bid),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.of(sheetCtx).pop(),
+          child: Text(s.cancel),
+        ),
+      ),
+    );
+    if (picked == null || picked == current.bundleId || !mounted) return;
+    await _submitPrefDelta(
+      WatchAppPreferencesSnapshot.encodeDepthAutoLaunchDelta(
+        behavior: 1,
+        bundleId: picked,
+        threshold: current.threshold,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _provider?.removeListener(_handleSessionChanged);
+    unawaited(_opSub?.cancel());
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
+    final locale = Localizations.localeOf(context);
     final slice = context.select<WatchProvider, _GeneralSlice>((p) {
       final phase = p.softwareUpdate.phase;
       return (
@@ -49,10 +350,25 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
             (phase == 'AVAILABLE' || phase == 'PREPARED'),
         notifications: p.notifications,
         features: p.features,
+        appPrefs: p.watchAppPrefsSnapshot,
+        appCatalog: p.watchAppCatalog,
       );
     });
     final provider = context.read<WatchProvider>();
     final features = slice.features;
+    final prefs = slice.appPrefs;
+    final canEditPrefs =
+        features.appLayout &&
+        slice.connected &&
+        prefs != null &&
+        prefs.live &&
+        prefs.canEdit &&
+        !_prefSubmitting;
+    final depth =
+        prefs?.depthAutoLaunch ?? const WatchDepthAutoLaunchPreferences();
+    final sting =
+        prefs?.stingQuickSwitch ?? const WatchStingQuickSwitchPreferences();
+    final stingKeys = sting.actionAvailability.keys.toList()..sort();
     final softwareUpdatesAvailable = features.softwareUpdates;
     final watchSettingsAvailable = features.watchSettings || !features.known;
     final telemetryAvailable = features.telemetry;
@@ -229,6 +545,143 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
                 ),
               ],
             ),
+          ],
+          if (features.appLayout) ...[
+              if (_prefStatusMessage != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    CompanionSpacing.pageInset,
+                    8,
+                    CompanionSpacing.pageInset,
+                    8,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: IosColors.secondaryGroupedBackground,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: IosColors.cardSpecularBorder,
+                        width: 0.5,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        if (_prefRequestId != null)
+                          const CupertinoActivityIndicator(radius: 8)
+                        else
+                          Icon(
+                            _prefStatusIsError
+                                ? CupertinoIcons.exclamationmark_triangle_fill
+                                : CupertinoIcons.checkmark_circle_fill,
+                            size: 18,
+                            color: _prefStatusIsError
+                                ? IosColors.systemRed
+                                : IosColors.systemGreen,
+                          ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _prefStatusMessage!,
+                            style: const TextStyle(
+                              color: IosColors.secondaryLabel,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              IosListSection(
+                header: s.generalDepthAutoLaunchHeader,
+                children: [
+                  IosListTile(
+                    key: const ValueKey('general_depth_behavior'),
+                    title: s.generalDepthAutoLaunchBehavior,
+                    trailingText: _depthBehaviorLabel(s, depth.behavior),
+                    enabled: canEditPrefs,
+                    onTap: canEditPrefs
+                        ? () => unawaited(_pickDepthBehavior(depth))
+                        : null,
+                  ),
+                  if (depth.behavior == 1)
+                    IosListTile(
+                      key: const ValueKey('general_depth_app'),
+                      title: s.generalDepthSelectedApp,
+                      trailingText:
+                          slice.appCatalog
+                              ?.findInstalled(
+                                depth.bundleId ?? 'com.apple.Depth',
+                              )
+                              ?.resolvedName(locale) ??
+                          (depth.bundleId ?? 'com.apple.Depth'),
+                      enabled: canEditPrefs,
+                      onTap: canEditPrefs
+                          ? () => unawaited(
+                              _pickDepthApp(depth, slice.appCatalog, locale),
+                            )
+                          : null,
+                    ),
+                  IosListTile(
+                    key: const ValueKey('general_depth_threshold'),
+                    title: s.generalDepthThreshold,
+                    trailingText: _depthThresholdLabel(s, depth.threshold),
+                    enabled: canEditPrefs,
+                    onTap: canEditPrefs
+                        ? () => unawaited(_pickDepthThreshold(depth))
+                        : null,
+                  ),
+                ],
+              ),
+              IosListSection(
+                header: s.generalQuickSwitchHeader,
+                footer: s.generalQuickSwitchFooter,
+                children: [
+                  IosListTile(
+                    key: const ValueKey('general_sting_enabled'),
+                    title: s.generalQuickSwitchEnabled,
+                    showChevron: false,
+                    trailing: CupertinoSwitch(
+                      value: sting.enabled,
+                      activeTrackColor: IosColors.systemGreen,
+                      onChanged: canEditPrefs
+                          ? (v) => unawaited(
+                              _submitPrefDelta(
+                                WatchAppPreferencesSnapshot
+                                    .encodeStingQuickSwitchDelta(enabled: v),
+                              ),
+                            )
+                          : null,
+                    ),
+                  ),
+                  for (final actionKey in stingKeys)
+                    IosListTile(
+                      key: ValueKey('general_sting_action_$actionKey'),
+                      title: actionKey,
+                      showChevron: false,
+                      trailing: CupertinoSwitch(
+                        value: sting.actionAvailability[actionKey] == true,
+                        activeTrackColor: IosColors.systemGreen,
+                        onChanged: canEditPrefs && sting.enabled
+                            ? (v) => unawaited(
+                                _submitPrefDelta(
+                                  WatchAppPreferencesSnapshot
+                                      .encodeStingQuickSwitchDelta(
+                                        actionAvailability: {actionKey: v},
+                                      ),
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          if (watchSettingsAvailable) ...[
             IosListSection(
               header: s.generalFeaturesSection,
               children: [

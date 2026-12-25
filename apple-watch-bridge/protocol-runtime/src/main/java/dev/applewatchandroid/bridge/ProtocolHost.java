@@ -288,6 +288,11 @@ class ProtocolHost {
             } else if (command.startsWith(WatchSettingsCodec.COMMAND_PREFIX)) {
                 topic = IdsApplicationRoute.PREFERENCE_SYNC_SERVICE; type = 0;
                 payload = WatchSettingsCodec.encode(WatchSettingsCodec.parseCommand(command), System.currentTimeMillis());
+            } else if (WatchAppPreferencesCodec.isCommand(command)) {
+                WatchAppPreferencesCodec.parseUpdateCommand(command);
+                topic = IdsApplicationRoute.PREFERENCE_SYNC_SERVICE;
+                type = PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS;
+                payload = new byte[0]; // Merged from private HAL mirror on the owned send thread.
             } else if (command.startsWith("SET_ACTIVE_FACE:")) {
                 throw new IllegalArgumentException("Native face collection command is not implemented");
             } else if (command.startsWith(NowPlayingCodec.SNAPSHOT) || command.startsWith(NowPlayingCodec.RESULT)) {

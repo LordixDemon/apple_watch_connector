@@ -406,8 +406,12 @@ public final class WatchSettingsAndAppSyncTest {
     }
 
     @Test
-    public void allSeventyOneTier1SettingsRoundTripCommandEncodeDecodeAndTombstone() {
-        assertEquals(71, WatchSettingsCodec.Setting.values().length);
+    public void allSeventyTwoTier1SettingsRoundTripCommandEncodeDecodeAndTombstone() {
+        assertEquals(72, WatchSettingsCodec.Setting.values().length);
+        assertEquals("com.apple.Carousel", WatchSettingsCodec.Setting.APP_SWITCHER_MODE.domain);
+        assertEquals("AppSwitcherMode", WatchSettingsCodec.Setting.APP_SWITCHER_MODE.key);
+        assertTrue(WatchSettingsCodec.Setting.APP_SWITCHER_MODE.twoWay);
+        assertEquals(java.util.Set.of(0L, 1L), WatchSettingsCodec.Setting.APP_SWITCHER_MODE.allowedIntegers);
 
         for (WatchSettingsCodec.Setting setting : WatchSettingsCodec.Setting.values()) {
             List<Object> samples = sampleValuesFor(setting);

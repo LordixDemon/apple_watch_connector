@@ -836,6 +836,34 @@ public final class OperationalWatchService extends Service implements Operationa
                         } catch (IllegalArgumentException invalid) {
                             log("OPERATIONAL Watch storage IPC rejected; values logged=false.");
                         }
+                    } else if (line.startsWith(WatchAppPreferencesCodec.BRIDGE_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
+                                throw new IllegalArgumentException("Watch app preferences outside ready epoch");
+                            }
+                            WatchAppPreferencesCodec.Snapshot snapshot = WatchAppPreferencesCodec.decodeJson(
+                                    line.substring(WatchAppPreferencesCodec.BRIDGE_PREFIX.length()));
+                            if (!snapshot.pair().toString().equals(pairing)
+                                    || !snapshot.epoch().equals(transportEpoch)) {
+                                throw new IllegalArgumentException("Foreign Watch app preferences snapshot");
+                            }
+                            BridgeIpcDispatcher.getInstance().observeWatchAppPreferences(snapshot);
+                            java.io.File filesDir = getFilesDir();
+                            if (filesDir != null) {
+                                try {
+                                    WatchAppPreferencesStore.save(filesDir.toPath(), snapshot);
+                                } catch (IOException diskError) {
+                                    log("OPERATIONAL Watch app preferences cache write unavailable; live state retained; values logged=false.");
+                                }
+                            }
+                            log("OPERATIONAL Watch app preferences: rev=" + snapshot.revision()
+                                    + " icons=" + snapshot.iconPositions().nodes().size()
+                                    + " favorites=" + snapshot.favorites().bundleIds().size()
+                                    + " appStoreReady=" + snapshot.appStore().activeDsidPresent()
+                                    + "; values logged=false.");
+                        } catch (IllegalArgumentException invalid) {
+                            log("OPERATIONAL Watch app preferences IPC rejected; values logged=false.");
+                        }
                     } else if (line.equals(WorldClockSourceIpc.PREFERENCES_CHANGED)) {
                         var epoch = transportEpoch;
                         if (ready && rootClockTransport && epoch != null) main.post(() -> {

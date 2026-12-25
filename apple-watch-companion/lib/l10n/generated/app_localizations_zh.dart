@@ -3806,4 +3806,192 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get watchStorageCategoryUsed => '已用';
+
+  @override
+  String get appLayoutFeature => 'App 布局与偏好设置';
+
+  @override
+  String get appStoreTitle => 'App Store';
+
+  @override
+  String get appStoreAutomaticDownloadsSection => '自动下载';
+
+  @override
+  String get appStoreAutoDownloads => '自动下载';
+
+  @override
+  String get appStoreAutoUpdates => '自动更新';
+
+  @override
+  String get appStoreFooter => '自动下载在其他设备上购买的新 App，并自动安装 watchOS App 更新。';
+
+  @override
+  String get appStoreAccountNotReadyBanner =>
+      '在 Apple Watch 上登录 App Store 后，即可配置自动下载和自动更新。';
+
+  @override
+  String get appStoreOfflineBanner =>
+      '当前显示上次保存的 App Store 设置。连接 Apple Watch 后即可更改。';
+
+  @override
+  String get appStoreConnectToLoad => '连接 Apple Watch 以查看 App Store 设置。';
+
+  @override
+  String get appPrefsStatusQueued => '正在将偏好设置保存到 Apple Watch…';
+
+  @override
+  String get appPrefsStatusConfirmed => '已在 Apple Watch 上保存。';
+
+  @override
+  String get appPrefsStatusRejected => 'Apple Watch 拒绝了此更改。';
+
+  @override
+  String get appPrefsStatusFailed => 'Apple Watch 无法应用该偏好设置。';
+
+  @override
+  String get appPrefsStatusUnavailable => '连接 Apple Watch 以更新此偏好设置。';
+
+  @override
+  String get appPrefsOfflineBanner => '当前显示上次保存的偏好设置。连接 Apple Watch 后即可更改。';
+
+  @override
+  String get appSwitcherHeader => 'App 切换器';
+
+  @override
+  String get appSwitcherFavorites => '个人收藏';
+
+  @override
+  String get appSwitcherRecents => '最近使用';
+
+  @override
+  String get appSwitcherFooter => '选择 App 切换器显示您个人收藏的 App 还是最近使用的 App。';
+
+  @override
+  String get appLayoutFavoritesHeader => '个人收藏顺序';
+
+  @override
+  String appLayoutFavoritesFooter(int count) {
+    return 'App 切换器中最多可固定 $count 个个人收藏 App。';
+  }
+
+  @override
+  String get appLayoutFavoritesEmpty => 'Apple Watch 上未配置个人收藏 App。';
+
+  @override
+  String get appLayoutAddFavorite => '添加个人收藏 App';
+
+  @override
+  String get appLayoutArrangementHeader => '主屏幕排列';
+
+  @override
+  String get appLayoutArrangementFooter => '调整 App 在 Apple Watch 网格视图中的排列顺序。';
+
+  @override
+  String get appLayoutArrangementEmpty => '连接 Apple Watch 以加载主屏幕 App 布局。';
+
+  @override
+  String get appLayoutMoveUp => '上移';
+
+  @override
+  String get appLayoutMoveDown => '下移';
+
+  @override
+  String get appLayoutRemove => '移除';
+
+  @override
+  String get appPrefsSectionHeader => 'App 偏好设置';
+
+  @override
+  String get appPrefsReturnToClock => '返回表盘';
+
+  @override
+  String get appPrefsReturnDefault => '默认';
+
+  @override
+  String get appPrefsReturnAlwaysInSession => '会话期间返回 App';
+
+  @override
+  String get appPrefsAlwaysOnHeader => '全天候显示隐私';
+
+  @override
+  String get appPrefsHideAppData => '隐藏 App 数据';
+
+  @override
+  String get appPrefsHideNotifications => '隐藏通知';
+
+  @override
+  String get appPrefsHideLiveActivities => '隐藏实时活动';
+
+  @override
+  String get appPrefsLiveActivitiesHeader => '实时活动';
+
+  @override
+  String get appPrefsAllowLiveActivities => '允许实时活动';
+
+  @override
+  String get appPrefsAutoLaunchBehavior => '自动启动实时活动';
+
+  @override
+  String get appPrefsAutoLaunchOff => '关闭';
+
+  @override
+  String get appPrefsAutoLaunchSmartStack => '智能叠放';
+
+  @override
+  String get appPrefsAutoLaunchApp => 'App';
+
+  @override
+  String get appPrefsResetToDefault => '恢复默认';
+
+  @override
+  String get appPrefsNotificationsLink => '通知设置';
+
+  @override
+  String get displayAlwaysOnPrivacyHeader => '全天候显示默认隐私';
+
+  @override
+  String get displayAlwaysOnPrivacyFooter => '在放下手腕时隐藏 App 内容、通知或实时活动。';
+
+  @override
+  String get displayLiveActivitiesHeader => '实时活动默认设置';
+
+  @override
+  String get displayAutoLaunchLiveActivities => '自动启动实时活动';
+
+  @override
+  String get generalDepthAutoLaunchHeader => '入水时';
+
+  @override
+  String get generalDepthAutoLaunchBehavior => '自动启动 App';
+
+  @override
+  String get generalDepthBehaviorOff => '关闭';
+
+  @override
+  String get generalDepthBehaviorSelectedApp => '所选 App';
+
+  @override
+  String get generalDepthBehaviorWatchFace => '表盘';
+
+  @override
+  String get generalDepthThreshold => '启动阈值';
+
+  @override
+  String get generalDepthThresholdImmediate => '立即';
+
+  @override
+  String get generalDepthThresholdOneMeter => '水深 1 米时';
+
+  @override
+  String get generalDepthSelectedApp => '所选 App';
+
+  @override
+  String get generalQuickSwitchHeader => '操作按钮快速切换';
+
+  @override
+  String get generalQuickSwitchEnabled => '快速切换';
+
+  @override
+  String get generalQuickSwitchFooter =>
+      '在 Apple Watch Ultra 上按住操作按钮以在已启用的操作间切换。';
 }

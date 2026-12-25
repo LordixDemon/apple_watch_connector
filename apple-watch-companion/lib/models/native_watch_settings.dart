@@ -54,7 +54,7 @@ const List<String> _textSizeValues = [
 const List<String> _temperatureUnitValues = ['Celsius', 'Fahrenheit'];
 const List<String> _measurementSystemValues = ['Metric', 'US', 'UK'];
 
-/// Complete 71-entry catalog of binary-verified watchOS 23S303 `NanoPreferencesSync`
+/// Complete 72-entry catalog of binary-verified watchOS 23S303 `NanoPreferencesSync`
 /// Tier 1 settings, matching `WatchSettingsCodec.Setting` 1-to-1.
 enum NativeWatchSetting {
   // Existing 7 settings
@@ -100,11 +100,16 @@ enum NativeWatchSetting {
   ),
   boldText('BOLD_TEXT', NativeWatchSettingValueType.boolean),
 
-  // App View (1)
+  // App View (2)
   appViewMode(
     'APP_VIEW_MODE',
     NativeWatchSettingValueType.integer,
     allowedInts: [1, 2],
+  ),
+  appSwitcherMode(
+    'APP_SWITCHER_MODE',
+    NativeWatchSettingValueType.integer,
+    allowedInts: [0, 1],
   ),
 
   // General & Units (11)

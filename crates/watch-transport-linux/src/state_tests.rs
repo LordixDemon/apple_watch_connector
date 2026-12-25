@@ -781,14 +781,14 @@ fn operation_statuses_validate_bound_ring_buffer_and_clear_on_le_acl_connected()
 }
 
 #[test]
-fn desktop_watch_settings_v1_accepts_all_71_settings_over_4kib_tombstones_and_precedence() {
+fn desktop_watch_settings_v1_accepts_all_72_settings_over_4kib_tombstones_and_precedence() {
     let mut state = State {
         ready: true,
         pair_id: Some("11111111-1111-4111-8111-111111111111".into()),
         ..State::default()
     };
 
-    // Build a full 71-setting payload (> 4096 bytes) covering every ValueType.
+    // Build a full 72-setting payload (> 4096 bytes) covering every ValueType.
     let mut full = serde_json::Map::new();
     for (idx, spec) in crate::watch_settings::WATCH_SETTINGS.iter().enumerate() {
         let val = match spec.value_type {
@@ -806,12 +806,12 @@ fn desktop_watch_settings_v1_accepts_all_71_settings_over_4kib_tombstones_and_pr
     let full_json = Value::Object(full).to_string();
     assert!(
         full_json.len() > 4096 && full_json.len() <= WATCH_SETTINGS_JSON_MAX_BYTES,
-        "expected full 71-setting payload between 4096 and 32768 bytes, got {}",
+        "expected full 72-setting payload between 4096 and 32768 bytes, got {}",
         full_json.len()
     );
     let before_journal = state.journal.len();
     state.observe(&format!("DESKTOP_WATCH_SETTINGS_V1:{full_json}"));
-    assert_eq!(state.watch_settings.len(), 71);
+    assert_eq!(state.watch_settings.len(), 72);
     assert_eq!(state.journal.len(), before_journal);
     assert_eq!(
         state.watch_settings["RETURN_TO_CLOCK"].value,
@@ -895,7 +895,7 @@ fn desktop_watch_settings_v1_accepts_all_71_settings_over_4kib_tombstones_and_pr
     let mut snap_obj = serde_json::Map::new();
     state.append_watch_settings_to_snapshot(&mut snap_obj);
     let nested = snap_obj["watchSettings"].as_object().unwrap();
-    assert_eq!(nested.len(), 71);
+    assert_eq!(nested.len(), 72);
     let nested_tomb = nested["COVER_TO_MUTE"].as_object().unwrap();
     assert!(!nested_tomb.contains_key("value"));
     assert_eq!(nested_tomb["valueType"], "BOOLEAN");
@@ -1864,4 +1864,268 @@ fn desktop_storage_validates_invariants_never_logs_and_resets_on_all_paths() {
     let mut s_down = seeded();
     s_down.observe("BRIDGE_TRANSPORT_V1:DOWN");
     assert!(s_down.watch_storage.is_none());
+}
+
+#[test]
+fn desktop_app_prefs_v1_validates_invariants_fences_journal_and_clears_on_all_7_resets() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let other_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch1 = "22222222-2222-4222-8222-222222222222";
+    let epoch2 = "33333333-3333-4333-8333-333333333333";
+
+    let make_snapshot = |rev: i64| {
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch1,
+            "revision": rev,
+            "observedAt": 1_766_700_000_000i64,
+            "canEdit": true,
+            "appStore": {
+                "observed": true,
+                "activeDsidPresent": true,
+                "autoDownloadsEnabled": false,
+                "autoUpdatesEnabled": true
+            },
+            "iconPositions": {
+                "observed": true,
+                "verticalOnly": true,
+                "lastReason": 2,
+                "nodes": [
+                    {"bundleId": "com.apple.NanoClock", "q": 0, "r": 0},
+                    {"bundleId": "com.apple.NanoMusic", "q": 1, "r": -1}
+                ]
+            },
+            "favorites": {
+                "observed": true,
+                "maxFavorites": 10,
+                "bundleIds": ["com.apple.ActivityMonitorApp"]
+            },
+            "liveActivities": {
+                "observed": true,
+                "globalAllow": true,
+                "globalAutoLaunch": true,
+                "apps": [
+                    {"bundleId": "com.apple.NanoMusic", "allow": true, "autoLaunchBehavior": 1}
+                ]
+            },
+            "backlightPrivacy": {
+                "observed": true,
+                "globalPrivateForApp": false,
+                "globalPrivateForNotification": false,
+                "globalPrivateForLiveActivities": false,
+                "apps": [
+                    {"bundleId": "com.apple.NanoPassbook", "privateForApp": true, "privateForNotification": true, "privateForLiveActivities": false}
+                ]
+            },
+            "returnToApp": {
+                "observed": true,
+                "apps": [
+                    {"bundleId": "com.apple.SessionTrackerApp", "customTimeoutSeconds": 3600, "sessionCapable": true, "alwaysReturnInSession": true}
+                ]
+            },
+            "depthAutoLaunch": {
+                "observed": true,
+                "behavior": 1,
+                "bundleId": "com.apple.Depth",
+                "threshold": 0
+            },
+            "stingQuickSwitch": {
+                "observed": true,
+                "enabled": true,
+                "actionAvailability": {"StartWorkout": true, "LaunchFlashlight": false}
+            }
+        })
+    };
+
+    let mut s = State {
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch1.into()),
+        ready: true,
+        verified: true,
+        activated: true,
+        phase: "OPERATIONAL".into(),
+        ..State::default()
+    };
+    let journal_before = s.journal.len();
+
+    // Defensive fence: BRIDGE_APP_PREFS_V1: is dropped and never reaches journal.
+    s.observe("BRIDGE_APP_PREFS_V1:{\"secret\":\"nope\"}");
+    assert!(s.watch_app_prefs.is_none());
+    assert_eq!(s.journal.len(), journal_before);
+
+    // Valid snapshot updates state and metadata without touching journal.
+    let valid = make_snapshot(2);
+    s.observe(&format!("DESKTOP_APP_PREFS_V1:{valid}"));
+    assert!(s.watch_app_prefs.is_some());
+    assert_eq!(s.watch_app_prefs_revision, Some(2));
+    assert_eq!(s.watch_app_prefs_observed_at, Some(1_766_700_000_000));
+    assert_eq!(s.watch_app_prefs_icon_count, 2);
+    assert_eq!(s.watch_app_prefs_favorites_count, 1);
+    assert!(s.watch_app_prefs_app_store_ready);
+    assert_eq!(s.journal.len(), journal_before);
+
+    // Reject invariant violations and stale revisions fail-closed.
+    let bad_snapshots = [
+        // Stale lower revision
+        make_snapshot(1),
+        // Wrong version
+        {
+            let mut v = make_snapshot(3);
+            v["version"] = json!(2);
+            v
+        },
+        // Wrong pair
+        {
+            let mut v = make_snapshot(3);
+            v["pair"] = json!(other_pair);
+            v
+        },
+        // Wrong epoch
+        {
+            let mut v = make_snapshot(3);
+            v["epoch"] = json!(epoch2);
+            v
+        },
+        // Raw DSID leak in appStore
+        {
+            let mut v = make_snapshot(3);
+            v["appStore"]["activeDsid"] = json!(123456789i64);
+            v
+        },
+        // Out-of-bounds hex coord
+        {
+            let mut v = make_snapshot(3);
+            v["iconPositions"]["nodes"][0]["q"] = json!(1001);
+            v
+        },
+        // Duplicate icon node bundleId
+        {
+            let mut v = make_snapshot(3);
+            v["iconPositions"]["nodes"][1]["bundleId"] = json!("com.apple.NanoClock");
+            v
+        },
+        // Invalid maxFavorites
+        {
+            let mut v = make_snapshot(3);
+            v["favorites"]["maxFavorites"] = json!(33);
+            v
+        },
+        // Invalid autoLaunchBehavior
+        {
+            let mut v = make_snapshot(3);
+            v["liveActivities"]["apps"][0]["autoLaunchBehavior"] = json!(3);
+            v
+        },
+        // Invalid returnToApp timeout (-2)
+        {
+            let mut v = make_snapshot(3);
+            v["returnToApp"]["apps"][0]["customTimeoutSeconds"] = json!(-2);
+            v
+        },
+        // Invalid depthAutoLaunch threshold
+        {
+            let mut v = make_snapshot(3);
+            v["depthAutoLaunch"]["threshold"] = json!(2);
+            v
+        },
+        // Invalid Sting action key with space/control char
+        {
+            let mut v = make_snapshot(3);
+            v["stingQuickSwitch"]["actionAvailability"] = json!({"bad key": true});
+            v
+        },
+        // GLOBAL_ALL_APPS rejected as per-app bundleId in liveActivities, backlightPrivacy, returnToApp
+        {
+            let mut v = make_snapshot(3);
+            v["liveActivities"]["apps"][0]["bundleId"] = json!("com.apple.Carousel.AllApps");
+            v
+        },
+        {
+            let mut v = make_snapshot(3);
+            v["backlightPrivacy"]["apps"][0]["bundleId"] = json!("com.apple.Carousel.AllApps");
+            v
+        },
+        {
+            let mut v = make_snapshot(3);
+            v["returnToApp"]["apps"][0]["bundleId"] = json!("com.apple.Carousel.AllApps");
+            v
+        },
+    ];
+    let seq_accepted = s.watch_app_prefs_seq;
+    for bad in bad_snapshots {
+        s.observe(&format!("DESKTOP_APP_PREFS_V1:{bad}"));
+        assert_eq!(s.watch_app_prefs_seq, seq_accepted);
+        assert_eq!(s.watch_app_prefs_revision, Some(2));
+        assert_eq!(s.journal.len(), journal_before);
+    }
+
+    // All 7 lifecycle reset paths clear watch_app_prefs.
+    let seeded = || {
+        let mut st = State {
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch1.into()),
+            ready: true,
+            verified: true,
+            activated: true,
+            phase: "OPERATIONAL".into(),
+            ..State::default()
+        };
+        st.observe(&format!("DESKTOP_APP_PREFS_V1:{valid}"));
+        assert!(st.watch_app_prefs.is_some());
+        st
+    };
+
+    // 1. fail
+    let mut s_fail = seeded();
+    s_fail.fail("err");
+    assert!(s_fail.watch_app_prefs.is_none() && s_fail.watch_app_prefs_revision.is_none());
+
+    // 2. begin_stop
+    let mut s_stop = seeded();
+    s_stop.begin_stop();
+    assert!(s_stop.watch_app_prefs.is_none() && s_stop.watch_app_prefs_revision.is_none());
+
+    // 3. restore_public_pair on pair change
+    let dir = std::env::temp_dir().join(format!(
+        "watch-state-app-prefs-reset-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("identity")).unwrap();
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        serde_json::to_vec(&json!({
+            "pairId": other_pair,
+            "productType": "Watch7,5",
+            "activationConfirmed": true,
+            "protocolVerified": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut s_restore = seeded();
+    s_restore.restore_public_pair(&dir);
+    assert!(s_restore.watch_app_prefs.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 4. READY epoch change
+    let mut s_epoch = seeded();
+    s_epoch.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch2}"));
+    assert!(s_epoch.watch_app_prefs.is_none());
+
+    // 5. LINUX_PAIR_ID_V1 pair change
+    let mut s_pair = seeded();
+    s_pair.observe(&format!("LINUX_PAIR_ID_V1:{other_pair}"));
+    assert!(s_pair.watch_app_prefs.is_none());
+
+    // 6. LE ACL CONNECTED
+    let mut s_acl = seeded();
+    s_acl.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+    assert!(s_acl.watch_app_prefs.is_none());
+
+    // 7. BRIDGE_TRANSPORT_V1:DOWN
+    let mut s_down = seeded();
+    s_down.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(s_down.watch_app_prefs.is_none());
 }

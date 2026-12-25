@@ -247,14 +247,17 @@ public final class BridgeIpcDispatcher {
     private volatile SysdiagnoseArchiveInventory.Snapshot sysdiagnoseInventory;
     private volatile WatchAppCatalogCodec.Snapshot watchApps;
     private volatile WatchStorageCodec.Snapshot watchStorage;
+    private volatile WatchAppPreferencesCodec.Snapshot watchAppPreferences;
     interface OnWatchDevicePropertiesListener { void onWatchDevicePropertiesChanged(); }
     interface OnSysdiagnoseInventoryListener { void onSysdiagnoseInventoryChanged(); }
     interface OnWatchAppsListener { void onWatchAppsChanged(); }
     interface OnWatchStorageListener { void onWatchStorageChanged(); }
+    interface OnWatchAppPreferencesListener { void onWatchAppPreferencesChanged(); }
     private final CopyOnWriteArrayList<OnWatchDevicePropertiesListener> watchDevicePropertiesListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnSysdiagnoseInventoryListener> sysdiagnoseInventoryListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAppsListener> watchAppsListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchStorageListener> watchStorageListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<OnWatchAppPreferencesListener> watchAppPreferencesListeners = new CopyOnWriteArrayList<>();
     WatchHardwareProperties.Properties watchDeviceProperties() { return isConnected ? watchDeviceProperties : null; }
     SysdiagnoseArchiveInventory.Snapshot sysdiagnoseInventory() { return isConnected ? sysdiagnoseInventory : null; }
     WatchAppCatalogCodec.Snapshot watchApps(UUID pair, UUID epoch) {
@@ -265,6 +268,12 @@ public final class BridgeIpcDispatcher {
     }
     WatchStorageCodec.Snapshot watchStorage(UUID pair, UUID epoch) {
         var value = watchStorage;
+        return isConnected && pair != null && epoch != null && value != null
+                && value.pair().equals(pair) && value.epoch().equals(epoch)
+                ? value : null;
+    }
+    WatchAppPreferencesCodec.Snapshot watchAppPreferences(UUID pair, UUID epoch) {
+        var value = watchAppPreferences;
         return isConnected && pair != null && epoch != null && value != null
                 && value.pair().equals(pair) && value.epoch().equals(epoch)
                 ? value : null;
@@ -292,6 +301,12 @@ public final class BridgeIpcDispatcher {
     }
     void removeWatchStorageListener(OnWatchStorageListener listener) {
         watchStorageListeners.remove(listener);
+    }
+    void addWatchAppPreferencesListener(OnWatchAppPreferencesListener listener) {
+        if (listener != null) watchAppPreferencesListeners.addIfAbsent(listener);
+    }
+    void removeWatchAppPreferencesListener(OnWatchAppPreferencesListener listener) {
+        watchAppPreferencesListeners.remove(listener);
     }
     void observeWatchApps(WatchAppCatalogCodec.Snapshot snapshot) {
         if (!isConnected || snapshot == null) return;
@@ -336,6 +351,29 @@ public final class BridgeIpcDispatcher {
         if (changed) {
             for (var listener : watchStorageListeners) {
                 try { listener.onWatchStorageChanged(); } catch (RuntimeException ignored) { }
+            }
+        }
+    }
+    void observeWatchAppPreferences(WatchAppPreferencesCodec.Snapshot snapshot) {
+        if (!isConnected || snapshot == null) return;
+        var previous = watchAppPreferences;
+        if (previous != null
+                && previous.pair().equals(snapshot.pair())
+                && previous.epoch().equals(snapshot.epoch())
+                && snapshot.revision() < previous.revision()) {
+            return;
+        }
+        watchAppPreferences = snapshot;
+        for (var listener : watchAppPreferencesListeners) {
+            try { listener.onWatchAppPreferencesChanged(); } catch (RuntimeException ignored) { }
+        }
+    }
+    void clearWatchAppPreferences() {
+        boolean changed = watchAppPreferences != null;
+        watchAppPreferences = null;
+        if (changed) {
+            for (var listener : watchAppPreferencesListeners) {
+                try { listener.onWatchAppPreferencesChanged(); } catch (RuntimeException ignored) { }
             }
         }
     }
@@ -655,7 +693,7 @@ public final class BridgeIpcDispatcher {
     public void updateConnectionState(boolean connected, String deviceName) {
         if (!connected) deviceObservation = new DeviceObservation(null, new BatteryObservation(null, null, 0));
         if (!connected) { clockFaces = null; currentFaceId = null; }
-        if (!connected) { watchDeviceProperties = null; sysdiagnoseInventory = null; watchApps = null; watchStorage = null; }
+        if (!connected) { watchDeviceProperties = null; sysdiagnoseInventory = null; watchApps = null; watchStorage = null; watchAppPreferences = null; }
         this.isConnected = connected;
         if (!connected) watchSettings.clear();
         if (!connected) { pigments.clear(); pigmentMirror = null; }

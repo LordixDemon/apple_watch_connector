@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/native_watch_settings.dart';
+import '../../models/watch_app_preferences.dart';
 import '../../models/watch_features.dart';
 import '../../providers/watch_provider.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
+import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import '../../widgets/watch_settings_controls.dart';
@@ -13,7 +17,9 @@ import '../../widgets/watch_settings_controls.dart';
 typedef _DisplaySlice = ({
   NativeWatchSettings settings,
   bool hasPair,
+  bool connected,
   WatchFeatures features,
+  WatchAppPreferencesSnapshot? appPrefs,
 });
 
 /// Native Apple Watch Display & Brightness settings screen (`NanoPreferencesSync`).
@@ -27,6 +33,162 @@ class DisplayBrightnessScreen extends StatefulWidget {
 
 class _DisplayBrightnessScreenState extends State<DisplayBrightnessScreen>
     with WatchSettingsScreenControllerMixin<DisplayBrightnessScreen> {
+  WatchProvider? _provider;
+  StreamSubscription<Map<String, dynamic>>? _opSub;
+  bool _prefSubmitting = false;
+  String? _prefRequestId;
+  ({String pair, String epoch})? _submittedPrefSession;
+  String? _prefStatusMessage;
+  bool _prefStatusIsError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _provider = context.read<WatchProvider>();
+    _provider!.addListener(_handleSessionChanged);
+    _opSub = _provider!.operationStatusStream.listen(_handleOperationStatus);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final provider = context.read<WatchProvider>();
+      if (provider.features.appLayout) {
+        unawaited(provider.getWatchAppPreferences());
+      }
+    });
+  }
+
+  bool _isActivePrefSession(
+    WatchProvider provider,
+    ({String pair, String epoch})? expected,
+  ) {
+    if (!provider.device.isConnected) return false;
+    final snap = provider.watchAppPrefsSnapshot;
+    if (snap == null || !snap.live) return false;
+    if (expected == null) return true;
+    final current = provider.activeWatchAppPrefsSession;
+    if (current != expected) return false;
+    return snap.pair == expected.pair && snap.epoch == expected.epoch;
+  }
+
+  void _handleSessionChanged() {
+    if (!mounted) return;
+    final provider = _provider;
+    if (provider == null) return;
+    if ((_prefSubmitting || _prefRequestId != null) &&
+        !_isActivePrefSession(provider, _submittedPrefSession)) {
+      setState(() {
+        _prefSubmitting = false;
+        _prefRequestId = null;
+        _submittedPrefSession = null;
+        _prefStatusMessage = null;
+        _prefStatusIsError = false;
+      });
+    }
+  }
+
+  void _handleOperationStatus(Map<String, dynamic> event) {
+    if (!mounted || _prefRequestId == null) return;
+    if (event['requestId'] != _prefRequestId) return;
+    final status = event['status'];
+    if (status is! String) return;
+    final s = Strings.of(context);
+    switch (status) {
+      case 'HAL_ACCEPTED':
+      case 'IDS_QUEUED':
+        setState(() {
+          _prefStatusMessage = s.appPrefsStatusQueued;
+          _prefStatusIsError = false;
+        });
+      case 'APP_ACK_RECEIVED':
+      case 'APP_RESPONSE_RECEIVED':
+        setState(() {
+          _prefRequestId = null;
+          _prefSubmitting = false;
+          _submittedPrefSession = null;
+          _prefStatusMessage = s.appPrefsStatusConfirmed;
+          _prefStatusIsError = false;
+        });
+        unawaited(
+          context.read<WatchProvider>().getWatchAppPreferences(force: true),
+        );
+      case 'REJECTED':
+        setState(() {
+          _prefRequestId = null;
+          _prefSubmitting = false;
+          _submittedPrefSession = null;
+          _prefStatusMessage = s.appPrefsStatusRejected;
+          _prefStatusIsError = true;
+        });
+      case 'FAILED':
+      case 'EXPIRED':
+      case 'UNKNOWN':
+        setState(() {
+          _prefRequestId = null;
+          _prefSubmitting = false;
+          _submittedPrefSession = null;
+          _prefStatusMessage = s.appPrefsStatusFailed;
+          _prefStatusIsError = true;
+        });
+    }
+  }
+
+  Future<void> _submitPrefDelta(String? payloadJson) async {
+    if (_prefSubmitting || payloadJson == null) return;
+    final s = Strings.of(context);
+    final provider = context.read<WatchProvider>();
+    final snap = provider.watchAppPrefsSnapshot;
+    final submittedSession = provider.activeWatchAppPrefsSession;
+    if (snap == null ||
+        !snap.live ||
+        !snap.canEdit ||
+        submittedSession == null ||
+        !_isActivePrefSession(provider, submittedSession)) {
+      return;
+    }
+    setState(() {
+      _prefSubmitting = true;
+      _prefRequestId = null;
+      _submittedPrefSession = submittedSession;
+      _prefStatusMessage = null;
+      _prefStatusIsError = false;
+    });
+    final receipt = await provider.updateWatchAppPreferences(payloadJson);
+    if (!mounted) return;
+    if (!_isActivePrefSession(provider, submittedSession)) {
+      setState(() {
+        _prefSubmitting = false;
+        _prefRequestId = null;
+        _submittedPrefSession = null;
+        _prefStatusMessage = null;
+        _prefStatusIsError = false;
+      });
+      return;
+    }
+    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
+      setState(() {
+        _prefRequestId = receipt.requestId;
+        _prefStatusMessage = s.appPrefsStatusQueued;
+        _prefStatusIsError = false;
+      });
+      return;
+    }
+    setState(() {
+      _prefSubmitting = false;
+      _prefRequestId = null;
+      _submittedPrefSession = null;
+      _prefStatusIsError = true;
+      _prefStatusMessage = receipt.status == 'REJECTED'
+          ? s.appPrefsStatusRejected
+          : s.appPrefsStatusUnavailable;
+    });
+  }
+
+  @override
+  void dispose() {
+    _provider?.removeListener(_handleSessionChanged);
+    unawaited(_opSub?.cancel());
+    super.dispose();
+  }
+
   static const Map<String, ({String badge, double previewFontSize})>
   _textSizeStyles = {
     'UICTContentSizeCategoryXS': (badge: 'XS', previewFontSize: 12.0),
@@ -63,7 +225,9 @@ class _DisplayBrightnessScreenState extends State<DisplayBrightnessScreen>
       (p) => (
         settings: p.nativeSettings,
         hasPair: p.hasPair,
+        connected: p.device.isConnected,
         features: p.features,
+        appPrefs: p.watchAppPrefsSnapshot,
       ),
     );
     final provider = context.read<WatchProvider>();
@@ -71,6 +235,18 @@ class _DisplayBrightnessScreenState extends State<DisplayBrightnessScreen>
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
     final brightnessValues = NativeWatchSetting.brightnessLevel.allowedInts!;
     final textSizeValues = NativeWatchSetting.textSize.allowedStrings!;
+    final prefs = slice.appPrefs;
+    final canEditPrefs =
+        slice.features.appLayout &&
+        slice.connected &&
+        prefs != null &&
+        prefs.live &&
+        prefs.canEdit &&
+        !_prefSubmitting;
+    final bp =
+        prefs?.backlightPrivacy ?? const WatchBacklightPrivacyPreferences();
+    final la =
+        prefs?.liveActivities ?? const WatchLiveActivitiesPreferences();
 
     return CupertinoPageScaffold(
       backgroundColor: IosColors.systemBackground,
@@ -233,6 +409,175 @@ class _DisplayBrightnessScreenState extends State<DisplayBrightnessScreen>
               WatchSettingOption(value: 70, title: s.displayWakeFor70Seconds),
             ],
           ),
+          if (slice.features.appLayout) ...[
+            if (_prefStatusMessage != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  CompanionSpacing.pageInset,
+                  8,
+                  CompanionSpacing.pageInset,
+                  8,
+                ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: IosColors.secondaryGroupedBackground,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: IosColors.cardSpecularBorder,
+                      width: 0.5,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      if (_prefRequestId != null)
+                        const CupertinoActivityIndicator(radius: 8)
+                      else
+                        Icon(
+                          _prefStatusIsError
+                              ? CupertinoIcons.exclamationmark_triangle_fill
+                              : CupertinoIcons.checkmark_circle_fill,
+                          size: 18,
+                          color: _prefStatusIsError
+                              ? IosColors.systemRed
+                              : IosColors.systemGreen,
+                        ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _prefStatusMessage!,
+                          style: const TextStyle(
+                            color: IosColors.secondaryLabel,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            IosListSection(
+              header: s.displayAlwaysOnPrivacyHeader,
+              footer: s.displayAlwaysOnPrivacyFooter,
+              children: [
+                IosListTile(
+                  key: const ValueKey('display_global_privacy_app'),
+                  title: s.appPrefsHideAppData,
+                  showChevron: false,
+                  trailing: CupertinoSwitch(
+                    value: bp.globalPrivateForApp,
+                    activeTrackColor: IosColors.systemGreen,
+                    onChanged: canEditPrefs
+                        ? (v) => unawaited(
+                            _submitPrefDelta(
+                              WatchAppPreferencesSnapshot
+                                  .encodeBacklightPrivacyGlobalDelta(
+                                    privateForApp: v,
+                                    privateForNotification:
+                                        bp.globalPrivateForNotification,
+                                    privateForLiveActivities:
+                                        bp.globalPrivateForLiveActivities,
+                                  ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+                IosListTile(
+                  key: const ValueKey('display_global_privacy_notif'),
+                  title: s.appPrefsHideNotifications,
+                  showChevron: false,
+                  trailing: CupertinoSwitch(
+                    value: bp.globalPrivateForNotification,
+                    activeTrackColor: IosColors.systemGreen,
+                    onChanged: canEditPrefs
+                        ? (v) => unawaited(
+                            _submitPrefDelta(
+                              WatchAppPreferencesSnapshot
+                                  .encodeBacklightPrivacyGlobalDelta(
+                                    privateForApp: bp.globalPrivateForApp,
+                                    privateForNotification: v,
+                                    privateForLiveActivities:
+                                        bp.globalPrivateForLiveActivities,
+                                  ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+                IosListTile(
+                  key: const ValueKey('display_global_privacy_la'),
+                  title: s.appPrefsHideLiveActivities,
+                  showChevron: false,
+                  trailing: CupertinoSwitch(
+                    value: bp.globalPrivateForLiveActivities,
+                    activeTrackColor: IosColors.systemGreen,
+                    onChanged: canEditPrefs
+                        ? (v) => unawaited(
+                            _submitPrefDelta(
+                              WatchAppPreferencesSnapshot
+                                  .encodeBacklightPrivacyGlobalDelta(
+                                    privateForApp: bp.globalPrivateForApp,
+                                    privateForNotification:
+                                        bp.globalPrivateForNotification,
+                                    privateForLiveActivities: v,
+                                  ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+              ],
+            ),
+            IosListSection(
+              header: s.displayLiveActivitiesHeader,
+              children: [
+                IosListTile(
+                  key: const ValueKey('display_global_la_allow'),
+                  title: s.appPrefsAllowLiveActivities,
+                  showChevron: false,
+                  trailing: CupertinoSwitch(
+                    value: la.globalAllow,
+                    activeTrackColor: IosColors.systemGreen,
+                    onChanged: canEditPrefs
+                        ? (v) => unawaited(
+                            _submitPrefDelta(
+                              WatchAppPreferencesSnapshot
+                                  .encodeLiveActivitiesGlobalDelta(
+                                    allow: v,
+                                    autoLaunch: la.globalAutoLaunch,
+                                  ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+                IosListTile(
+                  key: const ValueKey('display_global_la_autolaunch'),
+                  title: s.displayAutoLaunchLiveActivities,
+                  showChevron: false,
+                  trailing: CupertinoSwitch(
+                    value: la.globalAutoLaunch,
+                    activeTrackColor: IosColors.systemGreen,
+                    onChanged: canEditPrefs
+                        ? (v) => unawaited(
+                            _submitPrefDelta(
+                              WatchAppPreferencesSnapshot
+                                  .encodeLiveActivitiesGlobalDelta(
+                                    allow: la.globalAllow,
+                                    autoLaunch: v,
+                                  ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

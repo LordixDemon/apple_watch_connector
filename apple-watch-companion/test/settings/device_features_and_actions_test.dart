@@ -359,7 +359,7 @@ void main() {
           ),
         );
         expect(find.text('Available Features'), findsOneWidget);
-        expect(find.text('Not supported yet'), findsNWidgets(10));
+        expect(find.text('Not supported yet'), findsNWidgets(11));
         expect(find.text('Available'), findsNothing);
         expect(tester.takeException(), isNull);
       },
