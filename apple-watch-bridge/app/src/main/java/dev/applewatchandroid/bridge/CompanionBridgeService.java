@@ -34,7 +34,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.OnWatchSettingsListener, BridgeIpcDispatcher.OnClockFacesListener,
         BridgeIpcDispatcher.OnPigmentPreferencesListener, BridgeIpcDispatcher.OnMonogramPreferencesListener,
         BridgeIpcDispatcher.OnHealthSummaryListener, BridgeIpcDispatcher.OnWatchDevicePropertiesListener,
-        BridgeIpcDispatcher.OnSysdiagnoseInventoryListener {
+        BridgeIpcDispatcher.OnSysdiagnoseInventoryListener, BridgeIpcDispatcher.OnWatchAppsListener {
     private static final String COMPANION = "dev.applewatchandroid.companion.apple_watch_companion";
     private static final int SUBSCRIBE = 1, GET_STATE = 2, COMMAND = 3;
     private static final int RESPONSE = 101, STATE = 102;
@@ -81,6 +81,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().addHealthSummaryListener(this);
         BridgeIpcDispatcher.getInstance().addWatchDevicePropertiesListener(this);
         BridgeIpcDispatcher.getInstance().addSysdiagnoseInventoryListener(this);
+        BridgeIpcDispatcher.getInstance().addWatchAppsListener(this);
     }
 
     @Override public IBinder onBind(Intent intent) { return endpoint.getBinder(); }
@@ -162,6 +163,10 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 }
                 if ("readSoftwareUpdateTerms".equals(method)) {
                     handleReadSoftwareUpdateTerms(data, requestId, message.replyTo);
+                    return;
+                }
+                if ("getWatchApps".equals(method)) {
+                    handleGetWatchApps(requestId, message.replyTo);
                     return;
                 }
                 if ("setHealthConnectExport".equals(method)) {
@@ -305,6 +310,50 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                         case "listWatchSysdiagnose" -> SysdiagnoseArchiveInventory.COMMAND;
                         default -> SysdiagnoseCollection.COMMAND;
                     };
+                }
+                else if ("refreshWatchApps".equals(method)) {
+                    String pair = text(data, "pairId", 36);
+                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
+                    if (!BridgeIpcDispatcher.getInstance().isConnected()
+                            || !pair.equals(OperationalWatchService.currentPairing())
+                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
+                        throw new IllegalArgumentException("Watch apps session changed");
+                    }
+                    command = WatchAppCatalogCodec.COMMAND_REFRESH;
+                }
+                else if ("uninstallWatchApp".equals(method)) {
+                    String pair = text(data, "pairId", 36);
+                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
+                    String bundleId = text(data, "bundleId", 255);
+                    if (!AppSyncConduitCodec.validBundleId(bundleId)
+                            || !BridgeIpcDispatcher.getInstance().isConnected()
+                            || !pair.equals(OperationalWatchService.currentPairing())
+                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
+                        throw new IllegalArgumentException("Watch app uninstall session invalid");
+                    }
+                    WatchAppCatalogCodec.Snapshot live = BridgeIpcDispatcher.getInstance()
+                            .watchApps(UUID.fromString(pair), expectedCommandEpoch);
+                    if (live == null || !live.canUninstall(bundleId)) {
+                        throw new IllegalArgumentException("Watch app is not confirmed removable");
+                    }
+                    command = WatchAppCatalogCodec.uninstallCommand(bundleId);
+                }
+                else if ("installSystemWatchApp".equals(method)) {
+                    String pair = text(data, "pairId", 36);
+                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
+                    String bundleId = text(data, "bundleId", 255);
+                    if (!AppSyncConduitCodec.validBundleId(bundleId)
+                            || !BridgeIpcDispatcher.getInstance().isConnected()
+                            || !pair.equals(OperationalWatchService.currentPairing())
+                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
+                        throw new IllegalArgumentException("System Watch app install session invalid");
+                    }
+                    WatchAppCatalogCodec.Snapshot live = BridgeIpcDispatcher.getInstance()
+                            .watchApps(UUID.fromString(pair), expectedCommandEpoch);
+                    if (live == null || !live.canReinstall(bundleId)) {
+                        throw new IllegalArgumentException("System Watch app is not confirmed installable");
+                    }
+                    command = WatchAppCatalogCodec.installSystemCommand(bundleId);
                 }
                 else if ("setActiveFace".equals(method)) {
                     nativeFaceTarget = NtkFacePayloadCodec.uuid(text(data, "faceId", 36));
@@ -825,6 +874,82 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         reply(replyTo, RESPONSE, result);
     }
 
+    private void handleGetWatchApps(String requestId, Messenger replyTo) {
+        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
+        WatchAppCatalogCodec.Snapshot liveSnapshot = null;
+        if (dispatcher.isConnected()) {
+            String activePairText = OperationalWatchService.currentPairing();
+            UUID activeEpoch = OperationalWatchService.readyEpoch();
+            if (activePairText != null && activeEpoch != null) {
+                try {
+                    liveSnapshot = dispatcher.watchApps(UUID.fromString(activePairText), activeEpoch);
+                } catch (IllegalArgumentException ignored) {
+                    liveSnapshot = null;
+                }
+            }
+        }
+        java.io.File filesDir = getFilesDir();
+        Bundle sessionSnapshot = CompanionSessionState.snapshot();
+        WatchAppsLookup lookup = resolveWatchAppsForIpc(
+                liveSnapshot,
+                filesDir == null ? null : filesDir.toPath(),
+                sessionSnapshot.getBoolean("hasPair"),
+                sessionSnapshot.getString("pairId"));
+        try {
+            Bundle result = response(requestId, "OK");
+            result.putBoolean("watchAppsLive", lookup.live());
+            if (lookup.utf8() != null) {
+                result.putByteArray("watchAppsUtf8", lookup.utf8());
+                result.putLong("watchAppsRevision", lookup.revision());
+                result.putLong("watchAppsObservedAt", lookup.observedAt());
+            }
+            reply(replyTo, RESPONSE, result);
+        } finally {
+            if (lookup.utf8() != null) {
+                Arrays.fill(lookup.utf8(), (byte) 0);
+            }
+        }
+    }
+
+    record WatchAppsLookup(boolean live, byte[] utf8, long revision, long observedAt) { }
+
+    static WatchAppsLookup resolveWatchAppsForIpc(
+            WatchAppCatalogCodec.Snapshot liveSnapshot,
+            Path filesDir,
+            boolean hasPair,
+            String savedPairText) {
+        WatchAppCatalogCodec.Snapshot resolved = liveSnapshot;
+        boolean live = liveSnapshot != null;
+        if (resolved == null && hasPair && filesDir != null && savedPairText != null && !savedPairText.isEmpty()) {
+            try {
+                UUID savedPair = UUID.fromString(savedPairText);
+                if (savedPair.toString().equalsIgnoreCase(savedPairText)) {
+                    WatchAppCatalogCodec.Snapshot cached = WatchAppCatalogStore.load(filesDir, savedPair);
+                    if (cached != null) {
+                        resolved = cached.asOfflineReadOnly();
+                        live = false;
+                    }
+                }
+            } catch (IllegalArgumentException ignored) {
+                resolved = null;
+            }
+        }
+        if (resolved == null) {
+            return new WatchAppsLookup(false, null, 0L, 0L);
+        }
+        byte[] utf8;
+        try {
+            utf8 = WatchAppCatalogCodec.encodeUtf8(resolved);
+        } catch (IllegalArgumentException invalid) {
+            return new WatchAppsLookup(false, null, 0L, 0L);
+        }
+        if (utf8.length > WatchAppCatalogCodec.MAX_JSON_BYTES) {
+            Arrays.fill(utf8, (byte) 0);
+            return new WatchAppsLookup(false, null, 0L, 0L);
+        }
+        return new WatchAppsLookup(live, utf8, resolved.revision(), resolved.observedAt());
+    }
+
     static byte[] readSoftwareUpdateTermsFile(
             Path filesDir,
             String build,
@@ -986,6 +1111,17 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         if (connected && pair != null && epoch != null) {
             state.putString("faceCollectionPair", pair);
             state.putString("faceCollectionEpoch", epoch.toString());
+            WatchAppCatalogCodec.Snapshot watchApps = dispatcher.watchApps(UUID.fromString(pair), epoch);
+            if (watchApps != null) {
+                state.putLong("watchAppsObservedAt", watchApps.observedAt());
+                state.putLong("watchAppsRevision", watchApps.revision());
+                state.putInt("watchAppsCount", watchApps.installed().size());
+                state.putInt("watchAppsAvailableSystemCount", watchApps.availableSystem().size());
+                state.putBoolean("watchAppsRemovabilityObserved", watchApps.removabilityObserved());
+                state.putBoolean("watchAppsComplete", watchApps.complete());
+                state.putString("watchAppsPair", watchApps.pair().toString());
+                state.putString("watchAppsEpoch", watchApps.epoch().toString());
+            }
             var monogram = dispatcher.monogramPreferences(UUID.fromString(pair), epoch);
             var textMirror = dispatcher.monogramMirror(UUID.fromString(pair), epoch);
             if (textMirror != null) {
@@ -1301,6 +1437,11 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             .forgetPairing(data.getString("pairId"));
                     if (cleared) {
                         BridgeIpcDispatcher.getInstance().clearHealthSummary();
+                        BridgeIpcDispatcher.getInstance().clearWatchApps();
+                        java.io.File filesDir = getFilesDir();
+                        if (filesDir != null) {
+                            WatchAppCatalogStore.clearAll(filesDir.toPath());
+                        }
                         CompanionSessionState.clearForUnpair();
                         publishState();
                         status = "APPLIED";
@@ -1455,6 +1596,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     @Override public void onHealthSummaryChanged() { publishState(); }
     @Override public void onWatchDevicePropertiesChanged() { publishState(); }
     @Override public void onSysdiagnoseInventoryChanged() { publishState(); }
+    @Override public void onWatchAppsChanged() { publishState(); }
     @Override public void onOperationStatus(BridgeCommandCodec.Status status) {
         main.post(() -> {
             Bundle receipt = response(status.id().toString(), status.stage().name());
@@ -1478,6 +1620,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().removeHealthSummaryListener(this);
         BridgeIpcDispatcher.getInstance().removeWatchDevicePropertiesListener(this);
         BridgeIpcDispatcher.getInstance().removeSysdiagnoseInventoryListener(this);
+        BridgeIpcDispatcher.getInstance().removeWatchAppsListener(this);
         for (IBinder binder : new java.util.ArrayList<>(clients.keySet())) remove(binder);
         main.removeCallbacksAndMessages(null);
         super.onDestroy();

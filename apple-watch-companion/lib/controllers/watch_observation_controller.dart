@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import '../models/watch_app_catalog.dart';
 import '../models/watch_device.dart';
 import '../models/watch_features.dart';
 import '../models/health_metrics.dart';
@@ -43,6 +44,7 @@ class WatchObservationController extends ChangeNotifier {
   WatchFeatures _features = const WatchFeatures.unknown();
   bool _hasPair = false;
   WatchSysdiagnoseInventory _sysdiagnose = const WatchSysdiagnoseInventory();
+  WatchAppsMetadata _watchApps = const WatchAppsMetadata();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   WatchObservationController({required WatchBridgeService bridge})
@@ -66,6 +68,7 @@ class WatchObservationController extends ChangeNotifier {
     _hasPair =
         bridge.connectionState.hasPair || bridge.connectionState.connected;
     _sysdiagnose = bridge.sysdiagnose;
+    _watchApps = bridge.watchApps;
     _initBridgeListeners();
   }
   WatchDevice get device => _device;
@@ -90,6 +93,7 @@ class WatchObservationController extends ChangeNotifier {
   WatchFeatures get features => _features;
   bool get hasPair => _hasPair;
   WatchSysdiagnoseInventory get sysdiagnose => _sysdiagnose;
+  WatchAppsMetadata get watchApps => _watchApps;
   void _changed() {
     if (!_disposed) notifyListeners();
   }
@@ -118,6 +122,7 @@ class WatchObservationController extends ChangeNotifier {
     _monogramMirror = null;
     _hasPair = false;
     _sysdiagnose = const WatchSysdiagnoseInventory();
+    _watchApps = const WatchAppsMetadata();
     _changed();
   }
 
@@ -148,7 +153,8 @@ class WatchObservationController extends ChangeNotifier {
             _healthSharing != state.healthSharing ||
             _features != state.features ||
             _hasPair != state.hasPair ||
-            _sysdiagnose != state.sysdiagnose;
+            _sysdiagnose != state.sysdiagnose ||
+            _watchApps != state.watchApps;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -173,6 +179,7 @@ class WatchObservationController extends ChangeNotifier {
         _features = state.features;
         _hasPair = state.hasPair;
         _sysdiagnose = state.sysdiagnose;
+        _watchApps = state.watchApps;
         _changed();
       }),
     );

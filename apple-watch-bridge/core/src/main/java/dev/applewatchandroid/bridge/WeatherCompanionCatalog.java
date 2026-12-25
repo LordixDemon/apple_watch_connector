@@ -29,6 +29,14 @@ final class WeatherCompanionCatalog {
                 .getBytes(StandardCharsets.US_ASCII)).toString().toUpperCase(java.util.Locale.ROOT);
     }
 
+    String databaseUuid() {
+        return database;
+    }
+
+    long sequenceNumber() {
+        return SEQUENCE;
+    }
+
     byte[] announce() {
         return AppleBinaryPropertyList.encode(Map.of("T", 1L, "DBU", database, "DBS", SEQUENCE));
     }

@@ -81,6 +81,10 @@ final class WatchFeatures {
     'installSoftwareUpdate' ||
     'acceptSoftwareUpdateTerms' ||
     'readSoftwareUpdateTerms' => 'softwareUpdates',
+    'getWatchApps' ||
+    'refreshWatchApps' ||
+    'uninstallWatchApp' ||
+    'installSystemWatchApp' => 'appManagement',
     'pingWatch' ||
     'rebootWatch' ||
     'listWatchSysdiagnose' ||

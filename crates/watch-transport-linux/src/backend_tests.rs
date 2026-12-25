@@ -1719,3 +1719,259 @@ fn face_commands_validate_session_archive_and_collection_and_clear_face_list_lif
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn watch_apps_commands_offline_cache_fail_closed_gating_and_unpair_cleanup() {
+    for method in [
+        "getWatchApps",
+        "refreshWatchApps",
+        "uninstallWatchApp",
+        "installSystemWatchApp",
+    ] {
+        assert!(
+            !is_control_socket_method(method),
+            "{method} must stay FFI-only and never enter CONTROL_SOCKET_METHODS"
+        );
+    }
+
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let wrong_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let wrong_epoch = "88888888-8888-4888-8888-888888888888";
+
+    let dir = std::env::temp_dir().join(format!(
+        "watch-apps-backend-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_file = dir.join("commands.txt");
+
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > \"{}\"", out_file.display()),
+    ]));
+    backend.state_dir = dir.clone();
+    {
+        let mut state = backend.state.lock().unwrap();
+        state.verified = true;
+        state.activated = true;
+        state.transport_epoch = Some(epoch.into());
+        state.pending_initial_apps_epoch = Some(epoch.into());
+    }
+
+    // First snapshot drains pending_initial_apps_epoch once and never embeds full watchApps payload.
+    let snap_before = backend.command(json!({"method": "snapshot"}));
+    assert!(snap_before.get("watchApps").is_none());
+    assert!(snap_before["capabilities"]["features"].get("appManagement").is_some());
+    assert!(backend.state.lock().unwrap().pending_initial_apps_epoch.is_none());
+
+    // Populate live catalog with 1 removable user app, 1 non-removable system app, and 1 available system app.
+    let live_catalog = json!({
+        "version": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 4,
+        "observedAt": 1_750_000_000_000i64,
+        "reunionComplete": true,
+        "appInfoComplete": true,
+        "removabilityObserved": true,
+        "availableSystemAppsObserved": true,
+        "installed": [
+            {
+                "bundleId": "com.example.removable",
+                "name": "Removable App",
+                "appType": 2,
+                "appMode": 3,
+                "removability": 1,
+                "canUninstall": true,
+                "placeholder": false,
+                "beta": false,
+                "profileValidated": false
+            },
+            {
+                "bundleId": "com.apple.NanoPhone",
+                "name": "Phone",
+                "appType": 1,
+                "appMode": 3,
+                "removability": 3,
+                "canUninstall": false,
+                "placeholder": false,
+                "beta": false,
+                "profileValidated": false
+            }
+        ],
+        "availableSystem": [
+            {
+                "bundleId": "com.apple.NanoCalculator",
+                "name": "Calculator",
+                "appType": 1,
+                "appMode": 3,
+                "canReinstall": true
+            }
+        ]
+    });
+    backend.state.lock().unwrap().set_watch_apps(live_catalog.clone());
+
+    // Snapshot carries compact metadata ONLY (not full catalog).
+    let snap = backend.command(json!({"method": "snapshot"}));
+    assert!(snap.get("watchApps").is_none());
+    assert_eq!(snap["watchAppsCount"], 2);
+    assert_eq!(snap["watchAppsAvailableSystemCount"], 1);
+    assert_eq!(snap["watchAppsRevision"], 4);
+    assert_eq!(snap["watchAppsObservedAt"], 1_750_000_000_000i64);
+    assert_eq!(snap["watchAppsRemovabilityObserved"], true);
+    assert_eq!(snap["watchAppsComplete"], true);
+    assert_eq!(snap["watchAppsPair"], pair);
+    assert_eq!(snap["watchAppsEpoch"], epoch);
+
+    // Live getWatchApps returns watchAppsLive: true with action flags preserved.
+    let live_resp = backend.command(json!({"method": "getWatchApps"}));
+    assert_eq!(live_resp["status"], "OK");
+    assert_eq!(live_resp["watchAppsLive"], true);
+    assert_eq!(live_resp["watchAppsRevision"], 4);
+    assert_eq!(live_resp["watchApps"]["installed"][0]["canUninstall"], true);
+    assert_eq!(live_resp["watchApps"]["availableSystem"][0]["canReinstall"], true);
+
+    // Session mismatch rejects all mutating/refresh methods.
+    for (req_pair, req_epoch) in [(wrong_pair, epoch), (pair, wrong_epoch)] {
+        assert_eq!(
+            backend.command(json!({"method": "refreshWatchApps", "pairId": req_pair, "epoch": req_epoch}))["status"],
+            "UNAVAILABLE"
+        );
+        assert_eq!(
+            backend.command(json!({"method": "uninstallWatchApp", "pairId": req_pair, "epoch": req_epoch, "bundleId": "com.example.removable"}))["status"],
+            "UNAVAILABLE"
+        );
+        assert_eq!(
+            backend.command(json!({"method": "installSystemWatchApp", "pairId": req_pair, "epoch": req_epoch, "bundleId": "com.apple.NanoCalculator"}))["status"],
+            "UNAVAILABLE"
+        );
+    }
+
+    // Fail-closed checks: non-removable app, unknown app, traversal bundleId, already-installed app.
+    for bad_uninstall in ["com.apple.NanoPhone", "com.example.missing", "../evil", ""] {
+        assert_eq!(
+            backend.command(json!({
+                "method": "uninstallWatchApp",
+                "pairId": pair,
+                "epoch": epoch,
+                "bundleId": bad_uninstall
+            }))["status"],
+            "REJECTED"
+        );
+    }
+    for bad_install in ["com.example.removable", "com.apple.Unknown", "../evil", ""] {
+        assert_eq!(
+            backend.command(json!({
+                "method": "installSystemWatchApp",
+                "pairId": pair,
+                "epoch": epoch,
+                "bundleId": bad_install
+            }))["status"],
+            "REJECTED"
+        );
+    }
+
+    // Fail-closed defense-in-depth: installSystemWatchApp rejects when reunionComplete is false.
+    {
+        let mut incomplete = live_catalog.clone();
+        incomplete["reunionComplete"] = json!(false);
+        backend.state.lock().unwrap().set_watch_apps(incomplete);
+    }
+    assert_eq!(
+        backend.command(json!({
+            "method": "installSystemWatchApp",
+            "pairId": pair,
+            "epoch": epoch,
+            "bundleId": "com.apple.NanoCalculator"
+        }))["status"],
+        "REJECTED"
+    );
+    backend.state.lock().unwrap().set_watch_apps(live_catalog.clone());
+
+    // Happy paths emit exact DESKTOP_COMMAND_V1 lines.
+    let refresh = backend.command(json!({"method": "refreshWatchApps", "pairId": pair, "epoch": epoch}));
+    assert_eq!(refresh["status"], "QUEUED");
+    let refresh_id = refresh["requestId"].as_str().unwrap().to_owned();
+
+    let uninstall = backend.command(json!({
+        "method": "uninstallWatchApp",
+        "pairId": pair,
+        "epoch": epoch,
+        "bundleId": "com.example.removable"
+    }));
+    assert_eq!(uninstall["status"], "QUEUED");
+    let uninstall_id = uninstall["requestId"].as_str().unwrap().to_owned();
+
+    let install = backend.command(json!({
+        "method": "installSystemWatchApp",
+        "pairId": pair,
+        "epoch": epoch,
+        "bundleId": "com.apple.NanoCalculator"
+    }));
+    assert_eq!(install["status"], "QUEUED");
+    let install_id = install["requestId"].as_str().unwrap().to_owned();
+
+    backend.input = None;
+    let _ = crate::worker::finish_child(
+        &mut backend.child.take().unwrap(),
+        Duration::from_secs(2),
+    );
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    assert!(recorded.contains(":REQUEST_WATCH_APPS\n"));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{refresh_id}:REQUEST_WATCH_APPS\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{uninstall_id}:UNINSTALL_WATCH_APP:com.example.removable\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{install_id}:INSTALL_SYSTEM_WATCH_APP:com.apple.NanoCalculator\n"
+    )));
+
+    // Write cached catalog to disk and verify offline getWatchApps forces canUninstall=false & canReinstall=false.
+    std::fs::create_dir_all(dir.join("apps")).unwrap();
+    let catalog_path = dir.join("apps/catalog.json");
+    std::fs::write(&catalog_path, serde_json::to_vec(&live_catalog).unwrap()).unwrap();
+
+    let mut offline = LinuxBackend::new();
+    offline.state_dir = dir.clone();
+    offline.state.lock().unwrap().pair_id = Some(pair.into());
+    let cached_resp = offline.command(json!({"method": "getWatchApps"}));
+    assert_eq!(cached_resp["status"], "OK");
+    assert_eq!(cached_resp["watchAppsLive"], false);
+    assert_eq!(cached_resp["watchAppsRevision"], 4);
+    assert_eq!(cached_resp["watchApps"]["installed"][0]["canUninstall"], false);
+    assert_eq!(cached_resp["watchApps"]["availableSystem"][0]["canReinstall"], false);
+
+    // Pair mismatch on disk returns null.
+    offline.state.lock().unwrap().pair_id = Some(wrong_pair.into());
+    let wrong_pair_resp = offline.command(json!({"method": "getWatchApps"}));
+    assert_eq!(wrong_pair_resp["status"], "OK");
+    assert!(wrong_pair_resp["watchApps"].is_null());
+
+    // Symlink at catalog.json is rejected.
+    offline.state.lock().unwrap().pair_id = Some(pair.into());
+    let link_target = dir.join("apps/other.json");
+    std::fs::rename(&catalog_path, &link_target).unwrap();
+    std::os::unix::fs::symlink(&link_target, &catalog_path).unwrap();
+    assert!(offline.command(json!({"method": "getWatchApps"}))["watchApps"].is_null());
+    std::fs::remove_file(&catalog_path).unwrap();
+    std::fs::rename(&link_target, &catalog_path).unwrap();
+
+    // unpairWatch deletes apps/catalog.json and clears state; reset_state_for_start bumps watch_apps_seq.
+    let seq_before_unpair = offline.state.lock().unwrap().watch_apps_seq;
+    assert_eq!(
+        offline.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    assert!(!catalog_path.exists());
+    let seq_after_unpair = offline.state.lock().unwrap().watch_apps_seq;
+    assert_eq!(seq_after_unpair, seq_before_unpair + 1);
+    offline.reset_state_for_start(true);
+    assert_eq!(offline.state.lock().unwrap().watch_apps_seq, seq_after_unpair + 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

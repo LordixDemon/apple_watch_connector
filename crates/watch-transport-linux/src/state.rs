@@ -18,6 +18,15 @@ const DEVICE_PROPERTY_MAX_LEN: usize = 64;
 const SYSDIAGNOSE_INVENTORY_MAX_JSON_BYTES: usize = 16 * 1024;
 const SYSDIAGNOSE_MAX_ARCHIVES: usize = 64;
 const SYSDIAGNOSE_MAX_BASENAME_LEN: usize = 200;
+pub(crate) const WATCH_APPS_MAX_JSON_BYTES: usize = 256 * 1024;
+pub(crate) const WATCH_APPS_MAX_INSTALLED: usize = 512;
+pub(crate) const WATCH_APPS_MAX_AVAILABLE_SYSTEM: usize = 128;
+const WATCH_APPS_MAX_LOCALIZED_NAMES: usize = 8;
+const WATCH_APPS_MAX_NAME_CHARS: usize = 255;
+const WATCH_APPS_MAX_LOCALE_KEY_CHARS: usize = 32;
+const WATCH_APPS_MAX_VERSION_CHARS: usize = 64;
+const WATCH_APPS_MAX_BUNDLE_ID_LEN: usize = 255;
+const WATCH_APPS_MAX_ERROR_DOMAIN_CHARS: usize = 128;
 
 const OPERATION_STATUS_ALLOWLIST: [&str; 10] = [
     "HAL_ACCEPTED",
@@ -94,6 +103,14 @@ pub(crate) struct State {
     pub(crate) transport_epoch: Option<String>,
     pub(crate) face_list: Option<Value>,
     pub(crate) face_list_seq: u64,
+    pub(crate) watch_apps: Option<Value>,
+    pub(crate) watch_apps_seq: u64,
+    pub(crate) watch_apps_observed_at: Option<i64>,
+    pub(crate) watch_apps_revision: Option<i64>,
+    pub(crate) watch_apps_count: usize,
+    pub(crate) watch_apps_available_system_count: usize,
+    pub(crate) watch_apps_removability_observed: bool,
+    pub(crate) watch_apps_complete: bool,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -112,6 +129,7 @@ pub(crate) struct State {
     pub(crate) operation_statuses: VecDeque<Value>,
     pub(crate) activation_challenge: Option<ActivationChallenge>,
     pub(crate) pending_initial_about_epoch: Option<String>,
+    pub(crate) pending_initial_apps_epoch: Option<String>,
     pub(crate) le_link_summary: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) journal: VecDeque<String>,
@@ -134,6 +152,14 @@ impl Default for State {
             transport_epoch: None,
             face_list: None,
             face_list_seq: 0,
+            watch_apps: None,
+            watch_apps_seq: 0,
+            watch_apps_observed_at: None,
+            watch_apps_revision: None,
+            watch_apps_count: 0,
+            watch_apps_available_system_count: 0,
+            watch_apps_removability_observed: false,
+            watch_apps_complete: false,
             update: None,
             about: None,
             serial_number: None,
@@ -152,12 +178,28 @@ impl Default for State {
             operation_statuses: VecDeque::new(),
             activation_challenge: None,
             pending_initial_about_epoch: None,
+            pending_initial_apps_epoch: None,
             le_link_summary: None,
             error: None,
             journal: VecDeque::new(),
         }
     }
 }
+pub(crate) fn valid_bundle_id(value: &str) -> bool {
+    if value.is_empty() || value.len() > WATCH_APPS_MAX_BUNDLE_ID_LEN || value.contains("..") {
+        return false;
+    }
+    let mut has_alnum = false;
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() {
+            has_alnum = true;
+        } else if !matches!(b, b'.' | b'_' | b'-') {
+            return false;
+        }
+    }
+    has_alnum
+}
+
 pub(crate) fn token(value: &str) -> bool {
     value.len() == 36
         && value.bytes().enumerate().all(|(i, c)| {
@@ -363,6 +405,45 @@ impl State {
         self.face_list_seq = self.face_list_seq.wrapping_add(1);
     }
 
+    pub(crate) fn set_watch_apps(&mut self, value: Value) {
+        self.watch_apps_observed_at = value.get("observedAt").and_then(Value::as_i64);
+        self.watch_apps_revision = value.get("revision").and_then(Value::as_i64);
+        self.watch_apps_count = value
+            .get("installed")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.watch_apps_available_system_count = value
+            .get("availableSystem")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.watch_apps_removability_observed = value
+            .get("removabilityObserved")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reunion_complete = value
+            .get("reunionComplete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let app_info_complete = value
+            .get("appInfoComplete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.watch_apps_complete = reunion_complete && app_info_complete;
+        self.watch_apps = Some(value);
+        self.watch_apps_seq = self.watch_apps_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_watch_apps(&mut self) {
+        self.watch_apps = None;
+        self.watch_apps_observed_at = None;
+        self.watch_apps_revision = None;
+        self.watch_apps_count = 0;
+        self.watch_apps_available_system_count = 0;
+        self.watch_apps_removability_observed = false;
+        self.watch_apps_complete = false;
+        self.watch_apps_seq = self.watch_apps_seq.wrapping_add(1);
+    }
+
     pub(crate) fn clear_notification_state(&mut self) {
         self.notification_diagnostics.clear();
         self.last_lights_observed_ms = None;
@@ -445,8 +526,10 @@ impl State {
         self.clear_sysdiagnose_inventory();
         self.clear_notification_state();
         self.clear_face_list();
+        self.clear_watch_apps();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
+        self.pending_initial_apps_epoch = None;
     }
 
     pub(crate) fn begin_stop(&mut self) {
@@ -458,8 +541,10 @@ impl State {
         self.clear_sysdiagnose_inventory();
         self.clear_notification_state();
         self.clear_face_list();
+        self.clear_watch_apps();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
+        self.pending_initial_apps_epoch = None;
     }
 
     fn push_journal(&mut self, line: &str) {
@@ -491,6 +576,8 @@ impl State {
             self.clear_device_properties();
             self.clear_sysdiagnose_inventory();
             self.clear_face_list();
+            self.clear_watch_apps();
+            self.pending_initial_apps_epoch = None;
         }
         self.pair_id = Some(id.into());
         self.pairing_strategy = match value.get("pairingStrategy") {
@@ -535,10 +622,15 @@ impl State {
         {
             if self.transport_epoch.as_deref() != Some(epoch) {
                 self.clear_face_list();
+                self.clear_watch_apps();
+                self.pending_initial_apps_epoch = None;
             }
             self.transport_epoch = Some(epoch.to_owned());
             if self.ready && self.about.is_none() {
                 self.pending_initial_about_epoch = Some(epoch.to_owned());
+            }
+            if self.ready && self.verified && self.watch_apps.is_none() {
+                self.pending_initial_apps_epoch = Some(epoch.to_owned());
             }
         }
         if let Some(rest) = line.strip_prefix("ACTIVATION-CHALLENGE-V1:") {
@@ -935,6 +1027,25 @@ impl State {
             }
             return;
         }
+        if line.starts_with("BRIDGE_APPS_V1:") {
+            return; // Defensive fence: raw app catalogs are never logged to the journal.
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_APPS_V1:") {
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+                && let Some(projected) =
+                    parse_watch_apps_json(raw, expected_pair, Some(expected_epoch))
+            {
+                let next_rev = projected.get("revision").and_then(Value::as_i64).unwrap_or(0);
+                if self.watch_apps_revision.is_none_or(|prev| next_rev >= prev) {
+                    self.set_watch_apps(projected);
+                    self.pending_initial_apps_epoch = None;
+                }
+            }
+            return;
+        }
         if let Some(raw) = line.strip_prefix("DESKTOP_FACES_V1:") {
             if self.ready
                 && self.verified
@@ -1015,6 +1126,8 @@ impl State {
                 self.clear_device_properties();
                 self.clear_sysdiagnose_inventory();
                 self.clear_face_list();
+                self.clear_watch_apps();
+                self.pending_initial_apps_epoch = None;
             }
             self.pair_id = Some(pair.into());
         }
@@ -1071,7 +1184,9 @@ impl State {
             self.clear_sysdiagnose_inventory();
             self.clear_notification_state();
             self.clear_face_list();
+            self.clear_watch_apps();
             self.pending_initial_about_epoch = None;
+            self.pending_initial_apps_epoch = None;
             self.le_link_summary = None;
             self.phase = "PAIRING_SECURITY".into();
         }
@@ -1086,6 +1201,7 @@ impl State {
         if line == "BRIDGE_TRANSPORT_V1:DOWN" {
             self.transport_epoch = None;
             self.clear_face_list();
+            self.clear_watch_apps();
             self.update = None;
             self.about = None;
             self.clear_device_properties();
@@ -1093,6 +1209,7 @@ impl State {
             self.clear_notification_state();
             self.activation_challenge = None;
             self.pending_initial_about_epoch = None;
+            self.pending_initial_apps_epoch = None;
             self.le_link_summary = None;
             self.ready = false;
             self.ids_ready = false;
@@ -1143,6 +1260,11 @@ impl State {
                 {
                     self.pending_initial_about_epoch = Some(epoch.clone());
                 }
+                if self.watch_apps.is_none()
+                    && let Some(epoch) = &self.transport_epoch
+                {
+                    self.pending_initial_apps_epoch = Some(epoch.clone());
+                }
             }
         }
         // A transport ACK or an activation response never satisfies this barrier.
@@ -1157,6 +1279,11 @@ impl State {
                 && let Some(epoch) = &self.transport_epoch
             {
                 self.pending_initial_about_epoch = Some(epoch.clone());
+            }
+            if self.watch_apps.is_none()
+                && let Some(epoch) = &self.transport_epoch
+            {
+                self.pending_initial_apps_epoch = Some(epoch.clone());
             }
         }
         if line.contains("LINUX SESSION FAILED:")
@@ -1299,6 +1426,281 @@ fn parse_desktop_faces(
             "catalogComplete".into(),
             json!(catalog_complete.as_bool()?),
         );
+    }
+    Some(Value::Object(projected))
+}
+
+fn parse_bounded_chars(value: Option<&Value>, max_chars: usize) -> Result<Option<String>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            if s.chars().any(char::is_control) {
+                return Err(());
+            }
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if trimmed.chars().count() > max_chars {
+                return Err(());
+            }
+            Ok(Some(trimmed.to_owned()))
+        }
+        _ => Err(()),
+    }
+}
+
+fn parse_localized_names(value: Option<&Value>) -> Result<Option<serde_json::Map<String, Value>>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(map)) => {
+            if map.len() > WATCH_APPS_MAX_LOCALIZED_NAMES {
+                return Err(());
+            }
+            let mut clean = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if k.chars().count() > WATCH_APPS_MAX_LOCALE_KEY_CHARS
+                    || k.chars().any(char::is_control)
+                {
+                    return Err(());
+                }
+                let Some(name) = v.as_str() else {
+                    return Err(());
+                };
+                if name.chars().any(char::is_control) {
+                    return Err(());
+                }
+                let trimmed = name.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > WATCH_APPS_MAX_NAME_CHARS {
+                    return Err(());
+                }
+                clean.insert(k.clone(), Value::String(trimmed.to_owned()));
+            }
+            if clean.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(clean))
+            }
+        }
+        _ => Err(()),
+    }
+}
+
+pub(crate) fn parse_watch_apps_json(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: Option<&str>,
+) -> Option<Value> {
+    if raw.len() > WATCH_APPS_MAX_JSON_BYTES {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    if map.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_pair)?;
+    let epoch = map.get("epoch").and_then(Value::as_str).filter(|s| {
+        token(s) && expected_epoch.is_none_or(|expected| *s == expected)
+    })?;
+    let revision = map
+        .get("revision")
+        .and_then(Value::as_i64)
+        .filter(|&v| v >= 0)?;
+    let observed_at = map
+        .get("observedAt")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let reunion_complete = map.get("reunionComplete").and_then(Value::as_bool)?;
+    let app_info_complete = map.get("appInfoComplete").and_then(Value::as_bool)?;
+    let removability_observed = map.get("removabilityObserved").and_then(Value::as_bool)?;
+    let available_system_apps_observed = map
+        .get("availableSystemAppsObserved")
+        .and_then(Value::as_bool)?;
+
+    let raw_installed = map.get("installed").and_then(Value::as_array)?;
+    if raw_installed.len() > WATCH_APPS_MAX_INSTALLED {
+        return None;
+    }
+    let mut installed_ids = HashSet::with_capacity(raw_installed.len());
+    let mut clean_installed = Vec::with_capacity(raw_installed.len());
+    for entry in raw_installed {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let bundle_id = row
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .filter(|b| valid_bundle_id(b))?;
+        if !installed_ids.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        let name = parse_bounded_chars(row.get("name"), WATCH_APPS_MAX_NAME_CHARS).ok()??;
+        let localized_names = parse_localized_names(row.get("localizedNames")).ok()?;
+        let short_version =
+            parse_bounded_chars(row.get("shortVersion"), WATCH_APPS_MAX_VERSION_CHARS).ok()?;
+        let bundle_version =
+            parse_bounded_chars(row.get("bundleVersion"), WATCH_APPS_MAX_VERSION_CHARS).ok()?;
+        let app_type = row
+            .get("appType")
+            .and_then(Value::as_i64)
+            .filter(|&v| (0..=2).contains(&v))?;
+        let app_mode = row
+            .get("appMode")
+            .and_then(Value::as_i64)
+            .filter(|&v| (0..=3).contains(&v))?;
+        let companion_bundle_id = match row.get("companionBundleId") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if valid_bundle_id(s) => Some(s.clone()),
+            _ => return None,
+        };
+        let removability = row
+            .get("removability")
+            .and_then(Value::as_i64)
+            .filter(|&v| (0..=3).contains(&v))?;
+        let can_uninstall = row.get("canUninstall").and_then(Value::as_bool)?;
+        let placeholder = row.get("placeholder").and_then(Value::as_bool)?;
+        let beta = row.get("beta").and_then(Value::as_bool)?;
+        let profile_validated = row.get("profileValidated").and_then(Value::as_bool)?;
+
+        if can_uninstall && (!removability_observed || removability != 1 || placeholder) {
+            return None;
+        }
+
+        let mut clean = serde_json::Map::with_capacity(14);
+        clean.insert("bundleId".into(), Value::String(bundle_id.to_owned()));
+        clean.insert("name".into(), Value::String(name));
+        if let Some(names) = localized_names {
+            clean.insert("localizedNames".into(), Value::Object(names));
+        }
+        if let Some(v) = short_version {
+            clean.insert("shortVersion".into(), Value::String(v));
+        }
+        if let Some(v) = bundle_version {
+            clean.insert("bundleVersion".into(), Value::String(v));
+        }
+        clean.insert("appType".into(), json!(app_type));
+        clean.insert("appMode".into(), json!(app_mode));
+        if let Some(comp) = companion_bundle_id {
+            clean.insert("companionBundleId".into(), Value::String(comp));
+        }
+        clean.insert("removability".into(), json!(removability));
+        clean.insert("canUninstall".into(), json!(can_uninstall));
+        clean.insert("placeholder".into(), json!(placeholder));
+        clean.insert("beta".into(), json!(beta));
+        clean.insert("profileValidated".into(), json!(profile_validated));
+        clean_installed.push(Value::Object(clean));
+    }
+
+    let raw_available = map.get("availableSystem").and_then(Value::as_array)?;
+    if raw_available.len() > WATCH_APPS_MAX_AVAILABLE_SYSTEM {
+        return None;
+    }
+    let mut available_ids = HashSet::with_capacity(raw_available.len());
+    let mut clean_available = Vec::with_capacity(raw_available.len());
+    for entry in raw_available {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let bundle_id = row
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .filter(|b| valid_bundle_id(b))?;
+        if !available_ids.insert(bundle_id.to_owned()) {
+            return None;
+        }
+        let name = parse_bounded_chars(row.get("name"), WATCH_APPS_MAX_NAME_CHARS).ok()??;
+        let localized_names = parse_localized_names(row.get("localizedNames")).ok()?;
+        let short_version =
+            parse_bounded_chars(row.get("shortVersion"), WATCH_APPS_MAX_VERSION_CHARS).ok()?;
+        let bundle_version =
+            parse_bounded_chars(row.get("bundleVersion"), WATCH_APPS_MAX_VERSION_CHARS).ok()?;
+        let app_type = row
+            .get("appType")
+            .and_then(Value::as_i64)
+            .filter(|&v| v == 1)?;
+        let app_mode = row
+            .get("appMode")
+            .and_then(Value::as_i64)
+            .filter(|&v| (0..=3).contains(&v))?;
+        let can_reinstall = row.get("canReinstall").and_then(Value::as_bool)?;
+
+        if can_reinstall
+            && (!reunion_complete
+                || !available_system_apps_observed
+                || installed_ids.contains(bundle_id))
+        {
+            return None;
+        }
+
+        let mut clean = serde_json::Map::with_capacity(8);
+        clean.insert("bundleId".into(), Value::String(bundle_id.to_owned()));
+        clean.insert("name".into(), Value::String(name));
+        if let Some(names) = localized_names {
+            clean.insert("localizedNames".into(), Value::Object(names));
+        }
+        if let Some(v) = short_version {
+            clean.insert("shortVersion".into(), Value::String(v));
+        }
+        if let Some(v) = bundle_version {
+            clean.insert("bundleVersion".into(), Value::String(v));
+        }
+        clean.insert("appType".into(), json!(app_type));
+        clean.insert("appMode".into(), json!(app_mode));
+        clean.insert("canReinstall".into(), json!(can_reinstall));
+        clean_available.push(Value::Object(clean));
+    }
+
+    let clean_last_error = match map.get("lastError") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(err)) => {
+            let bundle_id = match err.get("bundleId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if valid_bundle_id(s) => Some(s.clone()),
+                _ => return None,
+            };
+            let action = err
+                .get("action")
+                .and_then(Value::as_str)
+                .filter(|s| matches!(*s, "uninstall" | "install"))?;
+            let code = err.get("code").and_then(Value::as_i64)?;
+            let domain =
+                parse_bounded_chars(err.get("domain"), WATCH_APPS_MAX_ERROR_DOMAIN_CHARS).ok()?;
+            let mut clean_err = serde_json::Map::with_capacity(4);
+            if let Some(bid) = bundle_id {
+                clean_err.insert("bundleId".into(), Value::String(bid));
+            }
+            clean_err.insert("action".into(), Value::String(action.to_owned()));
+            clean_err.insert("code".into(), json!(code));
+            if let Some(dom) = domain {
+                clean_err.insert("domain".into(), Value::String(dom));
+            }
+            Some(Value::Object(clean_err))
+        }
+        _ => return None,
+    };
+
+    let mut projected = serde_json::Map::with_capacity(12);
+    projected.insert("version".into(), json!(1));
+    projected.insert("pair".into(), Value::String(pair.to_owned()));
+    projected.insert("epoch".into(), Value::String(epoch.to_owned()));
+    projected.insert("revision".into(), json!(revision));
+    projected.insert("observedAt".into(), json!(observed_at));
+    projected.insert("reunionComplete".into(), json!(reunion_complete));
+    projected.insert("appInfoComplete".into(), json!(app_info_complete));
+    projected.insert("removabilityObserved".into(), json!(removability_observed));
+    projected.insert(
+        "availableSystemAppsObserved".into(),
+        json!(available_system_apps_observed),
+    );
+    projected.insert("installed".into(), Value::Array(clean_installed));
+    projected.insert("availableSystem".into(), Value::Array(clean_available));
+    if let Some(err) = clean_last_error {
+        projected.insert("lastError".into(), err);
     }
     Some(Value::Object(projected))
 }

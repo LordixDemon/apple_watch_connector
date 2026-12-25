@@ -326,46 +326,101 @@ final class ModernIdsOutputProcessor {
                         && AppSyncConduitCodec.TOPIC.equals(event.topic)) {
                     byte[] appSyncPayload = event.payload();
                     try {
-                        if (event.command == IdsSocketPairCodec.COMMAND_DICTIONARY && runner.counterpartCatalog != null) {
-                            byte[] reply = null;
-                            try {
-                                var result = runner.counterpartCatalog.receive(appSyncPayload);
-                                reply = result.reply();
-                                if (reply != null && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
-                                    processModernIdsOutput(runner.activeIdsBridge.sendCounterpartCatalog(reply, event.outgoingResponseIdentifier()),
-                                            remoteCid, "WEATHER COUNTERPART REPLY");
-                                    runner.flushPendingIdsFrames(remoteCid);
-                                }
-                            } catch (IllegalArgumentException invalid) {
-                                log("WEATHER COUNTERPART ignored unsupported catalog request");
-                            } finally { HalTransportSession.wipe(reply); }
-                        }
                         log("APPSYNC CONDUIT RX: " + AppSyncConduitCodec.describeInbound(appSyncPayload)
                                 + "; app names logged=false.");
-                    } finally { HalTransportSession.wipe(appSyncPayload); }
-                    if (!runner.appSyncDefaultAppsSent && runner.activeIdsBridge != null) {
-                        runner.appSyncDefaultAppsSent = true;
-                        long expiry = AppSyncConduitCodec.expiryForUnixMillis(System.currentTimeMillis());
-                        byte[][] messages = new byte[][]{
-                                AppSyncConduitCodec.encodeDefaultAppsList(),
-                                AppSyncConduitCodec.encodeSyncFinished()
-                        };
-                        for (byte[] message : messages) {
+                        if (event.command == IdsSocketPairCodec.COMMAND_DICTIONARY) {
                             try {
-                                NormalLinkIdsSessionBridge.Output sent =
-                                        runner.activeIdsBridge.sendApplicationDictionaryWithExpiry(
-                                                AppSyncConduitCodec.TOPIC, message, expiry);
-                                processModernIdsOutput(sent, remoteCid, "APPSYNC DEFAULT APPS TX");
-                                runner.flushPendingIdsFrames(remoteCid);
-                            } catch (Exception failure) {
-                                log("APPSYNC DEFAULT APPS TX deferred: " + safeMessage(failure));
-                            } finally {
-                                HalTransportSession.wipe(message);
+                                int msgType = AppSyncConduitCodec.peekMessageType(appSyncPayload);
+                                boolean watchQueryForPhoneCatalog = event.peerResponseIdentifier == null
+                                        && (msgType == AppSyncConduitCodec.TYPE_FETCH_APP_INFO
+                                                || msgType == AppSyncConduitCodec.TYPE_FETCH_APP_EVENTS
+                                                || msgType == AppSyncConduitCodec.TYPE_ACK_APP_EVENTS
+                                                || msgType == AppSyncConduitCodec.TYPE_FETCH_BUNDLE_IDS);
+                                if (watchQueryForPhoneCatalog) {
+                                    if (runner.counterpartCatalog != null && runner.activeIdsBridge != null) {
+                                        byte[] reply = null;
+                                        try {
+                                            var result = runner.counterpartCatalog.receive(appSyncPayload);
+                                            reply = result.reply();
+                                            if (reply != null
+                                                    && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
+                                                processModernIdsOutput(
+                                                        runner.activeIdsBridge.sendCounterpartCatalog(
+                                                                reply, event.outgoingResponseIdentifier()),
+                                                        remoteCid, "WEATHER COUNTERPART REPLY");
+                                                runner.flushPendingIdsFrames(remoteCid);
+                                            }
+                                        } finally {
+                                            HalTransportSession.wipe(reply);
+                                        }
+                                    } else if (runner.operationalSnapshotPublished
+                                            && session.operationalPairingId != null
+                                            && runner.activeIdsBridge != null) {
+                                        byte[] reply = null;
+                                        try {
+                                            UUID pair = UUID.fromString(session.operationalPairingId);
+                                            String emptyDbu = AppSyncConduitCodec.emptyCatalogDatabaseUuid(pair);
+                                            reply = AppSyncConduitCodec.encodeEmptyCompanionCatalogReply(
+                                                    msgType, emptyDbu);
+                                            if (reply != null
+                                                    && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
+                                                processModernIdsOutput(
+                                                        runner.activeIdsBridge.sendAppSyncConduit(
+                                                                false, reply, 0L, false,
+                                                                event.outgoingResponseIdentifier()),
+                                                        remoteCid, "APPSYNC EMPTY COMPANION REPLY");
+                                                runner.flushPendingIdsFrames(remoteCid);
+                                            }
+                                        } finally {
+                                            HalTransportSession.wipe(reply);
+                                        }
+                                    }
+                                } else if (runner.operationalSnapshotPublished
+                                        && session.operationalPairingId != null
+                                        && runner.clockFaceObservationEpoch != null
+                                        && runner.activeIdsBridge != null) {
+                                    UUID pair = UUID.fromString(session.operationalPairingId);
+                                    UUID epoch = runner.clockFaceObservationEpoch;
+                                    AppConduitCatalogSession catalog = runner.ensureAppConduitCatalog(pair, epoch);
+                                    AppConduitCatalogSession.ReceiveResult result = catalog.receive(
+                                            appSyncPayload, event.peerResponseIdentifier, System.currentTimeMillis());
+                                    try {
+                                        long monoNow = BridgeClock.elapsedRealtime();
+                                        for (AppConduitCatalogSession.CompletedRequest completed
+                                                : result.completedRequests()) {
+                                            OPERATIONAL_REQUESTS.completeAppSyncRequest(
+                                                    completed.requestId(), completed.success(), monoNow);
+                                        }
+                                        if (result.snapshotChanged()) {
+                                            try {
+                                                WatchAppCatalogCodec.Snapshot snap = catalog.snapshot();
+                                                String json = WatchAppCatalogCodec.encodeJson(snap);
+                                                System.out.println(WatchAppCatalogCodec.BRIDGE_PREFIX + json);
+                                                System.out.flush();
+                                                log("APPSYNC CATALOG PUBLISHED: rev=" + snap.revision()
+                                                        + " installed=" + snap.installed().size()
+                                                        + " availableSystem=" + snap.availableSystem().size()
+                                                        + " complete=" + snap.complete()
+                                                        + "; app names logged=false.");
+                                            } catch (IllegalArgumentException invalid) {
+                                                log("APPSYNC CATALOG publish skipped: snapshot encoding rejected; app names logged=false.");
+                                            }
+                                        }
+                                        if (!result.followUps().isEmpty()) {
+                                            runner.appServices.sendAppConduitFrames(
+                                                    catalog, result.followUps(), null, remoteCid,
+                                                    "APPSYNC CATALOG FOLLOWUP TX");
+                                        }
+                                    } finally {
+                                        result.destroy();
+                                    }
+                                }
+                            } catch (IllegalArgumentException invalid) {
+                                log("APPSYNC CONDUIT ignored malformed/unsupported dictionary frame; app names logged=false.");
                             }
                         }
-                        log("APPSYNC DEFAULT APPS TX: announced "
-                                + AppSyncConduitCodec.DEFAULT_WATCH_APPS.size()
-                                + " default Apple Watch apps (T=30, T=34).");
+                    } finally {
+                        HalTransportSession.wipe(appSyncPayload);
                     }
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED

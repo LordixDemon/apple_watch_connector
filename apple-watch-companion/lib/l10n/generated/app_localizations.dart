@@ -6820,6 +6820,276 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unable to load face templates.'**
   String get desktopFacesTemplatesLoadError;
+
+  /// No description provided for @installedAppsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed Apps'**
+  String get installedAppsTitle;
+
+  /// No description provided for @watchAppsSearchPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Search Apps'**
+  String get watchAppsSearchPlaceholder;
+
+  /// No description provided for @watchAppsUserSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed Apps'**
+  String get watchAppsUserSection;
+
+  /// No description provided for @watchAppsBuiltInSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Apple Apps'**
+  String get watchAppsBuiltInSection;
+
+  /// No description provided for @watchAppsAvailableBuiltInSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Available Built-in Apps'**
+  String get watchAppsAvailableBuiltInSection;
+
+  /// No description provided for @watchAppsOfflineBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing cached apps from your last connection. Connect Apple Watch to refresh or manage apps.'**
+  String get watchAppsOfflineBanner;
+
+  /// No description provided for @watchAppsHydratingBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing installed apps from Apple Watch…'**
+  String get watchAppsHydratingBanner;
+
+  /// No description provided for @watchAppsConnectToLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to view installed apps.'**
+  String get watchAppsConnectToLoad;
+
+  /// No description provided for @watchAppsEmptyList.
+  ///
+  /// In en, this message translates to:
+  /// **'No apps were reported by Apple Watch.'**
+  String get watchAppsEmptyList;
+
+  /// No description provided for @watchAppsNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No Matching Apps'**
+  String get watchAppsNoMatches;
+
+  /// No description provided for @watchAppsInstallingPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing…'**
+  String get watchAppsInstallingPlaceholder;
+
+  /// No description provided for @watchAppsInstallButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Install'**
+  String get watchAppsInstallButton;
+
+  /// No description provided for @watchAppsUninstallButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall App'**
+  String get watchAppsUninstallButton;
+
+  /// No description provided for @watchAppsUninstallConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove “{appName}”?'**
+  String watchAppsUninstallConfirmTitle(String appName);
+
+  /// No description provided for @watchAppsUninstallConfirmMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This removes “{appName}” and its data from your Apple Watch.'**
+  String watchAppsUninstallConfirmMessage(String appName);
+
+  /// No description provided for @watchAppsUninstallConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get watchAppsUninstallConfirmAction;
+
+  /// No description provided for @watchAppsDetailInfoSection.
+  ///
+  /// In en, this message translates to:
+  /// **'App Information'**
+  String get watchAppsDetailInfoSection;
+
+  /// No description provided for @watchAppsBundleIdLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Bundle ID'**
+  String get watchAppsBundleIdLabel;
+
+  /// No description provided for @watchAppsVersionLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Version'**
+  String get watchAppsVersionLabel;
+
+  /// No description provided for @watchAppsTypeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Type'**
+  String get watchAppsTypeLabel;
+
+  /// No description provided for @watchAppsTypeUser.
+  ///
+  /// In en, this message translates to:
+  /// **'User App'**
+  String get watchAppsTypeUser;
+
+  /// No description provided for @watchAppsTypeSystem.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Apple App'**
+  String get watchAppsTypeSystem;
+
+  /// No description provided for @watchAppsTypeUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown'**
+  String get watchAppsTypeUnknown;
+
+  /// No description provided for @watchAppsModeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Mode'**
+  String get watchAppsModeLabel;
+
+  /// No description provided for @watchAppsModeWatchOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Only'**
+  String get watchAppsModeWatchOnly;
+
+  /// No description provided for @watchAppsModeIndependent.
+  ///
+  /// In en, this message translates to:
+  /// **'Independent'**
+  String get watchAppsModeIndependent;
+
+  /// No description provided for @watchAppsModeDependent.
+  ///
+  /// In en, this message translates to:
+  /// **'Companion Dependent'**
+  String get watchAppsModeDependent;
+
+  /// No description provided for @watchAppsCompanionIdLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Companion App'**
+  String get watchAppsCompanionIdLabel;
+
+  /// No description provided for @watchAppsRemovabilityLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Removability'**
+  String get watchAppsRemovabilityLabel;
+
+  /// No description provided for @watchAppsRemovabilityAllowed.
+  ///
+  /// In en, this message translates to:
+  /// **'Allowed'**
+  String get watchAppsRemovabilityAllowed;
+
+  /// No description provided for @watchAppsRemovabilityDisallowed.
+  ///
+  /// In en, this message translates to:
+  /// **'Restricted'**
+  String get watchAppsRemovabilityDisallowed;
+
+  /// No description provided for @watchAppsRemovabilityNotPossible.
+  ///
+  /// In en, this message translates to:
+  /// **'System Required'**
+  String get watchAppsRemovabilityNotPossible;
+
+  /// No description provided for @watchAppsRemovabilityChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for Apple Watch to confirm whether this app can be removed.'**
+  String get watchAppsRemovabilityChecking;
+
+  /// No description provided for @watchAppsOfflineCannotModify.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Apple Watch to remove or install apps.'**
+  String get watchAppsOfflineCannotModify;
+
+  /// No description provided for @watchAppsCannotBeRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'This built-in app is required by watchOS and cannot be removed.'**
+  String get watchAppsCannotBeRemoved;
+
+  /// No description provided for @watchAppsRemovalDisallowed.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing this app is currently disallowed by Apple Watch.'**
+  String get watchAppsRemovalDisallowed;
+
+  /// No description provided for @watchAppsBetaTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Beta'**
+  String get watchAppsBetaTag;
+
+  /// No description provided for @watchAppsProfileValidatedTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Provisioned'**
+  String get watchAppsProfileValidatedTag;
+
+  /// No description provided for @watchAppsStatusQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Request sent to Apple Watch…'**
+  String get watchAppsStatusQueued;
+
+  /// No description provided for @watchAppsStatusConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirmed by Apple Watch.'**
+  String get watchAppsStatusConfirmed;
+
+  /// No description provided for @watchAppsStatusRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Request was rejected. Refresh the app list and try again.'**
+  String get watchAppsStatusRejected;
+
+  /// No description provided for @watchAppsStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch could not complete the request.'**
+  String get watchAppsStatusFailed;
+
+  /// No description provided for @watchAppsStatusFailedCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch reported error {code}.'**
+  String watchAppsStatusFailedCode(String code);
+
+  /// No description provided for @watchAppsStatusUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch is unavailable. Check the connection and try again.'**
+  String get watchAppsStatusUnavailable;
+
+  /// No description provided for @watchAppsRefreshButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh'**
+  String get watchAppsRefreshButton;
 }
 
 class _AppLocalizationsDelegate

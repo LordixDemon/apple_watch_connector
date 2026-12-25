@@ -413,6 +413,14 @@ final class IdsModernSessionCoordinator
                 ? appSender.sendApplicationData(route, payload, IdsSocketPairCodec.COMMAND_DICTIONARY, true, null)
                 : appSender.sendApplicationResponse(route, payload, responseTo, IdsSocketPairCodec.COMMAND_DICTIONARY);
     }
+    synchronized Output sendAppSyncConduit(
+            boolean urgent,
+            byte[] payload,
+            long absoluteExpirySeconds,
+            boolean expectReply,
+            String responseTo) {
+        return appSender.sendAppSyncConduit(urgent, payload, absoluteExpirySeconds, expectReply, responseTo);
+    }
     synchronized Output sendApplicationDictionary(String topic, byte[] payload) { return appSender.sendApplicationDictionary(topic, payload); }
     synchronized Output sendApplicationDictionaryWithExpiry(String topic, byte[] payload, long expirySeconds) { return appSender.sendApplicationDictionaryWithExpiry(topic, payload, expirySeconds); }
     synchronized String pendingApplicationFramesSummary() { return dataChannelEngine.pendingApplicationFramesSummary(); }
@@ -1139,6 +1147,24 @@ final class IdsModernSessionCoordinator
         String name = IdsUtunConnectionName.lastComponent(service);
         if (name.endsWith("-Relay")) name = name.substring(0, name.length() - 6);
         return IdsUtunConnectionName.isDefaultPairedCloudIdentifier(name);
+    }
+
+    boolean hasJoinedDataState(String service) {
+        if (service == null) {
+            return false;
+        }
+        DataState state = dataByService.get(service);
+        if (state != null && !state.stateClosed && !state.isRawStream()) {
+            return true;
+        }
+        for (DataState candidate : dataByService.values()) {
+            if (!candidate.stateClosed
+                    && !candidate.isRawStream()
+                    && serviceMatches(service, candidate.service)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     DataState requireJoinedDataState(

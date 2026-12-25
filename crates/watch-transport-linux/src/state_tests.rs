@@ -1361,3 +1361,261 @@ fn operation_status_strips_uppercase_hex_epoch_and_keeps_lowercase() {
     assert_eq!(state.operation_statuses[0]["epoch"], lower_epoch);
     assert!(state.operation_statuses[1]["epoch"].is_null());
 }
+
+#[test]
+fn desktop_apps_validates_invariants_never_logs_to_journal_and_clears_on_resets() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let other_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch1 = "22222222-2222-4222-8222-222222222222";
+    let epoch2 = "33333333-3333-4333-8333-333333333333";
+
+    // Site 1: BRIDGE_TRANSPORT_V1:READY arms pending_initial_apps_epoch when already ready & verified.
+    let mut s1 = State {
+        pair_id: Some(pair.into()),
+        ready: true,
+        verified: true,
+        activated: true,
+        phase: "OPERATIONAL".into(),
+        ..State::default()
+    };
+    s1.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch1}"));
+    assert_eq!(s1.pending_initial_apps_epoch.as_deref(), Some(epoch1));
+
+    // Site 2: OPERATIONAL IDS READY arms pending_initial_apps_epoch.
+    let mut s2 = State {
+        pair_id: Some(pair.into()),
+        verified: true,
+        activated: true,
+        transport_epoch: Some(epoch1.into()),
+        phase: "IDS".into(),
+        ..State::default()
+    };
+    s2.observe("OPERATIONAL IDS READY: same activated pair; pair=ok");
+    assert!(s2.ready);
+    assert_eq!(s2.pending_initial_apps_epoch.as_deref(), Some(epoch1));
+
+    // Site 3: EVENT:SETUP_COMPLETE:operational arms pending_initial_apps_epoch.
+    let mut s3 = State {
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch1.into()),
+        phase: "VERIFYING_RECONNECT".into(),
+        ..State::default()
+    };
+    s3.observe("EVENT:SETUP_COMPLETE:operational");
+    assert!(s3.ready && s3.verified);
+    assert_eq!(s3.pending_initial_apps_epoch.as_deref(), Some(epoch1));
+
+    let make_snapshot = |rev: i64, removability_obs: bool, can_uninstall: bool, removability: i64, placeholder: bool, avail_obs: bool, can_reinstall: bool, avail_bundle: &str| {
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch1,
+            "revision": rev,
+            "observedAt": 1_750_000_000_000i64,
+            "reunionComplete": true,
+            "appInfoComplete": true,
+            "removabilityObserved": removability_obs,
+            "availableSystemAppsObserved": avail_obs,
+            "installed": [{
+                "bundleId": "com.example.watchapp",
+                "name": "Example App",
+                "localizedNames": {"": "Example App", "ru": "Пример", "zh-Hans": "示例"},
+                "shortVersion": "1.2",
+                "bundleVersion": "12",
+                "appType": 2,
+                "appMode": 3,
+                "companionBundleId": "com.example.phoneapp",
+                "removability": removability,
+                "canUninstall": can_uninstall,
+                "placeholder": placeholder,
+                "beta": false,
+                "profileValidated": true,
+                "extraField": "stripped"
+            }],
+            "availableSystem": [{
+                "bundleId": avail_bundle,
+                "name": "Calculator",
+                "appType": 1,
+                "appMode": 3,
+                "canReinstall": can_reinstall
+            }],
+            "lastError": {
+                "bundleId": "com.example.failed",
+                "action": "uninstall",
+                "code": 17,
+                "domain": "ACXErrorDomain"
+            }
+        })
+    };
+
+    // Valid snapshot is accepted, stripped of unknown keys, never logged to journal, and disarms pending initial sync.
+    let journal_before = s1.journal.len();
+    let seq_before = s1.watch_apps_seq;
+    let valid = make_snapshot(2, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+    s1.observe(&format!("DESKTOP_APPS_V1:{valid}"));
+    assert_eq!(s1.watch_apps_seq, seq_before + 1);
+    assert_eq!(s1.watch_apps_revision, Some(2));
+    assert_eq!(s1.watch_apps_observed_at, Some(1_750_000_000_000));
+    assert_eq!(s1.watch_apps_count, 1);
+    assert_eq!(s1.watch_apps_available_system_count, 1);
+    assert!(s1.watch_apps_removability_observed);
+    assert!(s1.watch_apps_complete);
+    assert!(s1.pending_initial_apps_epoch.is_none());
+    assert_eq!(s1.journal.len(), journal_before);
+    assert!(s1.watch_apps.as_ref().unwrap()["installed"][0].get("extraField").is_none());
+
+    // Raw BRIDGE_APPS_V1 is also fenced out of the journal.
+    s1.observe(&format!("BRIDGE_APPS_V1:{valid}"));
+    assert_eq!(s1.journal.len(), journal_before);
+
+    // Reject invariant violations and stale revision without mutating state or logging.
+    let bad_snapshots = [
+        // Stale lower revision
+        make_snapshot(1, true, true, 1, false, true, true, "com.apple.NanoCalculator"),
+        // canUninstall=true when removabilityObserved=false
+        make_snapshot(3, false, true, 1, false, true, true, "com.apple.NanoCalculator"),
+        // canUninstall=true when removability=2 (disallowed)
+        make_snapshot(3, true, true, 2, false, true, true, "com.apple.NanoCalculator"),
+        // canUninstall=true when placeholder=true
+        make_snapshot(3, true, true, 1, true, true, true, "com.apple.NanoCalculator"),
+        // canReinstall=true when availableSystemAppsObserved=false
+        make_snapshot(3, true, true, 1, false, false, true, "com.apple.NanoCalculator"),
+        // canReinstall=true for already installed bundleId
+        make_snapshot(3, true, true, 1, false, true, true, "com.example.watchapp"),
+        // Wrong version
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["version"] = json!(2);
+            v
+        },
+        // Wrong pair
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["pair"] = json!(other_pair);
+            v
+        },
+        // Wrong epoch
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["epoch"] = json!(epoch2);
+            v
+        },
+        // Invalid bundleId traversal
+        make_snapshot(3, true, true, 1, false, true, true, "com.apple..evil"),
+        // Available system app with non-system appType
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["availableSystem"][0]["appType"] = json!(2);
+            v
+        },
+        // canReinstall=true when reunionComplete=false must fail closed
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["reunionComplete"] = json!(false);
+            v
+        },
+        // Invalid lastError.action values must fail closed (only "uninstall" | "install" allowed)
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["lastError"]["action"] = json!("delete");
+            v
+        },
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["lastError"]["action"] = json!("refresh");
+            v
+        },
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["lastError"]["action"] = json!("UNINSTALL");
+            v
+        },
+        {
+            let mut v = make_snapshot(3, true, true, 1, false, true, true, "com.apple.NanoCalculator");
+            v["lastError"]["action"] = json!("");
+            v
+        },
+    ];
+    let seq_accepted = s1.watch_apps_seq;
+    for bad in bad_snapshots {
+        s1.observe(&format!("DESKTOP_APPS_V1:{bad}"));
+        assert_eq!(s1.watch_apps_seq, seq_accepted);
+        assert_eq!(s1.watch_apps_revision, Some(2));
+        assert_eq!(s1.journal.len(), journal_before);
+    }
+
+    // Valid lastError.action="install" and older watchOS without T=31/T=35 still reports watch_apps_complete=true.
+    let mut legacy_complete = make_snapshot(
+        3,
+        false,
+        false,
+        0,
+        false,
+        false,
+        false,
+        "com.apple.NanoCalculator",
+    );
+    legacy_complete["lastError"]["action"] = json!("install");
+    s1.observe(&format!("DESKTOP_APPS_V1:{legacy_complete}"));
+    assert_eq!(s1.watch_apps_revision, Some(3));
+    assert!(s1.watch_apps_complete);
+    assert!(!s1.watch_apps_removability_observed);
+
+    // reunionComplete=false with canReinstall=false is accepted and reports watch_apps_complete=false.
+    let mut incomplete_reunion = make_snapshot(
+        4,
+        false,
+        false,
+        0,
+        false,
+        true,
+        false,
+        "com.apple.NanoCalculator",
+    );
+    incomplete_reunion["reunionComplete"] = json!(false);
+    s1.observe(&format!("DESKTOP_APPS_V1:{incomplete_reunion}"));
+    assert_eq!(s1.watch_apps_revision, Some(4));
+    assert!(!s1.watch_apps_complete);
+
+    // All reset paths clear watch_apps and pending_initial_apps_epoch.
+    let seeded = || {
+        let mut s = State {
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch1.into()),
+            ready: true,
+            verified: true,
+            activated: true,
+            phase: "OPERATIONAL".into(),
+            ..State::default()
+        };
+        s.observe(&format!("DESKTOP_APPS_V1:{valid}"));
+        s.pending_initial_apps_epoch = Some(epoch1.into());
+        assert!(s.watch_apps.is_some());
+        s
+    };
+
+    let mut s_fail = seeded();
+    s_fail.fail("err");
+    assert!(s_fail.watch_apps.is_none() && s_fail.pending_initial_apps_epoch.is_none());
+
+    let mut s_stop = seeded();
+    s_stop.begin_stop();
+    assert!(s_stop.watch_apps.is_none() && s_stop.pending_initial_apps_epoch.is_none());
+
+    let mut s_acl = seeded();
+    s_acl.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+    assert!(s_acl.watch_apps.is_none() && s_acl.pending_initial_apps_epoch.is_none());
+
+    let mut s_down = seeded();
+    s_down.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(s_down.watch_apps.is_none() && s_down.pending_initial_apps_epoch.is_none());
+
+    let mut s_pair = seeded();
+    s_pair.observe(&format!("LINUX_PAIR_ID_V1:{other_pair}"));
+    assert!(s_pair.watch_apps.is_none() && s_pair.pending_initial_apps_epoch.is_none());
+
+    let mut s_epoch = seeded();
+    s_epoch.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch2}"));
+    assert!(s_epoch.watch_apps.is_none());
+    assert_eq!(s_epoch.pending_initial_apps_epoch.as_deref(), Some(epoch2));
+}

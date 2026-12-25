@@ -1,17 +1,23 @@
 //! Bounded event input and deterministic child-process cleanup.
-use crate::state::State;
+use crate::state::{State, WATCH_APPS_MAX_JSON_BYTES};
 use std::{
-    io::{self, BufRead, BufReader, Read},
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
     process::Child,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_LINE: usize = 512 * 1024;
 // Up to 512 KiB of face JSON, 256 KiB of catalog JSON plus escaping and metadata.
 const MAX_FACE_LINE: usize = 2 * 1024 * 1024;
 
-pub(crate) fn read_events(output: impl Read, state: Arc<Mutex<State>>, epoch: u64) {
+pub(crate) fn read_events(
+    output: impl Read,
+    state: Arc<Mutex<State>>,
+    epoch: u64,
+    state_dir: PathBuf,
+) {
     let mut reader = BufReader::new(output);
     loop {
         let mut bytes = Vec::new();
@@ -36,6 +42,7 @@ pub(crate) fn read_events(output: impl Read, state: Arc<Mutex<State>>, epoch: u6
         if ["DISCONNECTING", "FAILED"].contains(&state.phase.as_str()) {
             return;
         }
+        let prev_apps_seq = state.watch_apps_seq;
         match line {
             Ok(line) => state.observe(line.trim_end()),
             Err(reason) => state.fail(reason),
@@ -43,6 +50,84 @@ pub(crate) fn read_events(output: impl Read, state: Arc<Mutex<State>>, epoch: u6
         if state.phase == "FAILED" {
             return;
         }
+        if state.epoch == epoch
+            && state.watch_apps_seq != prev_apps_seq
+            && !state_dir.as_os_str().is_empty()
+            && let Some(snapshot) = state.watch_apps.as_ref()
+            && state.pair_id.as_deref() == snapshot.get("pair").and_then(serde_json::Value::as_str)
+        {
+            persist_watch_apps_catalog(&state_dir, snapshot, state.watch_apps_seq);
+        }
+    }
+}
+
+fn persist_watch_apps_catalog(state_dir: &Path, snapshot: &serde_json::Value, seq: u64) {
+    let Ok(bytes) = serde_json::to_vec(snapshot) else {
+        return;
+    };
+    if bytes.is_empty() || bytes.len() > WATCH_APPS_MAX_JSON_BYTES {
+        return;
+    }
+    let apps_dir = state_dir.join("apps");
+    if let Ok(meta) = std::fs::symlink_metadata(&apps_dir)
+        && (meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return;
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if builder.create(&apps_dir).is_err() {
+        return;
+    }
+    if !std::fs::symlink_metadata(&apps_dir)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+    {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&apps_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let target = apps_dir.join("catalog.json");
+    if let Ok(meta) = std::fs::symlink_metadata(&target)
+        && meta.file_type().is_symlink()
+    {
+        return;
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = apps_dir.join(format!(".catalog-{}-{seq}-{nonce}.tmp", std::process::id()));
+    let write_result = (|| -> io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, &target)?;
+        #[cfg(unix)]
+        {
+            if let Ok(dir_file) = std::fs::File::open(&apps_dir) {
+                let _ = dir_file.sync_all();
+            }
+        }
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
 }
 
@@ -87,7 +172,7 @@ mod tests {
                 ids_ready: true,
                 ..State::default()
             }));
-            read_events(Cursor::new(bytes), Arc::clone(&state), 4);
+            read_events(Cursor::new(bytes), Arc::clone(&state), 4, PathBuf::new());
             let state = state.lock().unwrap();
             assert_eq!(state.phase, "FAILED");
             assert!(!state.ready);
@@ -107,6 +192,7 @@ mod tests {
             Cursor::new(b"WATCH_SETUP_PHASE_V1:ACTIVATED\n"),
             Arc::clone(&state),
             1,
+            PathBuf::new(),
         );
         let state = state.lock().unwrap();
         assert_eq!(state.phase, "DISCOVERING");
@@ -125,7 +211,7 @@ mod tests {
                 initial.begin_stop();
             }
             let state = Arc::new(Mutex::new(initial));
-            read_events(Cursor::new(b""), Arc::clone(&state), 0);
+            read_events(Cursor::new(b""), Arc::clone(&state), 0, PathBuf::new());
             let state = state.lock().unwrap();
             assert_eq!(
                 state.phase,
@@ -218,6 +304,7 @@ mod tests {
                 },
                 Arc::clone(&state),
                 7,
+                PathBuf::new(),
             );
             let captured = observed.lock().unwrap().clone().expect("face_list must be accepted before EOF");
             assert_eq!(captured["active"], pair);
@@ -239,13 +326,103 @@ mod tests {
             transport_epoch: Some(epoch.into()),
             ..State::default()
         }));
-        read_events(Cursor::new(make_line(MAX_FACE_LINE + 1)), Arc::clone(&state), 8);
+        read_events(
+            Cursor::new(make_line(MAX_FACE_LINE + 1)),
+            Arc::clone(&state),
+            8,
+            PathBuf::new(),
+        );
         let state = state.lock().unwrap();
         assert_eq!(state.phase, "FAILED");
         assert!(!state.ready);
         assert!(!state.ids_ready);
         assert!(state.face_list.is_none());
         assert_eq!(state.error.as_deref(), Some("Protocol event exceeded limit"));
+    }
+
+    #[test]
+    fn desktop_apps_event_persists_catalog_atomically_for_matching_epoch_only() {
+        let pair = "11111111-1111-4111-8111-111111111111";
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        let dir = std::env::temp_dir().join(format!(
+            "watch-worker-apps-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let payload = serde_json::json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": 3,
+            "observedAt": 1_750_000_000_000i64,
+            "reunionComplete": true,
+            "appInfoComplete": true,
+            "removabilityObserved": true,
+            "availableSystemAppsObserved": true,
+            "installed": [{
+                "bundleId": "com.example.timer",
+                "name": "Timer",
+                "appType": 2,
+                "appMode": 3,
+                "removability": 1,
+                "canUninstall": true,
+                "placeholder": false,
+                "beta": false,
+                "profileValidated": false
+            }],
+            "availableSystem": []
+        });
+        let line = format!("DESKTOP_APPS_V1:{payload}\n");
+
+        // Stale worker epoch must NOT write catalog.json.
+        let stale_state = Arc::new(Mutex::new(State {
+            epoch: 5,
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch.into()),
+            ..State::default()
+        }));
+        read_events(
+            Cursor::new(line.as_bytes()),
+            Arc::clone(&stale_state),
+            4,
+            dir.clone(),
+        );
+        assert!(!dir.join("apps/catalog.json").exists());
+
+        // Matching worker epoch persists catalog.json with 0600 permissions (on Unix).
+        read_events(
+            Cursor::new(line.as_bytes()),
+            Arc::clone(&stale_state),
+            5,
+            dir.clone(),
+        );
+        let catalog_path = dir.join("apps/catalog.json");
+        assert!(catalog_path.is_file());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
+        assert_eq!(saved["pair"], pair);
+        assert_eq!(saved["revision"], 3);
+        assert_eq!(saved["installed"][0]["bundleId"], "com.example.timer");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = std::fs::metadata(&catalog_path).unwrap().permissions().mode() & 0o777;
+            let dir_mode = std::fs::metadata(dir.join("apps")).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600);
+            assert_eq!(dir_mode, 0o700);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

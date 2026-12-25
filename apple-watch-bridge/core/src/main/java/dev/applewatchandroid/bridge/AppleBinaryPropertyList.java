@@ -34,6 +34,7 @@ final class AppleBinaryPropertyList {
     private static final int TRAILER_LENGTH = 32;
     private static final int MAX_LENGTH = 1024 * 1024;
     private static final int MAX_OBJECTS = 8192;
+    private static final int HARD_MAX_OBJECTS = 65_536;
     private static final int MAX_DEPTH = 64;
 
     private AppleBinaryPropertyList() {
@@ -47,10 +48,16 @@ final class AppleBinaryPropertyList {
 
     /** Larger native NTK data objects; existing callers keep the 1MiB default. */
     static Object decodeBounded(byte[] encoded, int maximumLength) {
-        if (maximumLength <= 0 || maximumLength > 8 * 1024 * 1024) {
+        return decodeBounded(encoded, maximumLength, MAX_OBJECTS);
+    }
+
+    /** Explicit length and object-count bounds (clamped to <= 8 MiB and 1..65,536 objects). */
+    static Object decodeBounded(byte[] encoded, int maximumLength, int maximumObjects) {
+        if (maximumLength <= 0 || maximumLength > 8 * 1024 * 1024
+                || maximumObjects < 1 || maximumObjects > HARD_MAX_OBJECTS) {
             throw new IllegalArgumentException("Invalid binary plist caller bound");
         }
-        return new Parser(encoded, maximumLength).parseRoot();
+        return new Parser(encoded, maximumLength, maximumObjects, false).parseRoot();
     }
 
     static byte[] encode(
@@ -433,6 +440,7 @@ final class AppleBinaryPropertyList {
     private static final class Parser {
         private final byte[] data;
         private final int maximumLength;
+        private final int maximumObjects;
         private final boolean wideIntentIntegers;
         private final int trailerOffset;
         private final int offsetSize;
@@ -447,14 +455,18 @@ final class AppleBinaryPropertyList {
 
         private Parser(
                 byte[] encoded) {
-            this(encoded, MAX_LENGTH);
+            this(encoded, MAX_LENGTH, MAX_OBJECTS, false);
         }
 
         private Parser(byte[] encoded, int maximumLength) {
-            this(encoded, maximumLength, false);
+            this(encoded, maximumLength, MAX_OBJECTS, false);
         }
 
         private Parser(byte[] encoded, int maximumLength, boolean wideIntentIntegers) {
+            this(encoded, maximumLength, MAX_OBJECTS, wideIntentIntegers);
+        }
+
+        private Parser(byte[] encoded, int maximumLength, int maximumObjects, boolean wideIntentIntegers) {
             if (encoded == null
                     || encoded.length < HEADER.length + TRAILER_LENGTH
                     || encoded.length > maximumLength) {
@@ -464,6 +476,7 @@ final class AppleBinaryPropertyList {
             data =
                     encoded;
             this.maximumLength = maximumLength;
+            this.maximumObjects = maximumObjects;
             this.wideIntentIntegers = wideIntentIntegers;
             for (int index = 0;
                     index < HEADER.length;
@@ -496,7 +509,7 @@ final class AppleBinaryPropertyList {
                     || referenceSize < 1
                     || referenceSize > 8
                     || count < 1
-                    || count > MAX_OBJECTS
+                    || count > maximumObjects
                     || top < 0
                     || top >= count
                     || table < HEADER.length
@@ -794,7 +807,7 @@ final class AppleBinaryPropertyList {
                     readLength(
                             offset,
                             marker);
-            if (length.count > MAX_OBJECTS) {
+            if (length.count > maximumObjects) {
                 throw new IllegalArgumentException(
                         "Binary plist array is too large");
             }
@@ -830,7 +843,7 @@ final class AppleBinaryPropertyList {
                     readLength(
                             offset,
                             marker);
-            if (length.count > MAX_OBJECTS / 2) {
+            if (length.count > maximumObjects / 2) {
                 throw new IllegalArgumentException(
                         "Binary plist dictionary is too large");
             }

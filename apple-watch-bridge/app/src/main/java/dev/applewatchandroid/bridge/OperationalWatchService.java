@@ -783,6 +783,33 @@ public final class OperationalWatchService extends Service implements Operationa
                         } catch (IllegalArgumentException invalid) {
                             log("SYSDIAGNOSE INVENTORY IPC rejected; names logged=false.");
                         }
+                    } else if (line.startsWith(WatchAppCatalogCodec.BRIDGE_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
+                                throw new IllegalArgumentException("Watch apps outside ready epoch");
+                            }
+                            WatchAppCatalogCodec.Snapshot snapshot = WatchAppCatalogCodec.decodeJson(
+                                    line.substring(WatchAppCatalogCodec.BRIDGE_PREFIX.length()));
+                            if (!snapshot.pair().toString().equals(pairing)
+                                    || !snapshot.epoch().equals(transportEpoch)) {
+                                throw new IllegalArgumentException("Foreign Watch apps snapshot");
+                            }
+                            BridgeIpcDispatcher.getInstance().observeWatchApps(snapshot);
+                            java.io.File filesDir = getFilesDir();
+                            if (filesDir != null) {
+                                try {
+                                    WatchAppCatalogStore.save(filesDir.toPath(), snapshot);
+                                } catch (IOException diskError) {
+                                    log("OPERATIONAL Watch apps cache write unavailable; live state retained; values logged=false.");
+                                }
+                            }
+                            log("OPERATIONAL Watch apps catalog: rev=" + snapshot.revision()
+                                    + " installed=" + snapshot.installed().size()
+                                    + " availableSystem=" + snapshot.availableSystem().size()
+                                    + " complete=" + snapshot.complete() + "; names logged=false.");
+                        } catch (IllegalArgumentException invalid) {
+                            log("OPERATIONAL Watch apps IPC rejected; values logged=false.");
+                        }
                     } else if (line.equals(WorldClockSourceIpc.PREFERENCES_CHANGED)) {
                         var epoch = transportEpoch;
                         if (ready && rootClockTransport && epoch != null) main.post(() -> {
@@ -859,6 +886,7 @@ public final class OperationalWatchService extends Service implements Operationa
                             // peer Class-A key is bound, avoiding duplicate replay storms on connect.
                             refreshCounterparts();
                             sendCommand("REQUEST_DEVICE_ABOUT", java.util.UUID.randomUUID(), transportEpoch);
+                            sendCommand(WatchAppCatalogCodec.COMMAND_REFRESH, java.util.UUID.randomUUID(), transportEpoch);
                             if (!initialWifiRequested) {
                                 if (shouldAutoSyncInitialWifi(rootClockTransport,
                                         BridgeWifiCredentialStore.hasSavedCredentials(this))) {

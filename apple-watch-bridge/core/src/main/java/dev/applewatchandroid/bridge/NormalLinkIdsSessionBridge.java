@@ -185,6 +185,16 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendCounterpartCatalog(payload, responseTo));
     }
 
+    Output sendAppSyncConduit(
+            boolean urgent,
+            byte[] payload,
+            long absoluteExpirySeconds,
+            boolean expectReply,
+            String responseTo) {
+        requireUsable();
+        return route(ids.sendAppSyncConduit(urgent, payload, absoluteExpirySeconds, expectReply, responseTo));
+    }
+
     Output sendApplicationDictionary(String topic, byte[] payload) {
         requireUsable();
         return route(ids.sendApplicationDictionary(topic, payload));

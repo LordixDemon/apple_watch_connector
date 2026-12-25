@@ -2,6 +2,9 @@ package dev.applewatchandroid.companion.apple_watch_companion
 
 import android.os.Build
 import android.os.Bundle
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 
 internal interface KeyValueSource {
     fun containsKey(key: String): Boolean
@@ -50,6 +53,7 @@ internal object BridgeStateProjection {
     internal const val MAX_SYSDIAGNOSE_ARCHIVES = 64
     internal const val MAX_SYSDIAGNOSE_FILENAME_CHARS = 200
     internal const val MAX_SOFTWARE_UPDATE_TERMS_BYTES = 262_144
+    internal const val MAX_WATCH_APPS_BYTES = 256 * 1024
     private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
     private val WATCH_SETTING_NAME_PATTERN = Regex("^[A-Z][A-Z0-9_]{1,63}$")
     private val VALID_WATCH_SETTING_VALUE_TYPES = setOf("BOOLEAN", "INTEGER", "FLOAT", "DOUBLE", "STRING")
@@ -67,6 +71,18 @@ internal object BridgeStateProjection {
         if (raw == null || raw.isEmpty() || raw.length > MAX_SYSDIAGNOSE_FILENAME_CHARS) return false
         if (raw == "." || raw.contains("..") || raw.contains('/') || raw.contains('\\')) return false
         return raw.all { it in '\u0021'..'\u007E' }
+    }
+
+    internal fun decodeStrictUtf8(bytes: ByteArray, maxBytes: Int): String? {
+        if (bytes.isEmpty() || bytes.size > maxBytes) return null
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            null
+        }
     }
 
     /** Returns a `StandardMessageCodec`-safe scalar (`Boolean`, `Int`, `Long`, finite `Double`, `String`) or `null`. */
@@ -145,7 +161,7 @@ internal object BridgeStateProjection {
         put("features", mapOf(
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
-            "health" to true, "appManagement" to false,
+            "health" to true, "appManagement" to true,
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -256,6 +272,39 @@ internal object BridgeStateProjection {
             if (observedAt in 0L..MAX_EPOCH_MS) {
                 put("sysdiagnoseObservedAt", observedAt)
             }
+        }
+        if (data.containsKey("watchAppsObservedAt")) {
+            val observedAt = data.getLong("watchAppsObservedAt")
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put("watchAppsObservedAt", observedAt)
+            }
+        }
+        if (data.containsKey("watchAppsRevision")) {
+            val rev = data.getLong("watchAppsRevision")
+            if (rev >= 0L) {
+                put("watchAppsRevision", rev)
+            }
+        }
+        if (data.containsKey("watchAppsCount")) {
+            val count = data.getInt("watchAppsCount")
+            if (count >= 0) {
+                put("watchAppsCount", count)
+            }
+        }
+        if (data.containsKey("watchAppsAvailableSystemCount")) {
+            val count = data.getInt("watchAppsAvailableSystemCount")
+            if (count >= 0) {
+                put("watchAppsAvailableSystemCount", count)
+            }
+        }
+        if (data.containsKey("watchAppsRemovabilityObserved")) {
+            put("watchAppsRemovabilityObserved", data.getBoolean("watchAppsRemovabilityObserved"))
+        }
+        if (data.containsKey("watchAppsComplete")) {
+            put("watchAppsComplete", data.getBoolean("watchAppsComplete"))
+        }
+        for (key in listOf("watchAppsPair", "watchAppsEpoch")) {
+            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
         }
         if (data.containsKey("sysdiagnoseEntryCount")) {
             val count = data.getInt("sysdiagnoseEntryCount")
@@ -404,6 +453,26 @@ internal object BridgeStateProjection {
             data.getByteArray("termsUtf8")?.let { terms ->
                 if (terms.isNotEmpty() && terms.size <= MAX_SOFTWARE_UPDATE_TERMS_BYTES) {
                     put("termsUtf8", terms)
+                }
+            }
+            data.getByteArray("watchAppsUtf8")?.let { raw ->
+                decodeStrictUtf8(raw, MAX_WATCH_APPS_BYTES)?.let { decoded ->
+                    put("watchAppsJson", decoded)
+                }
+            }
+            if (data.containsKey("watchAppsLive")) {
+                put("watchAppsLive", data.getBoolean("watchAppsLive"))
+            }
+            if (data.containsKey("watchAppsRevision")) {
+                val rev = data.getLong("watchAppsRevision")
+                if (rev >= 0L) {
+                    put("watchAppsRevision", rev)
+                }
+            }
+            if (data.containsKey("watchAppsObservedAt")) {
+                val observedAt = data.getLong("watchAppsObservedAt")
+                if (observedAt in 0L..MAX_EPOCH_MS) {
+                    put("watchAppsObservedAt", observedAt)
                 }
             }
             for (key in listOf("featureStatus", "receivingNumber", "setting", "packageName")) {

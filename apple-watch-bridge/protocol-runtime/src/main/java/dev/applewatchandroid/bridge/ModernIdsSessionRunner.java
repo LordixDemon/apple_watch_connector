@@ -34,7 +34,7 @@ final class ModernIdsSessionRunner {
     volatile SoftwareUpdateSession softwareUpdate;
     final Object softwareUpdatePublishLock = new Object();
     boolean healthPeerIdentityPublished;
-    boolean appSyncDefaultAppsSent;
+    AppConduitCatalogSession appConduitCatalog;
     UUID clockFaceObservationEpoch;
     ClockFaceSyncReceiver retainedClockFaceReceiver;
     String retainedClockFacePair;
@@ -128,6 +128,7 @@ final class ModernIdsSessionRunner {
             activeIdsBootstrap.close();
             activeIdsBootstrap = null;
         }
+        appConduitCatalog = null;
         if (airTrafficSession != null) {
             log("IDS AIRTRAFFIC FINAL: " + airTrafficSession.summary());
             airTrafficSession.close();
@@ -237,7 +238,7 @@ final class ModernIdsSessionRunner {
         }
         if (closingUpdate != null) closingUpdate.close();
         healthPeerIdentityPublished = false;
-        appSyncDefaultAppsSent = false;
+        appConduitCatalog = null;
         bulletinTransport.reset();
         bulletinSettingsTransport.reset();
         session.clearPriorityOutboundAppMessages();
@@ -1533,6 +1534,17 @@ final class ModernIdsSessionRunner {
     void pollInitialWifiSync(int remoteCid) { appServices.pollInitialWifiSync(remoteCid); }
     void drainOutboundAppMessages(int remoteCid) { appServices.drainOutboundAppMessages(remoteCid); }
     void publishSoftwareUpdate() { appServices.publishSoftwareUpdate(); }
+    AppConduitCatalogSession ensureAppConduitCatalog(UUID pair, UUID epoch) {
+        if (pair == null || epoch == null) {
+            throw new IllegalArgumentException("Missing AppConduit catalog context");
+        }
+        if (appConduitCatalog == null
+                || !pair.equals(appConduitCatalog.pairId())
+                || !epoch.equals(appConduitCatalog.epoch())) {
+            appConduitCatalog = new AppConduitCatalogSession(pair, epoch);
+        }
+        return appConduitCatalog;
+    }
     void publishClockFaceObservation(UUID epoch) { appServices.publishClockFaceObservation(epoch); }
     void beginClockFaceDelta(BridgeCommandCodec.Request request, int remoteCid) throws Exception { appServices.beginClockFaceDelta(request, remoteCid); }
     void advanceClockFaceDelta(int remoteCid) { appServices.advanceClockFaceDelta(remoteCid); }

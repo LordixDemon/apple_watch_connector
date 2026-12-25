@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
+import '../models/watch_app_catalog.dart';
 import '../models/watch_device.dart';
 import '../models/watch_connection_state.dart';
 import 'bridge_transport.dart';
@@ -79,8 +80,11 @@ class WatchBridgeService with BridgeCommands {
   @override
   NativeFaceCollection get faceCollection => _faceCollection;
   @override
+  WatchAppsMetadata get watchApps => _connectionState.watchApps;
+  @override
   String? get sessionPairId => _connectionState.connected
-      ? (faceCollection.pair ??
+      ? (watchApps.pair ??
+            faceCollection.pair ??
             softwareUpdate.pair ??
             (_connectionState.pairId.isNotEmpty
                 ? _connectionState.pairId
@@ -88,7 +92,7 @@ class WatchBridgeService with BridgeCommands {
       : null;
   @override
   String? get sessionEpoch => _connectionState.connected
-      ? (faceCollection.epoch ?? softwareUpdate.epoch)
+      ? (watchApps.epoch ?? faceCollection.epoch ?? softwareUpdate.epoch)
       : null;
   Stream<NativeFaceCollection> get faceCollectionStream =>
       _faceCollectionController.stream;

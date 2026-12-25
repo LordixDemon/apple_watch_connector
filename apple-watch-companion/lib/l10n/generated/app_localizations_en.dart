@@ -3720,4 +3720,155 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get desktopFacesTemplatesLoadError => 'Unable to load face templates.';
+
+  @override
+  String get installedAppsTitle => 'Installed Apps';
+
+  @override
+  String get watchAppsSearchPlaceholder => 'Search Apps';
+
+  @override
+  String get watchAppsUserSection => 'Installed Apps';
+
+  @override
+  String get watchAppsBuiltInSection => 'Built-in Apple Apps';
+
+  @override
+  String get watchAppsAvailableBuiltInSection => 'Available Built-in Apps';
+
+  @override
+  String get watchAppsOfflineBanner =>
+      'Showing cached apps from your last connection. Connect Apple Watch to refresh or manage apps.';
+
+  @override
+  String get watchAppsHydratingBanner =>
+      'Syncing installed apps from Apple Watch…';
+
+  @override
+  String get watchAppsConnectToLoad =>
+      'Connect your Apple Watch to view installed apps.';
+
+  @override
+  String get watchAppsEmptyList => 'No apps were reported by Apple Watch.';
+
+  @override
+  String get watchAppsNoMatches => 'No Matching Apps';
+
+  @override
+  String get watchAppsInstallingPlaceholder => 'Installing…';
+
+  @override
+  String get watchAppsInstallButton => 'Install';
+
+  @override
+  String get watchAppsUninstallButton => 'Uninstall App';
+
+  @override
+  String watchAppsUninstallConfirmTitle(String appName) {
+    return 'Remove “$appName”?';
+  }
+
+  @override
+  String watchAppsUninstallConfirmMessage(String appName) {
+    return 'This removes “$appName” and its data from your Apple Watch.';
+  }
+
+  @override
+  String get watchAppsUninstallConfirmAction => 'Remove';
+
+  @override
+  String get watchAppsDetailInfoSection => 'App Information';
+
+  @override
+  String get watchAppsBundleIdLabel => 'Bundle ID';
+
+  @override
+  String get watchAppsVersionLabel => 'Version';
+
+  @override
+  String get watchAppsTypeLabel => 'Type';
+
+  @override
+  String get watchAppsTypeUser => 'User App';
+
+  @override
+  String get watchAppsTypeSystem => 'Built-in Apple App';
+
+  @override
+  String get watchAppsTypeUnknown => 'Unknown';
+
+  @override
+  String get watchAppsModeLabel => 'Mode';
+
+  @override
+  String get watchAppsModeWatchOnly => 'Watch Only';
+
+  @override
+  String get watchAppsModeIndependent => 'Independent';
+
+  @override
+  String get watchAppsModeDependent => 'Companion Dependent';
+
+  @override
+  String get watchAppsCompanionIdLabel => 'Companion App';
+
+  @override
+  String get watchAppsRemovabilityLabel => 'Removability';
+
+  @override
+  String get watchAppsRemovabilityAllowed => 'Allowed';
+
+  @override
+  String get watchAppsRemovabilityDisallowed => 'Restricted';
+
+  @override
+  String get watchAppsRemovabilityNotPossible => 'System Required';
+
+  @override
+  String get watchAppsRemovabilityChecking =>
+      'Waiting for Apple Watch to confirm whether this app can be removed.';
+
+  @override
+  String get watchAppsOfflineCannotModify =>
+      'Connect Apple Watch to remove or install apps.';
+
+  @override
+  String get watchAppsCannotBeRemoved =>
+      'This built-in app is required by watchOS and cannot be removed.';
+
+  @override
+  String get watchAppsRemovalDisallowed =>
+      'Removing this app is currently disallowed by Apple Watch.';
+
+  @override
+  String get watchAppsBetaTag => 'Beta';
+
+  @override
+  String get watchAppsProfileValidatedTag => 'Provisioned';
+
+  @override
+  String get watchAppsStatusQueued => 'Request sent to Apple Watch…';
+
+  @override
+  String get watchAppsStatusConfirmed => 'Confirmed by Apple Watch.';
+
+  @override
+  String get watchAppsStatusRejected =>
+      'Request was rejected. Refresh the app list and try again.';
+
+  @override
+  String get watchAppsStatusFailed =>
+      'Apple Watch could not complete the request.';
+
+  @override
+  String watchAppsStatusFailedCode(String code) {
+    return 'Apple Watch reported error $code.';
+  }
+
+  @override
+  String get watchAppsStatusUnavailable =>
+      'Apple Watch is unavailable. Check the connection and try again.';
+
+  @override
+  String get watchAppsRefreshButton => 'Refresh';
 }

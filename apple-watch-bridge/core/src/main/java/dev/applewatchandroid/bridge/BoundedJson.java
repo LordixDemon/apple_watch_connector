@@ -10,18 +10,29 @@ import java.util.Map;
 
 /** Data-only JSON decoder with explicit size, nesting, node and Unicode bounds. */
 final class BoundedJson {
+    private static final int DEFAULT_MAX_NODES = 8192;
+    private static final int HARD_MAX_NODES = 65_536;
     private final String source;
+    private final int maximumNodes;
     private int offset;
     private int nodes;
 
-    private BoundedJson(String source) { this.source = source; }
+    private BoundedJson(String source, int maximumNodes) {
+        this.source = source;
+        this.maximumNodes = maximumNodes;
+    }
 
     static Object decode(byte[] bytes, int maximumBytes) {
-        if (bytes == null || bytes.length == 0 || bytes.length > maximumBytes) throw invalid();
+        return decode(bytes, maximumBytes, DEFAULT_MAX_NODES);
+    }
+
+    static Object decode(byte[] bytes, int maximumBytes, int maximumNodes) {
+        if (bytes == null || bytes.length == 0 || maximumBytes <= 0 || bytes.length > maximumBytes
+                || maximumNodes < 1 || maximumNodes > HARD_MAX_NODES) throw invalid();
         try {
             String text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
-            BoundedJson parser = new BoundedJson(text);
+            BoundedJson parser = new BoundedJson(text, maximumNodes);
             Object result = parser.value(0);
             parser.space();
             if (parser.offset != text.length()) throw invalid();
@@ -30,7 +41,7 @@ final class BoundedJson {
     }
 
     private Object value(int depth) {
-        if (depth > 32 || ++nodes > 8192) throw invalid();
+        if (depth > 32 || ++nodes > maximumNodes) throw invalid();
         space();
         if (offset == source.length()) throw invalid();
         char next = source.charAt(offset);

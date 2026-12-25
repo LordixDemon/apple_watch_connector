@@ -180,16 +180,98 @@ final class ModernIdsAppServiceBridge {
                 }
                 if (msg.request != null && AppSyncConduitCodec.TOPIC.equals(msg.topic)) {
                     if (!runner.operationalSnapshotPublished || session.operationalPairingId == null
+                            || runner.clockFaceObservationEpoch == null
                             || !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
-                        throw new IllegalArgumentException("Counterpart catalog outside active transport");
-                    if (WeatherCompanionCatalog.COMMAND.equals(msg.request.command())) {
-                        runner.counterpartCatalog = new WeatherCompanionCatalog(UUID.fromString(session.operationalPairingId));
+                        throw new IllegalArgumentException("AppSync command outside active transport");
+                    UUID pair = UUID.fromString(session.operationalPairingId);
+                    UUID epoch = runner.clockFaceObservationEpoch;
+                    String cmd = msg.request.command();
+                    if (WatchAppCatalogCodec.isCommand(cmd)) {
+                        AppConduitCatalogSession catalog = runner.ensureAppConduitCatalog(pair, epoch);
+                        long nowMs = System.currentTimeMillis();
+                        if (WatchAppCatalogCodec.COMMAND_REFRESH.equals(cmd)) {
+                            String phoneDbUuid = runner.counterpartCatalog != null
+                                    ? runner.counterpartCatalog.databaseUuid()
+                                    : AppSyncConduitCodec.emptyCatalogDatabaseUuid(pair);
+                            long phoneDbSeq = runner.counterpartCatalog != null
+                                    ? runner.counterpartCatalog.sequenceNumber()
+                                    : 0L;
+                            AppConduitCatalogSession.RefreshPlan plan =
+                                    catalog.beginRefresh(phoneDbUuid, phoneDbSeq, msg.request.id(), nowMs);
+                            try {
+                                String msgUuid = sendAppConduitFrames(
+                                        catalog, plan.frames(), msg.request.id(), remoteCid, "APPSYNC CATALOG REFRESH TX");
+                                String trackUuid = msgUuid != null ? msgUuid : plan.coalescedMessageUuid();
+                                OPERATIONAL_REQUESTS.idsQueued(
+                                        msg.request,
+                                        AppSyncConduitCodec.TOPIC,
+                                        trackUuid,
+                                        (int) AppSyncConduitCodec.TYPE_REUNION_SYNC_RESPONSE);
+                                log("APPSYNC CATALOG REFRESH queued: frames=" + plan.frames().size()
+                                        + " coalesced=" + (plan.coalescedMessageUuid() != null)
+                                        + "; app names logged=false.");
+                            } finally {
+                                plan.destroy();
+                            }
+                        } else if (cmd.startsWith(WatchAppCatalogCodec.COMMAND_UNINSTALL_PREFIX)) {
+                            String bundleId = WatchAppCatalogCodec.parseUninstallBundleId(cmd);
+                            AppConduitCatalogSession.OutboundFrame frame =
+                                    catalog.prepareUninstall(bundleId, msg.request.id(), nowMs);
+                            try {
+                                String msgUuid = sendAppConduitFrames(
+                                        catalog, List.of(frame), msg.request.id(), remoteCid, "APPSYNC UNINSTALL TX");
+                                OPERATIONAL_REQUESTS.idsQueued(
+                                        msg.request,
+                                        AppSyncConduitCodec.TOPIC,
+                                        msgUuid,
+                                        (int) AppSyncConduitCodec.TYPE_UNINSTALL_RESPONSE);
+                                log("APPSYNC UNINSTALL queued: urgent=true; bundleId logged=false.");
+                            } finally {
+                                frame.destroy();
+                            }
+                        } else if (cmd.startsWith(WatchAppCatalogCodec.COMMAND_INSTALL_SYSTEM_PREFIX)) {
+                            String bundleId = WatchAppCatalogCodec.parseInstallSystemBundleId(cmd);
+                            AppConduitCatalogSession.OutboundFrame frame =
+                                    catalog.prepareInstallSystemApp(bundleId, msg.request.id(), nowMs);
+                            try {
+                                String msgUuid = sendAppConduitFrames(
+                                        catalog, List.of(frame), msg.request.id(), remoteCid, "APPSYNC INSTALL SYSTEM TX");
+                                OPERATIONAL_REQUESTS.idsQueued(
+                                        msg.request,
+                                        AppSyncConduitCodec.TOPIC,
+                                        msgUuid,
+                                        (int) AppSyncConduitCodec.TYPE_INSTALL_SYSTEM_APP_RESPONSE);
+                                log("APPSYNC INSTALL SYSTEM queued: urgent=true; bundleId logged=false.");
+                            } finally {
+                                frame.destroy();
+                            }
+                        } else {
+                            throw new IllegalArgumentException("Unsupported AppSync command");
+                        }
+                        continue;
+                    }
+                    if (WeatherCompanionCatalog.COMMAND.equals(cmd)) {
+                        runner.counterpartCatalog = new WeatherCompanionCatalog(pair);
                         byte[] announcement = runner.counterpartCatalog.announce();
+                        List<AppConduitCatalogSession.OutboundFrame> followUps = List.of();
                         try {
-                            runner.outputProcessor.processModernIdsOutput(runner.activeIdsBridge.sendCounterpartCatalog(announcement, null),
-                                    remoteCid, "WEATHER COUNTERPART ANNOUNCE");
+                            NormalLinkIdsSessionBridge.Output sent =
+                                    runner.activeIdsBridge.sendCounterpartCatalog(announcement, null);
+                            String reunionUuid = extractDataSentUuid(sent, AppSyncConduitCodec.TOPIC);
+                            runner.outputProcessor.processModernIdsOutput(
+                                    sent, remoteCid, "WEATHER COUNTERPART ANNOUNCE");
                             runner.flushPendingIdsFrames(remoteCid);
-                        } finally { HalTransportSession.wipe(announcement); }
+                            AppConduitCatalogSession catalog = runner.ensureAppConduitCatalog(pair, epoch);
+                            followUps = catalog.recordExternalReunionSync(reunionUuid, System.currentTimeMillis());
+                            if (!followUps.isEmpty()) {
+                                sendAppConduitFrames(catalog, followUps, null, remoteCid, "APPSYNC INITIAL CATALOG TX");
+                            }
+                        } finally {
+                            HalTransportSession.wipe(announcement);
+                            for (AppConduitCatalogSession.OutboundFrame followUp : followUps) {
+                                followUp.destroy();
+                            }
+                        }
                     } else {
                         runner.counterpartCatalog = null;
                     }
@@ -399,6 +481,73 @@ final class ModernIdsAppServiceBridge {
                 if(!retained)HalTransportSession.wipe(msg.payload);
             }
         }
+    }
+
+    static String extractDataSentUuid(NormalLinkIdsSessionBridge.Output sent, String topic) {
+        if (sent == null || topic == null) {
+            return null;
+        }
+        for (IdsModernSessionCoordinator.SessionEvent event : sent.idsEvents()) {
+            if (event.type == IdsModernSessionCoordinator.EventType.DATA_SENT
+                    && topic.equals(event.topic)
+                    && event.messageUuid != null
+                    && !event.messageUuid.isEmpty()) {
+                return event.messageUuid;
+            }
+        }
+        return null;
+    }
+
+    String sendAppConduitFrames(
+            AppConduitCatalogSession catalog,
+            List<AppConduitCatalogSession.OutboundFrame> frames,
+            UUID trackedRequestId,
+            int remoteCid,
+            String label) throws Exception {
+        String trackedMessageUuid = null;
+        boolean sentAny = false;
+        try {
+            for (int index = 0; index < frames.size(); index++) {
+                AppConduitCatalogSession.OutboundFrame frame = frames.get(index);
+                byte[] payload = frame.payload();
+                boolean registered = false;
+                try {
+                    long nowMs = System.currentTimeMillis();
+                    long expiry = frame.expectReply()
+                            ? AppSyncConduitCodec.expiryForUnixMillis(nowMs, frame.ttlSeconds())
+                            : 0L;
+                    NormalLinkIdsSessionBridge.Output sent = runner.activeIdsBridge.sendAppSyncConduit(
+                            frame.urgent(), payload, expiry, frame.expectReply(), null);
+                    String messageUuid = extractDataSentUuid(sent, AppSyncConduitCodec.TOPIC);
+                    runner.outputProcessor.processModernIdsOutput(sent, remoteCid, label);
+                    sentAny = true;
+                    if (messageUuid != null) {
+                        catalog.registerSent(frame, messageUuid, nowMs);
+                        registered = true;
+                        if (trackedRequestId != null && trackedRequestId.equals(frame.requestId())) {
+                            trackedMessageUuid = messageUuid;
+                        }
+                    } else {
+                        catalog.rollbackFailedSend(frame);
+                    }
+                } catch (Exception failure) {
+                    if (!registered) {
+                        catalog.rollbackFailedSend(frame);
+                    }
+                    for (int remaining = index + 1; remaining < frames.size(); remaining++) {
+                        catalog.rollbackFailedSend(frames.get(remaining));
+                    }
+                    throw failure;
+                } finally {
+                    HalTransportSession.wipe(payload);
+                }
+            }
+        } finally {
+            if (sentAny) {
+                runner.flushPendingIdsFrames(remoteCid);
+            }
+        }
+        return trackedMessageUuid;
     }
 
     void publishSoftwareUpdate() {

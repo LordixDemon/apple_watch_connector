@@ -3625,4 +3625,150 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get desktopFacesTemplatesLoadError => '페이스 템플릿을 불러올 수 없습니다.';
+
+  @override
+  String get installedAppsTitle => '설치된 앱';
+
+  @override
+  String get watchAppsSearchPlaceholder => '앱 검색';
+
+  @override
+  String get watchAppsUserSection => '설치된 앱';
+
+  @override
+  String get watchAppsBuiltInSection => '기본 Apple 앱';
+
+  @override
+  String get watchAppsAvailableBuiltInSection => '설치 가능한 기본 앱';
+
+  @override
+  String get watchAppsOfflineBanner =>
+      '마지막 연결 시 캐시된 앱 목록을 표시하고 있습니다. 앱을 새로 고치거나 관리하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchAppsHydratingBanner => 'Apple Watch에서 설치된 앱을 동기화하는 중…';
+
+  @override
+  String get watchAppsConnectToLoad => '설치된 앱을 보려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchAppsEmptyList => 'Apple Watch에서 보고된 앱이 없습니다.';
+
+  @override
+  String get watchAppsNoMatches => '일치하는 앱 없음';
+
+  @override
+  String get watchAppsInstallingPlaceholder => '설치 중…';
+
+  @override
+  String get watchAppsInstallButton => '설치';
+
+  @override
+  String get watchAppsUninstallButton => '앱 제거';
+
+  @override
+  String watchAppsUninstallConfirmTitle(String appName) {
+    return '“$appName”을(를) 제거하시겠습니까?';
+  }
+
+  @override
+  String watchAppsUninstallConfirmMessage(String appName) {
+    return 'Apple Watch에서 “$appName” 및 해당 데이터가 제거됩니다.';
+  }
+
+  @override
+  String get watchAppsUninstallConfirmAction => '제거';
+
+  @override
+  String get watchAppsDetailInfoSection => '앱 정보';
+
+  @override
+  String get watchAppsBundleIdLabel => '번들 ID';
+
+  @override
+  String get watchAppsVersionLabel => '버전';
+
+  @override
+  String get watchAppsTypeLabel => '유형';
+
+  @override
+  String get watchAppsTypeUser => '사용자 앱';
+
+  @override
+  String get watchAppsTypeSystem => '기본 Apple 앱';
+
+  @override
+  String get watchAppsTypeUnknown => '알 수 없음';
+
+  @override
+  String get watchAppsModeLabel => '모드';
+
+  @override
+  String get watchAppsModeWatchOnly => '워치 전용';
+
+  @override
+  String get watchAppsModeIndependent => '독립 실행';
+
+  @override
+  String get watchAppsModeDependent => '연동 앱 필요';
+
+  @override
+  String get watchAppsCompanionIdLabel => '연동 앱';
+
+  @override
+  String get watchAppsRemovabilityLabel => '제거 가능 여부';
+
+  @override
+  String get watchAppsRemovabilityAllowed => '제거 가능';
+
+  @override
+  String get watchAppsRemovabilityDisallowed => '제한됨';
+
+  @override
+  String get watchAppsRemovabilityNotPossible => '시스템 필수';
+
+  @override
+  String get watchAppsRemovabilityChecking =>
+      'Apple Watch에서 이 앱의 제거 가능 여부를 확인하는 중입니다.';
+
+  @override
+  String get watchAppsOfflineCannotModify =>
+      '앱을 제거하거나 설치하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchAppsCannotBeRemoved => '이 기본 앱은 watchOS에 필요하므로 제거할 수 없습니다.';
+
+  @override
+  String get watchAppsRemovalDisallowed =>
+      '현재 Apple Watch에서 이 앱의 제거가 허용되지 않습니다.';
+
+  @override
+  String get watchAppsBetaTag => '베타';
+
+  @override
+  String get watchAppsProfileValidatedTag => '프로파일 확인됨';
+
+  @override
+  String get watchAppsStatusQueued => 'Apple Watch로 요청을 보냈습니다…';
+
+  @override
+  String get watchAppsStatusConfirmed => 'Apple Watch에서 확인되었습니다.';
+
+  @override
+  String get watchAppsStatusRejected => '요청이 거부되었습니다. 앱 목록을 새로 고친 후 다시 시도하세요.';
+
+  @override
+  String get watchAppsStatusFailed => 'Apple Watch에서 요청을 완료할 수 없었습니다.';
+
+  @override
+  String watchAppsStatusFailedCode(String code) {
+    return 'Apple Watch에서 오류 $code을(를) 보고했습니다.';
+  }
+
+  @override
+  String get watchAppsStatusUnavailable =>
+      'Apple Watch를 사용할 수 없습니다. 연결을 확인한 후 다시 시도하세요.';
+
+  @override
+  String get watchAppsRefreshButton => '새로 고침';
 }

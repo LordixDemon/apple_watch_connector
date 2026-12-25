@@ -6,6 +6,7 @@ import '../models/native_monogram_preferences.dart';
 import '../models/native_monogram_mirror.dart';
 import '../models/native_pigment_mirror.dart';
 import '../models/phone_find_state.dart';
+import '../models/watch_app_catalog.dart';
 import '../models/watch_device.dart';
 import '../models/watch_features.dart';
 import '../models/watch_telemetry.dart';
@@ -153,6 +154,7 @@ final class BridgeObservation {
   final WatchFeatures features;
   final bool hasPair;
   final WatchSysdiagnoseInventory sysdiagnose;
+  final WatchAppsMetadata watchApps;
 
   int? get sysdiagnoseObservedAt => sysdiagnose.observedAt;
   int? get sysdiagnoseEntryCount => sysdiagnose.entryCount;
@@ -177,6 +179,7 @@ final class BridgeObservation {
     this.features = const WatchFeatures.unknown(),
     this.hasPair = false,
     this.sysdiagnose = const WatchSysdiagnoseInventory(),
+    this.watchApps = const WatchAppsMetadata(),
   ]);
 
   factory BridgeObservation.decode(
@@ -270,6 +273,7 @@ final class BridgeObservation {
       ),
       hasPair,
       WatchSysdiagnoseInventory.fromBridge(data),
+      WatchAppsMetadata.fromBridge(data),
     );
   }
 }

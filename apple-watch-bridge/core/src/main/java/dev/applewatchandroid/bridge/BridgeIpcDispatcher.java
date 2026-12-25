@@ -245,12 +245,21 @@ public final class BridgeIpcDispatcher {
             new BatteryObservation(null, null, 0));
     private volatile WatchHardwareProperties.Properties watchDeviceProperties;
     private volatile SysdiagnoseArchiveInventory.Snapshot sysdiagnoseInventory;
+    private volatile WatchAppCatalogCodec.Snapshot watchApps;
     interface OnWatchDevicePropertiesListener { void onWatchDevicePropertiesChanged(); }
     interface OnSysdiagnoseInventoryListener { void onSysdiagnoseInventoryChanged(); }
+    interface OnWatchAppsListener { void onWatchAppsChanged(); }
     private final CopyOnWriteArrayList<OnWatchDevicePropertiesListener> watchDevicePropertiesListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnSysdiagnoseInventoryListener> sysdiagnoseInventoryListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<OnWatchAppsListener> watchAppsListeners = new CopyOnWriteArrayList<>();
     WatchHardwareProperties.Properties watchDeviceProperties() { return isConnected ? watchDeviceProperties : null; }
     SysdiagnoseArchiveInventory.Snapshot sysdiagnoseInventory() { return isConnected ? sysdiagnoseInventory : null; }
+    WatchAppCatalogCodec.Snapshot watchApps(UUID pair, UUID epoch) {
+        var value = watchApps;
+        return isConnected && pair != null && epoch != null && value != null
+                && value.pair().equals(pair) && value.epoch().equals(epoch)
+                ? value : null;
+    }
     void addWatchDevicePropertiesListener(OnWatchDevicePropertiesListener listener) {
         if (listener != null) watchDevicePropertiesListeners.addIfAbsent(listener);
     }
@@ -262,6 +271,35 @@ public final class BridgeIpcDispatcher {
     }
     void removeSysdiagnoseInventoryListener(OnSysdiagnoseInventoryListener listener) {
         sysdiagnoseInventoryListeners.remove(listener);
+    }
+    void addWatchAppsListener(OnWatchAppsListener listener) {
+        if (listener != null) watchAppsListeners.addIfAbsent(listener);
+    }
+    void removeWatchAppsListener(OnWatchAppsListener listener) {
+        watchAppsListeners.remove(listener);
+    }
+    void observeWatchApps(WatchAppCatalogCodec.Snapshot snapshot) {
+        if (!isConnected || snapshot == null) return;
+        var previous = watchApps;
+        if (previous != null
+                && previous.pair().equals(snapshot.pair())
+                && previous.epoch().equals(snapshot.epoch())
+                && snapshot.revision() < previous.revision()) {
+            return;
+        }
+        watchApps = snapshot;
+        for (var listener : watchAppsListeners) {
+            try { listener.onWatchAppsChanged(); } catch (RuntimeException ignored) { }
+        }
+    }
+    void clearWatchApps() {
+        boolean changed = watchApps != null;
+        watchApps = null;
+        if (changed) {
+            for (var listener : watchAppsListeners) {
+                try { listener.onWatchAppsChanged(); } catch (RuntimeException ignored) { }
+            }
+        }
     }
     void observeWatchDeviceProperties(WatchHardwareProperties.Properties next) {
         if (!isConnected || next == null || next.isEmpty()) return;
@@ -579,7 +617,7 @@ public final class BridgeIpcDispatcher {
     public void updateConnectionState(boolean connected, String deviceName) {
         if (!connected) deviceObservation = new DeviceObservation(null, new BatteryObservation(null, null, 0));
         if (!connected) { clockFaces = null; currentFaceId = null; }
-        if (!connected) { watchDeviceProperties = null; sysdiagnoseInventory = null; }
+        if (!connected) { watchDeviceProperties = null; sysdiagnoseInventory = null; watchApps = null; }
         this.isConnected = connected;
         if (!connected) watchSettings.clear();
         if (!connected) { pigments.clear(); pigmentMirror = null; }

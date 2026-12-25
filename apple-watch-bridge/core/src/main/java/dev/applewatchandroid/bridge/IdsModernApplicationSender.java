@@ -526,7 +526,15 @@ final class IdsModernApplicationSender {
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
             throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
         }
-        IdsApplicationRoute route = IdsApplicationRoute.forTopic(topic);
+        return sendApplicationDictionaryWithExpiry(
+                IdsApplicationRoute.forTopic(topic), payload, expirySeconds);
+    }
+
+    private IdsModernSessionCoordinator.Output sendApplicationDictionaryWithExpiry(
+            IdsApplicationRoute route, byte[] payload, long expirySeconds) {
+        coord.requireUsable();
+        coord.requireControlReady();
+        String topic = route.topic;
         IdsModernSessionCoordinator.DataState state = coord.requireJoinedDataState(route.serviceConnectorName.encode());
         IdsModernSessionCoordinator.MessageMetadata metadata =
                 coord.applicationMessages.nextRequestExpectingPeerResponseWithExpiry(expirySeconds);
@@ -550,6 +558,32 @@ final class IdsModernApplicationSender {
             output.close();
             throw coord.fail(failure);
         } finally { IdsModernSessionCoordinator.wipe(frame); envelope.destroy(); }
+    }
+
+    IdsModernSessionCoordinator.Output sendAppSyncConduit(
+            boolean urgent,
+            byte[] payload,
+            long absoluteExpirySeconds,
+            boolean expectReply,
+            String responseTo) {
+        if (payload == null || payload.length == 0) {
+            throw new IllegalArgumentException("AppSync payload is absent");
+        }
+        IdsApplicationRoute defaultRoute = IdsApplicationRoute.counterpartCatalog();
+        IdsApplicationRoute urgentRoute = IdsApplicationRoute.forTopic(AppSyncConduitCodec.TOPIC);
+        IdsApplicationRoute route = urgent
+                ? urgentRoute
+                : (coord.directMessagingSupported
+                        || coord.hasJoinedDataState(defaultRoute.serviceConnectorName.encode()))
+                        ? defaultRoute
+                        : urgentRoute;
+        if (responseTo != null) {
+            return sendApplicationResponse(route, payload, responseTo, IdsSocketPairCodec.COMMAND_DICTIONARY);
+        }
+        if (expectReply) {
+            return sendApplicationDictionaryWithExpiry(route, payload, absoluteExpirySeconds);
+        }
+        return sendApplicationData(route, payload, IdsSocketPairCodec.COMMAND_DICTIONARY, false, null);
     }
 
     IdsModernSessionCoordinator.Output sendApplicationData(String topic, byte[] payload, int command) {

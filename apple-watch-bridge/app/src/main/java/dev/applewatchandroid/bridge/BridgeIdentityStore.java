@@ -122,6 +122,10 @@ final class BridgeIdentityStore {
         NotificationMirrorStore.purgeAll(context);
         new NotificationRelaySettings(context).clearWatchNotificationSettings();
         WatchSettingsStore.clearAll(context);
+        File filesDir = context.getFilesDir();
+        if (filesDir != null) {
+            WatchAppCatalogStore.clearAll(filesDir.toPath());
+        }
         HealthObservationDatabase.clearMemoryCacheAndKeys();
         if (!removed) return false;
         AndroidWatchUnlockAgent.enabled(context, false);
@@ -522,6 +526,10 @@ final class BridgeIdentityStore {
     static void clearWatchSettingsForNewGeneration(Context context) {
         new NotificationRelaySettings(context).clearWatchNotificationSettings();
         WatchSettingsStore.clearAll(context);
+        File filesDir = context.getFilesDir();
+        if (filesDir != null) {
+            WatchAppCatalogStore.clearAll(filesDir.toPath());
+        }
     }
 
     private static boolean sameGeneration(

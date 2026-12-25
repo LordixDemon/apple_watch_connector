@@ -269,6 +269,63 @@ public final class LinuxProtocolOutputTest {
             assertNotContains(faceJournal, "com.apple.large", "Large face bundle leaked to protocol.log");
             assertNotContains(faceJournal, "!!!BAD_FACE!!!", "Malformed face line leaked to protocol.log");
             assertNotContains(faceJournal, "AAAA", "Large face config bytes leaked to protocol.log");
+
+            // Verify BRIDGE_APPS_V1: -> DESKTOP_APPS_V1: projection, UTF-8 preservation on non-UTF-8 PrintStream,
+            // non-leak to protocol.log, and malformed/C1-control drop.
+            ByteArrayOutputStream appsOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(appsOut, true, nonUtf8));
+            WatchAppCatalogCodec.Snapshot appsSnapshot = new WatchAppCatalogCodec.Snapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    3L,
+                    1_750_000_002_000L,
+                    true,
+                    true,
+                    true,
+                    true,
+                    java.util.List.of(new WatchAppCatalogCodec.AppEntry(
+                            "com.example.privatewatchapp",
+                            "Private Watch App Таймер 時計",
+                            java.util.Map.of("en", "Private Watch App Name", "ru", "Таймер"),
+                            "1.2",
+                            "12",
+                            AppSyncConduitCodec.APP_TYPE_USER,
+                            AppSyncConduitCodec.APP_MODE_INDEPENDENT,
+                            null,
+                            AppSyncConduitCodec.REMOVABILITY_POSSIBLE_AND_ALLOWED,
+                            true,
+                            false,
+                            false,
+                            false)),
+                    java.util.List.of(),
+                    null);
+            String appsJson = WatchAppCatalogCodec.encodeJson(appsSnapshot);
+            String appsLine = WatchAppCatalogCodec.BRIDGE_PREFIX + appsJson;
+            String c1BadAppsLine = WatchAppCatalogCodec.BRIDGE_PREFIX
+                    + appsJson.replace("Private Watch App Name", "Bad\\u0085C1Name");
+            try (var output = new LinuxProtocolOutput(root.resolve("apps-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(appsLine);
+                System.out.println(c1BadAppsLine);
+                System.out.println(WatchAppCatalogCodec.BRIDGE_PREFIX + "{\"bad\":true,\"secret\":\"LEAK_TEST\"}");
+            }
+            String appsVisible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(appsOut.toByteArray()))
+                    .toString();
+            String appsJournal = Files.readString(root.resolve("apps-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(appsVisible.contains(WatchAppCatalogCodec.DESKTOP_PREFIX)
+                    && appsVisible.contains("com.example.privatewatchapp")
+                    && appsVisible.contains("Private Watch App Таймер 時計"),
+                    "Missing projected UTF-8 DESKTOP_APPS_V1 JSON: " + appsVisible);
+            assertNotContains(appsVisible, "Bad\u0085C1Name", "C1 control Watch apps payload leaked to stdout");
+            assertNotContains(appsVisible, WatchAppCatalogCodec.BRIDGE_PREFIX, "Raw BRIDGE_APPS_V1 leaked to stdout");
+            assertNotContains(appsVisible, "LEAK_TEST", "Malformed BRIDGE_APPS_V1 leaked to stdout");
+            assertNotContains(appsJournal, WatchAppCatalogCodec.BRIDGE_PREFIX, "BRIDGE_APPS_V1 leaked to protocol.log");
+            assertNotContains(appsJournal, "com.example.privatewatchapp", "Watch app bundleId leaked to protocol.log");
+            assertNotContains(appsJournal, "Private Watch App", "Watch app name leaked to protocol.log");
+            assertNotContains(appsJournal, "LEAK_TEST", "Malformed Watch apps payload leaked to protocol.log");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

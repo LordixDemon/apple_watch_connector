@@ -16,6 +16,7 @@ import 'display_brightness_screen.dart';
 import 'general_settings_screen.dart';
 import 'gestures_screen.dart';
 import 'health_activity_screen.dart';
+import 'installed_apps_screen.dart';
 import 'notifications_screen.dart';
 import 'desktop_faces_screen.dart';
 import 'orientation_screen.dart';
@@ -44,13 +45,14 @@ class MyWatchSettingsGroups extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Group 1: Watch interactive surfaces (Notifications, Health, Clock, App View)
+        // Group 1: Watch interactive surfaces (Notifications, Health, Clock, App View, Installed Apps)
         if (connection.features.notifications ||
             connection.features.watchNotifications ||
             (connection.features.supports('faceSelection') &&
                 !connection.features.nativeFaces) ||
             connection.features.health ||
             connection.features.phoneServices ||
+            connection.features.appManagement ||
             connection.features.watchSettings ||
             defaultTargetPlatform == TargetPlatform.android)
           IosListSection(
@@ -112,6 +114,16 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.systemBlue,
                   title: s.appViewTitle,
                   onTap: () => onPushScreen(const AppViewScreen()),
+                ),
+              if (connection.features.appManagement)
+                IosListTile(
+                  icon: CupertinoIcons.square_stack_3d_up_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.installedAppsTitle,
+                  trailingText: connection.watchApps.installedCount > 0
+                      ? '${connection.watchApps.installedCount}'
+                      : null,
+                  onTap: () => onPushScreen(const InstalledAppsScreen()),
                 ),
             ],
           ),
@@ -316,6 +328,18 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           icon: CupertinoIcons.circle_grid_hex_fill,
           color: IosColors.systemBlue,
           onTap: () => onPushScreen(const AppViewScreen()),
+        ),
+      if (connection.features.appManagement)
+        (
+          title: s.installedAppsTitle,
+          keywords:
+              'installed apps applications uninstall remove reinstall built-in system app '
+              'установленные приложения удалить переустановить встроенные программы '
+              '설치된 앱 제거 삭제 재설치 기본 앱 '
+              '已安装的 App 应用 卸载 移除 重新安装 内置应用',
+          icon: CupertinoIcons.square_stack_3d_up_fill,
+          color: IosColors.systemBlue,
+          onTap: () => onPushScreen(const InstalledAppsScreen()),
         ),
       if (connection.features.watchSettings ||
           connection.features.telemetry ||

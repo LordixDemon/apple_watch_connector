@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'bluetooth_adapter.dart';
 import 'pairing_strategy.dart';
+import 'watch_app_catalog.dart';
 import 'watch_features.dart';
 import 'watch_model_catalog.dart';
 
@@ -118,6 +119,7 @@ final class DiscoveredWatch {
 /// Public native snapshot. No PIN, account credentials or pairing keys are retained.
 final class WatchConnectionState {
   final WatchFeatures features;
+  final WatchAppsMetadata watchApps;
   final bool bridgeAvailable,
       identityKnown,
       hasPair,
@@ -157,6 +159,7 @@ final class WatchConnectionState {
 
   const WatchConnectionState({
     this.features = const WatchFeatures.unknown(),
+    this.watchApps = const WatchAppsMetadata(),
     this.bridgeAvailable = false,
     this.identityKnown = false,
     this.hasPair = false,
@@ -229,6 +232,7 @@ final class WatchConnectionState {
     features: WatchFeatures.fromMap(
       data['features'] is Map ? data['features'] as Map : null,
     ),
+    watchApps: WatchAppsMetadata.fromBridge(data),
     bridgeAvailable: data['bridgeAvailable'] == true,
     identityKnown: data['identityKnown'] == true,
     hasPair: data['hasPair'] == true,
@@ -386,6 +390,7 @@ final class WatchConnectionState {
   bool sameUiState(WatchConnectionState other) =>
       identical(this, other) ||
       features == other.features &&
+          watchApps == other.watchApps &&
           bridgeAvailable == other.bridgeAvailable &&
           identityKnown == other.identityKnown &&
           hasPair == other.hasPair &&

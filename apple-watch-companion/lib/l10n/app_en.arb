@@ -2834,5 +2834,71 @@
   "desktopFacesTapToSelect": "Tap a face to make it current. The checkmark follows the watch.",
   "desktopFacesRefresh": "Refresh faces",
   "desktopFacesAddMakesCurrent": "Adding a face makes it current on your watch.",
-  "desktopFacesTemplatesLoadError": "Unable to load face templates."
+  "desktopFacesTemplatesLoadError": "Unable to load face templates.",
+  "installedAppsTitle": "Installed Apps",
+  "watchAppsSearchPlaceholder": "Search Apps",
+  "watchAppsUserSection": "Installed Apps",
+  "watchAppsBuiltInSection": "Built-in Apple Apps",
+  "watchAppsAvailableBuiltInSection": "Available Built-in Apps",
+  "watchAppsOfflineBanner": "Showing cached apps from your last connection. Connect Apple Watch to refresh or manage apps.",
+  "watchAppsHydratingBanner": "Syncing installed apps from Apple Watch…",
+  "watchAppsConnectToLoad": "Connect your Apple Watch to view installed apps.",
+  "watchAppsEmptyList": "No apps were reported by Apple Watch.",
+  "watchAppsNoMatches": "No Matching Apps",
+  "watchAppsInstallingPlaceholder": "Installing…",
+  "watchAppsInstallButton": "Install",
+  "watchAppsUninstallButton": "Uninstall App",
+  "watchAppsUninstallConfirmTitle": "Remove “{appName}”?",
+  "@watchAppsUninstallConfirmTitle": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "watchAppsUninstallConfirmMessage": "This removes “{appName}” and its data from your Apple Watch.",
+  "@watchAppsUninstallConfirmMessage": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "watchAppsUninstallConfirmAction": "Remove",
+  "watchAppsDetailInfoSection": "App Information",
+  "watchAppsBundleIdLabel": "Bundle ID",
+  "watchAppsVersionLabel": "Version",
+  "watchAppsTypeLabel": "Type",
+  "watchAppsTypeUser": "User App",
+  "watchAppsTypeSystem": "Built-in Apple App",
+  "watchAppsTypeUnknown": "Unknown",
+  "watchAppsModeLabel": "Mode",
+  "watchAppsModeWatchOnly": "Watch Only",
+  "watchAppsModeIndependent": "Independent",
+  "watchAppsModeDependent": "Companion Dependent",
+  "watchAppsCompanionIdLabel": "Companion App",
+  "watchAppsRemovabilityLabel": "Removability",
+  "watchAppsRemovabilityAllowed": "Allowed",
+  "watchAppsRemovabilityDisallowed": "Restricted",
+  "watchAppsRemovabilityNotPossible": "System Required",
+  "watchAppsRemovabilityChecking": "Waiting for Apple Watch to confirm whether this app can be removed.",
+  "watchAppsOfflineCannotModify": "Connect Apple Watch to remove or install apps.",
+  "watchAppsCannotBeRemoved": "This built-in app is required by watchOS and cannot be removed.",
+  "watchAppsRemovalDisallowed": "Removing this app is currently disallowed by Apple Watch.",
+  "watchAppsBetaTag": "Beta",
+  "watchAppsProfileValidatedTag": "Provisioned",
+  "watchAppsStatusQueued": "Request sent to Apple Watch…",
+  "watchAppsStatusConfirmed": "Confirmed by Apple Watch.",
+  "watchAppsStatusRejected": "Request was rejected. Refresh the app list and try again.",
+  "watchAppsStatusFailed": "Apple Watch could not complete the request.",
+  "watchAppsStatusFailedCode": "Apple Watch reported error {code}.",
+  "@watchAppsStatusFailedCode": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "watchAppsStatusUnavailable": "Apple Watch is unavailable. Check the connection and try again.",
+  "watchAppsRefreshButton": "Refresh"
 }

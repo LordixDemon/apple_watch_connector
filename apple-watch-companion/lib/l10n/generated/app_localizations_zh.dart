@@ -3553,4 +3553,146 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get desktopFacesTemplatesLoadError => '无法加载表盘模板。';
+
+  @override
+  String get installedAppsTitle => '已安装的 App';
+
+  @override
+  String get watchAppsSearchPlaceholder => '搜索 App';
+
+  @override
+  String get watchAppsUserSection => '已安装的 App';
+
+  @override
+  String get watchAppsBuiltInSection => '内置 Apple App';
+
+  @override
+  String get watchAppsAvailableBuiltInSection => '可安装的内置 App';
+
+  @override
+  String get watchAppsOfflineBanner =>
+      '当前显示上次连接缓存的 App 列表。连接 Apple Watch 以刷新或管理 App。';
+
+  @override
+  String get watchAppsHydratingBanner => '正在从 Apple Watch 同步已安装的 App…';
+
+  @override
+  String get watchAppsConnectToLoad => '连接 Apple Watch 以查看已安装的 App。';
+
+  @override
+  String get watchAppsEmptyList => 'Apple Watch 未报告任何 App。';
+
+  @override
+  String get watchAppsNoMatches => '没有匹配的 App';
+
+  @override
+  String get watchAppsInstallingPlaceholder => '正在安装…';
+
+  @override
+  String get watchAppsInstallButton => '安装';
+
+  @override
+  String get watchAppsUninstallButton => '卸载 App';
+
+  @override
+  String watchAppsUninstallConfirmTitle(String appName) {
+    return '移除“$appName”？';
+  }
+
+  @override
+  String watchAppsUninstallConfirmMessage(String appName) {
+    return '这将从 Apple Watch 上移除“$appName”及其数据。';
+  }
+
+  @override
+  String get watchAppsUninstallConfirmAction => '移除';
+
+  @override
+  String get watchAppsDetailInfoSection => 'App 信息';
+
+  @override
+  String get watchAppsBundleIdLabel => '包标识符';
+
+  @override
+  String get watchAppsVersionLabel => '版本';
+
+  @override
+  String get watchAppsTypeLabel => '类型';
+
+  @override
+  String get watchAppsTypeUser => '用户 App';
+
+  @override
+  String get watchAppsTypeSystem => '内置 Apple App';
+
+  @override
+  String get watchAppsTypeUnknown => '未知';
+
+  @override
+  String get watchAppsModeLabel => '模式';
+
+  @override
+  String get watchAppsModeWatchOnly => '仅限手表';
+
+  @override
+  String get watchAppsModeIndependent => '独立 App';
+
+  @override
+  String get watchAppsModeDependent => '依赖配套 App';
+
+  @override
+  String get watchAppsCompanionIdLabel => '配套 App';
+
+  @override
+  String get watchAppsRemovabilityLabel => '可移除性';
+
+  @override
+  String get watchAppsRemovabilityAllowed => '允许移除';
+
+  @override
+  String get watchAppsRemovabilityDisallowed => '已受限';
+
+  @override
+  String get watchAppsRemovabilityNotPossible => '系统必需';
+
+  @override
+  String get watchAppsRemovabilityChecking => '正在等待 Apple Watch 确认是否可移除此 App。';
+
+  @override
+  String get watchAppsOfflineCannotModify => '连接 Apple Watch 后即可移除或安装 App。';
+
+  @override
+  String get watchAppsCannotBeRemoved => '此内置 App 为 watchOS 所需，无法移除。';
+
+  @override
+  String get watchAppsRemovalDisallowed => 'Apple Watch 当前不允许移除此 App。';
+
+  @override
+  String get watchAppsBetaTag => '测试版';
+
+  @override
+  String get watchAppsProfileValidatedTag => '已验证描述文件';
+
+  @override
+  String get watchAppsStatusQueued => '请求已发送至 Apple Watch…';
+
+  @override
+  String get watchAppsStatusConfirmed => 'Apple Watch 已确认。';
+
+  @override
+  String get watchAppsStatusRejected => '请求已被拒绝。请刷新 App 列表后重试。';
+
+  @override
+  String get watchAppsStatusFailed => 'Apple Watch 无法完成该请求。';
+
+  @override
+  String watchAppsStatusFailedCode(String code) {
+    return 'Apple Watch 报告错误 $code。';
+  }
+
+  @override
+  String get watchAppsStatusUnavailable => 'Apple Watch 不可用。请检查连接后重试。';
+
+  @override
+  String get watchAppsRefreshButton => '刷新';
 }

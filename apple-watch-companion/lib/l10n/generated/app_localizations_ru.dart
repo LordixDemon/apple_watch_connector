@@ -3726,4 +3726,156 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get desktopFacesTemplatesLoadError =>
       'Не удалось загрузить шаблоны циферблатов.';
+
+  @override
+  String get installedAppsTitle => 'Установленные приложения';
+
+  @override
+  String get watchAppsSearchPlaceholder => 'Поиск приложений';
+
+  @override
+  String get watchAppsUserSection => 'Установленные приложения';
+
+  @override
+  String get watchAppsBuiltInSection => 'Встроенные приложения Apple';
+
+  @override
+  String get watchAppsAvailableBuiltInSection =>
+      'Доступные встроенные приложения';
+
+  @override
+  String get watchAppsOfflineBanner =>
+      'Показан кэшированный список с последнего подключения. Подключите Apple Watch для обновления и управления приложениями.';
+
+  @override
+  String get watchAppsHydratingBanner =>
+      'Синхронизация списка приложений с Apple Watch…';
+
+  @override
+  String get watchAppsConnectToLoad =>
+      'Подключите Apple Watch, чтобы посмотреть установленные приложения.';
+
+  @override
+  String get watchAppsEmptyList => 'Apple Watch не передали список приложений.';
+
+  @override
+  String get watchAppsNoMatches => 'Приложения не найдены';
+
+  @override
+  String get watchAppsInstallingPlaceholder => 'Установка…';
+
+  @override
+  String get watchAppsInstallButton => 'Установить';
+
+  @override
+  String get watchAppsUninstallButton => 'Удалить приложение';
+
+  @override
+  String watchAppsUninstallConfirmTitle(String appName) {
+    return 'Удалить «$appName»?';
+  }
+
+  @override
+  String watchAppsUninstallConfirmMessage(String appName) {
+    return 'Приложение «$appName» и его данные будут удалены с Apple Watch.';
+  }
+
+  @override
+  String get watchAppsUninstallConfirmAction => 'Удалить';
+
+  @override
+  String get watchAppsDetailInfoSection => 'Сведения о приложении';
+
+  @override
+  String get watchAppsBundleIdLabel => 'Идентификатор';
+
+  @override
+  String get watchAppsVersionLabel => 'Версия';
+
+  @override
+  String get watchAppsTypeLabel => 'Тип';
+
+  @override
+  String get watchAppsTypeUser => 'Пользовательское';
+
+  @override
+  String get watchAppsTypeSystem => 'Встроенное Apple';
+
+  @override
+  String get watchAppsTypeUnknown => 'Неизвестно';
+
+  @override
+  String get watchAppsModeLabel => 'Режим';
+
+  @override
+  String get watchAppsModeWatchOnly => 'Только для часов';
+
+  @override
+  String get watchAppsModeIndependent => 'Независимое';
+
+  @override
+  String get watchAppsModeDependent => 'Зависит от компаньона';
+
+  @override
+  String get watchAppsCompanionIdLabel => 'Приложение-компаньон';
+
+  @override
+  String get watchAppsRemovabilityLabel => 'Удаление';
+
+  @override
+  String get watchAppsRemovabilityAllowed => 'Разрешено';
+
+  @override
+  String get watchAppsRemovabilityDisallowed => 'Ограничено';
+
+  @override
+  String get watchAppsRemovabilityNotPossible => 'Системное';
+
+  @override
+  String get watchAppsRemovabilityChecking =>
+      'Ожидание подтверждения от Apple Watch о возможности удаления этого приложения.';
+
+  @override
+  String get watchAppsOfflineCannotModify =>
+      'Подключите Apple Watch, чтобы удалять или устанавливать приложения.';
+
+  @override
+  String get watchAppsCannotBeRemoved =>
+      'Это встроенное приложение необходимо для работы watchOS и не может быть удалено.';
+
+  @override
+  String get watchAppsRemovalDisallowed =>
+      'Удаление этого приложения сейчас запрещено на Apple Watch.';
+
+  @override
+  String get watchAppsBetaTag => 'Бета';
+
+  @override
+  String get watchAppsProfileValidatedTag => 'Профиль подтверждён';
+
+  @override
+  String get watchAppsStatusQueued => 'Запрос отправлен на Apple Watch…';
+
+  @override
+  String get watchAppsStatusConfirmed => 'Подтверждено Apple Watch.';
+
+  @override
+  String get watchAppsStatusRejected =>
+      'Запрос отклонён. Обновите список приложений и попробуйте снова.';
+
+  @override
+  String get watchAppsStatusFailed =>
+      'Apple Watch не удалось выполнить запрос.';
+
+  @override
+  String watchAppsStatusFailedCode(String code) {
+    return 'Apple Watch сообщили об ошибке $code.';
+  }
+
+  @override
+  String get watchAppsStatusUnavailable =>
+      'Apple Watch недоступны. Проверьте подключение и попробуйте снова.';
+
+  @override
+  String get watchAppsRefreshButton => 'Обновить';
 }

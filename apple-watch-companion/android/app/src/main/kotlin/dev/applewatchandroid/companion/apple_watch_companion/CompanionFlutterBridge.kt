@@ -22,6 +22,7 @@ internal object CompanionBridgeContract {
         "getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled", "setSmsReceivingNumber", "syncSms",
         "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction", "clockAlarmAction",
         "querySoftwareUpdate", "checkSoftwareUpdate", "acceptSoftwareUpdateTerms", "readSoftwareUpdateTerms", "downloadSoftwareUpdate", "installSoftwareUpdate",
+        "getWatchApps", "refreshWatchApps", "uninstallWatchApp", "installSystemWatchApp",
         "rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose",
         "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
         "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",
@@ -31,7 +32,7 @@ internal object CompanionBridgeContract {
         "faceId", "sourceFaceId", "title", "message", "sectionId", "sectionDisplayName",
         "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256",
         "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid",
-        "password", "security", "number", "timerId", "alarmId", "label",
+        "password", "security", "number", "timerId", "alarmId", "label", "bundleId",
     )
 
     val booleanArgKeys: List<String> = listOf("clear", "enabled", "soundEnabled", "hidden")

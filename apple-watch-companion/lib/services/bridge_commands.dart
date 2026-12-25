@@ -9,6 +9,7 @@ import '../models/native_pigment_mirror.dart';
 import '../models/native_watch_settings.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
+import '../models/watch_app_catalog.dart';
 import 'native_monogram_text_rules.dart';
 
 /// Commands return delivery receipts; only observations establish Watch state.
@@ -45,10 +46,19 @@ mixin BridgeCommands {
   NativeFaceCollection get faceCollection;
   NativePigmentMirror? get pigmentMirror;
   NativeMonogramMirror? get monogramMirror;
+  WatchAppsMetadata get watchApps => const WatchAppsMetadata();
   String? nativeFaceRequestId;
 
-  String? get sessionPairId => faceCollection.pair ?? softwareUpdate.pair;
-  String? get sessionEpoch => faceCollection.epoch ?? softwareUpdate.epoch;
+  String? get sessionPairId =>
+      faceCollection.pair ?? softwareUpdate.pair ?? watchApps.pair;
+  String? get sessionEpoch =>
+      faceCollection.epoch ?? softwareUpdate.epoch ?? watchApps.epoch;
+
+  bool _sameActiveWatchAppsSession(String pair, String epoch) {
+    final currentPair = watchApps.pair ?? sessionPairId;
+    final currentEpoch = watchApps.epoch ?? sessionEpoch;
+    return currentPair == pair && currentEpoch == epoch;
+  }
 
   Future<dynamic> invokeBridgeMethod(
     String method, [
@@ -546,6 +556,80 @@ mixin BridgeCommands {
   /// Requests an ordinary non-destructive Apple Watch restart.
   Future<String> rebootWatch() =>
       _invokeReceiptStatus('rebootWatch', _sessionArgs());
+
+  /// Loads the on-demand live or offline cached Watch app catalog.
+  Future<WatchAppCatalog?> getWatchApps() async {
+    try {
+      final response = await invokeBridgeMethod('getWatchApps');
+      return WatchAppCatalog.fromBridgeResponse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Requests an on-demand AppConduit reunion/appInfo/removability refresh.
+  Future<({String status, String? requestId})> refreshWatchApps({
+    String? pairId,
+    String? epoch,
+  }) {
+    final pair = pairId ?? watchApps.pair ?? sessionPairId;
+    final ep = epoch ?? watchApps.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'refreshWatchApps',
+      {'pairId': pair, 'epoch': ep},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchAppsSession(pair, ep),
+    );
+  }
+
+  /// Requests uninstalling a Watch app (`T=3`), gated by live removability.
+  Future<({String status, String? requestId})> uninstallWatchApp(
+    String bundleId, {
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!WatchAppCatalog.isValidBundleId(bundleId)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final pair = pairId ?? watchApps.pair ?? sessionPairId;
+    final ep = epoch ?? watchApps.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'uninstallWatchApp',
+      {'pairId': pair, 'epoch': ep, 'bundleId': bundleId},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchAppsSession(pair, ep),
+    );
+  }
+
+  /// Requests reinstalling an available built-in Apple Watch system app (`T=21`).
+  Future<({String status, String? requestId})> installSystemWatchApp(
+    String bundleId, {
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!WatchAppCatalog.isValidBundleId(bundleId)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final pair = pairId ?? watchApps.pair ?? sessionPairId;
+    final ep = epoch ?? watchApps.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'installSystemWatchApp',
+      {'pairId': pair, 'epoch': ep, 'bundleId': bundleId},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchAppsSession(pair, ep),
+    );
+  }
 
   /// Requests the Watch's current sysdiagnose archive inventory.
   Future<String> listWatchSysdiagnose() =>

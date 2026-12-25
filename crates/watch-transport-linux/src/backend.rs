@@ -1,6 +1,6 @@
 //! Linux command facade and ownership of the portable protocol worker.
 use crate::{
-    state::{State, token},
+    state::{State, WATCH_APPS_MAX_JSON_BYTES, parse_watch_apps_json, token, valid_bundle_id},
     watch_settings::find_spec,
 };
 use serde_json::{Value, json};
@@ -234,8 +234,10 @@ impl LinuxBackend {
             state.clear_sysdiagnose_inventory();
             state.clear_notification_state();
             state.clear_face_list();
+            state.clear_watch_apps();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
+            state.pending_initial_apps_epoch = None;
             state.adapter = "UNKNOWN".into();
             if state.phase == "DISCONNECTING" {
                 state.phase = "IDLE".into();
@@ -313,6 +315,7 @@ impl LinuxBackend {
         let mut state = self.state.lock().unwrap();
         let epoch = state.epoch + 1;
         let next_face_list_seq = state.face_list_seq.wrapping_add(1);
+        let next_watch_apps_seq = state.watch_apps_seq.wrapping_add(1);
         let prev_pair_id = state.pair_id.clone();
         let preserved_settings = if resume && prev_pair_id.is_some() {
             state.watch_settings.clone()
@@ -323,6 +326,7 @@ impl LinuxBackend {
             epoch,
             phase: if resume { "CONNECTING" } else { "DISCOVERING" }.into(),
             face_list_seq: next_face_list_seq,
+            watch_apps_seq: next_watch_apps_seq,
             watch_settings: preserved_settings,
             ..State::default()
         };
@@ -376,7 +380,10 @@ impl LinuxBackend {
                 self.input = child.stdin.take();
                 let output = child.stdout.take().expect("piped stdout");
                 let state = Arc::clone(&self.state);
-                std::thread::spawn(move || crate::worker::read_events(output, state, epoch));
+                let state_dir = self.state_dir.clone();
+                std::thread::spawn(move || {
+                    crate::worker::read_events(output, state, epoch, state_dir)
+                });
                 self.child = Some(child);
                 json!({"status":"QUEUED"})
             }
@@ -430,9 +437,30 @@ impl LinuxBackend {
         };
         let _ = self.send(&format!("DESKTOP_COMMAND_V1:{epoch}:REQUEST_DEVICE_ABOUT"));
     }
+    fn maybe_request_initial_apps(&mut self) {
+        if self.child.is_none() {
+            return;
+        }
+        let epoch = {
+            let mut state = self.state.lock().unwrap();
+            if !state.ready || !state.verified {
+                return;
+            }
+            let pending = state.pending_initial_apps_epoch.take();
+            match (pending, state.transport_epoch.as_deref()) {
+                (Some(epoch), Some(current)) if epoch == current => epoch,
+                _ => return,
+            }
+        };
+        let request_id = generate_uuid_v4();
+        let _ = self.send(&format!(
+            "DESKTOP_COMMAND_V1:{epoch}:{request_id}:REQUEST_WATCH_APPS"
+        ));
+    }
     fn snapshot(&mut self) -> Value {
         self.reap();
         self.maybe_request_initial_about();
+        self.maybe_request_initial_apps();
         let adapters = self.adapters.snapshot(self.child.is_some());
         let available = self.available();
         let protocol_fingerprint = self.protocol_fingerprint();
@@ -451,21 +479,59 @@ impl LinuxBackend {
                 (!pt.is_null()).then(|| pt.clone())
             })
             .or_else(|| state.product.as_ref().map(|p| json!(p)));
-        let mut snapshot = json!({"apiVersion":1,"coreVersion":env!("CARGO_PKG_VERSION"),"coreGitRev":env!("WATCH_GIT_REV"),"protocolFingerprint":protocol_fingerprint,"leLinkSummary":state.le_link_summary,"epoch":state.epoch,
-            "logPath":self.state_dir.join("protocol.log").to_string_lossy(),"phase":state.phase,"adapterState":state.adapter,"selectedId":state.selected,
-            "devices":state.devices.iter().map(|d|d.value.clone()).collect::<Vec<_>>(),
-            "pairId":state.pair_id,"pairingStrategy":state.pairing_strategy,"productType":product,"activationConfirmed":state.activated,
-            "softwareUpdate":state.update,
-            "watchReady":state.ready,"operationalEligible":state.verified,"pinRequired":state.phase=="PIN_REQUIRED",
-            "pairingStreamOpen":self.child.is_some() && !["IDLE","DISCOVERING","CONNECTING","DISCONNECTING","FAILED"].contains(&state.phase.as_str()),
-            "pairingStage":state.phase,"error":state.error,"journal":state.journal.iter().cloned().collect::<Vec<_>>().join("\n"),
-            "faceListSeq":state.face_list_seq,
-            "operationStatuses":state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
-            "capabilities":{"platform":if cfg!(target_os="windows") {"windows"} else {"linux"},"backend":if cfg!(target_os="windows") {"usb_hci_shared_protocol"} else {"hci_user_channel_shared_protocol"},
-                "adapterSelection":true,"discovery":available,"bluetoothLink":available,"fixedL2cap":available,"pairing":available,
-                "strategies":strategy_capabilities(),
-                "features":{"health":available,"softwareUpdates":available,"telemetry":available,"watchSettings":available,"watchNotifications":available,"faceSelection":available},
-                "operationalIds":available,"ownerConfirmation":true,"wifi":false,"pairingUnavailableReason":if available {None} else {Some(if cfg!(target_os="windows") {"WINDOWS_RAW_HCI_REQUIRED"} else {"LINUX_BACKEND_NOT_INSTALLED"})}}});
+        let features = json!({
+            "health": available,
+            "softwareUpdates": available,
+            "telemetry": available,
+            "watchSettings": available,
+            "watchNotifications": available,
+            "faceSelection": available,
+            "appManagement": available,
+        });
+        let capabilities = json!({
+            "platform": if cfg!(target_os="windows") {"windows"} else {"linux"},
+            "backend": if cfg!(target_os="windows") {"usb_hci_shared_protocol"} else {"hci_user_channel_shared_protocol"},
+            "adapterSelection": true,
+            "discovery": available,
+            "bluetoothLink": available,
+            "fixedL2cap": available,
+            "pairing": available,
+            "strategies": strategy_capabilities(),
+            "features": features,
+            "operationalIds": available,
+            "ownerConfirmation": true,
+            "wifi": false,
+            "pairingUnavailableReason": if available {None} else {Some(if cfg!(target_os="windows") {"WINDOWS_RAW_HCI_REQUIRED"} else {"LINUX_BACKEND_NOT_INSTALLED"})},
+        });
+        let mut snapshot = json!({
+            "apiVersion": 1,
+            "coreVersion": env!("CARGO_PKG_VERSION"),
+            "coreGitRev": env!("WATCH_GIT_REV"),
+            "protocolFingerprint": protocol_fingerprint,
+            "leLinkSummary": state.le_link_summary,
+            "epoch": state.epoch,
+            "logPath": self.state_dir.join("protocol.log").to_string_lossy(),
+            "phase": state.phase,
+            "adapterState": state.adapter,
+            "selectedId": state.selected,
+            "devices": state.devices.iter().map(|d| d.value.clone()).collect::<Vec<_>>(),
+            "pairId": state.pair_id,
+            "pairingStrategy": state.pairing_strategy,
+            "productType": product,
+            "activationConfirmed": state.activated,
+            "softwareUpdate": state.update,
+            "watchReady": state.ready,
+            "operationalEligible": state.verified,
+            "pinRequired": state.phase == "PIN_REQUIRED",
+            "pairingStreamOpen": self.child.is_some() && !["IDLE","DISCOVERING","CONNECTING","DISCONNECTING","FAILED"].contains(&state.phase.as_str()),
+            "pairingStage": state.phase,
+            "error": state.error,
+            "journal": state.journal.iter().cloned().collect::<Vec<_>>().join("\n"),
+            "faceListSeq": state.face_list_seq,
+            "watchAppsSeq": state.watch_apps_seq,
+            "operationStatuses": state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
+            "capabilities": capabilities,
+        });
         let pair_id_for_health = state.pair_id.clone();
         let live_connected = self.child.is_some() && state.ready;
         if let Some(obj) = snapshot.as_object_mut() {
@@ -530,6 +596,36 @@ impl LinuxBackend {
                         && list["epoch"].as_str() == state.transport_epoch.as_deref()
                     {
                         obj.insert("faceList".into(), list.clone());
+                    }
+                    if let Some(apps) = &state.watch_apps
+                        && apps["pair"].as_str() == state.pair_id.as_deref()
+                        && apps["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        if let Some(ts) = state.watch_apps_observed_at {
+                            obj.insert("watchAppsObservedAt".into(), json!(ts));
+                        }
+                        if let Some(rev) = state.watch_apps_revision {
+                            obj.insert("watchAppsRevision".into(), json!(rev));
+                        }
+                        obj.insert("watchAppsCount".into(), json!(state.watch_apps_count));
+                        obj.insert(
+                            "watchAppsAvailableSystemCount".into(),
+                            json!(state.watch_apps_available_system_count),
+                        );
+                        obj.insert(
+                            "watchAppsRemovabilityObserved".into(),
+                            json!(state.watch_apps_removability_observed),
+                        );
+                        obj.insert(
+                            "watchAppsComplete".into(),
+                            json!(state.watch_apps_complete),
+                        );
+                        if let Some(pair) = apps["pair"].as_str() {
+                            obj.insert("watchAppsPair".into(), json!(pair));
+                        }
+                        if let Some(epoch) = apps["epoch"].as_str() {
+                            obj.insert("watchAppsEpoch".into(), json!(epoch));
+                        }
                     }
                 }
                 state.append_watch_settings_to_snapshot(obj);
@@ -937,6 +1033,186 @@ impl LinuxBackend {
                 }
                 self.send(&format!("SEND_BULLETIN_SETTINGS:{proto_type}:{payload}"))
             }
+            Some("getWatchApps") => {
+                let (live_result, pair_id, seq) = {
+                    let state = self.state.lock().unwrap();
+                    let seq = state.watch_apps_seq;
+                    if self.child.is_some()
+                        && state.ready
+                        && state.verified
+                        && let Some(apps) = &state.watch_apps
+                        && apps["pair"].as_str() == state.pair_id.as_deref()
+                        && apps["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        (
+                            Some(json!({
+                                "status": "OK",
+                                "watchApps": apps.clone(),
+                                "watchAppsLive": true,
+                                "watchAppsSeq": seq,
+                                "watchAppsRevision": state.watch_apps_revision,
+                                "watchAppsObservedAt": state.watch_apps_observed_at,
+                            })),
+                            None,
+                            seq,
+                        )
+                    } else {
+                        (None, state.pair_id.clone(), seq)
+                    }
+                };
+                if let Some(live) = live_result {
+                    return live;
+                }
+                if let Some(pair) = pair_id.as_deref().filter(|p| token(p))
+                    && let Some(offline) = read_watch_apps_catalog_file(&self.state_dir, pair)
+                {
+                    let rev = offline.get("revision").and_then(Value::as_i64);
+                    let observed_at = offline.get("observedAt").and_then(Value::as_i64);
+                    return json!({
+                        "status": "OK",
+                        "watchApps": offline,
+                        "watchAppsLive": false,
+                        "watchAppsSeq": seq,
+                        "watchAppsRevision": rev,
+                        "watchAppsObservedAt": observed_at,
+                    });
+                }
+                json!({
+                    "status": "OK",
+                    "watchApps": Value::Null,
+                    "watchAppsLive": false,
+                    "watchAppsSeq": seq,
+                    "watchAppsRevision": Value::Null,
+                    "watchAppsObservedAt": Value::Null,
+                })
+            }
+            Some("refreshWatchApps") => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || state.pair_id.is_none()
+                        || state.pair_id.as_deref() != request["pairId"].as_str()
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    epoch.to_owned()
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!("DESKTOP_COMMAND_V1:{epoch}:{request_id}:REQUEST_WATCH_APPS");
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
+            Some("uninstallWatchApp") => {
+                let (epoch, bundle_id) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || state.pair_id.is_none()
+                        || state.pair_id.as_deref() != request["pairId"].as_str()
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let Some(bundle_id) =
+                        request["bundleId"].as_str().filter(|b| valid_bundle_id(b))
+                    else {
+                        return json!({"status":"REJECTED"});
+                    };
+                    let allowed = state.watch_apps.as_ref().is_some_and(|apps| {
+                        apps["pair"].as_str() == state.pair_id.as_deref()
+                            && apps["epoch"].as_str() == Some(epoch)
+                            && apps["removabilityObserved"] == true
+                            && apps["installed"].as_array().is_some_and(|list| {
+                                list.iter().any(|entry| {
+                                    entry["bundleId"].as_str() == Some(bundle_id)
+                                        && entry["removability"].as_i64() == Some(1)
+                                        && entry["canUninstall"] == true
+                                        && entry["placeholder"] != true
+                                })
+                            })
+                    });
+                    if !allowed {
+                        return json!({"status":"REJECTED"});
+                    }
+                    (epoch.to_owned(), bundle_id.to_owned())
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:UNINSTALL_WATCH_APP:{bundle_id}"
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
+            Some("installSystemWatchApp") => {
+                let (epoch, bundle_id) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || state.pair_id.is_none()
+                        || state.pair_id.as_deref() != request["pairId"].as_str()
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let Some(bundle_id) =
+                        request["bundleId"].as_str().filter(|b| valid_bundle_id(b))
+                    else {
+                        return json!({"status":"REJECTED"});
+                    };
+                    let allowed = state.watch_apps.as_ref().is_some_and(|apps| {
+                        apps["pair"].as_str() == state.pair_id.as_deref()
+                            && apps["epoch"].as_str() == Some(epoch)
+                            && apps["reunionComplete"] == true
+                            && apps["availableSystemAppsObserved"] == true
+                            && apps["availableSystem"].as_array().is_some_and(|list| {
+                                list.iter().any(|entry| {
+                                    entry["bundleId"].as_str() == Some(bundle_id)
+                                        && entry["canReinstall"] == true
+                                })
+                            })
+                            && !apps["installed"].as_array().is_some_and(|list| {
+                                list.iter()
+                                    .any(|entry| entry["bundleId"].as_str() == Some(bundle_id))
+                            })
+                    });
+                    if !allowed {
+                        return json!({"status":"REJECTED"});
+                    }
+                    (epoch.to_owned(), bundle_id.to_owned())
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:INSTALL_SYSTEM_WATCH_APP:{bundle_id}"
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
             Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
                 let request_id = generate_uuid_v4();
                 let adding = request["method"] == "addNativeFace";
@@ -1139,6 +1415,12 @@ impl LinuxBackend {
                         let _ = std::fs::remove_file(&path);
                     }
                 }
+                let catalog_path = self.state_dir.join("apps/catalog.json");
+                if let Ok(meta) = std::fs::symlink_metadata(&catalog_path)
+                    && meta.is_file()
+                {
+                    let _ = std::fs::remove_file(&catalog_path);
+                }
                 state.pair_id = None;
                 state.pairing_strategy = None;
                 state.product = None;
@@ -1153,9 +1435,11 @@ impl LinuxBackend {
                 state.clear_watch_settings();
                 state.clear_notification_state();
                 state.clear_face_list();
+                state.clear_watch_apps();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
                 state.pending_initial_about_epoch = None;
+                state.pending_initial_apps_epoch = None;
                 json!({"status":"APPLIED"})
             }
             Some("stop") => {
@@ -1325,6 +1609,72 @@ fn is_valid_update_build(build: &str) -> bool {
         return true;
     }
     idx + 1 == bytes.len() && bytes[idx].is_ascii_lowercase()
+}
+
+fn read_watch_apps_catalog_file(state_dir: &std::path::Path, expected_pair: &str) -> Option<Value> {
+    use std::io::Read;
+    if !token(expected_pair) {
+        return None;
+    }
+    let apps_dir = state_dir.join("apps");
+    let dir_meta = std::fs::symlink_metadata(&apps_dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
+    let path = apps_dir.join("catalog.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    let ft = meta.file_type();
+    if ft.is_symlink()
+        || !ft.is_file()
+        || meta.len() == 0
+        || meta.len() > WATCH_APPS_MAX_JSON_BYTES as u64
+    {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match opts.open(&path) {
+        Ok(file) => file,
+        #[cfg(target_os = "linux")]
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => return None,
+        Err(_) => return None,
+    };
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return None;
+    }
+    let cap = usize::try_from(meta.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take((WATCH_APPS_MAX_JSON_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > WATCH_APPS_MAX_JSON_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let mut parsed = parse_watch_apps_json(&text, expected_pair, None)?;
+    if let Some(installed) = parsed.get_mut("installed").and_then(Value::as_array_mut) {
+        for entry in installed {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("canUninstall".into(), Value::Bool(false));
+            }
+        }
+    }
+    if let Some(available) = parsed
+        .get_mut("availableSystem")
+        .and_then(Value::as_array_mut)
+    {
+        for entry in available {
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert("canReinstall".into(), Value::Bool(false));
+            }
+        }
+    }
+    Some(parsed)
 }
 
 fn read_software_update_terms_file(state_dir: &std::path::Path, build: &str) -> Value {
