@@ -23,5 +23,13 @@ public interface DiscoveryMatcher<R, T> {
     default void evictPeer(String privatePeerKey) {
     }
 
+    /**
+     * Suppresses and evicts any buffered/deferred state for {@code privatePeerKey} or a shared
+     * {@code advertisingIdentifier} claimed by a higher-priority matcher.
+     */
+    default void suppressHigherPriorityPeer(String privatePeerKey, int advertisingIdentifier, long elapsedMs) {
+        evictPeer(privatePeerKey);
+    }
+
     void reset();
 }

@@ -30,6 +30,7 @@ public final class CompositeDiscoveryEngine<R, T> {
     private final List<DiscoveryMatcher<R, T>> matchers;
     private final Map<String, Entry<T>> peers = new LinkedHashMap<>();
     private final Map<String, PriorityClaim> claims = new LinkedHashMap<>();
+    private final Map<Integer, PriorityClaim> advertisingIdClaims = new LinkedHashMap<>();
 
     public CompositeDiscoveryEngine(StrategyPolicy policy, List<DiscoveryMatcher<R, T>> allMatchers) {
         if (policy == null || allMatchers == null) {
@@ -59,12 +60,13 @@ public final class CompositeDiscoveryEngine<R, T> {
             WatchAdvertisedProfile<T> match = matcher.accept(report, elapsedMs);
             if (match != null) {
                 String key = match.privatePeerKey();
-                if (isSupersededByHigherPriority(key, matcher.priority(), elapsedMs)) {
+                int advId = match.advertisingIdentifier;
+                if (isSupersededByHigherPriority(key, advId, matcher.priority(), elapsedMs)) {
                     match.close();
                     return null;
                 }
-                recordClaim(key, matcher.priority(), elapsedMs);
-                evictLowerPriorityMatchers(key, matcher.priority());
+                recordClaim(key, advId, matcher.priority(), elapsedMs);
+                evictLowerPriorityMatchers(key, advId, matcher.priority(), elapsedMs);
                 return match;
             }
         }
@@ -83,12 +85,13 @@ public final class CompositeDiscoveryEngine<R, T> {
                         continue;
                     }
                     String key = profile.privatePeerKey();
-                    if (isSupersededByHigherPriority(key, matcher.priority(), elapsedMs)) {
+                    int advId = profile.advertisingIdentifier;
+                    if (isSupersededByHigherPriority(key, advId, matcher.priority(), elapsedMs)) {
                         profile.close();
                         continue;
                     }
-                    recordClaim(key, matcher.priority(), elapsedMs);
-                    evictLowerPriorityMatchers(key, matcher.priority());
+                    recordClaim(key, advId, matcher.priority(), elapsedMs);
+                    evictLowerPriorityMatchers(key, advId, matcher.priority(), elapsedMs);
                     ready.add(profile);
                 }
             }
@@ -102,6 +105,7 @@ public final class CompositeDiscoveryEngine<R, T> {
             throw new IllegalArgumentException("WatchAdvertisedProfile is required");
         }
         String key = profile.privatePeerKey();
+        int advId = profile.advertisingIdentifier;
         int incomingPriority = profile.strategyId.discoveryPriority();
         Entry<T> old = peers.get(key);
         if (old != null
@@ -109,15 +113,53 @@ public final class CompositeDiscoveryEngine<R, T> {
                 && old.profile().strategyId.discoveryPriority() > incomingPriority) {
             return old.token();
         }
-        recordClaim(key, incomingPriority, nowMs);
-        evictLowerPriorityMatchers(key, incomingPriority);
-        String token = old == null ? UUID.randomUUID().toString() : old.token();
+        if (advId >= 0) {
+            for (Entry<T> entry : peers.values()) {
+                if (entry.profile().advertisingIdentifier == advId
+                        && isFresh(entry.seenAtMs(), nowMs)
+                        && entry.profile().strategyId.discoveryPriority() > incomingPriority) {
+                    return entry.token();
+                }
+            }
+        }
+        String reusedToken = null;
+        if (advId >= 0) {
+            var it = peers.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Entry<T>> mapEntry = it.next();
+                if (mapEntry.getKey().equals(key)) {
+                    continue;
+                }
+                Entry<T> existing = mapEntry.getValue();
+                if (existing.profile().advertisingIdentifier == advId) {
+                    if (old == null && reusedToken == null) {
+                        reusedToken = existing.token();
+                    }
+                    it.remove();
+                    if (existing.profile() != profile) {
+                        existing.profile().close();
+                    }
+                }
+            }
+        }
         if (old != null) {
             peers.remove(key);
-        } else if (peers.size() >= MAX_PEERS) {
-            peers.remove(peers.keySet().iterator().next());
+            if (old.profile() != profile) {
+                old.profile().close();
+            }
+        }
+        String token = old != null
+                ? old.token()
+                : (reusedToken != null ? reusedToken : UUID.randomUUID().toString());
+        if (peers.size() >= MAX_PEERS) {
+            Entry<T> evicted = peers.remove(peers.keySet().iterator().next());
+            if (evicted != null && evicted.profile() != profile) {
+                evicted.profile().close();
+            }
         }
         peers.put(key, new Entry<>(token, profile, nowMs));
+        recordClaim(key, advId, incomingPriority, nowMs);
+        evictLowerPriorityMatchers(key, advId, incomingPriority, nowMs);
         return token;
     }
 
@@ -143,6 +185,7 @@ public final class CompositeDiscoveryEngine<R, T> {
         }
         peers.clear();
         claims.clear();
+        advertisingIdClaims.clear();
     }
 
     private static boolean isFresh(long seenAtMs, long elapsedMs) {
@@ -151,31 +194,50 @@ public final class CompositeDiscoveryEngine<R, T> {
 
     private void pruneExpiredClaims(long elapsedMs) {
         claims.entrySet().removeIf(e -> !isFresh(e.getValue().seenAtMs(), elapsedMs));
+        advertisingIdClaims.entrySet().removeIf(e -> !isFresh(e.getValue().seenAtMs(), elapsedMs));
     }
 
-    private boolean isSupersededByHigherPriority(String key, int priority, long elapsedMs) {
+    private boolean isSupersededByHigherPriority(String key, int advId, int priority, long elapsedMs) {
         pruneExpiredClaims(elapsedMs);
-        PriorityClaim existing = claims.get(key);
-        return existing != null && existing.priority() > priority;
+        PriorityClaim existingByKey = claims.get(key);
+        if (existingByKey != null && existingByKey.priority() > priority) {
+            return true;
+        }
+        if (advId >= 0) {
+            PriorityClaim existingByAdvId = advertisingIdClaims.get(advId);
+            if (existingByAdvId != null && existingByAdvId.priority() > priority) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    private void recordClaim(String key, int priority, long elapsedMs) {
+    private void recordClaim(String key, int advId, int priority, long elapsedMs) {
         pruneExpiredClaims(elapsedMs);
-        PriorityClaim existing = claims.get(key);
-        if (existing != null && existing.priority() > priority) {
-            return;
+        PriorityClaim existingByKey = claims.get(key);
+        if (existingByKey == null || existingByKey.priority() <= priority) {
+            claims.remove(key);
+            claims.put(key, new PriorityClaim(priority, elapsedMs));
+            if (claims.size() > MAX_CLAIMS) {
+                claims.remove(claims.keySet().iterator().next());
+            }
         }
-        claims.remove(key);
-        claims.put(key, new PriorityClaim(priority, elapsedMs));
-        if (claims.size() > MAX_CLAIMS) {
-            claims.remove(claims.keySet().iterator().next());
+        if (advId >= 0) {
+            PriorityClaim existingByAdvId = advertisingIdClaims.get(advId);
+            if (existingByAdvId == null || existingByAdvId.priority() <= priority) {
+                advertisingIdClaims.remove(advId);
+                advertisingIdClaims.put(advId, new PriorityClaim(priority, elapsedMs));
+                if (advertisingIdClaims.size() > MAX_CLAIMS) {
+                    advertisingIdClaims.remove(advertisingIdClaims.keySet().iterator().next());
+                }
+            }
         }
     }
 
-    private void evictLowerPriorityMatchers(String key, int matchedPriority) {
+    private void evictLowerPriorityMatchers(String key, int advId, int matchedPriority, long elapsedMs) {
         for (DiscoveryMatcher<R, T> m : matchers) {
             if (m.priority() < matchedPriority) {
-                m.evictPeer(key);
+                m.suppressHigherPriorityPeer(key, advId, elapsedMs);
             }
         }
     }

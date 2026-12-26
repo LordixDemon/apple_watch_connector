@@ -154,13 +154,19 @@ final class HalTransportSession {
             if (maximum != null && maximum >= 13 && maximum <= 22) {
                 return CompanionProtocolProfile.forPeerMaximum(maximum);
             }
+            if (maximum != null && maximum == 27) {
+                return CompanionProtocolProfile.IOS_27_0_1;
+            }
             String build = activePairingSessionRecord.peerBuildVersion();
             if (build != null && (build.startsWith("17") || build.startsWith("18"))) {
                 return CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8;
             }
+            if ((maximum == null || maximum >= 26) && build != null && build.startsWith("24")) {
+                return CompanionProtocolProfile.IOS_27_0_1;
+            }
             return CompanionProtocolProfile.IOS_LEGACY_S3;
         }
-        Integer maximum = activeWatchSetupMetadata != null
+        Integer maximum = activeWatchSetupMetadata != null && activeWatchSetupMetadata.pairingVersion > 0
                 ? Integer.valueOf(activeWatchSetupMetadata.pairingVersion)
                 : (activePairingSessionRecord == null ? null : activePairingSessionRecord.observedPeerMaximum());
         if (maximum != null) return CompanionProtocolProfile.forPeerMaximum(maximum);

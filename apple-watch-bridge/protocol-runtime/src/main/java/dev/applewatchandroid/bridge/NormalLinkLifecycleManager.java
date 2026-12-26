@@ -865,7 +865,7 @@ final class NormalLinkLifecycleManager {
         StrategyPolicy policy = effectiveStrategyPolicy();
         CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
                 WatchDiscoveryEngines.forPolicy(policy);
-        java.util.Map<String, Long> announced = new java.util.HashMap<>();
+        java.util.Map<String, AnnouncedWatch> announced = new java.util.HashMap<>();
         int incomplete = 0;
         ScanDiagnostics diagnostics = new ScanDiagnostics(BridgeClock.elapsedRealtime());
         try {
@@ -933,7 +933,7 @@ final class NormalLinkLifecycleManager {
     private HciCodec.AdvertisingReport handleDiscoveredProfile(
             WatchAdvertisedProfile<HciCodec.AdvertisingReport> profile,
             CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine,
-            java.util.Map<String, Long> announced,
+            java.util.Map<String, AnnouncedWatch> announced,
             boolean scanResponse) {
         HciCodec.AdvertisingReport target = profile.payload;
         if (profile.strategyId == PairingStrategyId.NETWORK_RELAY_S4) {
@@ -952,7 +952,10 @@ final class NormalLinkLifecycleManager {
                 return null;
             }
             if (COMPANION_DISCOVERY.get()) {
-                announceDiscoveredWatch(profile, engine, announced);
+                if (!announceDiscoveredWatch(
+                        profile, engine, announced, BridgeClock.elapsedRealtime(), ProtocolHost::log)) {
+                    profile.close();
+                }
                 return null;
             }
             session.activeSelectedStrategy = PairingStrategyId.NETWORK_RELAY_S4;
@@ -979,7 +982,10 @@ final class NormalLinkLifecycleManager {
             return null;
         }
         if (COMPANION_DISCOVERY.get()) {
-            announceDiscoveredWatch(profile, engine, announced);
+            if (!announceDiscoveredWatch(
+                    profile, engine, announced, BridgeClock.elapsedRealtime(), ProtocolHost::log)) {
+                profile.close();
+            }
             return null;
         }
         session.activeSelectedStrategy = profile.strategyId;
@@ -991,20 +997,32 @@ final class NormalLinkLifecycleManager {
         return target;
     }
 
-    private void announceDiscoveredWatch(
+    record AnnouncedWatch(long timestampMs, PairingStrategyId strategyId) {}
+
+    static boolean announceDiscoveredWatch(
             WatchAdvertisedProfile<HciCodec.AdvertisingReport> profile,
             CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine,
-            java.util.Map<String, Long> announced) {
-        long now = BridgeClock.elapsedRealtime();
+            java.util.Map<String, AnnouncedWatch> announced,
+            long now,
+            java.util.function.Consumer<String> logSink) {
         String token = engine.observeSelection(profile, now);
-        if (now - announced.getOrDefault(token, -2_000L) >= 1_000) {
-            announced.put(token, now);
+        WatchAdvertisedProfile<HciCodec.AdvertisingReport> effective = engine.select(token, now);
+        if (effective != profile) {
+            return false;
+        }
+        AnnouncedWatch prev = announced.get(token);
+        if (prev == null
+                || prev.strategyId() != profile.strategyId
+                || now < prev.timestampMs()
+                || now - prev.timestampMs() >= 1_000L) {
+            announced.put(token, new AnnouncedWatch(now, profile.strategyId));
             DiscoveredWatch observation = profile.toPublicObservation(token);
-            log(DiscoveryEventCodec.encodeV2(observation));
+            logSink.accept(DiscoveryEventCodec.encodeV2(observation));
             if (profile.strategyId == PairingStrategyId.NETWORK_RELAY_S4) {
-                log(DiscoveryEventCodec.encodeV1(observation));
+                logSink.accept(DiscoveryEventCodec.encodeV1(observation));
             }
         }
+        return true;
     }
 
     /**

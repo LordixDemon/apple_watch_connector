@@ -99,8 +99,8 @@ public final class LegacyWatchPairingCodecTest {
         byte[] mac2 = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x41};
         assertNull(selector.accept(new HciCodec.AdvertisingReport(
                 0, 1, mac2, -52, advUuidOnly, null), 500L));
-        assertNull(selector.pollReady(800L));
-        HciCodec.AdvertisingReport timedOutUuidOnly = selector.pollReady(950L);
+        assertNull(selector.pollReady(1600L));
+        HciCodec.AdvertisingReport timedOutUuidOnly = selector.pollReady(1750L);
         assertNotNull(timedOutUuidOnly);
         assertTrue(timedOutUuidOnly.legacySetup.hasExtensiblePairServiceUuid);
     }
@@ -297,91 +297,99 @@ public final class LegacyWatchPairingCodecTest {
                 0, 1, mac, -48, advUuidOnly, null), 100L));
         assertNull(selector.accept(new HciCodec.AdvertisingReport(
                 4, 1, mac, -47, s4Ad, s4Setup), 200L));
-        assertNull(selector.pollReady(1200L));
+        assertNull(selector.pollReady(1400L));
     }
 
     @Test
     public void strategy4LocalNameScanRspIncludingAfterShortenedNameEvictsBufferedLegacyUuidAdvInd() {
-        LegacyWatchPairingCodec.LegacyTargetSelector selector =
-                new LegacyWatchPairingCodec.LegacyTargetSelector();
         byte[] advUuidOnly = legacyUuidOnlyAdv();
 
+        LegacyWatchPairingCodec.LegacyTargetSelector directSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
         byte[] macDirect = new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, 0x43};
         byte[] s4NameOnly = new byte[]{
                 9, 0x09, '1', '2', '3', '4', '5', 'E', 'A', 'A'
         };
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(directSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macDirect, -49, advUuidOnly, null), 100L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(directSelector.accept(new HciCodec.AdvertisingReport(
                 4, 1, macDirect, -48, s4NameOnly, null), 200L));
-        assertNull(selector.pollReady(1200L));
+        assertNull(directSelector.pollReady(1400L));
 
+        LegacyWatchPairingCodec.LegacyTargetSelector afterShortenedSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
         byte[] macAfterShortened = new byte[]{0x01, 0x02, 0x03, 0x04, 0x05, 0x44};
         byte[] shortenedThenS4Name = new byte[]{
                 9, 0x08, '1', '2', '3', '4', '5', 'D', 'A', 'A',
                 9, 0x09, '1', '2', '3', '4', '5', 'E', 'A', 'A'
         };
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(afterShortenedSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macAfterShortened, -49, advUuidOnly, null), 100L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(afterShortenedSelector.accept(new HciCodec.AdvertisingReport(
                 4, 1, macAfterShortened, -48, shortenedThenS4Name, null), 200L));
-        assertNull(selector.pollReady(1200L));
+        assertNull(afterShortenedSelector.pollReady(1400L));
     }
 
     @Test
     public void outOfOrderAndNonTargetStrategy4ScanRspSuppressesLegacyAdvIndForExclusionTtl() {
-        LegacyWatchPairingCodec.LegacyTargetSelector selector =
-                new LegacyWatchPairingCodec.LegacyTargetSelector();
         byte[] advUuidOnly = legacyUuidOnlyAdv();
         byte[] validS4Ad = strategy4Fe25Ad(25);
         HciCodec.WatchSetupPayload validS4Setup = HciCodec.parseWatchSetupPayload(validS4Ad);
         byte[] version0S4Ad = strategy4Fe25Ad(0);
         HciCodec.WatchSetupPayload version0S4Setup = HciCodec.parseWatchSetupPayload(version0S4Ad);
 
+        LegacyWatchPairingCodec.LegacyTargetSelector outOfOrderSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
         byte[] macOutOfOrder = new byte[]{0x02, 0x03, 0x04, 0x05, 0x06, 0x51};
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(outOfOrderSelector.accept(new HciCodec.AdvertisingReport(
                 4, 1, macOutOfOrder, -50, validS4Ad, validS4Setup), 1000L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(outOfOrderSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macOutOfOrder, -50, advUuidOnly, null), 1400L));
-        assertNull(selector.pollReady(1900L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(outOfOrderSelector.pollReady(2700L));
+        assertNull(outOfOrderSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macOutOfOrder, -50, advUuidOnly, null), 6000L));
-        assertNull(selector.pollReady(6000L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(outOfOrderSelector.pollReady(6000L));
+        assertNull(outOfOrderSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macOutOfOrder, -50, advUuidOnly, null), 6001L));
-        assertNull(selector.pollReady(6400L));
-        HciCodec.AdvertisingReport recoveredOutOfOrder = selector.pollReady(6401L);
+        assertNull(outOfOrderSelector.pollReady(7200L));
+        HciCodec.AdvertisingReport recoveredOutOfOrder = outOfOrderSelector.pollReady(7201L);
         assertNotNull(recoveredOutOfOrder);
         assertArrayEquals(macOutOfOrder, recoveredOutOfOrder.address);
 
+        LegacyWatchPairingCodec.LegacyTargetSelector version0Selector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
         byte[] macVersion0 = new byte[]{0x02, 0x03, 0x04, 0x05, 0x06, 0x52};
         HciCodec.AdvertisingReport version0Report = new HciCodec.AdvertisingReport(
                 4, 1, macVersion0, -50, version0S4Ad, version0S4Setup);
         assertFalse(version0Report.isExpectedTarget());
         assertEquals(0, version0Report.setup.decodedMetadata.pairingVersion);
-        assertNull(selector.accept(version0Report, 1000L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(version0Selector.accept(version0Report, 1000L));
+        assertNull(version0Selector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macVersion0, -50, advUuidOnly, null), 1400L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(version0Selector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macVersion0, -50, advUuidOnly, null), 6000L));
-        assertNull(selector.pollReady(6000L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(version0Selector.pollReady(6000L));
+        assertNull(version0Selector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macVersion0, -50, advUuidOnly, null), 6001L));
-        assertNotNull(selector.pollReady(6401L));
+        assertNull(version0Selector.pollReady(7200L));
+        assertNotNull(version0Selector.pollReady(7201L));
 
+        LegacyWatchPairingCodec.LegacyTargetSelector weakRssiSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
         byte[] macWeakRssi = new byte[]{0x02, 0x03, 0x04, 0x05, 0x06, 0x53};
         HciCodec.AdvertisingReport weakReport = new HciCodec.AdvertisingReport(
                 4, 1, macWeakRssi, -95, validS4Ad, validS4Setup);
         assertFalse(weakReport.isExpectedTarget());
-        assertNull(selector.accept(weakReport, 1000L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(weakRssiSelector.accept(weakReport, 1000L));
+        assertNull(weakRssiSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macWeakRssi, -50, advUuidOnly, null), 1400L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(weakRssiSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macWeakRssi, -50, advUuidOnly, null), 6000L));
-        assertNull(selector.pollReady(6000L));
-        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+        assertNull(weakRssiSelector.pollReady(6000L));
+        assertNull(weakRssiSelector.accept(new HciCodec.AdvertisingReport(
                 0, 1, macWeakRssi, -50, advUuidOnly, null), 6001L));
-        assertNotNull(selector.pollReady(6401L));
+        assertNull(weakRssiSelector.pollReady(7200L));
+        assertNotNull(weakRssiSelector.pollReady(7201L));
     }
 
     @Test
@@ -414,11 +422,130 @@ public final class LegacyWatchPairingCodecTest {
         assertNull(selector.accept(new HciCodec.AdvertisingReport(
                 0, 1, mac, -50, legacyUuidOnlyAdv(), null), 100L));
         selector.evict(peerKey);
-        assertNull(selector.pollReady(1000L));
+        assertNull(selector.pollReady(1400L));
 
         assertNull(selector.accept(new HciCodec.AdvertisingReport(
-                0, 1, mac, -50, legacyUuidOnlyAdv(), null), 1100L));
-        assertNotNull(selector.pollReady(1500L));
+                0, 1, mac, -50, legacyUuidOnlyAdv(), null), 1500L));
+        assertNull(selector.pollReady(2699L));
+        assertNotNull(selector.pollReady(2700L));
+    }
+
+    @Test
+    public void manualNameMatchBuffersAndIsSuppressedBySameOrDifferentRpaStrategy4() {
+        byte[] manualNameAd = localNameAd("Apple Watch 12345");
+        byte[] s4Ad = strategy4Fe25Ad(25);
+        HciCodec.WatchSetupPayload s4Setup = HciCodec.parseWatchSetupPayload(s4Ad);
+
+        // Same RPA: manual name is buffered, SCAN_RSP with manual name also stays buffered,
+        // and Strategy 4 FE25 at +500 ms suppresses release.
+        LegacyWatchPairingCodec.LegacyTargetSelector sameRpaSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
+        byte[] rpa1 = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, 0x41};
+        assertNull(sameRpaSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, rpa1, -48, legacyUuidOnlyAdv(), null), 100L));
+        assertNull(sameRpaSelector.accept(new HciCodec.AdvertisingReport(
+                4, 1, rpa1, -47, manualNameAd, null), 150L));
+        assertNull(sameRpaSelector.accept(new HciCodec.AdvertisingReport(
+                4, 1, rpa1, -46, s4Ad, s4Setup), 600L));
+        assertNull(sameRpaSelector.pollReady(1400L));
+
+        // Different RPA with matching advertisingIdentifier=12345: FE25 on RPA-B suppresses RPA-A.
+        LegacyWatchPairingCodec.LegacyTargetSelector crossRpaSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
+        byte[] rpaA = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, 0x42};
+        byte[] rpaB = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, 0x43};
+        assertNull(crossRpaSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, rpaA, -48, manualNameAd, null), 100L));
+        assertNull(crossRpaSelector.accept(new HciCodec.AdvertisingReport(
+                4, 1, rpaB, -47, s4Ad, s4Setup), 600L));
+        assertNull(crossRpaSelector.pollReady(1400L));
+        assertNull(crossRpaSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, rpaA, -48, manualNameAd, null), 1500L));
+        assertNull(crossRpaSelector.pollReady(2800L));
+
+        // Different RPA with Strategy 4 local name (after a shortened AD name): suppresses RPA-A.
+        LegacyWatchPairingCodec.LegacyTargetSelector crossRpaNameSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
+        byte[] shortenedThenS4Name = new byte[]{
+                9, 0x08, '9', '9', '9', '9', '9', 'D', 'A', 'A',
+                9, 0x09, '1', '2', '3', '4', '5', 'E', 'A', 'A'
+        };
+        assertNull(crossRpaNameSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, rpaA, -48, manualNameAd, null), 100L));
+        assertNull(crossRpaNameSelector.accept(new HciCodec.AdvertisingReport(
+                4, 1, rpaB, -47, shortenedThenS4Name, null), 600L));
+        assertNull(crossRpaNameSelector.pollReady(1400L));
+
+        // Without Strategy 4, "Apple Watch 12345" releases after 1,200 ms.
+        LegacyWatchPairingCodec.LegacyTargetSelector releaseSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
+        byte[] rpaC = new byte[]{0x11, 0x22, 0x33, 0x44, 0x55, 0x44};
+        assertNull(releaseSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, rpaC, -48, manualNameAd, null), 100L));
+        assertNull(releaseSelector.pollReady(1299L));
+        HciCodec.AdvertisingReport released = releaseSelector.pollReady(1300L);
+        assertNotNull(released);
+        assertArrayEquals(rpaC, released.address);
+        assertTrue(released.legacySetup.manualNameMatch);
+        assertEquals(12345, released.legacySetup.advertisingIdentifier);
+    }
+
+    @Test
+    public void priorNonLegacyContinuityAdvIndDoesNotStartLegacyHoldClockEarly() {
+        byte[] continuityAd = new byte[]{5, (byte) 0xFF, 0x4C, 0x00, 0x10, 0x05};
+
+        LegacyWatchPairingCodec.LegacyTargetSelector uuidSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
+        byte[] macUuid = new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, 0x45};
+        assertNull(uuidSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, macUuid, -49, continuityAd, null), 0L));
+        assertNull(uuidSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, macUuid, -49, legacyUuidOnlyAdv(), null), 1500L));
+        assertNull(uuidSelector.pollReady(2699L));
+        HciCodec.AdvertisingReport releasedUuid = uuidSelector.pollReady(2700L);
+        assertNotNull(releasedUuid);
+        assertArrayEquals(macUuid, releasedUuid.address);
+        assertTrue(releasedUuid.legacySetup.hasExtensiblePairServiceUuid);
+
+        LegacyWatchPairingCodec.LegacyTargetSelector manualScanRspSelector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
+        byte[] macManualScanRsp = new byte[]{0x21, 0x22, 0x23, 0x24, 0x25, 0x46};
+        assertNull(manualScanRspSelector.accept(new HciCodec.AdvertisingReport(
+                0, 1, macManualScanRsp, -49, continuityAd, null), 0L));
+        assertNull(manualScanRspSelector.accept(new HciCodec.AdvertisingReport(
+                4, 1, macManualScanRsp, -48, localNameAd("Apple Watch 12345"), null), 1500L));
+        assertNull(manualScanRspSelector.pollReady(2699L));
+        HciCodec.AdvertisingReport releasedManual = manualScanRspSelector.pollReady(2700L);
+        assertNotNull(releasedManual);
+        assertArrayEquals(macManualScanRsp, releasedManual.address);
+        assertTrue(releasedManual.legacySetup.manualNameMatch);
+    }
+
+    @Test
+    public void repeatedLegacyAdvIndPreservesFirstLegacySeenMs() {
+        LegacyWatchPairingCodec.LegacyTargetSelector selector =
+                new LegacyWatchPairingCodec.LegacyTargetSelector();
+        byte[] mac = new byte[]{0x31, 0x32, 0x33, 0x34, 0x35, 0x47};
+        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+                0, 1, mac, -48, legacyUuidOnlyAdv(), null), 100L));
+        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+                0, 1, mac, -47, legacyUuidOnlyAdv(), null), 600L));
+        assertNull(selector.accept(new HciCodec.AdvertisingReport(
+                0, 1, mac, -46, legacyUuidOnlyAdv(), null), 1100L));
+        assertNull(selector.pollReady(1299L));
+        HciCodec.AdvertisingReport released = selector.pollReady(1300L);
+        assertNotNull(released);
+        assertArrayEquals(mac, released.address);
+        assertEquals(-46, released.rssi);
+    }
+
+    private static byte[] localNameAd(String name) {
+        byte[] bytes = name.getBytes(StandardCharsets.US_ASCII);
+        byte[] ad = new byte[2 + bytes.length];
+        ad[0] = (byte) (bytes.length + 1);
+        ad[1] = 0x09;
+        System.arraycopy(bytes, 0, ad, 2, bytes.length);
+        return ad;
     }
 
     private static byte[] legacyUuidOnlyAdv() {

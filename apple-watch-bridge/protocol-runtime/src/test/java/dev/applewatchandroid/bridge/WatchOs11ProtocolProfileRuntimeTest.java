@@ -1,14 +1,23 @@
 package dev.applewatchandroid.bridge;
 
+import dev.applewatchandroid.bridge.discovery.CompositeDiscoveryEngine;
+import dev.applewatchandroid.bridge.spi.AuthStyle;
+import dev.applewatchandroid.bridge.spi.DiscoveredWatch;
+import dev.applewatchandroid.bridge.spi.DiscoveryEventCodec;
 import dev.applewatchandroid.bridge.spi.IdsLinkKind;
 import dev.applewatchandroid.bridge.spi.PairingStrategyId;
+import dev.applewatchandroid.bridge.spi.StrategyPolicy;
+import dev.applewatchandroid.bridge.spi.WatchAdvertisedProfile;
 import org.junit.Test;
 
 import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.Assert.*;
@@ -107,6 +116,165 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
             assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, build18.companionProfile());
         } finally {
             records.forEach(PairingSessionRecord::destroy);
+        }
+    }
+
+    @Test
+    public void companionProfileGuardsZeroPairingVersionOnS4AndWatchOs27OnS3() {
+        List<PairingSessionRecord> records = new ArrayList<>();
+        try {
+            WatchSetupMetadataCodec.ExtendedMetadata zeroVersionMeta =
+                    WatchSetupMetadataCodec.decodeExtendedMetadata(
+                            WatchSetupMetadataCodec.encodeExtendedMetadata(
+                                    0, 6, 18, false, 0x000b_0602L, null));
+            assertEquals(0, zeroVersionMeta.pairingVersion);
+
+            // S4 with pairingVersion=0 must fall back to observedPeerMaximum / build / default (never forPeerMaximum(0)).
+            HalTransportSession s4ZeroObserved = newSession(false);
+            s4ZeroObserved.activeWatchSetupMetadata = zeroVersionMeta;
+            s4ZeroObserved.activePairingSessionRecord = createS4Record(records, "22U95", 24, false);
+            assertEquals(CompanionProtocolProfile.IOS_26_2, s4ZeroObserved.companionProfile());
+
+            HalTransportSession s4ZeroBuild24 = newSession(false);
+            s4ZeroBuild24.activeWatchSetupMetadata = zeroVersionMeta;
+            s4ZeroBuild24.activePairingSessionRecord = createS4Record(records, "24R365", null, false);
+            assertEquals(CompanionProtocolProfile.IOS_27_0_1, s4ZeroBuild24.companionProfile());
+
+            HalTransportSession s4ZeroDefault = newSession(false);
+            s4ZeroDefault.activeWatchSetupMetadata = zeroVersionMeta;
+            assertEquals(CompanionProtocolProfile.IOS_26_6, s4ZeroDefault.companionProfile());
+
+            // S3 watchOS 27 (maximum==27, or build "24*" with maximum null or >= 26) maps to IOS_27_0_1.
+            HalTransportSession s3Max27 = newSession(false);
+            s3Max27.activePairingSessionRecord = createS3Record(records, "24R365", 27);
+            assertEquals(CompanionProtocolProfile.IOS_27_0_1, s3Max27.companionProfile());
+            assertTrue(s3Max27.companionProfile().accepts(27));
+
+            HalTransportSession s3Build24NoMax = newSession(false);
+            s3Build24NoMax.activePairingSessionRecord = createS3Record(records, "24R365", null);
+            assertEquals(CompanionProtocolProfile.IOS_27_0_1, s3Build24NoMax.companionProfile());
+
+            HalTransportSession s3Build24Max26 = newSession(false);
+            s3Build24Max26.activePairingSessionRecord = createS3Record(records, "24R365", 26);
+            assertEquals(CompanionProtocolProfile.IOS_27_0_1, s3Build24Max26.companionProfile());
+
+            // S3 observed maximum==24 must NOT be overridden to IOS_27_0_1 even if build starts with "24".
+            HalTransportSession s3Max24Build24 = newSession(false);
+            s3Max24Build24.activePairingSessionRecord = createS3Record(records, "24A100", 24);
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, s3Max24Build24.companionProfile());
+
+            // Existing watchOS 11 S3 records (24, "22U95") remain on IOS_LEGACY_S3.
+            HalTransportSession s3WatchOs11 = newSession(false);
+            s3WatchOs11.activePairingSessionRecord = createS3Record(records, "22U95", 24);
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, s3WatchOs11.companionProfile());
+        } finally {
+            records.forEach(PairingSessionRecord::destroy);
+        }
+    }
+
+    @Test
+    public void announceDiscoveredWatchPublishesS3ToS4UpgradeImmediatelyAndSuppressesRejectedDowngrade() {
+        CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
+                WatchDiscoveryEngines.forPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
+        Map<String, NormalLinkLifecycleManager.AnnouncedWatch> announced = new HashMap<>();
+        List<String> emitted = new ArrayList<>();
+        byte[] rpaA = new byte[]{0x41, 0x42, 0x43, 0x44, 0x45, 0x61};
+        byte[] rpaB = new byte[]{0x41, 0x42, 0x43, 0x44, 0x45, 0x62};
+        byte[] rpaC = new byte[]{0x41, 0x42, 0x43, 0x44, 0x45, 0x63};
+        try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> s3Initial =
+                     new WatchAdvertisedProfile<>(
+                             PairingStrategyId.DIRECT_IPSEC_S3,
+                             true,
+                             1,
+                             rpaA,
+                             -50,
+                             null,
+                             "Apple Watch (Legacy S3)",
+                             PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange(),
+                             -1,
+                             Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                             null,
+                             null,
+                             12345);
+             WatchAdvertisedProfile<HciCodec.AdvertisingReport> s4Upgrade =
+                     new WatchAdvertisedProfile<>(
+                             PairingStrategyId.NETWORK_RELAY_S4,
+                             false,
+                             1,
+                             rpaB,
+                             -47,
+                             "Watch7,1",
+                             "Watch7,1",
+                             "11.6.2",
+                             24,
+                             Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                             new byte[12],
+                             null,
+                             12345);
+             WatchAdvertisedProfile<HciCodec.AdvertisingReport> s4ThrottledRefresh =
+                     new WatchAdvertisedProfile<>(
+                             PairingStrategyId.NETWORK_RELAY_S4,
+                             false,
+                             1,
+                             rpaB,
+                             -46,
+                             "Watch7,1",
+                             "Watch7,1",
+                             "11.6.2",
+                             24,
+                             Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                             new byte[12],
+                             null,
+                             12345);
+             WatchAdvertisedProfile<HciCodec.AdvertisingReport> s3Downgrade =
+                     new WatchAdvertisedProfile<>(
+                             PairingStrategyId.DIRECT_IPSEC_S3,
+                             false,
+                             1,
+                             rpaC,
+                             -49,
+                             null,
+                             "Apple Watch (Legacy S3)",
+                             PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange(),
+                             -1,
+                             Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                             null,
+                             null,
+                             12345)) {
+            assertTrue(NormalLinkLifecycleManager.announceDiscoveredWatch(
+                    s3Initial, engine, announced, 1_000L, emitted::add));
+            assertEquals(1, emitted.size());
+            DiscoveredWatch firstObs = DiscoveryEventCodec.decodeV2(emitted.get(0));
+            assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, firstObs.strategy());
+
+            // S3 -> S4 upgrade within < 1,000 ms must bypass throttle and emit V2 + V1 immediately.
+            emitted.clear();
+            assertTrue(NormalLinkLifecycleManager.announceDiscoveredWatch(
+                    s4Upgrade, engine, announced, 1_200L, emitted::add));
+            assertEquals(2, emitted.size());
+            DiscoveredWatch upgradedObs = DiscoveryEventCodec.decodeV2(emitted.get(0));
+            assertEquals(firstObs.token(), upgradedObs.token());
+            assertEquals(PairingStrategyId.NETWORK_RELAY_S4, upgradedObs.strategy());
+            assertTrue(emitted.get(1).startsWith("WATCH_DISCOVERED_V1:" + firstObs.token() + ":"));
+            assertArrayEquals(new byte[6], s3Initial.addressCopy());
+
+            // Same-strategy refresh within < 1,000 ms is accepted (returns true) without re-emitting.
+            emitted.clear();
+            assertTrue(NormalLinkLifecycleManager.announceDiscoveredWatch(
+                    s4ThrottledRefresh, engine, announced, 1_400L, emitted::add));
+            assertTrue(emitted.isEmpty());
+            assertSame(s4ThrottledRefresh, engine.select(firstObs.token(), 1_400L));
+            assertArrayEquals(rpaB, s4ThrottledRefresh.addressCopy());
+
+            // Rejected S4 -> S3 downgrade returns false and emits zero log lines.
+            emitted.clear();
+            assertFalse(NormalLinkLifecycleManager.announceDiscoveredWatch(
+                    s3Downgrade, engine, announced, 1_500L, emitted::add));
+            assertTrue(emitted.isEmpty());
+            assertSame(s4ThrottledRefresh, engine.select(firstObs.token(), 1_500L));
+            assertArrayEquals(rpaC, s3Downgrade.addressCopy());
+        } finally {
+            engine.reset();
         }
     }
 

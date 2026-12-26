@@ -137,6 +137,47 @@ public final class LegacyWatchPairingCodec {
         return false;
     }
 
+    static int extractStrategy4AdvertisingId(HciCodec.AdvertisingReport report) {
+        if (report == null) {
+            return -1;
+        }
+        if (report.setup != null
+                && report.setup.decodedIdentifier != null
+                && report.setup.decodedIdentifier.pairingStrategy
+                == WatchSetupMetadataCodec.NETWORK_RELAY_PAIRING_STRATEGY
+                && report.setup.decodedIdentifier.advertisingIdentifier >= 0) {
+            return report.setup.decodedIdentifier.advertisingIdentifier;
+        }
+        if (report.data != null) {
+            int offset = 0;
+            while (offset < report.data.length) {
+                int fieldLength = report.data[offset] & 0xff;
+                if (fieldLength == 0) {
+                    break;
+                }
+                int fieldEnd = offset + 1 + fieldLength;
+                if (fieldEnd > report.data.length) {
+                    break;
+                }
+                int adType = report.data[offset + 1] & 0xff;
+                int valueStart = offset + 2;
+                int valueLength = fieldEnd - valueStart;
+                if ((adType == 0x08 || adType == 0x09) && valueLength > 0) {
+                    String name = decodePrintableAscii(report.data, valueStart, valueLength);
+                    if (name != null
+                            && name.length() == 8
+                            && name.matches("[0-9]{5}[A-Za-z0-9]{3}")
+                            && HUMAN_ALPHABET.indexOf(name.charAt(5))
+                            == WatchSetupMetadataCodec.NETWORK_RELAY_PAIRING_STRATEGY) {
+                        return Integer.parseInt(name.substring(0, 5));
+                    }
+                }
+                offset = fieldEnd;
+            }
+        }
+        return -1;
+    }
+
     /**
      * Parses legacy Watch setup advertisements ({@code 9AA4730F} service UUID, 8-char human
      * readable name with strategy B/C/D, {@code "Apple Watch NNNNN"} manual name, and/or
@@ -454,16 +495,17 @@ public final class LegacyWatchPairingCodec {
 
     /**
      * Merges {@code ADV_IND} and {@code SCAN_RSP} advertisements from legacy Watch peers
-     * within a 2,000 ms window, releasing UUID-only peers after 400 ms if no {@code SCAN_RSP} arrives.
+     * within a 3,000 ms window, releasing strategy-unspecified UUID-only or manual-name peers
+     * after 1,200 ms if no explicit Strategy 1–3 or Strategy 4 response arrives.
      */
     static final class LegacyTargetSelector {
-        private static final long RESPONSE_WINDOW_MS = 2_000L;
-        private static final long UUID_MERGE_HOLD_MS = 400L;
+        private static final long RESPONSE_WINDOW_MS = 3_000L;
+        private static final long UUID_MERGE_HOLD_MS = 1_200L;
         private static final long STRATEGY4_EXCLUSION_TTL_MS = 5_000L;
         private static final int MAX_CANDIDATES = 64;
 
         private static final class Candidate {
-            final long firstSeenMs;
+            long firstLegacySeenMs;
             long lastSeenMs;
             int addressType;
             byte[] address;
@@ -472,8 +514,8 @@ public final class LegacyWatchPairingCodec {
             HciCodec.WatchSetupPayload setup;
             LegacyAdvertisement legacy;
 
-            Candidate(long nowMs, HciCodec.AdvertisingReport report, LegacyAdvertisement legacy) {
-                this.firstSeenMs = nowMs;
+            Candidate(long nowMs, long firstLegacySeenMs, HciCodec.AdvertisingReport report, LegacyAdvertisement legacy) {
+                this.firstLegacySeenMs = firstLegacySeenMs;
                 this.lastSeenMs = nowMs;
                 this.addressType = report.addressType;
                 this.address = report.address.clone();
@@ -491,10 +533,33 @@ public final class LegacyWatchPairingCodec {
 
         private final Map<String, Candidate> connectable = new LinkedHashMap<>();
         private final Map<String, Long> strategy4Peers = new LinkedHashMap<>();
+        private final Map<Integer, Long> strategy4AdvertisingIds = new LinkedHashMap<>();
 
         void evict(String peerKey) {
             if (peerKey != null) {
                 connectable.remove(peerKey);
+            }
+        }
+
+        void suppressStrategy4(String peerKey, int advertisingIdentifier, long elapsedMs) {
+            pruneExpired(elapsedMs);
+            if (peerKey != null) {
+                connectable.remove(peerKey);
+                strategy4Peers.remove(peerKey);
+                strategy4Peers.put(peerKey, elapsedMs);
+                if (strategy4Peers.size() > MAX_CANDIDATES) {
+                    strategy4Peers.remove(strategy4Peers.keySet().iterator().next());
+                }
+            }
+            if (advertisingIdentifier >= 0) {
+                strategy4AdvertisingIds.remove(advertisingIdentifier);
+                strategy4AdvertisingIds.put(advertisingIdentifier, elapsedMs);
+                if (strategy4AdvertisingIds.size() > MAX_CANDIDATES) {
+                    strategy4AdvertisingIds.remove(strategy4AdvertisingIds.keySet().iterator().next());
+                }
+                connectable.entrySet().removeIf(entry ->
+                        entry.getValue().legacy != null
+                                && entry.getValue().legacy.advertisingIdentifier == advertisingIdentifier);
             }
         }
 
@@ -506,15 +571,12 @@ public final class LegacyWatchPairingCodec {
             pruneExpired(elapsedMs);
             String key = peerKey(report.addressType, report.address);
             if (isExplicitStrategy4(report)) {
-                connectable.remove(key);
-                strategy4Peers.remove(key);
-                strategy4Peers.put(key, elapsedMs);
-                if (strategy4Peers.size() > MAX_CANDIDATES) {
-                    strategy4Peers.remove(strategy4Peers.keySet().iterator().next());
-                }
+                suppressStrategy4(key, extractStrategy4AdvertisingId(report), elapsedMs);
                 return null;
             }
-            if (strategy4Peers.containsKey(key)) {
+            if (strategy4Peers.containsKey(key)
+                    || (report.legacySetup != null
+                            && isSuppressedAdvertisingId(report.legacySetup.advertisingIdentifier))) {
                 connectable.remove(key);
                 return null;
             }
@@ -525,6 +587,7 @@ public final class LegacyWatchPairingCodec {
                 Candidate existing = connectable.get(key);
                 LegacyAdvertisement mergedLegacy = report.legacySetup;
                 HciCodec.WatchSetupPayload mergedSetup = report.setup;
+                long firstLegacySeenMs;
                 if (existing != null) {
                     if (existing.legacy != null) {
                         mergedLegacy = existing.legacy.merge(mergedLegacy);
@@ -532,9 +595,17 @@ public final class LegacyWatchPairingCodec {
                     if (mergedSetup == null) {
                         mergedSetup = existing.setup;
                     }
+                    firstLegacySeenMs = existing.firstLegacySeenMs >= 0
+                            ? existing.firstLegacySeenMs
+                            : (mergedLegacy != null ? elapsedMs : -1L);
                     connectable.remove(key);
+                } else {
+                    firstLegacySeenMs = mergedLegacy != null ? elapsedMs : -1L;
                 }
-                Candidate updated = new Candidate(elapsedMs, report, mergedLegacy);
+                if (mergedLegacy != null && isSuppressedAdvertisingId(mergedLegacy.advertisingIdentifier)) {
+                    return null;
+                }
+                Candidate updated = new Candidate(elapsedMs, firstLegacySeenMs, report, mergedLegacy);
                 updated.setup = mergedSetup;
                 if (isImmediatelyReady(updated.legacy)) {
                     return updated.toReport();
@@ -551,17 +622,24 @@ public final class LegacyWatchPairingCodec {
                     return null;
                 }
                 existing.lastSeenMs = elapsedMs;
+                if (existing.firstLegacySeenMs < 0) {
+                    existing.firstLegacySeenMs = elapsedMs;
+                }
                 existing.rssi = report.rssi;
                 existing.legacy = existing.legacy == null
                         ? report.legacySetup
                         : existing.legacy.merge(report.legacySetup);
+                if (existing.legacy != null && isSuppressedAdvertisingId(existing.legacy.advertisingIdentifier)) {
+                    connectable.remove(key);
+                    return null;
+                }
                 if (report.setup != null) {
                     existing.setup = report.setup;
                 }
                 if (report.data != null && report.data.length > 0) {
                     existing.data = report.data.clone();
                 }
-                if (isImmediatelyReady(existing.legacy) || existing.legacy.hasExtensiblePairServiceUuid) {
+                if (isImmediatelyReady(existing.legacy)) {
                     connectable.remove(key);
                     return existing.toReport();
                 }
@@ -573,10 +651,18 @@ public final class LegacyWatchPairingCodec {
             pruneExpired(elapsedMs);
             var iterator = connectable.entrySet().iterator();
             while (iterator.hasNext()) {
-                Candidate candidate = iterator.next().getValue();
+                Map.Entry<String, Candidate> entry = iterator.next();
+                Candidate candidate = entry.getValue();
+                if (strategy4Peers.containsKey(entry.getKey())
+                        || (candidate.legacy != null
+                                && isSuppressedAdvertisingId(candidate.legacy.advertisingIdentifier))) {
+                    iterator.remove();
+                    continue;
+                }
                 if (candidate.legacy != null
-                        && candidate.legacy.hasExtensiblePairServiceUuid
-                        && elapsedMs - candidate.firstSeenMs >= UUID_MERGE_HOLD_MS) {
+                        && (candidate.legacy.hasExtensiblePairServiceUuid || candidate.legacy.manualNameMatch)
+                        && candidate.firstLegacySeenMs >= 0
+                        && elapsedMs - candidate.firstLegacySeenMs >= UUID_MERGE_HOLD_MS) {
                     iterator.remove();
                     return candidate.toReport();
                 }
@@ -584,18 +670,24 @@ public final class LegacyWatchPairingCodec {
             return null;
         }
 
+        private boolean isSuppressedAdvertisingId(int advertisingIdentifier) {
+            return advertisingIdentifier >= 0 && strategy4AdvertisingIds.containsKey(advertisingIdentifier);
+        }
+
         private static boolean isImmediatelyReady(LegacyAdvertisement legacy) {
-            if (legacy == null) {
-                return false;
-            }
-            return isSupportedLegacyStrategy(legacy.strategy) || legacy.manualNameMatch;
+            return legacy != null && isSupportedLegacyStrategy(legacy.strategy);
         }
 
         private void pruneExpired(long elapsedMs) {
             connectable.entrySet().removeIf(entry ->
                     elapsedMs - entry.getValue().lastSeenMs > RESPONSE_WINDOW_MS
-                            || elapsedMs < entry.getValue().lastSeenMs);
+                            || elapsedMs < entry.getValue().lastSeenMs
+                            || (entry.getValue().firstLegacySeenMs >= 0
+                                    && elapsedMs < entry.getValue().firstLegacySeenMs));
             strategy4Peers.entrySet().removeIf(entry ->
+                    elapsedMs - entry.getValue() > STRATEGY4_EXCLUSION_TTL_MS
+                            || elapsedMs < entry.getValue());
+            strategy4AdvertisingIds.entrySet().removeIf(entry ->
                     elapsedMs - entry.getValue() > STRATEGY4_EXCLUSION_TTL_MS
                             || elapsedMs < entry.getValue());
         }

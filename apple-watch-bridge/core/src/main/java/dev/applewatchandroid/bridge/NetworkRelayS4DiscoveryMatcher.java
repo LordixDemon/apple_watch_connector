@@ -29,6 +29,9 @@ final class NetworkRelayS4DiscoveryMatcher
         }
         String product = target.setup.decodedMetadata.productType();
         String version = target.setup.decodedMetadata.systemVersionString();
+        int advertisingIdentifier = target.setup.decodedIdentifier != null
+                ? target.setup.decodedIdentifier.advertisingIdentifier
+                : -1;
         return new WatchAdvertisedProfile<>(
                 PairingStrategyId.NETWORK_RELAY_S4,
                 false,
@@ -41,7 +44,8 @@ final class NetworkRelayS4DiscoveryMatcher
                 target.setup.decodedMetadata.pairingVersion,
                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
                 target.setup.watchSetupData,
-                target);
+                target,
+                advertisingIdentifier);
     }
 
     @Override

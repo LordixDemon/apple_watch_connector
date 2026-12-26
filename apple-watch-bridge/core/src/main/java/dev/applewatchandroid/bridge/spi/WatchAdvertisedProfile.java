@@ -18,6 +18,7 @@ public final class WatchAdvertisedProfile<T> implements AutoCloseable {
     public final String displayName;
     public final String watchOsVersion;
     public final int pairingVersion;
+    public final int advertisingIdentifier;
     public final Set<AuthStyle> authStyles;
     private final byte[] rawSetupBinding;
     public final T payload;
@@ -35,6 +36,36 @@ public final class WatchAdvertisedProfile<T> implements AutoCloseable {
             Set<AuthStyle> authStyles,
             byte[] rawSetupBinding,
             T payload) {
+        this(
+                strategyId,
+                strategyInferred,
+                addressType,
+                address,
+                rssi,
+                productType,
+                displayName,
+                watchOsVersion,
+                pairingVersion,
+                authStyles,
+                rawSetupBinding,
+                payload,
+                -1);
+    }
+
+    public WatchAdvertisedProfile(
+            PairingStrategyId strategyId,
+            boolean strategyInferred,
+            int addressType,
+            byte[] address,
+            int rssi,
+            String productType,
+            String displayName,
+            String watchOsVersion,
+            int pairingVersion,
+            Set<AuthStyle> authStyles,
+            byte[] rawSetupBinding,
+            T payload,
+            int advertisingIdentifier) {
         if (strategyId == null || address == null || address.length != 6 || displayName == null || authStyles == null) {
             throw new IllegalArgumentException("Invalid WatchAdvertisedProfile");
         }
@@ -47,6 +78,7 @@ public final class WatchAdvertisedProfile<T> implements AutoCloseable {
         this.displayName = displayName;
         this.watchOsVersion = watchOsVersion;
         this.pairingVersion = pairingVersion;
+        this.advertisingIdentifier = advertisingIdentifier >= 0 ? advertisingIdentifier : -1;
         this.authStyles = Set.copyOf(authStyles);
         this.rawSetupBinding = rawSetupBinding == null ? null : rawSetupBinding.clone();
         this.payload = payload;

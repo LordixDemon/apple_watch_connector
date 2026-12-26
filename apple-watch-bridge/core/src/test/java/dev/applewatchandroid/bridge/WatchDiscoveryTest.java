@@ -65,20 +65,35 @@ public final class WatchDiscoveryTest {
 
     @Test
         public void unknownLegacyStrategyRoutesToPreferredEnabledLegacyStrategyNotHardcodedS3() {
-            // Explicit S4 + S1 policy: an "Apple Watch 54321" ad without strategy char must infer S1, not S3.
+            // Explicit S4 + S1 policy: an "Apple Watch 54321" ad without strategy char must buffer
+            // and infer S1 after the hold window, not S3.
             StrategyPolicy policyS4S1 = StrategyPolicy.parseCsv("4,1");
             CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
                     WatchDiscoveryEngines.forPolicy(policyS4S1);
+            try {
+                // Explicit S3 advertisement must be ignored when only S4 and S1 are enabled.
+                assertNull(engine.accept(report(new byte[]{3, 3, 3, 3, 3, 0x43}, -45, nameAd("33333DAA")), 100));
 
-            // Explicit S3 advertisement must be ignored when only S4 and S1 are enabled.
-            assertNull(engine.accept(report(new byte[]{3, 3, 3, 3, 3, 0x43}, -45, nameAd("33333DAA")), 100));
-
-            // Ambiguous "Apple Watch 54321" ad matches S1 as inferred.
-            try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> inferred =
-                         engine.accept(report(new byte[]{4, 4, 4, 4, 4, 0x44}, -48, nameAd("Apple Watch 54321")), 100)) {
-                assertNotNull(inferred);
-                assertEquals(PairingStrategyId.SIMULTANEOUS_S1, inferred.strategyId);
-                assertTrue(inferred.strategyInferred);
+                // Ambiguous "Apple Watch 54321" ad is buffered until hold expiry, then matches S1 as inferred.
+                assertNull(engine.accept(report(new byte[]{4, 4, 4, 4, 4, 0x44}, -48, nameAd("Apple Watch 54321")), 100));
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> tooEarly = engine.pollReady(1299);
+                try {
+                    assertTrue(tooEarly.isEmpty());
+                } finally {
+                    closeAll(tooEarly);
+                }
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(1300);
+                try {
+                    assertEquals(1, ready.size());
+                    WatchAdvertisedProfile<HciCodec.AdvertisingReport> inferred = ready.get(0);
+                    assertEquals(PairingStrategyId.SIMULTANEOUS_S1, inferred.strategyId);
+                    assertTrue(inferred.strategyInferred);
+                    assertEquals(54321, inferred.advertisingIdentifier);
+                } finally {
+                    closeAll(ready);
+                }
+            } finally {
+                engine.reset();
             }
         }
 
@@ -129,7 +144,7 @@ public final class WatchDiscoveryTest {
                     assertNotNull(matched);
                     assertEquals(PairingStrategyId.NETWORK_RELAY_S4, matched.strategyId);
                 }
-                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(700L);
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(1500L);
                 try {
                     assertTrue("Expected no deferred legacy S3 match after S4 SCAN_RSP", ready.isEmpty());
                 } finally {
@@ -156,7 +171,7 @@ public final class WatchDiscoveryTest {
                 assertNull(engine.accept(report(addr, -48, legacyUuidOnlyAd()), 300L));
                 assertNull(engine.accept(report(addr, -48, nameAd("12345DAA")), 400L));
                 assertNull(engine.accept(report(addr, -48, nameAd("Apple Watch 12345")), 450L));
-                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(800L);
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(1700L);
                 try {
                     assertTrue("Repeated legacy UUID ADV_IND must stay suppressed within S4 TTL", ready.isEmpty());
                 } finally {
@@ -169,6 +184,164 @@ public final class WatchDiscoveryTest {
                     assertEquals(PairingStrategyId.DIRECT_IPSEC_S3, afterExpiry.strategyId);
                     assertFalse(afterExpiry.strategyInferred);
                 }
+            } finally {
+                engine.reset();
+            }
+        }
+
+    @Test
+        public void multiRpaWatchOs11PinScenarioSuppressesLegacyManualNameAcrossRpas() {
+            CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
+                    WatchDiscoveryEngines.forPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
+            try {
+                byte[] rpaA = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x64};
+                byte[] rpaB = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x65};
+
+                assertNull(engine.accept(report(rpaA, -48, nameAd("Apple Watch 12345")), 100L));
+                try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> s4 =
+                             engine.accept(modernS4Report(rpaB, -47), 500L)) {
+                    assertNotNull(s4);
+                    assertEquals(PairingStrategyId.NETWORK_RELAY_S4, s4.strategyId);
+                    assertEquals(12345, s4.advertisingIdentifier);
+                }
+
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> ready = engine.pollReady(1500L);
+                try {
+                    assertTrue("RPA-A legacy manual-name candidate must be suppressed by RPA-B S4", ready.isEmpty());
+                } finally {
+                    closeAll(ready);
+                }
+
+                assertNull(engine.accept(report(rpaA, -48, nameAd("Apple Watch 12345")), 1600L));
+                assertNull(engine.accept(report(rpaA, -48, nameAd("12345DAA")), 1700L));
+                List<WatchAdvertisedProfile<HciCodec.AdvertisingReport>> later = engine.pollReady(2900L);
+                try {
+                    assertTrue("Subsequent legacy ads with same advId must stay suppressed", later.isEmpty());
+                } finally {
+                    closeAll(later);
+                }
+            } finally {
+                engine.reset();
+            }
+        }
+
+    @Test
+        public void observeSelectionUpgradesS3ToS4AndRotatesS4AcrossRpasReusingTokenAndClosingOld() {
+            CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
+                    WatchDiscoveryEngines.forPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
+            byte[] rpaA = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x66};
+            byte[] rpaB = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x67};
+            byte[] rpaC = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x68};
+            try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> s3RpaA =
+                         new WatchAdvertisedProfile<>(
+                                 PairingStrategyId.DIRECT_IPSEC_S3,
+                                 true,
+                                 1,
+                                 rpaA,
+                                 -50,
+                                 null,
+                                 "Apple Watch (Legacy S3)",
+                                 PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange(),
+                                 -1,
+                                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                                 null,
+                                 report(rpaA, -50, nameAd("Apple Watch 12345")),
+                                 12345);
+                 WatchAdvertisedProfile<HciCodec.AdvertisingReport> s4RpaB =
+                         new WatchAdvertisedProfile<>(
+                                 PairingStrategyId.NETWORK_RELAY_S4,
+                                 false,
+                                 1,
+                                 rpaB,
+                                 -48,
+                                 "Watch7,1",
+                                 "Watch7,1",
+                                 "11.6.2",
+                                 24,
+                                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                                 new byte[12],
+                                 modernS4Report(rpaB, -48),
+                                 12345);
+                 WatchAdvertisedProfile<HciCodec.AdvertisingReport> s4RpaC =
+                         new WatchAdvertisedProfile<>(
+                                 PairingStrategyId.NETWORK_RELAY_S4,
+                                 false,
+                                 1,
+                                 rpaC,
+                                 -46,
+                                 "Watch7,1",
+                                 "Watch7,1",
+                                 "11.6.2",
+                                 24,
+                                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                                 new byte[12],
+                                 modernS4Report(rpaC, -46),
+                                 12345)) {
+                String token1 = engine.observeSelection(s3RpaA, 1000L);
+                assertSame(s3RpaA, engine.select(token1, 1100L));
+
+                // Multi-RPA S3 -> S4 upgrade reuses token1 and closes old S3 profile.
+                String tokenAfterUpgrade = engine.observeSelection(s4RpaB, 1400L);
+                assertEquals(token1, tokenAfterUpgrade);
+                assertSame(s4RpaB, engine.select(token1, 1500L));
+                assertArrayEquals(new byte[6], s3RpaA.addressCopy());
+
+                // Multi-RPA S4 -> S4 rotation reuses token1 and closes old S4 profile.
+                String tokenAfterRotate = engine.observeSelection(s4RpaC, 1800L);
+                assertEquals(token1, tokenAfterRotate);
+                assertSame(s4RpaC, engine.select(token1, 1900L));
+                assertArrayEquals(new byte[6], s4RpaB.addressCopy());
+                assertArrayEquals(rpaC, s4RpaC.addressCopy());
+            } finally {
+                engine.reset();
+            }
+        }
+
+    @Test
+        public void observeSelectionRejectsCrossRpaS4ToS3DowngradeWithoutClosingCallerProfile() {
+            CompositeDiscoveryEngine<HciCodec.AdvertisingReport, HciCodec.AdvertisingReport> engine =
+                    WatchDiscoveryEngines.forPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
+            byte[] rpaA = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x69};
+            byte[] rpaB = new byte[]{0x10, 0x20, 0x30, 0x40, 0x50, 0x6A};
+            try (WatchAdvertisedProfile<HciCodec.AdvertisingReport> s4 =
+                         new WatchAdvertisedProfile<>(
+                                 PairingStrategyId.NETWORK_RELAY_S4,
+                                 false,
+                                 1,
+                                 rpaA,
+                                 -48,
+                                 "Watch7,1",
+                                 "Watch7,1",
+                                 "11.6.2",
+                                 24,
+                                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                                 new byte[12],
+                                 modernS4Report(rpaA, -48),
+                                 12345);
+                 WatchAdvertisedProfile<HciCodec.AdvertisingReport> s3 =
+                         new WatchAdvertisedProfile<>(
+                                 PairingStrategyId.DIRECT_IPSEC_S3,
+                                 false,
+                                 1,
+                                 rpaB,
+                                 -50,
+                                 null,
+                                 "Apple Watch (Legacy S3)",
+                                 PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange(),
+                                 -1,
+                                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
+                                 null,
+                                 report(rpaB, -50, nameAd("12345DAA")),
+                                 12345)) {
+                String token = engine.observeSelection(s4, 1000L);
+                String afterS3 = engine.observeSelection(s3, 1400L);
+                assertEquals(token, afterS3);
+                assertSame(s4, engine.select(token, 1500L));
+                assertArrayEquals(rpaB, s3.addressCopy());
+                assertNull(engine.accept(report(rpaB, -50, nameAd("12345DAA")), 1600L));
+
+                s3.close();
+                assertArrayEquals(new byte[6], s3.addressCopy());
             } finally {
                 engine.reset();
             }

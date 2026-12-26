@@ -1465,20 +1465,30 @@ final class BridgeSetupEngine implements AutoCloseable {
     }
     private String getString(int id, Object... arguments) { return context.getString(id, arguments); }
 
+    static String phaseForLogLine(String line) {
+        if (line == null) return null;
+        if (line.contains("LE SCAN ACTIVE:") || line.contains("LE EXTENDED SCAN ACTIVE:")) return "DISCOVERING";
+        if (line.contains("WATCH TARGET LOCKED:")) return "CONNECTING";
+        if (line.contains("SMP LINK ENCRYPTION PASS:") || line.contains("LE link encryption active!")) return "SECURITY";
+        if (line.contains("IDS CONTROL CHECKPOINT PASS:")) return "IDS";
+        if (line.contains("INITIAL NANO SETUP START:")) return "REGISTRY";
+        if (line.contains("INITIAL PROPERTIES CHECKPOINT PASS:")) return "CONFIGURING";
+        if (line.contains("RESULT: FAIL") || line.startsWith("Startup error:")) return "FAILED";
+        return null;
+    }
+
     private void appendLog(String line) {
-        if (line.contains("LE SCAN ACTIVE:")) phase("DISCOVERING");
-        else if (line.contains("WATCH TARGET LOCKED:")) {
-            java.util.regex.Matcher match = java.util.regex.Pattern.compile("product=(\\S+) watchOS=(\\S+)").matcher(line);
-            if (match.find()) synchronized (this) {
-                setupState.putString("discoveredProductType", match.group(1));
-                setupState.putString("discoveredWatchOs", match.group(2));
+        String nextPhase = phaseForLogLine(line);
+        if (nextPhase != null) {
+            if ("CONNECTING".equals(nextPhase)) {
+                java.util.regex.Matcher match = java.util.regex.Pattern.compile("product=(\\S+) watchOS=(\\S+)").matcher(line);
+                if (match.find()) synchronized (this) {
+                    setupState.putString("discoveredProductType", match.group(1));
+                    setupState.putString("discoveredWatchOs", match.group(2));
+                }
             }
-            phase("CONNECTING");
-        } else if (line.contains("SMP LINK ENCRYPTION PASS:") || line.contains("LE link encryption active!")) phase("SECURITY");
-        else if (line.contains("IDS CONTROL CHECKPOINT PASS:")) phase("IDS");
-        else if (line.contains("INITIAL NANO SETUP START:")) phase("REGISTRY");
-        else if (line.contains("INITIAL PROPERTIES CHECKPOINT PASS:")) phase("CONFIGURING");
-        else if (line.contains("RESULT: FAIL") || line.startsWith("Startup error:")) phase("FAILED");
+            phase(nextPhase);
+        }
         journal.appendLog(line);
     }
     private void displayLogEntry(String entry) { journal.displayLogEntry(entry); }

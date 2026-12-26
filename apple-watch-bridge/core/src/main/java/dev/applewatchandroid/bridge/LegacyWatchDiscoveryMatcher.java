@@ -65,6 +65,11 @@ final class LegacyWatchDiscoveryMatcher
     }
 
     @Override
+    public void suppressHigherPriorityPeer(String privatePeerKey, int advertisingIdentifier, long elapsedMs) {
+        selector.suppressStrategy4(privatePeerKey, advertisingIdentifier, elapsedMs);
+    }
+
+    @Override
     public void reset() {
         selector = new LegacyWatchPairingCodec.LegacyTargetSelector();
     }
@@ -105,6 +110,7 @@ final class LegacyWatchDiscoveryMatcher
                 matched.legacySetup.pairingVersion,
                 Set.of(AuthStyle.PIN, AuthStyle.OPTICAL),
                 null,
-                matched);
+                matched,
+                matched.legacySetup.advertisingIdentifier);
     }
 }
