@@ -24,6 +24,9 @@ public final class LinuxAppleAccountVaultTest {
         testLinuxSecretStoreDeleteContract();
         testDesktopAppleAccountVaultRoundTripTamperAndClear();
         testDesktopWatchAccountSyncControllerInJvmEnqueueAndQueueFullRejection();
+        testDesktopAppleAccountAuthControllerTlvAndSequencedSignOut();
+        testDesktopAuthMaterialHappyPathReturnsNonDestroyedCopies();
+        testDesktopPrivateLanAnisetteUrlEmitsInvalidAnisetteUrlError();
         System.out.println("Linux Apple account vault: PASS");
     }
 
@@ -268,5 +271,285 @@ public final class LinuxAppleAccountVaultTest {
             System.setOut(savedOut);
             deleteRecursively(dir);
         }
+    }
+
+    private static void testDesktopAppleAccountAuthControllerTlvAndSequencedSignOut() throws Exception {
+        Path dir = Files.createTempDirectory("watch-desktop-account-auth-ctrl-");
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            LinuxSecretStore store = new LinuxSecretStore(dir);
+            DesktopAppleAccountVault vault = new DesktopAppleAccountVault(store);
+            LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(8);
+            UUID pair = UUID.fromString("11111111-2222-4333-8444-555555555555");
+            UUID epoch = UUID.fromString("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+
+            // Seed signed-in vault record.
+            Map<String, AppleAccountVaultCodec.TokenEntry> tokens = new LinkedHashMap<>();
+            tokens.put(AppleAccountVaultCodec.TOKEN_PET, new AppleAccountVaultCodec.TokenEntry(
+                    "ctrl-pet-secret".getBytes(StandardCharsets.UTF_8), 600L, null));
+            try (AppleAccountVaultCodec.VaultRecord rec = new AppleAccountVaultCodec.VaultRecord(
+                    AppleAccountVaultCodec.SCHEMA_VERSION,
+                    1_765_000_000_000L,
+                    "WATCH_DIRECT",
+                    "hsa2",
+                    false,
+                    "ctrl.desktop@icloud.test".getBytes(StandardCharsets.UTF_8),
+                    "ALT-CTRL-1".getBytes(StandardCharsets.UTF_8),
+                    "99887766".getBytes(StandardCharsets.UTF_8),
+                    "ctrl-master".getBytes(StandardCharsets.UTF_8),
+                    null, null, null, null, null, null, null, null, null,
+                    "CTRL-DEV-UUID".getBytes(StandardCharsets.UTF_8),
+                    null,
+                    tokens)) {
+                vault.save(rec);
+            } finally {
+                for (AppleAccountVaultCodec.TokenEntry e : tokens.values()) {
+                    e.destroy();
+                }
+            }
+
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            try (DesktopAppleAccountAuthController ctrl =
+                         new DesktopAppleAccountAuthController(store, outbound)) {
+                ctrl.onPairObserved(pair);
+                ctrl.onTransportReady(epoch);
+                ctrl.onWatchAccountsObserved(new WatchAccountsInfoCodec.Snapshot(
+                        WatchAccountsInfoCodec.VERSION,
+                        pair,
+                        epoch,
+                        1L,
+                        1_765_000_001_000L,
+                        java.util.List.of(
+                                new WatchAccountsInfoCodec.AccountSummary(
+                                        WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                                        true, false, false, true, true, true, true),
+                                new WatchAccountsInfoCodec.AccountSummary(
+                                        WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT,
+                                        true, true, false, true, true, true, true)),
+                        true,
+                        1_765_000_001_000L,
+                        true,
+                        1_765_000_001_000L,
+                        1_765_000_061_000L,
+                        null));
+
+                // GET_STATUS via AWA1 TLV loads vault and emits BRIDGE_APPLE_ACCOUNT_V1: SIGNED_IN.
+                sendTlv(ctrl, new DesktopAppleAccountIpcCodec.Command(
+                        DesktopAppleAccountIpcCodec.Action.GET_STATUS,
+                        null, null, null, null, null, null, false, false, null, null, null, null, null));
+                waitForOutput(captured, "\"phase\":\"SIGNED_IN\"", 5_000L);
+                assertTrue(captured.toString(StandardCharsets.UTF_8).contains("\"hasPet\":true"),
+                        "Expected hasPet=true from TOKEN_PET in emitted status");
+
+                // CANCEL_SIGN_IN via AWA1 TLV is accepted cleanly.
+                sendTlv(ctrl, new DesktopAppleAccountIpcCodec.Command(
+                        DesktopAppleAccountIpcCodec.Action.CANCEL_SIGN_IN,
+                        null, null, null, null, null, null, false, false, null, null, null, null, null));
+                waitForOutput(captured, "\"phase\":\"IDLE\"", 5_000L);
+
+                // SIGN_OUT(removeFromWatch = true) clears vault AND sequences delete #1 (iTunesStore),
+                // gating delete #2 (AppleAccount) strictly on revision > preSendRevision && state != SYNCING!
+                sendTlv(ctrl, new DesktopAppleAccountIpcCodec.Command(
+                        DesktopAppleAccountIpcCodec.Action.SIGN_OUT,
+                        null, null, null, null, null, null, true, false, null, null, null, null, null));
+
+                ProtocolHost.OutboundAppMessage del1 = outbound.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertNotNull(del1, "First sequenced delete must enqueue");
+                try {
+                    assertEquals(WatchAccountSyncIpcCodec.Operation.DELETE_ACCOUNT, del1.accountSync.operation());
+                    assertEquals(WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE, del1.accountSync.accountType());
+                } finally {
+                    del1.destroy();
+                }
+
+                // A SYNCING update with higher revision must NOT release delete #2!
+                ctrl.onWatchAccountSyncObserved(new WatchAccountSyncCodec.SyncSnapshot(
+                        WatchAccountSyncCodec.VERSION, pair, epoch, 1L, 1_765_000_002_000L,
+                        WatchAccountSyncCodec.SyncState.SYNCING, "DELETE_ACCOUNT",
+                        WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE, "deleted",
+                        null, null, null, null, null, null, 0L, false));
+                assertNull(outbound.poll(150, java.util.concurrent.TimeUnit.MILLISECONDS),
+                        "Second delete must wait while state is SYNCING");
+
+                // Terminal SYNCED update with revision > preSendRevision releases delete #2!
+                ctrl.onWatchAccountSyncObserved(new WatchAccountSyncCodec.SyncSnapshot(
+                        WatchAccountSyncCodec.VERSION, pair, epoch, 2L, 1_765_000_003_000L,
+                        WatchAccountSyncCodec.SyncState.SYNCED, "DELETE_ACCOUNT",
+                        WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE, "deleted",
+                        Boolean.TRUE, null, null, null, null, null, 0L, false));
+                ProtocolHost.OutboundAppMessage del2 = outbound.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertNotNull(del2, "Second sequenced delete must enqueue after terminal reply");
+                try {
+                    assertEquals(WatchAccountSyncIpcCodec.Operation.DELETE_ACCOUNT, del2.accountSync.operation());
+                    assertEquals(WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT, del2.accountSync.accountType());
+                } finally {
+                    del2.destroy();
+                }
+
+                // Persistent vault must be cleared!
+                long clearDeadline = System.currentTimeMillis() + 5_000L;
+                while (vault.load() != null && System.currentTimeMillis() < clearDeadline) {
+                    Thread.sleep(10L);
+                }
+                assertNull(vault.load(), "Persistent vault must be cleared on signOut");
+            }
+            String stdout = captured.toString(StandardCharsets.UTF_8);
+            assertNotContains(stdout, "ctrl.desktop@icloud.test", "Email leaked on auth controller stdout");
+            assertNotContains(stdout, "ctrl-pet-secret", "PET leaked on auth controller stdout");
+        } finally {
+            System.setOut(savedOut);
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void testDesktopAuthMaterialHappyPathReturnsNonDestroyedCopies() throws Exception {
+        Path dir = Files.createTempDirectory("watch-desktop-auth-material-");
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(8);
+        try {
+            LinuxSecretStore store = new LinuxSecretStore(dir);
+            UUID pair = UUID.fromString("11111111-2222-4333-8444-555555555555");
+            UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+            long highBitRinfo = 0x8000_0000_0000_0077L;
+
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            try (DesktopAppleAccountAuthController ctrl =
+                         new DesktopAppleAccountAuthController(store, outbound)) {
+                ctrl.onPairObserved(pair);
+                ctrl.onTransportReady(epoch);
+                ctrl.onWatchAccountsObserved(new WatchAccountsInfoCodec.Snapshot(
+                        WatchAccountsInfoCodec.VERSION, pair, epoch, 1L, 1_765_000_001_000L,
+                        java.util.List.of(), true, 1_765_000_001_000L,
+                        true, 1_765_000_001_000L, 1_765_000_061_000L, null));
+
+                // Responder thread answers 2 COMMAND_FETCH_AUTH_MATERIAL requests via onAuthMaterial(...).
+                Thread responder = new Thread(() -> {
+                    for (int i = 0; i < 2; i++) {
+                        try {
+                            ProtocolHost.OutboundAppMessage msg =
+                                    outbound.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+                            if (msg == null || msg.request == null) {
+                                return;
+                            }
+                            UUID reqId = msg.request.id();
+                            msg.destroy();
+                            WatchAccountsInfoCodec.WatchAkDevice dev = new WatchAccountsInfoCodec.WatchAkDevice(
+                                    "DESKTOP-UDID-99".getBytes(StandardCharsets.UTF_8),
+                                    "DESKTOP-PROV-99".getBytes(StandardCharsets.UTF_8),
+                                    "<Watch7,5> <watchOS;26.2;23S303> <com.apple.AuthKit/1>".getBytes(StandardCharsets.UTF_8),
+                                    "11:22:33:44:55:66".getBytes(StandardCharsets.UTF_8),
+                                    "MLB-DESKTOP-99".getBytes(StandardCharsets.UTF_8),
+                                    "MREX3LL/A".getBytes(StandardCharsets.UTF_8),
+                                    "1", "2", "en_US", 3L, 4L, 5L, 2L);
+                            WatchAnisetteCodec.AnisetteData anis = new WatchAnisetteCodec.AnisetteData(
+                                    "DESKTOP-MID-99".getBytes(StandardCharsets.UTF_8),
+                                    "DESKTOP-OTP-99".getBytes(StandardCharsets.UTF_8),
+                                    highBitRinfo);
+                            ctrl.onAuthMaterial(reqId, true, null, dev, anis);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                    }
+                }, "test-auth-material-responder");
+                responder.setDaemon(true);
+                responder.start();
+
+                try (WatchAccountsInfoCodec.WatchAkDevice dev = ctrl.fetchWatchAkDevice(5_000L)) {
+                    assertNotNull(dev, "fetchWatchAkDevice must return WatchAkDevice");
+                    assertFalse(dev.isDestroyed(), "Returned WatchAkDevice must NOT be destroyed");
+                    assertEquals("DESKTOP-UDID-99",
+                            new String(dev.uniqueDeviceIdentifierUtf8(), StandardCharsets.UTF_8));
+                    assertEquals("MLB-DESKTOP-99",
+                            new String(dev.mlbSerialNumberUtf8(), StandardCharsets.UTF_8));
+                    assertEquals("11:22:33:44:55:66",
+                            new String(dev.romAddressUtf8(), StandardCharsets.UTF_8));
+                    assertEquals("en_US", dev.localeIdentifier());
+                    assertEquals(Long.valueOf(2L), dev.linkType());
+                }
+
+                try (WatchAnisetteCodec.AnisetteData anis = ctrl.fetchFreshWatchAnisette(5_000L)) {
+                    assertNotNull(anis, "fetchFreshWatchAnisette must return AnisetteData");
+                    assertFalse(anis.isDestroyed(), "Returned AnisetteData must NOT be destroyed");
+                    assertEquals("DESKTOP-MID-99",
+                            new String(anis.machineIdUtf8(), StandardCharsets.UTF_8));
+                    assertEquals("DESKTOP-OTP-99",
+                            new String(anis.oneTimePasswordUtf8(), StandardCharsets.UTF_8));
+                    assertEquals(highBitRinfo, anis.routingInfo());
+                }
+
+                responder.join(5_000L);
+            }
+            String stdout = captured.toString(StandardCharsets.UTF_8);
+            assertNotContains(stdout, "DESKTOP-UDID-99", "Watch UDID leaked on stdout");
+            assertNotContains(stdout, "DESKTOP-MID-99", "Anisette MID leaked on stdout");
+            assertNotContains(stdout, "DESKTOP-OTP-99", "Anisette OTP leaked on stdout");
+        } finally {
+            ProtocolHost.resetSessionControls();
+            System.setOut(savedOut);
+            ProtocolHost.OutboundAppMessage rem;
+            while ((rem = outbound.poll()) != null) {
+                rem.destroy();
+            }
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void testDesktopPrivateLanAnisetteUrlEmitsInvalidAnisetteUrlError() throws Exception {
+        Path dir = Files.createTempDirectory("watch-desktop-lan-url-err-");
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            LinuxSecretStore store = new LinuxSecretStore(dir);
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            try (DesktopAppleAccountAuthController ctrl = new DesktopAppleAccountAuthController(store)) {
+                sendTlv(ctrl, new DesktopAppleAccountIpcCodec.Command(
+                        DesktopAppleAccountIpcCodec.Action.BEGIN_SIGN_IN,
+                        "lan.test@icloud.test".getBytes(StandardCharsets.UTF_8),
+                        "LanTestPass!2026".getBytes(StandardCharsets.UTF_8),
+                        "companion_proxied",
+                        "https://192.168.1.10:6969".getBytes(StandardCharsets.UTF_8),
+                        null, null, false, false, null, null, null, null, null));
+                waitForOutput(captured, "\"errorCode\":\"INVALID_ANISETTE_URL\"", 5_000L);
+                String stdout = captured.toString(StandardCharsets.UTF_8);
+                assertTrue(stdout.contains(AppleAccountAuthStatusCodec.BRIDGE_PREFIX),
+                        "Expected BRIDGE_APPLE_ACCOUNT_V1: status line");
+                assertTrue(stdout.contains("\"phase\":\"ERROR\""),
+                        "Expected ERROR phase for rejected private LAN URL");
+                assertNotContains(stdout, "lan.test@icloud.test", "Email leaked on rejected sign-in");
+                assertNotContains(stdout, "LanTestPass!2026", "Password leaked on rejected sign-in");
+                assertNotContains(stdout, "192.168.1.10", "Companion URL leaked on rejected sign-in");
+            }
+        } finally {
+            System.setOut(savedOut);
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void sendTlv(
+            DesktopAppleAccountAuthController ctrl, DesktopAppleAccountIpcCodec.Command cmd) {
+        try (cmd) {
+            byte[] frame = DesktopAppleAccountIpcCodec.encode(cmd);
+            try {
+                ctrl.handlePrivateAccountLine(BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
+            } finally {
+                Arrays.fill(frame, (byte) 0);
+            }
+        }
+    }
+
+    private static void waitForOutput(ByteArrayOutputStream captured, String needle, long timeoutMs)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline) {
+            if (captured.toString(StandardCharsets.UTF_8).contains(needle)) {
+                return;
+            }
+            Thread.sleep(10L);
+        }
+        throw new AssertionError("Timed out awaiting output containing " + needle + "; got="
+                + captured.toString(StandardCharsets.UTF_8));
     }
 }

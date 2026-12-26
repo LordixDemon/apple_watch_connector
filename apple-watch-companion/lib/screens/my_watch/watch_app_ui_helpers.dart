@@ -10,6 +10,7 @@ class WatchStatusBanner extends StatelessWidget {
   final Widget? leading;
   final Color? borderColor;
   final Color? textColor;
+  final VoidCallback? onTap;
 
   const WatchStatusBanner({
     super.key,
@@ -19,10 +20,46 @@ class WatchStatusBanner extends StatelessWidget {
     this.leading,
     this.borderColor,
     this.textColor,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final card = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: IosColors.secondaryGroupedBackground,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: borderColor ?? IosColors.cardSpecularBorder,
+          width: 0.5,
+        ),
+      ),
+      child: Row(
+        children: [
+          leading ?? Icon(icon, size: 18, color: tint),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                color: textColor ?? IosColors.secondaryLabel,
+                fontSize: 13.5,
+                height: 1.35,
+              ),
+            ),
+          ),
+          if (onTap != null) ...[
+            const SizedBox(width: 8),
+            const Icon(
+              CupertinoIcons.chevron_forward,
+              color: IosColors.systemGray2,
+              size: 14,
+            ),
+          ],
+        ],
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         CompanionSpacing.pageInset,
@@ -30,33 +67,14 @@ class WatchStatusBanner extends StatelessWidget {
         CompanionSpacing.pageInset,
         8,
       ),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: IosColors.secondaryGroupedBackground,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: borderColor ?? IosColors.cardSpecularBorder,
-            width: 0.5,
-          ),
-        ),
-        child: Row(
-          children: [
-            leading ?? Icon(icon, size: 18, color: tint),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                text,
-                style: TextStyle(
-                  color: textColor ?? IosColors.secondaryLabel,
-                  fontSize: 13.5,
-                  height: 1.35,
-                ),
-              ),
+      child: onTap == null
+          ? card
+          : CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size.square(CompanionSpacing.minimumTapExtent),
+              onPressed: onTap,
+              child: card,
             ),
-          ],
-        ),
-      ),
     );
   }
 }

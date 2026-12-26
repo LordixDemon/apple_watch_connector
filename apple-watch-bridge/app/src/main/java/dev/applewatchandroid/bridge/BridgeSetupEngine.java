@@ -1215,6 +1215,8 @@ final class BridgeSetupEngine implements AutoCloseable {
                     "WATCH ACCOUNTS ignored outside operational service; values logged=false." },
             { WatchAccountSyncCodec.BRIDGE_PREFIX,
                     "WATCH ACCOUNT SYNC ignored outside operational service; values logged=false." },
+            { WatchAnisetteMaterialIpcCodec.PREFIX,
+                    "WATCH AUTH MATERIAL ignored outside operational service; values logged=false." },
             { WatchAppPreferencesCodec.BRIDGE_PREFIX,
                     "WATCH APP PREFS ignored outside operational service; values logged=false." },
             { WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX,

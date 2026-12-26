@@ -8,10 +8,12 @@ import '../../models/native_watch_settings.dart';
 import '../../models/watch_app_catalog.dart';
 import '../../models/watch_app_install.dart';
 import '../../models/watch_app_preferences.dart';
+import '../../models/watch_apple_account.dart';
 import '../../models/watch_connectivity.dart';
 import '../../models/watch_storage.dart';
 import 'rust_core_api.dart';
 
+part 'rust_bridge_transport_account.dart';
 part 'rust_bridge_transport_apps.dart';
 
 /// Projects observed Rust facts into the same contract used by Android Binder.
@@ -71,6 +73,9 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
   final _SeqCachedDomain _watchAppInstallDomain = _SeqCachedDomain();
   final _SeqCachedDomain _watchProfilesDomain = _SeqCachedDomain();
   final _SeqCachedDomain _watchConnectivityDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _appleAccountDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchAccountsDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchAccountSyncDomain = _SeqCachedDomain();
   Map<String, dynamic> _connection = const {};
   final Duration? pollInterval;
 
@@ -89,6 +94,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     _watchAppInstallDomain.clearCache();
     _watchProfilesDomain.clearCache();
     _watchConnectivityDomain.clearCache();
+    _watchAccountsDomain.clearCache();
+    _watchAccountSyncDomain.clearCache();
   }
 
   void _resetAllCachesAndSeqs() {
@@ -99,6 +106,9 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     _watchAppInstallDomain.reset();
     _watchProfilesDomain.reset();
     _watchConnectivityDomain.reset();
+    _appleAccountDomain.reset();
+    _watchAccountsDomain.reset();
+    _watchAccountSyncDomain.reset();
   }
 
   Map<String, dynamic> _handleCoreCommandFailure(Object error) {
@@ -344,6 +354,23 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       final watchConnectivityMeta = _watchConnectivityDomain.syncFromSnapshot(
         snapshot,
         prefix: 'watchConnectivity',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final appleAccountSeq = _syncAppleAccountSeqFromSnapshot(snapshot);
+      final watchAccountsMeta = _watchAccountsDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchAccounts',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final watchAccountSyncMeta = _watchAccountSyncDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchAccountSync',
         ready: ready,
         normalizedPair: normalizedPair,
         validFaceEpoch: validFaceEpoch,
@@ -641,6 +668,39 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             'watchConnectivityReachableCount':
                 snapshot['watchConnectivityReachableCount'],
           'watchConnectivityEpoch': ?watchConnectivityMeta.epoch,
+        },
+        // Unconditional Companion Apple Account vault metadata (works offline & unpaired).
+        'appleAccountSeq': ?appleAccountSeq,
+        if (snapshot['appleAccountRevision'] is int)
+          'appleAccountRevision': snapshot['appleAccountRevision'],
+        if (snapshot['appleAccountUpdatedAt'] is int)
+          'appleAccountUpdatedAt': snapshot['appleAccountUpdatedAt'],
+        if (snapshot['appleAccountPhase'] is String)
+          'appleAccountPhase': snapshot['appleAccountPhase'],
+        'appleAccountSignedIn': snapshot['appleAccountSignedIn'] == true,
+        'appleAccountHasPendingPrompt':
+            ready && snapshot['appleAccountHasPendingPrompt'] == true,
+        if (ready && watchAccountsMeta.seq != null)
+          'watchAccountsSeq': watchAccountsMeta.seq,
+        if (ready &&
+            snapshot['watchAccountsObservedAt'] is int &&
+            snapshot['watchAccountsRevision'] is int) ...{
+          'watchAccountsObservedAt': snapshot['watchAccountsObservedAt'],
+          'watchAccountsRevision': snapshot['watchAccountsRevision'],
+          'watchAccountsPair': ?watchAccountsMeta.pair,
+          'watchAccountsEpoch': ?watchAccountsMeta.epoch,
+        },
+        if (ready && watchAccountSyncMeta.seq != null)
+          'watchAccountSyncSeq': watchAccountSyncMeta.seq,
+        if (ready &&
+            snapshot['watchAccountSyncObservedAt'] is int &&
+            snapshot['watchAccountSyncRevision'] is int) ...{
+          'watchAccountSyncObservedAt': snapshot['watchAccountSyncObservedAt'],
+          'watchAccountSyncRevision': snapshot['watchAccountSyncRevision'],
+          if (snapshot['watchAccountSyncState'] is String)
+            'watchAccountSyncState': snapshot['watchAccountSyncState'],
+          'watchAccountSyncPair': ?watchAccountSyncMeta.pair,
+          'watchAccountSyncEpoch': ?watchAccountSyncMeta.epoch,
         },
         if (facesMatch) ...{
           'faceCollectionKnown': true,
@@ -985,7 +1045,9 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     if (_connection['bridgeAvailable'] != true && method != 'disconnectWatch') {
       return {'status': 'UNAVAILABLE'};
     }
-    final appCommand = _handleAppEcosystemCommand(method, arguments, preRefresh);
+    final appCommand =
+        _handleAppleAccountCommand(method, arguments) ??
+        _handleAppEcosystemCommand(method, arguments, preRefresh);
     Map<String, dynamic> request;
     if (appCommand != null) {
       if (appCommand.response != null) {
@@ -1046,6 +1108,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         request = {'method': 'stop'};
       case 'unpairWatch':
         _clearAllDomainCaches();
+        _appleAccountDomain.clearCache();
         request = {
           'method': 'unpairWatch',
           if (arguments?['pairId'] is String) 'pairId': arguments!['pairId'],

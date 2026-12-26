@@ -267,7 +267,8 @@ class ProtocolHost {
                 topic = NanoSystemSettingsDiagnostics.TOPIC;
                 type = NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_REQUEST;
                 payload = new byte[0];
-            } else if (WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE.equals(command)) {
+            } else if (WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE.equals(command)
+                    || WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL.equals(command)) {
                 topic = IdsApplicationRoute.ANISETTE_SERVICE;
                 type = 0;
                 payload = new byte[0];
@@ -425,15 +426,35 @@ class ProtocolHost {
                     || command.startsWith(NativeAddressBookSyncCodec.COMMAND)
                     || SoftwareUpdateSession.allows(command)
                     || WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE.equals(command)
+                    || WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL.equals(command)
                     || command.equals(WifiNetworkSyncCodec.COMMAND) || ClockFaceDeltaCommand.matches(command), request);
             OutboundAppMessage outgoing = message;
             boolean accepted = OPERATIONAL_REQUESTS.accept(request, BridgeClock.elapsedRealtime(),
                     () -> offerOutbound(queue, outgoing));
-            if (!accepted) Arrays.fill(message.payload, (byte) 0);
+            if (!accepted) {
+                Arrays.fill(message.payload, (byte) 0);
+                if (WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL.equals(command)) {
+                    notifyAuthMaterialRejected(request.id(), "ANISETTE_BUSY");
+                }
+            }
         } catch (RuntimeException invalid) {
             if (message != null) Arrays.fill(message.payload, (byte) 0);
             publishCommandStatus(new BridgeCommandCodec.Status(request.id(), request.epoch(), BridgeCommandCodec.Stage.REJECTED));
+            if (request != null && WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL.equals(request.command())) {
+                notifyAuthMaterialRejected(request.id(), "ANISETTE_BUSY");
+            }
         } finally { if (payload != null) Arrays.fill(payload, (byte) 0); }
+    }
+
+    private static void notifyAuthMaterialRejected(java.util.UUID requestId, String errorCode) {
+        WatchAccountMaterialListener listener = watchAccountMaterialListener;
+        if (listener != null && requestId != null) {
+            try {
+                listener.onAuthMaterial(requestId, false, errorCode, null, null);
+            } catch (RuntimeException ignored) {
+                // Never break command queueing on listener error.
+            }
+        }
     }
 
     static boolean offerOutbound(BlockingQueue<OutboundAppMessage> queue, OutboundAppMessage message) {
@@ -601,6 +622,8 @@ class ProtocolHost {
         PENDING_RETRY_ACTIVATION.set(false);
         healthCommandHandler = null;
         controlChannelCrypto = null;
+        watchAccountMaterialListener = null;
+        desktopAccountCommandHandler = null;
     }
 
     /**
@@ -702,8 +725,42 @@ class ProtocolHost {
         void triggerHeartRateMeasurement();
     }
 
+    interface WatchAccountMaterialListener {
+        void onAuthMaterial(
+                java.util.UUID requestId,
+                boolean ok,
+                String errorCode,
+                WatchAccountsInfoCodec.WatchAkDevice deviceCopy,
+                WatchAnisetteCodec.AnisetteData anisetteCopy);
+    }
+
+    interface DesktopAccountCommandHandler {
+        void handlePrivateAccountLine(String rawPayload);
+    }
+
     private static volatile HealthCommandHandler healthCommandHandler;
     private static volatile IdsControlChannelCrypto controlChannelCrypto;
+    private static volatile WatchAccountMaterialListener watchAccountMaterialListener;
+    private static volatile DesktopAccountCommandHandler desktopAccountCommandHandler;
+
+    static void setWatchAccountMaterialListener(WatchAccountMaterialListener listener) {
+        watchAccountMaterialListener = listener;
+    }
+
+    static WatchAccountMaterialListener watchAccountMaterialListener() {
+        return watchAccountMaterialListener;
+    }
+
+    static void setDesktopAccountCommandHandler(DesktopAccountCommandHandler handler) {
+        desktopAccountCommandHandler = handler;
+    }
+
+    static void dispatchDesktopAccountCommand(String rawPayload) {
+        DesktopAccountCommandHandler handler = desktopAccountCommandHandler;
+        if (handler != null && rawPayload != null) {
+            handler.handlePrivateAccountLine(rawPayload);
+        }
+    }
 
     static void setHealthCommandHandler(HealthCommandHandler handler) {
         healthCommandHandler = handler;

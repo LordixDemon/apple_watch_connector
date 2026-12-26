@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_apple_account.dart';
 import '../models/watch_connectivity.dart';
 import '../models/watch_device.dart';
 import '../models/watch_face.dart';
@@ -37,6 +38,7 @@ import '../models/native_monogram_mirror.dart';
 import '../models/native_pigment_preferences.dart';
 import '../models/native_face_collection.dart';
 
+part 'watch_provider_account.dart';
 part 'watch_provider_apps.dart';
 part 'watch_provider_install.dart';
 part 'watch_provider_connectivity.dart';
@@ -122,6 +124,12 @@ abstract class _WatchProviderBase extends ChangeNotifier {
       _WatchDomainCache<WatchProfilesSnapshot>();
   final _WatchDomainCache<WatchConnectivityState> _watchConnectivityCache =
       _WatchDomainCache<WatchConnectivityState>();
+  final _AppleAccountCompanionCache _appleAccountCache =
+      _AppleAccountCompanionCache();
+  final _WatchDomainCache<WatchAccountsInfoSnapshot> _watchAccountsCache =
+      _WatchDomainCache<WatchAccountsInfoSnapshot>();
+  final _WatchDomainCache<WatchAccountSyncState> _watchAccountSyncCache =
+      _WatchDomainCache<WatchAccountSyncState>();
 
   WatchAppLocalUploadState _watchAppLocalUpload =
       const WatchAppLocalUploadState();
@@ -378,6 +386,7 @@ abstract class _WatchProviderBase extends ChangeNotifier {
 
 class WatchProvider extends _WatchProviderBase
     with
+        _WatchProviderAccountMixin,
         _WatchProviderAppsMixin,
         _WatchProviderInstallMixin,
         _WatchProviderConnectivityMixin {
@@ -487,6 +496,7 @@ class WatchProvider extends _WatchProviderBase
     _syncWatchAppInstallState();
     _syncWatchProfilesState();
     _syncWatchConnectivityState();
+    _syncAppleAccountState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -634,6 +644,7 @@ class WatchProvider extends _WatchProviderBase
     _syncWatchAppInstallState();
     _syncWatchProfilesState();
     _syncWatchConnectivityState();
+    _syncAppleAccountState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -1050,6 +1061,7 @@ class WatchProvider extends _WatchProviderBase
     _clearWatchAppInstallCache();
     _clearWatchProfilesCache();
     _clearWatchConnectivityCache();
+    _clearAppleAccountWatchCaches();
     await _storage.clearCachedFaceCollection();
     await _storage.clearCachedHealthDashboard();
     _observations.disconnectLocally();
@@ -1077,6 +1089,7 @@ class WatchProvider extends _WatchProviderBase
         _clearWatchAppInstallCache();
         _clearWatchProfilesCache();
         _clearWatchConnectivityCache();
+        _clearAllAppleAccountCaches();
         await _storage.clearCachedFaceCollection();
         await _storage.clearCachedHealthDashboard();
         _observations.disconnectLocally();

@@ -73,11 +73,25 @@ final class DesktopWatchAccountSyncController {
                 return false;
             }
             long deadlineMs = BridgeClock.elapsedRealtime() + WatchAccountSyncSession.SYNC_TIMEOUT_MS;
-            WatchAccountSyncIpcCodec.Request req = WatchAccountSyncIpcCodec.fromVaultForDelete(
-                    pair, epoch, requestId, deadlineMs, record,
-                    accountType, optionalTargetIdentifierUtf8);
-            return enqueueRequest(req);
+            return enqueueDeleteAccount(
+                    pair, epoch, requestId, deadlineMs, record, accountType, optionalTargetIdentifierUtf8);
         }
+    }
+
+    boolean enqueueDeleteAccount(
+            UUID pair,
+            UUID epoch,
+            UUID requestId,
+            long deadlineMs,
+            AppleAccountVaultCodec.VaultRecord vault,
+            String accountType,
+            byte[] optionalTargetIdentifierUtf8) {
+        if (vault == null || vault.isDestroyed()) {
+            return false;
+        }
+        WatchAccountSyncIpcCodec.Request req = WatchAccountSyncIpcCodec.fromVaultForDelete(
+                pair, epoch, requestId, deadlineMs, vault, accountType, optionalTargetIdentifierUtf8);
+        return enqueueRequest(req);
     }
 
     boolean enqueuePromptResponse(

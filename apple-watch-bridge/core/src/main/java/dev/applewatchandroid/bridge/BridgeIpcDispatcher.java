@@ -260,6 +260,7 @@ public final class BridgeIpcDispatcher {
     interface OnWatchStorageListener { void onWatchStorageChanged(); }
     interface OnWatchAccountsListener { void onWatchAccountsChanged(); }
     interface OnWatchAccountSyncListener { void onWatchAccountSyncChanged(); }
+    interface OnAppleAccountVaultResetListener { void onAppleAccountVaultReset(); }
     interface OnWatchAppPreferencesListener { void onWatchAppPreferencesChanged(); }
     interface OnWatchAppInstallListener { void onWatchAppInstallChanged(); }
     interface OnWatchProfilesListener { void onWatchProfilesChanged(); }
@@ -271,6 +272,7 @@ public final class BridgeIpcDispatcher {
     private final CopyOnWriteArrayList<OnWatchStorageListener> watchStorageListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAccountsListener> watchAccountsListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAccountSyncListener> watchAccountSyncListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<OnAppleAccountVaultResetListener> appleAccountVaultResetListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAppPreferencesListener> watchAppPreferencesListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAppInstallListener> watchAppInstallListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchProfilesListener> watchProfilesListeners = new CopyOnWriteArrayList<>();
@@ -361,6 +363,15 @@ public final class BridgeIpcDispatcher {
     }
     void removeWatchAccountSyncListener(OnWatchAccountSyncListener listener) {
         watchAccountSyncListeners.remove(listener);
+    }
+    void addAppleAccountVaultResetListener(OnAppleAccountVaultResetListener listener) {
+        if (listener != null) appleAccountVaultResetListeners.addIfAbsent(listener);
+    }
+    void removeAppleAccountVaultResetListener(OnAppleAccountVaultResetListener listener) {
+        appleAccountVaultResetListeners.remove(listener);
+    }
+    void notifyAppleAccountVaultReset() {
+        notifyAll(appleAccountVaultResetListeners, OnAppleAccountVaultResetListener::onAppleAccountVaultReset);
     }
     void addWatchAppPreferencesListener(OnWatchAppPreferencesListener listener) {
         if (listener != null) watchAppPreferencesListeners.addIfAbsent(listener);

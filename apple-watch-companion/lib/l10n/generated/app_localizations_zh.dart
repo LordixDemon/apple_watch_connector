@@ -4380,4 +4380,246 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get watchConnectivityStatusUnavailable => 'WatchConnectivity 管理不可用。';
+
+  @override
+  String get appleAccountTitle => 'Apple 账户';
+
+  @override
+  String get appleAccountSignedInBadge => '已登录';
+
+  @override
+  String get appleAccountSignedOutBadge => '未登录';
+
+  @override
+  String get appleAccountActionRequiredBadge => '需要操作';
+
+  @override
+  String get appleAccountCompanionSection => '配套设备 APPLE 账户';
+
+  @override
+  String get appleAccountCompanionFooter => '凭据加密保存在本地保险库中，绝不会写入日志或应用偏好设置。';
+
+  @override
+  String get appleAccountStatusRow => '状态';
+
+  @override
+  String get appleAccountAuthTypeRow => '认证方式';
+
+  @override
+  String get appleAccountAnisetteModeLabel => 'Anisette 来源';
+
+  @override
+  String get appleAccountAnisetteWatchHardware => '手表硬件';
+
+  @override
+  String get appleAccountAnisetteCompanionProxied => '配套服务器';
+
+  @override
+  String get appleAccountAnisetteUrlLabel => 'Anisette 服务器 URL';
+
+  @override
+  String get appleAccountAnisetteUrlPlaceholder =>
+      'https://anisette.example.com';
+
+  @override
+  String get appleAccountAnisetteUrlInvalid =>
+      '请输入有效的 HTTPS URL（例如 https://anisette.example.com）。';
+
+  @override
+  String get appleAccountWatchRequiredForHardwareAnisette =>
+      '请连接 Apple Watch 以使用手表硬件 Anisette 登录，或切换到配套服务器。';
+
+  @override
+  String get appleAccountEmailLabel => 'Apple 账户';
+
+  @override
+  String get appleAccountEmailPlaceholder => 'name@example.com';
+
+  @override
+  String get appleAccountPasswordLabel => '密码';
+
+  @override
+  String get appleAccountPasswordPlaceholder => '必填';
+
+  @override
+  String get appleAccountSignInButton => '登录';
+
+  @override
+  String get appleAccountSigningIn => '正在登录…';
+
+  @override
+  String get appleAccountVerifyingTwoFactor => '正在验证双重认证验证码…';
+
+  @override
+  String get appleAccountTokenReadinessSection => '保险库令牌就绪状态';
+
+  @override
+  String get appleAccountTokenMediaPurchases => '媒体与购买项目 (PET)';
+
+  @override
+  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+
+  @override
+  String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
+
+  @override
+  String get appleAccountTokenReady => '就绪';
+
+  @override
+  String get appleAccountTokenMissing => '不可用';
+
+  @override
+  String get appleAccountSignOutButton => '退出登录';
+
+  @override
+  String get appleAccountSignOutDialogTitle => '退出登录 Apple 账户？';
+
+  @override
+  String get appleAccountSignOutDialogMessage => '这将清除此设备上保存的 Apple 账户令牌。';
+
+  @override
+  String get appleAccountSignOutAlsoRemoveFromWatch =>
+      '同时从 Apple Watch 移除已同步的账户';
+
+  @override
+  String get appleAccountTwoFactorTitle => '双重认证';
+
+  @override
+  String get appleAccountTwoFactorTrustedDeviceMessage =>
+      '请输入您受信任 Apple 设备上显示的 6 位验证码。';
+
+  @override
+  String appleAccountTwoFactorSmsMessage(String phone) {
+    return '请输入通过短信发送至 $phone 的 6 位验证码。';
+  }
+
+  @override
+  String get appleAccountTwoFactorCodePlaceholder => '6 位验证码';
+
+  @override
+  String get appleAccountTwoFactorVerifyButton => '验证';
+
+  @override
+  String get appleAccountTwoFactorResendPush => '重新发送至受信任设备';
+
+  @override
+  String get appleAccountTwoFactorUseSms => '通过短信发送验证码';
+
+  @override
+  String get appleAccountTwoFactorSelectPhoneTitle => '选择受信任电话号码';
+
+  @override
+  String get appleAccountTwoFactorInvalidCode => '验证码不正确，请重试。';
+
+  @override
+  String get appleAccountTwoFactorCodeMustBeSixDigits => '请输入 6 位数字验证码。';
+
+  @override
+  String get appleAccountEnterTwoFactorCode => '输入验证码';
+
+  @override
+  String get appleAccountWatchSection => 'APPLE WATCH 账户';
+
+  @override
+  String get appleAccountWatchConnectHint => '请连接 Apple Watch 以查看或同步手表上的账户。';
+
+  @override
+  String get appleAccountICloudRow => 'iCloud';
+
+  @override
+  String get appleAccountMediaPurchasesRow => '媒体与购买项目';
+
+  @override
+  String get appleAccountWatchPresent => '已登录';
+
+  @override
+  String get appleAccountWatchNotSignedIn => '未登录';
+
+  @override
+  String get appleAccountWatchHardwareSection => '手表硬件就绪状态';
+
+  @override
+  String get appleAccountWatchAkDeviceRow => '手表身份 (AKDevice)';
+
+  @override
+  String get appleAccountWatchHardwareAnisetteRow => '硬件 Anisette';
+
+  @override
+  String get appleAccountRefreshWatchAccounts => '刷新手表账户';
+
+  @override
+  String get appleAccountSyncMediaButton => '同步媒体与购买项目';
+
+  @override
+  String get appleAccountSyncICloudButton => '同步 iCloud';
+
+  @override
+  String get appleAccountRemoveFromWatchButton => '从手表移除';
+
+  @override
+  String get appleAccountRemoveDialogTitle => '从 Apple Watch 移除账户？';
+
+  @override
+  String get appleAccountRemoveMediaAction => '移除媒体与购买项目';
+
+  @override
+  String get appleAccountRemoveICloudAction => '移除 iCloud';
+
+  @override
+  String get appleAccountRawPasswordDialogTitle => '需要一次性密码验证';
+
+  @override
+  String get appleAccountRawPasswordDialogMessage =>
+      '保险库中缺少无密码 iCloud 令牌（PLT + idmsdata）。请输入一次 Apple 账户密码以将 iCloud 同步至 Apple Watch，系统不会保存该密码。';
+
+  @override
+  String get appleAccountSyncAction => '同步';
+
+  @override
+  String appleAccountPromptBanner(String accountType) {
+    return 'Apple Watch 请求验证 $accountType。';
+  }
+
+  @override
+  String get appleAccountPromptRespondButton => '响应';
+
+  @override
+  String get appleAccountPromptDialogTitle => '响应手表账户提示';
+
+  @override
+  String get appleAccountPromptDialogMessage =>
+      '请输入 Apple Watch 请求的一次性凭据。系统不会保存该凭据。';
+
+  @override
+  String get appleAccountPromptCredentialPlaceholder => '密码或验证码';
+
+  @override
+  String get appleAccountPromptSubmitButton => '发送';
+
+  @override
+  String get appleAccountSyncStateSyncing => '正在将 Apple 账户同步至 Apple Watch…';
+
+  @override
+  String get appleAccountSyncStateSynced => 'Apple 账户已同步至 Apple Watch。';
+
+  @override
+  String appleAccountSyncStateFailed(String reason) {
+    return '手表账户同步失败（$reason）。';
+  }
+
+  @override
+  String appleAccountErrorBanner(String code) {
+    return 'Apple 账户错误：$code';
+  }
+
+  @override
+  String get appleAccountCommandQueued => '请求已发送。';
+
+  @override
+  String appleAccountCommandRejected(String code) {
+    return '请求被拒绝（$code）。';
+  }
+
+  @override
+  String get appleAccountCommandUnavailable => 'Apple 账户服务不可用。';
 }

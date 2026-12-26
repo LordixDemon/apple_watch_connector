@@ -1442,6 +1442,16 @@ final class AppleGsaAuthSession implements AutoCloseable {
     // Vault Export, Sanitized Status & Lifecycle Cleanup
     // -------------------------------------------------------------------------
 
+    boolean hasAppTokensSessionKeys() {
+        synchronized (stateLock) {
+            return state == State.AUTHENTICATED
+                    && altDsidUtf8 != null && altDsidUtf8.length > 0
+                    && gsIdmsTokenUtf8 != null && gsIdmsTokenUtf8.length > 0
+                    && sessionKeySk != null && sessionKeySk.length == AppleGsaSrpClient.SESSION_KEY_LEN
+                    && sessionCookieC != null && sessionCookieC.length > 0;
+        }
+    }
+
     AppleAccountVaultCodec.SanitizedStatus sanitizedStatus() {
         synchronized (stateLock) {
             return sanitizedStatusLocked();
@@ -1461,7 +1471,8 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 authType,
                 anisetteMode.name(),
                 updatedAtEpochMs,
-                petTokenUtf8 != null && petTokenUtf8.length > 0,
+                (petTokenUtf8 != null && petTokenUtf8.length > 0)
+                        || serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_PET),
                 serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_PLT),
                 (idmsDataUtf8 != null && idmsDataUtf8.length > 0)
                         || serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_IDMSDATA),

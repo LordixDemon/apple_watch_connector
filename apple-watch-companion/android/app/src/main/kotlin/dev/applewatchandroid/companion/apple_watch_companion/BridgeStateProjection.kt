@@ -59,6 +59,9 @@ internal object BridgeStateProjection {
     internal const val MAX_WATCH_APP_INSTALL_BYTES = 16 * 1024
     internal const val MAX_WATCH_PROFILES_BYTES = 128 * 1024
     internal const val MAX_WATCH_CONNECTIVITY_BYTES = 64 * 1024
+    internal const val MAX_APPLE_ACCOUNT_BYTES = 8 * 1024
+    internal const val MAX_WATCH_ACCOUNTS_BYTES = 16 * 1024
+    internal const val MAX_WATCH_ACCOUNT_SYNC_BYTES = 8 * 1024
     private const val MAX_BUNDLE_ID_CHARS = 255
     private const val MAX_DETAIL_CHARS = 512
     private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_992L
@@ -75,6 +78,21 @@ internal object BridgeStateProjection {
         "COMPLETED",
         "FAILED",
         "CANCELLED",
+    )
+    private val VALID_APPLE_ACCOUNT_PHASES = setOf(
+        "IDLE",
+        "SIGNING_IN",
+        "AWAITING_TWO_FACTOR",
+        "VERIFYING_TWO_FACTOR",
+        "SIGNED_IN",
+        "ERROR",
+    )
+    private val VALID_WATCH_ACCOUNT_SYNC_STATES = setOf(
+        "IDLE",
+        "SYNCING",
+        "SYNCED",
+        "FAILED",
+        "PROMPT_PENDING",
     )
 
     private fun sanitizeBoundedAscii(raw: String?, maxLen: Int): String? {
@@ -180,7 +198,7 @@ internal object BridgeStateProjection {
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
             "health" to true, "appManagement" to true, "appStorage" to true, "appLayout" to true,
-            "appInstaller" to true, "watchConnectivity" to true,
+            "appInstaller" to true, "watchConnectivity" to true, "appleAccount" to true,
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -438,6 +456,15 @@ internal object BridgeStateProjection {
             putAll(projectDomainJsonResponse(data, "watchAppInstall", MAX_WATCH_APP_INSTALL_BYTES))
             putAll(projectDomainJsonResponse(data, "watchProfiles", MAX_WATCH_PROFILES_BYTES))
             putAll(projectDomainJsonResponse(data, "watchConnectivity", MAX_WATCH_CONNECTIVITY_BYTES))
+            putAll(projectDomainJsonResponse(data, "appleAccount", MAX_APPLE_ACCOUNT_BYTES))
+            if (data.containsKey("appleAccountUpdatedAt")) {
+                val updatedAt = data.getLong("appleAccountUpdatedAt")
+                if (updatedAt in 0L..MAX_EPOCH_MS) {
+                    put("appleAccountUpdatedAt", updatedAt)
+                }
+            }
+            putAll(projectDomainJsonResponse(data, "watchAccounts", MAX_WATCH_ACCOUNTS_BYTES))
+            putAll(projectDomainJsonResponse(data, "watchAccountSync", MAX_WATCH_ACCOUNT_SYNC_BYTES))
             for (key in listOf(
                 "featureStatus",
                 "receivingNumber",
@@ -454,12 +481,17 @@ internal object BridgeStateProjection {
             }
             data.getString("detail")?.takeIf { it.length <= MAX_DETAIL_CHARS }?.let { put("detail", it) }
             if (data.containsKey("errorCode")) {
-                data.getScalar("errorCode")?.let { put("errorCode", it) }
+                when (val code = data.getScalar("errorCode")) {
+                    is String -> sanitizeBoundedAscii(code, MAX_DEVICE_PROPERTY_CHARS)?.let { put("errorCode", it) }
+                    is Int, is Long -> put("errorCode", code)
+                    else -> Unit
+                }
             }
             if (data.containsKey("value")) {
                 data.getScalar("value")?.let { put("value", it) }
             }
             for (key in listOf(
+                "accepted",
                 "callsEnabled",
                 "callsAvailable",
                 "callPhoneGranted",
@@ -657,5 +689,27 @@ internal object BridgeStateProjection {
         }
         putBoundedAscii(source, "watchConnectivityPair")
         putBoundedAscii(source, "watchConnectivityEpoch")
+
+        // Phase A4 Apple Account & Watch Accounts / Sync metadata.
+        putSafeLong(source, "appleAccountRevision")
+        putEpochMs(source, "appleAccountUpdatedAt")
+        sanitizeBoundedAscii(source.getString("appleAccountPhase"), 32)
+            ?.takeIf { it in VALID_APPLE_ACCOUNT_PHASES }
+            ?.let { put("appleAccountPhase", it) }
+        putBooleanIfPresent(source, "appleAccountSignedIn")
+        putBooleanIfPresent(source, "appleAccountHasPendingPrompt")
+
+        putSafeLong(source, "watchAccountsRevision")
+        putEpochMs(source, "watchAccountsObservedAt")
+        putBoundedAscii(source, "watchAccountsPair")
+        putBoundedAscii(source, "watchAccountsEpoch")
+
+        putSafeLong(source, "watchAccountSyncRevision")
+        putEpochMs(source, "watchAccountSyncObservedAt")
+        sanitizeBoundedAscii(source.getString("watchAccountSyncState"), 32)
+            ?.takeIf { it in VALID_WATCH_ACCOUNT_SYNC_STATES }
+            ?.let { put("watchAccountSyncState", it) }
+        putBoundedAscii(source, "watchAccountSyncPair")
+        putBoundedAscii(source, "watchAccountSyncEpoch")
     }
 }

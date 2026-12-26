@@ -12,6 +12,7 @@ import 'about_device_screen.dart';
 import 'accessibility_screen.dart';
 import 'app_store_screen.dart';
 import 'app_view_screen.dart';
+import 'apple_account_screen.dart';
 import 'clock_sync_screen.dart';
 import 'display_brightness_screen.dart';
 import 'general_settings_screen.dart';
@@ -133,10 +134,11 @@ class MyWatchSettingsGroups extends StatelessWidget {
                 ),
             ],
           ),
-        // Group 2: System & Watch Preferences (General, Display & Brightness,
-        // Sounds & Haptics, Gestures, Accessibility, Privacy & Sensors,
-        // Orientation, Updates, Storage)
-        if (connection.features.watchSettings ||
+        // Group 2: System & Watch Preferences (Apple Account, General, Display &
+        // Brightness, Sounds & Haptics, Gestures, Accessibility, Privacy &
+        // Sensors, Orientation, Updates, Storage)
+        if (connection.features.appleAccount ||
+            connection.features.watchSettings ||
             connection.features.telemetry ||
             connection.features.appStorage ||
             connection.features.appLayout ||
@@ -149,13 +151,36 @@ class MyWatchSettingsGroups extends StatelessWidget {
               12,
             ),
             children: [
-              IosListTile(
-                icon: CupertinoIcons.gear_alt_fill,
-                iconBackgroundColor: IosColors.systemGray,
-                title: s.general,
-                trailing: updateBadge ? const MyWatchUpdateCountBadge() : null,
-                onTap: () => onPushScreen(const GeneralSettingsScreen()),
-              ),
+              if (connection.features.appleAccount)
+                IosListTile(
+                  key: const ValueKey('my_watch_apple_account_row'),
+                  icon: CupertinoIcons.person_crop_circle_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.appleAccountTitle,
+                  trailingText:
+                      connection.watchAppleAccount.appleAccountHasPendingPrompt
+                      ? null
+                      : (connection.watchAppleAccount.appleAccountSignedIn
+                            ? s.appleAccountSignedInBadge
+                            : null),
+                  trailing:
+                      connection.watchAppleAccount.appleAccountHasPendingPrompt
+                      ? const MyWatchUpdateCountBadge()
+                      : null,
+                  onTap: () => onPushScreen(const AppleAccountScreen()),
+                ),
+              if (connection.features.watchSettings ||
+                  connection.features.telemetry ||
+                  connection.features.appStorage ||
+                  connection.features.appLayout ||
+                  connection.features.softwareUpdates)
+                IosListTile(
+                  icon: CupertinoIcons.gear_alt_fill,
+                  iconBackgroundColor: IosColors.systemGray,
+                  title: s.general,
+                  trailing: updateBadge ? const MyWatchUpdateCountBadge() : null,
+                  onTap: () => onPushScreen(const GeneralSettingsScreen()),
+                ),
               if (connection.features.watchSettings)
                 IosListTile(
                   icon: CupertinoIcons.sun_max_fill,
@@ -394,6 +419,18 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           icon: CupertinoIcons.antenna_radiowaves_left_right,
           color: IosColors.systemTeal,
           onTap: () => onPushScreen(const WatchConnectivityScreen()),
+        ),
+      if (connection.features.appleAccount)
+        (
+          title: s.appleAccountTitle,
+          keywords:
+              'apple account apple id icloud media purchases app store sign in two factor 2fa anisette '
+              'аккаунт apple учётная запись учетная запись вход айклауд медиа покупки двухфакторная '
+              'apple 계정 아이디 아이클라우드 미디어 구입 로그인 이중 인증 '
+              'apple 账户 账号 登录 icloud 媒体 购买 双重认证',
+          icon: CupertinoIcons.person_crop_circle_fill,
+          color: IosColors.systemBlue,
+          onTap: () => onPushScreen(const AppleAccountScreen()),
         ),
       if (connection.features.watchSettings ||
           connection.features.telemetry ||

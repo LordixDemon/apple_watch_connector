@@ -134,6 +134,16 @@ void main() {
           expect(l10n.wifiSecurityLabel, isNotEmpty);
           expect(l10n.wifiHiddenNetwork, isNotEmpty);
           expect(l10n.healthConnectNewPermissionsHint, isNotEmpty);
+          expect(l10n.appleAccountTitle, isNotEmpty);
+          expect(l10n.appleAccountTwoFactorTitle, isNotEmpty);
+          expect(
+            l10n.appleAccountTwoFactorSmsMessage('••42'),
+            contains('••42'),
+          );
+          expect(
+            l10n.appleAccountPromptBanner('iCloud'),
+            contains('iCloud'),
+          );
         }
         final baseline = keySets['en']!;
         for (final code in locales.skip(1)) {
@@ -339,6 +349,7 @@ void main() {
                   'health': true,
                   'notificationRelay': true,
                   'telemetry': true,
+                  'appleAccount': true,
                 },
               },
             }),
@@ -386,6 +397,21 @@ void main() {
           );
           await tester.pump();
           expect(find.text('Ping Apple Watch'), findsOneWidget, reason: query);
+        }
+
+        // Apple Account search works across 4-locale keywords.
+        for (final query in [
+          'apple account',
+          'аккаунт apple',
+          'apple 계정',
+          'apple 账户',
+        ]) {
+          await tester.enterText(
+            find.byType(CupertinoSearchTextField).first,
+            query,
+          );
+          await tester.pump();
+          expect(find.text('Apple Account'), findsOneWidget, reason: query);
         }
 
         await tester.enterText(find.byType(CupertinoSearchTextField).first, '');

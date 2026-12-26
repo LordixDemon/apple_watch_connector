@@ -1,4 +1,5 @@
 //! Linux command facade and ownership of the portable protocol worker.
+mod account;
 mod apps;
 mod connectivity;
 mod install;
@@ -20,7 +21,7 @@ use std::{
     io::Write,
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
@@ -53,6 +54,9 @@ pub struct LinuxBackend {
     state: Arc<Mutex<State>>,
     child: Option<Child>,
     input: Arc<Mutex<Option<ChildStdin>>>,
+    account_child: Option<Child>,
+    account_input: Arc<Mutex<Option<ChildStdin>>>,
+    account_epoch: Arc<AtomicU64>,
     wc: Arc<WatchConnectivityService>,
     protocol: PathBuf,
     helper: PathBuf,
@@ -116,6 +120,9 @@ impl LinuxBackend {
             state: Arc::new(Mutex::new(state)),
             child: None,
             input,
+            account_child: None,
+            account_input: Arc::new(Mutex::new(None)),
+            account_epoch: Arc::new(AtomicU64::new(0)),
             wc,
             protocol,
             helper,
@@ -164,6 +171,9 @@ impl LinuxBackend {
             state: Arc::new(Mutex::new(state)),
             child: None,
             input,
+            account_child: None,
+            account_input: Arc::new(Mutex::new(None)),
+            account_epoch: Arc::new(AtomicU64::new(0)),
             wc,
             protocol: state_dir.join("protocol"),
             helper: state_dir.join("helper"),
@@ -262,6 +272,7 @@ impl LinuxBackend {
         }
     }
     fn reap(&mut self) {
+        self.reap_account_child();
         if self.child.is_some() && self.state.lock().unwrap().phase == "FAILED" {
             self.clear_input();
             self.stop_deadline
@@ -312,9 +323,12 @@ impl LinuxBackend {
             state.clear_watch_app_install();
             state.clear_watch_profiles();
             state.clear_watch_connectivity();
+            state.clear_watch_accounts();
+            state.clear_watch_account_sync();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.pending_initial_apps_epoch = None;
+            state.pending_initial_accounts_epoch = None;
             state.pending_initial_wc_allowlist_epoch = None;
             state.adapter = "UNKNOWN".into();
             if state.phase == "DISCONNECTING" {
@@ -404,6 +418,16 @@ impl LinuxBackend {
             let next_watch_app_install_seq = state.watch_app_install_seq.wrapping_add(1);
             let next_watch_profiles_seq = state.watch_profiles_seq.wrapping_add(1);
             let next_watch_connectivity_seq = state.watch_connectivity_seq.wrapping_add(1);
+            let next_watch_accounts_seq = state.watch_accounts_seq.wrapping_add(1);
+            let next_watch_account_sync_seq = state.watch_account_sync_seq.wrapping_add(1);
+            let preserved_apple_account = state.apple_account.clone();
+            let preserved_apple_account_seq = state.apple_account_seq;
+            let preserved_apple_account_revision = state.apple_account_revision;
+            let preserved_apple_account_updated_at = state.apple_account_updated_at;
+            let preserved_apple_account_phase = state.apple_account_phase.clone();
+            let preserved_apple_account_signed_in = state.apple_account_signed_in;
+            let preserved_apple_account_source_epoch = state.apple_account_source_epoch;
+            let preserved_apple_account_source_revision = state.apple_account_source_revision;
             let prev_pair_id = state.pair_id.clone();
             let preserved_settings = if resume && prev_pair_id.is_some() {
                 state.watch_settings.clone()
@@ -420,6 +444,16 @@ impl LinuxBackend {
                 watch_app_install_seq: next_watch_app_install_seq,
                 watch_profiles_seq: next_watch_profiles_seq,
                 watch_connectivity_seq: next_watch_connectivity_seq,
+                apple_account: preserved_apple_account,
+                apple_account_seq: preserved_apple_account_seq,
+                apple_account_revision: preserved_apple_account_revision,
+                apple_account_updated_at: preserved_apple_account_updated_at,
+                apple_account_phase: preserved_apple_account_phase,
+                apple_account_signed_in: preserved_apple_account_signed_in,
+                apple_account_source_epoch: preserved_apple_account_source_epoch,
+                apple_account_source_revision: preserved_apple_account_source_revision,
+                watch_accounts_seq: next_watch_accounts_seq,
+                watch_account_sync_seq: next_watch_account_sync_seq,
                 watch_settings: preserved_settings,
                 ..State::default()
             };
@@ -456,6 +490,8 @@ impl LinuxBackend {
             Err(status) => return json!({"status":status}),
         };
         self.adapters.freeze();
+        // Release session.lock held by any offline account helper before spawning pair/resume.
+        self.stop_account_child();
         let epoch = self.reset_state_for_start(resume);
         let result = self
             .java_command()
@@ -549,9 +585,11 @@ impl LinuxBackend {
         self.reap();
         self.maybe_request_initial_about();
         self.maybe_request_initial_apps();
+        self.maybe_request_initial_accounts();
         self.maybe_send_initial_wc_allowlist();
         let adapters = self.adapters.snapshot(self.child.is_some());
         let available = self.available();
+        let account_available = self.account_available();
         let protocol_fingerprint = self.protocol_fingerprint();
         let mut state = self.state.lock().unwrap();
         let selected = state.selected.clone();
@@ -580,6 +618,7 @@ impl LinuxBackend {
             "appLayout": available,
             "appInstaller": available,
             "watchConnectivity": available,
+            "appleAccount": account_available,
         });
         let capabilities = json!({
             "platform": if cfg!(target_os="windows") {"windows"} else {"linux"},
@@ -627,12 +666,26 @@ impl LinuxBackend {
             "watchAppInstallSeq": state.watch_app_install_seq,
             "watchProfilesSeq": state.watch_profiles_seq,
             "watchConnectivitySeq": state.watch_connectivity_seq,
+            "appleAccountSeq": state.apple_account_seq,
+            "appleAccountSignedIn": state.apple_account_signed_in,
+            "appleAccountHasPendingPrompt": state.ready && state.verified && state.watch_account_sync_has_pending_prompt,
+            "watchAccountsSeq": state.watch_accounts_seq,
+            "watchAccountSyncSeq": state.watch_account_sync_seq,
             "operationStatuses": state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities": capabilities,
         });
         let pair_id_for_health = state.pair_id.clone();
         let live_connected = self.child.is_some() && state.ready;
         if let Some(obj) = snapshot.as_object_mut() {
+            if let Some(rev) = state.apple_account_revision {
+                obj.insert("appleAccountRevision".into(), json!(rev));
+            }
+            if let Some(ts) = state.apple_account_updated_at {
+                obj.insert("appleAccountUpdatedAt".into(), json!(ts));
+            }
+            if let Some(phase) = state.apple_account_phase.as_deref() {
+                obj.insert("appleAccountPhase".into(), json!(phase));
+            }
             if let Some(ch) = &state.activation_challenge {
                 obj.insert("activationChallengeId".into(), json!(ch.id));
                 obj.insert("activationTitle".into(), json!(ch.title));
@@ -696,6 +749,7 @@ impl LinuxBackend {
                         obj.insert("faceList".into(), list.clone());
                     }
                     Self::append_app_ecosystem_snapshot(&state, obj);
+                    Self::append_account_watch_snapshot(&state, obj);
                 }
                 state.append_watch_settings_to_snapshot(obj);
             } else {
@@ -742,7 +796,7 @@ impl LinuxBackend {
             .extend(adapters.as_object().unwrap().clone());
         snapshot
     }
-    pub fn command(&mut self, request: Value) -> Value {
+    pub fn command(&mut self, mut request: Value) -> Value {
         self.reap();
         match request["method"].as_str() {
             Some("snapshot") => self.snapshot(),
@@ -1146,6 +1200,34 @@ impl LinuxBackend {
             Some("rotateWatchConnectivityToken") => {
                 self.cmd_rotate_watch_connectivity_token(&request)
             }
+            Some("getAppleAccountState") => self.cmd_get_apple_account_state(),
+            Some("getWatchAccounts") => self.cmd_get_watch_accounts(),
+            Some("getWatchAccountSync") => self.cmd_get_watch_account_sync(),
+            Some("refreshWatchAccounts") => self.cmd_refresh_watch_accounts(&request),
+            Some("refreshWatchAnisette") => self.cmd_refresh_watch_anisette(&request),
+            Some("appleAccountBeginSignIn") => {
+                self.cmd_apple_account_begin_sign_in(&mut request)
+            }
+            Some("appleAccountTriggerTwoFactor") => {
+                self.cmd_apple_account_trigger_two_factor()
+            }
+            Some("appleAccountSubmitTwoFactorCode") => {
+                self.cmd_apple_account_submit_two_factor_code(&mut request)
+            }
+            Some("appleAccountRequestSmsCode") => {
+                self.cmd_apple_account_request_sms_code(&request)
+            }
+            Some("appleAccountSubmitSmsCode") => {
+                self.cmd_apple_account_submit_sms_code(&mut request)
+            }
+            Some("appleAccountCancelSignIn") => self.cmd_apple_account_cancel_sign_in(),
+            Some("appleAccountSignOut") => self.cmd_apple_account_sign_out(&request),
+            Some("syncWatchAppleAccount") => self.cmd_sync_watch_apple_account(&mut request),
+            Some("deleteWatchAppleAccount") => self.cmd_delete_watch_apple_account(&request),
+            Some("respondWatchAccountPrompt") => {
+                self.cmd_respond_watch_account_prompt(&mut request)
+            }
+            Some("cancelWatchAccountPrompt") => self.cmd_cancel_watch_account_prompt(&request),
             Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
                 let request_id = generate_uuid_v4();
                 let adding = request["method"] == "addNativeFace";
@@ -1326,15 +1408,24 @@ impl LinuxBackend {
                 if self.child.is_some() {
                     return json!({"status":"BUSY"});
                 }
-                let mut state = self.state.lock().unwrap();
-                let expected = request["pairId"].as_str();
-                if let (Some(actual), Some(exp)) = (state.pair_id.as_deref(), expected)
-                    && !exp.is_empty()
-                    && actual != exp
                 {
-                    return json!({"status":"REJECTED"});
+                    let state = self.state.lock().unwrap();
+                    let expected = request["pairId"].as_str();
+                    if let (Some(actual), Some(exp)) = (state.pair_id.as_deref(), expected)
+                        && !exp.is_empty()
+                        && actual != exp
+                    {
+                        return json!({"status":"REJECTED"});
+                    }
                 }
+                // Stop offline account helper with ZERO mutexes held so read_account_events
+                // cannot deadlock on self.state and Windows releases file handles.
+                self.stop_account_child();
                 let identity_dir = self.state_dir.join("identity");
+                account::secure_wipe_and_remove_file(
+                    &identity_dir.join("apple-account.sealed"),
+                    account::APPLE_ACCOUNT_VAULT_MAX_WIPE_BYTES,
+                );
                 for name in [
                     "pair-public.json",
                     "pairing.sealed",
@@ -1376,37 +1467,45 @@ impl LinuxBackend {
                 {
                     let _ = std::fs::remove_file(&storage_path);
                 }
-                let unpaired_id = state.pair_id.take();
-                state.pairing_strategy = None;
-                state.product = None;
-                state.activated = false;
-                state.verified = false;
-                state.ready = false;
-                state.phase = "IDLE".into();
-                state.update = None;
-                state.about = None;
-                state.clear_device_properties();
-                state.clear_sysdiagnose_inventory();
-                state.clear_watch_settings();
-                state.clear_notification_state();
-                state.clear_face_list();
-                state.clear_watch_apps();
-                state.clear_watch_storage();
-                state.clear_watch_app_prefs();
-                state.clear_watch_app_install();
-                state.clear_watch_profiles();
-                state.clear_watch_connectivity();
-                state.activation_challenge = None;
-                state.transport_epoch = None;
-                state.pending_initial_about_epoch = None;
-                state.pending_initial_apps_epoch = None;
-                state.pending_initial_wc_allowlist_epoch = None;
-                drop(state);
+                let unpaired_id = {
+                    let mut state = self.state.lock().unwrap();
+                    let unpaired_id = state.pair_id.take();
+                    state.pairing_strategy = None;
+                    state.product = None;
+                    state.activated = false;
+                    state.verified = false;
+                    state.ready = false;
+                    state.phase = "IDLE".into();
+                    state.update = None;
+                    state.about = None;
+                    state.clear_device_properties();
+                    state.clear_sysdiagnose_inventory();
+                    state.clear_watch_settings();
+                    state.clear_notification_state();
+                    state.clear_face_list();
+                    state.clear_watch_apps();
+                    state.clear_watch_storage();
+                    state.clear_watch_app_prefs();
+                    state.clear_watch_app_install();
+                    state.clear_watch_profiles();
+                    state.clear_watch_connectivity();
+                    state.clear_watch_accounts();
+                    state.clear_watch_account_sync();
+                    state.clear_apple_account();
+                    state.activation_challenge = None;
+                    state.transport_epoch = None;
+                    state.pending_initial_about_epoch = None;
+                    state.pending_initial_apps_epoch = None;
+                    state.pending_initial_accounts_epoch = None;
+                    state.pending_initial_wc_allowlist_epoch = None;
+                    unpaired_id
+                };
                 self.wc.revoke_pair_and_purge(unpaired_id.as_deref());
                 json!({"status":"APPLIED"})
             }
             Some("stop") => {
                 self.resume_after_stop = false;
+                self.stop_account_child();
                 if self.child.is_none() {
                     return json!({"status":"IDLE"});
                 }
@@ -1687,6 +1786,7 @@ fn generate_uuid_v4() -> String {
 
 impl Drop for LinuxBackend {
     fn drop(&mut self) {
+        self.stop_account_child();
         let _ = self.send("STOP");
         if self.child.is_some() {
             self.state.lock().unwrap().begin_stop();

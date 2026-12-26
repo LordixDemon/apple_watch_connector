@@ -8374,6 +8374,456 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'WatchConnectivity management is unavailable.'**
   String get watchConnectivityStatusUnavailable;
+
+  /// No description provided for @appleAccountTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account'**
+  String get appleAccountTitle;
+
+  /// No description provided for @appleAccountSignedInBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed In'**
+  String get appleAccountSignedInBadge;
+
+  /// No description provided for @appleAccountSignedOutBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Not Signed In'**
+  String get appleAccountSignedOutBadge;
+
+  /// No description provided for @appleAccountActionRequiredBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Action Required'**
+  String get appleAccountActionRequiredBadge;
+
+  /// No description provided for @appleAccountCompanionSection.
+  ///
+  /// In en, this message translates to:
+  /// **'COMPANION APPLE ACCOUNT'**
+  String get appleAccountCompanionSection;
+
+  /// No description provided for @appleAccountCompanionFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Credentials are sealed in the local encrypted vault and are never written to logs or app preferences.'**
+  String get appleAccountCompanionFooter;
+
+  /// No description provided for @appleAccountStatusRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Status'**
+  String get appleAccountStatusRow;
+
+  /// No description provided for @appleAccountAuthTypeRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Authentication'**
+  String get appleAccountAuthTypeRow;
+
+  /// No description provided for @appleAccountAnisetteModeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Anisette Source'**
+  String get appleAccountAnisetteModeLabel;
+
+  /// No description provided for @appleAccountAnisetteWatchHardware.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Hardware'**
+  String get appleAccountAnisetteWatchHardware;
+
+  /// No description provided for @appleAccountAnisetteCompanionProxied.
+  ///
+  /// In en, this message translates to:
+  /// **'Companion Server'**
+  String get appleAccountAnisetteCompanionProxied;
+
+  /// No description provided for @appleAccountAnisetteUrlLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Anisette Server URL'**
+  String get appleAccountAnisetteUrlLabel;
+
+  /// No description provided for @appleAccountAnisetteUrlPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'https://anisette.example.com'**
+  String get appleAccountAnisetteUrlPlaceholder;
+
+  /// No description provided for @appleAccountAnisetteUrlInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid HTTPS URL (for example, https://anisette.example.com).'**
+  String get appleAccountAnisetteUrlInvalid;
+
+  /// No description provided for @appleAccountWatchRequiredForHardwareAnisette.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to sign in with Watch Hardware Anisette, or switch to Companion Server.'**
+  String get appleAccountWatchRequiredForHardwareAnisette;
+
+  /// No description provided for @appleAccountEmailLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account'**
+  String get appleAccountEmailLabel;
+
+  /// No description provided for @appleAccountEmailPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'name@example.com'**
+  String get appleAccountEmailPlaceholder;
+
+  /// No description provided for @appleAccountPasswordLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Password'**
+  String get appleAccountPasswordLabel;
+
+  /// No description provided for @appleAccountPasswordPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Required'**
+  String get appleAccountPasswordPlaceholder;
+
+  /// No description provided for @appleAccountSignInButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign In'**
+  String get appleAccountSignInButton;
+
+  /// No description provided for @appleAccountSigningIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing In…'**
+  String get appleAccountSigningIn;
+
+  /// No description provided for @appleAccountVerifyingTwoFactor.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying Two-Factor Code…'**
+  String get appleAccountVerifyingTwoFactor;
+
+  /// No description provided for @appleAccountTokenReadinessSection.
+  ///
+  /// In en, this message translates to:
+  /// **'VAULT TOKEN READINESS'**
+  String get appleAccountTokenReadinessSection;
+
+  /// No description provided for @appleAccountTokenMediaPurchases.
+  ///
+  /// In en, this message translates to:
+  /// **'Media & Purchases (PET)'**
+  String get appleAccountTokenMediaPurchases;
+
+  /// No description provided for @appleAccountTokenICloud.
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud (PLT + idmsdata)'**
+  String get appleAccountTokenICloud;
+
+  /// No description provided for @appleAccountTokenPassbook.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Pay (Passbook)'**
+  String get appleAccountTokenPassbook;
+
+  /// No description provided for @appleAccountTokenReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get appleAccountTokenReady;
+
+  /// No description provided for @appleAccountTokenMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable'**
+  String get appleAccountTokenMissing;
+
+  /// No description provided for @appleAccountSignOutButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign Out'**
+  String get appleAccountSignOutButton;
+
+  /// No description provided for @appleAccountSignOutDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign Out of Apple Account?'**
+  String get appleAccountSignOutDialogTitle;
+
+  /// No description provided for @appleAccountSignOutDialogMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This clears stored Apple Account tokens from this device.'**
+  String get appleAccountSignOutDialogMessage;
+
+  /// No description provided for @appleAccountSignOutAlsoRemoveFromWatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Also remove synced accounts from Apple Watch'**
+  String get appleAccountSignOutAlsoRemoveFromWatch;
+
+  /// No description provided for @appleAccountTwoFactorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Two-Factor Authentication'**
+  String get appleAccountTwoFactorTitle;
+
+  /// No description provided for @appleAccountTwoFactorTrustedDeviceMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the 6-digit verification code shown on your trusted Apple devices.'**
+  String get appleAccountTwoFactorTrustedDeviceMessage;
+
+  /// No description provided for @appleAccountTwoFactorSmsMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the 6-digit verification code sent by SMS to {phone}.'**
+  String appleAccountTwoFactorSmsMessage(String phone);
+
+  /// No description provided for @appleAccountTwoFactorCodePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'6-digit code'**
+  String get appleAccountTwoFactorCodePlaceholder;
+
+  /// No description provided for @appleAccountTwoFactorVerifyButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Verify'**
+  String get appleAccountTwoFactorVerifyButton;
+
+  /// No description provided for @appleAccountTwoFactorResendPush.
+  ///
+  /// In en, this message translates to:
+  /// **'Resend to Trusted Devices'**
+  String get appleAccountTwoFactorResendPush;
+
+  /// No description provided for @appleAccountTwoFactorUseSms.
+  ///
+  /// In en, this message translates to:
+  /// **'Send Code via SMS'**
+  String get appleAccountTwoFactorUseSms;
+
+  /// No description provided for @appleAccountTwoFactorSelectPhoneTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a Trusted Phone Number'**
+  String get appleAccountTwoFactorSelectPhoneTitle;
+
+  /// No description provided for @appleAccountTwoFactorInvalidCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Incorrect verification code. Try again.'**
+  String get appleAccountTwoFactorInvalidCode;
+
+  /// No description provided for @appleAccountTwoFactorCodeMustBeSixDigits.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a 6-digit numeric code.'**
+  String get appleAccountTwoFactorCodeMustBeSixDigits;
+
+  /// No description provided for @appleAccountEnterTwoFactorCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter Verification Code'**
+  String get appleAccountEnterTwoFactorCode;
+
+  /// No description provided for @appleAccountWatchSection.
+  ///
+  /// In en, this message translates to:
+  /// **'APPLE WATCH ACCOUNTS'**
+  String get appleAccountWatchSection;
+
+  /// No description provided for @appleAccountWatchConnectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to inspect or sync accounts on the Watch.'**
+  String get appleAccountWatchConnectHint;
+
+  /// No description provided for @appleAccountICloudRow.
+  ///
+  /// In en, this message translates to:
+  /// **'iCloud'**
+  String get appleAccountICloudRow;
+
+  /// No description provided for @appleAccountMediaPurchasesRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Media & Purchases'**
+  String get appleAccountMediaPurchasesRow;
+
+  /// No description provided for @appleAccountWatchPresent.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed In'**
+  String get appleAccountWatchPresent;
+
+  /// No description provided for @appleAccountWatchNotSignedIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Not Signed In'**
+  String get appleAccountWatchNotSignedIn;
+
+  /// No description provided for @appleAccountWatchHardwareSection.
+  ///
+  /// In en, this message translates to:
+  /// **'WATCH HARDWARE READINESS'**
+  String get appleAccountWatchHardwareSection;
+
+  /// No description provided for @appleAccountWatchAkDeviceRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Identity (AKDevice)'**
+  String get appleAccountWatchAkDeviceRow;
+
+  /// No description provided for @appleAccountWatchHardwareAnisetteRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Hardware Anisette'**
+  String get appleAccountWatchHardwareAnisetteRow;
+
+  /// No description provided for @appleAccountRefreshWatchAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Watch Accounts'**
+  String get appleAccountRefreshWatchAccounts;
+
+  /// No description provided for @appleAccountSyncMediaButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync Media & Purchases'**
+  String get appleAccountSyncMediaButton;
+
+  /// No description provided for @appleAccountSyncICloudButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync iCloud'**
+  String get appleAccountSyncICloudButton;
+
+  /// No description provided for @appleAccountRemoveFromWatchButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from Watch'**
+  String get appleAccountRemoveFromWatchButton;
+
+  /// No description provided for @appleAccountRemoveDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove Account from Apple Watch?'**
+  String get appleAccountRemoveDialogTitle;
+
+  /// No description provided for @appleAccountRemoveMediaAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove Media & Purchases'**
+  String get appleAccountRemoveMediaAction;
+
+  /// No description provided for @appleAccountRemoveICloudAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove iCloud'**
+  String get appleAccountRemoveICloudAction;
+
+  /// No description provided for @appleAccountRawPasswordDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'One-Time Password Required'**
+  String get appleAccountRawPasswordDialogTitle;
+
+  /// No description provided for @appleAccountRawPasswordDialogMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Passwordless iCloud tokens (PLT + idmsdata) are unavailable in the vault. Enter your Apple Account password once to sync iCloud to your Apple Watch. It is never saved.'**
+  String get appleAccountRawPasswordDialogMessage;
+
+  /// No description provided for @appleAccountSyncAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync'**
+  String get appleAccountSyncAction;
+
+  /// No description provided for @appleAccountPromptBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch requested verification for {accountType}.'**
+  String appleAccountPromptBanner(String accountType);
+
+  /// No description provided for @appleAccountPromptRespondButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Respond'**
+  String get appleAccountPromptRespondButton;
+
+  /// No description provided for @appleAccountPromptDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Respond to Watch Account Prompt'**
+  String get appleAccountPromptDialogTitle;
+
+  /// No description provided for @appleAccountPromptDialogMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the one-time credential requested by your Apple Watch. It is never saved.'**
+  String get appleAccountPromptDialogMessage;
+
+  /// No description provided for @appleAccountPromptCredentialPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Password or verification code'**
+  String get appleAccountPromptCredentialPlaceholder;
+
+  /// No description provided for @appleAccountPromptSubmitButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Send'**
+  String get appleAccountPromptSubmitButton;
+
+  /// No description provided for @appleAccountSyncStateSyncing.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing Apple Account with Apple Watch…'**
+  String get appleAccountSyncStateSyncing;
+
+  /// No description provided for @appleAccountSyncStateSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account synced with Apple Watch.'**
+  String get appleAccountSyncStateSynced;
+
+  /// No description provided for @appleAccountSyncStateFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch account sync failed ({reason}).'**
+  String appleAccountSyncStateFailed(String reason);
+
+  /// No description provided for @appleAccountErrorBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account error: {code}'**
+  String appleAccountErrorBanner(String code);
+
+  /// No description provided for @appleAccountCommandQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Request sent.'**
+  String get appleAccountCommandQueued;
+
+  /// No description provided for @appleAccountCommandRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Request rejected ({code}).'**
+  String appleAccountCommandRejected(String code);
+
+  /// No description provided for @appleAccountCommandUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account service is unavailable.'**
+  String get appleAccountCommandUnavailable;
 }
 
 class _AppLocalizationsDelegate

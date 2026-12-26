@@ -28,6 +28,7 @@ final class WatchFeatures {
   bool get appLayout => supports('appLayout');
   bool get appInstaller => supports('appInstaller');
   bool get watchConnectivity => supports('watchConnectivity');
+  bool get appleAccount => supports('appleAccount');
   bool get phoneServices => supports('phoneServices');
 
   @override
@@ -108,6 +109,22 @@ final class WatchFeatures {
     'approveWatchConnectivityPlugin' ||
     'revokeWatchConnectivityPlugin' ||
     'rotateWatchConnectivityToken' => 'watchConnectivity',
+    'getAppleAccountState' ||
+    'getWatchAccounts' ||
+    'getWatchAccountSync' ||
+    'refreshWatchAccounts' ||
+    'refreshWatchAnisette' ||
+    'appleAccountBeginSignIn' ||
+    'appleAccountTriggerTwoFactor' ||
+    'appleAccountSubmitTwoFactorCode' ||
+    'appleAccountRequestSmsCode' ||
+    'appleAccountSubmitSmsCode' ||
+    'appleAccountCancelSignIn' ||
+    'appleAccountSignOut' ||
+    'syncWatchAppleAccount' ||
+    'deleteWatchAppleAccount' ||
+    'respondWatchAccountPrompt' ||
+    'cancelWatchAccountPrompt' => 'appleAccount',
     'pingWatch' ||
     'rebootWatch' ||
     'listWatchSysdiagnose' ||

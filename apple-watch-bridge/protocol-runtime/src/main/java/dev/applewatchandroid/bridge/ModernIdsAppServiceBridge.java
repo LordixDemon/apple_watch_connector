@@ -214,6 +214,12 @@ final class ModernIdsAppServiceBridge {
                     watchAccount.handleAnisetteCommand(msg, remoteCid);
                     continue;
                 }
+                if (msg.request != null
+                        && IdsApplicationRoute.ANISETTE_SERVICE.equals(msg.topic)
+                        && WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL.equals(msg.request.command())) {
+                    watchAccount.handleAuthMaterialCommand(msg, remoteCid);
+                    continue;
+                }
                 if (msg.accountSync != null
                         && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(msg.topic)) {
                     watchAccount.handleAccountsSyncCommand(msg, remoteCid);
@@ -487,6 +493,10 @@ final class ModernIdsAppServiceBridge {
 
     void pollAppConduitCatalog() {
         appConduit.pollCatalog();
+    }
+
+    void onWatchAccountSessionReset(String errorCode) {
+        watchAccount.onSessionReset(errorCode);
     }
 
     void pollAppConduitInstall(int remoteCid) {

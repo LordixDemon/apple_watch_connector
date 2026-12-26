@@ -84,6 +84,9 @@ public final class OperationalWatchService extends Service implements Operationa
 
     private volatile String sessionPairing;
     private volatile String sessionProductType;
+    private static final int MAX_PENDING_AUTH_MATERIAL = 8;
+    private final java.util.Map<java.util.UUID, java.util.concurrent.CompletableFuture<WatchAnisetteMaterialIpcCodec.Material>>
+            pendingAuthMaterial = new java.util.HashMap<>();
     private NotificationRelaySettings notificationSettings;
     private WatchSettingsStore watchSettingsStore;
     private final java.util.EnumMap<WatchSettingsCodec.Setting, Double> appliedWatchSettingTimestamps =
@@ -504,6 +507,180 @@ public final class OperationalWatchService extends Service implements Operationa
         return service != null && service.cancelWatchAccountPromptInternal(promptIdn, requestId);
     }
 
+    static boolean deleteAccountFromWatchWithRecord(
+            AppleAccountVaultCodec.VaultRecord vault,
+            String accountType,
+            byte[] optionalTargetIdentifierUtf8,
+            java.util.UUID requestId) {
+        OperationalWatchService service = active;
+        return service != null && service.deleteAccountFromWatchWithRecordInternal(
+                vault, accountType, optionalTargetIdentifierUtf8, requestId);
+    }
+
+    static java.util.UUID requestWatchAccountsRefresh() {
+        return requestWatchAccountsRefresh(readyEpoch());
+    }
+
+    static java.util.UUID requestWatchAccountsRefresh(java.util.UUID expectedEpoch) {
+        OperationalWatchService service = active;
+        if (service == null || expectedEpoch == null || service.stopping || !service.connected) {
+            return null;
+        }
+        java.util.UUID reqId = java.util.UUID.randomUUID();
+        return sendCommand(WatchAccountsInfoCodec.COMMAND_REFRESH, reqId, expectedEpoch) ? reqId : null;
+    }
+
+    static java.util.UUID requestWatchAnisetteRefresh() {
+        return requestWatchAnisetteRefresh(readyEpoch());
+    }
+
+    static java.util.UUID requestWatchAnisetteRefresh(java.util.UUID expectedEpoch) {
+        OperationalWatchService service = active;
+        if (service == null || expectedEpoch == null || service.stopping || !service.connected) {
+            return null;
+        }
+        java.util.UUID reqId = java.util.UUID.randomUUID();
+        return sendCommand(WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE, reqId, expectedEpoch) ? reqId : null;
+    }
+
+    static WatchAccountsInfoCodec.WatchAkDevice fetchWatchAkDeviceBlocking(long timeoutMs) throws IOException {
+        try (WatchAnisetteMaterialIpcCodec.Material material =
+                     fetchWatchAuthMaterialBlocking(timeoutMs, true)) {
+            WatchAccountsInfoCodec.WatchAkDevice dev = material.copyWatchDevice();
+            if (dev == null) {
+                throw new IOException("WATCH_ANISETTE_UNAVAILABLE");
+            }
+            return dev;
+        }
+    }
+
+    static WatchAnisetteCodec.AnisetteData fetchFreshWatchAnisetteBlocking(long timeoutMs) throws IOException {
+        try (WatchAnisetteMaterialIpcCodec.Material material =
+                     fetchWatchAuthMaterialBlocking(timeoutMs, false)) {
+            WatchAnisetteCodec.AnisetteData anisette = material.copyAnisette();
+            if (anisette == null) {
+                throw new IOException("ANISETTE_FAILED");
+            }
+            return anisette;
+        }
+    }
+
+    private static WatchAnisetteMaterialIpcCodec.Material fetchWatchAuthMaterialBlocking(
+            long timeoutMs, boolean ensureWatchDevice) throws IOException {
+        OperationalWatchService service = active;
+        java.util.UUID epoch = readyEpoch();
+        String pairText = currentPairing();
+        if (service == null || epoch == null || pairText == null || service.stopping || !service.connected) {
+            throw new IOException("WATCH_NOT_CONNECTED");
+        }
+        long clampedTimeout = Math.max(1_000L, Math.min(timeoutMs, 60_000L));
+        long startElapsed = android.os.SystemClock.elapsedRealtime();
+        java.util.UUID pair = java.util.UUID.fromString(pairText);
+
+        if (ensureWatchDevice) {
+            WatchAccountsInfoCodec.Snapshot existing =
+                    BridgeIpcDispatcher.getInstance().watchAccounts(pair, epoch);
+            if (existing == null || !existing.watchDevicePresent()) {
+                long waitBudget = Math.min(15_000L, Math.max(1_000L, clampedTimeout / 2L));
+                java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+                BridgeIpcDispatcher.OnWatchAccountsListener listener = () -> {
+                    WatchAccountsInfoCodec.Snapshot snap =
+                            BridgeIpcDispatcher.getInstance().watchAccounts(pair, epoch);
+                    if (snap != null && snap.watchDevicePresent()) {
+                        latch.countDown();
+                    }
+                };
+                BridgeIpcDispatcher.getInstance().addWatchAccountsListener(listener);
+                try {
+                    requestWatchAccountsRefresh();
+                    WatchAccountsInfoCodec.Snapshot afterReq =
+                            BridgeIpcDispatcher.getInstance().watchAccounts(pair, epoch);
+                    if (afterReq == null || !afterReq.watchDevicePresent()) {
+                        latch.await(waitBudget, TimeUnit.MILLISECONDS);
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("ANISETTE_TIMEOUT");
+                } finally {
+                    BridgeIpcDispatcher.getInstance().removeWatchAccountsListener(listener);
+                }
+            }
+        }
+
+        if (service.stopping || !service.connected || !epoch.equals(service.transportEpoch)) {
+            throw new IOException("WATCH_NOT_CONNECTED");
+        }
+        long elapsed = android.os.SystemClock.elapsedRealtime() - startElapsed;
+        long remainingMs = Math.max(1_000L, clampedTimeout - elapsed);
+
+        java.util.UUID reqId = java.util.UUID.randomUUID();
+        return awaitAuthMaterialResult(
+                service.pendingAuthMaterial,
+                reqId,
+                remainingMs,
+                () -> sendCommand(WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL, reqId, epoch));
+    }
+
+    static WatchAnisetteMaterialIpcCodec.Material awaitAuthMaterialResult(
+            java.util.Map<java.util.UUID, java.util.concurrent.CompletableFuture<WatchAnisetteMaterialIpcCodec.Material>> pendingMap,
+            java.util.UUID reqId,
+            long remainingMs,
+            java.util.function.BooleanSupplier commandSender) throws IOException {
+        java.util.concurrent.CompletableFuture<WatchAnisetteMaterialIpcCodec.Material> future =
+                new java.util.concurrent.CompletableFuture<>();
+        synchronized (pendingMap) {
+            if (pendingMap.size() >= MAX_PENDING_AUTH_MATERIAL) {
+                throw new IOException("ANISETTE_BUSY");
+            }
+            pendingMap.put(reqId, future);
+        }
+
+        WatchAnisetteMaterialIpcCodec.Material acquired = null;
+        boolean handedOff = false;
+        try {
+            if (!commandSender.getAsBoolean()) {
+                throw new IOException("WATCH_NOT_CONNECTED");
+            }
+            acquired = future.get(remainingMs, TimeUnit.MILLISECONDS);
+            if (acquired == null) {
+                throw new IOException("ANISETTE_FAILED");
+            }
+            if (!acquired.ok()) {
+                String err = acquired.errorCode() != null ? acquired.errorCode() : "ANISETTE_FAILED";
+                throw new IOException(err);
+            }
+            handedOff = true;
+            return acquired;
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            throw new IOException("ANISETTE_TIMEOUT");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("ANISETTE_TIMEOUT");
+        } catch (java.util.concurrent.ExecutionException exec) {
+            Throwable cause = exec.getCause();
+            if (cause instanceof IOException ioe) {
+                throw ioe;
+            }
+            throw new IOException("WATCH_ANISETTE_UNAVAILABLE");
+        } finally {
+            synchronized (pendingMap) {
+                pendingMap.remove(reqId);
+            }
+            if (!handedOff) {
+                if (acquired != null) {
+                    acquired.close();
+                }
+                future.cancel(false);
+                if (future.isDone() && !future.isCompletedExceptionally()) {
+                    WatchAnisetteMaterialIpcCodec.Material leftover = future.getNow(null);
+                    if (leftover != null && leftover != acquired) {
+                        leftover.close();
+                    }
+                }
+            }
+        }
+    }
+
     boolean sendWatchAccountSyncRequest(WatchAccountSyncIpcCodec.Request request) {
         if (request == null) {
             return false;
@@ -600,6 +777,29 @@ public final class OperationalWatchService extends Service implements Operationa
             return sendWatchAccountSyncRequest(request);
         } catch (java.security.GeneralSecurityException | IOException | RuntimeException error) {
             log("OPERATIONAL Watch account sync vault delete failed; values logged=false.");
+            return false;
+        }
+    }
+
+    private boolean deleteAccountFromWatchWithRecordInternal(
+            AppleAccountVaultCodec.VaultRecord vault,
+            String accountType,
+            byte[] optionalTargetIdentifierUtf8,
+            java.util.UUID requestId) {
+        java.util.UUID epoch = transportEpoch;
+        String pairText = sessionPairing;
+        if (vault == null || vault.isDestroyed() || !connected || stopping
+                || epoch == null || pairText == null || requestId == null) {
+            return false;
+        }
+        try {
+            java.util.UUID pair = java.util.UUID.fromString(pairText);
+            long deadlineMs = BridgeClock.elapsedRealtime() + WatchAccountSyncSession.SYNC_TIMEOUT_MS;
+            WatchAccountSyncIpcCodec.Request request = WatchAccountSyncIpcCodec.fromVaultForDelete(
+                    pair, epoch, requestId, deadlineMs, vault, accountType, optionalTargetIdentifierUtf8);
+            return sendWatchAccountSyncRequest(request);
+        } catch (RuntimeException error) {
+            log("OPERATIONAL Watch account sync record delete failed; values logged=false.");
             return false;
         }
     }
@@ -832,6 +1032,7 @@ public final class OperationalWatchService extends Service implements Operationa
 
     private void publishState(String state, boolean ready) {
         if (!ready) {
+            drainPendingAuthMaterial("WATCH_NOT_CONNECTED");
             health.disconnect();
             transportEpoch = null;
             CompanionSessionState.softwareUpdate(null);
@@ -1047,6 +1248,11 @@ public final class OperationalWatchService extends Service implements Operationa
                         } catch (IllegalArgumentException invalid) {
                             log("SYSDIAGNOSE INVENTORY IPC rejected; names logged=false.");
                         }
+                    } else if (line.startsWith(WatchAnisetteMaterialIpcCodec.PREFIX)) {
+                        handleWatchAuthMaterialLine(
+                                line.substring(WatchAnisetteMaterialIpcCodec.PREFIX.length()),
+                                ready,
+                                pairing);
                     } else if (handleWatchAppSuiteBridgeLine(line, ready, pairing)) {
                         // Handled Watch Apps / Storage / Preferences / Install / Profiles / Connectivity IPC line.
                     } else if (line.equals(WorldClockSourceIpc.PREFERENCES_CHANGED)) {
@@ -1127,6 +1333,7 @@ public final class OperationalWatchService extends Service implements Operationa
                             refreshCounterparts();
                             sendCommand("REQUEST_DEVICE_ABOUT", java.util.UUID.randomUUID(), transportEpoch);
                             sendCommand(WatchAppCatalogCodec.COMMAND_REFRESH, java.util.UUID.randomUUID(), transportEpoch);
+                            sendCommand(WatchAccountsInfoCodec.COMMAND_REFRESH, java.util.UUID.randomUUID(), transportEpoch);
                             if (!initialWifiRequested) {
                                 if (shouldAutoSyncInitialWifi(rootClockTransport,
                                         BridgeWifiCredentialStore.hasSavedCredentials(this))) {
@@ -1550,7 +1757,82 @@ public final class OperationalWatchService extends Service implements Operationa
         return !service.phone.active();
     }
 
+    private void handleWatchAuthMaterialLine(String encoded, boolean ready, String pairing) {
+        byte[] frame = null;
+        WatchAnisetteMaterialIpcCodec.Material material = null;
+        boolean delivered = false;
+        try {
+            if (!ready || active != this || !connected || transportEpoch == null || pairing == null
+                    || encoded.isEmpty()
+                    || encoded.length() > ((WatchAnisetteMaterialIpcCodec.MAX_FRAME + 2) / 3) * 4) {
+                throw new IllegalArgumentException("Watch auth material outside ready epoch");
+            }
+            frame = Base64.decode(encoded, Base64.NO_WRAP);
+            material = WatchAnisetteMaterialIpcCodec.decode(frame);
+            if (!material.pair().toString().equals(pairing)
+                    || !material.epoch().equals(transportEpoch)) {
+                throw new IllegalArgumentException("Foreign Watch auth material");
+            }
+            java.util.concurrent.CompletableFuture<WatchAnisetteMaterialIpcCodec.Material> pending;
+            synchronized (pendingAuthMaterial) {
+                pending = pendingAuthMaterial.remove(material.requestId());
+            }
+            if (pending != null && pending.complete(material)) {
+                delivered = true;
+            }
+        } catch (IllegalArgumentException invalid) {
+            log("OPERATIONAL Watch auth material IPC rejected; values logged=false.");
+        } finally {
+            wipe(frame);
+            if (!delivered && material != null) {
+                material.close();
+            }
+        }
+    }
+
+    private void drainPendingAuthMaterial(String reason) {
+        java.util.List<java.util.concurrent.CompletableFuture<WatchAnisetteMaterialIpcCodec.Material>> drained;
+        synchronized (pendingAuthMaterial) {
+            if (pendingAuthMaterial.isEmpty()) {
+                return;
+            }
+            drained = new java.util.ArrayList<>(pendingAuthMaterial.values());
+            pendingAuthMaterial.clear();
+        }
+        IOException err = new IOException(reason);
+        for (java.util.concurrent.CompletableFuture<WatchAnisetteMaterialIpcCodec.Material> f : drained) {
+            if (f.isDone() && !f.isCompletedExceptionally()) {
+                WatchAnisetteMaterialIpcCodec.Material m = f.getNow(null);
+                if (m != null) {
+                    m.close();
+                }
+            } else {
+                f.completeExceptionally(err);
+            }
+        }
+    }
+
     private void operationStatus(BridgeCommandCodec.Status status) {
+        if (status.stage() == BridgeCommandCodec.Stage.REJECTED
+                || status.stage() == BridgeCommandCodec.Stage.EXPIRED
+                || status.stage() == BridgeCommandCodec.Stage.FAILED
+                || status.stage() == BridgeCommandCodec.Stage.UNKNOWN) {
+            java.util.concurrent.CompletableFuture<WatchAnisetteMaterialIpcCodec.Material> pending;
+            synchronized (pendingAuthMaterial) {
+                pending = pendingAuthMaterial.remove(status.id());
+            }
+            if (pending != null) {
+                if (pending.isDone() && !pending.isCompletedExceptionally()) {
+                    WatchAnisetteMaterialIpcCodec.Material m = pending.getNow(null);
+                    if (m != null) {
+                        m.close();
+                    }
+                } else {
+                    pending.completeExceptionally(
+                            new IOException("Watch auth material request " + status.stage()));
+                }
+            }
+        }
         main.post(() -> {
             if (!status.epoch().equals(transportEpoch)) return;
             if (unlockKeyPreflight != null) unlockKeyPreflight.receipt(status);
@@ -1595,6 +1877,7 @@ public final class OperationalWatchService extends Service implements Operationa
     @Override public void onDestroy() {
         // System kills, app updates, and shutdowns must preserve owner auto-resume preference;
         // explicit owner/notification stops already cleared it before onDestroy().
+        drainPendingAuthMaterial("WATCH_NOT_CONNECTED");
         requestStop("service destroyed", false);
         BridgeIpcDispatcher.getInstance().removeNotificationSettingsListener(notificationSettingsListener);
         BridgeIpcDispatcher.getInstance().removeWatchSettingsListener(watchSettingsListener);

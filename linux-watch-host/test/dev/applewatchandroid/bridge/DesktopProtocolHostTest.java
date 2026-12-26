@@ -18,6 +18,7 @@ public final class DesktopProtocolHostTest {
     public static void main(String[] args) throws Exception {
         testParseArgs();
         testConfirmPairFlow();
+        testAccountModeSession();
         testProtocolJarFingerprint();
         System.out.println("Desktop protocol host: PASS");
     }
@@ -49,6 +50,10 @@ public final class DesktopProtocolHostTest {
                 new String[]{"/bin/hci", "confirm", pairId});
         assertTrue(confirm.mode() == DesktopProtocolHost.Mode.CONFIRM && pairId.equals(confirm.confirmPairId()),
                 "confirm parse mismatch");
+        DesktopProtocolHost.ParsedArgs account = DesktopProtocolHost.parseArgs(
+                new String[]{"/bin/hci", "account"});
+        assertTrue(account.mode() == DesktopProtocolHost.Mode.ACCOUNT && account.confirmPairId() == null,
+                "account parse mismatch");
 
         for (String[] invalid : new String[][]{
                 {},
@@ -56,6 +61,7 @@ public final class DesktopProtocolHostTest {
                 {"/bin/hci", "unknown"},
                 {"/bin/hci", "confirm"},
                 {"/bin/hci", "confirm", pairId, "extra"},
+                {"/bin/hci", "account", "extra"},
                 {"/bin/hci", "resume", "--experimental-legacy-pairing"},
                 {"/bin/hci", "resume", "--strategies=4,1"},
                 {"/bin/hci", "pair", "--strategies=9"},
@@ -110,6 +116,48 @@ public final class DesktopProtocolHostTest {
             assertContains(stdout, "LINUX_OWNER_CONFIRMED_V1:" + pairId, "Missing owner confirm wire line");
         } finally {
             System.setOut(console);
+            deleteRecursively(root);
+        }
+    }
+
+    private static void testAccountModeSession() throws Exception {
+        Path root = Files.createTempDirectory("watch-desktop-account-mode-");
+        String oldFiles = System.getProperty("watch.files");
+        java.io.InputStream savedIn = System.in;
+        PrintStream savedOut = System.out;
+        try {
+            System.setProperty("watch.files", root.toString());
+            LinuxSecretStore secrets = new LinuxSecretStore(root.resolve("identity"));
+
+            // 1. Clean exit on STOP, using account.log (never protocol.log).
+            ByteArrayOutputStream outStop = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(outStop, true, StandardCharsets.UTF_8));
+            byte[] getStatusFrame;
+            try (DesktopAppleAccountIpcCodec.Command cmd = new DesktopAppleAccountIpcCodec.Command(
+                    DesktopAppleAccountIpcCodec.Action.GET_STATUS,
+                    null, null, null, null, null, null, false, false, null, null, null, null, null)) {
+                getStatusFrame = DesktopAppleAccountIpcCodec.encode(cmd);
+            }
+            String input = DesktopAppleAccountIpcCodec.SEND_PREFIX
+                    + BridgeBase64.encodeToString(getStatusFrame, BridgeBase64.NO_WRAP)
+                    + "\nSTOP\n";
+            System.setIn(new java.io.ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
+            DesktopProtocolHost.runAccountSession(secrets);
+            assertTrue(Files.exists(root.resolve("account.log")), "account.log must be created");
+            assertFalse(Files.exists(root.resolve("protocol.log")), "account mode must not touch protocol.log");
+
+            // 2. Clean exit on stdin EOF without STOP.
+            ByteArrayOutputStream outEof = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(outEof, true, StandardCharsets.UTF_8));
+            System.setIn(new java.io.ByteArrayInputStream(new byte[0]));
+            DesktopProtocolHost.runAccountSession(secrets);
+            assertTrue(Files.exists(root.resolve("account.previous.log")),
+                    "Second run must rotate account.log -> account.previous.log");
+        } finally {
+            System.setIn(savedIn);
+            System.setOut(savedOut);
+            if (oldFiles == null) System.clearProperty("watch.files");
+            else System.setProperty("watch.files", oldFiles);
             deleteRecursively(root);
         }
     }

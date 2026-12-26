@@ -38,6 +38,480 @@ public final class WatchAccountSyncProtocolRuntimeTest {
     private static final String NR_UUID = "33333333-4444-4555-8666-777777777777";
 
     @Test
+    public void halCommandReaderDispatchesDesktopAppleAccountCommandWithoutLoggingSecrets()
+            throws Exception {
+        String secretEmail = "desktop.stdin.secret@icloud.test";
+        String secretPwd = "DesktopStdinSecret!99";
+        byte[] frame;
+        try (DesktopAppleAccountIpcCodec.Command cmd = new DesktopAppleAccountIpcCodec.Command(
+                DesktopAppleAccountIpcCodec.Action.BEGIN_SIGN_IN,
+                secretEmail.getBytes(StandardCharsets.UTF_8),
+                secretPwd.getBytes(StandardCharsets.UTF_8),
+                "companion_proxied",
+                "https://anisette.example.org/v1".getBytes(StandardCharsets.UTF_8),
+                null, null, false, false, null, null, null, null, null)) {
+            frame = DesktopAppleAccountIpcCodec.encode(cmd);
+        }
+        String payloadB64 = BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP);
+        Arrays.fill(frame, (byte) 0);
+
+        List<String> received = new ArrayList<>();
+        ProtocolHost.setDesktopAccountCommandHandler(received::add);
+        LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(4);
+        InputStream savedIn = System.in;
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        AtomicBoolean stop = new AtomicBoolean();
+        try {
+            String stdinPayload = DesktopAppleAccountIpcCodec.SEND_PREFIX + payloadB64 + "\nSTOP\n";
+            System.setIn(new ByteArrayInputStream(stdinPayload.getBytes(StandardCharsets.UTF_8)));
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            HalCommandReader.start(
+                    stop,
+                    new LinkedBlockingQueue<>(),
+                    new LinkedBlockingQueue<>(),
+                    new LinkedBlockingQueue<>(),
+                    new LinkedBlockingQueue<>(),
+                    new LinkedBlockingQueue<>(),
+                    new LinkedBlockingQueue<>(),
+                    new LinkedBlockingQueue<>(),
+                    outbound);
+            long deadline = System.currentTimeMillis() + 5_000L;
+            while (!stop.get() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10L);
+            }
+            assertTrue("HalCommandReader must finish STOP", stop.get());
+            assertEquals("Expected exactly 1 dispatched Desktop Apple account command", 1, received.size());
+            assertEquals(payloadB64, received.get(0));
+
+            String stdout = captured.toString(StandardCharsets.UTF_8);
+            assertFalse("Raw Desktop account prefix must never be logged",
+                    stdout.contains(DesktopAppleAccountIpcCodec.SEND_PREFIX));
+            assertFalse("Base64 TLV payload must never be logged", stdout.contains(payloadB64));
+            assertFalse("Secret email leaked", stdout.contains(secretEmail));
+            assertFalse("Secret password leaked", stdout.contains(secretPwd));
+            assertFalse("INPUT IGNORED must not trigger on Desktop account command",
+                    stdout.contains("INPUT IGNORED"));
+        } finally {
+            ProtocolHost.resetSessionControls();
+            System.setIn(savedIn);
+            System.setOut(savedOut);
+        }
+    }
+
+    @Test
+    public void authMaterialCommandDeliversInJvmAndAndroidStdoutAndPropagatesMalformedTimeoutAndResetFailures()
+            throws Exception {
+        LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(16);
+        FakeBluetoothController hci = new FakeBluetoothController();
+        HalTransportSession session = newSession(hci, outbound, PAIR.toString());
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+        ModernIdsSessionRunner runner = session.idsSession;
+
+        List<PairingSessionRecord> trackedRecords = new ArrayList<>();
+        List<IdsModernSessionCoordinator.SessionEvent> watchReceived = new ArrayList<>();
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+
+        record DeliveredMaterial(UUID reqId, boolean ok, String errorCode, String mid, String otp) { }
+        List<DeliveredMaterial> inJvmDeliveries = new ArrayList<>();
+
+        try (FullLoopback loop = FullLoopback.create()) {
+            session.activePairingSessionRecord = createActivatedRecordForPair(PAIR, trackedRecords);
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            runner.activeIdsBridge = loop.phoneBridge;
+            runner.clockFaceObservationEpoch = epoch;
+            runner.operationalSnapshotPublished = true;
+            hci.addPeer(forwardPhoneAclToWatch(session, loop, watchReceived));
+
+            // 1. Desktop in-JVM listener receives copies directly with ZERO stdout material bytes!
+            ProtocolHost.setWatchAccountMaterialListener((reqId, ok, errCode, devCopy, anisCopy) -> {
+                try (WatchAccountsInfoCodec.WatchAkDevice d = devCopy;
+                     WatchAnisetteCodec.AnisetteData a = anisCopy) {
+                    String mid = a != null ? new String(a.machineIdUtf8(), StandardCharsets.UTF_8) : null;
+                    String otp = a != null ? new String(a.oneTimePasswordUtf8(), StandardCharsets.UTF_8) : null;
+                    inJvmDeliveries.add(new DeliveredMaterial(reqId, ok, errCode, mid, otp));
+                }
+            });
+
+            UUID reqDesktop = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqDesktop, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+
+            List<IdsModernSessionCoordinator.SessionEvent> anisTxs = findWatchDataEvents(
+                    watchReceived, IdsApplicationRoute.ANISETTE_SERVICE);
+            assertEquals(1, anisTxs.size());
+            UUID akidDesktop = extractAnisetteAkid(anisTxs.get(0));
+            String msgUuidDesktop = anisTxs.get(0).messageUuid;
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            byte[] validAnisetteReply = encodeValidAnisetteReply(
+                    akidDesktop, "DESKTOP-MID-SECRET", "DESKTOP-OTP-SECRET", 0x8000_0000_0000_0011L);
+            deliverAnisetteDataFromWatch(loop, session, runner, validAnisetteReply, msgUuidDesktop);
+
+            assertEquals(1, inJvmDeliveries.size());
+            assertEquals(reqDesktop, inJvmDeliveries.get(0).reqId());
+            assertTrue(inJvmDeliveries.get(0).ok());
+            assertEquals("DESKTOP-MID-SECRET", inJvmDeliveries.get(0).mid());
+            assertEquals("DESKTOP-OTP-SECRET", inJvmDeliveries.get(0).otp());
+            assertFalse("Desktop in-JVM mode must emit ZERO BRIDGE_WATCH_ANISETTE_MATERIAL_V1 lines",
+                    captured.toString(StandardCharsets.UTF_8).contains(WatchAnisetteMaterialIpcCodec.PREFIX));
+            assertFalse("Desktop secrets must not appear in stdout",
+                    captured.toString(StandardCharsets.UTF_8).contains("DESKTOP-MID-SECRET"));
+
+            // 2. Malformed Anisette reply delivers ANISETTE_MALFORMED cleanly.
+            UUID reqMalformed = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqMalformed, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            anisTxs = findWatchDataEvents(watchReceived, IdsApplicationRoute.ANISETTE_SERVICE);
+            assertEquals(1, anisTxs.size());
+            String msgUuidMalformed = anisTxs.get(0).messageUuid;
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            deliverAnisetteDataFromWatch(loop, session, runner, new byte[]{0x01, 0x02, 0x03}, msgUuidMalformed);
+            assertEquals(2, inJvmDeliveries.size());
+            assertEquals(reqMalformed, inJvmDeliveries.get(1).reqId());
+            assertFalse(inJvmDeliveries.get(1).ok());
+            assertEquals("ANISETTE_MALFORMED", inJvmDeliveries.get(1).errorCode());
+
+            // 3. Timeout via pollWatchAccount delivers ANISETTE_TIMEOUT cleanly.
+            UUID reqTimeout = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqTimeout, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            long afterTimeout = BridgeClock.elapsedRealtime() + WatchAccountSession.RPC_TIMEOUT_MS + 1_000L;
+            runner.appServices.pollWatchAccount(afterTimeout, System.currentTimeMillis() + 31_000L, 0x41);
+            assertEquals(3, inJvmDeliveries.size());
+            assertEquals(reqTimeout, inJvmDeliveries.get(2).reqId());
+            assertFalse(inJvmDeliveries.get(2).ok());
+            assertEquals("ANISETTE_TIMEOUT", inJvmDeliveries.get(2).errorCode());
+
+            // 4. Android stdout mode (listener == null): emits BRIDGE_WATCH_ANISETTE_MATERIAL_V1: directly.
+            ProtocolHost.setWatchAccountMaterialListener(null);
+            captured.reset();
+            UUID reqAndroid = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqAndroid, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            anisTxs = findWatchDataEvents(watchReceived, IdsApplicationRoute.ANISETTE_SERVICE);
+            assertEquals(1, anisTxs.size());
+            UUID akidAndroid = extractAnisetteAkid(anisTxs.get(0));
+            String msgUuidAndroid = anisTxs.get(0).messageUuid;
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            deliverAnisetteDataFromWatch(
+                    loop, session, runner,
+                    encodeValidAnisetteReply(akidAndroid, "ANDROID-MID-SECRET", "ANDROID-OTP-SECRET", 42L),
+                    msgUuidAndroid);
+            WatchAnisetteMaterialIpcCodec.Material decodedStdout = null;
+            for (String line : captured.toString(StandardCharsets.UTF_8).split("\\R")) {
+                if (line.startsWith(WatchAnisetteMaterialIpcCodec.PREFIX)) {
+                    byte[] raw = BridgeBase64.decode(
+                            line.substring(WatchAnisetteMaterialIpcCodec.PREFIX.length()),
+                            BridgeBase64.NO_WRAP);
+                    decodedStdout = WatchAnisetteMaterialIpcCodec.decode(raw);
+                }
+            }
+            assertNotNull("Android mode must emit BRIDGE_WATCH_ANISETTE_MATERIAL_V1:", decodedStdout);
+            try (WatchAnisetteMaterialIpcCodec.Material m = decodedStdout;
+                 WatchAnisetteCodec.AnisetteData a = m.copyAnisette()) {
+                assertTrue(m.ok());
+                assertEquals(reqAndroid, m.requestId());
+                assertEquals(PAIR, m.pair());
+                assertEquals(epoch, m.epoch());
+                assertNotNull(a);
+                assertEquals("ANDROID-MID-SECRET", new String(a.machineIdUtf8(), StandardCharsets.UTF_8));
+                assertEquals("ANDROID-OTP-SECRET", new String(a.oneTimePasswordUtf8(), StandardCharsets.UTF_8));
+            }
+
+            // 5. Session reset (runner.cleanup()) delivers SESSION_RESET to pending auth material callers!
+            ProtocolHost.setWatchAccountMaterialListener((reqId, ok, errCode, devCopy, anisCopy) -> {
+                if (devCopy != null) devCopy.destroy();
+                if (anisCopy != null) anisCopy.destroy();
+                inJvmDeliveries.add(new DeliveredMaterial(reqId, ok, errCode, null, null));
+            });
+            UUID reqReset = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqReset, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            runner.cleanup();
+            assertEquals(4, inJvmDeliveries.size());
+            assertEquals(reqReset, inJvmDeliveries.get(3).reqId());
+            assertFalse(inJvmDeliveries.get(3).ok());
+            assertEquals("SESSION_RESET", inJvmDeliveries.get(3).errorCode());
+        } finally {
+            ProtocolHost.resetSessionControls();
+            System.setOut(savedOut);
+            closeAll(watchReceived);
+            for (PairingSessionRecord r : trackedRecords) r.destroy();
+            ProtocolHost.OutboundAppMessage rem;
+            while ((rem = outbound.poll()) != null) rem.destroy();
+        }
+    }
+
+    @Test
+    public void queueStructuredRequestAuthMaterialNotifiesListenerOnQueueFullStaleEpochAndException() {
+        record MaterialError(UUID reqId, boolean ok, String errorCode) { }
+        List<MaterialError> callbacks = new ArrayList<>();
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        UUID staleEpoch = UUID.randomUUID();
+        LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> fullQueue = new LinkedBlockingQueue<>(1);
+        fullQueue.add(new ProtocolHost.OutboundAppMessage("dummy", 0, new byte[0]));
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            ProtocolHost.setWatchAccountMaterialListener((reqId, ok, errorCode, devCopy, anisCopy) -> {
+                if (devCopy != null) devCopy.destroy();
+                if (anisCopy != null) anisCopy.destroy();
+                callbacks.add(new MaterialError(reqId, ok, errorCode));
+            });
+
+            // 1. accepted == false due to full outbound queue -> immediate ANISETTE_BUSY callback.
+            UUID reqFull = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqFull, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    fullQueue);
+
+            // 2. accepted == false due to stale epoch -> immediate ANISETTE_BUSY callback.
+            UUID reqStale = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqStale, staleEpoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    new LinkedBlockingQueue<>(4));
+
+            // 3. RuntimeException caught (null queue) -> immediate ANISETTE_BUSY callback.
+            UUID reqEx = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqEx, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    null);
+
+            assertEquals(3, callbacks.size());
+            assertEquals(new MaterialError(reqFull, false, "ANISETTE_BUSY"), callbacks.get(0));
+            assertEquals(new MaterialError(reqStale, false, "ANISETTE_BUSY"), callbacks.get(1));
+            assertEquals(new MaterialError(reqEx, false, "ANISETTE_BUSY"), callbacks.get(2));
+        } finally {
+            ProtocolHost.resetSessionControls();
+            System.setOut(savedOut);
+            ProtocolHost.OutboundAppMessage rem;
+            while ((rem = fullQueue.poll()) != null) rem.destroy();
+        }
+    }
+
+    @Test
+    public void failedAnisetteReplyNeverEmitsWatchDeviceHardwareIdsOnAndroidStdout() throws Exception {
+        LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(16);
+        FakeBluetoothController hci = new FakeBluetoothController();
+        HalTransportSession session = newSession(hci, outbound, PAIR.toString());
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+        ModernIdsSessionRunner runner = session.idsSession;
+
+        List<PairingSessionRecord> trackedRecords = new ArrayList<>();
+        List<IdsModernSessionCoordinator.SessionEvent> watchReceived = new ArrayList<>();
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+
+        String secretUdid = "00008310-FAILED-UDID-SECRET";
+        String secretMlb = "C02FAILEDMLBSECRET";
+        String secretRom = "DE:AD:BE:EF:CA:FE";
+
+        try (FullLoopback loop = FullLoopback.create()) {
+            session.activePairingSessionRecord = createActivatedRecordForPair(PAIR, trackedRecords);
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            runner.activeIdsBridge = loop.phoneBridge;
+            runner.clockFaceObservationEpoch = epoch;
+            runner.operationalSnapshotPublished = true;
+            hci.addPeer(forwardPhoneAclToWatch(session, loop, watchReceived));
+            ProtocolHost.setWatchAccountMaterialListener(null);
+
+            // First populate WatchAkDevice in WatchAccountSession via NSSAccountsInfo type 9/10!
+            UUID reqAcc = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqAcc, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_REFRESH),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            List<IdsModernSessionCoordinator.SessionEvent> accReqs = findWatchProtobufEvents(
+                    watchReceived, NanoSystemSettingsDiagnostics.TOPIC,
+                    NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_REQUEST);
+            assertEquals(1, accReqs.size());
+            String accMsgUuid = accReqs.get(0).messageUuid;
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            ByteArrayOutputStream nssResp = new ByteArrayOutputStream();
+            writeFieldBytes(nssResp, 2, encodeTestAkDevice(secretUdid, secretMlb, secretRom));
+            deliverNssProtobufFromWatch(loop, session, runner,
+                    NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_RESPONSE,
+                    nssResp.toByteArray(), accMsgUuid);
+            try (WatchAccountsInfoCodec.WatchAkDevice cachedDev =
+                         runner.watchAccountSession.copyWatchAkDevice()) {
+                assertNotNull("WatchAkDevice must be cached in session", cachedDev);
+            }
+
+            // Now issue COMMAND_FETCH_AUTH_MATERIAL and return aksuc=false from Watch!
+            captured.reset();
+            UUID reqFail = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqFail, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            List<IdsModernSessionCoordinator.SessionEvent> anisTxs = findWatchDataEvents(
+                    watchReceived, IdsApplicationRoute.ANISETTE_SERVICE);
+            assertEquals(1, anisTxs.size());
+            UUID akid = extractAnisetteAkid(anisTxs.get(0));
+            String anisMsgUuid = anisTxs.get(0).messageUuid;
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            LinkedHashMap<String, Object> failReply = new LinkedHashMap<>();
+            failReply.put("aktyp", Long.valueOf(WatchAnisetteCodec.AK_TYPE_REPLY));
+            failReply.put("akid", UUID.randomUUID().toString().toUpperCase(Locale.ROOT));
+            failReply.put("akrid", akid.toString().toUpperCase(Locale.ROOT));
+            failReply.put("aksuc", Boolean.FALSE);
+            byte[] failPayload = AppleBinaryPropertyList.encodeBounded(
+                    failReply, WatchAnisetteCodec.MAX_MESSAGE_BYTES);
+            deliverAnisetteDataFromWatch(loop, session, runner, failPayload, anisMsgUuid);
+
+            WatchAnisetteMaterialIpcCodec.Material decoded = null;
+            String stdout = captured.toString(StandardCharsets.UTF_8);
+            for (String line : stdout.split("\\R")) {
+                if (line.startsWith(WatchAnisetteMaterialIpcCodec.PREFIX)) {
+                    byte[] raw = BridgeBase64.decode(
+                            line.substring(WatchAnisetteMaterialIpcCodec.PREFIX.length()),
+                            BridgeBase64.NO_WRAP);
+                    decoded = WatchAnisetteMaterialIpcCodec.decode(raw);
+                }
+            }
+            assertNotNull("Failed auth material must emit failure envelope", decoded);
+            try (WatchAnisetteMaterialIpcCodec.Material m = decoded) {
+                assertFalse(m.ok());
+                assertEquals("ANISETTE_FAILED", m.errorCode());
+                assertNull("Failed Anisette reply MUST NOT include WatchAkDevice", m.copyWatchDevice());
+                assertNull(m.copyAnisette());
+            }
+            assertFalse("UDID must never appear in stdout", stdout.contains(secretUdid));
+            assertFalse("MLB must never appear in stdout", stdout.contains(secretMlb));
+            assertFalse("ROM must never appear in stdout", stdout.contains(secretRom));
+        } finally {
+            ProtocolHost.resetSessionControls();
+            System.setOut(savedOut);
+            closeAll(watchReceived);
+            for (PairingSessionRecord r : trackedRecords) r.destroy();
+            ProtocolHost.OutboundAppMessage rem;
+            while ((rem = outbound.poll()) != null) rem.destroy();
+        }
+    }
+
+    private static byte[] encodeTestAkDevice(String udid, String mlb, String rom) {
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            AppleBinaryPropertyList.Uid rootUid = b.reserve();
+            Map<String, Object> dev = new LinkedHashMap<>();
+            dev.put("$class", b.addClass("AKDevice", List.of("AKDevice", "NSObject")));
+            dev.put("_uniqueDeviceIdentifier", b.add(udid));
+            dev.put("_MLBSerialNumber", b.add(mlb));
+            dev.put("_ROMAddress", b.add(rom));
+            dev.put("_linkType", b.add(2L));
+            b.set(rootUid, dev);
+            return b.finish(rootUid);
+        }
+    }
+
+    private static UUID extractAnisetteAkid(IdsModernSessionCoordinator.SessionEvent ev) {
+        byte[] payload = ev.payload();
+        try {
+            Object decoded = AppleBinaryPropertyList.decodeBounded(payload, 32 * 1024, 256, true);
+            try {
+                Map<?, ?> dict = (Map<?, ?>) decoded;
+                return UUID.fromString((String) dict.get("akid"));
+            } finally {
+                BoundedXmlPlistParser.wipeDecodedGraph(decoded);
+            }
+        } finally {
+            Arrays.fill(payload, (byte) 0);
+        }
+    }
+
+    private static byte[] encodeValidAnisetteReply(UUID akrid, String mid, String otp, long rinfo) {
+        byte[] archivedAnisette;
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            AppleBinaryPropertyList.Uid rootUid = b.reserve();
+            AppleBinaryPropertyList.Uid cls = b.addClass("AKAnisetteData", List.of("AKAnisetteData", "NSObject"));
+            LinkedHashMap<String, Object> root = new LinkedHashMap<>();
+            root.put("$class", cls);
+            root.put("_machineID", b.add(mid));
+            root.put("_oneTimePassword", b.add(otp));
+            root.put("_routingInfo", b.add(Long.valueOf(rinfo)));
+            b.set(rootUid, root);
+            archivedAnisette = b.finishBounded(rootUid, WatchAnisetteCodec.MAX_ARCHIVE_BYTES);
+        }
+        LinkedHashMap<String, Object> reply = new LinkedHashMap<>();
+        reply.put("aktyp", Long.valueOf(WatchAnisetteCodec.AK_TYPE_REPLY));
+        reply.put("akid", UUID.randomUUID().toString().toUpperCase(Locale.ROOT));
+        reply.put("akrid", akrid.toString().toUpperCase(Locale.ROOT));
+        reply.put("aksuc", Boolean.TRUE);
+        reply.put("akret", archivedAnisette);
+        return AppleBinaryPropertyList.encodeBounded(reply, WatchAnisetteCodec.MAX_MESSAGE_BYTES);
+    }
+
+    private static void deliverAnisetteDataFromWatch(
+            FullLoopback loop,
+            HalTransportSession session,
+            ModernIdsSessionRunner runner,
+            byte[] replyPayload,
+            String responseToUuid) throws Exception {
+        IdsModernSessionCoordinator watchIds = loop.watchBridge.ids();
+        try (IdsModernSessionCoordinator.Output coordOut = watchIds.sendApplicationDictionaryResponse(
+                IdsApplicationRoute.ANISETTE_SERVICE, replyPayload, responseToUuid)) {
+            deliverCoordinatorOutputToPhone(loop, session, runner, coordOut, "TEST WATCH ANISETTE RX");
+        }
+    }
+
+    @Test
     public void halCommandReaderDecodesPrivateEnvelopeAndWipesOnQueueFullWithoutLoggingSecrets()
             throws Exception {
         UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();

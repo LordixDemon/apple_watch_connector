@@ -1,4 +1,6 @@
 //! Observed Linux session facts; no child process or controller ownership.
+#[path = "state_account.rs"]
+mod account;
 #[path = "state_apps.rs"]
 mod apps;
 pub(crate) use apps::*;
@@ -153,6 +155,28 @@ pub(crate) struct State {
     pub(crate) watch_connectivity_daemon_ready: bool,
     pub(crate) watch_connectivity_first_unlocked: bool,
     pub(crate) watch_connectivity_reachable_count: usize,
+    pub(crate) apple_account: Option<Value>,
+    pub(crate) apple_account_seq: u64,
+    pub(crate) apple_account_revision: Option<i64>,
+    pub(crate) apple_account_updated_at: Option<i64>,
+    pub(crate) apple_account_phase: Option<String>,
+    pub(crate) apple_account_signed_in: bool,
+    pub(crate) apple_account_source_epoch: u64,
+    pub(crate) apple_account_source_revision: Option<i64>,
+    pub(crate) watch_accounts: Option<Value>,
+    pub(crate) watch_accounts_seq: u64,
+    pub(crate) watch_accounts_pair: Option<String>,
+    pub(crate) watch_accounts_epoch: Option<String>,
+    pub(crate) watch_accounts_revision: Option<i64>,
+    pub(crate) watch_accounts_observed_at: Option<i64>,
+    pub(crate) watch_account_sync: Option<Value>,
+    pub(crate) watch_account_sync_seq: u64,
+    pub(crate) watch_account_sync_pair: Option<String>,
+    pub(crate) watch_account_sync_epoch: Option<String>,
+    pub(crate) watch_account_sync_revision: Option<i64>,
+    pub(crate) watch_account_sync_observed_at: Option<i64>,
+    pub(crate) watch_account_sync_state: Option<String>,
+    pub(crate) watch_account_sync_has_pending_prompt: bool,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -172,6 +196,7 @@ pub(crate) struct State {
     pub(crate) activation_challenge: Option<ActivationChallenge>,
     pub(crate) pending_initial_about_epoch: Option<String>,
     pub(crate) pending_initial_apps_epoch: Option<String>,
+    pub(crate) pending_initial_accounts_epoch: Option<String>,
     pub(crate) pending_initial_wc_allowlist_epoch: Option<String>,
     pub(crate) le_link_summary: Option<String>,
     pub(crate) error: Option<String>,
@@ -244,6 +269,28 @@ impl Default for State {
             watch_connectivity_daemon_ready: false,
             watch_connectivity_first_unlocked: false,
             watch_connectivity_reachable_count: 0,
+            apple_account: None,
+            apple_account_seq: 0,
+            apple_account_revision: None,
+            apple_account_updated_at: None,
+            apple_account_phase: None,
+            apple_account_signed_in: false,
+            apple_account_source_epoch: 0,
+            apple_account_source_revision: None,
+            watch_accounts: None,
+            watch_accounts_seq: 0,
+            watch_accounts_pair: None,
+            watch_accounts_epoch: None,
+            watch_accounts_revision: None,
+            watch_accounts_observed_at: None,
+            watch_account_sync: None,
+            watch_account_sync_seq: 0,
+            watch_account_sync_pair: None,
+            watch_account_sync_epoch: None,
+            watch_account_sync_revision: None,
+            watch_account_sync_observed_at: None,
+            watch_account_sync_state: None,
+            watch_account_sync_has_pending_prompt: false,
             update: None,
             about: None,
             serial_number: None,
@@ -263,6 +310,7 @@ impl Default for State {
             activation_challenge: None,
             pending_initial_about_epoch: None,
             pending_initial_apps_epoch: None,
+            pending_initial_accounts_epoch: None,
             pending_initial_wc_allowlist_epoch: None,
             le_link_summary: None,
             error: None,
@@ -563,9 +611,12 @@ impl State {
         self.clear_watch_app_install();
         self.clear_watch_profiles();
         self.clear_watch_connectivity();
+        self.clear_watch_accounts();
+        self.clear_watch_account_sync();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
+        self.pending_initial_accounts_epoch = None;
         self.pending_initial_wc_allowlist_epoch = None;
     }
 
@@ -584,9 +635,12 @@ impl State {
         self.clear_watch_app_install();
         self.clear_watch_profiles();
         self.clear_watch_connectivity();
+        self.clear_watch_accounts();
+        self.clear_watch_account_sync();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
+        self.pending_initial_accounts_epoch = None;
         self.pending_initial_wc_allowlist_epoch = None;
     }
 
@@ -625,7 +679,10 @@ impl State {
             self.clear_watch_app_install();
             self.clear_watch_profiles();
             self.clear_watch_connectivity();
+            self.clear_watch_accounts();
+            self.clear_watch_account_sync();
             self.pending_initial_apps_epoch = None;
+            self.pending_initial_accounts_epoch = None;
             self.pending_initial_wc_allowlist_epoch = None;
         }
         self.pair_id = Some(id.into());
@@ -658,12 +715,7 @@ impl State {
 
     fn observe_into(&mut self, line: &str, side_effects: &mut ObserveSideEffects) {
         // Defensive fence in addition to the worker's private IPC interception.
-        if line.starts_with("BOND_SECRET_")
-            || line.starts_with("PAIRING_SESSION_")
-            || line.starts_with("LOCAL_IDENTITY_")
-            || line.starts_with("LOCAL_IDS_PUBLIC_")
-            || line.starts_with("RESTORED_PAIRING_")
-        {
+        if is_private_secret_envelope(line) {
             self.fail("Worker exposed a private protocol envelope");
             return;
         }
@@ -683,7 +735,10 @@ impl State {
                 self.clear_watch_app_install();
                 self.clear_watch_profiles();
                 self.clear_watch_connectivity();
+                self.clear_watch_accounts();
+                self.clear_watch_account_sync();
                 self.pending_initial_apps_epoch = None;
+                self.pending_initial_accounts_epoch = None;
                 self.pending_initial_wc_allowlist_epoch = None;
             }
             self.transport_epoch = Some(epoch.to_owned());
@@ -692,6 +747,9 @@ impl State {
             }
             if self.ready && self.verified && self.watch_apps.is_none() {
                 self.pending_initial_apps_epoch = Some(epoch.to_owned());
+            }
+            if self.ready && self.verified && self.watch_accounts.is_none() {
+                self.pending_initial_accounts_epoch = Some(epoch.to_owned());
             }
             if self.ready && self.verified {
                 self.pending_initial_wc_allowlist_epoch = Some(epoch.to_owned());
@@ -1091,6 +1149,9 @@ impl State {
             }
             return;
         }
+        if self.observe_account_line(line) {
+            return;
+        }
         if self.observe_app_ecosystem_line(line, side_effects) {
             return;
         }
@@ -1181,7 +1242,10 @@ impl State {
                 self.clear_watch_app_install();
                 self.clear_watch_profiles();
                 self.clear_watch_connectivity();
+                self.clear_watch_accounts();
+                self.clear_watch_account_sync();
                 self.pending_initial_apps_epoch = None;
+                self.pending_initial_accounts_epoch = None;
                 self.pending_initial_wc_allowlist_epoch = None;
             }
             side_effects.new_pair = Some(pair.to_owned());
@@ -1246,8 +1310,11 @@ impl State {
             self.clear_watch_app_install();
             self.clear_watch_profiles();
             self.clear_watch_connectivity();
+            self.clear_watch_accounts();
+            self.clear_watch_account_sync();
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
+            self.pending_initial_accounts_epoch = None;
             self.pending_initial_wc_allowlist_epoch = None;
             self.le_link_summary = None;
             self.phase = "PAIRING_SECURITY".into();
@@ -1269,6 +1336,8 @@ impl State {
             self.clear_watch_app_install();
             self.clear_watch_profiles();
             self.clear_watch_connectivity();
+            self.clear_watch_accounts();
+            self.clear_watch_account_sync();
             self.update = None;
             self.about = None;
             self.clear_device_properties();
@@ -1277,6 +1346,7 @@ impl State {
             self.activation_challenge = None;
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
+            self.pending_initial_accounts_epoch = None;
             self.pending_initial_wc_allowlist_epoch = None;
             self.le_link_summary = None;
             self.ready = false;
@@ -1333,6 +1403,11 @@ impl State {
                 {
                     self.pending_initial_apps_epoch = Some(epoch.clone());
                 }
+                if self.watch_accounts.is_none()
+                    && let Some(epoch) = &self.transport_epoch
+                {
+                    self.pending_initial_accounts_epoch = Some(epoch.clone());
+                }
                 if let Some(epoch) = &self.transport_epoch {
                     self.pending_initial_wc_allowlist_epoch = Some(epoch.clone());
                 }
@@ -1355,6 +1430,11 @@ impl State {
                 && let Some(epoch) = &self.transport_epoch
             {
                 self.pending_initial_apps_epoch = Some(epoch.clone());
+            }
+            if self.watch_accounts.is_none()
+                && let Some(epoch) = &self.transport_epoch
+            {
+                self.pending_initial_accounts_epoch = Some(epoch.clone());
             }
             if let Some(epoch) = &self.transport_epoch {
                 self.pending_initial_wc_allowlist_epoch = Some(epoch.clone());
@@ -1392,6 +1472,17 @@ impl State {
 }
 
 const MAX_FACE_CONFIG_TOTAL_BYTES: u64 = 512 * 1024;
+
+pub(crate) fn is_private_secret_envelope(line: &str) -> bool {
+    line.starts_with("BOND_SECRET_")
+        || line.starts_with("PAIRING_SESSION_")
+        || line.starts_with("LOCAL_IDENTITY_")
+        || line.starts_with("LOCAL_IDS_PUBLIC_")
+        || line.starts_with("RESTORED_PAIRING_")
+        || line.starts_with("BRIDGE_WATCH_ACCOUNT_SYNC_SEND_V1:")
+        || line.starts_with("BRIDGE_WATCH_ANISETTE_MATERIAL_V1:")
+        || line.starts_with("DESKTOP_APPLE_ACCOUNT_SEND_V1:")
+}
 
 pub(crate) fn lowercase_token(value: &str) -> bool {
     token(value) && value.bytes().all(|b| !b.is_ascii_uppercase())

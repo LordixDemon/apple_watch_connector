@@ -26,6 +26,7 @@ final class WatchAccountsInfoCodec {
     static final String DESKTOP_PREFIX = "DESKTOP_WATCH_ACCOUNTS_V1:";
     static final String COMMAND_REFRESH = "REQUEST_WATCH_ACCOUNTS";
     static final String COMMAND_FETCH_ANISETTE = "REQUEST_WATCH_ANISETTE";
+    static final String COMMAND_FETCH_AUTH_MATERIAL = "REQUEST_WATCH_AUTH_MATERIAL";
 
     static final int MAX_PROTO_BYTES = 128 * 1024;
     static final int MAX_PROTO_FIELDS = 4096;
@@ -67,7 +68,9 @@ final class WatchAccountsInfoCodec {
     }
 
     static boolean isCommand(String line) {
-        return COMMAND_REFRESH.equals(line) || COMMAND_FETCH_ANISETTE.equals(line);
+        return COMMAND_REFRESH.equals(line)
+                || COMMAND_FETCH_ANISETTE.equals(line)
+                || COMMAND_FETCH_AUTH_MATERIAL.equals(line);
     }
 
     // -------------------------------------------------------------------------

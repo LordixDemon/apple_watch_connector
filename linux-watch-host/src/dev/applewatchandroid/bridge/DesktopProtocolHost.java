@@ -2,7 +2,9 @@ package dev.applewatchandroid.bridge;
 
 import dev.applewatchandroid.bridge.spi.StrategyPolicy;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
@@ -22,7 +24,7 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
 
 /** Shared desktop lifecycle (CLI args, lock lease, session orchestration, and owner confirm). */
 final class DesktopProtocolHost {
-    enum Mode { PAIR, RESUME, CONFIRM }
+    enum Mode { PAIR, RESUME, CONFIRM, ACCOUNT }
 
     record ParsedArgs(Path helper, Mode mode, String confirmPairId, StrategyPolicy strategyPolicy) {
         boolean experimentalLegacy() {
@@ -96,14 +98,24 @@ final class DesktopProtocolHost {
     }
 
     static ParsedArgs parseArgs(String[] args) {
-        if (args.length < 2 || !(args[1].equals("pair") || args[1].equals("resume") || args[1].equals("confirm"))) {
-            throw new IllegalArgumentException("Expected HCI helper and pair/resume/confirm mode");
+        if (args.length < 2
+                || !(args[1].equals("pair")
+                        || args[1].equals("resume")
+                        || args[1].equals("confirm")
+                        || args[1].equals("account"))) {
+            throw new IllegalArgumentException("Expected HCI helper and pair/resume/confirm/account mode");
         }
         if (args[1].equals("confirm")) {
             if (args.length != 3) {
                 throw new IllegalArgumentException("Expected confirmed pairing ID");
             }
             return new ParsedArgs(Path.of(args[0]), Mode.CONFIRM, args[2], StrategyPolicy.PRODUCTION_DEFAULT);
+        }
+        if (args[1].equals("account")) {
+            if (args.length != 2) {
+                throw new IllegalArgumentException("Unexpected account mode arguments");
+            }
+            return new ParsedArgs(Path.of(args[0]), Mode.ACCOUNT, null, StrategyPolicy.PRODUCTION_DEFAULT);
         }
         StrategyPolicy policy = StrategyPolicy.PRODUCTION_DEFAULT;
         if (args.length == 3) {
@@ -148,6 +160,11 @@ final class DesktopProtocolHost {
             }
             // Acquire the process lease before first-time key creation: two app
             // launches must never independently replace the installation key.
+            if (parsed.mode() == Mode.ACCOUNT) {
+                runAccountSession(
+                        platform.openSecretStore(state.resolve("identity"), parsed.helper()));
+                return;
+            }
             runSession(
                     parsed.helper(),
                     parsed.mode() == Mode.RESUME,
@@ -191,9 +208,15 @@ final class DesktopProtocolHost {
         try (LinuxProtocolOutput output = new LinuxProtocolOutput(
                      BridgePaths.files().resolve("protocol.log"), secrets, bonds, records, stop);
              LinuxHealthController health = new LinuxHealthController(
-                     BridgePaths.files(), secrets, installation, outbound, stop)) {
+                     BridgePaths.files(), secrets, installation, outbound, stop);
+             DesktopAppleAccountAuthController accountAuth = new DesktopAppleAccountAuthController(
+                     secrets, outbound)) {
             output.attachHealth(health);
+            output.attachAccountAuth(accountAuth);
             ProtocolHost.setHealthCommandHandler(health.commandHandler());
+            ProtocolHost.setWatchAccountMaterialListener(accountAuth);
+            ProtocolHost.setDesktopAccountCommandHandler(accountAuth);
+            accountAuth.publishInitialStatus();
             log("DESKTOP PROTOCOL RUNTIME: platform=" + platform.platformTag()
                     + " jarSha12=" + currentProtocolFingerprint()
                     + " gitRev=" + currentProtocolGitRevision()
@@ -245,6 +268,36 @@ final class DesktopProtocolHost {
             clearPrivateQueue(restored);
             char[] pin;
             while ((pin = pins.poll()) != null) Arrays.fill(pin, '\0');
+            ProtocolHost.resetSessionControls();
+        }
+    }
+
+    static void runAccountSession(DesktopSecretStore secrets) throws Exception {
+        AtomicBoolean stop = new AtomicBoolean();
+        BlockingQueue<Boolean> bonds = new LinkedBlockingQueue<>(1);
+        BlockingQueue<Boolean> records = new LinkedBlockingQueue<>(1);
+        try (LinuxProtocolOutput output = new LinuxProtocolOutput(
+                     BridgePaths.files().resolve("account.log"), secrets, bonds, records, stop);
+             DesktopAppleAccountAuthController accountAuth = new DesktopAppleAccountAuthController(secrets)) {
+            output.attachAccountAuth(accountAuth);
+            ProtocolHost.setDesktopAccountCommandHandler(accountAuth);
+            accountAuth.publishInitialStatus();
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+                String line;
+                while (!stop.get() && (line = reader.readLine()) != null) {
+                    if ("STOP".equalsIgnoreCase(line.trim())) {
+                        stop.set(true);
+                        break;
+                    }
+                    if (line.startsWith(DesktopAppleAccountIpcCodec.SEND_PREFIX)) {
+                        accountAuth.handlePrivateAccountLine(
+                                line.substring(DesktopAppleAccountIpcCodec.SEND_PREFIX.length()));
+                    }
+                }
+            }
+        } finally {
+            stop.set(true);
             ProtocolHost.resetSessionControls();
         }
     }

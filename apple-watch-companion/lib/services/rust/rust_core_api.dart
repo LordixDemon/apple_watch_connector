@@ -47,6 +47,8 @@ final class RustCoreApi implements CoreApi {
         jsonDecode(output.toDartString()) as Map,
       );
     } finally {
+      bytes.fillRange(0, bytes.length, 0);
+      input.asTypedList(bytes.length).fillRange(0, bytes.length, 0);
       if (output != nullptr) _free(output);
       calloc.free(input);
     }

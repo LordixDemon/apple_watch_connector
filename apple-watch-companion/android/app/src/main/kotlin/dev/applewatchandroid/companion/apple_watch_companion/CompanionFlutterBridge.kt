@@ -29,6 +29,13 @@ internal object CompanionBridgeContract {
         "cancelWatchAppInstall", "getWatchAppInstallState",
         "getWatchProfiles", "refreshWatchProfiles", "installWatchProfile", "removeWatchProfile",
         "getWatchConnectivityState", "approveWatchConnectivityPlugin", "revokeWatchConnectivityPlugin",
+        "getAppleAccountState", "getWatchAccounts", "getWatchAccountSync",
+        "refreshWatchAccounts", "refreshWatchAnisette",
+        "appleAccountBeginSignIn", "appleAccountTriggerTwoFactor", "appleAccountSubmitTwoFactorCode",
+        "appleAccountRequestSmsCode", "appleAccountSubmitSmsCode",
+        "appleAccountCancelSignIn", "appleAccountSignOut",
+        "syncWatchAppleAccount", "deleteWatchAppleAccount",
+        "respondWatchAccountPrompt", "cancelWatchAccountPrompt",
         "rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose",
         "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
         "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",
@@ -40,20 +47,29 @@ internal object CompanionBridgeContract {
         "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid",
         "password", "security", "number", "timerId", "alarmId", "label", "bundleId", "payloadJson",
         "profileUuid", "androidPackage", "certSha256", "watchAppBundleId", "bindingId", "displayName",
+        "anisetteMode", "companionAnisetteUrl", "accountType", "promptIdn",
     )
 
-    val booleanArgKeys: List<String> = listOf("clear", "enabled", "soundEnabled", "hidden")
+    val booleanArgKeys: List<String> = listOf(
+        "clear", "enabled", "soundEnabled", "hidden", "removeFromWatch", "skipInventoryCheck",
+    )
 
     val intArgKeys: List<String> = listOf(
         "offset", "total", "challengeId", "screenOnMode", "alertLevel", "grouping",
-        "hour", "minute", "days",
+        "hour", "minute", "days", "phoneId",
     )
 
     val longArgKeys: List<String> = listOf("byteOffset", "totalBytes")
 
-    val byteArrayArgKeys: List<String> = listOf("configuration", "archive", "chunk", "profileBytes")
+    val byteArrayArgKeys: List<String> = listOf(
+        "configuration", "archive", "chunk", "profileBytes",
+        "appleIdUtf8", "passwordUtf8", "twoFactorCodeUtf8", "rawPasswordUtf8", "credentialUtf8",
+    )
 
-    val wipedByteArrayArgKeys: List<String> = listOf("chunk", "profileBytes")
+    val wipedByteArrayArgKeys: List<String> = listOf(
+        "chunk", "profileBytes",
+        "appleIdUtf8", "passwordUtf8", "twoFactorCodeUtf8", "rawPasswordUtf8", "credentialUtf8",
+    )
 
     fun parseIntArgument(raw: Any?): Int? = when (raw) {
         is Byte -> raw.toInt()
@@ -75,6 +91,30 @@ internal object CompanionBridgeContract {
         for (buffer in buffers) {
             buffer?.fill(0)
         }
+    }
+
+    fun collectWipedByteArraysFrom(getByteArray: (String) -> ByteArray?): List<ByteArray> {
+        val collected = ArrayList<ByteArray>(wipedByteArrayArgKeys.size)
+        for (key in wipedByteArrayArgKeys) {
+            getByteArray(key)?.let { collected.add(it) }
+        }
+        return collected
+    }
+
+    fun wipeAndStripSensitiveArgs(
+        preCollected: List<ByteArray>,
+        getByteArray: (String) -> ByteArray?,
+        removeKey: (String) -> Unit,
+    ) {
+        for (buffer in preCollected) {
+            buffer.fill(0)
+        }
+        for (key in wipedByteArrayArgKeys) {
+            getByteArray(key)?.fill(0)
+            removeKey(key)
+        }
+        removeKey("password")
+        removeKey("companionAnisetteUrl")
     }
 
     sealed class ScalarValue {
@@ -346,15 +386,16 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         }
         val validated = validateAndExtractArguments(call, result) ?: return
         val args = buildIpcArgsBundle(call, validated)
-        val chunkBytes = args.getByteArray("chunk")
-        val profileBytes = args.getByteArray("profileBytes")
+        val sensitiveBuffers = CompanionBridgeContract.collectWipedByteArraysFrom(args::getByteArray)
         val opticalCode = if (call.method in setOf("beginOpticalPairing", "replacePairOptically")) {
             val token = call.argument<String>("opticalToken")
             val payload = token?.let { optical.take(it) }
             if (payload == null) {
-                CompanionBridgeContract.wipeSensitiveByteArrays(chunkBytes, profileBytes)
-                args.remove("chunk")
-                args.remove("profileBytes")
+                CompanionBridgeContract.wipeAndStripSensitiveArgs(
+                    sensitiveBuffers,
+                    args::getByteArray,
+                    args::remove,
+                )
                 result.error("EXPIRED", "Scan the Watch again before pairing", null)
                 return
             }
@@ -367,12 +408,13 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 override fun error(code: String, message: String, details: Any?) = result.error(code, message, details)
             })
         } finally {
-            CompanionBridgeContract.wipeSensitiveByteArrays(opticalCode, chunkBytes, profileBytes)
+            CompanionBridgeContract.wipeSensitiveByteArrays(opticalCode)
             args.remove("opticalCode")
-            for (key in CompanionBridgeContract.wipedByteArrayArgKeys) {
-                args.remove(key)
-            }
-            args.remove("password")
+            CompanionBridgeContract.wipeAndStripSensitiveArgs(
+                sensitiveBuffers,
+                args::getByteArray,
+                args::remove,
+            )
         }
     }
 

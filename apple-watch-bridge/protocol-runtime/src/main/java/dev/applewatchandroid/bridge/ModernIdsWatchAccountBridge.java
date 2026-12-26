@@ -2,7 +2,14 @@ package dev.applewatchandroid.bridge;
 
 import static dev.applewatchandroid.bridge.ProtocolHost.*;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -15,12 +22,85 @@ import java.util.UUID;
  * corrupt frames never tear down the active IDS session. Strictly Android API 33 compatible.</p>
  */
 final class ModernIdsWatchAccountBridge {
+    private static final int MAX_PENDING_MATERIAL_REQUESTS = 16;
+    private static final byte[] MATERIAL_PREFIX_BYTES =
+            WatchAnisetteMaterialIpcCodec.PREFIX.getBytes(StandardCharsets.US_ASCII);
+
+    private record PendingMaterialContext(UUID pair, UUID epoch) { }
+
     private final HalTransportSession session;
     private final ModernIdsSessionRunner runner;
+    private final Map<UUID, PendingMaterialContext> pendingMaterialRequests = new LinkedHashMap<>();
 
     ModernIdsWatchAccountBridge(HalTransportSession session, ModernIdsSessionRunner runner) {
         this.session = session;
         this.runner = runner;
+    }
+
+    void handleAuthMaterialCommand(OutboundAppMessage msg, int remoteCid) throws Exception {
+        UUID reqId = msg != null && msg.request != null ? msg.request.id() : null;
+        try {
+            requireActiveTransport(msg);
+        } catch (RuntimeException notActive) {
+            if (reqId != null) {
+                ProtocolHost.WatchAccountMaterialListener listener = ProtocolHost.watchAccountMaterialListener();
+                if (listener != null) {
+                    try {
+                        listener.onAuthMaterial(reqId, false, "SESSION_RESET", null, null);
+                    } catch (RuntimeException ignored) {
+                        // Never mask transport error.
+                    }
+                }
+            }
+            throw notActive;
+        }
+        UUID pair = UUID.fromString(session.operationalPairingId);
+        UUID epoch = runner.clockFaceObservationEpoch;
+        runner.ensureWatchAccountSession(pair, epoch);
+        PendingMaterialContext ctx = new PendingMaterialContext(pair, epoch);
+        boolean rejectedBusy = false;
+        synchronized (pendingMaterialRequests) {
+            if (!pendingMaterialRequests.containsKey(reqId)
+                    && pendingMaterialRequests.size() >= MAX_PENDING_MATERIAL_REQUESTS) {
+                rejectedBusy = true;
+            } else {
+                pendingMaterialRequests.put(reqId, ctx);
+            }
+        }
+        if (rejectedBusy) {
+            OPERATIONAL_REQUESTS.failed(msg.request);
+            deliverAuthMaterial(reqId, ctx, false, "ANISETTE_BUSY", null, null);
+            log("WATCH AUTH MATERIAL rejected: pending limit reached; values logged=false.");
+            return;
+        }
+        try {
+            handleAnisetteCommand(msg, remoteCid);
+        } catch (Exception failure) {
+            PendingMaterialContext removed;
+            synchronized (pendingMaterialRequests) {
+                removed = pendingMaterialRequests.remove(reqId);
+            }
+            if (removed != null) {
+                deliverAuthMaterial(reqId, removed, false, "ANISETTE_SEND_FAILED", null, null);
+            }
+            throw failure;
+        }
+    }
+
+    void onSessionReset(String errorCode) {
+        List<Map.Entry<UUID, PendingMaterialContext>> drained;
+        synchronized (pendingMaterialRequests) {
+            if (pendingMaterialRequests.isEmpty()) {
+                return;
+            }
+            drained = new ArrayList<>(pendingMaterialRequests.entrySet());
+            pendingMaterialRequests.clear();
+        }
+        String safeCode = WatchAnisetteMaterialIpcCodec.isValidErrorCode(errorCode)
+                ? errorCode : "SESSION_RESET";
+        for (Map.Entry<UUID, PendingMaterialContext> entry : drained) {
+            deliverAuthMaterial(entry.getKey(), entry.getValue(), false, safeCode, null, null);
+        }
     }
 
     void handleAccountsCommand(OutboundAppMessage msg, int remoteCid) throws Exception {
@@ -549,6 +629,27 @@ final class ModernIdsWatchAccountBridge {
                         acct.recordAnisetteReply(reply, nowElapsed, nowWall);
                 for (UUID reqId : outcome.completedRequestIds()) {
                     OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, outcome.success(), nowElapsed);
+                    PendingMaterialContext ctx = removePendingMaterial(reqId);
+                    if (ctx != null) {
+                        WatchAccountsInfoCodec.WatchAkDevice deviceCopy = null;
+                        WatchAnisetteCodec.AnisetteData anisetteCopy = null;
+                        boolean delivered = false;
+                        try {
+                            anisetteCopy = outcome.success() ? acct.copyFreshAnisette(nowElapsed) : null;
+                            boolean ok = outcome.success() && anisetteCopy != null;
+                            if (ok) {
+                                deviceCopy = acct.copyWatchAkDevice();
+                            }
+                            String err = ok ? null : "ANISETTE_FAILED";
+                            deliverAuthMaterial(reqId, ctx, ok, err, deviceCopy, anisetteCopy);
+                            delivered = true;
+                        } finally {
+                            if (!delivered) {
+                                if (deviceCopy != null) deviceCopy.destroy();
+                                if (anisetteCopy != null) anisetteCopy.destroy();
+                            }
+                        }
+                    }
                 }
                 if (outcome.matched()) {
                     publishWatchAccounts();
@@ -561,6 +662,10 @@ final class ModernIdsWatchAccountBridge {
                         acct.recordAnisetteMalformed(event.peerResponseIdentifier, nowWall);
                 for (UUID reqId : outcome.completedRequestIds()) {
                     OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, false, nowElapsed);
+                    PendingMaterialContext ctx = removePendingMaterial(reqId);
+                    if (ctx != null) {
+                        deliverAuthMaterial(reqId, ctx, false, "ANISETTE_MALFORMED", null, null);
+                    }
                 }
                 if (outcome.matched()) {
                     publishWatchAccounts();
@@ -599,6 +704,10 @@ final class ModernIdsWatchAccountBridge {
             }
             for (UUID reqId : outcome.timedOutAnisetteRequestIds()) {
                 OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, false, nowElapsed);
+                PendingMaterialContext ctx = removePendingMaterial(reqId);
+                if (ctx != null) {
+                    deliverAuthMaterial(reqId, ctx, false, "ANISETTE_TIMEOUT", null, null);
+                }
             }
             if (outcome.snapshotChanged()) {
                 publishWatchAccounts();
@@ -772,6 +881,69 @@ final class ModernIdsWatchAccountBridge {
                     && runner.clockFaceObservationEpoch.equals(req.epoch());
         } catch (RuntimeException mismatch) {
             return false;
+        }
+    }
+
+    private PendingMaterialContext removePendingMaterial(UUID requestId) {
+        synchronized (pendingMaterialRequests) {
+            return pendingMaterialRequests.remove(requestId);
+        }
+    }
+
+    private static void deliverAuthMaterial(
+            UUID requestId,
+            PendingMaterialContext ctx,
+            boolean ok,
+            String errorCode,
+            WatchAccountsInfoCodec.WatchAkDevice deviceCopy,
+            WatchAnisetteCodec.AnisetteData anisetteCopy) {
+        ProtocolHost.WatchAccountMaterialListener listener = ProtocolHost.watchAccountMaterialListener();
+        if (listener != null) {
+            boolean handedOff = false;
+            try {
+                listener.onAuthMaterial(requestId, ok, errorCode, deviceCopy, anisetteCopy);
+                handedOff = true;
+            } catch (RuntimeException ignored) {
+                // Never break HAL transport on listener error.
+            } finally {
+                if (!handedOff) {
+                    if (deviceCopy != null) deviceCopy.destroy();
+                    if (anisetteCopy != null) anisetteCopy.destroy();
+                }
+            }
+            return;
+        }
+        // Android child HAL: emit binary-plist envelope directly to stdout byte-by-byte, NEVER via log().
+        byte[] frame = null;
+        byte[] encoded = null;
+        try (WatchAccountsInfoCodec.WatchAkDevice ownedDev = deviceCopy;
+             WatchAnisetteCodec.AnisetteData ownedAnis = anisetteCopy;
+             WatchAnisetteMaterialIpcCodec.Material material = new WatchAnisetteMaterialIpcCodec.Material(
+                     WatchAnisetteMaterialIpcCodec.VERSION,
+                     ctx.pair(),
+                     ctx.epoch(),
+                     requestId,
+                     ok,
+                     errorCode,
+                     ownedDev,
+                     ownedAnis)) {
+            frame = WatchAnisetteMaterialIpcCodec.encode(material);
+            encoded = Base64.getEncoder().encode(frame);
+            synchronized (System.out) {
+                System.out.write(MATERIAL_PREFIX_BYTES);
+                System.out.write(encoded);
+                System.out.write('\n');
+                System.out.flush();
+            }
+        } catch (IOException | RuntimeException ignored) {
+            log("WATCH AUTH MATERIAL emit failed; values logged=false.");
+        } finally {
+            if (encoded != null) {
+                Arrays.fill(encoded, (byte) 0);
+            }
+            if (frame != null) {
+                Arrays.fill(frame, (byte) 0);
+            }
         }
     }
 

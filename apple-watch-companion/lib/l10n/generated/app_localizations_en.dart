@@ -4593,4 +4593,257 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get watchConnectivityStatusUnavailable =>
       'WatchConnectivity management is unavailable.';
+
+  @override
+  String get appleAccountTitle => 'Apple Account';
+
+  @override
+  String get appleAccountSignedInBadge => 'Signed In';
+
+  @override
+  String get appleAccountSignedOutBadge => 'Not Signed In';
+
+  @override
+  String get appleAccountActionRequiredBadge => 'Action Required';
+
+  @override
+  String get appleAccountCompanionSection => 'COMPANION APPLE ACCOUNT';
+
+  @override
+  String get appleAccountCompanionFooter =>
+      'Credentials are sealed in the local encrypted vault and are never written to logs or app preferences.';
+
+  @override
+  String get appleAccountStatusRow => 'Status';
+
+  @override
+  String get appleAccountAuthTypeRow => 'Authentication';
+
+  @override
+  String get appleAccountAnisetteModeLabel => 'Anisette Source';
+
+  @override
+  String get appleAccountAnisetteWatchHardware => 'Watch Hardware';
+
+  @override
+  String get appleAccountAnisetteCompanionProxied => 'Companion Server';
+
+  @override
+  String get appleAccountAnisetteUrlLabel => 'Anisette Server URL';
+
+  @override
+  String get appleAccountAnisetteUrlPlaceholder =>
+      'https://anisette.example.com';
+
+  @override
+  String get appleAccountAnisetteUrlInvalid =>
+      'Enter a valid HTTPS URL (for example, https://anisette.example.com).';
+
+  @override
+  String get appleAccountWatchRequiredForHardwareAnisette =>
+      'Connect your Apple Watch to sign in with Watch Hardware Anisette, or switch to Companion Server.';
+
+  @override
+  String get appleAccountEmailLabel => 'Apple Account';
+
+  @override
+  String get appleAccountEmailPlaceholder => 'name@example.com';
+
+  @override
+  String get appleAccountPasswordLabel => 'Password';
+
+  @override
+  String get appleAccountPasswordPlaceholder => 'Required';
+
+  @override
+  String get appleAccountSignInButton => 'Sign In';
+
+  @override
+  String get appleAccountSigningIn => 'Signing In…';
+
+  @override
+  String get appleAccountVerifyingTwoFactor => 'Verifying Two-Factor Code…';
+
+  @override
+  String get appleAccountTokenReadinessSection => 'VAULT TOKEN READINESS';
+
+  @override
+  String get appleAccountTokenMediaPurchases => 'Media & Purchases (PET)';
+
+  @override
+  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+
+  @override
+  String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
+
+  @override
+  String get appleAccountTokenReady => 'Ready';
+
+  @override
+  String get appleAccountTokenMissing => 'Unavailable';
+
+  @override
+  String get appleAccountSignOutButton => 'Sign Out';
+
+  @override
+  String get appleAccountSignOutDialogTitle => 'Sign Out of Apple Account?';
+
+  @override
+  String get appleAccountSignOutDialogMessage =>
+      'This clears stored Apple Account tokens from this device.';
+
+  @override
+  String get appleAccountSignOutAlsoRemoveFromWatch =>
+      'Also remove synced accounts from Apple Watch';
+
+  @override
+  String get appleAccountTwoFactorTitle => 'Two-Factor Authentication';
+
+  @override
+  String get appleAccountTwoFactorTrustedDeviceMessage =>
+      'Enter the 6-digit verification code shown on your trusted Apple devices.';
+
+  @override
+  String appleAccountTwoFactorSmsMessage(String phone) {
+    return 'Enter the 6-digit verification code sent by SMS to $phone.';
+  }
+
+  @override
+  String get appleAccountTwoFactorCodePlaceholder => '6-digit code';
+
+  @override
+  String get appleAccountTwoFactorVerifyButton => 'Verify';
+
+  @override
+  String get appleAccountTwoFactorResendPush => 'Resend to Trusted Devices';
+
+  @override
+  String get appleAccountTwoFactorUseSms => 'Send Code via SMS';
+
+  @override
+  String get appleAccountTwoFactorSelectPhoneTitle =>
+      'Choose a Trusted Phone Number';
+
+  @override
+  String get appleAccountTwoFactorInvalidCode =>
+      'Incorrect verification code. Try again.';
+
+  @override
+  String get appleAccountTwoFactorCodeMustBeSixDigits =>
+      'Enter a 6-digit numeric code.';
+
+  @override
+  String get appleAccountEnterTwoFactorCode => 'Enter Verification Code';
+
+  @override
+  String get appleAccountWatchSection => 'APPLE WATCH ACCOUNTS';
+
+  @override
+  String get appleAccountWatchConnectHint =>
+      'Connect your Apple Watch to inspect or sync accounts on the Watch.';
+
+  @override
+  String get appleAccountICloudRow => 'iCloud';
+
+  @override
+  String get appleAccountMediaPurchasesRow => 'Media & Purchases';
+
+  @override
+  String get appleAccountWatchPresent => 'Signed In';
+
+  @override
+  String get appleAccountWatchNotSignedIn => 'Not Signed In';
+
+  @override
+  String get appleAccountWatchHardwareSection => 'WATCH HARDWARE READINESS';
+
+  @override
+  String get appleAccountWatchAkDeviceRow => 'Watch Identity (AKDevice)';
+
+  @override
+  String get appleAccountWatchHardwareAnisetteRow => 'Hardware Anisette';
+
+  @override
+  String get appleAccountRefreshWatchAccounts => 'Refresh Watch Accounts';
+
+  @override
+  String get appleAccountSyncMediaButton => 'Sync Media & Purchases';
+
+  @override
+  String get appleAccountSyncICloudButton => 'Sync iCloud';
+
+  @override
+  String get appleAccountRemoveFromWatchButton => 'Remove from Watch';
+
+  @override
+  String get appleAccountRemoveDialogTitle =>
+      'Remove Account from Apple Watch?';
+
+  @override
+  String get appleAccountRemoveMediaAction => 'Remove Media & Purchases';
+
+  @override
+  String get appleAccountRemoveICloudAction => 'Remove iCloud';
+
+  @override
+  String get appleAccountRawPasswordDialogTitle => 'One-Time Password Required';
+
+  @override
+  String get appleAccountRawPasswordDialogMessage =>
+      'Passwordless iCloud tokens (PLT + idmsdata) are unavailable in the vault. Enter your Apple Account password once to sync iCloud to your Apple Watch. It is never saved.';
+
+  @override
+  String get appleAccountSyncAction => 'Sync';
+
+  @override
+  String appleAccountPromptBanner(String accountType) {
+    return 'Apple Watch requested verification for $accountType.';
+  }
+
+  @override
+  String get appleAccountPromptRespondButton => 'Respond';
+
+  @override
+  String get appleAccountPromptDialogTitle => 'Respond to Watch Account Prompt';
+
+  @override
+  String get appleAccountPromptDialogMessage =>
+      'Enter the one-time credential requested by your Apple Watch. It is never saved.';
+
+  @override
+  String get appleAccountPromptCredentialPlaceholder =>
+      'Password or verification code';
+
+  @override
+  String get appleAccountPromptSubmitButton => 'Send';
+
+  @override
+  String get appleAccountSyncStateSyncing =>
+      'Syncing Apple Account with Apple Watch…';
+
+  @override
+  String get appleAccountSyncStateSynced =>
+      'Apple Account synced with Apple Watch.';
+
+  @override
+  String appleAccountSyncStateFailed(String reason) {
+    return 'Watch account sync failed ($reason).';
+  }
+
+  @override
+  String appleAccountErrorBanner(String code) {
+    return 'Apple Account error: $code';
+  }
+
+  @override
+  String get appleAccountCommandQueued => 'Request sent.';
+
+  @override
+  String appleAccountCommandRejected(String code) {
+    return 'Request rejected ($code).';
+  }
+
+  @override
+  String get appleAccountCommandUnavailable =>
+      'Apple Account service is unavailable.';
 }

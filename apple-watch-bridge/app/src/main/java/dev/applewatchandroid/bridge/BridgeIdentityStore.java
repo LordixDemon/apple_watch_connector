@@ -558,6 +558,8 @@ final class BridgeIdentityStore {
                 AppleAccountVaultStore.clear(context);
             } catch (Exception ignored) {
                 // Best-effort Apple account vault cleanup on pairing generation rotation.
+            } finally {
+                BridgeIpcDispatcher.getInstance().notifyAppleAccountVaultReset();
             }
         }
     }

@@ -4475,4 +4475,249 @@ class AppLocalizationsKo extends AppLocalizations {
   @override
   String get watchConnectivityStatusUnavailable =>
       'WatchConnectivity 관리를 사용할 수 없습니다.';
+
+  @override
+  String get appleAccountTitle => 'Apple 계정';
+
+  @override
+  String get appleAccountSignedInBadge => '로그인됨';
+
+  @override
+  String get appleAccountSignedOutBadge => '로그인 안 됨';
+
+  @override
+  String get appleAccountActionRequiredBadge => '조치 필요';
+
+  @override
+  String get appleAccountCompanionSection => '컴패니언 APPLE 계정';
+
+  @override
+  String get appleAccountCompanionFooter =>
+      '자격 증명은 로컬 암호화 볼트에 보관되며 로그나 앱 설정에 저장되지 않습니다.';
+
+  @override
+  String get appleAccountStatusRow => '상태';
+
+  @override
+  String get appleAccountAuthTypeRow => '인증 방식';
+
+  @override
+  String get appleAccountAnisetteModeLabel => 'Anisette 소스';
+
+  @override
+  String get appleAccountAnisetteWatchHardware => '워치 하드웨어';
+
+  @override
+  String get appleAccountAnisetteCompanionProxied => '컴패니언 서버';
+
+  @override
+  String get appleAccountAnisetteUrlLabel => 'Anisette 서버 URL';
+
+  @override
+  String get appleAccountAnisetteUrlPlaceholder =>
+      'https://anisette.example.com';
+
+  @override
+  String get appleAccountAnisetteUrlInvalid =>
+      '올바른 HTTPS URL을 입력하세요(예: https://anisette.example.com).';
+
+  @override
+  String get appleAccountWatchRequiredForHardwareAnisette =>
+      '워치 하드웨어 Anisette로 로그인하려면 Apple Watch를 연결하거나 컴패니언 서버로 전환하세요.';
+
+  @override
+  String get appleAccountEmailLabel => 'Apple 계정';
+
+  @override
+  String get appleAccountEmailPlaceholder => 'name@example.com';
+
+  @override
+  String get appleAccountPasswordLabel => '암호';
+
+  @override
+  String get appleAccountPasswordPlaceholder => '필수';
+
+  @override
+  String get appleAccountSignInButton => '로그인';
+
+  @override
+  String get appleAccountSigningIn => '로그인 중…';
+
+  @override
+  String get appleAccountVerifyingTwoFactor => '이중 인증 코드 확인 중…';
+
+  @override
+  String get appleAccountTokenReadinessSection => '볼트 토큰 준비 상태';
+
+  @override
+  String get appleAccountTokenMediaPurchases => '미디어 및 구입 항목 (PET)';
+
+  @override
+  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+
+  @override
+  String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
+
+  @override
+  String get appleAccountTokenReady => '준비됨';
+
+  @override
+  String get appleAccountTokenMissing => '없음';
+
+  @override
+  String get appleAccountSignOutButton => '로그아웃';
+
+  @override
+  String get appleAccountSignOutDialogTitle => 'Apple 계정에서 로그아웃하시겠습니까?';
+
+  @override
+  String get appleAccountSignOutDialogMessage =>
+      '이 기기에 저장된 Apple 계정 토큰이 삭제됩니다.';
+
+  @override
+  String get appleAccountSignOutAlsoRemoveFromWatch =>
+      'Apple Watch에 동기화된 계정도 함께 제거';
+
+  @override
+  String get appleAccountTwoFactorTitle => '이중 인증';
+
+  @override
+  String get appleAccountTwoFactorTrustedDeviceMessage =>
+      '신뢰하는 Apple 기기에 표시된 6자리 확인 코드를 입력하세요.';
+
+  @override
+  String appleAccountTwoFactorSmsMessage(String phone) {
+    return '$phone(으)로 문자 발송된 6자리 확인 코드를 입력하세요.';
+  }
+
+  @override
+  String get appleAccountTwoFactorCodePlaceholder => '6자리 코드';
+
+  @override
+  String get appleAccountTwoFactorVerifyButton => '확인';
+
+  @override
+  String get appleAccountTwoFactorResendPush => '신뢰하는 기기로 다시 보내기';
+
+  @override
+  String get appleAccountTwoFactorUseSms => 'SMS로 코드 받기';
+
+  @override
+  String get appleAccountTwoFactorSelectPhoneTitle => '신뢰하는 전화번호 선택';
+
+  @override
+  String get appleAccountTwoFactorInvalidCode => '확인 코드가 올바르지 않습니다. 다시 시도하세요.';
+
+  @override
+  String get appleAccountTwoFactorCodeMustBeSixDigits => '6자리 숫자 코드를 입력하세요.';
+
+  @override
+  String get appleAccountEnterTwoFactorCode => '확인 코드 입력';
+
+  @override
+  String get appleAccountWatchSection => 'APPLE WATCH 계정';
+
+  @override
+  String get appleAccountWatchConnectHint =>
+      '워치의 계정을 보거나 동기화하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get appleAccountICloudRow => 'iCloud';
+
+  @override
+  String get appleAccountMediaPurchasesRow => '미디어 및 구입 항목';
+
+  @override
+  String get appleAccountWatchPresent => '로그인됨';
+
+  @override
+  String get appleAccountWatchNotSignedIn => '로그인 안 됨';
+
+  @override
+  String get appleAccountWatchHardwareSection => '워치 하드웨어 준비 상태';
+
+  @override
+  String get appleAccountWatchAkDeviceRow => '워치 식별 정보 (AKDevice)';
+
+  @override
+  String get appleAccountWatchHardwareAnisetteRow => '하드웨어 Anisette';
+
+  @override
+  String get appleAccountRefreshWatchAccounts => '워치 계정 새로고침';
+
+  @override
+  String get appleAccountSyncMediaButton => '미디어 및 구입 항목 동기화';
+
+  @override
+  String get appleAccountSyncICloudButton => 'iCloud 동기화';
+
+  @override
+  String get appleAccountRemoveFromWatchButton => '워치에서 제거';
+
+  @override
+  String get appleAccountRemoveDialogTitle => 'Apple Watch에서 계정을 제거하시겠습니까?';
+
+  @override
+  String get appleAccountRemoveMediaAction => '미디어 및 구입 항목 제거';
+
+  @override
+  String get appleAccountRemoveICloudAction => 'iCloud 제거';
+
+  @override
+  String get appleAccountRawPasswordDialogTitle => '일회용 암호 필요';
+
+  @override
+  String get appleAccountRawPasswordDialogMessage =>
+      '볼트에 암호 없는 iCloud 토큰(PLT + idmsdata)이 없습니다. Apple Watch에 iCloud를 동기화하려면 Apple 계정 암호를 한 번 입력하세요. 암호는 저장되지 않습니다.';
+
+  @override
+  String get appleAccountSyncAction => '동기화';
+
+  @override
+  String appleAccountPromptBanner(String accountType) {
+    return 'Apple Watch에서 $accountType 인증을 요청했습니다.';
+  }
+
+  @override
+  String get appleAccountPromptRespondButton => '응답';
+
+  @override
+  String get appleAccountPromptDialogTitle => '워치 계정 요청 응답';
+
+  @override
+  String get appleAccountPromptDialogMessage =>
+      'Apple Watch에서 요청한 일회용 자격 증명을 입력하세요. 저장되지 않습니다.';
+
+  @override
+  String get appleAccountPromptCredentialPlaceholder => '암호 또는 확인 코드';
+
+  @override
+  String get appleAccountPromptSubmitButton => '보내기';
+
+  @override
+  String get appleAccountSyncStateSyncing => 'Apple 계정을 Apple Watch와 동기화하는 중…';
+
+  @override
+  String get appleAccountSyncStateSynced => 'Apple 계정이 Apple Watch에 동기화되었습니다.';
+
+  @override
+  String appleAccountSyncStateFailed(String reason) {
+    return '워치 계정 동기화에 실패했습니다($reason).';
+  }
+
+  @override
+  String appleAccountErrorBanner(String code) {
+    return 'Apple 계정 오류: $code';
+  }
+
+  @override
+  String get appleAccountCommandQueued => '요청을 보냈습니다.';
+
+  @override
+  String appleAccountCommandRejected(String code) {
+    return '요청이 거부되었습니다($code).';
+  }
+
+  @override
+  String get appleAccountCommandUnavailable => 'Apple 계정 서비스를 사용할 수 없습니다.';
 }

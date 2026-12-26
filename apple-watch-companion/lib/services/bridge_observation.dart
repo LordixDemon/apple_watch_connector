@@ -9,6 +9,7 @@ import '../models/phone_find_state.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_apple_account.dart';
 import '../models/watch_connectivity.dart';
 import '../models/watch_device.dart';
 import '../models/watch_features.dart';
@@ -164,6 +165,7 @@ final class BridgeObservation {
   final WatchAppInstallMetadata watchAppInstall;
   final WatchProfilesMetadata watchProfiles;
   final WatchConnectivityMetadata watchConnectivity;
+  final WatchAppleAccountMetadata watchAppleAccount;
 
   int? get sysdiagnoseObservedAt => sysdiagnose.observedAt;
   int? get sysdiagnoseEntryCount => sysdiagnose.entryCount;
@@ -194,6 +196,7 @@ final class BridgeObservation {
     this.watchAppInstall = const WatchAppInstallMetadata(),
     this.watchProfiles = const WatchProfilesMetadata(),
     this.watchConnectivity = const WatchConnectivityMetadata(),
+    this.watchAppleAccount = const WatchAppleAccountMetadata(),
   ]);
 
   factory BridgeObservation.decode(
@@ -293,6 +296,7 @@ final class BridgeObservation {
       WatchAppInstallMetadata.fromBridge(data),
       WatchProfilesMetadata.fromBridge(data),
       WatchConnectivityMetadata.fromBridge(data),
+      WatchAppleAccountMetadata.fromBridge(data),
     );
   }
 }

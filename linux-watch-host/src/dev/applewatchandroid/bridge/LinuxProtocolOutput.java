@@ -13,6 +13,7 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
@@ -53,6 +54,11 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     WatchAccountSyncCodec.MAX_JSON_BYTES,
                     raw -> WatchAccountSyncCodec.encodeUtf8(WatchAccountSyncCodec.decodeJson(raw))),
             new BridgeJsonForwardRule(
+                    AppleAccountAuthStatusCodec.BRIDGE_PREFIX,
+                    AppleAccountAuthStatusCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    AppleAccountAuthStatusCodec.MAX_JSON_BYTES,
+                    raw -> AppleAccountAuthStatusCodec.encodeUtf8(AppleAccountAuthStatusCodec.decodeJson(raw))),
+            new BridgeJsonForwardRule(
                     WatchAppPreferencesCodec.BRIDGE_PREFIX,
                     WatchAppPreferencesCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
                     WatchAppPreferencesCodec.MAX_JSON_BYTES,
@@ -85,6 +91,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
     private final Journal journal;
     private final DesktopApplicationEventProjector projector = new DesktopApplicationEventProjector();
     private volatile LinuxHealthController health;
+    private volatile DesktopAppleAccountAuthController accountAuth;
 
     LinuxProtocolOutput(Path path, DesktopSecretStore secrets, BlockingQueue<Boolean> bonds,
                         BlockingQueue<Boolean> records, AtomicBoolean stop) throws IOException {
@@ -143,6 +150,10 @@ final class LinuxProtocolOutput implements AutoCloseable {
         this.health = health;
     }
 
+    void attachAccountAuth(DesktopAppleAccountAuthController accountAuth) {
+        this.accountAuth = accountAuth;
+    }
+
     private void writeUtf8Line(String line) throws IOException {
         // System.out's platform encoding (e.g. GBK on Chinese Windows) can differ from UTF-8;
         // Rust's event pipe always parses strict UTF-8 lines.
@@ -152,18 +163,37 @@ final class LinuxProtocolOutput implements AutoCloseable {
     private void accept(String text, DesktopSecretStore secrets, BlockingQueue<Boolean> bonds,
                         BlockingQueue<Boolean> records) throws IOException {
         LinuxHealthController currentHealth = health;
+        DesktopAppleAccountAuthController currentAccountAuth = accountAuth;
         String prefix = text.startsWith(BOND_SECRET_PREFIX) ? BOND_SECRET_PREFIX
                 : text.startsWith(PAIRING_SESSION_PREFIX) ? PAIRING_SESSION_PREFIX : null;
         if (prefix == null) {
             if (text.startsWith(LOCAL_IDENTITY_PREFIX) || text.startsWith(LOCAL_IDS_PUBLIC_PREFIX)
                     || text.startsWith(RESTORED_PAIRING_SESSION_PREFIX)
-                    || text.startsWith(WatchAccountSyncIpcCodec.SEND_PREFIX)) {
+                    || text.startsWith(WatchAccountSyncIpcCodec.SEND_PREFIX)
+                    || text.startsWith(WatchAnisetteMaterialIpcCodec.PREFIX)
+                    || text.startsWith(DesktopAppleAccountIpcCodec.SEND_PREFIX)) {
                 throw new IOException("Unexpected private output envelope");
+            }
+            if (currentAccountAuth != null) {
+                if (text.startsWith("LINUX_PAIR_ID_V1:")) {
+                    String rawPair = text.substring("LINUX_PAIR_ID_V1:".length()).trim();
+                    if (BridgeCodecSupport.isCanonicalUuid(rawPair)) {
+                        currentAccountAuth.onPairObserved(UUID.fromString(rawPair));
+                    }
+                } else if (text.startsWith("BRIDGE_TRANSPORT_V1:READY:")) {
+                    String rawEpoch = text.substring("BRIDGE_TRANSPORT_V1:READY:".length()).trim();
+                    if (BridgeCodecSupport.isCanonicalUuid(rawEpoch)) {
+                        currentAccountAuth.onTransportReady(UUID.fromString(rawEpoch));
+                    }
+                }
             }
             if ("BRIDGE_TRANSPORT_V1:DOWN".equals(text)) {
                 projector.reset();
                 if (currentHealth != null) {
                     currentHealth.onTransportDown();
+                }
+                if (currentAccountAuth != null) {
+                    currentAccountAuth.onTransportDown();
                 }
             }
             if (currentHealth != null && currentHealth.handleLine(text)) {
@@ -194,7 +224,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 previous.flush();
                 return;
             }
-            if (tryForwardBridgeJson(text)) {
+            if (tryForwardBridgeJson(text, currentAccountAuth)) {
                 return;
             }
             if (text.startsWith(WatchHardwareProperties.PREFIX)) {
@@ -293,7 +323,11 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 try {
                     secrets.store("pairing.sealed", decoded);
                     secrets.publishPair(parsed);
-                    writeUtf8Line("LINUX_PAIR_ID_V1:" + OperationalSessionPolicy.pairingId(parsed));
+                    String pairId = OperationalSessionPolicy.pairingId(parsed);
+                    if (currentAccountAuth != null && BridgeCodecSupport.isCanonicalUuid(pairId)) {
+                        currentAccountAuth.onPairObserved(UUID.fromString(pairId));
+                    }
+                    writeUtf8Line("LINUX_PAIR_ID_V1:" + pairId);
                     writeUtf8Line("LINUX_RECORD_STATE_V1:" + parsed.state());
                 } finally { parsed.destroy(); }
             }
@@ -308,14 +342,26 @@ final class LinuxProtocolOutput implements AutoCloseable {
         }
     }
 
-    private boolean tryForwardBridgeJson(String text) throws IOException {
+    private boolean tryForwardBridgeJson(
+            String text, DesktopAppleAccountAuthController currentAccountAuth) throws IOException {
         for (BridgeJsonForwardRule rule : BRIDGE_JSON_FORWARD_RULES) {
             if (!text.startsWith(rule.bridgePrefix())) {
                 continue;
             }
             byte[] utf8 = null;
             try {
-                utf8 = rule.validatorAndEncoder().apply(text.substring(rule.bridgePrefix().length()));
+                String payload = text.substring(rule.bridgePrefix().length());
+                if (currentAccountAuth != null && WatchAccountsInfoCodec.BRIDGE_PREFIX.equals(rule.bridgePrefix())) {
+                    WatchAccountsInfoCodec.Snapshot accounts = WatchAccountsInfoCodec.decodeJson(payload);
+                    utf8 = WatchAccountsInfoCodec.encodeUtf8(accounts);
+                    currentAccountAuth.onWatchAccountsObserved(accounts);
+                } else if (currentAccountAuth != null && WatchAccountSyncCodec.BRIDGE_PREFIX.equals(rule.bridgePrefix())) {
+                    WatchAccountSyncCodec.SyncSnapshot sync = WatchAccountSyncCodec.decodeJson(payload);
+                    utf8 = WatchAccountSyncCodec.encodeUtf8(sync);
+                    currentAccountAuth.onWatchAccountSyncObserved(sync);
+                } else {
+                    utf8 = rule.validatorAndEncoder().apply(payload);
+                }
                 if (utf8 != null && utf8.length <= rule.maxBytes()) {
                     previous.write(rule.desktopPrefixBytes());
                     previous.write(utf8);
@@ -359,11 +405,20 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
                     throw new IOException("Invalid protocol journal");
                 }
-                Files.move(path, path.resolveSibling("protocol.previous.log"), StandardCopyOption.REPLACE_EXISTING);
+                Files.move(path, previousLogPath(path), StandardCopyOption.REPLACE_EXISTING);
             }
             output = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW);
             if (Files.getFileStore(path).supportsFileAttributeView("posix")) Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
             bytes = 0;
+        }
+
+        static Path previousLogPath(Path path) {
+            String name = path.getFileName().toString();
+            int dot = name.lastIndexOf('.');
+            String backup = dot > 0
+                    ? name.substring(0, dot) + ".previous" + name.substring(dot)
+                    : name + ".previous";
+            return path.resolveSibling(backup);
         }
 
         synchronized void append(String line) throws IOException {

@@ -4603,4 +4603,259 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get watchConnectivityStatusUnavailable =>
       'Управление WatchConnectivity недоступно.';
+
+  @override
+  String get appleAccountTitle => 'Аккаунт Apple';
+
+  @override
+  String get appleAccountSignedInBadge => 'Вход выполнен';
+
+  @override
+  String get appleAccountSignedOutBadge => 'Вход не выполнен';
+
+  @override
+  String get appleAccountActionRequiredBadge => 'Требуется действие';
+
+  @override
+  String get appleAccountCompanionSection => 'АККАУНТ APPLE НА КОМПАНЬОНЕ';
+
+  @override
+  String get appleAccountCompanionFooter =>
+      'Учётные данные хранятся в локальном зашифрованном хранилище и никогда не записываются в журналы или настройки.';
+
+  @override
+  String get appleAccountStatusRow => 'Статус';
+
+  @override
+  String get appleAccountAuthTypeRow => 'Аутентификация';
+
+  @override
+  String get appleAccountAnisetteModeLabel => 'Источник Anisette';
+
+  @override
+  String get appleAccountAnisetteWatchHardware => 'Часы (аппаратно)';
+
+  @override
+  String get appleAccountAnisetteCompanionProxied => 'Сервер компаньона';
+
+  @override
+  String get appleAccountAnisetteUrlLabel => 'URL сервера Anisette';
+
+  @override
+  String get appleAccountAnisetteUrlPlaceholder =>
+      'https://anisette.example.com';
+
+  @override
+  String get appleAccountAnisetteUrlInvalid =>
+      'Введите корректный HTTPS URL (например, https://anisette.example.com).';
+
+  @override
+  String get appleAccountWatchRequiredForHardwareAnisette =>
+      'Подключите Apple Watch для входа через аппаратный Anisette часов или выберите сервер компаньона.';
+
+  @override
+  String get appleAccountEmailLabel => 'Аккаунт Apple';
+
+  @override
+  String get appleAccountEmailPlaceholder => 'name@example.com';
+
+  @override
+  String get appleAccountPasswordLabel => 'Пароль';
+
+  @override
+  String get appleAccountPasswordPlaceholder => 'Обязательно';
+
+  @override
+  String get appleAccountSignInButton => 'Войти';
+
+  @override
+  String get appleAccountSigningIn => 'Выполняется вход…';
+
+  @override
+  String get appleAccountVerifyingTwoFactor => 'Проверка кода 2FA…';
+
+  @override
+  String get appleAccountTokenReadinessSection =>
+      'ГОТОВНОСТЬ ТОКЕНОВ ХРАНИЛИЩА';
+
+  @override
+  String get appleAccountTokenMediaPurchases => 'Медиа и покупки (PET)';
+
+  @override
+  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+
+  @override
+  String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
+
+  @override
+  String get appleAccountTokenReady => 'Готов';
+
+  @override
+  String get appleAccountTokenMissing => 'Отсутствует';
+
+  @override
+  String get appleAccountSignOutButton => 'Выйти';
+
+  @override
+  String get appleAccountSignOutDialogTitle => 'Выйти из аккаунта Apple?';
+
+  @override
+  String get appleAccountSignOutDialogMessage =>
+      'Сохранённые токены аккаунта Apple будут удалены с этого устройства.';
+
+  @override
+  String get appleAccountSignOutAlsoRemoveFromWatch =>
+      'Также удалить синхронизированные аккаунты с Apple Watch';
+
+  @override
+  String get appleAccountTwoFactorTitle => 'Двухфакторная аутентификация';
+
+  @override
+  String get appleAccountTwoFactorTrustedDeviceMessage =>
+      'Введите 6-значный код подтверждения с одного из ваших доверенных устройств Apple.';
+
+  @override
+  String appleAccountTwoFactorSmsMessage(String phone) {
+    return 'Введите 6-значный код подтверждения, отправленный по SMS на номер $phone.';
+  }
+
+  @override
+  String get appleAccountTwoFactorCodePlaceholder => '6-значный код';
+
+  @override
+  String get appleAccountTwoFactorVerifyButton => 'Подтвердить';
+
+  @override
+  String get appleAccountTwoFactorResendPush =>
+      'Отправить повторно на устройства';
+
+  @override
+  String get appleAccountTwoFactorUseSms => 'Отправить код по SMS';
+
+  @override
+  String get appleAccountTwoFactorSelectPhoneTitle =>
+      'Выберите доверенный номер телефона';
+
+  @override
+  String get appleAccountTwoFactorInvalidCode =>
+      'Неверный код подтверждения. Попробуйте ещё раз.';
+
+  @override
+  String get appleAccountTwoFactorCodeMustBeSixDigits =>
+      'Введите 6-значный цифровой код.';
+
+  @override
+  String get appleAccountEnterTwoFactorCode => 'Ввести код подтверждения';
+
+  @override
+  String get appleAccountWatchSection => 'АККАУНТЫ НА APPLE WATCH';
+
+  @override
+  String get appleAccountWatchConnectHint =>
+      'Подключите Apple Watch для просмотра и синхронизации аккаунтов на часах.';
+
+  @override
+  String get appleAccountICloudRow => 'iCloud';
+
+  @override
+  String get appleAccountMediaPurchasesRow => 'Медиа и покупки';
+
+  @override
+  String get appleAccountWatchPresent => 'Вход выполнен';
+
+  @override
+  String get appleAccountWatchNotSignedIn => 'Нет входа';
+
+  @override
+  String get appleAccountWatchHardwareSection => 'ГОТОВНОСТЬ АППАРАТУРЫ ЧАСОВ';
+
+  @override
+  String get appleAccountWatchAkDeviceRow => 'Идентификатор часов (AKDevice)';
+
+  @override
+  String get appleAccountWatchHardwareAnisetteRow => 'Аппаратный Anisette';
+
+  @override
+  String get appleAccountRefreshWatchAccounts => 'Обновить аккаунты на часах';
+
+  @override
+  String get appleAccountSyncMediaButton => 'Синхронизировать Медиа и покупки';
+
+  @override
+  String get appleAccountSyncICloudButton => 'Синхронизировать iCloud';
+
+  @override
+  String get appleAccountRemoveFromWatchButton => 'Удалить с часов';
+
+  @override
+  String get appleAccountRemoveDialogTitle => 'Удалить аккаунт с Apple Watch?';
+
+  @override
+  String get appleAccountRemoveMediaAction => 'Удалить Медиа и покупки';
+
+  @override
+  String get appleAccountRemoveICloudAction => 'Удалить iCloud';
+
+  @override
+  String get appleAccountRawPasswordDialogTitle =>
+      'Требуется одноразовый ввод пароля';
+
+  @override
+  String get appleAccountRawPasswordDialogMessage =>
+      'Беспарольные токены iCloud (PLT + idmsdata) отсутствуют в хранилище. Введите пароль аккаунта Apple один раз для синхронизации iCloud на Apple Watch. Пароль не сохраняется.';
+
+  @override
+  String get appleAccountSyncAction => 'Синхронизировать';
+
+  @override
+  String appleAccountPromptBanner(String accountType) {
+    return 'Apple Watch запросили подтверждение для $accountType.';
+  }
+
+  @override
+  String get appleAccountPromptRespondButton => 'Ответить';
+
+  @override
+  String get appleAccountPromptDialogTitle => 'Ответ на запрос аккаунта часов';
+
+  @override
+  String get appleAccountPromptDialogMessage =>
+      'Введите одноразовые учётные данные, запрошенные Apple Watch. Они не сохраняются.';
+
+  @override
+  String get appleAccountPromptCredentialPlaceholder =>
+      'Пароль или код подтверждения';
+
+  @override
+  String get appleAccountPromptSubmitButton => 'Отправить';
+
+  @override
+  String get appleAccountSyncStateSyncing =>
+      'Синхронизация аккаунта Apple с Apple Watch…';
+
+  @override
+  String get appleAccountSyncStateSynced =>
+      'Аккаунт Apple синхронизирован с Apple Watch.';
+
+  @override
+  String appleAccountSyncStateFailed(String reason) {
+    return 'Ошибка синхронизации аккаунта на часах ($reason).';
+  }
+
+  @override
+  String appleAccountErrorBanner(String code) {
+    return 'Ошибка аккаунта Apple: $code';
+  }
+
+  @override
+  String get appleAccountCommandQueued => 'Запрос отправлен.';
+
+  @override
+  String appleAccountCommandRejected(String code) {
+    return 'Запрос отклонён ($code).';
+  }
+
+  @override
+  String get appleAccountCommandUnavailable =>
+      'Служба аккаунта Apple недоступна.';
 }

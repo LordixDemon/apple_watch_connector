@@ -58,8 +58,18 @@ public final class LinuxProtocolOutputTest {
                 journalWriter.append("123456");
                 journalWriter.append("abcdef");
             }
-            assertTrue(Files.size(root.resolve("small.log")) <= 10 && Files.exists(root.resolve("protocol.previous.log")),
-                    "Journal rotation failed");
+        assertTrue(Files.size(root.resolve("small.log")) <= 10 && Files.exists(root.resolve("small.previous.log")),
+                "Journal rotation failed");
+        // Verify account.log rotates to account.previous.log and NEVER clobbers protocol.previous.log.
+        Files.writeString(root.resolve("protocol.previous.log"), "KEEP_PROTOCOL_PREVIOUS", StandardCharsets.UTF_8);
+        try (var acctJournalWriter = new LinuxProtocolOutput.Journal(root.resolve("account.log"), 10)) {
+            acctJournalWriter.append("123456");
+            acctJournalWriter.append("abcdef");
+        }
+        assertTrue(Files.exists(root.resolve("account.previous.log")), "account.log did not rotate to account.previous.log");
+        assertEquals("KEEP_PROTOCOL_PREVIOUS",
+                Files.readString(root.resolve("protocol.previous.log"), StandardCharsets.UTF_8),
+                "account.log rotation clobbered protocol.previous.log");
 
             // Verify LinuxHealthController consumes private Health IPC frames while preserving
             // BridgeApplicationEventCodec projection to stdout for Rust/Flutter, and verify
@@ -692,6 +702,83 @@ public final class LinuxProtocolOutputTest {
             assertNotContains(Files.readString(root.resolve("a3-sync-reject.log"), StandardCharsets.UTF_8),
                     "NEVER_PUBLIC_CREDENTIAL",
                     "Private account sync envelope leaked to protocol.log");
+
+            // Verify Phase A4:
+            // 1. BRIDGE_APPLE_ACCOUNT_V1: -> DESKTOP_APPLE_ACCOUNT_V1: forwarded with zero journal leak.
+            // 2. Hard-reject WatchAnisetteMaterialIpcCodec.PREFIX and DesktopAppleAccountIpcCodec.SEND_PREFIX.
+            // 3. AccountAuth controller notified on BOTH LINUX_PAIR_ID_V1: paths, READY/DOWN, WATCH_ACCOUNTS, WATCH_ACCOUNT_SYNC.
+            ByteArrayOutputStream a4Out = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(a4Out, true, nonUtf8));
+            AppleAccountAuthStatusCodec.Snapshot a4Snap = new AppleAccountAuthStatusCodec.Snapshot(
+                    AppleAccountAuthStatusCodec.VERSION,
+                    1L,
+                    1_765_000_000_000L,
+                    AppleAccountAuthStatusCodec.AuthPhase.SIGNED_IN,
+                    true,
+                    "hsa2",
+                    "watch_direct",
+                    false,
+                    true,
+                    true,
+                    true,
+                    false,
+                    java.util.List.of(AppleAccountVaultCodec.TOKEN_PET),
+                    false,
+                    java.util.List.of(),
+                    null,
+                    null);
+            stop.set(false);
+            var a4Outbound = new LinkedBlockingQueue<OutboundAppMessage>(8);
+            try (var output = new LinuxProtocolOutput(root.resolve("a4-account.log"), secrets, bonds, records, stop);
+                 var accountAuth = new DesktopAppleAccountAuthController(secrets, a4Outbound)) {
+                output.attachAccountAuth(accountAuth);
+                System.out.println(AppleAccountAuthStatusCodec.BRIDGE_PREFIX
+                        + AppleAccountAuthStatusCodec.encodeJson(a4Snap));
+                System.out.println(AppleAccountAuthStatusCodec.BRIDGE_PREFIX
+                        + "{\"version\":1,\"email\":\"A4_LEAK@icloud.test\"}");
+                System.out.println("LINUX_PAIR_ID_V1:" + facePair);
+                System.out.println("BRIDGE_TRANSPORT_V1:READY:" + faceEpoch);
+                System.out.println(WatchAccountsInfoCodec.BRIDGE_PREFIX + acctJson);
+                System.out.println(WatchAccountSyncCodec.BRIDGE_PREFIX + syncJson);
+                System.out.println("BRIDGE_TRANSPORT_V1:DOWN");
+            }
+            String a4Visible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(a4Out.toByteArray()))
+                    .toString();
+            String a4Journal = Files.readString(root.resolve("a4-account.log"), StandardCharsets.UTF_8);
+            assertTrue(a4Visible.contains(AppleAccountAuthStatusCodec.DESKTOP_PREFIX)
+                    && a4Visible.contains("\"phase\":\"SIGNED_IN\"")
+                    && a4Visible.contains("\"anisetteMode\":\"watch_direct\""),
+                    "Missing projected DESKTOP_APPLE_ACCOUNT_V1: " + a4Visible);
+            assertNotContains(a4Visible, AppleAccountAuthStatusCodec.BRIDGE_PREFIX, "Raw BRIDGE_APPLE_ACCOUNT_V1 leaked");
+            assertNotContains(a4Visible, "A4_LEAK", "Malformed Apple account JSON leaked");
+            assertNotContains(a4Journal, AppleAccountAuthStatusCodec.BRIDGE_PREFIX, "Apple account status leaked to journal");
+            assertNotContains(a4Journal, AppleAccountAuthStatusCodec.DESKTOP_PREFIX, "Desktop Apple account status leaked to journal");
+            assertNotContains(a4Journal, "A4_LEAK", "Malformed Apple account JSON leaked to journal");
+
+            // Hard-reject WatchAnisetteMaterialIpcCodec.PREFIX on desktop stdout.
+            ByteArrayOutputStream rejectMatOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(rejectMatOut, true, StandardCharsets.UTF_8));
+            stop.set(false);
+            try (var output = new LinuxProtocolOutput(root.resolve("a4-mat-reject.log"), secrets, bonds, records, stop)) {
+                System.out.println(WatchAnisetteMaterialIpcCodec.PREFIX + "NEVER_DESKTOP_MATERIAL");
+            }
+            assertTrue(stop.get(), "WatchAnisetteMaterialIpcCodec.PREFIX must stop output");
+            assertNotContains(rejectMatOut.toString(StandardCharsets.UTF_8), "NEVER_DESKTOP_MATERIAL",
+                    "Watch auth material leaked to stdout");
+
+            // Hard-reject DesktopAppleAccountIpcCodec.SEND_PREFIX on desktop stdout.
+            ByteArrayOutputStream rejectSendOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(rejectSendOut, true, StandardCharsets.UTF_8));
+            stop.set(false);
+            try (var output = new LinuxProtocolOutput(root.resolve("a4-send-reject.log"), secrets, bonds, records, stop)) {
+                System.out.println(DesktopAppleAccountIpcCodec.SEND_PREFIX + "NEVER_ECHO_TLV");
+            }
+            assertTrue(stop.get(), "DesktopAppleAccountIpcCodec.SEND_PREFIX must stop output");
+            assertNotContains(rejectSendOut.toString(StandardCharsets.UTF_8), "NEVER_ECHO_TLV",
+                    "Desktop Apple account send TLV leaked to stdout");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

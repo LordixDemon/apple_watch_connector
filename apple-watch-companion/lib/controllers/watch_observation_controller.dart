@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_apple_account.dart';
 import '../models/watch_connectivity.dart';
 import '../models/watch_device.dart';
 import '../models/watch_features.dart';
@@ -56,6 +57,8 @@ class WatchObservationController extends ChangeNotifier {
   WatchProfilesMetadata _watchProfiles = const WatchProfilesMetadata();
   WatchConnectivityMetadata _watchConnectivity =
       const WatchConnectivityMetadata();
+  WatchAppleAccountMetadata _watchAppleAccount =
+      const WatchAppleAccountMetadata();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   WatchObservationController({required WatchBridgeService bridge})
@@ -85,6 +88,7 @@ class WatchObservationController extends ChangeNotifier {
     _watchAppInstall = bridge.watchAppInstall;
     _watchProfiles = bridge.watchProfiles;
     _watchConnectivity = bridge.watchConnectivity;
+    _watchAppleAccount = bridge.watchAppleAccount;
     _initBridgeListeners();
   }
   WatchDevice get device => _device;
@@ -115,6 +119,7 @@ class WatchObservationController extends ChangeNotifier {
   WatchAppInstallMetadata get watchAppInstall => _watchAppInstall;
   WatchProfilesMetadata get watchProfiles => _watchProfiles;
   WatchConnectivityMetadata get watchConnectivity => _watchConnectivity;
+  WatchAppleAccountMetadata get watchAppleAccount => _watchAppleAccount;
   void _changed() {
     if (!_disposed) notifyListeners();
   }
@@ -149,6 +154,9 @@ class WatchObservationController extends ChangeNotifier {
     _watchAppInstall = const WatchAppInstallMetadata();
     _watchProfiles = const WatchProfilesMetadata();
     _watchConnectivity = const WatchConnectivityMetadata();
+    // Preserve Companion vault metadata across local Watch disconnects so
+    // offline Companion-Proxied sign-in and 2FA continue seamlessly.
+    _watchAppleAccount = _watchAppleAccount.withoutWatchState();
     _changed();
   }
 
@@ -185,7 +193,8 @@ class WatchObservationController extends ChangeNotifier {
             _watchAppPrefs != state.watchAppPrefs ||
             _watchAppInstall != state.watchAppInstall ||
             _watchProfiles != state.watchProfiles ||
-            _watchConnectivity != state.watchConnectivity;
+            _watchConnectivity != state.watchConnectivity ||
+            _watchAppleAccount != state.watchAppleAccount;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -216,6 +225,7 @@ class WatchObservationController extends ChangeNotifier {
         _watchAppInstall = state.watchAppInstall;
         _watchProfiles = state.watchProfiles;
         _watchConnectivity = state.watchConnectivity;
+        _watchAppleAccount = state.watchAppleAccount;
         _changed();
       }),
     );

@@ -1383,5 +1383,115 @@
   "watchConnectivityStatusRevoked": "Доступ плагина отозван.",
   "watchConnectivityStatusRotated": "Токен плагина обновлён.",
   "watchConnectivityStatusRejected": "Запрос отклонён.",
-  "watchConnectivityStatusUnavailable": "Управление WatchConnectivity недоступно."
+  "watchConnectivityStatusUnavailable": "Управление WatchConnectivity недоступно.",
+  "appleAccountTitle": "Аккаунт Apple",
+  "appleAccountSignedInBadge": "Вход выполнен",
+  "appleAccountSignedOutBadge": "Вход не выполнен",
+  "appleAccountActionRequiredBadge": "Требуется действие",
+  "appleAccountCompanionSection": "АККАУНТ APPLE НА КОМПАНЬОНЕ",
+  "appleAccountCompanionFooter": "Учётные данные хранятся в локальном зашифрованном хранилище и никогда не записываются в журналы или настройки.",
+  "appleAccountStatusRow": "Статус",
+  "appleAccountAuthTypeRow": "Аутентификация",
+  "appleAccountAnisetteModeLabel": "Источник Anisette",
+  "appleAccountAnisetteWatchHardware": "Часы (аппаратно)",
+  "appleAccountAnisetteCompanionProxied": "Сервер компаньона",
+  "appleAccountAnisetteUrlLabel": "URL сервера Anisette",
+  "appleAccountAnisetteUrlPlaceholder": "https://anisette.example.com",
+  "appleAccountAnisetteUrlInvalid": "Введите корректный HTTPS URL (например, https://anisette.example.com).",
+  "appleAccountWatchRequiredForHardwareAnisette": "Подключите Apple Watch для входа через аппаратный Anisette часов или выберите сервер компаньона.",
+  "appleAccountEmailLabel": "Аккаунт Apple",
+  "appleAccountEmailPlaceholder": "name@example.com",
+  "appleAccountPasswordLabel": "Пароль",
+  "appleAccountPasswordPlaceholder": "Обязательно",
+  "appleAccountSignInButton": "Войти",
+  "appleAccountSigningIn": "Выполняется вход…",
+  "appleAccountVerifyingTwoFactor": "Проверка кода 2FA…",
+  "appleAccountTokenReadinessSection": "ГОТОВНОСТЬ ТОКЕНОВ ХРАНИЛИЩА",
+  "appleAccountTokenMediaPurchases": "Медиа и покупки (PET)",
+  "appleAccountTokenICloud": "iCloud (PLT + idmsdata)",
+  "appleAccountTokenPassbook": "Apple Pay (Passbook)",
+  "appleAccountTokenReady": "Готов",
+  "appleAccountTokenMissing": "Отсутствует",
+  "appleAccountSignOutButton": "Выйти",
+  "appleAccountSignOutDialogTitle": "Выйти из аккаунта Apple?",
+  "appleAccountSignOutDialogMessage": "Сохранённые токены аккаунта Apple будут удалены с этого устройства.",
+  "appleAccountSignOutAlsoRemoveFromWatch": "Также удалить синхронизированные аккаунты с Apple Watch",
+  "appleAccountTwoFactorTitle": "Двухфакторная аутентификация",
+  "appleAccountTwoFactorTrustedDeviceMessage": "Введите 6-значный код подтверждения с одного из ваших доверенных устройств Apple.",
+  "appleAccountTwoFactorSmsMessage": "Введите 6-значный код подтверждения, отправленный по SMS на номер {phone}.",
+  "@appleAccountTwoFactorSmsMessage": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountTwoFactorCodePlaceholder": "6-значный код",
+  "appleAccountTwoFactorVerifyButton": "Подтвердить",
+  "appleAccountTwoFactorResendPush": "Отправить повторно на устройства",
+  "appleAccountTwoFactorUseSms": "Отправить код по SMS",
+  "appleAccountTwoFactorSelectPhoneTitle": "Выберите доверенный номер телефона",
+  "appleAccountTwoFactorInvalidCode": "Неверный код подтверждения. Попробуйте ещё раз.",
+  "appleAccountTwoFactorCodeMustBeSixDigits": "Введите 6-значный цифровой код.",
+  "appleAccountEnterTwoFactorCode": "Ввести код подтверждения",
+  "appleAccountWatchSection": "АККАУНТЫ НА APPLE WATCH",
+  "appleAccountWatchConnectHint": "Подключите Apple Watch для просмотра и синхронизации аккаунтов на часах.",
+  "appleAccountICloudRow": "iCloud",
+  "appleAccountMediaPurchasesRow": "Медиа и покупки",
+  "appleAccountWatchPresent": "Вход выполнен",
+  "appleAccountWatchNotSignedIn": "Нет входа",
+  "appleAccountWatchHardwareSection": "ГОТОВНОСТЬ АППАРАТУРЫ ЧАСОВ",
+  "appleAccountWatchAkDeviceRow": "Идентификатор часов (AKDevice)",
+  "appleAccountWatchHardwareAnisetteRow": "Аппаратный Anisette",
+  "appleAccountRefreshWatchAccounts": "Обновить аккаунты на часах",
+  "appleAccountSyncMediaButton": "Синхронизировать Медиа и покупки",
+  "appleAccountSyncICloudButton": "Синхронизировать iCloud",
+  "appleAccountRemoveFromWatchButton": "Удалить с часов",
+  "appleAccountRemoveDialogTitle": "Удалить аккаунт с Apple Watch?",
+  "appleAccountRemoveMediaAction": "Удалить Медиа и покупки",
+  "appleAccountRemoveICloudAction": "Удалить iCloud",
+  "appleAccountRawPasswordDialogTitle": "Требуется одноразовый ввод пароля",
+  "appleAccountRawPasswordDialogMessage": "Беспарольные токены iCloud (PLT + idmsdata) отсутствуют в хранилище. Введите пароль аккаунта Apple один раз для синхронизации iCloud на Apple Watch. Пароль не сохраняется.",
+  "appleAccountSyncAction": "Синхронизировать",
+  "appleAccountPromptBanner": "Apple Watch запросили подтверждение для {accountType}.",
+  "@appleAccountPromptBanner": {
+    "placeholders": {
+      "accountType": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountPromptRespondButton": "Ответить",
+  "appleAccountPromptDialogTitle": "Ответ на запрос аккаунта часов",
+  "appleAccountPromptDialogMessage": "Введите одноразовые учётные данные, запрошенные Apple Watch. Они не сохраняются.",
+  "appleAccountPromptCredentialPlaceholder": "Пароль или код подтверждения",
+  "appleAccountPromptSubmitButton": "Отправить",
+  "appleAccountSyncStateSyncing": "Синхронизация аккаунта Apple с Apple Watch…",
+  "appleAccountSyncStateSynced": "Аккаунт Apple синхронизирован с Apple Watch.",
+  "appleAccountSyncStateFailed": "Ошибка синхронизации аккаунта на часах ({reason}).",
+  "@appleAccountSyncStateFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountErrorBanner": "Ошибка аккаунта Apple: {code}",
+  "@appleAccountErrorBanner": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandQueued": "Запрос отправлен.",
+  "appleAccountCommandRejected": "Запрос отклонён ({code}).",
+  "@appleAccountCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandUnavailable": "Служба аккаунта Apple недоступна."
 }

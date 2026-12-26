@@ -12,6 +12,7 @@ import '../models/software_update_state.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_apple_account.dart';
 import '../models/watch_connectivity.dart';
 import '../models/watch_storage.dart';
 import 'native_monogram_text_rules.dart';
@@ -60,6 +61,8 @@ mixin BridgeCommands {
   WatchProfilesMetadata get watchProfiles => const WatchProfilesMetadata();
   WatchConnectivityMetadata get watchConnectivity =>
       const WatchConnectivityMetadata();
+  WatchAppleAccountMetadata get watchAppleAccount =>
+      const WatchAppleAccountMetadata();
   String? nativeFaceRequestId;
 
   String? get sessionPairId =>
@@ -70,7 +73,9 @@ mixin BridgeCommands {
       watchAppPreferences.pair ??
       watchAppInstall.pair ??
       watchProfiles.pair ??
-      watchConnectivity.pair;
+      watchConnectivity.pair ??
+      watchAppleAccount.watchAccountsPair ??
+      watchAppleAccount.watchAccountSyncPair;
   String? get sessionEpoch =>
       faceCollection.epoch ??
       softwareUpdate.epoch ??
@@ -79,7 +84,9 @@ mixin BridgeCommands {
       watchAppPreferences.epoch ??
       watchAppInstall.epoch ??
       watchProfiles.epoch ??
-      watchConnectivity.epoch;
+      watchConnectivity.epoch ??
+      watchAppleAccount.watchAccountsEpoch ??
+      watchAppleAccount.watchAccountSyncEpoch;
 
   bool _sameActiveDomainSession(
     ({String? pair, String? epoch}) Function() readDomainSession,
@@ -158,6 +165,44 @@ mixin BridgeCommands {
       (pair: watchAppInstall.pair, epoch: watchAppInstall.epoch);
   ({String? pair, String? epoch}) _watchProfilesSession() =>
       (pair: watchProfiles.pair, epoch: watchProfiles.epoch);
+  ({String? pair, String? epoch}) _watchAccountSession() => (
+    pair:
+        watchAppleAccount.watchAccountsPair ??
+        watchAppleAccount.watchAccountSyncPair,
+    epoch:
+        watchAppleAccount.watchAccountsEpoch ??
+        watchAppleAccount.watchAccountSyncEpoch,
+  );
+
+  static Uint8List _encodeSecretUtf8(String value) =>
+      Uint8List.fromList(utf8.encode(value));
+
+  static void _zeroSecretBytes(Uint8List? bytes) {
+    if (bytes != null) {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+  }
+
+  Future<AppleAccountCommandReceipt> _invokeAppleAccountReceipt(
+    String method, [
+    Map<String, dynamic>? args,
+  ]) async {
+    try {
+      final receipt = await invokeBridgeMethod(method, args);
+      return AppleAccountCommandReceipt.fromBridge(receipt);
+    } on MissingPluginException {
+      return const AppleAccountCommandReceipt(
+        status: 'UNAVAILABLE',
+        accepted: false,
+      );
+    } on PlatformException catch (e) {
+      return AppleAccountCommandReceipt(
+        status: _statusFromPlatformException(e),
+        accepted: false,
+        errorCode: e.code,
+      );
+    }
+  }
 
   Future<dynamic> invokeBridgeMethod(
     String method, [
@@ -1556,5 +1601,299 @@ mixin BridgeCommands {
   /// Responds to watch call action (answer/decline).
   Future<void> handleCallAction(String callId, int action) async {
     await _invokeConfirmed('callAction', {'callId': callId, 'action': action});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase A4: Apple Account Companion Vault, Watch Accounts & Watch Account Sync
+  // ---------------------------------------------------------------------------
+
+  /// Reads the sanitized Companion Apple Account auth/vault status (works offline & unpaired).
+  Future<AppleAccountCompanionStatus?> getAppleAccountState() =>
+      _invokeDomainRead(
+        'getAppleAccountState',
+        AppleAccountCompanionStatus.fromBridgeResponse,
+      );
+
+  /// Reads the latest live Watch `NSSAccountsInfo` snapshot.
+  Future<WatchAccountsInfoSnapshot?> getWatchAccounts() => _invokeDomainRead(
+    'getWatchAccounts',
+    WatchAccountsInfoSnapshot.fromBridgeResponse,
+  );
+
+  /// Reads the latest live Watch `accountssync` status snapshot.
+  Future<WatchAccountSyncState?> getWatchAccountSync() => _invokeDomainRead(
+    'getWatchAccountSync',
+    WatchAccountSyncState.fromBridgeResponse,
+  );
+
+  /// Requests an on-demand Watch `NSSAccountsInfo` refresh.
+  Future<AppleAccountCommandReceipt> refreshWatchAccounts({
+    String? pairId,
+    String? epoch,
+  }) {
+    final current = _watchAccountSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    return _invokeAppleAccountReceipt('refreshWatchAccounts', {
+      if (pair != null && pair.isNotEmpty) 'pairId': pair,
+      if (ep != null && ep.isNotEmpty) 'epoch': ep,
+    });
+  }
+
+  /// Requests fresh Watch Hardware Anisette material from the connected Apple Watch.
+  Future<AppleAccountCommandReceipt> refreshWatchAnisette({
+    String? pairId,
+    String? epoch,
+  }) {
+    final current = _watchAccountSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    return _invokeAppleAccountReceipt('refreshWatchAnisette', {
+      if (pair != null && pair.isNotEmpty) 'pairId': pair,
+      if (ep != null && ep.isNotEmpty) 'epoch': ep,
+    });
+  }
+
+  /// Initiates Apple Account GSA sign-in; zeroes encoded UTF-8 secret buffers in `finally`.
+  Future<AppleAccountCommandReceipt> appleAccountBeginSignIn({
+    required String appleId,
+    required String password,
+    required String anisetteMode,
+    String? companionAnisetteUrl,
+  }) async {
+    final trimmedId = appleId.trim();
+    final mode = normalizeAppleAccountAnisetteMode(anisetteMode);
+    if (trimmedId.isEmpty ||
+        password.isEmpty ||
+        _controlCharsPattern.hasMatch(trimmedId) ||
+        mode == null) {
+      return const AppleAccountCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_ARGUMENT',
+      );
+    }
+    final trimmedUrl = companionAnisetteUrl?.trim();
+    if (mode == kAnisetteModeCompanionProxied &&
+        (trimmedUrl == null || !isValidCompanionAnisetteUrl(trimmedUrl))) {
+      return const AppleAccountCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_ANISETTE_URL',
+      );
+    }
+    if (trimmedUrl != null &&
+        trimmedUrl.isNotEmpty &&
+        !isValidCompanionAnisetteUrl(trimmedUrl)) {
+      return const AppleAccountCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_ANISETTE_URL',
+      );
+    }
+    Uint8List? appleIdBytes;
+    Uint8List? passwordBytes;
+    try {
+      appleIdBytes = _encodeSecretUtf8(trimmedId);
+      passwordBytes = _encodeSecretUtf8(password);
+      return await _invokeAppleAccountReceipt('appleAccountBeginSignIn', {
+        'appleIdUtf8': appleIdBytes,
+        'passwordUtf8': passwordBytes,
+        'anisetteMode': mode,
+        if (trimmedUrl != null && trimmedUrl.isNotEmpty)
+          'companionAnisetteUrl': trimmedUrl,
+      });
+    } finally {
+      _zeroSecretBytes(appleIdBytes);
+      _zeroSecretBytes(passwordBytes);
+    }
+  }
+
+  /// Re-triggers the HSA2 Trusted Device 2FA push challenge for an active sign-in session.
+  Future<AppleAccountCommandReceipt> appleAccountTriggerTwoFactor() =>
+      _invokeAppleAccountReceipt('appleAccountTriggerTwoFactor');
+
+  /// Submits a 6-digit HSA2 Trusted Device 2FA code; zeroes encoded bytes in `finally`.
+  Future<AppleAccountCommandReceipt> appleAccountSubmitTwoFactorCode(
+    String code,
+  ) async {
+    final trimmed = code.trim();
+    if (!isValidSixDigitCode(trimmed)) {
+      return const AppleAccountCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_TWO_FACTOR_CODE',
+      );
+    }
+    Uint8List? codeBytes;
+    try {
+      codeBytes = _encodeSecretUtf8(trimmed);
+      return await _invokeAppleAccountReceipt(
+        'appleAccountSubmitTwoFactorCode',
+        {'twoFactorCodeUtf8': codeBytes},
+      );
+    } finally {
+      _zeroSecretBytes(codeBytes);
+    }
+  }
+
+  /// Requests an SMS verification code for a trusted phone ID.
+  Future<AppleAccountCommandReceipt> appleAccountRequestSmsCode(int phoneId) =>
+      _invokeAppleAccountReceipt('appleAccountRequestSmsCode', {
+        'phoneId': phoneId,
+      });
+
+  /// Submits a 6-digit SMS verification code; zeroes encoded bytes in `finally`.
+  Future<AppleAccountCommandReceipt> appleAccountSubmitSmsCode({
+    required int phoneId,
+    required String code,
+  }) async {
+    final trimmed = code.trim();
+    if (!isValidSixDigitCode(trimmed)) {
+      return const AppleAccountCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_TWO_FACTOR_CODE',
+      );
+    }
+    Uint8List? codeBytes;
+    try {
+      codeBytes = _encodeSecretUtf8(trimmed);
+      return await _invokeAppleAccountReceipt('appleAccountSubmitSmsCode', {
+        'phoneId': phoneId,
+        'twoFactorCodeUtf8': codeBytes,
+      });
+    } finally {
+      _zeroSecretBytes(codeBytes);
+    }
+  }
+
+  /// Immediately cancels any in-flight Apple Account sign-in or 2FA session.
+  Future<AppleAccountCommandReceipt> appleAccountCancelSignIn() =>
+      _invokeAppleAccountReceipt('appleAccountCancelSignIn');
+
+  /// Signs out of the Companion Apple Account vault, optionally removing accounts from Watch.
+  Future<AppleAccountCommandReceipt> appleAccountSignOut({
+    bool removeFromWatch = false,
+  }) => _invokeAppleAccountReceipt('appleAccountSignOut', {
+    'removeFromWatch': removeFromWatch,
+  });
+
+  /// Pushes a Companion Apple Account (`iTunesStore` or `AppleAccount`) to Apple Watch.
+  /// Zeroes optional one-time raw password bytes in `finally`.
+  Future<AppleAccountCommandReceipt> syncWatchAppleAccount({
+    required String accountType,
+    bool skipInventoryCheck = false,
+    String? rawPassword,
+    String? pairId,
+    String? epoch,
+  }) async {
+    if (!isValidWatchSyncAccountType(accountType)) {
+      return const AppleAccountCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_ACCOUNT_TYPE',
+      );
+    }
+    final current = _watchAccountSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    Uint8List? rawPasswordBytes;
+    try {
+      if (rawPassword != null && rawPassword.isNotEmpty) {
+        rawPasswordBytes = _encodeSecretUtf8(rawPassword);
+      }
+      return await _invokeAppleAccountReceipt('syncWatchAppleAccount', {
+        if (pair != null && pair.isNotEmpty) 'pairId': pair,
+        if (ep != null && ep.isNotEmpty) 'epoch': ep,
+        'accountType': accountType,
+        'skipInventoryCheck': skipInventoryCheck,
+        'rawPasswordUtf8': ?rawPasswordBytes,
+      });
+    } finally {
+      _zeroSecretBytes(rawPasswordBytes);
+    }
+  }
+
+  /// Removes a synced Apple Account (`iTunesStore` or `AppleAccount`) from Apple Watch.
+  Future<AppleAccountCommandReceipt> deleteWatchAppleAccount({
+    required String accountType,
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!isValidWatchSyncAccountType(accountType)) {
+      return Future.value(
+        const AppleAccountCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'INVALID_ACCOUNT_TYPE',
+        ),
+      );
+    }
+    final current = _watchAccountSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    return _invokeAppleAccountReceipt('deleteWatchAppleAccount', {
+      if (pair != null && pair.isNotEmpty) 'pairId': pair,
+      if (ep != null && ep.isNotEmpty) 'epoch': ep,
+      'accountType': accountType,
+    });
+  }
+
+  /// Replies to an active Watch `accountssync` `prompt` with a one-time credential.
+  /// Zeroes encoded credential bytes in `finally`.
+  Future<AppleAccountCommandReceipt> respondWatchAccountPrompt({
+    required String promptIdn,
+    required String credential,
+    String? pairId,
+    String? epoch,
+  }) async {
+    if (!_uuidPattern.hasMatch(promptIdn) || credential.isEmpty) {
+      return const AppleAccountCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_ARGUMENT',
+      );
+    }
+    final current = _watchAccountSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    Uint8List? credentialBytes;
+    try {
+      credentialBytes = _encodeSecretUtf8(credential);
+      return await _invokeAppleAccountReceipt('respondWatchAccountPrompt', {
+        if (pair != null && pair.isNotEmpty) 'pairId': pair,
+        if (ep != null && ep.isNotEmpty) 'epoch': ep,
+        'promptIdn': promptIdn,
+        'credentialUtf8': credentialBytes,
+      });
+    } finally {
+      _zeroSecretBytes(credentialBytes);
+    }
+  }
+
+  /// Cancels an active Watch `accountssync` `prompt`.
+  Future<AppleAccountCommandReceipt> cancelWatchAccountPrompt({
+    required String promptIdn,
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!_uuidPattern.hasMatch(promptIdn)) {
+      return Future.value(
+        const AppleAccountCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'INVALID_PROMPT_ID',
+        ),
+      );
+    }
+    final current = _watchAccountSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    return _invokeAppleAccountReceipt('cancelWatchAccountPrompt', {
+      if (pair != null && pair.isNotEmpty) 'pairId': pair,
+      if (ep != null && ep.isNotEmpty) 'epoch': ep,
+      'promptIdn': promptIdn,
+    });
   }
 }

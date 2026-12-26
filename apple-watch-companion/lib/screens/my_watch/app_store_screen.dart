@@ -10,6 +10,7 @@ import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import 'apple_account_screen.dart';
 import 'watch_app_ui_helpers.dart';
 
 typedef _AppStoreSlice = ({
@@ -248,9 +249,18 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
             ),
           if (showAccountNotice)
             WatchStatusBanner(
+              key: const ValueKey('app_store_account_notice_banner'),
               icon: CupertinoIcons.exclamationmark_circle_fill,
               tint: IosColors.systemOrange,
               text: s.appStoreAccountNotReadyBanner,
+              onTap: slice.features.appleAccount
+                  ? () => Navigator.of(context).push(
+                      CupertinoPageRoute<void>(
+                        builder: (_) =>
+                            AppleAccountScreen(previousPageTitle: s.appStoreTitle),
+                      ),
+                    )
+                  : null,
             ),
           if (!slice.connected && snapshot == null)
             Padding(

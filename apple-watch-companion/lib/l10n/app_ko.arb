@@ -1383,5 +1383,115 @@
   "watchConnectivityStatusRevoked": "플러그인 권한이 철회되었습니다.",
   "watchConnectivityStatusRotated": "플러그인 토큰이 재발급되었습니다.",
   "watchConnectivityStatusRejected": "요청이 거부되었습니다.",
-  "watchConnectivityStatusUnavailable": "WatchConnectivity 관리를 사용할 수 없습니다."
+  "watchConnectivityStatusUnavailable": "WatchConnectivity 관리를 사용할 수 없습니다.",
+  "appleAccountTitle": "Apple 계정",
+  "appleAccountSignedInBadge": "로그인됨",
+  "appleAccountSignedOutBadge": "로그인 안 됨",
+  "appleAccountActionRequiredBadge": "조치 필요",
+  "appleAccountCompanionSection": "컴패니언 APPLE 계정",
+  "appleAccountCompanionFooter": "자격 증명은 로컬 암호화 볼트에 보관되며 로그나 앱 설정에 저장되지 않습니다.",
+  "appleAccountStatusRow": "상태",
+  "appleAccountAuthTypeRow": "인증 방식",
+  "appleAccountAnisetteModeLabel": "Anisette 소스",
+  "appleAccountAnisetteWatchHardware": "워치 하드웨어",
+  "appleAccountAnisetteCompanionProxied": "컴패니언 서버",
+  "appleAccountAnisetteUrlLabel": "Anisette 서버 URL",
+  "appleAccountAnisetteUrlPlaceholder": "https://anisette.example.com",
+  "appleAccountAnisetteUrlInvalid": "올바른 HTTPS URL을 입력하세요(예: https://anisette.example.com).",
+  "appleAccountWatchRequiredForHardwareAnisette": "워치 하드웨어 Anisette로 로그인하려면 Apple Watch를 연결하거나 컴패니언 서버로 전환하세요.",
+  "appleAccountEmailLabel": "Apple 계정",
+  "appleAccountEmailPlaceholder": "name@example.com",
+  "appleAccountPasswordLabel": "암호",
+  "appleAccountPasswordPlaceholder": "필수",
+  "appleAccountSignInButton": "로그인",
+  "appleAccountSigningIn": "로그인 중…",
+  "appleAccountVerifyingTwoFactor": "이중 인증 코드 확인 중…",
+  "appleAccountTokenReadinessSection": "볼트 토큰 준비 상태",
+  "appleAccountTokenMediaPurchases": "미디어 및 구입 항목 (PET)",
+  "appleAccountTokenICloud": "iCloud (PLT + idmsdata)",
+  "appleAccountTokenPassbook": "Apple Pay (Passbook)",
+  "appleAccountTokenReady": "준비됨",
+  "appleAccountTokenMissing": "없음",
+  "appleAccountSignOutButton": "로그아웃",
+  "appleAccountSignOutDialogTitle": "Apple 계정에서 로그아웃하시겠습니까?",
+  "appleAccountSignOutDialogMessage": "이 기기에 저장된 Apple 계정 토큰이 삭제됩니다.",
+  "appleAccountSignOutAlsoRemoveFromWatch": "Apple Watch에 동기화된 계정도 함께 제거",
+  "appleAccountTwoFactorTitle": "이중 인증",
+  "appleAccountTwoFactorTrustedDeviceMessage": "신뢰하는 Apple 기기에 표시된 6자리 확인 코드를 입력하세요.",
+  "appleAccountTwoFactorSmsMessage": "{phone}(으)로 문자 발송된 6자리 확인 코드를 입력하세요.",
+  "@appleAccountTwoFactorSmsMessage": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountTwoFactorCodePlaceholder": "6자리 코드",
+  "appleAccountTwoFactorVerifyButton": "확인",
+  "appleAccountTwoFactorResendPush": "신뢰하는 기기로 다시 보내기",
+  "appleAccountTwoFactorUseSms": "SMS로 코드 받기",
+  "appleAccountTwoFactorSelectPhoneTitle": "신뢰하는 전화번호 선택",
+  "appleAccountTwoFactorInvalidCode": "확인 코드가 올바르지 않습니다. 다시 시도하세요.",
+  "appleAccountTwoFactorCodeMustBeSixDigits": "6자리 숫자 코드를 입력하세요.",
+  "appleAccountEnterTwoFactorCode": "확인 코드 입력",
+  "appleAccountWatchSection": "APPLE WATCH 계정",
+  "appleAccountWatchConnectHint": "워치의 계정을 보거나 동기화하려면 Apple Watch를 연결하세요.",
+  "appleAccountICloudRow": "iCloud",
+  "appleAccountMediaPurchasesRow": "미디어 및 구입 항목",
+  "appleAccountWatchPresent": "로그인됨",
+  "appleAccountWatchNotSignedIn": "로그인 안 됨",
+  "appleAccountWatchHardwareSection": "워치 하드웨어 준비 상태",
+  "appleAccountWatchAkDeviceRow": "워치 식별 정보 (AKDevice)",
+  "appleAccountWatchHardwareAnisetteRow": "하드웨어 Anisette",
+  "appleAccountRefreshWatchAccounts": "워치 계정 새로고침",
+  "appleAccountSyncMediaButton": "미디어 및 구입 항목 동기화",
+  "appleAccountSyncICloudButton": "iCloud 동기화",
+  "appleAccountRemoveFromWatchButton": "워치에서 제거",
+  "appleAccountRemoveDialogTitle": "Apple Watch에서 계정을 제거하시겠습니까?",
+  "appleAccountRemoveMediaAction": "미디어 및 구입 항목 제거",
+  "appleAccountRemoveICloudAction": "iCloud 제거",
+  "appleAccountRawPasswordDialogTitle": "일회용 암호 필요",
+  "appleAccountRawPasswordDialogMessage": "볼트에 암호 없는 iCloud 토큰(PLT + idmsdata)이 없습니다. Apple Watch에 iCloud를 동기화하려면 Apple 계정 암호를 한 번 입력하세요. 암호는 저장되지 않습니다.",
+  "appleAccountSyncAction": "동기화",
+  "appleAccountPromptBanner": "Apple Watch에서 {accountType} 인증을 요청했습니다.",
+  "@appleAccountPromptBanner": {
+    "placeholders": {
+      "accountType": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountPromptRespondButton": "응답",
+  "appleAccountPromptDialogTitle": "워치 계정 요청 응답",
+  "appleAccountPromptDialogMessage": "Apple Watch에서 요청한 일회용 자격 증명을 입력하세요. 저장되지 않습니다.",
+  "appleAccountPromptCredentialPlaceholder": "암호 또는 확인 코드",
+  "appleAccountPromptSubmitButton": "보내기",
+  "appleAccountSyncStateSyncing": "Apple 계정을 Apple Watch와 동기화하는 중…",
+  "appleAccountSyncStateSynced": "Apple 계정이 Apple Watch에 동기화되었습니다.",
+  "appleAccountSyncStateFailed": "워치 계정 동기화에 실패했습니다({reason}).",
+  "@appleAccountSyncStateFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountErrorBanner": "Apple 계정 오류: {code}",
+  "@appleAccountErrorBanner": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandQueued": "요청을 보냈습니다.",
+  "appleAccountCommandRejected": "요청이 거부되었습니다({code}).",
+  "@appleAccountCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandUnavailable": "Apple 계정 서비스를 사용할 수 없습니다."
 }

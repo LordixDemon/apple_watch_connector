@@ -135,6 +135,11 @@ final class HalCommandReader {
                         finally { if(frame!=null)Arrays.fill(frame,(byte)0);if(payload!=null)Arrays.fill(payload,(byte)0); }
                         continue;
                     }
+                    if (line.startsWith(DesktopAppleAccountIpcCodec.SEND_PREFIX)) {
+                        ProtocolHost.dispatchDesktopAccountCommand(
+                                line.substring(DesktopAppleAccountIpcCodec.SEND_PREFIX.length()));
+                        continue;
+                    }
                     if (line.startsWith(WatchAccountSyncIpcCodec.SEND_PREFIX)) {
                         byte[] frame = null;
                         WatchAccountSyncIpcCodec.Request accountSync = null;

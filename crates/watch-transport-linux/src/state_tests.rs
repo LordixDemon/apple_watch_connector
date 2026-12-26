@@ -2751,3 +2751,226 @@ fn watch_connectivity_event_accepts_non_uuid_request_id_and_enforces_wc_error_co
         );
     }
 }
+
+#[test]
+fn apple_account_secret_fence_rejects_private_envelopes_without_journaling() {
+    for line in [
+        "BRIDGE_WATCH_ACCOUNT_SYNC_SEND_V1:bplist_secret",
+        "BRIDGE_WATCH_ANISETTE_MATERIAL_V1:bplist_material",
+        "DESKTOP_APPLE_ACCOUNT_SEND_V1:QVdBMQ==",
+    ] {
+        let mut s = State {
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            ids_ready: true,
+            verified: true,
+            ..State::default()
+        };
+        s.observe(line);
+        assert_eq!(s.phase, "FAILED");
+        assert!(!s.ready);
+        assert!(s.journal.is_empty(), "secret line must never enter journal");
+    }
+}
+
+#[test]
+fn desktop_apple_account_parsing_monotonicity_and_zero_pii_enforcement() {
+    let mut s = State::default();
+    let base = json!({
+        "version": 1,
+        "revision": 2,
+        "updatedAtMs": 1_766_800_000_000i64,
+        "phase": "AWAITING_TWO_FACTOR",
+        "signedIn": false,
+        "authType": "hsa2",
+        "anisetteMode": "watch_direct",
+        "companionAnisetteConfigured": false,
+        "hasPet": false,
+        "hasPlt": false,
+        "hasIdmsData": false,
+        "hasPassbookAuth": false,
+        "serviceTokenNames": [],
+        "trustedDeviceChallengeSent": true,
+        "trustedPhones": [
+            {"id": 1, "obfuscatedNumber": "••• ••• ••42", "pushMode": "sms"}
+        ],
+        "errorCode": "INVALID_SECOND_FACTOR_CODE",
+        "serverErrorCode": -21669
+    });
+    s.observe(&format!("DESKTOP_APPLE_ACCOUNT_V1:{base}"));
+    assert_eq!(s.apple_account_revision, Some(2));
+    assert_eq!(s.apple_account_updated_at, Some(1_766_800_000_000));
+    assert_eq!(
+        s.apple_account_phase.as_deref(),
+        Some("AWAITING_TWO_FACTOR")
+    );
+    assert!(!s.apple_account_signed_in);
+    assert_eq!(s.apple_account_seq, 1);
+    assert!(s.journal.is_empty());
+
+    // Lower revision within same session is ignored.
+    let mut stale = base.clone();
+    stale["revision"] = json!(1);
+    stale["phase"] = json!("IDLE");
+    s.observe(&format!("DESKTOP_APPLE_ACCOUNT_V1:{stale}"));
+    assert_eq!(s.apple_account_revision, Some(2));
+    assert_eq!(s.apple_account_seq, 1);
+
+    // Unknown/PII keys are strictly rejected.
+    let mut leaked = base.clone();
+    leaked["revision"] = json!(3);
+    leaked["appleId"] = json!("user@example.com");
+    s.observe(&format!("DESKTOP_APPLE_ACCOUNT_V1:{leaked}"));
+    assert_eq!(s.apple_account_revision, Some(2));
+    assert_eq!(s.apple_account_seq, 1);
+
+    // Raw BRIDGE_APPLE_ACCOUNT_V1 / BRIDGE_WATCH_ACCOUNTS_V1 / BRIDGE_WATCH_ACCOUNT_SYNC_V1 never enter journal.
+    s.observe("BRIDGE_APPLE_ACCOUNT_V1:{\"version\":1}");
+    s.observe("BRIDGE_WATCH_ACCOUNTS_V1:{\"version\":1}");
+    s.observe("BRIDGE_WATCH_ACCOUNT_SYNC_V1:{\"version\":1}");
+    assert!(s.journal.is_empty());
+
+    // Service token names containing ':' (matching AppleAccountVaultCodec) parse cleanly,
+    // while illegal characters are still rejected.
+    let mut with_colon_token = base.clone();
+    with_colon_token["revision"] = json!(4);
+    with_colon_token["serviceTokenNames"] = json!(["com.apple.gs.idms.pet", "com.apple.gs.idms:custom"]);
+    s.observe(&format!("DESKTOP_APPLE_ACCOUNT_V1:{with_colon_token}"));
+    assert_eq!(s.apple_account_revision, Some(4));
+    assert_eq!(
+        s.apple_account.as_ref().unwrap()["serviceTokenNames"],
+        json!(["com.apple.gs.idms.pet", "com.apple.gs.idms:custom"])
+    );
+
+    let mut invalid_token = with_colon_token.clone();
+    invalid_token["revision"] = json!(5);
+    invalid_token["serviceTokenNames"] = json!(["com.apple.gs.idms/invalid"]);
+    s.observe(&format!("DESKTOP_APPLE_ACCOUNT_V1:{invalid_token}"));
+    assert_eq!(s.apple_account_revision, Some(4));
+}
+
+#[test]
+fn desktop_watch_accounts_and_sync_parsing_monotonicity_and_pending_initial_epoch() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let prompt_idn = "33333333-3333-4333-8333-333333333333";
+
+    // Site 1: BRIDGE_TRANSPORT_V1:READY arms pending_initial_accounts_epoch when ready && verified.
+    let mut s = State {
+        ready: true,
+        verified: true,
+        activated: true,
+        pair_id: Some(pair.into()),
+        ..State::default()
+    };
+    s.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+    assert_eq!(s.pending_initial_accounts_epoch.as_deref(), Some(epoch));
+
+    // Site 2: OPERATIONAL IDS READY arms it.
+    let mut s2 = State {
+        verified: true,
+        activated: true,
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch.into()),
+        ..State::default()
+    };
+    s2.observe("OPERATIONAL IDS READY: same activated pair;");
+    assert_eq!(s2.pending_initial_accounts_epoch.as_deref(), Some(epoch));
+
+    // Site 3: EVENT:SETUP_COMPLETE:operational arms it.
+    let mut s3 = State {
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch.into()),
+        ..State::default()
+    };
+    s3.observe("EVENT:SETUP_COMPLETE:operational");
+    assert_eq!(s3.pending_initial_accounts_epoch.as_deref(), Some(epoch));
+
+    // Valid DESKTOP_WATCH_ACCOUNTS_V1 parses observedAtMs, updates state, and clears pending_initial_accounts_epoch.
+    let accounts_json = json!({
+        "version": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 2,
+        "observedAtMs": 1_766_800_001_000i64,
+        "accounts": [{
+            "type": "com.apple.account.iTunesStore",
+            "authenticated": true,
+            "primaryAccount": false,
+            "managed": false,
+            "identifierPresent": true,
+            "usernamePresent": true,
+            "dsidPresent": true,
+            "altDsidPresent": true
+        }],
+        "watchDevicePresent": true,
+        "watchDeviceObservedAtMs": 1_766_800_001_000i64,
+        "anisettePresent": true,
+        "anisetteObservedAtMs": 1_766_800_001_000i64,
+        "anisetteExpiresAtMs": 1_766_800_061_000i64
+    });
+    let journal_before = s.journal.len();
+    s.observe(&format!("DESKTOP_WATCH_ACCOUNTS_V1:{accounts_json}"));
+    assert_eq!(s.watch_accounts_revision, Some(2));
+    assert_eq!(s.watch_accounts_observed_at, Some(1_766_800_001_000));
+    assert!(s.pending_initial_accounts_epoch.is_none());
+    assert_eq!(s.journal.len(), journal_before);
+
+    // Lower revision rejected.
+    let mut older_accounts = accounts_json.clone();
+    older_accounts["revision"] = json!(1);
+    s.observe(&format!("DESKTOP_WATCH_ACCOUNTS_V1:{older_accounts}"));
+    assert_eq!(s.watch_accounts_revision, Some(2));
+
+    // Valid DESKTOP_WATCH_ACCOUNT_SYNC_V1 with PROMPT_PENDING sets has_pending_prompt.
+    let sync_json = json!({
+        "version": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 4,
+        "observedAtMs": 1_766_800_002_000i64,
+        "state": "PROMPT_PENDING",
+        "lastOperation": "SYNC_ACCOUNT",
+        "lastAccountType": "com.apple.account.AppleAccount",
+        "lastCommand": "prompt",
+        "pendingPromptIdn": prompt_idn,
+        "pendingPromptAccountType": "com.apple.account.AppleAccount",
+        "pendingPromptObservedAtMs": 1_766_800_002_000i64,
+        "verificationPending": false
+    });
+    s.observe(&format!("DESKTOP_WATCH_ACCOUNT_SYNC_V1:{sync_json}"));
+    assert_eq!(s.watch_account_sync_revision, Some(4));
+    assert_eq!(s.watch_account_sync_observed_at, Some(1_766_800_002_000));
+    assert_eq!(s.watch_account_sync_state.as_deref(), Some("PROMPT_PENDING"));
+    assert!(s.watch_account_sync_has_pending_prompt);
+    assert_eq!(s.journal.len(), journal_before);
+
+    // BRIDGE_TRANSPORT_V1:DOWN clears watch_accounts, watch_account_sync, and pending_initial_accounts_epoch,
+    // while preserving companion apple_account!
+    s.observe(&format!(
+        "DESKTOP_APPLE_ACCOUNT_V1:{}",
+        json!({
+            "version": 1,
+            "revision": 1,
+            "updatedAtMs": 1_766_800_003_000i64,
+            "phase": "SIGNED_IN",
+            "signedIn": true,
+            "companionAnisetteConfigured": false,
+            "hasPet": true,
+            "hasPlt": false,
+            "hasIdmsData": false,
+            "hasPassbookAuth": false,
+            "serviceTokenNames": [],
+            "trustedDeviceChallengeSent": false,
+            "trustedPhones": []
+        })
+    ));
+    s.pending_initial_accounts_epoch = Some(epoch.into());
+    s.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(s.watch_accounts.is_none());
+    assert!(s.watch_account_sync.is_none());
+    assert!(!s.watch_account_sync_has_pending_prompt);
+    assert!(s.pending_initial_accounts_epoch.is_none());
+    assert!(s.apple_account.is_some());
+    assert!(s.apple_account_signed_in);
+}

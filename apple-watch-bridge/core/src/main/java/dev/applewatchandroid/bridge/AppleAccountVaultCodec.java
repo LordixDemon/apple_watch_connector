@@ -338,6 +338,12 @@ final class AppleAccountVaultCodec {
             return destroyed;
         }
 
+        boolean hasCompanionAnisetteUrl() {
+            return !destroyed
+                    && companionAnisetteUrlUtf8 != null
+                    && companionAnisetteUrlUtf8.length > 0;
+        }
+
         SanitizedStatus sanitizedStatus() {
             if (destroyed) {
                 return SanitizedStatus.signedOut();
@@ -350,7 +356,8 @@ final class AppleAccountVaultCodec {
                     authType,
                     anisetteMode,
                     updatedAtEpochMs,
-                    petTokenUtf8 != null && petTokenUtf8.length > 0,
+                    (petTokenUtf8 != null && petTokenUtf8.length > 0)
+                            || serviceTokens.containsKey(TOKEN_PET),
                     serviceTokens.containsKey(TOKEN_PLT),
                     (idmsDataUtf8 != null && idmsDataUtf8.length > 0)
                             || serviceTokens.containsKey(TOKEN_IDMSDATA),

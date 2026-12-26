@@ -3543,3 +3543,460 @@ fn watch_connectivity_reply_validation_cross_pair_isolation_and_staged_file_veri
     drop(backend);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn apple_account_methods_are_excluded_from_control_socket_and_account_available_without_hci() {
+    for method in [
+        "getAppleAccountState",
+        "getWatchAccounts",
+        "getWatchAccountSync",
+        "refreshWatchAccounts",
+        "refreshWatchAnisette",
+        "appleAccountBeginSignIn",
+        "appleAccountTriggerTwoFactor",
+        "appleAccountSubmitTwoFactorCode",
+        "appleAccountRequestSmsCode",
+        "appleAccountSubmitSmsCode",
+        "appleAccountCancelSignIn",
+        "appleAccountSignOut",
+        "syncWatchAppleAccount",
+        "deleteWatchAppleAccount",
+        "respondWatchAccountPrompt",
+        "cancelWatchAccountPrompt",
+    ] {
+        assert!(
+            !is_control_socket_method(method),
+            "Apple Account method must remain FFI-only: {method}"
+        );
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "watch-account-avail-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("protocol")).unwrap();
+    let mut backend = LinuxBackend::new_for_test(dir.clone(), None);
+    assert!(!backend.account_available());
+    assert_eq!(
+        backend.command(json!({"method":"snapshot"}))["capabilities"]["features"]["appleAccount"],
+        false
+    );
+
+    std::fs::write(&backend.helper, b"stub-helper").unwrap();
+    std::fs::write(backend.protocol.join("watch-linux-protocol.jar"), b"stub-jar").unwrap();
+    assert!(backend.account_available());
+
+    // Populate companion Apple Account status while completely unpaired & disconnected.
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.observe_apple_account_line(
+            &format!(
+                "DESKTOP_APPLE_ACCOUNT_V1:{}",
+                json!({
+                    "version": 1,
+                    "revision": 5,
+                    "updatedAtMs": 1_766_810_000_000i64,
+                    "phase": "SIGNED_IN",
+                    "signedIn": true,
+                    "authType": "hsa2",
+                    "anisetteMode": "companion_proxied",
+                    "companionAnisetteConfigured": true,
+                    "hasPet": true,
+                    "hasPlt": true,
+                    "hasIdmsData": true,
+                    "hasPassbookAuth": false,
+                    "serviceTokenNames": ["com.apple.gs.idms.pet"],
+                    "trustedDeviceChallengeSent": false,
+                    "trustedPhones": []
+                })
+            ),
+            (1u64 << 63) | 1,
+        );
+    }
+    let snap = backend.command(json!({"method":"snapshot"}));
+    assert_eq!(snap["capabilities"]["features"]["appleAccount"], true);
+    assert_eq!(snap["appleAccountRevision"], 5);
+    assert_eq!(snap["appleAccountUpdatedAt"], 1_766_810_000_000i64);
+    assert_eq!(snap["appleAccountPhase"], "SIGNED_IN");
+    assert_eq!(snap["appleAccountSignedIn"], true);
+    assert_eq!(snap["appleAccountHasPendingPrompt"], false);
+    assert_eq!(snap["appleAccountSeq"], 1);
+
+    let acct_resp = backend.command(json!({"method":"getAppleAccountState"}));
+    assert_eq!(acct_resp["status"], "OK");
+    assert_eq!(acct_resp["appleAccount"]["phase"], "SIGNED_IN");
+    assert_eq!(acct_resp["appleAccountRevision"], 5);
+    assert_eq!(acct_resp["appleAccountUpdatedAt"], 1_766_810_000_000i64);
+    assert_eq!(acct_resp["appleAccountSeq"], 1);
+
+    // reset_state_for_start preserves apple_account & apple_account_seq, advances watch_accounts_seq & watch_account_sync_seq.
+    let prev_accounts_seq = backend.state.lock().unwrap().watch_accounts_seq;
+    let prev_sync_seq = backend.state.lock().unwrap().watch_account_sync_seq;
+    let new_epoch = backend.reset_state_for_start(true);
+    {
+        let mut st = backend.state.lock().unwrap();
+        assert!(st.apple_account.is_some());
+        assert_eq!(st.apple_account_seq, 1);
+        assert_eq!(st.apple_account_revision, Some(5));
+        assert_eq!(st.watch_accounts_seq, prev_accounts_seq.wrapping_add(1));
+        assert_eq!(st.watch_account_sync_seq, prev_sync_seq.wrapping_add(1));
+
+        // Fresh JVM process (different source_epoch) can publish revision 1 cleanly.
+        assert!(st.observe_apple_account_line(
+            &format!(
+                "DESKTOP_APPLE_ACCOUNT_V1:{}",
+                json!({
+                    "version": 1,
+                    "revision": 1,
+                    "updatedAtMs": 1_766_810_005_000i64,
+                    "phase": "IDLE",
+                    "signedIn": false,
+                    "companionAnisetteConfigured": false,
+                    "hasPet": false,
+                    "hasPlt": false,
+                    "hasIdmsData": false,
+                    "hasPassbookAuth": false,
+                    "serviceTokenNames": [],
+                    "trustedDeviceChallengeSent": false,
+                    "trustedPhones": []
+                })
+            ),
+            new_epoch,
+        ));
+        assert_eq!(st.apple_account_revision, Some(1));
+        assert!(!st.apple_account_signed_in);
+        assert_eq!(st.apple_account_seq, 2);
+    }
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn awa1_tlv_framing_request_zeroization_and_initial_accounts_pull() {
+    let dir = std::env::temp_dir().join(format!(
+        "watch-account-tlv-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let capture_path = dir.join("captured.txt");
+
+    let mut backend = LinuxBackend::new_for_test(dir.clone(), None);
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let prompt_idn = "33333333-3333-4333-8333-333333333333";
+
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", &format!("cat > '{}'", capture_path.display())])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    backend.set_input(child.stdin.take());
+    backend.child = Some(child);
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.phase = "OPERATIONAL".into();
+        st.ready = true;
+        st.verified = true;
+        st.activated = true;
+        st.pair_id = Some(pair.into());
+        st.transport_epoch = Some(epoch.into());
+        st.pending_initial_accounts_epoch = Some(epoch.into());
+    }
+
+    // snapshot() triggers maybe_request_initial_accounts().
+    let _ = backend.command(json!({"method":"snapshot"}));
+
+    // Begin sign-in with companion_proxied + HTTPS URL.
+    let mut begin_req = json!({
+        "method": "appleAccountBeginSignIn",
+        "appleIdB64": crate::b64::encode(b"alice@example.com"),
+        "passwordB64": crate::b64::encode(b"s3cr3t!"),
+        "anisetteMode": "companion_proxied",
+        "companionAnisetteUrl": "https://anisette.example.com"
+    });
+    let res = backend.cmd_apple_account_begin_sign_in(&mut begin_req);
+    assert_eq!(res["status"], "QUEUED");
+    assert_eq!(res["accepted"], true);
+    assert!(res["requestId"].is_string());
+    // Secret keys must have been removed/zeroized from request map immediately!
+    assert!(begin_req.get("appleIdB64").is_none());
+    assert!(begin_req.get("passwordB64").is_none());
+    assert!(begin_req.get("companionAnisetteUrl").is_none());
+
+    // HTTP URL must be rejected AND still wipe secret keys.
+    let mut bad_url_req = json!({
+        "method": "appleAccountBeginSignIn",
+        "appleIdB64": crate::b64::encode(b"alice@example.com"),
+        "passwordB64": crate::b64::encode(b"s3cr3t!"),
+        "anisetteMode": "companion_proxied",
+        "companionAnisetteUrl": "http://insecure.example.com"
+    });
+    let bad_res = backend.cmd_apple_account_begin_sign_in(&mut bad_url_req);
+    assert_eq!(bad_res["status"], "REJECTED");
+    assert_eq!(bad_res["accepted"], false);
+    assert_eq!(bad_res["errorCode"], "INVALID_ANISETTE_URL");
+    assert!(bad_url_req.get("passwordB64").is_none());
+
+    // Trigger 2FA, submit 2FA, request SMS, submit SMS, cancel, signOut(removeFromWatch), sync, delete, respond/cancel prompt.
+    assert_eq!(
+        backend.command(json!({"method":"appleAccountTriggerTwoFactor"}))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"appleAccountSubmitTwoFactorCode",
+            "twoFactorCodeB64": crate::b64::encode(b"123456")
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"appleAccountRequestSmsCode",
+            "phoneId": 7
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"appleAccountSubmitSmsCode",
+            "phoneId": 7,
+            "twoFactorCodeB64": crate::b64::encode(b"654321")
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({"method":"appleAccountCancelSignIn"}))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"appleAccountSignOut",
+            "removeFromWatch": true
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"syncWatchAppleAccount",
+            "pairId": pair,
+            "epoch": epoch,
+            "accountType": "com.apple.account.AppleAccount",
+            "skipInventoryCheck": true,
+            "rawPasswordB64": crate::b64::encode(b"one-time-pw")
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"deleteWatchAppleAccount",
+            "pairId": pair,
+            "epoch": epoch,
+            "accountType": "com.apple.account.iTunesStore"
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"respondWatchAccountPrompt",
+            "pairId": pair,
+            "epoch": epoch,
+            "promptIdn": prompt_idn,
+            "credentialB64": crate::b64::encode(b"prompt-secret")
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"cancelWatchAccountPrompt",
+            "pairId": pair,
+            "epoch": epoch,
+            "promptIdn": prompt_idn
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"refreshWatchAccounts",
+            "pairId": pair,
+            "epoch": epoch
+        }))["status"],
+        "QUEUED"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method":"refreshWatchAnisette",
+            "pairId": pair,
+            "epoch": epoch
+        }))["status"],
+        "QUEUED"
+    );
+
+    // Close stdin and wait for cat to finish flushing captured lines.
+    backend.clear_input();
+    if let Some(mut c) = backend.child.take() {
+        let _ = crate::worker::finish_child(&mut c, Duration::from_secs(2));
+    }
+
+    let captured = std::fs::read_to_string(&capture_path).unwrap();
+    let lines: Vec<&str> = captured.lines().collect();
+    assert!(lines[0].ends_with(":REQUEST_WATCH_ACCOUNTS"));
+    assert!(lines[lines.len() - 2].ends_with(":REQUEST_WATCH_ACCOUNTS"));
+    assert!(lines[lines.len() - 1].ends_with(":REQUEST_WATCH_ANISETTE"));
+
+    // Decode every DESKTOP_APPLE_ACCOUNT_SEND_V1 line and verify AWA1 TLV structure.
+    let awa_lines: Vec<Vec<u8>> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix("DESKTOP_APPLE_ACCOUNT_SEND_V1:"))
+        .map(|b64| crate::b64::decode(b64).expect("valid base64"))
+        .collect();
+    assert_eq!(awa_lines.len(), 11);
+
+    let parse_tlv = |frame: &[u8]| -> (u8, Vec<(u8, Vec<u8>)>) {
+        assert_eq!(&frame[..4], b"AWA1");
+        assert_eq!(frame[4], 1);
+        let action = frame[5];
+        let count = frame[6] as usize;
+        let mut idx = 7;
+        let mut fields = Vec::with_capacity(count);
+        for _ in 0..count {
+            let tag = frame[idx];
+            let len = u16::from_be_bytes([frame[idx + 1], frame[idx + 2]]) as usize;
+            idx += 3;
+            fields.push((tag, frame[idx..idx + len].to_vec()));
+            idx += len;
+        }
+        assert_eq!(idx, frame.len(), "no trailing bytes allowed");
+        (action, fields)
+    };
+
+    let expected_actions = [2u8, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    for (frame, expected_action) in awa_lines.iter().zip(expected_actions) {
+        let (action, _fields) = parse_tlv(frame);
+        assert_eq!(action, expected_action);
+    }
+
+    // Spot check key fields: BEGIN_SIGN_IN (2), REQUEST_SMS_CODE (5), SIGN_OUT (8), SYNC (9), RESPOND_PROMPT (11).
+    let (_, f2) = parse_tlv(&awa_lines[0]);
+    assert!(f2.iter().any(|(t, v)| *t == 0x01 && v == b"alice@example.com"));
+    assert!(f2.iter().any(|(t, v)| *t == 0x02 && v == b"s3cr3t!"));
+    assert!(f2.iter().any(|(t, v)| *t == 0x03 && v == b"companion_proxied"));
+    assert!(f2.iter().any(|(t, v)| *t == 0x04 && v == b"https://anisette.example.com"));
+
+    let (_, f5) = parse_tlv(&awa_lines[3]);
+    assert!(f5.iter().any(|(t, v)| *t == 0x06 && v == &7i32.to_be_bytes()));
+
+    let (_, f8) = parse_tlv(&awa_lines[6]);
+    assert!(f8.iter().any(|(t, v)| *t == 0x07 && v == &[0x01]));
+
+    let (_, f9) = parse_tlv(&awa_lines[7]);
+    assert!(f9.iter().any(|(t, v)| *t == 0x08 && v == b"com.apple.account.AppleAccount"));
+    assert!(f9.iter().any(|(t, v)| *t == 0x07 && v == &[0x02]));
+    assert!(f9.iter().any(|(t, v)| *t == 0x09 && v == b"one-time-pw"));
+
+    let (_, f11) = parse_tlv(&awa_lines[9]);
+    assert!(f11.iter().any(|(t, v)| *t == 0x0A && v == prompt_idn.as_bytes()));
+    assert!(f11.iter().any(|(t, v)| *t == 0x0B && v == b"prompt-secret"));
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unpair_and_stop_reap_account_child_and_wipe_sealed_vault_safely() {
+    let dir = std::env::temp_dir().join(format!(
+        "watch-account-unpair-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("identity")).unwrap();
+    let vault_path = dir.join("identity/apple-account.sealed");
+    std::fs::write(&vault_path, b"SECRET_SEALED_VAULT_BYTES").unwrap();
+
+    let mut backend = LinuxBackend::new_for_test(dir.clone(), None);
+    let pair = "11111111-1111-4111-8111-111111111111";
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.pair_id = Some(pair.into());
+        st.apple_account = Some(json!({"phase":"SIGNED_IN","signedIn":true}));
+        st.apple_account_signed_in = true;
+    }
+
+    // Attach an offline account_child that exits cleanly on STOP.
+    let mut acct_child = Command::new("/bin/sh")
+        .args(["-c", "read -r line; test \"$line\" = STOP"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    backend.set_account_input(acct_child.stdin.take());
+    backend.account_child = Some(acct_child);
+
+    // stop() MUST stop & reap account_child even when self.child.is_none()!
+    assert_eq!(backend.command(json!({"method":"stop"}))["status"], "IDLE");
+    assert!(backend.account_child.is_none());
+
+    // Re-attach another account_child to test lock-safe unpairWatch().
+    let mut acct_child2 = Command::new("/bin/sh")
+        .args(["-c", "read -r line; test \"$line\" = STOP"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    backend.set_account_input(acct_child2.stdin.take());
+    backend.account_child = Some(acct_child2);
+
+    let seq_before = backend.state.lock().unwrap().apple_account_seq;
+    assert_eq!(
+        backend.command(json!({"method":"unpairWatch","pairId":pair}))["status"],
+        "APPLIED"
+    );
+    assert!(backend.account_child.is_none());
+    assert!(!vault_path.exists(), "apple-account.sealed must be deleted");
+    {
+        let st = backend.state.lock().unwrap();
+        assert!(st.apple_account.is_none());
+        assert!(!st.apple_account_signed_in);
+        assert_eq!(st.apple_account_seq, seq_before.wrapping_add(1));
+    }
+
+    // Verify symlink guard: unpairWatch must NEVER follow or overwrite a symlink target!
+    let outside = dir.join("outside-target.bin");
+    std::fs::write(&outside, b"DO_NOT_TOUCH").unwrap();
+    std::os::unix::fs::symlink(&outside, &vault_path).unwrap();
+    assert_eq!(
+        backend.command(json!({"method":"unpairWatch"}))["status"],
+        "APPLIED"
+    );
+    assert_eq!(std::fs::read(&outside).unwrap(), b"DO_NOT_TOUCH");
+
+    // watch_direct beginSignIn when Watch is not connected returns UNAVAILABLE (not REJECTED)
+    // and still wipes sensitive request keys.
+    let mut offline_direct = json!({
+        "method": "appleAccountBeginSignIn",
+        "appleIdB64": crate::b64::encode(b"alice@example.com"),
+        "passwordB64": crate::b64::encode(b"s3cr3t!"),
+        "anisetteMode": "watch_direct"
+    });
+    let direct_res = backend.cmd_apple_account_begin_sign_in(&mut offline_direct);
+    assert_eq!(direct_res["status"], "UNAVAILABLE");
+    assert_eq!(direct_res["accepted"], false);
+    assert_eq!(direct_res["errorCode"], "WATCH_NOT_CONNECTED");
+    assert!(offline_direct.get("appleIdB64").is_none());
+    assert!(offline_direct.get("passwordB64").is_none());
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&dir);
+}

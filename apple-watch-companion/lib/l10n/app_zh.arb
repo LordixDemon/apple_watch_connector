@@ -1383,5 +1383,115 @@
   "watchConnectivityStatusRevoked": "插件权限已撤销。",
   "watchConnectivityStatusRotated": "插件令牌已轮换。",
   "watchConnectivityStatusRejected": "请求被拒绝。",
-  "watchConnectivityStatusUnavailable": "WatchConnectivity 管理不可用。"
+  "watchConnectivityStatusUnavailable": "WatchConnectivity 管理不可用。",
+  "appleAccountTitle": "Apple 账户",
+  "appleAccountSignedInBadge": "已登录",
+  "appleAccountSignedOutBadge": "未登录",
+  "appleAccountActionRequiredBadge": "需要操作",
+  "appleAccountCompanionSection": "配套设备 APPLE 账户",
+  "appleAccountCompanionFooter": "凭据加密保存在本地保险库中，绝不会写入日志或应用偏好设置。",
+  "appleAccountStatusRow": "状态",
+  "appleAccountAuthTypeRow": "认证方式",
+  "appleAccountAnisetteModeLabel": "Anisette 来源",
+  "appleAccountAnisetteWatchHardware": "手表硬件",
+  "appleAccountAnisetteCompanionProxied": "配套服务器",
+  "appleAccountAnisetteUrlLabel": "Anisette 服务器 URL",
+  "appleAccountAnisetteUrlPlaceholder": "https://anisette.example.com",
+  "appleAccountAnisetteUrlInvalid": "请输入有效的 HTTPS URL（例如 https://anisette.example.com）。",
+  "appleAccountWatchRequiredForHardwareAnisette": "请连接 Apple Watch 以使用手表硬件 Anisette 登录，或切换到配套服务器。",
+  "appleAccountEmailLabel": "Apple 账户",
+  "appleAccountEmailPlaceholder": "name@example.com",
+  "appleAccountPasswordLabel": "密码",
+  "appleAccountPasswordPlaceholder": "必填",
+  "appleAccountSignInButton": "登录",
+  "appleAccountSigningIn": "正在登录…",
+  "appleAccountVerifyingTwoFactor": "正在验证双重认证验证码…",
+  "appleAccountTokenReadinessSection": "保险库令牌就绪状态",
+  "appleAccountTokenMediaPurchases": "媒体与购买项目 (PET)",
+  "appleAccountTokenICloud": "iCloud (PLT + idmsdata)",
+  "appleAccountTokenPassbook": "Apple Pay (Passbook)",
+  "appleAccountTokenReady": "就绪",
+  "appleAccountTokenMissing": "不可用",
+  "appleAccountSignOutButton": "退出登录",
+  "appleAccountSignOutDialogTitle": "退出登录 Apple 账户？",
+  "appleAccountSignOutDialogMessage": "这将清除此设备上保存的 Apple 账户令牌。",
+  "appleAccountSignOutAlsoRemoveFromWatch": "同时从 Apple Watch 移除已同步的账户",
+  "appleAccountTwoFactorTitle": "双重认证",
+  "appleAccountTwoFactorTrustedDeviceMessage": "请输入您受信任 Apple 设备上显示的 6 位验证码。",
+  "appleAccountTwoFactorSmsMessage": "请输入通过短信发送至 {phone} 的 6 位验证码。",
+  "@appleAccountTwoFactorSmsMessage": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountTwoFactorCodePlaceholder": "6 位验证码",
+  "appleAccountTwoFactorVerifyButton": "验证",
+  "appleAccountTwoFactorResendPush": "重新发送至受信任设备",
+  "appleAccountTwoFactorUseSms": "通过短信发送验证码",
+  "appleAccountTwoFactorSelectPhoneTitle": "选择受信任电话号码",
+  "appleAccountTwoFactorInvalidCode": "验证码不正确，请重试。",
+  "appleAccountTwoFactorCodeMustBeSixDigits": "请输入 6 位数字验证码。",
+  "appleAccountEnterTwoFactorCode": "输入验证码",
+  "appleAccountWatchSection": "APPLE WATCH 账户",
+  "appleAccountWatchConnectHint": "请连接 Apple Watch 以查看或同步手表上的账户。",
+  "appleAccountICloudRow": "iCloud",
+  "appleAccountMediaPurchasesRow": "媒体与购买项目",
+  "appleAccountWatchPresent": "已登录",
+  "appleAccountWatchNotSignedIn": "未登录",
+  "appleAccountWatchHardwareSection": "手表硬件就绪状态",
+  "appleAccountWatchAkDeviceRow": "手表身份 (AKDevice)",
+  "appleAccountWatchHardwareAnisetteRow": "硬件 Anisette",
+  "appleAccountRefreshWatchAccounts": "刷新手表账户",
+  "appleAccountSyncMediaButton": "同步媒体与购买项目",
+  "appleAccountSyncICloudButton": "同步 iCloud",
+  "appleAccountRemoveFromWatchButton": "从手表移除",
+  "appleAccountRemoveDialogTitle": "从 Apple Watch 移除账户？",
+  "appleAccountRemoveMediaAction": "移除媒体与购买项目",
+  "appleAccountRemoveICloudAction": "移除 iCloud",
+  "appleAccountRawPasswordDialogTitle": "需要一次性密码验证",
+  "appleAccountRawPasswordDialogMessage": "保险库中缺少无密码 iCloud 令牌（PLT + idmsdata）。请输入一次 Apple 账户密码以将 iCloud 同步至 Apple Watch，系统不会保存该密码。",
+  "appleAccountSyncAction": "同步",
+  "appleAccountPromptBanner": "Apple Watch 请求验证 {accountType}。",
+  "@appleAccountPromptBanner": {
+    "placeholders": {
+      "accountType": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountPromptRespondButton": "响应",
+  "appleAccountPromptDialogTitle": "响应手表账户提示",
+  "appleAccountPromptDialogMessage": "请输入 Apple Watch 请求的一次性凭据。系统不会保存该凭据。",
+  "appleAccountPromptCredentialPlaceholder": "密码或验证码",
+  "appleAccountPromptSubmitButton": "发送",
+  "appleAccountSyncStateSyncing": "正在将 Apple 账户同步至 Apple Watch…",
+  "appleAccountSyncStateSynced": "Apple 账户已同步至 Apple Watch。",
+  "appleAccountSyncStateFailed": "手表账户同步失败（{reason}）。",
+  "@appleAccountSyncStateFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountErrorBanner": "Apple 账户错误：{code}",
+  "@appleAccountErrorBanner": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandQueued": "请求已发送。",
+  "appleAccountCommandRejected": "请求被拒绝（{code}）。",
+  "@appleAccountCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandUnavailable": "Apple 账户服务不可用。"
 }

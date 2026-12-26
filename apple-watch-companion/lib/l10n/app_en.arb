@@ -3213,5 +3213,115 @@
   "watchConnectivityStatusRevoked": "Plugin access revoked.",
   "watchConnectivityStatusRotated": "Plugin token rotated.",
   "watchConnectivityStatusRejected": "Request was rejected.",
-  "watchConnectivityStatusUnavailable": "WatchConnectivity management is unavailable."
+  "watchConnectivityStatusUnavailable": "WatchConnectivity management is unavailable.",
+  "appleAccountTitle": "Apple Account",
+  "appleAccountSignedInBadge": "Signed In",
+  "appleAccountSignedOutBadge": "Not Signed In",
+  "appleAccountActionRequiredBadge": "Action Required",
+  "appleAccountCompanionSection": "COMPANION APPLE ACCOUNT",
+  "appleAccountCompanionFooter": "Credentials are sealed in the local encrypted vault and are never written to logs or app preferences.",
+  "appleAccountStatusRow": "Status",
+  "appleAccountAuthTypeRow": "Authentication",
+  "appleAccountAnisetteModeLabel": "Anisette Source",
+  "appleAccountAnisetteWatchHardware": "Watch Hardware",
+  "appleAccountAnisetteCompanionProxied": "Companion Server",
+  "appleAccountAnisetteUrlLabel": "Anisette Server URL",
+  "appleAccountAnisetteUrlPlaceholder": "https://anisette.example.com",
+  "appleAccountAnisetteUrlInvalid": "Enter a valid HTTPS URL (for example, https://anisette.example.com).",
+  "appleAccountWatchRequiredForHardwareAnisette": "Connect your Apple Watch to sign in with Watch Hardware Anisette, or switch to Companion Server.",
+  "appleAccountEmailLabel": "Apple Account",
+  "appleAccountEmailPlaceholder": "name@example.com",
+  "appleAccountPasswordLabel": "Password",
+  "appleAccountPasswordPlaceholder": "Required",
+  "appleAccountSignInButton": "Sign In",
+  "appleAccountSigningIn": "Signing In…",
+  "appleAccountVerifyingTwoFactor": "Verifying Two-Factor Code…",
+  "appleAccountTokenReadinessSection": "VAULT TOKEN READINESS",
+  "appleAccountTokenMediaPurchases": "Media & Purchases (PET)",
+  "appleAccountTokenICloud": "iCloud (PLT + idmsdata)",
+  "appleAccountTokenPassbook": "Apple Pay (Passbook)",
+  "appleAccountTokenReady": "Ready",
+  "appleAccountTokenMissing": "Unavailable",
+  "appleAccountSignOutButton": "Sign Out",
+  "appleAccountSignOutDialogTitle": "Sign Out of Apple Account?",
+  "appleAccountSignOutDialogMessage": "This clears stored Apple Account tokens from this device.",
+  "appleAccountSignOutAlsoRemoveFromWatch": "Also remove synced accounts from Apple Watch",
+  "appleAccountTwoFactorTitle": "Two-Factor Authentication",
+  "appleAccountTwoFactorTrustedDeviceMessage": "Enter the 6-digit verification code shown on your trusted Apple devices.",
+  "appleAccountTwoFactorSmsMessage": "Enter the 6-digit verification code sent by SMS to {phone}.",
+  "@appleAccountTwoFactorSmsMessage": {
+    "placeholders": {
+      "phone": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountTwoFactorCodePlaceholder": "6-digit code",
+  "appleAccountTwoFactorVerifyButton": "Verify",
+  "appleAccountTwoFactorResendPush": "Resend to Trusted Devices",
+  "appleAccountTwoFactorUseSms": "Send Code via SMS",
+  "appleAccountTwoFactorSelectPhoneTitle": "Choose a Trusted Phone Number",
+  "appleAccountTwoFactorInvalidCode": "Incorrect verification code. Try again.",
+  "appleAccountTwoFactorCodeMustBeSixDigits": "Enter a 6-digit numeric code.",
+  "appleAccountEnterTwoFactorCode": "Enter Verification Code",
+  "appleAccountWatchSection": "APPLE WATCH ACCOUNTS",
+  "appleAccountWatchConnectHint": "Connect your Apple Watch to inspect or sync accounts on the Watch.",
+  "appleAccountICloudRow": "iCloud",
+  "appleAccountMediaPurchasesRow": "Media & Purchases",
+  "appleAccountWatchPresent": "Signed In",
+  "appleAccountWatchNotSignedIn": "Not Signed In",
+  "appleAccountWatchHardwareSection": "WATCH HARDWARE READINESS",
+  "appleAccountWatchAkDeviceRow": "Watch Identity (AKDevice)",
+  "appleAccountWatchHardwareAnisetteRow": "Hardware Anisette",
+  "appleAccountRefreshWatchAccounts": "Refresh Watch Accounts",
+  "appleAccountSyncMediaButton": "Sync Media & Purchases",
+  "appleAccountSyncICloudButton": "Sync iCloud",
+  "appleAccountRemoveFromWatchButton": "Remove from Watch",
+  "appleAccountRemoveDialogTitle": "Remove Account from Apple Watch?",
+  "appleAccountRemoveMediaAction": "Remove Media & Purchases",
+  "appleAccountRemoveICloudAction": "Remove iCloud",
+  "appleAccountRawPasswordDialogTitle": "One-Time Password Required",
+  "appleAccountRawPasswordDialogMessage": "Passwordless iCloud tokens (PLT + idmsdata) are unavailable in the vault. Enter your Apple Account password once to sync iCloud to your Apple Watch. It is never saved.",
+  "appleAccountSyncAction": "Sync",
+  "appleAccountPromptBanner": "Apple Watch requested verification for {accountType}.",
+  "@appleAccountPromptBanner": {
+    "placeholders": {
+      "accountType": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountPromptRespondButton": "Respond",
+  "appleAccountPromptDialogTitle": "Respond to Watch Account Prompt",
+  "appleAccountPromptDialogMessage": "Enter the one-time credential requested by your Apple Watch. It is never saved.",
+  "appleAccountPromptCredentialPlaceholder": "Password or verification code",
+  "appleAccountPromptSubmitButton": "Send",
+  "appleAccountSyncStateSyncing": "Syncing Apple Account with Apple Watch…",
+  "appleAccountSyncStateSynced": "Apple Account synced with Apple Watch.",
+  "appleAccountSyncStateFailed": "Watch account sync failed ({reason}).",
+  "@appleAccountSyncStateFailed": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountErrorBanner": "Apple Account error: {code}",
+  "@appleAccountErrorBanner": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandQueued": "Request sent.",
+  "appleAccountCommandRejected": "Request rejected ({code}).",
+  "@appleAccountCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "appleAccountCommandUnavailable": "Apple Account service is unavailable."
 }

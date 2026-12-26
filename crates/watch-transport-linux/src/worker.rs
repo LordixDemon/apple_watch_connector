@@ -2,7 +2,7 @@
 use crate::{
     state::{
         ObserveSideEffects, State, WATCH_APP_PREFS_MAX_JSON_BYTES, WATCH_APPS_MAX_JSON_BYTES,
-        WATCH_STORAGE_MAX_JSON_BYTES,
+        WATCH_STORAGE_MAX_JSON_BYTES, is_private_secret_envelope,
     },
     watch_connectivity::WatchConnectivityService,
 };
@@ -10,13 +10,64 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Child,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_LINE: usize = 512 * 1024;
 // Up to 512 KiB of face JSON, 256 KiB of catalog JSON plus escaping and metadata.
 const MAX_FACE_LINE: usize = 2 * 1024 * 1024;
+const MAX_ACCOUNT_LINE: usize = 64 * 1024;
+const ACCOUNT_SOURCE_EPOCH_BIT: u64 = 1u64 << 63;
+
+/// Dedicated reader for the lightweight offline `account` CLI worker.
+/// Keyed by an independent `account_epoch`; enforces the stdout secret fence,
+/// parses `DESKTOP_APPLE_ACCOUNT_V1:` regardless of Watch `state.phase`, and
+/// NEVER mutates Watch `phase`, `error`, `ready`, or `journal` on EOF or error.
+pub(crate) fn read_account_events(
+    output: impl Read,
+    state: Arc<Mutex<State>>,
+    account_epoch: Arc<AtomicU64>,
+    expected_epoch: u64,
+) {
+    let mut reader = BufReader::new(output);
+    loop {
+        let mut bytes = Vec::new();
+        let line = match reader
+            .by_ref()
+            .take(MAX_ACCOUNT_LINE as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+        {
+            Ok(0) => return,
+            Ok(_) if bytes.len() > MAX_ACCOUNT_LINE => return,
+            Ok(_) if bytes.last() != Some(&b'\n') => return,
+            Ok(_) => match std::str::from_utf8(&bytes) {
+                Ok(s) => s.trim_end(),
+                Err(_) => return,
+            },
+            Err(_) => return,
+        };
+        if is_private_secret_envelope(line) {
+            bytes.fill(0);
+            zeroize::Zeroize::zeroize(&mut bytes);
+            return;
+        }
+        if account_epoch.load(Ordering::Acquire) != expected_epoch {
+            return;
+        }
+        let Ok(mut guard) = state.lock() else {
+            return;
+        };
+        if account_epoch.load(Ordering::Acquire) != expected_epoch {
+            return;
+        }
+        let source_epoch = ACCOUNT_SOURCE_EPOCH_BIT | (expected_epoch & !ACCOUNT_SOURCE_EPOCH_BIT);
+        let _ = guard.observe_apple_account_line(line, source_epoch);
+    }
+}
 
 pub(crate) fn read_events(
     output: impl Read,
@@ -825,5 +876,110 @@ mod tests {
             .unwrap();
         assert!(!finish_child(&mut child, Duration::from_millis(10)).unwrap());
         assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn read_account_events_accepts_regardless_of_watch_phase_and_eof_never_fails_watch() {
+        for phase in ["IDLE", "FAILED", "DISCONNECTING", "OPERATIONAL"] {
+            let state = Arc::new(Mutex::new(State {
+                epoch: 2,
+                phase: phase.into(),
+                ready: phase == "OPERATIONAL",
+                error: (phase == "FAILED").then(|| "earlier watch error".into()),
+                ..State::default()
+            }));
+            let account_epoch = Arc::new(AtomicU64::new(7));
+            let payload = serde_json::json!({
+                "version": 1,
+                "revision": 3,
+                "updatedAtMs": 1_766_800_000_000i64,
+                "phase": "SIGNED_IN",
+                "signedIn": true,
+                "authType": "hsa2",
+                "anisetteMode": "companion_proxied",
+                "companionAnisetteConfigured": true,
+                "hasPet": true,
+                "hasPlt": true,
+                "hasIdmsData": true,
+                "hasPassbookAuth": false,
+                "serviceTokenNames": ["com.apple.gs.idms.pet", "com.apple.gs.idms.plt"],
+                "trustedDeviceChallengeSent": false,
+                "trustedPhones": []
+            });
+            let line = format!("DESKTOP_APPLE_ACCOUNT_V1:{payload}\n");
+            read_account_events(
+                Cursor::new(line.into_bytes()),
+                Arc::clone(&state),
+                Arc::clone(&account_epoch),
+                7,
+            );
+            let st = state.lock().unwrap();
+            assert_eq!(st.phase, phase, "account EOF must not mutate Watch phase");
+            assert_eq!(st.ready, phase == "OPERATIONAL");
+            assert_eq!(
+                st.error.as_deref(),
+                (phase == "FAILED").then_some("earlier watch error")
+            );
+            assert!(st.journal.is_empty());
+            assert_eq!(st.apple_account_revision, Some(3));
+            assert_eq!(st.apple_account_updated_at, Some(1_766_800_000_000));
+            assert_eq!(st.apple_account_phase.as_deref(), Some("SIGNED_IN"));
+            assert!(st.apple_account_signed_in);
+        }
+    }
+
+    #[test]
+    fn read_account_events_enforces_secret_fence_and_stale_epoch_without_failing_watch() {
+        let state = Arc::new(Mutex::new(State {
+            epoch: 3,
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            ..State::default()
+        }));
+        let account_epoch = Arc::new(AtomicU64::new(10));
+
+        // Secret fence line stops reader cleanly without failing Watch or journaling.
+        for secret in [
+            "DESKTOP_APPLE_ACCOUNT_SEND_V1:QVdBMQ==\n",
+            "BRIDGE_WATCH_ANISETTE_MATERIAL_V1:secret\n",
+            "BRIDGE_WATCH_ACCOUNT_SYNC_SEND_V1:secret\n",
+        ] {
+            read_account_events(
+                Cursor::new(secret.as_bytes()),
+                Arc::clone(&state),
+                Arc::clone(&account_epoch),
+                10,
+            );
+            let st = state.lock().unwrap();
+            assert_eq!(st.phase, "OPERATIONAL");
+            assert!(st.ready);
+            assert!(st.error.is_none());
+            assert!(st.journal.is_empty());
+            assert!(st.apple_account.is_none());
+        }
+
+        // Stale account_epoch cannot update state.
+        let payload = serde_json::json!({
+            "version": 1,
+            "revision": 1,
+            "updatedAtMs": 1_766_800_000_000i64,
+            "phase": "SIGNED_IN",
+            "signedIn": true,
+            "companionAnisetteConfigured": false,
+            "hasPet": false,
+            "hasPlt": false,
+            "hasIdmsData": false,
+            "hasPassbookAuth": false,
+            "serviceTokenNames": [],
+            "trustedDeviceChallengeSent": false,
+            "trustedPhones": []
+        });
+        read_account_events(
+            Cursor::new(format!("DESKTOP_APPLE_ACCOUNT_V1:{payload}\n").into_bytes()),
+            Arc::clone(&state),
+            Arc::clone(&account_epoch),
+            9,
+        );
+        assert!(state.lock().unwrap().apple_account.is_none());
     }
 }

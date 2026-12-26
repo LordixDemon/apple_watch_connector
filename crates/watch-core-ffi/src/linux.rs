@@ -180,6 +180,22 @@ mod tests {
             "{\"method\":\"approveWatchConnectivityPlugin\",\"pluginName\":\"Demo\",\"watchAppBundleId\":\"com.example.App\"}",
             "{\"method\":\"revokeWatchConnectivityPlugin\",\"bindingId\":\"11111111-1111-4111-8111-111111111111\"}",
             "{\"method\":\"rotateWatchConnectivityToken\",\"bindingId\":\"11111111-1111-4111-8111-111111111111\"}",
+            "{\"method\":\"getAppleAccountState\"}",
+            "{\"method\":\"getWatchAccounts\"}",
+            "{\"method\":\"getWatchAccountSync\"}",
+            "{\"method\":\"refreshWatchAccounts\"}",
+            "{\"method\":\"refreshWatchAnisette\"}",
+            "{\"method\":\"appleAccountBeginSignIn\"}",
+            "{\"method\":\"appleAccountTriggerTwoFactor\"}",
+            "{\"method\":\"appleAccountSubmitTwoFactorCode\"}",
+            "{\"method\":\"appleAccountRequestSmsCode\"}",
+            "{\"method\":\"appleAccountSubmitSmsCode\"}",
+            "{\"method\":\"appleAccountCancelSignIn\"}",
+            "{\"method\":\"appleAccountSignOut\"}",
+            "{\"method\":\"syncWatchAppleAccount\"}",
+            "{\"method\":\"deleteWatchAppleAccount\"}",
+            "{\"method\":\"respondWatchAccountPrompt\"}",
+            "{\"method\":\"cancelWatchAccountPrompt\"}",
         ] {
             assert_eq!(control::dispatch(line)["status"], "UNSUPPORTED_OPERATION");
         }

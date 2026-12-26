@@ -158,6 +158,7 @@ final class ModernIdsSessionRunner {
         observedAppSyncTopic = null;
         observedWatchUdid = null;
         watchStorageSession = null;
+        appServices.onWatchAccountSessionReset("SESSION_RESET");
         if (watchAccountSession != null) {
             watchAccountSession.destroy();
             watchAccountSession = null;
@@ -296,6 +297,7 @@ final class ModernIdsSessionRunner {
         observedAppSyncTopic = null;
         observedWatchUdid = null;
         watchStorageSession = null;
+        appServices.onWatchAccountSessionReset("SESSION_RESET");
         if (watchAccountSession != null) {
             watchAccountSession.destroy();
             watchAccountSession = null;
@@ -1718,6 +1720,7 @@ final class ModernIdsSessionRunner {
                 || !pair.equals(watchAccountSession.pairId())
                 || !epoch.equals(watchAccountSession.epoch())) {
             if (watchAccountSession != null) {
+                appServices.onWatchAccountSessionReset("SESSION_RESET");
                 watchAccountSession.destroy();
             }
             watchAccountSession = new WatchAccountSession(pair, epoch);
