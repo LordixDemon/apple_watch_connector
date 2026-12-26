@@ -1,6 +1,8 @@
 package dev.applewatchandroid.bridge;
 
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -60,6 +62,7 @@ final class WatchAccountSession implements AutoCloseable {
     private long revision;
     private long observedAtMs;
     private final List<WatchAccountsInfoCodec.AccountRecord> accounts = new ArrayList<>();
+    private boolean accountsObserved;
     private WatchAccountsInfoCodec.WatchAkDevice watchDevice;
     private long watchDeviceObservedAtMs;
     private WatchAnisetteCodec.AnisetteData anisetteData;
@@ -191,6 +194,7 @@ final class WatchAccountSession implements AutoCloseable {
 
         wipeStoredAccounts();
         accounts.addAll(copiedAccounts);
+        accountsObserved = true;
         if (watchDevice != null) {
             watchDevice.destroy();
         }
@@ -332,6 +336,73 @@ final class WatchAccountSession implements AutoCloseable {
         return new PollOutcome(changed, timedOutAccounts, timedOutAnisette);
     }
 
+    synchronized boolean hasObservedAccounts() {
+        return !destroyed && accountsObserved;
+    }
+
+    synchronized List<WatchAccountsInfoCodec.AccountRecord> copyAccountsByType(String accountType) {
+        if (destroyed || accountType == null || accountType.isEmpty()) {
+            return List.of();
+        }
+        List<WatchAccountsInfoCodec.AccountRecord> matched = new ArrayList<>();
+        try {
+            for (WatchAccountsInfoCodec.AccountRecord record : accounts) {
+                if (accountType.equals(record.type())) {
+                    matched.add(record.copy());
+                }
+            }
+            return matched;
+        } catch (RuntimeException failure) {
+            for (WatchAccountsInfoCodec.AccountRecord record : matched) {
+                record.destroy();
+            }
+            throw failure;
+        }
+    }
+
+    synchronized boolean hasIdentifier(byte[] identifierUtf8) {
+        if (destroyed || identifierUtf8 == null || identifierUtf8.length == 0) {
+            return false;
+        }
+        byte[] targetUpper = asciiUpperCopy(identifierUtf8);
+        try {
+            for (WatchAccountsInfoCodec.AccountRecord record : accounts) {
+                byte[] existingId = record.identifierUtf8();
+                if (existingId == null) {
+                    continue;
+                }
+                byte[] existingUpper = null;
+                try {
+                    existingUpper = asciiUpperCopy(existingId);
+                    if (MessageDigest.isEqual(targetUpper, existingUpper)) {
+                        return true;
+                    }
+                } finally {
+                    Arrays.fill(existingId, (byte) 0);
+                    if (existingUpper != null) {
+                        Arrays.fill(existingUpper, (byte) 0);
+                    }
+                }
+            }
+            return false;
+        } finally {
+            Arrays.fill(targetUpper, (byte) 0);
+        }
+    }
+
+    private static byte[] asciiUpperCopy(byte[] src) {
+        byte[] out = new byte[src.length];
+        for (int i = 0; i < src.length; i++) {
+            int b = src[i] & 0xff;
+            if (b >= 'a' && b <= 'z') {
+                out[i] = (byte) (b - ('a' - 'A'));
+            } else {
+                out[i] = (byte) b;
+            }
+        }
+        return out;
+    }
+
     synchronized WatchAccountsInfoCodec.WatchAkDevice copyWatchAkDevice() {
         if (destroyed || watchDevice == null || watchDevice.isDestroyed()) {
             return null;
@@ -370,6 +441,7 @@ final class WatchAccountSession implements AutoCloseable {
 
     synchronized void destroy() {
         destroyed = true;
+        accountsObserved = false;
         wipeStoredAccounts();
         if (watchDevice != null) {
             watchDevice.destroy();

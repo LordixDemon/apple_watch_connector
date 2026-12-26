@@ -1816,7 +1816,15 @@ final class HalTransportSession {
     void clearPriorityOutboundAppMessages() {
         OutboundAppMessage queued;
         while ((queued = priorityOutboundAppMessages.poll()) != null) {
-            wipe(queued.payload);
+            queued.destroy();
+        }
+    }
+
+    void clearAccountSyncOutboundMessages() {
+        for (OutboundAppMessage msg : outboundAppMessages) {
+            if (msg.accountSync != null && outboundAppMessages.remove(msg)) {
+                msg.destroy();
+            }
         }
     }
 
@@ -1839,7 +1847,7 @@ final class HalTransportSession {
         OutboundAppMessage queuedApplication;
         clearPriorityOutboundAppMessages();
         while ((queuedApplication = outboundAppMessages.poll()) != null) {
-            wipe(queuedApplication.payload);
+            queuedApplication.destroy();
         }
         wipe(localIdsPublicBundle);
         localIdsPublicBundle = null;

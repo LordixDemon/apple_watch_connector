@@ -726,6 +726,12 @@ final class HalHciTransportAdapter implements HciTransport {
                                     messageUuid,
                                     preparedPing);
                         }
+                        if (msg.accountSync != null) {
+                            ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
+                                    msg.accountSync.requestId(),
+                                    msg.accountSync.epoch(),
+                                    BridgeCommandCodec.Stage.REJECTED));
+                        }
                         if (msg.request != null) {
                             ProtocolHost.OPERATIONAL_REQUESTS.failed(msg.request);
                         }
@@ -735,6 +741,12 @@ final class HalHciTransportAdapter implements HciTransport {
                         if (msg.health != null) {
                             ProtocolHost.publishHealthSendStatus(msg.health, BridgeCommandCodec.Stage.FAILED);
                         }
+                        if (msg.accountSync != null) {
+                            ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
+                                    msg.accountSync.requestId(),
+                                    msg.accountSync.epoch(),
+                                    BridgeCommandCodec.Stage.REJECTED));
+                        }
                         if (msg.request != null) {
                             ProtocolHost.OPERATIONAL_REQUESTS.failed(msg.request);
                         }
@@ -743,7 +755,7 @@ final class HalHciTransportAdapter implements HciTransport {
                     } finally {
                         HalTransportSession.wipe(preparedUpdate);
                         HalTransportSession.wipe(preparedPing);
-                        HalTransportSession.wipe(msg.payload);
+                        msg.destroy();
                     }
                 }
                 return null;

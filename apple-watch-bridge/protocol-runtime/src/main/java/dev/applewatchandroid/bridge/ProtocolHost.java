@@ -129,6 +129,7 @@ class ProtocolHost {
         final boolean dataFrame;
         final BridgeCommandCodec.Request request;
         final HealthOutboundIpcCodec.Header health;
+        final WatchAccountSyncIpcCodec.Request accountSync;
 
         OutboundAppMessage(String topic, int protobufType, byte[] payload) {
             this(topic, protobufType, payload, false);
@@ -143,12 +144,27 @@ class ProtocolHost {
         }
         OutboundAppMessage(String topic,int protobufType,byte[] payload,boolean dataFrame,
                 BridgeCommandCodec.Request request,HealthOutboundIpcCodec.Header health) {
+            this(topic, protobufType, payload, dataFrame, request, health, null);
+        }
+        OutboundAppMessage(String topic, int protobufType, byte[] payload, boolean dataFrame,
+                BridgeCommandCodec.Request request, HealthOutboundIpcCodec.Header health,
+                WatchAccountSyncIpcCodec.Request accountSync) {
             this.topic = topic;
             this.protobufType = protobufType;
             this.payload = payload == null ? null : payload.clone();
             this.dataFrame = dataFrame;
             this.request = request;
             this.health = health;
+            this.accountSync = accountSync;
+        }
+
+        void destroy() {
+            if (payload != null) {
+                Arrays.fill(payload, (byte) 0);
+            }
+            if (accountSync != null) {
+                accountSync.close();
+            }
         }
     }
 
@@ -431,7 +447,13 @@ class ProtocolHost {
             }
         }
         if (queue.offer(message)) return true;
-        if (message.payload != null) Arrays.fill(message.payload, (byte) 0);
+        if (message.accountSync != null) {
+            publishCommandStatus(new BridgeCommandCodec.Status(
+                    message.accountSync.requestId(),
+                    message.accountSync.epoch(),
+                    BridgeCommandCodec.Stage.REJECTED));
+        }
+        message.destroy();
         log("COMMAND INPUT REJECTED: bounded outbound queue is full; values logged=false.");
         return false;
     }

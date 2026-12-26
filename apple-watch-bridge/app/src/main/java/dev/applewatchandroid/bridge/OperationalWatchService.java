@@ -433,6 +433,219 @@ public final class OperationalWatchService extends Service implements Operationa
                 filesDir.toPath(), java.util.UUID.fromString(pairId));
         return sendWatchConnectivityCommand(WatchConnectivityCodec.formatSetAllowlistCommand(allowlist));
     }
+
+    /**
+     * Sends a private {@link WatchAccountSyncIpcCodec.Request} to the HAL stdin pipe without
+     * allocating a Base64 {@link String} or logging any credential/PII bytes. Callers MUST
+     * invoke this off the Android main thread. Ownership of {@code request} is transferred and
+     * unconditionally closed in {@code finally}.
+     */
+    static boolean sendWatchAccountSync(WatchAccountSyncIpcCodec.Request request) {
+        if (request == null) {
+            return false;
+        }
+        OperationalWatchService service = active;
+        if (service == null) {
+            request.close();
+            return false;
+        }
+        return service.sendWatchAccountSyncRequest(request);
+    }
+
+    /**
+     * Loads the signed-in Apple Account vault off the main thread and enqueues an
+     * {@code iTunesStore} or {@code AppleAccount} push to the Watch.
+     */
+    static boolean pushSignedInAccountToWatch(
+            String accountType,
+            byte[] optionalRawPasswordUtf8,
+            byte[] optionalStorefrontUtf8,
+            boolean skipInventoryCheck,
+            java.util.UUID requestId) {
+        OperationalWatchService service = active;
+        return service != null && service.pushSignedInAccountToWatchInternal(
+                accountType, optionalRawPasswordUtf8, optionalStorefrontUtf8, skipInventoryCheck, requestId);
+    }
+
+    /**
+     * Loads the signed-in Apple Account vault off the main thread and enqueues an account
+     * deletion command to the Watch.
+     */
+    static boolean deleteSignedInAccountFromWatch(
+            String accountType,
+            byte[] optionalTargetIdentifierUtf8,
+            java.util.UUID requestId) {
+        OperationalWatchService service = active;
+        return service != null && service.deleteSignedInAccountFromWatchInternal(
+                accountType, optionalTargetIdentifierUtf8, requestId);
+    }
+
+    /**
+     * Replies to a pending Watch-initiated {@code prompt} with the user-supplied credential.
+     * Callers MUST invoke this off the Android main thread.
+     */
+    static boolean respondWatchAccountPrompt(
+            java.util.UUID promptIdn,
+            byte[] credentialUtf8,
+            java.util.UUID requestId) {
+        OperationalWatchService service = active;
+        return service != null && service.respondWatchAccountPromptInternal(
+                promptIdn, credentialUtf8, requestId);
+    }
+
+    /**
+     * Cancels a pending Watch-initiated {@code prompt}. Callers MUST invoke this off the
+     * Android main thread.
+     */
+    static boolean cancelWatchAccountPrompt(
+            java.util.UUID promptIdn,
+            java.util.UUID requestId) {
+        OperationalWatchService service = active;
+        return service != null && service.cancelWatchAccountPromptInternal(promptIdn, requestId);
+    }
+
+    boolean sendWatchAccountSyncRequest(WatchAccountSyncIpcCodec.Request request) {
+        if (request == null) {
+            return false;
+        }
+        byte[] frame = null;
+        byte[] encoded = null;
+        try (request) {
+            if (!connected || stopping) {
+                return false;
+            }
+            BufferedWriter input = rootInput;
+            if (input == null) {
+                return false;
+            }
+            frame = request.encode();
+            encoded = Base64.encode(frame, Base64.NO_WRAP);
+            synchronized (input) {
+                if (!connected || stopping || rootInput != input
+                        || !request.epoch().equals(transportEpoch)
+                        || sessionPairing == null
+                        || !request.pair().toString().equals(sessionPairing)) {
+                    return false;
+                }
+                input.write(WatchAccountSyncIpcCodec.SEND_PREFIX);
+                for (byte b : encoded) {
+                    input.write(b & 0xff);
+                }
+                input.write('\n');
+                input.flush();
+            }
+            return true;
+        } catch (IOException | RuntimeException error) {
+            log("OPERATIONAL Watch account sync write failed; values logged=false.");
+            return false;
+        } finally {
+            wipe(encoded);
+            wipe(frame);
+        }
+    }
+
+    private boolean pushSignedInAccountToWatchInternal(
+            String accountType,
+            byte[] optionalRawPasswordUtf8,
+            byte[] optionalStorefrontUtf8,
+            boolean skipInventoryCheck,
+            java.util.UUID requestId) {
+        java.util.UUID epoch = transportEpoch;
+        String pairText = sessionPairing;
+        if (!connected || stopping || epoch == null || pairText == null || requestId == null) {
+            return false;
+        }
+        try (AppleAccountVaultCodec.VaultRecord vault = new AppleAccountVaultStore(this).load()) {
+            if (vault == null) {
+                return false;
+            }
+            java.util.UUID pair = java.util.UUID.fromString(pairText);
+            long deadlineMs = BridgeClock.elapsedRealtime() + WatchAccountSyncSession.SYNC_TIMEOUT_MS;
+            WatchAccountSyncIpcCodec.Request request;
+            if (WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE.equals(accountType)) {
+                request = WatchAccountSyncIpcCodec.fromVaultForITunesStore(
+                        pair, epoch, requestId, deadlineMs, vault,
+                        optionalRawPasswordUtf8, optionalStorefrontUtf8, skipInventoryCheck);
+            } else if (WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT.equals(accountType)) {
+                request = WatchAccountSyncIpcCodec.fromVaultForAppleAccount(
+                        pair, epoch, requestId, deadlineMs, vault,
+                        optionalRawPasswordUtf8, skipInventoryCheck);
+            } else {
+                return false;
+            }
+            return sendWatchAccountSyncRequest(request);
+        } catch (java.security.GeneralSecurityException | IOException | RuntimeException error) {
+            log("OPERATIONAL Watch account sync vault push failed; values logged=false.");
+            return false;
+        }
+    }
+
+    private boolean deleteSignedInAccountFromWatchInternal(
+            String accountType,
+            byte[] optionalTargetIdentifierUtf8,
+            java.util.UUID requestId) {
+        java.util.UUID epoch = transportEpoch;
+        String pairText = sessionPairing;
+        if (!connected || stopping || epoch == null || pairText == null || requestId == null) {
+            return false;
+        }
+        try (AppleAccountVaultCodec.VaultRecord vault = new AppleAccountVaultStore(this).load()) {
+            if (vault == null) {
+                return false;
+            }
+            java.util.UUID pair = java.util.UUID.fromString(pairText);
+            long deadlineMs = BridgeClock.elapsedRealtime() + WatchAccountSyncSession.SYNC_TIMEOUT_MS;
+            WatchAccountSyncIpcCodec.Request request = WatchAccountSyncIpcCodec.fromVaultForDelete(
+                    pair, epoch, requestId, deadlineMs, vault, accountType, optionalTargetIdentifierUtf8);
+            return sendWatchAccountSyncRequest(request);
+        } catch (java.security.GeneralSecurityException | IOException | RuntimeException error) {
+            log("OPERATIONAL Watch account sync vault delete failed; values logged=false.");
+            return false;
+        }
+    }
+
+    private boolean respondWatchAccountPromptInternal(
+            java.util.UUID promptIdn,
+            byte[] credentialUtf8,
+            java.util.UUID requestId) {
+        java.util.UUID epoch = transportEpoch;
+        String pairText = sessionPairing;
+        if (!connected || stopping || epoch == null || pairText == null
+                || promptIdn == null || requestId == null) {
+            return false;
+        }
+        try {
+            java.util.UUID pair = java.util.UUID.fromString(pairText);
+            long deadlineMs = BridgeClock.elapsedRealtime() + WatchAccountSyncSession.SYNC_TIMEOUT_MS;
+            WatchAccountSyncIpcCodec.Request request = WatchAccountSyncIpcCodec.forPromptResponse(
+                    pair, epoch, requestId, deadlineMs, promptIdn, credentialUtf8);
+            return sendWatchAccountSyncRequest(request);
+        } catch (RuntimeException error) {
+            log("OPERATIONAL Watch account sync prompt response failed; values logged=false.");
+            return false;
+        }
+    }
+
+    private boolean cancelWatchAccountPromptInternal(
+            java.util.UUID promptIdn,
+            java.util.UUID requestId) {
+        java.util.UUID epoch = transportEpoch;
+        String pairText = sessionPairing;
+        if (!connected || stopping || epoch == null || pairText == null
+                || promptIdn == null || requestId == null) {
+            return false;
+        }
+        try {
+            java.util.UUID pair = java.util.UUID.fromString(pairText);
+            long deadlineMs = BridgeClock.elapsedRealtime() + WatchAccountSyncSession.SYNC_TIMEOUT_MS;
+            WatchAccountSyncIpcCodec.Request request = WatchAccountSyncIpcCodec.forPromptCancel(
+                    pair, epoch, requestId, deadlineMs, promptIdn);
+            return sendWatchAccountSyncRequest(request);
+        } catch (RuntimeException error) {
+            log("OPERATIONAL Watch account sync prompt cancel failed; values logged=false.");
+            return false;
+        }
+    }
     static OperationalHealthController.PullOutcome pullHealth() {
         OperationalWatchService service = active;
         return service != null && service.health != null
@@ -1049,6 +1262,25 @@ public final class OperationalWatchService extends Service implements Operationa
                         + "; values logged=false.");
             } catch (IllegalArgumentException invalid) {
                 log("OPERATIONAL Watch accounts IPC rejected; values logged=false.");
+            }
+            return true;
+        }
+        if (line.startsWith(WatchAccountSyncCodec.BRIDGE_PREFIX)) {
+            try {
+                WatchAccountSyncCodec.SyncSnapshot snapshot = decodeReadyWatchAppSuiteLine(
+                        line.substring(WatchAccountSyncCodec.BRIDGE_PREFIX.length()),
+                        ready, pairing, "Watch account sync",
+                        WatchAccountSyncCodec::decodeJson,
+                        WatchAccountSyncCodec.SyncSnapshot::pair,
+                        WatchAccountSyncCodec.SyncSnapshot::epoch);
+                BridgeIpcDispatcher.getInstance().observeWatchAccountSync(snapshot);
+                log("OPERATIONAL Watch account sync: rev=" + snapshot.revision()
+                        + " state=" + snapshot.state()
+                        + (snapshot.lastOperation() != null ? " op=" + snapshot.lastOperation() : "")
+                        + (snapshot.lastErrorReason() != null ? " error=" + snapshot.lastErrorReason() : "")
+                        + "; values logged=false.");
+            } catch (IllegalArgumentException invalid) {
+                log("OPERATIONAL Watch account sync IPC rejected; values logged=false.");
             }
             return true;
         }

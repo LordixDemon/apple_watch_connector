@@ -214,6 +214,11 @@ final class ModernIdsAppServiceBridge {
                     watchAccount.handleAnisetteCommand(msg, remoteCid);
                     continue;
                 }
+                if (msg.accountSync != null
+                        && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(msg.topic)) {
+                    watchAccount.handleAccountsSyncCommand(msg, remoteCid);
+                    continue;
+                }
                 if (msg.request != null
                         && IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(msg.topic)
                         && WatchAppPreferencesCodec.isCommand(msg.request.command())) {
@@ -420,7 +425,9 @@ final class ModernIdsAppServiceBridge {
                 HalTransportSession.wipe(preparedPigments);
                 HalTransportSession.wipe(preparedMonogram);
                 HalTransportSession.wipe(preparedUpdate);
-                if(!retained)HalTransportSession.wipe(msg.payload);
+                if (!retained) {
+                    msg.destroy();
+                }
             }
         }
     }
@@ -1314,11 +1321,23 @@ final class ModernIdsAppServiceBridge {
         watchAccount.handleAnisetteDictionaryEvent(event);
     }
 
+    void handleAccountsSyncDataEvent(IdsModernSessionCoordinator.SessionEvent event, int remoteCid) {
+        watchAccount.handleAccountsSyncDataEvent(event, remoteCid);
+    }
+
     void pollWatchAccount() {
         watchAccount.pollWatchAccount();
     }
 
+    void pollWatchAccount(int remoteCid) {
+        watchAccount.pollWatchAccount(remoteCid);
+    }
+
     void pollWatchAccount(long nowElapsed, long nowWall) {
         watchAccount.pollWatchAccount(nowElapsed, nowWall);
+    }
+
+    void pollWatchAccount(long nowElapsed, long nowWall, int remoteCid) {
+        watchAccount.pollWatchAccount(nowElapsed, nowWall, remoteCid);
     }
 }

@@ -135,6 +135,39 @@ final class HalCommandReader {
                         finally { if(frame!=null)Arrays.fill(frame,(byte)0);if(payload!=null)Arrays.fill(payload,(byte)0); }
                         continue;
                     }
+                    if (line.startsWith(WatchAccountSyncIpcCodec.SEND_PREFIX)) {
+                        byte[] frame = null;
+                        WatchAccountSyncIpcCodec.Request accountSync = null;
+                        try {
+                            String encoded = line.substring(WatchAccountSyncIpcCodec.SEND_PREFIX.length());
+                            if (encoded.isEmpty()
+                                    || encoded.length() > ((WatchAccountSyncIpcCodec.MAX_FRAME + 2) / 3) * 4) {
+                                throw new IllegalArgumentException();
+                            }
+                            frame = BridgeBase64.decode(encoded, BridgeBase64.NO_WRAP);
+                            accountSync = WatchAccountSyncIpcCodec.decode(frame);
+                            OutboundAppMessage outgoing = new OutboundAppMessage(
+                                    IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE,
+                                    0,
+                                    null,
+                                    true,
+                                    null,
+                                    null,
+                                    accountSync);
+                            accountSync = null;
+                            offerOutbound(outboundAppMessages, outgoing);
+                        } catch (IllegalArgumentException invalid) {
+                            log("WATCH ACCOUNT SYNC rejected: invalid private envelope; values logged=false.");
+                        } finally {
+                            if (accountSync != null) {
+                                accountSync.close();
+                            }
+                            if (frame != null) {
+                                Arrays.fill(frame, (byte) 0);
+                            }
+                        }
+                        continue;
+                    }
                     if (line.startsWith(FindMyPhoneIpcCodec.RESULT_PREFIX)) {
                         byte[] frame = null;
                         try {

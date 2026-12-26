@@ -3,10 +3,13 @@ package dev.applewatchandroid.bridge;
 import java.math.BigInteger;
 import java.net.URI;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,9 +31,12 @@ final class KeyedArchiverCodec {
 
     static final Set<String> DICTIONARY_CLASSES = Set.of("NSDictionary", "NSMutableDictionary");
     static final Set<String> ARRAY_CLASSES = Set.of("NSArray", "NSMutableArray");
+    static final Set<String> SET_CLASSES = Set.of("NSSet", "NSMutableSet");
+    static final Set<String> NSNULL_CLASSES = Set.of("NSNull");
     static final Set<String> NSSTRING_CLASSES = Set.of("NSString", "NSMutableString");
     static final Set<String> NSDATA_CLASSES = Set.of("NSData", "NSMutableData");
     static final Set<String> NSERROR_CLASSES = Set.of("NSError", "NSURLError");
+    private static final int MAX_ERROR_DOMAIN_LEN = 128;
 
     static final int MAX_ARCHIVE_BYTES = 1024 * 1024;
     static final int MAX_BODY_BYTES = 768 * 1024;
@@ -60,7 +66,7 @@ final class KeyedArchiverCodec {
         }
 
         void wipeByteArrays() {
-            IdsMessageProtectionIdentity.wipeValues(objects);
+            BoundedXmlPlistParser.wipeDecodedGraph(objects);
         }
     }
 
@@ -111,35 +117,53 @@ final class KeyedArchiverCodec {
         }
     }
 
-    static final class Builder {
+    static final class Builder implements AutoCloseable {
         private final List<Object> objects = new ArrayList<>();
         private final Map<String, AppleBinaryPropertyList.Uid> classCache = new HashMap<>();
+        private AppleBinaryPropertyList.Uid nsNullUid;
+        private boolean wiped;
 
         Builder() {
             objects.add("$null");
         }
 
+        private void requireOpen() {
+            if (wiped) {
+                throw new IllegalStateException("KeyedArchiverCodec.Builder is closed");
+            }
+        }
+
         AppleBinaryPropertyList.Uid nullUid() {
+            requireOpen();
             return new AppleBinaryPropertyList.Uid(0);
         }
 
         AppleBinaryPropertyList.Uid reserve() {
+            requireOpen();
             int index = objects.size();
             objects.add(null);
             return new AppleBinaryPropertyList.Uid(index);
         }
 
         void set(AppleBinaryPropertyList.Uid uid, Object value) {
+            requireOpen();
             objects.set(uid.value(), value);
         }
 
         AppleBinaryPropertyList.Uid add(Object value) {
+            requireOpen();
             int index = objects.size();
             objects.add(value);
             return new AppleBinaryPropertyList.Uid(index);
         }
 
+        AppleBinaryPropertyList.Uid addSecretUtf8(byte[] utf8) {
+            requireOpen();
+            return add(new AppleBinaryPropertyList.WipeableUtf8String(utf8));
+        }
+
         AppleBinaryPropertyList.Uid addClass(String className, List<String> classes) {
+            requireOpen();
             String key = className + ":" + classes;
             AppleBinaryPropertyList.Uid cached = classCache.get(key);
             if (cached != null) {
@@ -154,6 +178,7 @@ final class KeyedArchiverCodec {
         }
 
         AppleBinaryPropertyList.Uid addUrl(URI uri) {
+            requireOpen();
             AppleBinaryPropertyList.Uid uid = reserve();
             AppleBinaryPropertyList.Uid relativeUid = add(uri.toASCIIString());
             AppleBinaryPropertyList.Uid classUid = addClass("NSURL", List.of("NSURL", "NSObject"));
@@ -166,6 +191,7 @@ final class KeyedArchiverCodec {
         }
 
         AppleBinaryPropertyList.Uid addUuid(UUID uuid) {
+            requireOpen();
             AppleBinaryPropertyList.Uid uid = reserve();
             byte[] raw = new byte[16];
             ByteBuffer.wrap(raw).putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits());
@@ -178,6 +204,7 @@ final class KeyedArchiverCodec {
         }
 
         AppleBinaryPropertyList.Uid addStringDictionary(Map<String, String> source, boolean mutable) {
+            requireOpen();
             List<Map.Entry<String, String>> entries = sortedEntries(source);
             AppleBinaryPropertyList.Uid uid = reserve();
             List<Object> keyRefs = new ArrayList<>(entries.size());
@@ -200,6 +227,7 @@ final class KeyedArchiverCodec {
         }
 
         AppleBinaryPropertyList.Uid addObjectDictionary(Map<String, Object> source, boolean mutable) {
+            requireOpen();
             List<Map.Entry<String, Object>> entries = sortedEntries(source);
             AppleBinaryPropertyList.Uid uid = reserve();
             List<Object> keyRefs = new ArrayList<>(entries.size());
@@ -228,7 +256,92 @@ final class KeyedArchiverCodec {
             return uid;
         }
 
+        AppleBinaryPropertyList.Uid addSet(List<Object> elements, boolean mutable) {
+            requireOpen();
+            Objects.requireNonNull(elements, "NSSet elements absent");
+            AppleBinaryPropertyList.Uid uid = reserve();
+            List<Object> refs = new ArrayList<>(elements.size());
+            for (int i = 0; i < elements.size(); i++) {
+                Object element = elements.get(i);
+                if (element == null) {
+                    refs.add(nullUid());
+                } else if (element instanceof AppleBinaryPropertyList.Uid existingUid) {
+                    refs.add(existingUid);
+                } else {
+                    refs.add(add(element));
+                }
+            }
+            AppleBinaryPropertyList.Uid classUid = mutable
+                    ? addClass("NSMutableSet", List.of("NSMutableSet", "NSSet", "NSObject"))
+                    : addClass("NSSet", List.of("NSSet", "NSObject"));
+            LinkedHashMap<String, Object> setMap = new LinkedHashMap<>();
+            setMap.put("NS.objects", refs);
+            setMap.put("$class", classUid);
+            set(uid, setMap);
+            return uid;
+        }
+
+        AppleBinaryPropertyList.Uid addArray(List<Object> elements, boolean mutable) {
+            requireOpen();
+            Objects.requireNonNull(elements, "NSArray elements absent");
+            AppleBinaryPropertyList.Uid uid = reserve();
+            List<Object> refs = new ArrayList<>(elements.size());
+            for (int i = 0; i < elements.size(); i++) {
+                Object element = elements.get(i);
+                if (element == null) {
+                    refs.add(nullUid());
+                } else if (element instanceof AppleBinaryPropertyList.Uid existingUid) {
+                    refs.add(existingUid);
+                } else {
+                    refs.add(add(element));
+                }
+            }
+            AppleBinaryPropertyList.Uid classUid = mutable
+                    ? addClass("NSMutableArray", List.of("NSMutableArray", "NSArray", "NSObject"))
+                    : addClass("NSArray", List.of("NSArray", "NSObject"));
+            LinkedHashMap<String, Object> arrayMap = new LinkedHashMap<>();
+            arrayMap.put("NS.objects", refs);
+            arrayMap.put("$class", classUid);
+            set(uid, arrayMap);
+            return uid;
+        }
+
+        AppleBinaryPropertyList.Uid addNsNull() {
+            requireOpen();
+            if (nsNullUid != null) {
+                return nsNullUid;
+            }
+            AppleBinaryPropertyList.Uid uid = reserve();
+            AppleBinaryPropertyList.Uid classUid = addClass("NSNull", List.of("NSNull", "NSObject"));
+            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+            map.put("$class", classUid);
+            set(uid, map);
+            nsNullUid = uid;
+            return uid;
+        }
+
+        AppleBinaryPropertyList.Uid addError(String domain, long code, Map<String, Object> userInfo) {
+            requireOpen();
+            if (domain == null || domain.isEmpty()) {
+                throw new IllegalArgumentException("NSError domain is absent");
+            }
+            AppleBinaryPropertyList.Uid uid = reserve();
+            AppleBinaryPropertyList.Uid domainUid = add(domain);
+            AppleBinaryPropertyList.Uid userInfoUid = (userInfo == null || userInfo.isEmpty())
+                    ? nullUid()
+                    : addObjectDictionary(userInfo, false);
+            AppleBinaryPropertyList.Uid classUid = addClass("NSError", List.of("NSError", "NSObject"));
+            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+            map.put("NSCode", Long.valueOf(code));
+            map.put("NSDomain", domainUid);
+            map.put("NSUserInfo", userInfoUid);
+            map.put("$class", classUid);
+            set(uid, map);
+            return uid;
+        }
+
         AppleBinaryPropertyList.Uid addDate(double cocoaTime) {
+            requireOpen();
             if (!Double.isFinite(cocoaTime)) {
                 throw new IllegalArgumentException("NSDate time is not finite");
             }
@@ -242,6 +355,60 @@ final class KeyedArchiverCodec {
         }
 
         byte[] finish(AppleBinaryPropertyList.Uid rootUid) {
+            requireOpen();
+            return AppleBinaryPropertyList.encode(buildArchiveRoot(rootUid));
+        }
+
+        byte[] finishBounded(AppleBinaryPropertyList.Uid rootUid, int maxBytes) {
+            requireOpen();
+            return AppleBinaryPropertyList.encodeBounded(buildArchiveRoot(rootUid), maxBytes);
+        }
+
+        void wipe() {
+            wiped = true;
+            nsNullUid = null;
+            IdentityHashMap<Object, Boolean> visited = new IdentityHashMap<>();
+            ArrayDeque<Object> stack = new ArrayDeque<>();
+            stack.push(objects);
+            while (!stack.isEmpty()) {
+                Object cur = stack.pop();
+                if (cur instanceof byte[] bytes) {
+                    Arrays.fill(bytes, (byte) 0);
+                } else if (cur instanceof AppleBinaryPropertyList.WipeableUtf8String secretString) {
+                    secretString.destroy();
+                } else if (cur instanceof Map<?, ?> map) {
+                    if (visited.put(map, Boolean.TRUE) == null) {
+                        for (Map.Entry<?, ?> entry : map.entrySet()) {
+                            if (entry.getKey() != null) {
+                                stack.push(entry.getKey());
+                            }
+                            if (entry.getValue() != null) {
+                                stack.push(entry.getValue());
+                            }
+                        }
+                    }
+                } else if (cur instanceof List<?> list) {
+                    if (visited.put(list, Boolean.TRUE) == null) {
+                        for (int i = 0; i < list.size(); i++) {
+                            Object item = list.get(i);
+                            if (item != null) {
+                                stack.push(item);
+                            }
+                        }
+                    }
+                }
+            }
+            objects.clear();
+            classCache.clear();
+        }
+
+        @Override
+        public void close() {
+            wipe();
+        }
+
+        private Map<String, Object> buildArchiveRoot(AppleBinaryPropertyList.Uid rootUid) {
+            Objects.requireNonNull(rootUid, "NSKeyedArchiver root UID absent");
             LinkedHashMap<String, Object> top = new LinkedHashMap<>();
             top.put(ROOT_KEY, rootUid);
             LinkedHashMap<String, Object> root = new LinkedHashMap<>();
@@ -249,7 +416,7 @@ final class KeyedArchiverCodec {
             root.put("$archiver", ARCHIVER);
             root.put("$top", top);
             root.put("$objects", objects);
-            return AppleBinaryPropertyList.encode(root);
+            return root;
         }
 
         private static <V> List<Map.Entry<String, V>> sortedEntries(Map<String, V> map) {
@@ -295,8 +462,8 @@ final class KeyedArchiverCodec {
                     top.get(ROOT_KEY), "NSKeyedArchiver top reference");
             requireObjectIndex(objects, topReference, "NSKeyedArchiver top reference");
             return new Archive(objects, topReference);
-        } catch (RuntimeException failure) {
-            IdsMessageProtectionIdentity.wipeValues(decoded);
+        } catch (RuntimeException | Error failure) {
+            BoundedXmlPlistParser.wipeDecodedGraph(decoded);
             throw failure;
         }
     }
@@ -325,7 +492,7 @@ final class KeyedArchiverCodec {
         if (!"NSNull".equals(descriptor.get("$classname"))) {
             return false;
         }
-        requireClass(objects, classRef, Set.of("NSNull"), "NSNull");
+        requireClass(objects, classRef, NSNULL_CLASSES, "NSNull");
         if (map.size() != 1) {
             throw new IllegalArgumentException("Archived NSNull object has unexpected keys");
         }
@@ -496,6 +663,104 @@ final class KeyedArchiverCodec {
             throw new IllegalArgumentException(label + " is not an integer");
         }
         return l;
+    }
+
+    static Boolean optionalBooleanField(List<Object> objects, Object valueOrUid, String label) {
+        if (valueOrUid == null || isNullReference(objects, valueOrUid)) {
+            return null;
+        }
+        Object resolved = valueOrUid instanceof AppleBinaryPropertyList.Uid
+                ? resolveObject(objects, valueOrUid, label)
+                : valueOrUid;
+        if (isNsNullObject(objects, resolved)) {
+            return null;
+        }
+        if (resolved instanceof Boolean flag) {
+            return flag;
+        }
+        throw new IllegalArgumentException(label + " is not a boolean");
+    }
+
+    static Map<String, Object> decodeKeyedDictionary(
+            List<Object> objects,
+            Object ref,
+            String label,
+            DecodeBudget budget) {
+        AppleBinaryPropertyList.Uid uid = requireUid(ref, label);
+        budget.consumeNode();
+        budget.enterUid(uid.value());
+        try {
+            Map<String, Object> dictObj = requireObjectDictionary(objects, uid, label);
+            requireClass(objects, dictObj.get("$class"), DICTIONARY_CLASSES, "NSDictionary");
+            List<Object> keys = requireList(dictObj.get("NS.keys"), label + " keys");
+            List<Object> values = requireList(dictObj.get("NS.objects"), label + " values");
+            if (keys.size() != values.size()) {
+                throw new IllegalArgumentException(label + " key/value count mismatch");
+            }
+            LinkedHashMap<String, Object> result = new LinkedHashMap<>();
+            for (int i = 0; i < keys.size(); i++) {
+                budget.consumeNode();
+                String key = requireStringObject(objects, keys.get(i), label + " key", budget);
+                AppleBinaryPropertyList.Uid valueUid = requireUid(values.get(i), label + " value");
+                requireObjectIndex(objects, valueUid, label + " value");
+                if (result.containsKey(key)) {
+                    throw new IllegalArgumentException(label + " duplicate key");
+                }
+                result.put(key, valueUid);
+            }
+            return result;
+        } finally {
+            budget.exitUid(uid.value());
+        }
+    }
+
+    record ErrorInfo(String domain, Long code) { }
+
+    static ErrorInfo decodeSanitizedError(
+            List<Object> objects,
+            Object ref,
+            DecodeBudget budget) {
+        if (ref == null || isNullReference(objects, ref)) {
+            return null;
+        }
+        AppleBinaryPropertyList.Uid uid = requireUid(ref, "NSError");
+        Object resolved = resolveObject(objects, uid, "NSError");
+        if (isNsNullObject(objects, resolved)) {
+            return null;
+        }
+        budget.consumeNode();
+        budget.enterUid(uid.value());
+        try {
+            Map<String, Object> errMap = requireDictionary(resolved, "NSError");
+            requireClass(objects, errMap.get("$class"), NSERROR_CLASSES, "NSError");
+            Long code = optionalIntegralField(objects, errMap.get("NSCode"), "NSError code");
+            String domain = optionalStringField(objects, errMap, "NSDomain", "NSError domain", budget);
+            if (domain != null && !isSafeErrorDomain(domain)) {
+                throw new IllegalArgumentException("NSError domain is invalid");
+            }
+            return new ErrorInfo(domain, code);
+        } finally {
+            budget.exitUid(uid.value());
+        }
+    }
+
+    static boolean isSafeErrorDomain(String domain) {
+        if (domain == null || domain.isEmpty() || domain.length() > MAX_ERROR_DOMAIN_LEN) {
+            return false;
+        }
+        for (int i = 0; i < domain.length(); i++) {
+            char c = domain.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.'
+                    || c == '_'
+                    || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static Long optionalIntegralField(List<Object> objects, Object valueOrUid, String label) {

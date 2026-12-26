@@ -44,6 +44,7 @@ final class ModernIdsSessionRunner {
     volatile String observedWatchUdid;
     WatchStorageSession watchStorageSession;
     WatchAccountSession watchAccountSession;
+    WatchAccountSyncSession watchAccountSyncSession;
     WatchConnectivitySession watchConnectivity;
     UUID clockFaceObservationEpoch;
     ClockFaceSyncReceiver retainedClockFaceReceiver;
@@ -127,6 +128,7 @@ final class ModernIdsSessionRunner {
         findMyPhone.reset(null);
         pendingPhoneReplies.clear();
         session.clearPriorityOutboundAppMessages();
+        session.clearAccountSyncOutboundMessages();
         String finalProbeStatus =
                 nanoRegistryProbe.status() != NanoRegistryReachabilityProbe.Status.NOT_STARTED
                         ? nanoRegistryProbe.status().name()
@@ -159,6 +161,10 @@ final class ModernIdsSessionRunner {
         if (watchAccountSession != null) {
             watchAccountSession.destroy();
             watchAccountSession = null;
+        }
+        if (watchAccountSyncSession != null) {
+            watchAccountSyncSession.destroy();
+            watchAccountSyncSession = null;
         }
         if (watchConnectivity != null) {
             watchConnectivity.destroy();
@@ -294,6 +300,10 @@ final class ModernIdsSessionRunner {
             watchAccountSession.destroy();
             watchAccountSession = null;
         }
+        if (watchAccountSyncSession != null) {
+            watchAccountSyncSession.destroy();
+            watchAccountSyncSession = null;
+        }
         if (watchConnectivity != null) {
             watchConnectivity.destroy();
             watchConnectivity = null;
@@ -306,6 +316,7 @@ final class ModernIdsSessionRunner {
         bulletinTransport.reset();
         bulletinSettingsTransport.reset();
         session.clearPriorityOutboundAppMessages();
+        session.clearAccountSyncOutboundMessages();
         session.postCommit.earlyInitialEvents.forEach(IdsModernSessionCoordinator.SessionEvent::close);
         session.postCommit.earlyInitialEvents.clear();
         session.postCommit.pendingPostCommitSends.close();
@@ -1187,7 +1198,7 @@ final class ModernIdsSessionRunner {
                     drainOutboundAppMessages(remoteCid);
                     appServices.drainWatchConnectivityCommands(remoteCid);
                     appServices.pollWatchConnectivity(remoteCid);
-                    appServices.pollWatchAccount();
+                    appServices.pollWatchAccount(remoteCid);
                     drainStaleFlowSeeds(remoteCid);
                     continue;
                 }
@@ -1262,7 +1273,7 @@ final class ModernIdsSessionRunner {
         appServices.pollAppConduitCatalog();
         appServices.pollAppConduitInstall(remoteCid);
         appServices.pollWatchConnectivity(remoteCid);
-        appServices.pollWatchAccount();
+        appServices.pollWatchAccount(remoteCid);
     }
 
     /**
@@ -1712,6 +1723,21 @@ final class ModernIdsSessionRunner {
             watchAccountSession = new WatchAccountSession(pair, epoch);
         }
         return watchAccountSession;
+    }
+
+    WatchAccountSyncSession ensureWatchAccountSyncSession(UUID pair, UUID epoch) {
+        if (pair == null || epoch == null) {
+            throw new IllegalArgumentException("Missing Watch account sync session context");
+        }
+        if (watchAccountSyncSession == null
+                || !pair.equals(watchAccountSyncSession.pairId())
+                || !epoch.equals(watchAccountSyncSession.epoch())) {
+            if (watchAccountSyncSession != null) {
+                watchAccountSyncSession.destroy();
+            }
+            watchAccountSyncSession = new WatchAccountSyncSession(pair, epoch);
+        }
+        return watchAccountSyncSession;
     }
 
     WatchConnectivitySession ensureWatchConnectivitySession(UUID pair, UUID epoch) {

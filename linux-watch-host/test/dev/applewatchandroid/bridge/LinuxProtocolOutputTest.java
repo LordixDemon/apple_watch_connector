@@ -629,6 +629,69 @@ public final class LinuxProtocolOutputTest {
                     "SECRET_ACCT_LEAK"}) {
                 assertNotContains(acctJournal, sensitive, "Watch accounts line leaked to protocol.log: " + sensitive);
             }
+
+            // Verify Phase A3: BRIDGE_WATCH_ACCOUNT_SYNC_V1: -> DESKTOP_WATCH_ACCOUNT_SYNC_V1:
+            // projection without appearing in protocol.log, silent drop on malformed JSON, and
+            // hard-rejection of private BRIDGE_WATCH_ACCOUNT_SYNC_SEND_V1: on stdout.
+            ByteArrayOutputStream syncOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(syncOut, true, nonUtf8));
+            WatchAccountSyncCodec.SyncSnapshot syncSnap = new WatchAccountSyncCodec.SyncSnapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    2L,
+                    1_750_000_010_000L,
+                    WatchAccountSyncCodec.SyncState.SYNCED,
+                    "PUSH_APPLE_ACCOUNT",
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT,
+                    "new",
+                    Boolean.TRUE,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    0L,
+                    true);
+            String syncJson = WatchAccountSyncCodec.encodeJson(syncSnap);
+            stop.set(false);
+            try (var output = new LinuxProtocolOutput(root.resolve("a3-sync-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(WatchAccountSyncCodec.BRIDGE_PREFIX + syncJson);
+                System.out.println(WatchAccountSyncCodec.BRIDGE_PREFIX
+                        + "{\"version\":1,\"secret\":\"SYNC_LEAK_BAD\"}");
+            }
+            String syncVisible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(syncOut.toByteArray()))
+                    .toString();
+            String syncJournal = Files.readString(root.resolve("a3-sync-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(syncVisible.contains(WatchAccountSyncCodec.DESKTOP_PREFIX)
+                    && syncVisible.contains("\"state\":\"SYNCED\"")
+                    && syncVisible.contains("\"verificationPending\":true"),
+                    "Missing projected DESKTOP_WATCH_ACCOUNT_SYNC_V1: " + syncVisible);
+            assertNotContains(syncVisible, WatchAccountSyncCodec.BRIDGE_PREFIX, "Raw BRIDGE_WATCH_ACCOUNT_SYNC_V1 leaked");
+            assertNotContains(syncVisible, "SYNC_LEAK_BAD", "Malformed sync JSON leaked to stdout");
+            for (String sensitive : new String[]{
+                    WatchAccountSyncCodec.BRIDGE_PREFIX,
+                    WatchAccountSyncCodec.DESKTOP_PREFIX,
+                    "SYNC_LEAK_BAD",
+                    "PUSH_APPLE_ACCOUNT"}) {
+                assertNotContains(syncJournal, sensitive, "Watch account sync line leaked to protocol.log: " + sensitive);
+            }
+
+            ByteArrayOutputStream rejectOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(rejectOut, true, StandardCharsets.UTF_8));
+            stop.set(false);
+            try (var output = new LinuxProtocolOutput(root.resolve("a3-sync-reject.log"), secrets, bonds, records, stop)) {
+                System.out.println(WatchAccountSyncIpcCodec.SEND_PREFIX + "NEVER_PUBLIC_CREDENTIAL");
+            }
+            assertTrue(stop.get(), "Private BRIDGE_WATCH_ACCOUNT_SYNC_SEND_V1 output did not stop output");
+            assertNotContains(rejectOut.toString(StandardCharsets.UTF_8), "NEVER_PUBLIC_CREDENTIAL",
+                    "Private account sync envelope leaked to stdout");
+            assertNotContains(Files.readString(root.resolve("a3-sync-reject.log"), StandardCharsets.UTF_8),
+                    "NEVER_PUBLIC_CREDENTIAL",
+                    "Private account sync envelope leaked to protocol.log");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

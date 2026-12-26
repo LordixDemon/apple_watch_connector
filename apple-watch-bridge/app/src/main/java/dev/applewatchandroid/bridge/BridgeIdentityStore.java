@@ -134,6 +134,7 @@ final class BridgeIdentityStore {
         WatchConnectivityPluginService.disconnectAllForPair(unlockPair);
         BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
         BridgeIpcDispatcher.getInstance().clearWatchAccounts();
+        BridgeIpcDispatcher.getInstance().clearWatchAccountSync();
         HealthObservationDatabase.clearMemoryCacheAndKeys();
         try {
             AppleAccountVaultStore.clear(context);
@@ -551,6 +552,7 @@ final class BridgeIdentityStore {
         WatchConnectivityPluginService.disconnectAllForPair(null);
         BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
         BridgeIpcDispatcher.getInstance().clearWatchAccounts();
+        BridgeIpcDispatcher.getInstance().clearWatchAccountSync();
         if (context != null) {
             try {
                 AppleAccountVaultStore.clear(context);

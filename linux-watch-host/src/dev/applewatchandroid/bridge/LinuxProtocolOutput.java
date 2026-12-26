@@ -48,6 +48,11 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     WatchAccountsInfoCodec.MAX_JSON_BYTES,
                     raw -> WatchAccountsInfoCodec.encodeUtf8(WatchAccountsInfoCodec.decodeJson(raw))),
             new BridgeJsonForwardRule(
+                    WatchAccountSyncCodec.BRIDGE_PREFIX,
+                    WatchAccountSyncCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchAccountSyncCodec.MAX_JSON_BYTES,
+                    raw -> WatchAccountSyncCodec.encodeUtf8(WatchAccountSyncCodec.decodeJson(raw))),
+            new BridgeJsonForwardRule(
                     WatchAppPreferencesCodec.BRIDGE_PREFIX,
                     WatchAppPreferencesCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
                     WatchAppPreferencesCodec.MAX_JSON_BYTES,
@@ -151,7 +156,8 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 : text.startsWith(PAIRING_SESSION_PREFIX) ? PAIRING_SESSION_PREFIX : null;
         if (prefix == null) {
             if (text.startsWith(LOCAL_IDENTITY_PREFIX) || text.startsWith(LOCAL_IDS_PUBLIC_PREFIX)
-                    || text.startsWith(RESTORED_PAIRING_SESSION_PREFIX)) {
+                    || text.startsWith(RESTORED_PAIRING_SESSION_PREFIX)
+                    || text.startsWith(WatchAccountSyncIpcCodec.SEND_PREFIX)) {
                 throw new IOException("Unexpected private output envelope");
             }
             if ("BRIDGE_TRANSPORT_V1:DOWN".equals(text)) {

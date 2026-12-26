@@ -16,7 +16,7 @@ final class OperationalRequestTracker {
     private static final class Entry {
         final UUID id, epoch;
         final long deadlineMs;
-        final boolean callState, diagnosticInventory, mediaRequest, clockRequest;
+        final boolean callState, diagnosticInventory, mediaRequest, clockRequest, accountsSync;
         BridgeCommandCodec.Stage stage = HAL_ACCEPTED;
         String messageUuid, topic;
         int responseType = -1;
@@ -29,6 +29,17 @@ final class OperationalRequestTracker {
             mediaRequest = media(request);
             clockRequest = request.command().startsWith(NativeAlarmIntentCodec.COMMAND)
                     || request.command().startsWith(NativeTimerIntentCodec.COMMAND);
+            accountsSync = false;
+        }
+        Entry(UUID id, UUID epoch, long deadlineMs) {
+            this.id = id;
+            this.epoch = epoch;
+            this.deadlineMs = deadlineMs;
+            this.callState = false;
+            this.diagnosticInventory = false;
+            this.mediaRequest = false;
+            this.clockRequest = false;
+            this.accountsSync = true;
         }
         boolean pending() {
             return stage == HAL_ACCEPTED
@@ -165,6 +176,80 @@ final class OperationalRequestTracker {
         Entry entry = entries.get(requestId);
         if (entry != null && entry.epoch.equals(this.epoch)
                 && IdsApplicationRoute.ANISETTE_SERVICE.equals(entry.topic)
+                && entry.responseType == 0
+                && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
+            emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
+        }
+    }
+    synchronized boolean acceptAccountsSync(UUID requestId, UUID expectedEpoch, long deadlineMs, long now) {
+        expire(now);
+        if (requestId == null || expectedEpoch == null) {
+            return false;
+        }
+        if (this.epoch == null || !expectedEpoch.equals(this.epoch)) {
+            output.accept(new BridgeCommandCodec.Status(requestId, expectedEpoch, REJECTED));
+            return false;
+        }
+        if (now >= deadlineMs) {
+            output.accept(new BridgeCommandCodec.Status(requestId, expectedEpoch, EXPIRED));
+            return false;
+        }
+        if (deadlineMs - now > TIMEOUT_MS || entries.containsKey(requestId)) {
+            output.accept(new BridgeCommandCodec.Status(requestId, expectedEpoch, REJECTED));
+            return false;
+        }
+        if (entries.size() >= capacity) {
+            Iterator<Entry> iterator = entries.values().iterator();
+            while (iterator.hasNext() && entries.size() >= capacity) {
+                Entry entry = iterator.next();
+                if (entry.isTerminal()) {
+                    iterator.remove();
+                }
+            }
+        }
+        if (entries.size() >= capacity) {
+            output.accept(new BridgeCommandCodec.Status(requestId, expectedEpoch, REJECTED));
+            return false;
+        }
+        Entry entry = new Entry(requestId, expectedEpoch, deadlineMs);
+        entries.put(requestId, entry);
+        emit(entry, HAL_ACCEPTED);
+        return true;
+    }
+    synchronized void idsQueuedAccountsSync(UUID requestId, UUID expectedEpoch, String messageUuid) {
+        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) {
+            return;
+        }
+        Entry entry = entries.get(requestId);
+        if (entry == null || !entry.accountsSync || !entry.epoch.equals(this.epoch) || entry.stage != HAL_ACCEPTED) {
+            return;
+        }
+        if (messageUuid == null || messageUuid.isEmpty()) {
+            emit(entry, UNKNOWN);
+            return;
+        }
+        entry.topic = IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE;
+        entry.responseType = 0;
+        entry.messageUuid = messageUuid;
+        emit(entry, IDS_QUEUED);
+    }
+    synchronized void failAccountsSync(UUID requestId, UUID expectedEpoch) {
+        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) {
+            return;
+        }
+        Entry entry = entries.get(requestId);
+        if (entry != null && entry.accountsSync && entry.epoch.equals(this.epoch) && entry.pending()) {
+            emit(entry, entry.stage == HAL_ACCEPTED ? FAILED : UNKNOWN);
+        }
+    }
+    synchronized void completeAccountsSyncRequest(UUID requestId, UUID expectedEpoch, boolean success, long now) {
+        expire(now);
+        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) {
+            return;
+        }
+        Entry entry = entries.get(requestId);
+        if (entry != null && entry.accountsSync && entry.epoch.equals(this.epoch)
+                && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(entry.topic)
                 && entry.responseType == 0
                 && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
             emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);

@@ -45,6 +45,7 @@ final class AppleAccountVaultCodec {
     static final int MAX_ENUM_TEXT_LEN = 64;
 
     static final String DEFAULT_SCOPE = "AppleWatchBridge/AppleAccountVault/v1";
+    static final String TOKEN_PET = "com.apple.gs.idms.pet";
     static final String TOKEN_PLT = "com.apple.gs.idms.plt";
     static final String TOKEN_IDMSDATA = "com.apple.gs.idmsdata";
     static final String TOKEN_PASSBOOK_AUTH = "com.apple.gs.pb.auth";

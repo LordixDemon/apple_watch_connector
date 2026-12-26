@@ -295,6 +295,11 @@ final class ModernIdsOutputProcessor {
                         } finally { HalTransportSession.wipe(dictionary); }
                     }
                 }
+                if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
+                        && event.command == IdsSocketPairCodec.COMMAND_DATA
+                        && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(event.topic)) {
+                    runner.appServices.handleAccountsSyncDataEvent(event, remoteCid);
+                }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED && runner.counterpartCatalog != null
                         && event.command == IdsSocketPairCodec.COMMAND_DATA && NativeMapsCompanionCodec.TOPIC.equals(event.topic)
                         && event.peerResponseIdentifier == null && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {

@@ -2,11 +2,15 @@ package dev.applewatchandroid.bridge;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -82,6 +86,107 @@ final class AppleBinaryPropertyList {
     /** Intent metadata contains unsigned 64-bit hashes encoded as 128-bit plist integers. */
     static Object decodeIntentData(byte[] encoded) {
         return new Parser(encoded, 131072, true).parseRoot();
+    }
+
+    static final class WipeableUtf8String implements AutoCloseable {
+        private final byte[] utf8;
+        private boolean destroyed;
+
+        WipeableUtf8String(byte[] utf8) {
+            if (utf8 == null || utf8.length > MAX_LENGTH) {
+                throw new IllegalArgumentException("Wipeable UTF-8 string length is invalid");
+            }
+            if (!isValidUtf8(utf8, 0, utf8.length)) {
+                throw new IllegalArgumentException("Wipeable UTF-8 string is malformed");
+            }
+            this.utf8 = utf8.clone();
+        }
+
+        boolean isDestroyed() {
+            return destroyed;
+        }
+
+        void destroy() {
+            destroyed = true;
+            Arrays.fill(utf8, (byte) 0);
+        }
+
+        @Override
+        public void close() {
+            destroy();
+        }
+
+        @Override
+        public String toString() {
+            return "WipeableUtf8String[values withheld]";
+        }
+
+        byte[] rawBytesRef() {
+            if (destroyed) {
+                throw new IllegalStateException("WipeableUtf8String is destroyed");
+            }
+            return utf8;
+        }
+    }
+
+    private static final class WipeableOutput {
+        private byte[] buf = new byte[256];
+        private int count;
+
+        int size() {
+            return count;
+        }
+
+        void write(int value) {
+            ensureCapacity(1);
+            buf[count++] = (byte) value;
+        }
+
+        void writeBytes(byte[] src) {
+            if (src.length == 0) {
+                return;
+            }
+            ensureCapacity(src.length);
+            System.arraycopy(src, 0, buf, count, src.length);
+            count += src.length;
+        }
+
+        void writeUnsigned(long value, int width) {
+            if (width < 1 || width > 8) {
+                throw new IllegalArgumentException("Binary plist integer width is invalid");
+            }
+            ensureCapacity(width);
+            for (int shift = (width - 1) * 8; shift >= 0; shift -= 8) {
+                buf[count++] = (byte) ((value >>> shift) & 0xff);
+            }
+        }
+
+        byte[] toExactArray() {
+            byte[] out = new byte[count];
+            System.arraycopy(buf, 0, out, 0, count);
+            return out;
+        }
+
+        void wipe() {
+            Arrays.fill(buf, (byte) 0);
+            count = 0;
+        }
+
+        private void ensureCapacity(int additional) {
+            if (additional < 0 || count > Integer.MAX_VALUE - additional) {
+                throw new IllegalArgumentException("Binary plist buffer overflow");
+            }
+            int needed = count + additional;
+            if (needed <= buf.length) {
+                return;
+            }
+            long doubled = (long) buf.length * 2L;
+            int nextCap = (int) Math.min((long) Integer.MAX_VALUE - 8L, Math.max((long) needed, doubled));
+            byte[] next = new byte[nextCap];
+            System.arraycopy(buf, 0, next, 0, count);
+            Arrays.fill(buf, (byte) 0);
+            buf = next;
+        }
     }
 
     static final class Uid {
@@ -219,73 +324,86 @@ final class AppleBinaryPropertyList {
 
         private byte[] encode(
                 Object root) {
-            int topObject =
-                    addObject(
-                            root,
-                            0);
-            // Apple CoreFoundation CFBinaryPList requires referenceSize strictly
-            // wide enough for nodes.size() (e.g. 256 objects must use 2-byte refs).
-            int referenceSize =
-                    bytesRequired(
-                            nodes.size());
-            ByteArrayOutputStream output =
-                    new ByteArrayOutputStream();
-            output.writeBytes(
-                    HEADER);
-            int[] offsets =
-                    new int[nodes.size()];
-            for (int index = 0;
-                    index < nodes.size();
-                    index++) {
-                offsets[index] =
-                        output.size();
+            WipeableOutput output = new WipeableOutput();
+            byte[] result = null;
+            boolean ok = false;
+            try {
+                int topObject =
+                        addObject(
+                                root,
+                                0);
+                // Apple CoreFoundation CFBinaryPList requires referenceSize strictly
+                // wide enough for nodes.size() (e.g. 256 objects must use 2-byte refs).
+                int referenceSize =
+                        bytesRequired(
+                                nodes.size());
                 output.writeBytes(
-                        nodes.get(
-                                index).encode(
-                                referenceSize));
+                        HEADER);
+                int[] offsets =
+                        new int[nodes.size()];
+                for (int index = 0;
+                        index < nodes.size();
+                        index++) {
+                    offsets[index] =
+                            output.size();
+                    output.writeBytes(
+                            nodes.get(
+                                    index).encode(
+                                    referenceSize));
+                    requireEncodedLength(
+                            output.size(), maximumLength);
+                }
+
+                int offsetTableStart =
+                        output.size();
+                int offsetSize =
+                        bytesRequired(
+                                offsetTableStart);
+                for (int offset :
+                        offsets) {
+                    output.writeUnsigned(
+                            offset,
+                            offsetSize);
+                }
+                for (int index = 0;
+                        index < 6;
+                        index++) {
+                    output.write(
+                            0);
+                }
+                output.write(
+                        offsetSize);
+                output.write(
+                        referenceSize);
+                output.writeUnsigned(
+                        nodes.size(),
+                        8);
+                output.writeUnsigned(
+                        topObject,
+                        8);
+                output.writeUnsigned(
+                        offsetTableStart,
+                        8);
                 requireEncodedLength(
                         output.size(), maximumLength);
+                result =
+                        output.toExactArray();
+                requireEncodedLength(
+                        result.length, maximumLength);
+                ok = true;
+                return result;
+            } finally {
+                output.wipe();
+                for (int index = 0; index < nodes.size(); index++) {
+                    Node node = nodes.get(index);
+                    if (node instanceof ScalarNode scalar) {
+                        Arrays.fill(scalar.encoded, (byte) 0);
+                    }
+                }
+                if (!ok && result != null) {
+                    Arrays.fill(result, (byte) 0);
+                }
             }
-
-            int offsetTableStart =
-                    output.size();
-            int offsetSize =
-                    bytesRequired(
-                            offsetTableStart);
-            for (int offset :
-                    offsets) {
-                writeUnsigned(
-                        output,
-                        offset,
-                        offsetSize);
-            }
-            for (int index = 0;
-                    index < 6;
-                    index++) {
-                output.write(
-                        0);
-            }
-            output.write(
-                    offsetSize);
-            output.write(
-                    referenceSize);
-            writeUnsigned(
-                    output,
-                    nodes.size(),
-                    8);
-            writeUnsigned(
-                    output,
-                    topObject,
-                    8);
-            writeUnsigned(
-                    output,
-                    offsetTableStart,
-                    8);
-            byte[] result =
-                    output.toByteArray();
-            requireEncodedLength(
-                    result.length, maximumLength);
-            return result;
         }
 
         private int addObject(
@@ -308,6 +426,11 @@ final class AppleBinaryPropertyList {
                         new ScalarNode(
                                 encodeString(
                                         stringValue));
+            } else if (value instanceof WipeableUtf8String wipeableString) {
+                node =
+                        new ScalarNode(
+                                encodeWipeableUtf8String(
+                                        wipeableString, maximumLength));
             } else if (value instanceof Boolean booleanValue) {
                 node =
                         new ScalarNode(
@@ -1038,15 +1161,158 @@ final class AppleBinaryPropertyList {
 
     private static byte[] encodeData(
             byte[] value, int maximumLength) {
-        ByteArrayOutputStream output =
-                new ByteArrayOutputStream();
-        writeCountMarker(
-                output,
-                0x40,
-                value.length, maximumLength);
-        output.writeBytes(
-                value);
-        return output.toByteArray();
+        int markerLength = countMarkerLength(value.length, maximumLength);
+        byte[] encoded = new byte[markerLength + value.length];
+        writeCountMarkerDirect(encoded, 0, 0x40, value.length);
+        System.arraycopy(value, 0, encoded, markerLength, value.length);
+        return encoded;
+    }
+
+    private static byte[] encodeWipeableUtf8String(
+            WipeableUtf8String value, int maximumLength) {
+        byte[] raw = value.rawBytesRef();
+        boolean ascii = true;
+        for (int i = 0; i < raw.length; i++) {
+            if ((raw[i] & 0x80) != 0) {
+                ascii = false;
+                break;
+            }
+        }
+        if (ascii) {
+            int markerLength = countMarkerLength(raw.length, maximumLength);
+            byte[] encoded = new byte[markerLength + raw.length];
+            writeCountMarkerDirect(encoded, 0, 0x50, raw.length);
+            System.arraycopy(raw, 0, encoded, markerLength, raw.length);
+            return encoded;
+        }
+        char[] chars = new char[raw.length];
+        try {
+            CharBuffer out = CharBuffer.wrap(chars);
+            CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+            CoderResult decodeResult = decoder.decode(ByteBuffer.wrap(raw), out, true);
+            CoderResult flushResult = decodeResult.isUnderflow() ? decoder.flush(out) : decodeResult;
+            if (!decodeResult.isUnderflow() || !flushResult.isUnderflow()) {
+                throw new IllegalArgumentException("Wipeable UTF-8 string is malformed");
+            }
+            int charCount = out.position();
+            int markerLength = countMarkerLength(charCount, maximumLength);
+            int byteLength = Math.multiplyExact(charCount, 2);
+            requireEncodedLength(markerLength + byteLength, maximumLength);
+            byte[] encoded = new byte[markerLength + byteLength];
+            writeCountMarkerDirect(encoded, 0, 0x60, charCount);
+            int pos = markerLength;
+            for (int i = 0; i < charCount; i++) {
+                char c = chars[i];
+                encoded[pos++] = (byte) (c >>> 8);
+                encoded[pos++] = (byte) c;
+            }
+            return encoded;
+        } finally {
+            Arrays.fill(chars, '\0');
+        }
+    }
+
+    private static int countMarkerLength(int count, int maximumCount) {
+        if (count < 0 || count > maximumCount) {
+            throw new IllegalArgumentException("Binary plist object count is invalid");
+        }
+        if (count < 15) {
+            return 1;
+        }
+        return 2 + integerWidth(count);
+    }
+
+    private static int integerWidth(long value) {
+        if (value < 0) {
+            return 8;
+        }
+        if (value <= 0xffL) {
+            return 1;
+        }
+        if (value <= 0xffffL) {
+            return 2;
+        }
+        if (value <= 0xffffffffL) {
+            return 4;
+        }
+        return 8;
+    }
+
+    private static void writeCountMarkerDirect(byte[] dst, int offset, int family, int count) {
+        if (count < 15) {
+            dst[offset] = (byte) (family | count);
+            return;
+        }
+        dst[offset] = (byte) (family | 0x0f);
+        int width = integerWidth(count);
+        dst[offset + 1] = (byte) (0x10 | Integer.numberOfTrailingZeros(width));
+        int pos = offset + 2;
+        for (int shift = (width - 1) * 8; shift >= 0; shift -= 8) {
+            dst[pos++] = (byte) (((long) count >>> shift) & 0xff);
+        }
+    }
+
+    static boolean isValidUtf8(byte[] data, int offset, int length) {
+        if (data == null || offset < 0 || length < 0 || offset > data.length || length > data.length - offset) {
+            return false;
+        }
+        int i = offset;
+        int end = offset + length;
+        while (i < end) {
+            int b0 = data[i] & 0xff;
+            if (b0 <= 0x7f) {
+                i++;
+            } else if (b0 >= 0xc2 && b0 <= 0xdf) {
+                if (i + 1 >= end) return false;
+                int b1 = data[i + 1] & 0xff;
+                if ((b1 & 0xc0) != 0x80) return false;
+                i += 2;
+            } else if (b0 == 0xe0) {
+                if (i + 2 >= end) return false;
+                int b1 = data[i + 1] & 0xff;
+                int b2 = data[i + 2] & 0xff;
+                if (b1 < 0xa0 || b1 > 0xbf || (b2 & 0xc0) != 0x80) return false;
+                i += 3;
+            } else if ((b0 >= 0xe1 && b0 <= 0xec) || b0 == 0xee || b0 == 0xef) {
+                if (i + 2 >= end) return false;
+                int b1 = data[i + 1] & 0xff;
+                int b2 = data[i + 2] & 0xff;
+                if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80) return false;
+                i += 3;
+            } else if (b0 == 0xed) {
+                if (i + 2 >= end) return false;
+                int b1 = data[i + 1] & 0xff;
+                int b2 = data[i + 2] & 0xff;
+                if (b1 < 0x80 || b1 > 0x9f || (b2 & 0xc0) != 0x80) return false;
+                i += 3;
+            } else if (b0 == 0xf0) {
+                if (i + 3 >= end) return false;
+                int b1 = data[i + 1] & 0xff;
+                int b2 = data[i + 2] & 0xff;
+                int b3 = data[i + 3] & 0xff;
+                if (b1 < 0x90 || b1 > 0xbf || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80) return false;
+                i += 4;
+            } else if (b0 >= 0xf1 && b0 <= 0xf3) {
+                if (i + 3 >= end) return false;
+                int b1 = data[i + 1] & 0xff;
+                int b2 = data[i + 2] & 0xff;
+                int b3 = data[i + 3] & 0xff;
+                if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80) return false;
+                i += 4;
+            } else if (b0 == 0xf4) {
+                if (i + 3 >= end) return false;
+                int b1 = data[i + 1] & 0xff;
+                int b2 = data[i + 2] & 0xff;
+                int b3 = data[i + 3] & 0xff;
+                if (b1 < 0x80 || b1 > 0x8f || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80) return false;
+                i += 4;
+            } else {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static byte[] encodeString(
