@@ -28,7 +28,7 @@ final class WindowsSecretStore implements DesktopSecretStore {
             return output;
         } finally { process.destroyForcibly(); process.waitFor(2,TimeUnit.SECONDS); }
     }
-    private static void name(String name) {if(!name.matches("[a-z-]+\\.sealed"))throw new IllegalArgumentException("Invalid record name");}
+    private static void name(String name) {if(name==null||!name.matches("[a-z-]+\\.sealed"))throw new IllegalArgumentException("Invalid record name");}
     public byte[] load(String name) throws Exception {
         name(name);Path path=directory.resolve(name);
         if(!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>512*1024)throw new IOException("Invalid protected state file");
@@ -55,6 +55,42 @@ final class WindowsSecretStore implements DesktopSecretStore {
             byte[] verified=load(name);
             try{if(!java.security.MessageDigest.isEqual(bytes,verified))throw new IOException("Record readback mismatch");}finally{Arrays.fill(verified,(byte)0);}
         }finally{Arrays.fill(bound,(byte)0);if(encrypted!=null)Arrays.fill(encrypted,(byte)0);}
+    }
+    public boolean delete(String name) throws Exception {
+        if (name == null) {
+            throw new IllegalArgumentException("Invalid record name");
+        }
+        name(name);
+        Path path = directory.resolve(name);
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Invalid protected state file");
+        }
+        path.toFile().setWritable(true);
+        long size = Files.size(path);
+        long toZero = Math.min(size, 512L * 1024L);
+        if (toZero > 0L) {
+            byte[] zeros = new byte[4096];
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE)) {
+                long remaining = toZero;
+                while (remaining > 0L) {
+                    int chunk = (int) Math.min((long) zeros.length, remaining);
+                    ByteBuffer buf = ByteBuffer.wrap(zeros, 0, chunk);
+                    while (buf.hasRemaining()) {
+                        channel.write(buf);
+                    }
+                    remaining -= chunk;
+                }
+                channel.force(true);
+            }
+        }
+        DurableFileIo.deleteRegularFileWindowsSafe(path);
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Failed to delete protected state file");
+        }
+        return true;
     }
     private void atomicWrite(Path path,byte[] bytes) throws Exception {
         if(Files.isSymbolicLink(path))throw new IOException("Linked record path");

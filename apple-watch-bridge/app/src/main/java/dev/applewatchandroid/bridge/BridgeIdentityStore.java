@@ -135,6 +135,11 @@ final class BridgeIdentityStore {
         BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
         BridgeIpcDispatcher.getInstance().clearWatchAccounts();
         HealthObservationDatabase.clearMemoryCacheAndKeys();
+        try {
+            AppleAccountVaultStore.clear(context);
+        } catch (Exception unavailable) {
+            appendLog("APPLE ACCOUNT vault cleanup unavailable");
+        }
         if (!removed) return false;
         AndroidWatchUnlockAgent.enabled(context, false);
         if (unlockPair != null && !unlockPair.isEmpty()) {
@@ -546,6 +551,13 @@ final class BridgeIdentityStore {
         WatchConnectivityPluginService.disconnectAllForPair(null);
         BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
         BridgeIpcDispatcher.getInstance().clearWatchAccounts();
+        if (context != null) {
+            try {
+                AppleAccountVaultStore.clear(context);
+            } catch (Exception ignored) {
+                // Best-effort Apple account vault cleanup on pairing generation rotation.
+            }
+        }
     }
 
     private static boolean sameGeneration(

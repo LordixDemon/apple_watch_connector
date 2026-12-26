@@ -1,5 +1,6 @@
 package dev.applewatchandroid.bridge;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
@@ -81,6 +82,41 @@ final class LinuxSecretStore implements DesktopSecretStore {
             cipher.updateAAD(name.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             return cipher.doFinal(record, 12, record.length - 12);
         } finally { Arrays.fill(record, (byte) 0); }
+    }
+    public boolean delete(String name) throws Exception {
+        if (name == null || !name.matches("[a-z-]+\\.sealed")) {
+            throw new IllegalArgumentException("Invalid record name");
+        }
+        Path path = directory.resolve(name);
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Invalid sealed state file");
+        }
+        long size = Files.size(path);
+        long toZero = Math.min(size, 512L * 1024L);
+        if (toZero > 0L) {
+            byte[] zeros = new byte[4096];
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE)) {
+                long remaining = toZero;
+                while (remaining > 0L) {
+                    int chunk = (int) Math.min((long) zeros.length, remaining);
+                    ByteBuffer buf = ByteBuffer.wrap(zeros, 0, chunk);
+                    while (buf.hasRemaining()) {
+                        channel.write(buf);
+                    }
+                    remaining -= chunk;
+                }
+                channel.force(true);
+            }
+        }
+        Files.deleteIfExists(path);
+        DurableFileIo.syncDirectory(directory);
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Failed to delete sealed state file");
+        }
+        return true;
     }
     private void atomicWrite(Path path, byte[] bytes) throws Exception {
         Path temporary = Files.createTempFile(directory, ".pending-", ".tmp",
