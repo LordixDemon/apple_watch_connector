@@ -3994,4 +3994,195 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalQuickSwitchFooter =>
       '在 Apple Watch Ultra 上按住操作按钮以在已启用的操作间切换。';
+
+  @override
+  String get watchAppInstallerFeature => 'App 安装与描述文件';
+
+  @override
+  String get watchAppInstallerTitle => '安装手表 App (.ipa)';
+
+  @override
+  String get watchAppInstallerSectionHeader => '安装与描述文件';
+
+  @override
+  String get watchAppInstallerPickButton => '选择 .ipa 安装包';
+
+  @override
+  String get watchAppInstallerPickFooter =>
+      '选择已签名的 WatchKit .ipa 或 .zip 安装包（最大 128 MiB）以安装到 Apple Watch。';
+
+  @override
+  String get watchAppInstallerConnectRequired =>
+      '连接 Apple Watch 以安装已签名的 WatchKit App。';
+
+  @override
+  String get watchAppInstallerCancelButton => '取消安装';
+
+  @override
+  String get watchAppInstallerStagePreparing => '正在准备安装包…';
+
+  @override
+  String get watchAppInstallerStageUploading => '正在上传安装包…';
+
+  @override
+  String get watchAppInstallerStageFinalizing => '正在校验安装包…';
+
+  @override
+  String get watchAppInstallerStageQueued => '已加入 Apple Watch 安装队列…';
+
+  @override
+  String get watchAppInstallerStageOpeningChannel => '正在打开 AppConduit 通道…';
+
+  @override
+  String get watchAppInstallerStagePlaceholder => '正在安装应用占位符…';
+
+  @override
+  String get watchAppInstallerStageTransferring => '正在将 App 传输到 Apple Watch…';
+
+  @override
+  String get watchAppInstallerStageInstalling => '正在 Apple Watch 上安装…';
+
+  @override
+  String get watchAppInstallerStageCancelling => '正在取消安装…';
+
+  @override
+  String get watchAppInstallerStageCompleted => '已安装到 Apple Watch。';
+
+  @override
+  String get watchAppInstallerStageCancelled => '安装已取消。';
+
+  @override
+  String get watchAppInstallerStageFailed => '安装失败。';
+
+  @override
+  String get watchAppInstallerSummaryHeader => '安装包摘要';
+
+  @override
+  String get watchAppInstallerBundleIdLabel => '套装 ID';
+
+  @override
+  String get watchAppInstallerVersionLabel => '版本';
+
+  @override
+  String get watchAppInstallerUdidStatusLabel => '描述文件';
+
+  @override
+  String get watchAppInstallerUdidMatched => '手表 UDID 已匹配';
+
+  @override
+  String get watchAppInstallerUdidMismatch => '手表 UDID 不匹配';
+
+  @override
+  String get watchAppInstallerUdidEnterprise => '企业描述文件';
+
+  @override
+  String get watchAppInstallerUdidUnchecked => '未验证 UDID';
+
+  @override
+  String get watchAppInstallerUdidNone => '无内嵌描述文件';
+
+  @override
+  String watchAppInstallerErrorCode(String code) {
+    return '错误代码：$code';
+  }
+
+  @override
+  String watchAppInstallerMisErrorCode(String code) {
+    return 'MIS 错误：$code';
+  }
+
+  @override
+  String get watchAppInstallerPackageTooLarge => '手表 App 安装包超出 128 MiB 限制。';
+
+  @override
+  String get watchAppInstallerPackageInvalid => '无法读取所选的手表 App 安装包。';
+
+  @override
+  String get watchProfilesTitle => '描述文件';
+
+  @override
+  String get watchProfilesInstallButton => '安装 .mobileprovision';
+
+  @override
+  String get watchProfilesInstallFooter =>
+      '安装或移除 Apple Watch 配置文件（.mobileprovision，最大 128 KiB）。';
+
+  @override
+  String get watchProfilesConnectRequired => '连接 Apple Watch 以查看或管理描述文件。';
+
+  @override
+  String get watchProfilesOfflineBanner =>
+      '显示上次加载的描述文件。连接 Apple Watch 以安装或移除描述文件。';
+
+  @override
+  String get watchProfilesEmpty => 'Apple Watch 上未安装描述文件。';
+
+  @override
+  String get watchProfilesCountLabel => '已安装的描述文件';
+
+  @override
+  String get watchProfilesTeamLabel => '团队';
+
+  @override
+  String get watchProfilesAppIdLabel => 'App ID';
+
+  @override
+  String get watchProfilesUuidLabel => 'UUID';
+
+  @override
+  String get watchProfilesExpiresLabel => '过期时间';
+
+  @override
+  String get watchProfilesExpiredBadge => '已过期';
+
+  @override
+  String get watchProfilesEnterpriseBadge => '企业版';
+
+  @override
+  String get watchProfilesRemoveButton => '移除';
+
+  @override
+  String get watchProfilesRemoveTitle => '移除描述文件？';
+
+  @override
+  String watchProfilesRemoveMessage(String name) {
+    return '要从 Apple Watch 移除“$name”吗？依赖此描述文件的已签名 App 可能无法启动。';
+  }
+
+  @override
+  String get watchProfilesStatusQueued => '正在向 Apple Watch 发送请求…';
+
+  @override
+  String get watchProfilesStatusConfirmed => '已在 Apple Watch 上更新。';
+
+  @override
+  String get watchProfilesStatusRejected => 'Apple Watch 拒绝了请求。';
+
+  @override
+  String get watchProfilesStatusFailed => 'Apple Watch 无法完成描述文件操作。';
+
+  @override
+  String get watchProfilesStatusUnavailable => '连接 Apple Watch 以管理描述文件。';
+
+  @override
+  String get watchProfilesFileTooLarge => '描述文件超出 128 KiB 限制。';
+
+  @override
+  String watchProfilesErrorDetail(String action, String code) {
+    return '最近错误（$action）：$code';
+  }
+
+  @override
+  String get watchProfilesActionFetch => '获取';
+
+  @override
+  String get watchProfilesActionInstall => '安装';
+
+  @override
+  String get watchProfilesActionRemove => '移除';
+
+  @override
+  String watchProfilesErrorCodeWithMis(String code, String misCode) {
+    return '$code（MIS 错误 $misCode）';
+  }
 }

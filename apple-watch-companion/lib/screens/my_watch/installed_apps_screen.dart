@@ -15,6 +15,8 @@ import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'notifications_screen.dart';
+import 'provisioning_profiles_screen.dart';
+import 'watch_app_installer_screen.dart';
 
 typedef _WatchAppsSlice = ({
   WatchAppCatalog? catalog,
@@ -514,6 +516,41 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
               icon: CupertinoIcons.exclamationmark_triangle_fill,
               tint: IosColors.systemRed,
               text: s.watchAppsStatusFailedCode('${catalog!.lastError!.code}'),
+            ),
+          if (connection.features.appInstaller && normalizedQuery.isEmpty)
+            IosListSection(
+              header: s.watchAppInstallerSectionHeader,
+              children: [
+                IosListTile(
+                  key: const ValueKey('installed_apps_open_installer'),
+                  icon: CupertinoIcons.arrow_down_doc_fill,
+                  iconBackgroundColor: IosColors.systemOrange,
+                  title: s.watchAppInstallerTitle,
+                  onTap: () => Navigator.of(context).push(
+                    CupertinoPageRoute<void>(
+                      builder: (_) => WatchAppInstallerScreen(
+                        previousPageTitle: s.installedAppsTitle,
+                      ),
+                    ),
+                  ),
+                ),
+                IosListTile(
+                  key: const ValueKey('installed_apps_open_profiles'),
+                  icon: CupertinoIcons.doc_checkmark_fill,
+                  iconBackgroundColor: IosColors.systemIndigo,
+                  title: s.watchProfilesTitle,
+                  trailingText: connection.watchProfiles.count > 0
+                      ? '${connection.watchProfiles.count}'
+                      : null,
+                  onTap: () => Navigator.of(context).push(
+                    CupertinoPageRoute<void>(
+                      builder: (_) => ProvisioningProfilesScreen(
+                        previousPageTitle: s.installedAppsTitle,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           if (!connected && catalog == null)
             Padding(

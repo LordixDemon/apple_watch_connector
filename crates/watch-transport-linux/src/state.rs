@@ -46,6 +46,41 @@ pub(crate) const WATCH_APP_PREFS_GLOBAL_ALL_APPS: &str = "com.apple.Carousel.All
 const WATCH_APP_PREFS_MIN_HEX: i64 = -1000;
 const WATCH_APP_PREFS_MAX_HEX: i64 = 1000;
 const WATCH_APP_PREFS_MAX_RETURN_TIMEOUT: i64 = 86_400;
+pub(crate) const WATCH_APP_INSTALL_MAX_JSON_BYTES: usize = 16 * 1024;
+pub(crate) const WATCH_PROFILES_MAX_JSON_BYTES: usize = 128 * 1024;
+pub(crate) const WATCH_PROFILES_MAX_ITEMS: usize = 256;
+const WATCH_APP_INSTALL_STATES: [&str; 8] = [
+    "OPENING_CHANNEL",
+    "STAGE1_PLACEHOLDER",
+    "STAGE2_TRANSFERRING",
+    "STAGE2_INSTALLING",
+    "CANCELLING",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED",
+];
+const WATCH_APP_INSTALL_UDID_STATUSES: [&str; 5] = [
+    "MATCHED",
+    "MISMATCH",
+    "ENTERPRISE",
+    "UNCHECKED",
+    "NONE",
+];
+const WATCH_PROFILES_ERROR_ACTIONS: [&str; 3] = ["fetch", "install", "remove"];
+const WATCH_PROFILE_FORBIDDEN_KEYS: [&str; 12] = [
+    "rawBytes",
+    "data",
+    "cms",
+    "certificates",
+    "developerCertificates",
+    "DeveloperCertificates",
+    "provisionedDevices",
+    "ProvisionedDevices",
+    "udids",
+    "UDIDs",
+    "entitlements",
+    "Entitlements",
+];
 
 const OPERATION_STATUS_ALLOWLIST: [&str; 10] = [
     "HAL_ACCEPTED",
@@ -145,6 +180,23 @@ pub(crate) struct State {
     pub(crate) watch_app_prefs_icon_count: usize,
     pub(crate) watch_app_prefs_favorites_count: usize,
     pub(crate) watch_app_prefs_app_store_ready: bool,
+    pub(crate) watch_app_install: Option<Value>,
+    pub(crate) watch_app_install_seq: u64,
+    pub(crate) watch_app_install_pair: Option<String>,
+    pub(crate) watch_app_install_epoch: Option<String>,
+    pub(crate) watch_app_install_revision: Option<i64>,
+    pub(crate) watch_app_install_observed_at: Option<i64>,
+    pub(crate) watch_app_install_state: Option<String>,
+    pub(crate) watch_app_install_progress: Option<f64>,
+    pub(crate) watch_app_install_bundle_id: Option<String>,
+    pub(crate) watch_app_install_install_id: Option<String>,
+    pub(crate) watch_profiles: Option<Value>,
+    pub(crate) watch_profiles_seq: u64,
+    pub(crate) watch_profiles_pair: Option<String>,
+    pub(crate) watch_profiles_epoch: Option<String>,
+    pub(crate) watch_profiles_revision: Option<i64>,
+    pub(crate) watch_profiles_observed_at: Option<i64>,
+    pub(crate) watch_profiles_count: usize,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -209,6 +261,23 @@ impl Default for State {
             watch_app_prefs_icon_count: 0,
             watch_app_prefs_favorites_count: 0,
             watch_app_prefs_app_store_ready: false,
+            watch_app_install: None,
+            watch_app_install_seq: 0,
+            watch_app_install_pair: None,
+            watch_app_install_epoch: None,
+            watch_app_install_revision: None,
+            watch_app_install_observed_at: None,
+            watch_app_install_state: None,
+            watch_app_install_progress: None,
+            watch_app_install_bundle_id: None,
+            watch_app_install_install_id: None,
+            watch_profiles: None,
+            watch_profiles_seq: 0,
+            watch_profiles_pair: None,
+            watch_profiles_epoch: None,
+            watch_profiles_revision: None,
+            watch_profiles_observed_at: None,
+            watch_profiles_count: 0,
             update: None,
             about: None,
             serial_number: None,
@@ -259,6 +328,22 @@ pub(crate) fn valid_sting_action_key(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub(crate) fn valid_profile_uuid(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub(crate) fn valid_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) fn token(value: &str) -> bool {
@@ -562,6 +647,70 @@ impl State {
         self.watch_app_prefs_seq = self.watch_app_prefs_seq.wrapping_add(1);
     }
 
+    pub(crate) fn set_watch_app_install(&mut self, value: Value) {
+        self.watch_app_install_pair = value.get("pair").and_then(Value::as_str).map(str::to_owned);
+        self.watch_app_install_epoch = value
+            .get("epoch")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.watch_app_install_revision = value.get("revision").and_then(Value::as_i64);
+        self.watch_app_install_observed_at = value.get("observedAt").and_then(Value::as_i64);
+        self.watch_app_install_state = value
+            .get("state")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.watch_app_install_progress = value.get("progress").and_then(Value::as_f64);
+        self.watch_app_install_bundle_id = value
+            .get("bundleId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.watch_app_install_install_id = value
+            .get("installId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.watch_app_install = Some(value);
+        self.watch_app_install_seq = self.watch_app_install_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_watch_app_install(&mut self) {
+        self.watch_app_install = None;
+        self.watch_app_install_pair = None;
+        self.watch_app_install_epoch = None;
+        self.watch_app_install_revision = None;
+        self.watch_app_install_observed_at = None;
+        self.watch_app_install_state = None;
+        self.watch_app_install_progress = None;
+        self.watch_app_install_bundle_id = None;
+        self.watch_app_install_install_id = None;
+        self.watch_app_install_seq = self.watch_app_install_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn set_watch_profiles(&mut self, value: Value) {
+        self.watch_profiles_pair = value.get("pair").and_then(Value::as_str).map(str::to_owned);
+        self.watch_profiles_epoch = value
+            .get("epoch")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.watch_profiles_revision = value.get("revision").and_then(Value::as_i64);
+        self.watch_profiles_observed_at = value.get("observedAt").and_then(Value::as_i64);
+        self.watch_profiles_count = value
+            .get("profiles")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.watch_profiles = Some(value);
+        self.watch_profiles_seq = self.watch_profiles_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_watch_profiles(&mut self) {
+        self.watch_profiles = None;
+        self.watch_profiles_pair = None;
+        self.watch_profiles_epoch = None;
+        self.watch_profiles_revision = None;
+        self.watch_profiles_observed_at = None;
+        self.watch_profiles_count = 0;
+        self.watch_profiles_seq = self.watch_profiles_seq.wrapping_add(1);
+    }
+
     pub(crate) fn clear_notification_state(&mut self) {
         self.notification_diagnostics.clear();
         self.last_lights_observed_ms = None;
@@ -647,6 +796,8 @@ impl State {
         self.clear_watch_apps();
         self.clear_watch_storage();
         self.clear_watch_app_prefs();
+        self.clear_watch_app_install();
+        self.clear_watch_profiles();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -664,6 +815,8 @@ impl State {
         self.clear_watch_apps();
         self.clear_watch_storage();
         self.clear_watch_app_prefs();
+        self.clear_watch_app_install();
+        self.clear_watch_profiles();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -701,6 +854,8 @@ impl State {
             self.clear_watch_apps();
             self.clear_watch_storage();
             self.clear_watch_app_prefs();
+            self.clear_watch_app_install();
+            self.clear_watch_profiles();
             self.pending_initial_apps_epoch = None;
         }
         self.pair_id = Some(id.into());
@@ -749,6 +904,8 @@ impl State {
                 self.clear_watch_apps();
                 self.clear_watch_storage();
                 self.clear_watch_app_prefs();
+                self.clear_watch_app_install();
+                self.clear_watch_profiles();
                 self.pending_initial_apps_epoch = None;
             }
             self.transport_epoch = Some(epoch.to_owned());
@@ -1153,6 +1310,54 @@ impl State {
             }
             return;
         }
+        if line.starts_with("BRIDGE_APP_INSTALL_V1:") {
+            return; // Defensive fence: raw app install progress envelopes are never logged.
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_APP_INSTALL_V1:") {
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+                && let Some(projected) =
+                    parse_watch_app_install_json(raw, expected_pair, Some(expected_epoch))
+            {
+                let next_rev = projected
+                    .get("revision")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if self
+                    .watch_app_install_revision
+                    .is_none_or(|prev| next_rev >= prev)
+                {
+                    self.set_watch_app_install(projected);
+                }
+            }
+            return;
+        }
+        if line.starts_with("BRIDGE_PROFILES_V1:") {
+            return; // Defensive fence: raw provisioning profile snapshots are never logged.
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_PROFILES_V1:") {
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+                && let Some(projected) =
+                    parse_watch_profiles_json(raw, expected_pair, Some(expected_epoch))
+            {
+                let next_rev = projected
+                    .get("revision")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if self
+                    .watch_profiles_revision
+                    .is_none_or(|prev| next_rev >= prev)
+                {
+                    self.set_watch_profiles(projected);
+                }
+            }
+            return;
+        }
         if line.starts_with("BRIDGE_APP_PREFS_V1:") {
             return; // Defensive fence: raw app preference snapshots are never logged to the journal.
         }
@@ -1303,6 +1508,8 @@ impl State {
                 self.clear_watch_apps();
                 self.clear_watch_storage();
                 self.clear_watch_app_prefs();
+                self.clear_watch_app_install();
+                self.clear_watch_profiles();
                 self.pending_initial_apps_epoch = None;
             }
             self.pair_id = Some(pair.into());
@@ -1363,6 +1570,8 @@ impl State {
             self.clear_watch_apps();
             self.clear_watch_storage();
             self.clear_watch_app_prefs();
+            self.clear_watch_app_install();
+            self.clear_watch_profiles();
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
             self.le_link_summary = None;
@@ -1382,6 +1591,8 @@ impl State {
             self.clear_watch_apps();
             self.clear_watch_storage();
             self.clear_watch_app_prefs();
+            self.clear_watch_app_install();
+            self.clear_watch_profiles();
             self.update = None;
             self.about = None;
             self.clear_device_properties();
@@ -1499,7 +1710,7 @@ impl State {
 
 const MAX_FACE_CONFIG_TOTAL_BYTES: u64 = 512 * 1024;
 
-fn lowercase_token(value: &str) -> bool {
+pub(crate) fn lowercase_token(value: &str) -> bool {
     token(value) && value.bytes().all(|b| !b.is_ascii_uppercase())
 }
 
@@ -2383,6 +2594,274 @@ pub(crate) fn parse_watch_app_prefs_json(
     projected.insert("returnToApp".into(), return_to_app);
     projected.insert("depthAutoLaunch".into(), Value::Object(clean_depth));
     projected.insert("stingQuickSwitch".into(), sting_quick_switch);
+    Some(Value::Object(projected))
+}
+
+fn parse_error_code_value(value: Option<&Value>) -> Result<Option<Value>, ()> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let code = n
+                .as_i64()
+                .filter(|&v| (-WATCH_STORAGE_MAX_SAFE_INT..=WATCH_STORAGE_MAX_SAFE_INT).contains(&v))
+                .ok_or(())?;
+            Ok(Some(json!(code)))
+        }
+        Some(Value::String(s)) => {
+            if s.is_empty()
+                || s.len() > 64
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Err(());
+            }
+            Ok(Some(Value::String(s.clone())))
+        }
+        _ => Err(()),
+    }
+}
+
+pub(crate) fn parse_watch_app_install_json(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: Option<&str>,
+) -> Option<Value> {
+    if raw.is_empty()
+        || raw.len() > WATCH_APP_INSTALL_MAX_JSON_BYTES
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    if map.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_pair)?;
+    let epoch = map.get("epoch").and_then(Value::as_str).filter(|s| {
+        token(s) && expected_epoch.is_none_or(|expected| *s == expected)
+    })?;
+    let revision = parse_safe_non_negative_int(map.get("revision"))?;
+    let observed_at = map
+        .get("observedAt")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let install_id = map
+        .get("installId")
+        .and_then(Value::as_str)
+        .filter(|s| token(s))?;
+    let bundle_id = match map.get("bundleId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) if valid_bundle_id(s) => Some(s.clone()),
+        _ => return None,
+    };
+    let display_name = parse_bounded_chars(map.get("displayName"), WATCH_APPS_MAX_NAME_CHARS).ok()?;
+    let short_version =
+        parse_bounded_chars(map.get("shortVersion"), WATCH_APPS_MAX_VERSION_CHARS).ok()?;
+    let state = map
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|s| WATCH_APP_INSTALL_STATES.contains(s))?;
+    let raw_progress = map
+        .get("progress")
+        .and_then(Value::as_f64)
+        .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))?;
+    let progress = if raw_progress == 0.0 { 0.0 } else { raw_progress };
+    let bytes_sent = parse_safe_non_negative_int(map.get("bytesSent"))?;
+    let total_bytes = parse_safe_non_negative_int(map.get("totalBytes"))?;
+    let profile_udid_status = match map.get("profileUdidStatus") {
+        None | Some(Value::Null) => "NONE",
+        Some(Value::String(s)) if WATCH_APP_INSTALL_UDID_STATUSES.contains(&s.as_str()) => {
+            s.as_str()
+        }
+        _ => return None,
+    };
+    let error_code = parse_error_code_value(map.get("errorCode")).ok()?;
+    let error_domain =
+        parse_bounded_chars(map.get("errorDomain"), WATCH_APPS_MAX_ERROR_DOMAIN_CHARS).ok()?;
+    let mis_error_code = match map.get("misErrorCode") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let code = v
+                .as_i64()
+                .filter(|&c| (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&c))?;
+            Some(code)
+        }
+    };
+    let error_message = parse_bounded_chars(map.get("errorMessage"), 512).ok()?;
+
+    let mut projected = serde_json::Map::with_capacity(18);
+    projected.insert("version".into(), json!(1));
+    projected.insert("pair".into(), Value::String(pair.to_owned()));
+    projected.insert("epoch".into(), Value::String(epoch.to_owned()));
+    projected.insert("revision".into(), json!(revision));
+    projected.insert("observedAt".into(), json!(observed_at));
+    projected.insert("installId".into(), Value::String(install_id.to_owned()));
+    if let Some(bid) = bundle_id {
+        projected.insert("bundleId".into(), Value::String(bid));
+    }
+    if let Some(name) = display_name {
+        projected.insert("displayName".into(), Value::String(name));
+    }
+    if let Some(ver) = short_version {
+        projected.insert("shortVersion".into(), Value::String(ver));
+    }
+    projected.insert("state".into(), Value::String(state.to_owned()));
+    projected.insert("progress".into(), json!(progress));
+    projected.insert("bytesSent".into(), json!(bytes_sent));
+    projected.insert("totalBytes".into(), json!(total_bytes));
+    projected.insert(
+        "profileUdidStatus".into(),
+        Value::String(profile_udid_status.to_owned()),
+    );
+    if let Some(code) = error_code {
+        projected.insert("errorCode".into(), code);
+    }
+    if let Some(domain) = error_domain {
+        projected.insert("errorDomain".into(), Value::String(domain));
+    }
+    if let Some(mis) = mis_error_code {
+        projected.insert("misErrorCode".into(), json!(mis));
+    }
+    if let Some(msg) = error_message {
+        projected.insert("errorMessage".into(), Value::String(msg));
+    }
+    Some(Value::Object(projected))
+}
+
+pub(crate) fn parse_watch_profiles_json(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: Option<&str>,
+) -> Option<Value> {
+    if raw.is_empty()
+        || raw.len() > WATCH_PROFILES_MAX_JSON_BYTES
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    if map.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_pair)?;
+    let epoch = map.get("epoch").and_then(Value::as_str).filter(|s| {
+        token(s) && expected_epoch.is_none_or(|expected| *s == expected)
+    })?;
+    let revision = parse_safe_non_negative_int(map.get("revision"))?;
+    let observed_at = map
+        .get("observedAt")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let can_manage = map.get("canManage").and_then(Value::as_bool)?;
+    let raw_profiles = map.get("profiles").and_then(Value::as_array)?;
+    if raw_profiles.len() > WATCH_PROFILES_MAX_ITEMS {
+        return None;
+    }
+    let mut seen_uuids = HashSet::with_capacity(raw_profiles.len());
+    let mut clean_profiles = Vec::with_capacity(raw_profiles.len());
+    for entry in raw_profiles {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        if WATCH_PROFILE_FORBIDDEN_KEYS
+            .iter()
+            .any(|k| row.contains_key(*k))
+        {
+            return None;
+        }
+        let uuid = row
+            .get("uuid")
+            .and_then(Value::as_str)
+            .filter(|s| valid_profile_uuid(s))?;
+        if !seen_uuids.insert(uuid.to_owned()) {
+            return None;
+        }
+        let name = parse_bounded_chars(row.get("name"), WATCH_APPS_MAX_NAME_CHARS).ok()??;
+        let team_name = parse_bounded_chars(row.get("teamName"), WATCH_APPS_MAX_NAME_CHARS).ok()?;
+        let team_id = parse_bounded_chars(row.get("teamId"), 64).ok()?;
+        let app_id = parse_bounded_chars(row.get("appId"), WATCH_APPS_MAX_NAME_CHARS).ok()?;
+        let expiration_epoch_ms = match row.get("expirationEpochMs") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_i64()
+                    .filter(|&ms| (0..=MAX_EPOCH_MS).contains(&ms))?,
+            ),
+        };
+        let expired = row.get("expired").and_then(Value::as_bool)?;
+        let provisions_all_devices = row.get("provisionsAllDevices").and_then(Value::as_bool)?;
+
+        let mut clean = serde_json::Map::with_capacity(8);
+        clean.insert("uuid".into(), Value::String(uuid.to_owned()));
+        clean.insert("name".into(), Value::String(name));
+        if let Some(tn) = team_name {
+            clean.insert("teamName".into(), Value::String(tn));
+        }
+        if let Some(ti) = team_id {
+            clean.insert("teamId".into(), Value::String(ti));
+        }
+        if let Some(ai) = app_id {
+            clean.insert("appId".into(), Value::String(ai));
+        }
+        if let Some(exp) = expiration_epoch_ms {
+            clean.insert("expirationEpochMs".into(), json!(exp));
+        }
+        clean.insert("expired".into(), json!(expired));
+        clean.insert(
+            "provisionsAllDevices".into(),
+            json!(provisions_all_devices),
+        );
+        clean_profiles.push(Value::Object(clean));
+    }
+
+    let clean_last_error = match map.get("lastError") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(err)) => {
+            let action = err
+                .get("action")
+                .and_then(Value::as_str)
+                .filter(|a| WATCH_PROFILES_ERROR_ACTIONS.contains(a))?;
+            let code = parse_error_code_value(err.get("code")).ok()??;
+            let mis_error_code = match err.get("misErrorCode") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(
+                    v.as_i64()
+                        .filter(|&c| (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&c))?,
+                ),
+            };
+            let mut clean_err = serde_json::Map::with_capacity(3);
+            clean_err.insert("action".into(), Value::String(action.to_owned()));
+            clean_err.insert("code".into(), code);
+            if let Some(mis) = mis_error_code {
+                clean_err.insert("misErrorCode".into(), json!(mis));
+            }
+            Some(Value::Object(clean_err))
+        }
+        _ => return None,
+    };
+
+    let mut projected = serde_json::Map::with_capacity(8);
+    projected.insert("version".into(), json!(1));
+    projected.insert("pair".into(), Value::String(pair.to_owned()));
+    projected.insert("epoch".into(), Value::String(epoch.to_owned()));
+    projected.insert("revision".into(), json!(revision));
+    projected.insert("observedAt".into(), json!(observed_at));
+    projected.insert("canManage".into(), json!(can_manage));
+    projected.insert("profiles".into(), Value::Array(clean_profiles));
+    if let Some(err) = clean_last_error {
+        projected.insert("lastError".into(), err);
+    }
     Some(Value::Object(projected))
 }
 

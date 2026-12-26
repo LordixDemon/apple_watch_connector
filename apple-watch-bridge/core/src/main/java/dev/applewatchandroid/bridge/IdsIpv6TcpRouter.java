@@ -535,6 +535,80 @@ final class IdsIpv6TcpRouter
         }
     }
 
+    /**
+     * Strict non-fallback send bound to {@code connectionId}. Fails closed whenever the
+     * target connection is absent or not {@code ESTABLISHED}, preventing dedicated raw-stream
+     * bytes from ever leaking onto an unrelated {@code localdelivery} or control stream.
+     */
+    synchronized PacketBatch sendExact(
+            long connectionId,
+            byte[] bytes) {
+        requireUsable();
+        Endpoint endpoint = byId.get(connectionId);
+        if (endpoint == null || endpoint.stream.state() != Ipv6TcpStream.State.ESTABLISHED) {
+            throw new IllegalStateException(
+                    "IDS TCP connection is not established");
+        }
+        List<byte[]> packets =
+                new ArrayList<>(
+                        endpoint.stream.send(
+                                bytes));
+        try {
+            return new PacketBatch(
+                    endpoint.outboundClass != null
+                            ? endpoint.outboundClass
+                            : endpoint.key.dataClass,
+                    packets);
+        } finally {
+            wipeAll(
+                    packets);
+        }
+    }
+
+    synchronized boolean hasPendingSend(
+            long connectionId) {
+        if (closed) {
+            return false;
+        }
+        Endpoint endpoint = byId.get(connectionId);
+        return endpoint != null && endpoint.stream.hasPendingSend();
+    }
+
+    synchronized long unacknowledgedSendBytes(
+            long connectionId) {
+        if (closed) {
+            return 0L;
+        }
+        Endpoint endpoint = byId.get(connectionId);
+        return endpoint == null ? 0L : endpoint.stream.unacknowledgedSendBytes();
+    }
+
+    /** Clears any queued send bytes, emits FIN if applicable, and tears down the endpoint without throwing. */
+    synchronized PacketBatch abortConnection(
+            long connectionId) {
+        requireUsable();
+        Endpoint endpoint = byId.remove(connectionId);
+        if (endpoint == null) {
+            return new PacketBatch(OrdinaryIkeAuth.DataClass.CLASS_D, List.of());
+        }
+        byTuple.remove(endpoint.key);
+        OrdinaryIkeAuth.DataClass dataClass = endpoint.outboundClass != null
+                ? endpoint.outboundClass
+                : endpoint.key.dataClass;
+        List<byte[]> packets = new ArrayList<>();
+        try {
+            endpoint.stream.abortOutput();
+            Ipv6TcpStream.State st = endpoint.stream.state();
+            if (st == Ipv6TcpStream.State.ESTABLISHED || st == Ipv6TcpStream.State.CLOSE_WAIT) {
+                packets.add(endpoint.stream.closeOutput());
+            }
+            return new PacketBatch(dataClass, packets);
+        } finally {
+            wipeAll(packets);
+            endpoint.close();
+        }
+    }
+
     synchronized boolean isEstablished(
             long connectionId) {
         if (closed) {
@@ -955,6 +1029,9 @@ final class IdsIpv6TcpRouter
             Ipv6TcpStream.State after =
                     result.state;
             if (after == Ipv6TcpStream.State.CLOSE_WAIT) {
+                if (endpoint.stream.hasPendingSend()) {
+                    endpoint.stream.abortOutput();
+                }
                 byte[] fin = endpoint.stream.closeOutput();
                 outbound.add(fin);
                 after = endpoint.stream.state();

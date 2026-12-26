@@ -4190,4 +4190,205 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get generalQuickSwitchFooter =>
       'Press and hold the Action Button on Apple Watch Ultra to switch between enabled actions.';
+
+  @override
+  String get watchAppInstallerFeature => 'App Installer & Profiles';
+
+  @override
+  String get watchAppInstallerTitle => 'Install Watch App (.ipa)';
+
+  @override
+  String get watchAppInstallerSectionHeader => 'Install & Profiles';
+
+  @override
+  String get watchAppInstallerPickButton => 'Choose .ipa Package';
+
+  @override
+  String get watchAppInstallerPickFooter =>
+      'Select a signed WatchKit .ipa or .zip archive (up to 128 MiB) to install onto Apple Watch.';
+
+  @override
+  String get watchAppInstallerConnectRequired =>
+      'Connect Apple Watch to install signed WatchKit apps.';
+
+  @override
+  String get watchAppInstallerCancelButton => 'Cancel Installation';
+
+  @override
+  String get watchAppInstallerStagePreparing => 'Preparing package…';
+
+  @override
+  String get watchAppInstallerStageUploading => 'Uploading package…';
+
+  @override
+  String get watchAppInstallerStageFinalizing => 'Validating package…';
+
+  @override
+  String get watchAppInstallerStageQueued => 'Queued for Apple Watch…';
+
+  @override
+  String get watchAppInstallerStageOpeningChannel =>
+      'Opening AppConduit channel…';
+
+  @override
+  String get watchAppInstallerStagePlaceholder => 'Installing app placeholder…';
+
+  @override
+  String get watchAppInstallerStageTransferring =>
+      'Transferring app to Apple Watch…';
+
+  @override
+  String get watchAppInstallerStageInstalling => 'Installing on Apple Watch…';
+
+  @override
+  String get watchAppInstallerStageCancelling => 'Cancelling installation…';
+
+  @override
+  String get watchAppInstallerStageCompleted => 'Installed on Apple Watch.';
+
+  @override
+  String get watchAppInstallerStageCancelled => 'Installation cancelled.';
+
+  @override
+  String get watchAppInstallerStageFailed => 'Installation failed.';
+
+  @override
+  String get watchAppInstallerSummaryHeader => 'Package Summary';
+
+  @override
+  String get watchAppInstallerBundleIdLabel => 'Bundle ID';
+
+  @override
+  String get watchAppInstallerVersionLabel => 'Version';
+
+  @override
+  String get watchAppInstallerUdidStatusLabel => 'Provisioning Profile';
+
+  @override
+  String get watchAppInstallerUdidMatched => 'Watch UDID Matched';
+
+  @override
+  String get watchAppInstallerUdidMismatch => 'Watch UDID Mismatch';
+
+  @override
+  String get watchAppInstallerUdidEnterprise => 'Enterprise Profile';
+
+  @override
+  String get watchAppInstallerUdidUnchecked => 'UDID Not Verified';
+
+  @override
+  String get watchAppInstallerUdidNone => 'No Embedded Profile';
+
+  @override
+  String watchAppInstallerErrorCode(String code) {
+    return 'Error code: $code';
+  }
+
+  @override
+  String watchAppInstallerMisErrorCode(String code) {
+    return 'MIS error: $code';
+  }
+
+  @override
+  String get watchAppInstallerPackageTooLarge =>
+      'Watch app package exceeds the 128 MiB limit.';
+
+  @override
+  String get watchAppInstallerPackageInvalid =>
+      'Could not read the selected Watch app package.';
+
+  @override
+  String get watchProfilesTitle => 'Provisioning Profiles';
+
+  @override
+  String get watchProfilesInstallButton => 'Install .mobileprovision';
+
+  @override
+  String get watchProfilesInstallFooter =>
+      'Install or remove Apple Watch provisioning profiles (.mobileprovision, up to 128 KiB).';
+
+  @override
+  String get watchProfilesConnectRequired =>
+      'Connect Apple Watch to view or manage provisioning profiles.';
+
+  @override
+  String get watchProfilesOfflineBanner =>
+      'Showing last loaded profiles. Connect Apple Watch to install or remove profiles.';
+
+  @override
+  String get watchProfilesEmpty =>
+      'No provisioning profiles installed on Apple Watch.';
+
+  @override
+  String get watchProfilesCountLabel => 'Installed Profiles';
+
+  @override
+  String get watchProfilesTeamLabel => 'Team';
+
+  @override
+  String get watchProfilesAppIdLabel => 'App ID';
+
+  @override
+  String get watchProfilesUuidLabel => 'UUID';
+
+  @override
+  String get watchProfilesExpiresLabel => 'Expires';
+
+  @override
+  String get watchProfilesExpiredBadge => 'Expired';
+
+  @override
+  String get watchProfilesEnterpriseBadge => 'Enterprise';
+
+  @override
+  String get watchProfilesRemoveButton => 'Remove';
+
+  @override
+  String get watchProfilesRemoveTitle => 'Remove Provisioning Profile?';
+
+  @override
+  String watchProfilesRemoveMessage(String name) {
+    return 'Remove \"$name\" from Apple Watch? Signed apps relying on this profile may stop launching.';
+  }
+
+  @override
+  String get watchProfilesStatusQueued => 'Sending request to Apple Watch…';
+
+  @override
+  String get watchProfilesStatusConfirmed => 'Updated on Apple Watch.';
+
+  @override
+  String get watchProfilesStatusRejected =>
+      'Request was rejected by Apple Watch.';
+
+  @override
+  String get watchProfilesStatusFailed =>
+      'Apple Watch could not complete the profile operation.';
+
+  @override
+  String get watchProfilesStatusUnavailable =>
+      'Connect Apple Watch to manage provisioning profiles.';
+
+  @override
+  String get watchProfilesFileTooLarge =>
+      'Provisioning profile exceeds the 128 KiB limit.';
+
+  @override
+  String watchProfilesErrorDetail(String action, String code) {
+    return 'Last error ($action): $code';
+  }
+
+  @override
+  String get watchProfilesActionFetch => 'fetch';
+
+  @override
+  String get watchProfilesActionInstall => 'install';
+
+  @override
+  String get watchProfilesActionRemove => 'remove';
+
+  @override
+  String watchProfilesErrorCodeWithMis(String code, String misCode) {
+    return '$code (MIS $misCode)';
+  }
 }

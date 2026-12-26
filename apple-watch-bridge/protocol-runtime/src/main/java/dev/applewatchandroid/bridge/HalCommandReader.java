@@ -594,7 +594,8 @@ final class HalCommandReader {
                     || SysdiagnoseCollection.COMMAND.equals(command)
                     || WatchAppCatalogCodec.isCommand(command)
                     || WatchStorageCodec.isCommand(command)
-                    || WatchAppPreferencesCodec.isCommand(command);
+                    || WatchAppPreferencesCodec.isCommand(command)
+                    || WatchAppInstallCodec.isCommand(command);
             if (!allowed && (command.startsWith(ClockFaceDeltaCommand.SELECT)
                     || command.startsWith(ClockFaceDeltaCommand.ADD))) {
                 ClockFaceDeltaCommand.parse(command);
@@ -613,7 +614,8 @@ final class HalCommandReader {
                     || command.startsWith(ClockFaceDeltaCommand.SELECT)
                     || command.startsWith(ClockFaceDeltaCommand.ADD)
                     || WatchAppCatalogCodec.isCommand(command)
-                    || WatchStorageCodec.isCommand(command))
+                    || WatchStorageCodec.isCommand(command)
+                    || WatchAppInstallCodec.isProfileCommand(command))
                     ? 60_000L
                     : 20_000L;
             queueStructuredRequest(new BridgeCommandCodec.Request(requestId, epoch,

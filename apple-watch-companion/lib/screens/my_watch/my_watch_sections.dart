@@ -23,9 +23,11 @@ import 'desktop_faces_screen.dart';
 import 'orientation_screen.dart';
 import 'phone_services_screen.dart';
 import 'privacy_sensors_screen.dart';
+import 'provisioning_profiles_screen.dart';
 import 'software_update_screen.dart';
 import 'sounds_haptics_screen.dart';
 import 'storage_screen.dart';
+import 'watch_app_installer_screen.dart';
 import 'watch_unlock_screen.dart';
 
 class MyWatchSettingsGroups extends StatelessWidget {
@@ -356,6 +358,30 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           color: IosColors.systemBlue,
           onTap: () => onPushScreen(const InstalledAppsScreen()),
         ),
+      if (connection.features.appInstaller) ...[
+        (
+          title: s.watchAppInstallerTitle,
+          keywords:
+              'install watch app ipa sideload signed watchkit package archive '
+              'установить приложение часы пакет ipa установка сайдлоад '
+              '워치 앱 설치 ipa 패키지 사이드로드 '
+              '安装 手表 应用 ipa 安装包 侧载',
+          icon: CupertinoIcons.arrow_down_doc_fill,
+          color: IosColors.systemOrange,
+          onTap: () => onPushScreen(const WatchAppInstallerScreen()),
+        ),
+        (
+          title: s.watchProfilesTitle,
+          keywords:
+              'provisioning profiles mobileprovision certificate developer enterprise udid '
+              'профили обеспечения сертификат разработчик корпоративный '
+              '프로비저닝 프로파일 인증서 개발자 엔터프라이즈 '
+              '描述文件 配置文件 证书 开发者 企业',
+          icon: CupertinoIcons.doc_checkmark_fill,
+          color: IosColors.systemIndigo,
+          onTap: () => onPushScreen(const ProvisioningProfilesScreen()),
+        ),
+      ],
       if (connection.features.watchSettings ||
           connection.features.telemetry ||
           connection.features.appStorage ||

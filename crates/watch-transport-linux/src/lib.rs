@@ -5,6 +5,7 @@ mod adapters;
 #[cfg(target_os = "windows")]
 #[path = "windows_adapters.rs"]
 mod adapters;
+mod app_install_staging;
 mod b64;
 mod backend;
 mod health;

@@ -395,9 +395,13 @@ final class IdsModernDataChannelEngine {
         }
         List<IdsModernSessionCoordinator.PendingFrame> queued = new ArrayList<>(state.pendingFrames);
         state.pendingFrames.clear();
+        boolean closed = false;
         for (IdsModernSessionCoordinator.PendingFrame queuedFrame : queued) {
             try {
-                coord.sendApplication(state.connection.connectionId, queuedFrame.bytes, output);
+                if (closed) {
+                    continue;
+                }
+                coord.sendDedicatedApplication(state.connection.connectionId, queuedFrame.bytes, output);
                 output.events.add(
                         IdsModernSessionCoordinator.SessionEvent.rawStream(
                                 IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT,
@@ -405,38 +409,137 @@ final class IdsModernDataChannelEngine {
                                 state.service,
                                 connectorServiceTopic(state.service),
                                 null));
+            } catch (IllegalStateException streamUnavailable) {
+                closed = true;
+                long failedConnId = state.connection != null ? state.connection.connectionId : 0L;
+                retireBrokenRawStream(state, failedConnId, output);
             } finally {
                 queuedFrame.close();
             }
         }
     }
 
-    void sendRawStreamBytes(
+    boolean sendRawStreamBytes(
             String connectorService,
             byte[] rawBytes,
             IdsModernSessionCoordinator.OutputBuilder output) {
         IdsModernSessionCoordinator.DataState state = coord.dataByService.get(connectorService);
         if (state == null || state.stateClosed || !state.isRawStream()) {
-            throw new IllegalStateException("Opt-in raw stream channel is not active for " + connectorService);
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.rawStream(
+                            IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED,
+                            0L,
+                            connectorService,
+                            connectorServiceTopic(connectorService),
+                            null));
+            return false;
         }
         long connectionId = state.connection != null && !state.connection.transportGone
                 ? state.connection.connectionId : 0;
         if (connectionId != 0 && coord.transport.isServiceActive(connectionId)) {
-            coord.sendApplication(connectionId, rawBytes, output);
-            output.events.add(
-                    IdsModernSessionCoordinator.SessionEvent.rawStream(
-                            IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT,
-                            connectionId,
-                            state.service,
-                            connectorServiceTopic(state.service),
-                            null));
-            return;
+            try {
+                coord.sendDedicatedApplication(connectionId, rawBytes, output);
+                output.events.add(
+                        IdsModernSessionCoordinator.SessionEvent.rawStream(
+                                IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT,
+                                connectionId,
+                                state.service,
+                                connectorServiceTopic(state.service),
+                                null));
+                return true;
+            } catch (IllegalStateException streamUnavailable) {
+                retireBrokenRawStream(state, connectionId, output);
+                return false;
+            }
         }
-        long queuedBytes = state.pendingFrames.stream().mapToLong(item -> item.bytes.length).sum();
+        long queuedBytes = 0L;
+        for (IdsModernSessionCoordinator.PendingFrame item : state.pendingFrames) {
+            queuedBytes += item.bytes.length;
+        }
         if (state.pendingFrames.size() >= 256 || queuedBytes + rawBytes.length > 4L * 1024 * 1024) {
-            throw new IllegalStateException("IDS raw stream pending queue exceeded its capacity");
+            retireBrokenRawStream(state, connectionId, output);
+            return false;
         }
         state.pendingFrames.add(new IdsModernSessionCoordinator.PendingFrame(rawBytes, null));
+        return true;
+    }
+
+    private void retireBrokenRawStream(
+            IdsModernSessionCoordinator.DataState state,
+            long connectionId,
+            IdsModernSessionCoordinator.OutputBuilder output) {
+        if (state == null) {
+            return;
+        }
+        String service = state.service;
+        IdsIpsecServiceRoute route = state.route;
+        coord.dataByService.remove(service, state);
+        String localGuid = null;
+        String remoteGuid = null;
+        if (!state.stateClosed) {
+            try {
+                localGuid = state.setup.localGuid();
+                remoteGuid = state.setup.remoteGuid();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        IdsServiceConnectorName parsed = null;
+        try {
+            parsed = IdsServiceConnectorName.parseCanonical(service);
+            coord.dataJoins.forgetSetup(parsed);
+        } catch (IllegalArgumentException ignored) {
+        }
+        if (parsed != null && localGuid != null) {
+            long activeControl = coord.controlExchange.activeControlConnection();
+            if (activeControl != 0 && coord.transport.isServiceActive(activeControl)) {
+                IdsControlChannelCodec.CloseChannelMessage closeMsg =
+                        new IdsControlChannelCodec.CloseChannelMessage(
+                                localGuid,
+                                remoteGuid != null ? remoteGuid : "",
+                                parsed.account,
+                                parsed.service,
+                                parsed.name);
+                byte[] closeFrame = null;
+                try {
+                    closeFrame = IdsControlChannelCodec.encodeFramed(closeMsg);
+                    coord.sendApplication(activeControl, closeFrame, output);
+                } catch (RuntimeException ignored) {
+                    // Best-effort peer teardown must not fail local retirement.
+                } finally {
+                    closeMsg.destroy();
+                    IdsModernSessionCoordinator.wipe(closeFrame);
+                }
+            }
+        }
+        IdsModernSessionCoordinator.DataTransport conn = state.connection;
+        state.connection = null;
+        if (conn != null) {
+            conn.released = true;
+            coord.dataTransports.remove(conn.connectionId);
+            coord.dataByConnection.remove(conn.connectionId);
+            if (!conn.transportGone) {
+                try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                             coord.transport.abortConnection(conn.connectionId)) {
+                    IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        if (route != null && route.dedicatedService) {
+            try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                         coord.transport.abortDedicatedService(route)) {
+                IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        state.close();
+        output.events.add(
+                IdsModernSessionCoordinator.SessionEvent.rawStream(
+                        IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED,
+                        connectionId,
+                        service,
+                        connectorServiceTopic(service),
+                        null));
     }
 
     void flushPendingLinkControl(
@@ -1125,7 +1228,8 @@ final class IdsModernDataChannelEngine {
     }
 
     void handleSuperseded(
-            long relatedConnectionId) {
+            long relatedConnectionId,
+            IdsModernSessionCoordinator.OutputBuilder output) {
         if (relatedConnectionId == 0) {
             return;
         }
@@ -1147,6 +1251,26 @@ final class IdsModernDataChannelEngine {
         if (state != null
                 && state.connection
                 == connection) {
+            if (state.isRawStream()) {
+                String service = state.service;
+                state.connection = null;
+                coord.dataByService.remove(service, state);
+                try {
+                    coord.dataJoins.forgetSetup(IdsServiceConnectorName.parseCanonical(service));
+                } catch (IllegalArgumentException ignored) {
+                }
+                state.close();
+                if (output != null) {
+                    output.events.add(
+                            IdsModernSessionCoordinator.SessionEvent.rawStream(
+                                    IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED,
+                                    relatedConnectionId,
+                                    service,
+                                    connectorServiceTopic(service),
+                                    null));
+                }
+                return;
+            }
             state.connection = null;
             state.needsReplacement = true;
             state.resetTransport();

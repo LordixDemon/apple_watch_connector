@@ -156,6 +156,208 @@ final class IdsModernControlExchange {
         }
     }
 
+    /**
+     * Initiates an outbound type-2 ({@code SetupChannel}) setup for an opted-in dedicated
+     * {@code RAW_STREAM} channel (such as {@code com.apple.private.alloy.appconduit.v2}).
+     *
+     * <p>Never pre-registers {@code dataJoins.receiveSetup} (avoiding double-setup deadlock)
+     * and never calls {@code listenDataPort} on the randomized setup port (NWSC already
+     * listens on 61314/61315). Never poisons the coordinator on recoverable errors.</p>
+     */
+    boolean openDedicatedRawStream(
+            IdsServiceConnectorName connectorName,
+            IdsModernSessionCoordinator.OutputBuilder output) {
+        if (connectorName == null) {
+            return false;
+        }
+        IdsEncryptedChannelPolicy.ChannelSpec spec =
+                coord.encryptedChannelPolicy.match(connectorName);
+        if (spec == null
+                || spec.framingMode() != IdsEncryptedChannelPolicy.FramingMode.RAW_STREAM) {
+            return false;
+        }
+        if (spec.requireControlReady()
+                && (coord.control == null || !coord.control.remoteHelloReceived())) {
+            return false;
+        }
+        long activeControl = activeControlConnection();
+        if (activeControl == 0 || !coord.transport.isServiceActive(activeControl)) {
+            return false;
+        }
+        String service = connectorName.encode();
+        IdsModernSessionCoordinator.DataState existing = coord.dataByService.get(service);
+        if (existing != null) {
+            if (existing.stateClosed) {
+                coord.dataByService.remove(service, existing);
+            } else if (existing.isRawStream()) {
+                if (existing.connection != null
+                        && !existing.connection.transportGone
+                        && coord.transport.isServiceActive(existing.connection.connectionId)) {
+                    output.events.add(
+                            IdsModernSessionCoordinator.SessionEvent.rawStream(
+                                    IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED,
+                                    existing.connection.connectionId,
+                                    service,
+                                    connectorName.service,
+                                    null));
+                }
+                return true;
+            } else {
+                return false;
+            }
+        }
+        IdsEncryptedDataChannelSession setup = null;
+        IdsModernSessionCoordinator.DataState state = null;
+        IdsControlChannelCodec.SetupChannelMessage message = null;
+        byte[] frame = null;
+        boolean transferred = false;
+        try {
+            setup = IdsEncryptedDataChannelSession.openPlainOutgoing(
+                    coord.setupPorts,
+                    coord.random,
+                    connectorName,
+                    spec.route());
+            state = new IdsModernSessionCoordinator.DataState(
+                    coord,
+                    service,
+                    spec.route(),
+                    setup,
+                    IdsEncryptedChannelPolicy.FramingMode.RAW_STREAM);
+            setup = null;
+            state.awaitIncomingConnector =
+                    spec.direction() == IdsEncryptedChannelPolicy.ConnectorDirection.PASSIVE_AWAIT_PEER;
+            message = state.setup.startPlainSetup();
+            frame = IdsControlChannelCodec.encodeFramed(message);
+            coord.sendApplication(activeControl, frame, output);
+            coord.dataByService.put(service, state);
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.simple(
+                            IdsModernSessionCoordinator.EventType.DATA_SETUP_SENT,
+                            activeControl,
+                            service,
+                            connectorName.service));
+            transferred = true;
+            return true;
+        } catch (RuntimeException recoverable) {
+            if (IdsModernSessionCoordinator.diagnosticLogger != null) {
+                IdsModernSessionCoordinator.diagnosticLogger.accept(
+                        "IDS DEDICATED RAW STREAM OPEN FAILED: service=" + connectorName.service
+                                + " reason=" + recoverable.getClass().getSimpleName());
+            }
+            return false;
+        } finally {
+            if (message != null) {
+                message.destroy();
+            }
+            IdsModernSessionCoordinator.wipe(frame);
+            if (!transferred) {
+                if (state != null) {
+                    state.close();
+                } else if (setup != null) {
+                    setup.close();
+                }
+            }
+        }
+    }
+
+    /**
+     * Closes or aborts an opted-in dedicated {@code RAW_STREAM} channel, sending
+     * {@code CloseChannelMessage} when control is active, aborting any pending outgoing NWSC
+     * attempt when no transport joined yet, and emitting {@link IdsModernSessionCoordinator.EventType#RAW_STREAM_CLOSED}.
+     */
+    boolean closeDedicatedRawStream(
+            String connectorService,
+            boolean abort,
+            IdsModernSessionCoordinator.OutputBuilder output) {
+        if (connectorService == null || connectorService.isEmpty()) {
+            return false;
+        }
+        IdsServiceConnectorName parsed;
+        try {
+            parsed = IdsServiceConnectorName.parseCanonical(connectorService);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+        IdsModernSessionCoordinator.DataState state = coord.dataByService.get(connectorService);
+        if (state == null || !state.isRawStream()) {
+            IdsEncryptedChannelPolicy.ChannelSpec spec = coord.encryptedChannelPolicy.match(parsed);
+            if (spec != null && spec.framingMode() == IdsEncryptedChannelPolicy.FramingMode.RAW_STREAM) {
+                try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                             coord.transport.abortDedicatedService(spec.route())) {
+                    IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+                } catch (RuntimeException ignored) {
+                }
+            }
+            return false;
+        }
+        coord.dataByService.remove(connectorService, state);
+        long connId = state.connection != null ? state.connection.connectionId : 0L;
+        String localGuid = null;
+        String remoteGuid = null;
+        if (!state.stateClosed) {
+            try {
+                localGuid = state.setup.localGuid();
+                remoteGuid = state.setup.remoteGuid();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        IdsIpsecServiceRoute route = state.route;
+        coord.dataJoins.forgetSetup(parsed);
+
+        long activeControl = activeControlConnection();
+        if (activeControl != 0 && coord.transport.isServiceActive(activeControl) && localGuid != null) {
+            IdsControlChannelCodec.CloseChannelMessage closeMsg =
+                    new IdsControlChannelCodec.CloseChannelMessage(
+                            localGuid,
+                            remoteGuid != null ? remoteGuid : "",
+                            parsed.account,
+                            parsed.service,
+                            parsed.name);
+            byte[] closeFrame = null;
+            try {
+                closeFrame = IdsControlChannelCodec.encodeFramed(closeMsg);
+                coord.sendApplication(activeControl, closeFrame, output);
+            } catch (RuntimeException ignored) {
+                // Best-effort CloseChannel must not fail teardown or poison the session.
+            } finally {
+                closeMsg.destroy();
+                IdsModernSessionCoordinator.wipe(closeFrame);
+            }
+        }
+
+        IdsModernSessionCoordinator.DataTransport conn = state.connection;
+        state.connection = null;
+        if (conn != null) {
+            conn.released = true;
+            coord.dataTransports.remove(conn.connectionId);
+            coord.dataByConnection.remove(conn.connectionId);
+            if (!conn.transportGone) {
+                try (IdsServiceConnectorCoordinator.PacketBatch teardown = abort
+                        ? coord.transport.abortConnection(conn.connectionId)
+                        : coord.transport.closeConnection(conn.connectionId)) {
+                    IdsModernSessionCoordinator.addPackets(output, teardown.packets());
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        if ((conn == null || abort) && route != null && route.dedicatedService) {
+            try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                         coord.transport.abortDedicatedService(route)) {
+                IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+            } catch (RuntimeException ignored) {
+            }
+        }
+        state.close();
+        output.events.add(
+                IdsModernSessionCoordinator.SessionEvent.rawStream(
+                        IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED,
+                        connId,
+                        connectorService,
+                        parsed.service,
+                        null));
+        return true;
+    }
+
     IdsModernSessionCoordinator.Output sendControlMessage(
             IdsControlChannelCodec.Message message) {
         coord.requireUsable();
@@ -405,7 +607,7 @@ final class IdsModernControlExchange {
                     // Each side sends its own announcement after Hello; this
                     // is not a request/reply exchange and must not be echoed.
                 } else if (message instanceof IdsControlChannelCodec.CloseChannelMessage close) {
-                    acceptCloseChannel(close);
+                    acceptCloseChannel(close, output);
                 } else if (message
                         instanceof IdsControlChannelCodec
                         .GenericControlMessage) {
@@ -426,7 +628,9 @@ final class IdsModernControlExchange {
      * Only a Close that names the current Setup's GUID pair retires that lane;
      * a late Close for a superseded attempt must not tear down its successor.
      */
-    void acceptCloseChannel(IdsControlChannelCodec.CloseChannelMessage message) {
+    void acceptCloseChannel(
+            IdsControlChannelCodec.CloseChannelMessage message,
+            IdsModernSessionCoordinator.OutputBuilder output) {
         coord.callMedia.end(message);
         IdsServiceConnectorName key;
         try {
@@ -439,9 +643,29 @@ final class IdsModernControlExchange {
         if (IdsModernSessionCoordinator.diagnosticLogger != null) IdsModernSessionCoordinator.diagnosticLogger.accept(
                 "IDS DATA CLOSE: matchedCurrentSetup=" + matched + "; identifiers logged=false.");
         if (!matched) return;
+        boolean raw = state.isRawStream();
+        long connId = state.connection != null ? state.connection.connectionId : 0L;
+        IdsIpsecServiceRoute route = state.route;
+        String service = state.service;
         coord.dataByService.remove(key.encode());
         coord.dataJoins.forgetSetup(key);
         state.close();
+        if (raw) {
+            if (connId == 0L && route != null && route.dedicatedService) {
+                try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                             coord.transport.abortDedicatedService(route)) {
+                    IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+                } catch (RuntimeException ignored) {
+                }
+            }
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.rawStream(
+                            IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED,
+                            connId,
+                            service,
+                            key.service,
+                            null));
+        }
     }
 
     void acceptDirectSetup(
@@ -454,6 +678,50 @@ final class IdsModernControlExchange {
                 incoming.service,
                 incoming.name,
                 isReply);
+
+        IdsServiceConnectorName parsedConnector = null;
+        IdsEncryptedChannelPolicy.ChannelSpec optedInSpec = null;
+        if (incoming.account != null && incoming.service != null && incoming.name != null) {
+            try {
+                parsedConnector = IdsServiceConnectorName.of(
+                        incoming.account,
+                        incoming.service,
+                        incoming.name);
+                optedInSpec = coord.encryptedChannelPolicy.match(parsedConnector);
+            } catch (IllegalArgumentException ignored) {
+                parsedConnector = null;
+                optedInSpec = null;
+            }
+        }
+
+        if (state != null
+                && !isReply
+                && optedInSpec != null
+                && optedInSpec.allowSupersedeOnReSetup()
+                && state.isRawStream()) {
+            long supersededConnId = state.connection != null ? state.connection.connectionId : 0L;
+            String supersededService = state.service;
+            IdsIpsecServiceRoute supersededRoute = state.route;
+            coord.dataByService.remove(supersededService);
+            state.close();
+            if (supersededConnId == 0L && supersededRoute != null && supersededRoute.dedicatedService) {
+                try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                             coord.transport.abortDedicatedService(supersededRoute)) {
+                    IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+                } catch (RuntimeException ignored) {
+                }
+            }
+            coord.dataJoins.clearPendingSetup(parsedConnector);
+            output.events.add(
+                    IdsModernSessionCoordinator.SessionEvent.rawStream(
+                            IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED,
+                            supersededConnId,
+                            supersededService,
+                            parsedConnector.service,
+                            null));
+            state = null;
+        }
+
         if (state == null) {
             if (isReply) {
                 return;
@@ -463,8 +731,18 @@ final class IdsModernControlExchange {
                     output);
             return;
         }
-        if (!isReply
-                && !state.setup.established()) {
+        if (isReply) {
+            if (!incoming.forLocalGuid.equalsIgnoreCase(state.setup.localGuid())
+                    || state.setup.established()) {
+                return;
+            }
+            state.setup.markPlaintextEstablished(incoming.remoteConnectionGuid);
+            completeSetupEstablishment(
+                    state,
+                    output);
+            return;
+        }
+        if (!state.setup.established()) {
             state.setup.markPlaintextEstablished(incoming.remoteConnectionGuid);
             state.awaitIncomingConnector =
                     true;
@@ -482,9 +760,6 @@ final class IdsModernControlExchange {
                     state,
                     output);
             return;
-        }
-        if (isReply && !state.setup.established()) {
-            state.setup.markPlaintextEstablished(incoming.remoteConnectionGuid);
         }
         completeSetupEstablishment(
                 state,
@@ -507,18 +782,38 @@ final class IdsModernControlExchange {
             IdsControlChannelCodec.SetupChannelMessage incoming,
             IdsModernSessionCoordinator.OutputBuilder output) {
         IdsServiceConnectorName connectorName;
-        IdsIpsecServiceRoute route;
         try {
             connectorName =
                     IdsServiceConnectorName.of(
                             incoming.account,
                             incoming.service,
                             incoming.name);
-            route =
-                    IdsIpsecServiceRoute.localDelivery(
-                            connectorName);
         } catch (IllegalArgumentException unknownLane) {
             return;
+        }
+        IdsEncryptedChannelPolicy.ChannelSpec optedInSpec =
+                coord.encryptedChannelPolicy.match(connectorName);
+        IdsIpsecServiceRoute route;
+        IdsIpsecServiceRoute dedicatedRoute = null;
+        IdsEncryptedChannelPolicy.FramingMode framingMode =
+                IdsEncryptedChannelPolicy.FramingMode.SOCKET_PAIR;
+        boolean passiveAwaitPeer = true;
+        if (optedInSpec != null) {
+            if (optedInSpec.requireControlReady()
+                    && (coord.control == null || !coord.control.remoteHelloReceived())) {
+                return;
+            }
+            route = optedInSpec.route();
+            dedicatedRoute = route;
+            framingMode = optedInSpec.framingMode();
+            passiveAwaitPeer =
+                    optedInSpec.direction() == IdsEncryptedChannelPolicy.ConnectorDirection.PASSIVE_AWAIT_PEER;
+        } else {
+            try {
+                route = IdsIpsecServiceRoute.localDelivery(connectorName);
+            } catch (IllegalArgumentException unknownLane) {
+                return;
+            }
         }
         String service =
                 connectorName.encode();
@@ -528,8 +823,7 @@ final class IdsModernControlExchange {
         if (existing != null) {
             if (!existing.setup.established()) {
                 existing.setup.markPlaintextEstablished(incoming.remoteConnectionGuid);
-                existing.awaitIncomingConnector =
-                        true;
+                existing.awaitIncomingConnector = passiveAwaitPeer;
                 sendPlainSetupReply(
                         incoming,
                         existing.setup.localGuid(),
@@ -549,17 +843,18 @@ final class IdsModernControlExchange {
         IdsEncryptedDataChannelSession session =
                 IdsEncryptedDataChannelSession.openPlainEstablished(
                         coord.random,
-                        incoming);
+                        incoming,
+                        dedicatedRoute);
         IdsModernSessionCoordinator.DataState state =
-                new IdsModernSessionCoordinator.DataState(coord, 
+                new IdsModernSessionCoordinator.DataState(coord,
                         service,
                         route,
-                        session);
+                        session,
+                        framingMode);
         coord.dataByService.put(
                 service,
                 state);
-        state.awaitIncomingConnector =
-                true;
+        state.awaitIncomingConnector = passiveAwaitPeer;
         sendPlainSetupReply(
                 incoming,
                 session.localGuid(),
@@ -879,6 +1174,9 @@ final class IdsModernControlExchange {
                         coord.controlConnectionId,
                         state.service,
                         null));
+        if (state.isRawStream() && state.connection != null) {
+            return;
+        }
         IdsDataChannelJoinState.Result<IdsModernSessionCoordinator.DataTransport> joined =
                 coord.dataJoins.receiveSetup(
                         IdsServiceConnectorName.parseLenient(state.service));

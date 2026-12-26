@@ -2593,3 +2593,561 @@ fn watch_app_prefs_delta_validation_parity_and_apps_dir_symlink_unpair() {
     assert_eq!(std::fs::read(&victim_prefs).unwrap(), b"KEEP_ME");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn watch_app_installer_and_profiles_commands_staging_and_cleanup() {
+    use crate::app_install_staging::{APP_INSTALL_STAGING_DIR, sha256_hex};
+
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let wrong_epoch = "33333333-3333-4333-8333-333333333333";
+
+    // None of the M4 methods may ever be exposed on the local control socket.
+    for method in [
+        "beginWatchAppUpload",
+        "appendWatchAppUpload",
+        "finishWatchAppUpload",
+        "cancelWatchAppUpload",
+        "installWatchAppFromPath",
+        "cancelWatchAppInstall",
+        "getWatchAppInstallState",
+        "getWatchProfiles",
+        "refreshWatchProfiles",
+        "installWatchProfile",
+        "removeWatchProfile",
+    ] {
+        assert!(!is_control_socket_method(method), "M4 method must be FFI-only: {method}");
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "watch-m4-backend-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_file = dir.join("stdin-log.txt");
+
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > '{}'", out_file.display()),
+    ]));
+    backend.state_dir = dir.clone();
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.verified = true;
+        st.activated = true;
+        st.transport_epoch = Some(epoch.into());
+        st.set_watch_app_install(json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": 3,
+            "observedAt": 1_766_700_000_000i64,
+            "installId": "44444444-4444-4444-8444-444444444444",
+            "bundleId": "com.example.watchapp",
+            "displayName": "Example",
+            "shortVersion": "1.0",
+            "state": "STAGE2_TRANSFERRING",
+            "progress": 0.4,
+            "bytesSent": 4000,
+            "totalBytes": 10000,
+            "profileUdidStatus": "MATCHED"
+        }));
+        st.set_watch_profiles(json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": 2,
+            "observedAt": 1_766_700_000_000i64,
+            "canManage": true,
+            "profiles": [{
+                "uuid": "55555555-5555-4555-8555-555555555555",
+                "name": "Dev Profile",
+                "expired": false,
+                "provisionsAllDevices": false
+            }]
+        }));
+    }
+
+    // Snapshot emits appInstaller capability, seqs, and compact metadata only.
+    let snap = backend.command(json!({"method": "snapshot"}));
+    assert!(snap["capabilities"]["features"].get("appInstaller").is_some());
+    assert!(snap.get("watchAppInstall").is_none());
+    assert!(snap.get("watchProfiles").is_none());
+    assert_eq!(snap["watchAppInstallPair"], pair);
+    assert_eq!(snap["watchAppInstallEpoch"], epoch);
+    assert_eq!(snap["watchAppInstallRevision"], 3);
+    assert_eq!(snap["watchAppInstallState"], "STAGE2_TRANSFERRING");
+    assert_eq!(snap["watchAppInstallBundleId"], "com.example.watchapp");
+    assert_eq!(snap["watchProfilesPair"], pair);
+    assert_eq!(snap["watchProfilesEpoch"], epoch);
+    assert_eq!(snap["watchProfilesRevision"], 2);
+    assert_eq!(snap["watchProfilesCount"], 1);
+    assert!(snap["watchAppInstallSeq"].as_u64().unwrap() >= 1);
+    assert!(snap["watchProfilesSeq"].as_u64().unwrap() >= 1);
+
+    // On-demand getters return full snapshots while live.
+    let install_resp = backend.command(json!({"method": "getWatchAppInstallState"}));
+    assert_eq!(install_resp["status"], "OK");
+    assert_eq!(install_resp["watchAppInstallLive"], true);
+    assert_eq!(install_resp["watchAppInstall"]["bundleId"], "com.example.watchapp");
+    let profiles_resp = backend.command(json!({"method": "getWatchProfiles"}));
+    assert_eq!(profiles_resp["status"], "OK");
+    assert_eq!(profiles_resp["watchProfilesLive"], true);
+    assert_eq!(profiles_resp["watchProfiles"]["profiles"].as_array().unwrap().len(), 1);
+
+    // 1. Chunked upload flow using byteOffset/totalBytes + incremental SHA-256.
+    let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let expected_sha = sha256_hex(&payload);
+    let begin = backend.command(json!({
+        "method": "beginWatchAppUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "totalBytes": payload.len() as u64,
+        "sha256": expected_sha,
+    }));
+    assert_eq!(begin["status"], "UPLOADING");
+    assert_eq!(begin["byteOffset"], 0);
+    assert_eq!(begin["totalBytes"], payload.len() as u64);
+    let upload_id = begin["uploadId"].as_str().unwrap().to_owned();
+
+    // Concurrent upload limit (max 2): second succeeds, third is rejected, cancel frees slot.
+    let second = backend.command(json!({
+        "method": "beginWatchAppUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "totalBytes": 16,
+        "sha256": sha256_hex(&[1u8; 16]),
+    }));
+    assert_eq!(second["status"], "UPLOADING");
+    let second_id = second["uploadId"].as_str().unwrap().to_owned();
+    let third = backend.command(json!({
+        "method": "beginWatchAppUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "totalBytes": 16,
+        "sha256": sha256_hex(&[2u8; 16]),
+    }));
+    assert_eq!(third["status"], "REJECTED");
+    assert_eq!(
+        backend.command(json!({"method": "cancelWatchAppUpload", "uploadId": second_id}))["status"],
+        "CANCELLED"
+    );
+    assert!(!dir.join(APP_INSTALL_STAGING_DIR).join(format!("{second_id}.ipa.partial")).exists());
+
+    // Wrong offset is rejected; valid 64 KiB + remainder succeeds.
+    assert_eq!(
+        backend.command(json!({
+            "method": "appendWatchAppUpload",
+            "pairId": pair,
+            "epoch": epoch,
+            "uploadId": upload_id,
+            "byteOffset": 10,
+            "chunk": crate::b64::encode(&payload[..10]),
+        }))["status"],
+        "REJECTED"
+    );
+    let mut offset = 0usize;
+    while offset < payload.len() {
+        let end = (offset + 65536).min(payload.len());
+        let app = backend.command(json!({
+            "method": "appendWatchAppUpload",
+            "pairId": pair,
+            "epoch": epoch,
+            "uploadId": upload_id,
+            "byteOffset": offset as u64,
+            "chunk": crate::b64::encode(&payload[offset..end]),
+        }));
+        assert_eq!(app["status"], "UPLOADING");
+        assert_eq!(app["byteOffset"], end as u64);
+        offset = end;
+    }
+
+    // Finish with wrong epoch rejected without destroying session? Actually wrong epoch returns UNAVAILABLE before removing.
+    assert_eq!(
+        backend.command(json!({
+            "method": "finishWatchAppUpload",
+            "pairId": pair,
+            "epoch": wrong_epoch,
+            "uploadId": upload_id,
+            "sha256": expected_sha,
+        }))["status"],
+        "UNAVAILABLE"
+    );
+    let finish = backend.command(json!({
+        "method": "finishWatchAppUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "uploadId": upload_id,
+        "sha256": expected_sha,
+    }));
+    assert_eq!(finish["status"], "QUEUED");
+    let finish_req_id = finish["requestId"].as_str().unwrap().to_owned();
+    let staged_ipa = dir.join(APP_INSTALL_STAGING_DIR).join(format!("{upload_id}.ipa"));
+    assert!(staged_ipa.is_file());
+    assert_eq!(std::fs::read(&staged_ipa).unwrap(), payload);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&staged_ipa).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Checksum mismatch on finish cleans up .partial and returns REJECTED.
+    let bad_begin = backend.command(json!({
+        "method": "beginWatchAppUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "totalBytes": 4,
+        "sha256": sha256_hex(b"GOOD"),
+    }));
+    let bad_id = bad_begin["uploadId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        backend.command(json!({
+            "method": "appendWatchAppUpload",
+            "pairId": pair,
+            "epoch": epoch,
+            "uploadId": bad_id,
+            "byteOffset": 0,
+            "chunk": crate::b64::encode(b"NOPE"),
+        }))["status"],
+        "UPLOADING"
+    );
+    let bad_finish = backend.command(json!({
+        "method": "finishWatchAppUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "uploadId": bad_id,
+        "sha256": sha256_hex(b"GOOD"),
+    }));
+    assert_eq!(bad_finish["status"], "REJECTED");
+    assert_eq!(bad_finish["errorCode"], "CHECKSUM_MISMATCH");
+    assert!(!dir.join(APP_INSTALL_STAGING_DIR).join(format!("{bad_id}.ipa.partial")).exists());
+
+    // 2. installWatchAppFromPath: regular file succeeds, symlink is rejected.
+    let local_ipa = dir.join("local-sample.ipa");
+    let local_bytes = b"PK\x03\x04watch-ipa-sample-payload";
+    std::fs::write(&local_ipa, local_bytes).unwrap();
+    let local_link = dir.join("symlink-sample.ipa");
+    std::os::unix::fs::symlink(&local_ipa, &local_link).unwrap();
+    assert_eq!(
+        backend.command(json!({
+            "method": "installWatchAppFromPath",
+            "pairId": pair,
+            "epoch": epoch,
+            "filePath": local_link.to_string_lossy(),
+        }))["status"],
+        "REJECTED"
+    );
+    let from_path = backend.command(json!({
+        "method": "installWatchAppFromPath",
+        "pairId": pair,
+        "epoch": epoch,
+        "filePath": local_ipa.to_string_lossy(),
+    }));
+    assert_eq!(from_path["status"], "QUEUED");
+    let path_req_id = from_path["requestId"].as_str().unwrap().to_owned();
+    let path_upload_id = from_path["uploadId"].as_str().unwrap().to_owned();
+    let path_sha = sha256_hex(local_bytes);
+    assert_eq!(from_path["sha256"], path_sha);
+
+    // 3. cancelWatchAppInstall, refreshWatchProfiles, installWatchProfile, removeWatchProfile.
+    let cancel_res = backend.command(json!({
+        "method": "cancelWatchAppInstall",
+        "pairId": pair,
+        "epoch": epoch,
+    }));
+    assert_eq!(cancel_res["status"], "QUEUED");
+    let cancel_req_id = cancel_res["requestId"].as_str().unwrap().to_owned();
+
+    let refresh_prof = backend.command(json!({
+        "method": "refreshWatchProfiles",
+        "pairId": pair,
+        "epoch": epoch,
+    }));
+    assert_eq!(refresh_prof["status"], "QUEUED");
+    let refresh_prof_req_id = refresh_prof["requestId"].as_str().unwrap().to_owned();
+
+    let profile_bytes = b"<plist><dict><key>UUID</key><string>55555555-5555-4555-8555-555555555555</string></dict></plist>";
+    let profile_sha = sha256_hex(profile_bytes);
+    // SHA-256 mismatch rejected.
+    assert_eq!(
+        backend.command(json!({
+            "method": "installWatchProfile",
+            "pairId": pair,
+            "epoch": epoch,
+            "profileBytes": crate::b64::encode(profile_bytes),
+            "sha256": sha256_hex(b"different"),
+        }))["status"],
+        "REJECTED"
+    );
+    // > 128 KiB profile rejected.
+    let huge_profile = vec![b'A'; 128 * 1024 + 1];
+    assert_eq!(
+        backend.command(json!({
+            "method": "installWatchProfile",
+            "pairId": pair,
+            "epoch": epoch,
+            "profileBytes": crate::b64::encode(&huge_profile),
+            "sha256": sha256_hex(&huge_profile),
+        }))["status"],
+        "REJECTED"
+    );
+    let inst_prof = backend.command(json!({
+        "method": "installWatchProfile",
+        "pairId": pair,
+        "epoch": epoch,
+        "profileBytes": crate::b64::encode(profile_bytes),
+        "sha256": profile_sha,
+    }));
+    assert_eq!(inst_prof["status"], "QUEUED");
+    let inst_prof_req_id = inst_prof["requestId"].as_str().unwrap().to_owned();
+
+    // Invalid profileUuid rejected, valid accepted.
+    assert_eq!(
+        backend.command(json!({
+            "method": "removeWatchProfile",
+            "pairId": pair,
+            "epoch": epoch,
+            "profileUuid": "../escape",
+        }))["status"],
+        "REJECTED"
+    );
+    let rem_prof = backend.command(json!({
+        "method": "removeWatchProfile",
+        "pairId": pair,
+        "epoch": epoch,
+        "profileUuid": "55555555-5555-4555-8555-555555555555",
+    }));
+    assert_eq!(rem_prof["status"], "QUEUED");
+    let rem_prof_req_id = rem_prof["requestId"].as_str().unwrap().to_owned();
+
+    // Close child pipe and verify every emitted stdin command line.
+    backend.input = None;
+    let _ = crate::worker::finish_child(
+        &mut backend.child.take().unwrap(),
+        Duration::from_secs(2),
+    );
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{finish_req_id}:INSTALL_WATCH_APP_FILE:{upload_id}:{expected_sha}\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{path_req_id}:INSTALL_WATCH_APP_FILE:{path_upload_id}:{path_sha}\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{cancel_req_id}:CANCEL_WATCH_APP_INSTALL\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{refresh_prof_req_id}:REQUEST_WATCH_PROFILES\n"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{inst_prof_req_id}:INSTALL_WATCH_PROFILE_FILE:"
+    )));
+    assert!(recorded.contains(&format!(
+        "DESKTOP_COMMAND_V1:{epoch}:{rem_prof_req_id}:REMOVE_WATCH_PROFILE:55555555-5555-4555-8555-555555555555\n"
+    )));
+
+    // Make a staged file read-only to confirm Windows-safe/readonly-safe cleanup in unpairWatch.
+    let readonly_staged = dir.join(APP_INSTALL_STAGING_DIR).join("readonly-test.ipa");
+    std::fs::write(&readonly_staged, b"stale").unwrap();
+    let mut perms = std::fs::metadata(&readonly_staged).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&readonly_staged, perms).unwrap();
+
+    // Verify unpairWatch cleans staging dir & clears state + carries forward seq on restart.
+    let install_seq_before = backend.state.lock().unwrap().watch_app_install_seq;
+    let profiles_seq_before = backend.state.lock().unwrap().watch_profiles_seq;
+    assert_eq!(
+        backend.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    assert!(!staged_ipa.exists());
+    assert!(!readonly_staged.exists());
+    let after_install = backend.command(json!({"method": "getWatchAppInstallState"}));
+    assert_eq!(after_install["watchAppInstallLive"], false);
+    assert!(after_install["watchAppInstall"].is_null());
+    let after_profiles = backend.command(json!({"method": "getWatchProfiles"}));
+    assert_eq!(after_profiles["watchProfilesLive"], false);
+    assert!(after_profiles["watchProfiles"].is_null());
+
+    let install_seq_after = backend.state.lock().unwrap().watch_app_install_seq;
+    let profiles_seq_after = backend.state.lock().unwrap().watch_profiles_seq;
+    assert_eq!(install_seq_after, install_seq_before + 1);
+    assert_eq!(profiles_seq_after, profiles_seq_before + 1);
+    backend.reset_state_for_start(true);
+    assert_eq!(
+        backend.state.lock().unwrap().watch_app_install_seq,
+        install_seq_after + 1
+    );
+    assert_eq!(
+        backend.state.lock().unwrap().watch_profiles_seq,
+        profiles_seq_after + 1
+    );
+
+    // Symlinked app-install-staging directory must NEVER be followed during unpairWatch cleanup.
+    let outside_dir = dir.join("outside-staging-victim");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let victim_file = outside_dir.join("keep.ipa");
+    std::fs::write(&victim_file, b"KEEP").unwrap();
+    let _ = std::fs::remove_dir_all(dir.join(APP_INSTALL_STAGING_DIR));
+    std::os::unix::fs::symlink(&outside_dir, dir.join(APP_INSTALL_STAGING_DIR)).unwrap();
+    backend.state.lock().unwrap().pair_id = Some(pair.into());
+    assert_eq!(
+        backend.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    assert_eq!(std::fs::read(&victim_file).unwrap(), b"KEEP");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn watch_app_staging_hardening_symlink_purge_epoch_eviction_and_drop() {
+    use crate::app_install_staging::{
+        APP_INSTALL_STAGING_DIR, AppInstallStaging, StagingError, sha256_hex,
+    };
+
+    let pair_a = "11111111-1111-4111-8111-111111111111";
+    let pair_b = "99999999-9999-4999-8999-999999999999";
+    let epoch_a = "22222222-2222-4222-8222-222222222222";
+    let epoch_b = "33333333-3333-4333-8333-333333333333";
+
+    let dir = std::env::temp_dir().join(format!(
+        "watch-m4-staging-hardening-{}-{}",
+        std::process::id(),
+        unix_now_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Symlinked app-install-staging directory must be rejected in cancel_upload and begin_upload.
+    let outside_dir = dir.join("outside-target");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let victim_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let victim_partial = outside_dir.join(format!("{victim_id}.ipa.partial"));
+    std::fs::write(&victim_partial, b"KEEP_ME").unwrap();
+    std::os::unix::fs::symlink(&outside_dir, dir.join(APP_INSTALL_STAGING_DIR)).unwrap();
+
+    let mut staging = AppInstallStaging::default();
+    assert!(!staging.cancel_upload(&dir, victim_id));
+    assert_eq!(std::fs::read(&victim_partial).unwrap(), b"KEEP_ME");
+    assert!(matches!(
+        staging.begin_upload(
+            &dir,
+            pair_a,
+            epoch_a,
+            16,
+            &sha256_hex(&[1u8; 16]),
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
+        ),
+        Err(StagingError::Unavailable(_))
+    ));
+
+    // Replace symlink with real directory for remaining tests.
+    std::fs::remove_file(dir.join(APP_INSTALL_STAGING_DIR)).unwrap();
+    let staging_dir = dir.join(APP_INSTALL_STAGING_DIR);
+    std::fs::create_dir_all(&staging_dir).unwrap();
+
+    // 2. purge_expired_with_ttl sweeps .ipa.partial, .ipa, .mobileprovision, and .mobileprovision.partial
+    //    (including read-only files) while leaving unrelated files untouched.
+    let expired_ipa_partial = staging_dir.join("11111111-1111-4111-8111-111111111111.ipa.partial");
+    let expired_ipa = staging_dir.join("22222222-2222-4222-8222-222222222222.ipa");
+    let expired_prof = staging_dir.join("33333333-3333-4333-8333-333333333333.mobileprovision");
+    let expired_prof_partial =
+        staging_dir.join("44444444-4444-4444-8444-444444444444.mobileprovision.partial");
+    let unrelated = staging_dir.join("keep-notes.txt");
+    for f in [
+        &expired_ipa_partial,
+        &expired_ipa,
+        &expired_prof,
+        &expired_prof_partial,
+        &unrelated,
+    ] {
+        std::fs::write(f, b"data").unwrap();
+    }
+    for ro in [&expired_ipa, &expired_prof] {
+        let mut perms = std::fs::metadata(ro).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(ro, perms).unwrap();
+    }
+    // Fresh files stay with long TTL, then get swept with zero TTL.
+    staging.purge_expired_with_ttl(&dir, Duration::from_secs(3600));
+    assert!(expired_ipa.exists());
+    assert!(expired_prof.exists());
+    staging.purge_expired_with_ttl(&dir, Duration::ZERO);
+    assert!(!expired_ipa_partial.exists());
+    assert!(!expired_ipa.exists());
+    assert!(!expired_prof.exists());
+    assert!(!expired_prof_partial.exists());
+    assert!(unrelated.exists());
+    let _ = std::fs::remove_file(&unrelated);
+
+    // 3. begin_upload evicts stale-epoch and stale-pair in-memory uploads before enforcing slot limit (2).
+    let id1 = "11111111-1111-4111-8111-000000000001".to_owned();
+    let id2 = "11111111-1111-4111-8111-000000000002".to_owned();
+    let id3 = "11111111-1111-4111-8111-000000000003".to_owned();
+    let id4 = "11111111-1111-4111-8111-000000000004".to_owned();
+    let id5 = "11111111-1111-4111-8111-000000000005".to_owned();
+    let sha = sha256_hex(&[7u8; 16]);
+    assert!(staging.begin_upload(&dir, pair_a, epoch_a, 16, &sha, id1.clone()).is_ok());
+    assert!(staging.begin_upload(&dir, pair_a, epoch_a, 16, &sha, id2.clone()).is_ok());
+    assert!(staging_dir.join(format!("{id1}.ipa.partial")).exists());
+    assert!(staging_dir.join(format!("{id2}.ipa.partial")).exists());
+    // 3rd upload on SAME (pair_a, epoch_a) hits slot limit.
+    assert!(matches!(
+        staging.begin_upload(&dir, pair_a, epoch_a, 16, &sha, id3.clone()),
+        Err(StagingError::Rejected("TOO_MANY_UPLOADS", _))
+    ));
+    // New epoch on same pair evicts dead-epoch uploads & deletes their .ipa.partial files.
+    assert!(staging.begin_upload(&dir, pair_a, epoch_b, 16, &sha, id3.clone()).is_ok());
+    assert!(!staging_dir.join(format!("{id1}.ipa.partial")).exists());
+    assert!(!staging_dir.join(format!("{id2}.ipa.partial")).exists());
+    assert!(staging_dir.join(format!("{id3}.ipa.partial")).exists());
+    // Fill second slot on (pair_a, epoch_b), then swap pair -> evicts both.
+    assert!(staging.begin_upload(&dir, pair_a, epoch_b, 16, &sha, id4.clone()).is_ok());
+    assert!(staging.begin_upload(&dir, pair_b, epoch_b, 16, &sha, id5.clone()).is_ok());
+    assert!(!staging_dir.join(format!("{id3}.ipa.partial")).exists());
+    assert!(!staging_dir.join(format!("{id4}.ipa.partial")).exists());
+    assert!(staging_dir.join(format!("{id5}.ipa.partial")).exists());
+
+    // 4. Drop for LinuxBackend calls clear_all(&self.state_dir), removing staged .ipa and .mobileprovision files.
+    let drop_dir = dir.join("drop-test");
+    std::fs::create_dir_all(&drop_dir).unwrap();
+    let src_ipa = drop_dir.join("input.ipa");
+    std::fs::write(&src_ipa, b"PK\x03\x04drop-test-ipa").unwrap();
+    let prof_bytes = b"<plist><dict/></plist>";
+    let (staged_ipa_path, staged_prof_path) = {
+        let mut backend = LinuxBackend::new();
+        backend.state_dir = drop_dir.clone();
+        let ipa = backend
+            .app_install_staging
+            .stage_app_from_path(
+                &drop_dir,
+                &src_ipa.to_string_lossy(),
+                "66666666-6666-4666-8666-666666666666".into(),
+            )
+            .ok()
+            .expect("stage ipa");
+        let prof = backend
+            .app_install_staging
+            .stage_profile_bytes(
+                &drop_dir,
+                prof_bytes,
+                &sha256_hex(prof_bytes),
+                "77777777-7777-4777-8777-777777777777".into(),
+            )
+            .ok()
+            .expect("stage profile");
+        assert!(ipa.final_path.is_file());
+        assert!(prof.final_path.is_file());
+        (ipa.final_path, prof.final_path)
+    };
+    assert!(!staged_ipa_path.exists(), "Drop must delete staged .ipa");
+    assert!(!staged_prof_path.exists(), "Drop must delete staged .mobileprovision");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

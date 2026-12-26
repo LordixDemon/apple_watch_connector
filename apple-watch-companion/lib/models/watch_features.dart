@@ -26,6 +26,7 @@ final class WatchFeatures {
   bool get appManagement => supports('appManagement');
   bool get appStorage => supports('appStorage');
   bool get appLayout => supports('appLayout');
+  bool get appInstaller => supports('appInstaller');
   bool get phoneServices => supports('phoneServices');
 
   @override
@@ -91,6 +92,17 @@ final class WatchFeatures {
     'refreshWatchStorage' ||
     'purgeWatchStorageCache' => 'appStorage',
     'getWatchAppPreferences' || 'updateWatchAppPreferences' => 'appLayout',
+    'beginWatchAppUpload' ||
+    'appendWatchAppUpload' ||
+    'finishWatchAppUpload' ||
+    'cancelWatchAppUpload' ||
+    'installWatchAppFromPath' ||
+    'cancelWatchAppInstall' ||
+    'getWatchAppInstallState' ||
+    'getWatchProfiles' ||
+    'refreshWatchProfiles' ||
+    'installWatchProfile' ||
+    'removeWatchProfile' => 'appInstaller',
     'pingWatch' ||
     'rebootWatch' ||
     'listWatchSysdiagnose' ||

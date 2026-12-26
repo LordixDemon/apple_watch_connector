@@ -20,6 +20,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
   late final StreamSubscription<WatchConnectionState> _subscription;
   late WatchConnectionState _state;
   late WatchSysdiagnoseInventory _sysdiagnose;
+  String? _sessionEpoch;
   late final ValueNotifier<String> _journal;
   bool _disposed = false, _sending = false;
   bool _includeLegacyStrategies;
@@ -38,6 +39,7 @@ final class WatchConnectionProvider extends ChangeNotifier {
            false {
     _state = bridge.connectionState;
     _sysdiagnose = bridge.sysdiagnose;
+    _sessionEpoch = bridge.sessionEpoch;
     _journal = ValueNotifier<String>(_state.journal);
     _subscription = bridge.connectionStream.listen((value) {
       if (_disposed) return;
@@ -53,15 +55,21 @@ final class WatchConnectionProvider extends ChangeNotifier {
       }
       final uiChanged = !value.sameUiState(_state);
       final sysdiagnoseChanged = _bridge.sysdiagnose != _sysdiagnose;
+      final sessionEpochChanged = _bridge.sessionEpoch != _sessionEpoch;
       _state = value;
       _sysdiagnose = _bridge.sysdiagnose;
+      _sessionEpoch = _bridge.sessionEpoch;
       _journal.value = value.journal;
-      if ((uiChanged || sysdiagnoseChanged) && !_disposed) notifyListeners();
+      if ((uiChanged || sysdiagnoseChanged || sessionEpochChanged) &&
+          !_disposed) {
+        notifyListeners();
+      }
     });
   }
 
   WatchConnectionState get state => _state;
   WatchSysdiagnoseInventory get sysdiagnose => _sysdiagnose;
+  String? get sessionEpoch => _sessionEpoch;
   ValueListenable<String> get journalListenable => _journal;
   CompanionPlatform get platform => _bridge.platform;
   bool get sending => _sending;

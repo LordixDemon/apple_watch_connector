@@ -339,14 +339,18 @@ final class Ipv6TcpSegmentBuffer {
         }
     }
 
+    void clearPendingSend() {
+        while (!pendingSend.isEmpty()) wipe(pendingSend.removeFirst());
+        pendingSendBytes = 0;
+        pendingSendOffset = 0;
+    }
+
     void clearOutstanding() {
         for (Outstanding retained : outstanding) {
             retained.destroy();
         }
         outstanding.clear();
-        while (!pendingSend.isEmpty()) wipe(pendingSend.removeFirst());
-        pendingSendBytes = 0;
-        pendingSendOffset = 0;
+        clearPendingSend();
     }
 
     static int parsePeerMss(

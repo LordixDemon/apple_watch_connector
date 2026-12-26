@@ -912,6 +912,127 @@ final class IdsServiceConnectorCoordinator
     }
 
     /**
+     * Sends raw bytes strictly on an active, established dedicated-service connection.
+     * Never falls back to any other connection or lane.
+     */
+    synchronized PacketBatch sendDedicatedApplication(
+            long connectionId,
+            byte[] bytes) {
+        requireUsable();
+        IdsServiceConnectorState.ConnectionState state =
+                connections.get(connectionId);
+        if (state == null
+                || state.route == null
+                || !state.route.dedicatedService
+                || state.phase != ConnectionPhase.ACTIVE_SERVICE
+                || !tcp.isEstablished(connectionId)) {
+            throw new IllegalStateException(
+                    "Dedicated IDS raw-stream requires an active established dedicated TCP stream");
+        }
+        if (bytes == null) {
+            throw new IllegalArgumentException(
+                    "IDS application bytes are absent");
+        }
+        List<RoutedPacket> packets = new ArrayList<>();
+        boolean transferred = false;
+        try (IdsIpv6TcpRouter.PacketBatch sent =
+                     tcp.sendExact(connectionId, bytes)) {
+            addPackets(packets, sent.dataClass, sent.packets());
+            PacketBatch batch = new PacketBatch(packets);
+            transferred = true;
+            return batch;
+        } finally {
+            if (!transferred) {
+                closePackets(packets);
+            }
+        }
+    }
+
+    synchronized long connectionUnacknowledgedSendBytes(long connectionId) {
+        if (closed || connectionId == 0L) {
+            return 0L;
+        }
+        return tcp.unacknowledgedSendBytes(connectionId);
+    }
+
+    /** Aborts queued output and tears down {@code connectionId} cleanly without throwing. */
+    synchronized PacketBatch abortConnection(long connectionId) {
+        requireUsable();
+        IdsServiceConnectorState.ConnectionState state = connections.get(connectionId);
+        if (state == null) {
+            return new PacketBatch(List.of());
+        }
+        List<RoutedPacket> packets = new ArrayList<>();
+        boolean transferred = false;
+        try {
+            try (IdsIpv6TcpRouter.PacketBatch aborted = tcp.abortConnection(connectionId)) {
+                addPackets(packets, aborted.dataClass, aborted.packets());
+            }
+            removeConnectionState(state, true);
+            PacketBatch batch = new PacketBatch(packets);
+            transferred = true;
+            return batch;
+        } finally {
+            if (!transferred) {
+                closePackets(packets);
+            }
+        }
+    }
+
+    /**
+     * Cancels any pending outgoing NWSC attempt and aborts any active connection for a
+     * dedicated service route so subsequent opens never collide on {@code outgoingByService}
+     * or {@code activeByService}.
+     */
+    synchronized PacketBatch abortDedicatedService(IdsIpsecServiceRoute route) {
+        requireUsable();
+        if (route == null || !route.dedicatedService) {
+            return new PacketBatch(List.of());
+        }
+        IdsServiceConnectorState.ConnectorContext connector = connector(route.connector);
+        List<RoutedPacket> packets = new ArrayList<>();
+        boolean transferred = false;
+        try {
+            IdsServiceConnectorState.OutgoingAttempt attempt =
+                    connector.outgoingByService.remove(route.service);
+            if (attempt != null) {
+                long attemptConnId = attempt.connectionId;
+                attempt.connectionId = 0;
+                if (attemptConnId != 0) {
+                    IdsServiceConnectorState.ConnectionState attemptState =
+                            connections.get(attemptConnId);
+                    try (IdsIpv6TcpRouter.PacketBatch aborted = tcp.abortConnection(attemptConnId)) {
+                        addPackets(packets, aborted.dataClass, aborted.packets());
+                    }
+                    if (attemptState != null) {
+                        attemptState.outgoingAttempt = null;
+                        removeConnectionState(attemptState, false);
+                    }
+                }
+                connector.handshake(dataClass(attempt.route)).cancelNormalRequest(
+                        attempt.endpointIdentifier,
+                        attempt.route.service);
+                attempt.close();
+            }
+            IdsServiceConnectorState.ConnectionState active =
+                    connector.activeByService.remove(route.service);
+            if (active != null) {
+                try (IdsIpv6TcpRouter.PacketBatch aborted = tcp.abortConnection(active.connectionId)) {
+                    addPackets(packets, aborted.dataClass, aborted.packets());
+                }
+                removeConnectionState(active, true);
+            }
+            PacketBatch batch = new PacketBatch(packets);
+            transferred = true;
+            return batch;
+        } finally {
+            if (!transferred) {
+                closePackets(packets);
+            }
+        }
+    }
+
+    /**
      * Sends direct IDS application bytes after NWSC acceptance.
      */
     synchronized PacketBatch sendApplication(
@@ -922,6 +1043,9 @@ final class IdsServiceConnectorCoordinator
                 connections.get(connectionId);
         if (state == null || state.phase != ConnectionPhase.ACTIVE_SERVICE || !tcp.isEstablished(state.connectionId)) {
             for (IdsServiceConnectorState.ConnectionState candidate : connections.values()) {
+                if (candidate.route != null && candidate.route.dedicatedService) {
+                    continue;
+                }
                 if (candidate.phase == ConnectionPhase.ACTIVE_SERVICE && tcp.isEstablished(candidate.connectionId)) {
                     if (state == null || (candidate.connector == state.connector && candidate.dataClass == state.dataClass)) {
                         state = candidate;
@@ -981,10 +1105,11 @@ final class IdsServiceConnectorCoordinator
                 new ArrayList<>();
         boolean transferred = false;
         try {
-            if (tcp.connection(
-                            connectionId)
-                    .state
-                    == Ipv6TcpStream.State.ESTABLISHED) {
+            if (tcp.hasPendingSend(connectionId)) {
+                try (IdsIpv6TcpRouter.PacketBatch aborted = tcp.abortConnection(connectionId)) {
+                    addPackets(packets, aborted.dataClass, aborted.packets());
+                }
+            } else if (tcp.isEstablished(connectionId)) {
                 try (IdsIpv6TcpRouter.PacketBatch closedOutput =
                              tcp.closeOutput(
                                      connectionId)) {

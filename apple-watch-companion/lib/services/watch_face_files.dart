@@ -1,11 +1,16 @@
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
+import '../models/watch_app_install.dart';
 import 'native_watch_face_archive.dart';
 import 'native_face_photos.dart';
 
 /// File dialogs belong to the platform; no storage permissions or hardcoded paths.
 class WatchFaceFiles {
+  static const int maxWatchAppBytes = 128 * 1024 * 1024;
+  static const int maxWatchProfileBytes = 128 * 1024;
+  static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
   Future<Uint8List?> openPhoto() async {
     final file = await openFile(
       acceptedTypeGroups: const [
@@ -129,5 +134,114 @@ class WatchFaceFiles {
       name: name,
     ).saveTo(location.path);
     return true;
+  }
+
+  /// Picks a signed WatchKit `.ipa` or `.zip` package (`<= 128 MiB`) without loading
+  /// the archive into RAM.
+  /// - Android uses `WatchFaceFilesAdapter.pickWatchAppPackage` (`ACTION_OPEN_DOCUMENT`
+  ///   streamed on a background executor into `cacheDir` with incremental SHA-256),
+  ///   avoiding `file_selector_android`'s main-thread `readFully(byte[size])` OOM/ANR.
+  /// - Desktop uses path-based `file_selector` without calling `XFile.readAsBytes()`.
+  Future<PickedWatchAppPackage?> pickWatchAppPackage() async {
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _android.invokeMethod<Map<Object?, Object?>>(
+          'pickWatchAppPackage',
+        );
+        if (raw == null) return null;
+        final path = raw['path'];
+        final name = raw['name'];
+        final totalBytes = raw['totalBytes'];
+        final digest = raw['sha256'];
+        if (path is! String ||
+            path.isEmpty ||
+            name is! String ||
+            name.isEmpty ||
+            totalBytes is! int ||
+            totalBytes < 1 ||
+            totalBytes > maxWatchAppBytes ||
+            digest is! String ||
+            !_sha256Pattern.hasMatch(digest)) {
+          throw const FormatException('Invalid Watch app package metadata.');
+        }
+        return PickedWatchAppPackage(
+          path: path,
+          name: name,
+          totalBytes: totalBytes,
+          sha256: digest,
+          isTemporaryFile: true,
+        );
+      } on PlatformException catch (e) {
+        if (e.code == 'OVERSIZED') {
+          throw const FormatException('Watch app package exceeds 128 MiB.');
+        }
+        if (e.code == 'EMPTY') {
+          throw const FormatException('Selected Watch app package is empty.');
+        }
+        rethrow;
+      }
+    }
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(
+          label: 'Watch App Package',
+          extensions: ['ipa', 'zip'],
+          mimeTypes: ['*/*'],
+          uniformTypeIdentifiers: ['com.apple.itunes.ipa', 'public.zip-archive', 'public.data'],
+        ),
+      ],
+    );
+    if (file == null) return null;
+    if (file.path.isEmpty) {
+      throw const FormatException('Selected package path is unavailable.');
+    }
+    final length = await file.length();
+    if (length < 1) {
+      throw const FormatException('Selected Watch app package is empty.');
+    }
+    if (length > maxWatchAppBytes) {
+      throw const FormatException('Watch app package exceeds 128 MiB.');
+    }
+    return PickedWatchAppPackage(
+      path: file.path,
+      name: file.name.isNotEmpty ? file.name : 'watch-app.ipa',
+      totalBytes: length,
+      isTemporaryFile: false,
+    );
+  }
+
+  /// Picks a `.mobileprovision` provisioning profile (`<= 128 KiB`).
+  Future<PickedProvisioningProfile?> pickProvisioningProfile() async {
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(
+          label: 'Provisioning Profile',
+          extensions: ['mobileprovision'],
+          mimeTypes: ['*/*'],
+          uniformTypeIdentifiers: [
+            'com.apple.mobileprovision',
+            'public.data',
+          ],
+        ),
+      ],
+    );
+    if (file == null) return null;
+    final length = await file.length();
+    if (length < 1) {
+      throw const FormatException('Selected provisioning profile is empty.');
+    }
+    if (length > maxWatchProfileBytes) {
+      throw const FormatException('Provisioning profile exceeds 128 KiB.');
+    }
+    final bytes = await file.readAsBytes();
+    if (bytes.isEmpty || bytes.length > maxWatchProfileBytes) {
+      throw const FormatException('Provisioning profile exceeds 128 KiB.');
+    }
+    final digest = sha256.convert(bytes).toString();
+    return PickedProvisioningProfile(
+      bytes: bytes,
+      name: file.name.isNotEmpty ? file.name : 'profile.mobileprovision',
+      sha256: digest,
+    );
   }
 }

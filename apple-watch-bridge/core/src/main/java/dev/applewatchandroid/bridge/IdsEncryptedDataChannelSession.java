@@ -80,6 +80,15 @@ final class IdsEncryptedDataChannelSession
             IdsSsrcMap ssrcMap,
             SecureRandom random,
             IdsServiceConnectorName connectorName) {
+        return openOutgoing(portMap, ssrcMap, random, connectorName, null);
+    }
+
+    static IdsEncryptedDataChannelSession openOutgoing(
+            IdsPortMap portMap,
+            IdsSsrcMap ssrcMap,
+            SecureRandom random,
+            IdsServiceConnectorName connectorName,
+            IdsIpsecServiceRoute dedicatedRoute) {
         requireDependencies(
                 ssrcMap,
                 random,
@@ -88,8 +97,16 @@ final class IdsEncryptedDataChannelSession
             throw new IllegalArgumentException(
                     "IDS port map is absent");
         }
-        requireTargetRoute(
-                connectorName);
+        if (dedicatedRoute != null) {
+            if (!dedicatedRoute.dedicatedService
+                    || !dedicatedRoute.service.equals(connectorName.encode())) {
+                throw new IllegalArgumentException(
+                        "Dedicated IDS route does not match Setup connector");
+            }
+        } else {
+            requireTargetRoute(
+                    connectorName);
+        }
 
         int dynamicPort =
                 portMap.allocate();
@@ -305,6 +322,71 @@ final class IdsEncryptedDataChannelSession
     }
 
     /**
+     * Opens a phone-initiated type-2 ({@code SetupChannel}) session for a dedicated raw-stream
+     * or local-delivery connector. No SRTP contribution or SSRC is allocated.
+     */
+    static IdsEncryptedDataChannelSession openPlainOutgoing(
+            IdsPortMap portMap,
+            SecureRandom random,
+            IdsServiceConnectorName connectorName,
+            IdsIpsecServiceRoute dedicatedRoute) {
+        if (portMap == null || random == null || connectorName == null) {
+            throw new IllegalArgumentException(
+                    "IDS plain Setup dependency is absent");
+        }
+        if (dedicatedRoute != null) {
+            if (!dedicatedRoute.dedicatedService
+                    || !dedicatedRoute.service.equals(connectorName.encode())) {
+                throw new IllegalArgumentException(
+                        "Dedicated IDS route does not match plain Setup connector");
+            }
+        } else {
+            requireTargetRoute(connectorName);
+        }
+        int dynamicPort = portMap.allocate();
+        try {
+            return new IdsEncryptedDataChannelSession(
+                    portMap,
+                    null,
+                    connectorName,
+                    randomUuid(random),
+                    0,
+                    0,
+                    null,
+                    dynamicPort,
+                    IdsControlChannelCodec.DATA_PORT,
+                    true);
+        } catch (RuntimeException failure) {
+            portMap.release(dynamicPort);
+            throw failure;
+        }
+    }
+
+    synchronized IdsControlChannelCodec.SetupChannelMessage startPlainSetup() {
+        requireUsable();
+        if (localSetupEmitted) {
+            throw new IllegalStateException(
+                    "IDS plain Setup was already emitted");
+        }
+        if (established()) {
+            throw new IllegalStateException(
+                    "Established IDS connection cannot emit initial Setup");
+        }
+        localSetupEmitted = true;
+        return new IdsControlChannelCodec.SetupChannelMessage(
+                IdsControlChannelCodec.TYPE_SETUP_CHANNEL,
+                IdsControlChannelCodec.PROTOCOL_TCP,
+                localPort,
+                remotePort,
+                localGuid.toString(),
+                null,
+                connectorName.account,
+                connectorName.service,
+                connectorName.name,
+                null);
+    }
+
+    /**
      * Opens a type-2 responder that is already established for the modern
      * service-connector path. Live Watch sends unencrypted SetupChannel after
      * Hello; NWSC does not need the type-6 SRTP contribution.
@@ -312,6 +394,13 @@ final class IdsEncryptedDataChannelSession
     static IdsEncryptedDataChannelSession openPlainEstablished(
             SecureRandom random,
             IdsControlChannelCodec.SetupChannelMessage request) {
+        return openPlainEstablished(random, request, null);
+    }
+
+    static IdsEncryptedDataChannelSession openPlainEstablished(
+            SecureRandom random,
+            IdsControlChannelCodec.SetupChannelMessage request,
+            IdsIpsecServiceRoute dedicatedRoute) {
         if (request == null) {
             throw new IllegalArgumentException(
                     "Incoming IDS SetupChannel is absent");
@@ -325,8 +414,16 @@ final class IdsEncryptedDataChannelSession
                         request.account,
                         request.service,
                         request.name);
-        requireTargetRoute(
-                connectorName);
+        if (dedicatedRoute != null) {
+            if (!dedicatedRoute.dedicatedService
+                    || !dedicatedRoute.service.equals(connectorName.encode())) {
+                throw new IllegalArgumentException(
+                        "Dedicated IDS route does not match plain Setup connector");
+            }
+        } else {
+            requireTargetRoute(
+                    connectorName);
+        }
         if (random == null) {
             throw new IllegalArgumentException(
                     "IDS encrypted connection dependency is absent");
@@ -412,6 +509,11 @@ final class IdsEncryptedDataChannelSession
     synchronized String localGuid() {
         requireUsable();
         return localGuid.toString();
+    }
+
+    synchronized String remoteGuid() {
+        requireUsable();
+        return remoteGuid == null ? null : remoteGuid.toString();
     }
 
     synchronized boolean matchesClose(IdsControlChannelCodec.CloseChannelMessage message) {

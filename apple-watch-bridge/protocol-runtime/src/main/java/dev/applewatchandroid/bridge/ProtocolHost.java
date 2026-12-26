@@ -308,6 +308,14 @@ class ProtocolHost {
                 topic = AppSyncConduitCodec.TOPIC;
                 type = 0;
                 payload = new byte[0];
+            } else if (WatchAppInstallCodec.isAppInstallCommand(command)) {
+                topic = IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE;
+                type = 0;
+                payload = new byte[0];
+            } else if (WatchAppInstallCodec.isProfileCommand(command)) {
+                topic = AppSyncConduitCodec.TOPIC;
+                type = 0;
+                payload = new byte[0];
             } else if (command.startsWith(NativeAddressBookSyncCodec.COMMAND)) {
                 topic = NativeAddressBookSyncCodec.TOPIC;
                 type = 0;

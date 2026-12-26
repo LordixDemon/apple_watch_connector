@@ -128,6 +128,7 @@ final class BridgeIdentityStore {
             WatchStorageStore.clearAll(filesDir.toPath());
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
+            WatchAppTransferDispatcher.clearAll(filesDir.toPath());
         }
         HealthObservationDatabase.clearMemoryCacheAndKeys();
         if (!removed) return false;
@@ -535,6 +536,7 @@ final class BridgeIdentityStore {
             WatchStorageStore.clearAll(filesDir.toPath());
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
+            WatchAppTransferDispatcher.clearAll(filesDir.toPath());
         }
     }
 

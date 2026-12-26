@@ -7660,6 +7660,360 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Press and hold the Action Button on Apple Watch Ultra to switch between enabled actions.'**
   String get generalQuickSwitchFooter;
+
+  /// No description provided for @watchAppInstallerFeature.
+  ///
+  /// In en, this message translates to:
+  /// **'App Installer & Profiles'**
+  String get watchAppInstallerFeature;
+
+  /// No description provided for @watchAppInstallerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Install Watch App (.ipa)'**
+  String get watchAppInstallerTitle;
+
+  /// No description provided for @watchAppInstallerSectionHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Install & Profiles'**
+  String get watchAppInstallerSectionHeader;
+
+  /// No description provided for @watchAppInstallerPickButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose .ipa Package'**
+  String get watchAppInstallerPickButton;
+
+  /// No description provided for @watchAppInstallerPickFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Select a signed WatchKit .ipa or .zip archive (up to 128 MiB) to install onto Apple Watch.'**
+  String get watchAppInstallerPickFooter;
+
+  /// No description provided for @watchAppInstallerConnectRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Apple Watch to install signed WatchKit apps.'**
+  String get watchAppInstallerConnectRequired;
+
+  /// No description provided for @watchAppInstallerCancelButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel Installation'**
+  String get watchAppInstallerCancelButton;
+
+  /// No description provided for @watchAppInstallerStagePreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing package…'**
+  String get watchAppInstallerStagePreparing;
+
+  /// No description provided for @watchAppInstallerStageUploading.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploading package…'**
+  String get watchAppInstallerStageUploading;
+
+  /// No description provided for @watchAppInstallerStageFinalizing.
+  ///
+  /// In en, this message translates to:
+  /// **'Validating package…'**
+  String get watchAppInstallerStageFinalizing;
+
+  /// No description provided for @watchAppInstallerStageQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Queued for Apple Watch…'**
+  String get watchAppInstallerStageQueued;
+
+  /// No description provided for @watchAppInstallerStageOpeningChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening AppConduit channel…'**
+  String get watchAppInstallerStageOpeningChannel;
+
+  /// No description provided for @watchAppInstallerStagePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing app placeholder…'**
+  String get watchAppInstallerStagePlaceholder;
+
+  /// No description provided for @watchAppInstallerStageTransferring.
+  ///
+  /// In en, this message translates to:
+  /// **'Transferring app to Apple Watch…'**
+  String get watchAppInstallerStageTransferring;
+
+  /// No description provided for @watchAppInstallerStageInstalling.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing on Apple Watch…'**
+  String get watchAppInstallerStageInstalling;
+
+  /// No description provided for @watchAppInstallerStageCancelling.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelling installation…'**
+  String get watchAppInstallerStageCancelling;
+
+  /// No description provided for @watchAppInstallerStageCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed on Apple Watch.'**
+  String get watchAppInstallerStageCompleted;
+
+  /// No description provided for @watchAppInstallerStageCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Installation cancelled.'**
+  String get watchAppInstallerStageCancelled;
+
+  /// No description provided for @watchAppInstallerStageFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Installation failed.'**
+  String get watchAppInstallerStageFailed;
+
+  /// No description provided for @watchAppInstallerSummaryHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Package Summary'**
+  String get watchAppInstallerSummaryHeader;
+
+  /// No description provided for @watchAppInstallerBundleIdLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Bundle ID'**
+  String get watchAppInstallerBundleIdLabel;
+
+  /// No description provided for @watchAppInstallerVersionLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Version'**
+  String get watchAppInstallerVersionLabel;
+
+  /// No description provided for @watchAppInstallerUdidStatusLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Provisioning Profile'**
+  String get watchAppInstallerUdidStatusLabel;
+
+  /// No description provided for @watchAppInstallerUdidMatched.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch UDID Matched'**
+  String get watchAppInstallerUdidMatched;
+
+  /// No description provided for @watchAppInstallerUdidMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch UDID Mismatch'**
+  String get watchAppInstallerUdidMismatch;
+
+  /// No description provided for @watchAppInstallerUdidEnterprise.
+  ///
+  /// In en, this message translates to:
+  /// **'Enterprise Profile'**
+  String get watchAppInstallerUdidEnterprise;
+
+  /// No description provided for @watchAppInstallerUdidUnchecked.
+  ///
+  /// In en, this message translates to:
+  /// **'UDID Not Verified'**
+  String get watchAppInstallerUdidUnchecked;
+
+  /// No description provided for @watchAppInstallerUdidNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No Embedded Profile'**
+  String get watchAppInstallerUdidNone;
+
+  /// No description provided for @watchAppInstallerErrorCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Error code: {code}'**
+  String watchAppInstallerErrorCode(String code);
+
+  /// No description provided for @watchAppInstallerMisErrorCode.
+  ///
+  /// In en, this message translates to:
+  /// **'MIS error: {code}'**
+  String watchAppInstallerMisErrorCode(String code);
+
+  /// No description provided for @watchAppInstallerPackageTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch app package exceeds the 128 MiB limit.'**
+  String get watchAppInstallerPackageTooLarge;
+
+  /// No description provided for @watchAppInstallerPackageInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the selected Watch app package.'**
+  String get watchAppInstallerPackageInvalid;
+
+  /// No description provided for @watchProfilesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Provisioning Profiles'**
+  String get watchProfilesTitle;
+
+  /// No description provided for @watchProfilesInstallButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Install .mobileprovision'**
+  String get watchProfilesInstallButton;
+
+  /// No description provided for @watchProfilesInstallFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Install or remove Apple Watch provisioning profiles (.mobileprovision, up to 128 KiB).'**
+  String get watchProfilesInstallFooter;
+
+  /// No description provided for @watchProfilesConnectRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Apple Watch to view or manage provisioning profiles.'**
+  String get watchProfilesConnectRequired;
+
+  /// No description provided for @watchProfilesOfflineBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing last loaded profiles. Connect Apple Watch to install or remove profiles.'**
+  String get watchProfilesOfflineBanner;
+
+  /// No description provided for @watchProfilesEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No provisioning profiles installed on Apple Watch.'**
+  String get watchProfilesEmpty;
+
+  /// No description provided for @watchProfilesCountLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed Profiles'**
+  String get watchProfilesCountLabel;
+
+  /// No description provided for @watchProfilesTeamLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Team'**
+  String get watchProfilesTeamLabel;
+
+  /// No description provided for @watchProfilesAppIdLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'App ID'**
+  String get watchProfilesAppIdLabel;
+
+  /// No description provided for @watchProfilesUuidLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'UUID'**
+  String get watchProfilesUuidLabel;
+
+  /// No description provided for @watchProfilesExpiresLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Expires'**
+  String get watchProfilesExpiresLabel;
+
+  /// No description provided for @watchProfilesExpiredBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Expired'**
+  String get watchProfilesExpiredBadge;
+
+  /// No description provided for @watchProfilesEnterpriseBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Enterprise'**
+  String get watchProfilesEnterpriseBadge;
+
+  /// No description provided for @watchProfilesRemoveButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get watchProfilesRemoveButton;
+
+  /// No description provided for @watchProfilesRemoveTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove Provisioning Profile?'**
+  String get watchProfilesRemoveTitle;
+
+  /// No description provided for @watchProfilesRemoveMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove \"{name}\" from Apple Watch? Signed apps relying on this profile may stop launching.'**
+  String watchProfilesRemoveMessage(String name);
+
+  /// No description provided for @watchProfilesStatusQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending request to Apple Watch…'**
+  String get watchProfilesStatusQueued;
+
+  /// No description provided for @watchProfilesStatusConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated on Apple Watch.'**
+  String get watchProfilesStatusConfirmed;
+
+  /// No description provided for @watchProfilesStatusRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Request was rejected by Apple Watch.'**
+  String get watchProfilesStatusRejected;
+
+  /// No description provided for @watchProfilesStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch could not complete the profile operation.'**
+  String get watchProfilesStatusFailed;
+
+  /// No description provided for @watchProfilesStatusUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Apple Watch to manage provisioning profiles.'**
+  String get watchProfilesStatusUnavailable;
+
+  /// No description provided for @watchProfilesFileTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'Provisioning profile exceeds the 128 KiB limit.'**
+  String get watchProfilesFileTooLarge;
+
+  /// No description provided for @watchProfilesErrorDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Last error ({action}): {code}'**
+  String watchProfilesErrorDetail(String action, String code);
+
+  /// No description provided for @watchProfilesActionFetch.
+  ///
+  /// In en, this message translates to:
+  /// **'fetch'**
+  String get watchProfilesActionFetch;
+
+  /// No description provided for @watchProfilesActionInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'install'**
+  String get watchProfilesActionInstall;
+
+  /// No description provided for @watchProfilesActionRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'remove'**
+  String get watchProfilesActionRemove;
+
+  /// No description provided for @watchProfilesErrorCodeWithMis.
+  ///
+  /// In en, this message translates to:
+  /// **'{code} (MIS {misCode})'**
+  String watchProfilesErrorCodeWithMis(String code, String misCode);
 }
 
 class _AppLocalizationsDelegate

@@ -440,6 +440,98 @@ public final class LinuxProtocolOutputTest {
             assertNotContains(prefsJournal, "com.example.privateprefsicon", "Watch app prefs bundleId leaked to protocol.log");
             assertNotContains(prefsJournal, "com.example.privatefavapp", "Watch app prefs favorite leaked to protocol.log");
             assertNotContains(prefsJournal, "PREFS_LEAK", "Malformed Watch app prefs payload leaked to protocol.log");
+
+            // Verify M4: UDID is stripped from WATCH_DEVICE_PROPERTIES_V1 -> DESKTOP_DEVICE_PROPERTIES_V1
+            // (and UDID-only delta does not throw or emit an empty JSON), plus BRIDGE_APP_INSTALL_V1 ->
+            // DESKTOP_APP_INSTALL_V1 and BRIDGE_PROFILES_V1 -> DESKTOP_PROFILES_V1 with zero protocol.log leaks.
+            ByteArrayOutputStream m4Out = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(m4Out, true, nonUtf8));
+            String secretUdid = "00008310-001A2B3C4D5E6F78";
+            String installId = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+            String profileUuid = "99999999-8888-4777-8666-555555555555";
+            WatchAppInstallCodec.InstallSnapshot instSnap = new WatchAppInstallCodec.InstallSnapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    2L,
+                    1_750_000_005_000L,
+                    installId,
+                    "com.example.secretwatchapp",
+                    "Secret App Таймер 時計",
+                    "1.2",
+                    WatchAppInstallCodec.State.STAGE2_TRANSFERRING,
+                    0.42,
+                    120_000L,
+                    250_000L,
+                    WatchAppPackageValidator.ProfileUdidStatus.MATCHED,
+                    null,
+                    null,
+                    null,
+                    null);
+            WatchAppInstallCodec.ProfilesSnapshot profSnap = new WatchAppInstallCodec.ProfilesSnapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    3L,
+                    1_750_000_006_000L,
+                    true,
+                    java.util.List.of(new WatchAppInstallCodec.ProvisioningProfileSummary(
+                            profileUuid,
+                            "Private Profile Профиль 証明書",
+                            "Secret Org",
+                            "TEAM999999",
+                            "TEAM999999.com.example.*",
+                            1_893_456_000_000L,
+                            false,
+                            false)),
+                    null);
+            try (var output = new LinuxProtocolOutput(root.resolve("m4-protocol.log"), secrets, bonds, records, stop)) {
+                // Serial + UDID: must emit serial ONLY, stripping UDID!
+                System.out.println(WatchHardwareProperties.PREFIX
+                        + WatchHardwareProperties.encodeJson(
+                                new WatchHardwareProperties.Properties("G99M4SER1", null, null, secretUdid)));
+                // UDID-only delta: must drop silently without emitting empty JSON or error!
+                System.out.println(WatchHardwareProperties.PREFIX
+                        + WatchHardwareProperties.encodeJson(
+                                new WatchHardwareProperties.Properties(null, null, null, secretUdid)));
+                // Install & Profiles events + malformed drops
+                System.out.println(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX
+                        + WatchAppInstallCodec.encodeInstallJson(instSnap));
+                System.out.println(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX + "{\"bad\":true,\"secret\":\"M4_LEAK\"}");
+                System.out.println(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX
+                        + WatchAppInstallCodec.encodeProfilesJson(profSnap));
+                System.out.println(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX + "{\"bad\":true,\"secret\":\"PROF_LEAK\"}");
+            }
+            String m4Visible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(m4Out.toByteArray()))
+                    .toString();
+            String m4Journal = Files.readString(root.resolve("m4-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(m4Visible.contains("DESKTOP_DEVICE_PROPERTIES_V1:{\"serialNumber\":\"G99M4SER1\"}"),
+                    "Expected serialNumber-only DESKTOP_DEVICE_PROPERTIES_V1: " + m4Visible);
+            assertNotContains(m4Visible, secretUdid, "Raw Watch UDID MUST NEVER cross stdout");
+            assertNotContains(m4Visible, "\"udid\"", "udid field MUST NEVER cross stdout");
+            assertTrue(m4Visible.contains(WatchAppInstallCodec.DESKTOP_INSTALL_PREFIX)
+                    && m4Visible.contains("com.example.secretwatchapp")
+                    && m4Visible.contains("Secret App Таймер 時計"),
+                    "Missing projected UTF-8 DESKTOP_APP_INSTALL_V1: " + m4Visible);
+            assertTrue(m4Visible.contains(WatchAppInstallCodec.DESKTOP_PROFILES_PREFIX)
+                    && m4Visible.contains(profileUuid)
+                    && m4Visible.contains("Private Profile Профиль 証明書"),
+                    "Missing projected UTF-8 DESKTOP_PROFILES_V1: " + m4Visible);
+            assertNotContains(m4Visible, WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX, "Raw BRIDGE_APP_INSTALL_V1 leaked");
+            assertNotContains(m4Visible, WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX, "Raw BRIDGE_PROFILES_V1 leaked");
+            assertNotContains(m4Visible, "M4_LEAK", "Malformed install JSON leaked");
+            assertNotContains(m4Visible, "PROF_LEAK", "Malformed profiles JSON leaked");
+            for (String sensitive : new String[]{
+                    secretUdid, "G99M4SER1", installId, profileUuid,
+                    "com.example.secretwatchapp", "Secret App", "Private Profile", "Secret Org",
+                    "M4_LEAK", "PROF_LEAK"}) {
+                assertNotContains(m4Journal, sensitive, "Sensitive M4 value leaked to protocol.log: " + sensitive);
+            }
+            assertNotContains(m4Journal, "DESKTOP DEVICE PROPERTIES rejected",
+                    "UDID-only delta must not log a device properties rejection error");
         } finally {
             System.setOut(console);
             deleteRecursively(root);

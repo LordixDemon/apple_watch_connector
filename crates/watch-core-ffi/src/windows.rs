@@ -10,15 +10,19 @@ static BACKEND: OnceLock<Mutex<LinuxBackend>> = OnceLock::new();
 
 const MAX_STANDARD_REQUEST_BYTES: usize = 16384;
 const MAX_APP_PREFS_REQUEST_BYTES: usize = 32 * 1024;
+const MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES: usize = 128 * 1024;
 const MAX_ADD_FACE_REQUEST_BYTES: usize = 178 * 1024;
+const MAX_INSTALL_PROFILE_REQUEST_BYTES: usize = 192 * 1024;
 
 fn parse_command_request(bytes: &[u8]) -> Option<serde_json::Value> {
-    if bytes.len() > MAX_ADD_FACE_REQUEST_BYTES {
+    if bytes.len() > MAX_INSTALL_PROFILE_REQUEST_BYTES {
         return None;
     }
     let request: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let limit = match request["method"].as_str() {
+        Some("installWatchProfile") => MAX_INSTALL_PROFILE_REQUEST_BYTES,
         Some("addNativeFace") => MAX_ADD_FACE_REQUEST_BYTES,
+        Some("appendWatchAppUpload") => MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES,
         Some("updateWatchAppPreferences") => MAX_APP_PREFS_REQUEST_BYTES,
         _ => MAX_STANDARD_REQUEST_BYTES,
     };
@@ -33,7 +37,7 @@ fn parse_command_request(bytes: &[u8]) -> Option<serde_json::Value> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aw_core_command(pointer: *const u8, length: usize) -> *mut c_char {
     let output = catch_unwind(AssertUnwindSafe(|| {
-        if pointer.is_null() || length > MAX_ADD_FACE_REQUEST_BYTES {
+        if pointer.is_null() || length > MAX_INSTALL_PROFILE_REQUEST_BYTES {
             return json!({"status":"INVALID_REQUEST"});
         }
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
@@ -104,18 +108,41 @@ mod tests {
             json_with_exact_len("updateWatchAppPreferences", MAX_APP_PREFS_REQUEST_BYTES);
         let prefs_over =
             json_with_exact_len("updateWatchAppPreferences", MAX_APP_PREFS_REQUEST_BYTES + 1);
+        let chunk_mid =
+            json_with_exact_len("appendWatchAppUpload", MAX_APP_PREFS_REQUEST_BYTES + 1);
+        let chunk_max =
+            json_with_exact_len("appendWatchAppUpload", MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES);
+        let chunk_over = json_with_exact_len(
+            "appendWatchAppUpload",
+            MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES + 1,
+        );
         let add_max = json_with_exact_len("addNativeFace", MAX_ADD_FACE_REQUEST_BYTES);
         let add_over = json_with_exact_len("addNativeFace", MAX_ADD_FACE_REQUEST_BYTES + 1);
+        let profile_mid =
+            json_with_exact_len("installWatchProfile", MAX_ADD_FACE_REQUEST_BYTES + 1);
+        let profile_max =
+            json_with_exact_len("installWatchProfile", MAX_INSTALL_PROFILE_REQUEST_BYTES);
+        let profile_over =
+            json_with_exact_len("installWatchProfile", MAX_INSTALL_PROFILE_REQUEST_BYTES + 1);
+        let std_at_profile_max =
+            json_with_exact_len("snapshot", MAX_INSTALL_PROFILE_REQUEST_BYTES);
 
         assert!(parse_command_request(&std_max).is_some());
         assert!(parse_command_request(&std_over).is_none());
+        assert!(parse_command_request(&std_at_profile_max).is_none());
         assert!(parse_command_request(&prefs_mid).is_some());
         assert!(parse_command_request(&prefs_max).is_some());
         assert!(parse_command_request(&prefs_over).is_none());
+        assert!(parse_command_request(&chunk_mid).is_some());
+        assert!(parse_command_request(&chunk_max).is_some());
+        assert!(parse_command_request(&chunk_over).is_none());
         assert!(parse_command_request(&add_max).is_some());
         assert!(parse_command_request(&add_over).is_none());
+        assert!(parse_command_request(&profile_mid).is_some());
+        assert!(parse_command_request(&profile_max).is_some());
+        assert!(parse_command_request(&profile_over).is_none());
 
-        for oversized in [&std_over, &prefs_over, &add_over] {
+        for oversized in [&std_over, &prefs_over, &chunk_over, &add_over, &profile_over] {
             let pointer = unsafe { aw_core_command(oversized.as_ptr(), oversized.len()) };
             let value: serde_json::Value = unsafe {
                 serde_json::from_slice(std::ffi::CStr::from_ptr(pointer).to_bytes()).unwrap()

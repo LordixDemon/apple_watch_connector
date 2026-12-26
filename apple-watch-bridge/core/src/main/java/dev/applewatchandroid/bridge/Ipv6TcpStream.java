@@ -596,6 +596,16 @@ final class Ipv6TcpStream
         return segments.hasPendingSend();
     }
 
+    /** Clears queued outbound bytes cleanly without throwing so teardown can emit FIN/close safely. */
+    void abortOutput() {
+        requireUsable();
+        segments.clearPendingSend();
+        if (deferredInitialPayload.length != 0) {
+            Ipv6TcpSegmentBuffer.wipe(deferredInitialPayload);
+            deferredInitialPayload = new byte[0];
+        }
+    }
+
     byte[] closeOutput() {
         requireUsable();
         if (segments.hasPendingSend()) {

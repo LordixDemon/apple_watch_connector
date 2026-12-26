@@ -37,6 +37,13 @@ final class AppSyncConduitCodec {
     static final long TYPE_UNINSTALL = 3L;
     static final long TYPE_INSTALL_UPDATE = 4L;
     static final long TYPE_UNINSTALL_RESPONSE = 5L;
+    static final long TYPE_INSTALL_PROFILE = 6L;
+    static final long TYPE_INSTALL_PROFILE_RESPONSE = 7L;
+    static final long TYPE_FETCH_PROFILES = 8L;
+    static final long TYPE_FETCH_PROFILES_RESPONSE = 9L;
+    static final long TYPE_REMOVE_PROFILE = 12L;
+    static final long TYPE_REMOVE_PROFILE_RESPONSE = 13L;
+    static final int MAX_PROFILE_BYTES = 128 * 1024;
     static final long TYPE_INSTALL_SYSTEM_APP = 21L;
     static final long TYPE_INSTALL_SYSTEM_APP_RESPONSE = 22L;
     static final long TYPE_FETCH_APP_INFO = 23L;
@@ -226,7 +233,57 @@ final class AppSyncConduitCodec {
         }
     }
 
+    record InstallProfileResponse(Long errorCode, Long misErrorCode) {
+        boolean isSuccess() {
+            return errorCode == null || errorCode == 0L;
+        }
+
+        @Override
+        public String toString() {
+            return "InstallProfileResponse[errorCode=" + errorCode + ", misErrorCode=" + misErrorCode + "]";
+        }
+    }
+
+    record FetchProfilesResponse(
+            List<WatchAppInstallCodec.ProvisioningProfileSummary> profiles,
+            Long misErrorCode) {
+        FetchProfilesResponse {
+            profiles = profiles == null ? List.of() : List.copyOf(profiles);
+        }
+
+        boolean isSuccess() {
+            return misErrorCode == null || misErrorCode == 0L;
+        }
+
+        @Override
+        public String toString() {
+            return "FetchProfilesResponse[count=" + profiles.size() + ", misErrorCode=" + misErrorCode + "]";
+        }
+    }
+
+    record RemoveProfileResponse(Long errorCode, Long misErrorCode) {
+        boolean isSuccess() {
+            return errorCode == null || errorCode == 0L;
+        }
+
+        @Override
+        public String toString() {
+            return "RemoveProfileResponse[errorCode=" + errorCode + ", misErrorCode=" + misErrorCode + "]";
+        }
+    }
+
     private AppSyncConduitCodec() {
+    }
+
+    static boolean validProfileUuid(String uuid) {
+        if (uuid == null || uuid.length() != 36) {
+            return false;
+        }
+        try {
+            return UUID.fromString(uuid).toString().equalsIgnoreCase(uuid);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     static boolean validBundleId(String bundleId) {
@@ -367,6 +424,119 @@ final class AppSyncConduitCodec {
         return AppleBinaryPropertyList.encode(body);
     }
 
+    /** Provisioning profile install request {@code T=6}: {@code {T: 6, PD: <raw bytes <= 128 KiB>}}. */
+    static byte[] encodeInstallProfile(byte[] profileBytes) {
+        if (profileBytes == null || profileBytes.length == 0 || profileBytes.length > MAX_PROFILE_BYTES) {
+            throw new IllegalArgumentException("Invalid provisioning profile size");
+        }
+        byte[] copy = profileBytes.clone();
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("T", TYPE_INSTALL_PROFILE);
+            body.put("PD", copy);
+            return AppleBinaryPropertyList.encode(body);
+        } finally {
+            java.util.Arrays.fill(copy, (byte) 0);
+        }
+    }
+
+    /** Provisioning profiles fetch request {@code T=8}: {@code {T: 8}} or {@code {T: 8, BI: bundleId}}. */
+    static byte[] encodeFetchProfiles(String bundleId) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("T", TYPE_FETCH_PROFILES);
+        if (bundleId != null && !bundleId.isEmpty()) {
+            if (!validBundleId(bundleId)) {
+                throw new IllegalArgumentException("Invalid fetch profiles bundle identifier");
+            }
+            body.put("BI", bundleId);
+        }
+        return AppleBinaryPropertyList.encode(body);
+    }
+
+    /** Provisioning profile removal request {@code T=12}: {@code {T: 12, PI: profileUuid}}. */
+    static byte[] encodeRemoveProfile(String profileUuid) {
+        if (!validProfileUuid(profileUuid)) {
+            throw new IllegalArgumentException("Invalid profile UUID");
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("T", TYPE_REMOVE_PROFILE);
+        body.put("PI", profileUuid);
+        return AppleBinaryPropertyList.encode(body);
+    }
+
+    static InstallProfileResponse decodeInstallProfileResponse(byte[] payload) {
+        if (payload == null || payload.length == 0 || payload.length > MAX_INBOUND_BYTES) {
+            throw new IllegalArgumentException("Invalid install profile response length");
+        }
+        Object decoded = AppleBinaryPropertyList.decodeBounded(payload, MAX_INBOUND_BYTES, MAX_INBOUND_OBJECTS);
+        try {
+            if (!(decoded instanceof Map<?, ?> map)) {
+                throw new IllegalArgumentException("Install profile response is not a dictionary");
+            }
+            Long type = readLong(map.get("T"));
+            if (type == null || type != TYPE_INSTALL_PROFILE_RESPONSE) {
+                throw new IllegalArgumentException("Unexpected install profile response type");
+            }
+            return new InstallProfileResponse(readLong(map.get("E")), normalizeMisErrorCode(map.get("MISE")));
+        } finally {
+            IdsMessageProtectionIdentity.wipeValues(decoded);
+        }
+    }
+
+    static FetchProfilesResponse decodeFetchProfilesResponse(byte[] payload, long nowMs) {
+        if (payload == null || payload.length == 0 || payload.length > MAX_INBOUND_BYTES) {
+            throw new IllegalArgumentException("Invalid fetch profiles response length");
+        }
+        Object decoded = AppleBinaryPropertyList.decodeBounded(payload, MAX_INBOUND_BYTES, MAX_INBOUND_OBJECTS);
+        try {
+            if (!(decoded instanceof Map<?, ?> map)) {
+                throw new IllegalArgumentException("Fetch profiles response is not a dictionary");
+            }
+            Long type = readLong(map.get("T"));
+            if (type == null || type != TYPE_FETCH_PROFILES_RESPONSE) {
+                throw new IllegalArgumentException("Unexpected fetch profiles response type");
+            }
+            Long misError = normalizeMisErrorCode(map.get("MISE"));
+            List<WatchAppInstallCodec.ProvisioningProfileSummary> summaries = new ArrayList<>();
+            Object rawPx = map.get("PX");
+            if (rawPx instanceof Map<?, ?> pxMap) {
+                for (Map.Entry<?, ?> entry : pxMap.entrySet()) {
+                    if (summaries.size() >= WatchAppInstallCodec.MAX_PROFILES) {
+                        break;
+                    }
+                    String key = entry.getKey() instanceof String s ? s : null;
+                    WatchAppInstallCodec.ProvisioningProfileSummary summary =
+                            WatchAppInstallCodec.extractProfileSummary(key, entry.getValue(), nowMs);
+                    if (summary != null) {
+                        summaries.add(summary);
+                    }
+                }
+            }
+            return new FetchProfilesResponse(summaries, misError);
+        } finally {
+            IdsMessageProtectionIdentity.wipeValues(decoded);
+        }
+    }
+
+    static RemoveProfileResponse decodeRemoveProfileResponse(byte[] payload) {
+        if (payload == null || payload.length == 0 || payload.length > MAX_INBOUND_BYTES) {
+            throw new IllegalArgumentException("Invalid remove profile response length");
+        }
+        Object decoded = AppleBinaryPropertyList.decodeBounded(payload, MAX_INBOUND_BYTES, MAX_INBOUND_OBJECTS);
+        try {
+            if (!(decoded instanceof Map<?, ?> map)) {
+                throw new IllegalArgumentException("Remove profile response is not a dictionary");
+            }
+            Long type = readLong(map.get("T"));
+            if (type == null || type != TYPE_REMOVE_PROFILE_RESPONSE) {
+                throw new IllegalArgumentException("Unexpected remove profile response type");
+            }
+            return new RemoveProfileResponse(readLong(map.get("E")), normalizeMisErrorCode(map.get("MISE")));
+        } finally {
+            IdsMessageProtectionIdentity.wipeValues(decoded);
+        }
+    }
+
     static byte[] encodeAckAppEvents(String dbUuid, long dbSeq) {
         String uuid = requireCanonicalUuid(dbUuid);
         if (dbSeq < 0L) {
@@ -492,7 +662,7 @@ final class AppSyncConduitCodec {
             StringBuilder summary = new StringBuilder();
             summary.append("T=").append(t instanceof Number ? t : "none");
             summary.append(" keys=").append(keys);
-            for (String listKey : new String[]{"IA", "IP", "BL", "IL", "RA"}) {
+            for (String listKey : new String[]{"IA", "IP", "BL", "IL", "RA", "PX"}) {
                 Object value = map.get(listKey);
                 if (value instanceof List<?> list) {
                     summary.append(' ').append(listKey).append("Count=").append(list.size());
@@ -825,6 +995,20 @@ final class AppSyncConduitCodec {
             return value.intValue();
         }
         return APP_MODE_UNKNOWN;
+    }
+
+    static Long normalizeMisErrorCode(Object raw) {
+        Long value = readLong(raw);
+        if (value == null) {
+            return null;
+        }
+        if (value >= 0x8000_0000L && value <= 0xFFFF_FFFFL) {
+            return (long) value.intValue();
+        }
+        if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
+            return null;
+        }
+        return value;
     }
 
     private static Long readLong(Object raw) {

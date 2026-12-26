@@ -1,7 +1,14 @@
 package dev.applewatchandroid.bridge;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -178,6 +185,35 @@ final class ModernIdsAppServiceBridge {
                     OPERATIONAL_REQUESTS.mediaConsumed(msg.request);
                     continue;
                 }
+                if (msg.request != null
+                        && IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE.equals(msg.topic)
+                        && WatchAppInstallCodec.isAppInstallCommand(msg.request.command())) {
+                    if (!runner.operationalSnapshotPublished
+                            || session.activePairingSessionRecord == null
+                            || session.operationalPairingId == null
+                            || runner.clockFaceObservationEpoch == null
+                            || !msg.request.epoch().equals(runner.clockFaceObservationEpoch)) {
+                        throw new IllegalArgumentException("Watch app install command outside active transport");
+                    }
+                    OperationalSessionPolicy.requireMatchingActivatedPair(
+                            session.activePairingSessionRecord, session.operationalPairingId);
+                    UUID pair = UUID.fromString(session.operationalPairingId);
+                    UUID epoch = runner.clockFaceObservationEpoch;
+                    String cmd = msg.request.command();
+                    if (WatchAppInstallCodec.COMMAND_CANCEL_INSTALL.equals(cmd)) {
+                        OPERATIONAL_REQUESTS.completeAppInstallConsumed(msg.request);
+                        if (runner.appConduitInstall != null && runner.appConduitInstall.isActive()) {
+                            applyAppConduitInstallStep(
+                                    runner.appConduitInstall.requestCancel(
+                                            BridgeClock.elapsedRealtime(), System.currentTimeMillis()),
+                                    remoteCid);
+                        }
+                        log("APPCONDUIT INSTALL CANCEL requested; identifiers logged=false.");
+                    } else {
+                        handleStartWatchAppInstall(pair, epoch, msg.request, remoteCid);
+                    }
+                    continue;
+                }
                 if (msg.request != null && AppSyncConduitCodec.TOPIC.equals(msg.topic)) {
                     if (!runner.operationalSnapshotPublished || session.operationalPairingId == null
                             || runner.clockFaceObservationEpoch == null
@@ -186,6 +222,10 @@ final class ModernIdsAppServiceBridge {
                     UUID pair = UUID.fromString(session.operationalPairingId);
                     UUID epoch = runner.clockFaceObservationEpoch;
                     String cmd = msg.request.command();
+                    if (WatchAppInstallCodec.isProfileCommand(cmd)) {
+                        handleAppConduitProfileCommand(pair, epoch, msg.request, remoteCid);
+                        continue;
+                    }
                     if (WatchAppCatalogCodec.isCommand(cmd)) {
                         AppConduitCatalogSession catalog = runner.ensureAppConduitCatalog(pair, epoch);
                         long nowMs = System.currentTimeMillis();
@@ -690,6 +730,420 @@ final class ModernIdsAppServiceBridge {
                 runner.flushPendingIdsFrames(remoteCid);
             }
         }
+    }
+
+    void handleStartWatchAppInstall(
+            UUID pair,
+            UUID epoch,
+            BridgeCommandCodec.Request request,
+            int remoteCid) throws Exception {
+        WatchAppInstallCodec.StagedFileCommand parsed =
+                WatchAppInstallCodec.parseInstallAppCommand(request.command());
+        if (runner.appConduitInstall != null && !runner.appConduitInstall.isFinishedPublicly()) {
+            throw new IllegalStateException("Watch app installation already in progress");
+        }
+        if (runner.appConduitInstall != null) {
+            boolean wasActive = runner.appConduitInstall.isActive();
+            runner.appConduitInstall.destroy();
+            runner.appConduitInstall = null;
+            if (wasActive && runner.activeIdsBridge != null) {
+                try (NormalLinkIdsSessionBridge.Output closedOld =
+                             runner.activeIdsBridge.closeDedicatedRawStream(
+                                     AppConduitInstallSession.CONNECTOR_SERVICE, true)) {
+                    runner.outputProcessor.processModernIdsOutput(closedOld, remoteCid, "APPCONDUIT RESET OLD");
+                    runner.flushPendingIdsFrames(remoteCid);
+                }
+            }
+        }
+        Path stagingDir = BridgePaths.files().resolve("app-install-staging");
+        Path stagedFile = null;
+        AppConduitInstallSession installSession = null;
+        try {
+            stagedFile = resolveSafeStagedFile(
+                    stagingDir,
+                    parsed.tokenUuid() + ".ipa",
+                    WatchAppPackageValidator.MAX_COMPRESSED_IPA_BYTES);
+            String actualHash = computeFileSha256Streaming(stagedFile, WatchAppPackageValidator.MAX_COMPRESSED_IPA_BYTES);
+            if (!parsed.sha256Hex().equals(actualHash)) {
+                throw new WatchAppPackageValidator.ValidationException(
+                        "SHA256_MISMATCH", "Staged Watch app digest mismatch");
+            }
+            WatchAppPackageValidator.InspectionResult inspection =
+                    WatchAppPackageValidator.inspect(stagedFile, runner.observedWatchUdid, System.currentTimeMillis());
+            long initialRev = ++runner.appConduitInstallRevision;
+            installSession = new AppConduitInstallSession(
+                    pair,
+                    epoch,
+                    parsed.tokenUuid(),
+                    stagedFile,
+                    inspection,
+                    initialRev,
+                    BridgeClock.elapsedRealtime(),
+                    System.currentTimeMillis());
+            runner.appConduitInstall = installSession;
+            OPERATIONAL_REQUESTS.completeAppInstallConsumed(request);
+            publishWatchAppInstall(installSession.snapshot());
+            try (NormalLinkIdsSessionBridge.Output opened =
+                         runner.activeIdsBridge.openDedicatedRawStream(AppConduitInstallSession.CONNECTOR_NAME)) {
+                runner.outputProcessor.processModernIdsOutput(opened, remoteCid, "APPCONDUIT OPEN TX");
+            }
+            runner.flushPendingIdsFrames(remoteCid);
+            log("APPCONDUIT INSTALL STARTED: watchKit2=" + inspection.watchKit2()
+                    + " udidStatus=" + inspection.profileUdidStatus()
+                    + " entries=" + inspection.entries().size()
+                    + "; bundleId/names logged=false.");
+        } catch (Exception validationError) {
+            if (validationError instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (installSession != null) {
+                if (installSession.revision() > runner.appConduitInstallRevision) {
+                    runner.appConduitInstallRevision = installSession.revision();
+                }
+                installSession.destroy();
+                if (runner.appConduitInstall == installSession) {
+                    runner.appConduitInstall = null;
+                }
+                if (runner.activeIdsBridge != null) {
+                    try (NormalLinkIdsSessionBridge.Output closed =
+                                 runner.activeIdsBridge.closeDedicatedRawStream(
+                                         AppConduitInstallSession.CONNECTOR_SERVICE, true)) {
+                        runner.outputProcessor.processModernIdsOutput(closed, remoteCid, "APPCONDUIT OPEN ROLLBACK");
+                        runner.flushPendingIdsFrames(remoteCid);
+                    } catch (Exception ignored) {
+                        // Best-effort rollback must not mask the failure snapshot or original error.
+                    }
+                }
+            }
+            AppConduitInstallSession.deleteFileWindowsSafe(stagedFile);
+            long failedRev = ++runner.appConduitInstallRevision;
+            String domain = validationError instanceof WatchAppPackageValidator.ValidationException ve
+                    ? ve.errorCode
+                    : (installSession != null ? "AppConduit" : "WatchAppPackageValidator");
+            WatchAppInstallCodec.InstallSnapshot failed = new WatchAppInstallCodec.InstallSnapshot(
+                    WatchAppInstallCodec.VERSION,
+                    pair,
+                    epoch,
+                    failedRev,
+                    Math.max(0L, Math.min(System.currentTimeMillis(), WatchAppInstallCodec.MAX_EPOCH_MS)),
+                    parsed.tokenUuid(),
+                    null,
+                    null,
+                    null,
+                    WatchAppInstallCodec.State.FAILED,
+                    0.0,
+                    0L,
+                    0L,
+                    WatchAppPackageValidator.ProfileUdidStatus.NONE,
+                    -1L,
+                    domain,
+                    null,
+                    safeMessage(validationError));
+            publishWatchAppInstall(failed);
+            throw validationError;
+        }
+    }
+
+    void pollAppConduitInstall(int remoteCid) {
+        AppConduitInstallSession install = runner.appConduitInstall;
+        if (install == null || !install.isActive() || runner.activeIdsBridge == null) {
+            return;
+        }
+        boolean canSendChunk =
+                runner.activeIdsBridge.isRawStreamJoined(AppConduitInstallSession.CONNECTOR_SERVICE)
+                        && runner.activeIdsBridge.ertmOutstandingCount() < L2capErtmSession.TARGET_TX_WINDOW - 8
+                        && !runner.activeIdsBridge.ertmTransmitBlocked()
+                        && runner.activeIdsBridge.deferredIpv6Count() == 0
+                        && runner.activeIdsBridge.rawStreamUnacknowledgedSendBytes(
+                                AppConduitInstallSession.CONNECTOR_SERVICE) < 64L * 1024L;
+        long unackBytes = runner.activeIdsBridge.rawStreamUnacknowledgedSendBytes(
+                AppConduitInstallSession.CONNECTOR_SERVICE);
+        try {
+            applyAppConduitInstallStep(
+                    install.poll(BridgeClock.elapsedRealtime(), System.currentTimeMillis(), canSendChunk, unackBytes),
+                    remoteCid);
+        } catch (Exception err) {
+            log("APPCONDUIT INSTALL POLL WARNING: " + safeMessage(err));
+        }
+    }
+
+    void applyAppConduitInstallStep(AppConduitInstallSession.StepOutput step, int remoteCid) throws Exception {
+        if (step == null) {
+            return;
+        }
+        try (step) {
+            boolean sentAny = false;
+            List<byte[]> frames = step.rawFramesToSend();
+            try {
+                for (byte[] frame : frames) {
+                    if (frame.length == 0 || runner.activeIdsBridge == null) {
+                        continue;
+                    }
+                    NormalLinkIdsSessionBridge.Output sent =
+                            runner.activeIdsBridge.sendRawStreamBytes(AppConduitInstallSession.CONNECTOR_SERVICE, frame);
+                    runner.outputProcessor.processModernIdsOutput(sent, remoteCid, "APPCONDUIT RAW TX");
+                    sentAny = true;
+                }
+            } finally {
+                for (byte[] frame : frames) {
+                    HalTransportSession.wipe(frame);
+                }
+            }
+            if (step.snapshotChanged && runner.appConduitInstall != null) {
+                WatchAppInstallCodec.InstallSnapshot snap = runner.appConduitInstall.snapshot();
+                if (snap.revision() > runner.appConduitInstallRevision) {
+                    runner.appConduitInstallRevision = snap.revision();
+                }
+                publishWatchAppInstall(snap);
+            }
+            if ((step.closeChannel || step.abortChannel) && runner.activeIdsBridge != null) {
+                NormalLinkIdsSessionBridge.Output closed =
+                        runner.activeIdsBridge.closeDedicatedRawStream(
+                                AppConduitInstallSession.CONNECTOR_SERVICE, step.abortChannel);
+                runner.outputProcessor.processModernIdsOutput(closed, remoteCid, "APPCONDUIT CLOSE TX");
+                sentAny = true;
+            }
+            if (sentAny) {
+                runner.flushPendingIdsFrames(remoteCid);
+            }
+        }
+    }
+
+    void publishWatchAppInstall(WatchAppInstallCodec.InstallSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        byte[] utf8 = null;
+        try {
+            utf8 = WatchAppInstallCodec.encodeInstallUtf8(snapshot);
+            System.out.println(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX + new String(utf8, StandardCharsets.UTF_8));
+            System.out.flush();
+            log("APPCONDUIT INSTALL STATE: state=" + snapshot.state()
+                    + " rev=" + snapshot.revision()
+                    + " progress=" + String.format(Locale.US, "%.2f", snapshot.progress())
+                    + " udidStatus=" + snapshot.profileUdidStatus()
+                    + "; names/bundleId logged=false.");
+        } catch (IllegalArgumentException invalid) {
+            log("APPCONDUIT INSTALL publish skipped: snapshot encoding rejected; names logged=false.");
+        } finally {
+            HalTransportSession.wipe(utf8);
+        }
+    }
+
+    void handleAppConduitProfileCommand(
+            UUID pair,
+            UUID epoch,
+            BridgeCommandCodec.Request request,
+            int remoteCid) throws Exception {
+        AppConduitProfileSession profiles = runner.ensureAppConduitProfiles(pair, epoch);
+        String cmd = request.command();
+        long nowMono = BridgeClock.elapsedRealtime();
+        if (WatchAppInstallCodec.COMMAND_REQUEST_PROFILES.equals(cmd)) {
+            AppConduitProfileSession.OutboundFrame frame = profiles.prepareFetch(request.id(), nowMono);
+            try {
+                String msgUuid = sendAppConduitProfileFrames(
+                        profiles, List.of(frame), request.id(), remoteCid, "APPSYNC PROFILES FETCH TX");
+                OPERATIONAL_REQUESTS.idsQueued(
+                        request,
+                        AppSyncConduitCodec.TOPIC,
+                        msgUuid,
+                        (int) AppSyncConduitCodec.TYPE_FETCH_PROFILES_RESPONSE);
+                log("APPSYNC PROFILES FETCH queued: urgent=true; profile data logged=false.");
+            } finally {
+                frame.destroy();
+            }
+        } else if (cmd.startsWith(WatchAppInstallCodec.COMMAND_INSTALL_PROFILE_PREFIX)) {
+            WatchAppInstallCodec.StagedFileCommand parsed =
+                    WatchAppInstallCodec.parseInstallProfileCommand(cmd);
+            Path stagingDir = BridgePaths.files().resolve("app-install-staging");
+            Path stagedFile = null;
+            byte[] profileBytes = null;
+            try {
+                stagedFile = resolveSafeStagedFile(
+                        stagingDir,
+                        parsed.tokenUuid() + ".mobileprovision",
+                        AppSyncConduitCodec.MAX_PROFILE_BYTES);
+                profileBytes = readFileBytesBounded(stagedFile, AppSyncConduitCodec.MAX_PROFILE_BYTES);
+                String actualHash = computeBytesSha256(profileBytes);
+                if (!parsed.sha256Hex().equals(actualHash)) {
+                    throw new IllegalArgumentException("Staged provisioning profile digest mismatch");
+                }
+                AppConduitProfileSession.OutboundFrame frame =
+                        profiles.prepareInstall(
+                                profileBytes,
+                                request.id(),
+                                BridgeClock.elapsedRealtime(),
+                                System.currentTimeMillis());
+                try {
+                    String msgUuid = sendAppConduitProfileFrames(
+                            profiles, List.of(frame), request.id(), remoteCid, "APPSYNC PROFILE INSTALL TX");
+                    OPERATIONAL_REQUESTS.idsQueued(
+                            request,
+                            AppSyncConduitCodec.TOPIC,
+                            msgUuid,
+                            (int) AppSyncConduitCodec.TYPE_INSTALL_PROFILE_RESPONSE);
+                    log("APPSYNC PROFILE INSTALL queued: urgent=true; profile data logged=false.");
+                } finally {
+                    frame.destroy();
+                }
+            } finally {
+                HalTransportSession.wipe(profileBytes);
+                AppConduitInstallSession.deleteFileWindowsSafe(stagedFile);
+            }
+        } else if (cmd.startsWith(WatchAppInstallCodec.COMMAND_REMOVE_PROFILE_PREFIX)) {
+            String profileUuid = WatchAppInstallCodec.parseRemoveProfileCommand(cmd);
+            AppConduitProfileSession.OutboundFrame frame =
+                    profiles.prepareRemove(profileUuid, request.id(), nowMono);
+            try {
+                String msgUuid = sendAppConduitProfileFrames(
+                        profiles, List.of(frame), request.id(), remoteCid, "APPSYNC PROFILE REMOVE TX");
+                OPERATIONAL_REQUESTS.idsQueued(
+                        request,
+                        AppSyncConduitCodec.TOPIC,
+                        msgUuid,
+                        (int) AppSyncConduitCodec.TYPE_REMOVE_PROFILE_RESPONSE);
+                log("APPSYNC PROFILE REMOVE queued: urgent=true; profile UUID logged=false.");
+            } finally {
+                frame.destroy();
+            }
+        } else {
+            throw new IllegalArgumentException("Unsupported AppSync profile command");
+        }
+    }
+
+    String sendAppConduitProfileFrames(
+            AppConduitProfileSession profiles,
+            List<AppConduitProfileSession.OutboundFrame> frames,
+            UUID trackedRequestId,
+            int remoteCid,
+            String label) throws Exception {
+        String trackedMessageUuid = null;
+        boolean sentAny = false;
+        try {
+            for (AppConduitProfileSession.OutboundFrame frame : frames) {
+                byte[] payload = frame.payload();
+                try {
+                    long nowWall = System.currentTimeMillis();
+                    long expiry = AppSyncConduitCodec.expiryForUnixMillis(nowWall, frame.ttlSeconds());
+                    NormalLinkIdsSessionBridge.Output sent = runner.activeIdsBridge.sendAppSyncConduit(
+                            true, payload, expiry, true, null);
+                    String messageUuid = extractDataSentUuid(sent, AppSyncConduitCodec.TOPIC);
+                    runner.outputProcessor.processModernIdsOutput(sent, remoteCid, label);
+                    sentAny = true;
+                    profiles.registerSent(frame, messageUuid, BridgeClock.elapsedRealtime());
+                    if (trackedRequestId != null && trackedRequestId.equals(frame.requestId)) {
+                        trackedMessageUuid = messageUuid;
+                    }
+                } finally {
+                    HalTransportSession.wipe(payload);
+                }
+            }
+            return trackedMessageUuid;
+        } finally {
+            if (sentAny) {
+                runner.flushPendingIdsFrames(remoteCid);
+            }
+        }
+    }
+
+    void publishWatchProfiles(WatchAppInstallCodec.ProfilesSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        byte[] utf8 = null;
+        try {
+            utf8 = WatchAppInstallCodec.encodeProfilesUtf8(snapshot);
+            System.out.println(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX + new String(utf8, StandardCharsets.UTF_8));
+            System.out.flush();
+            log("APPSYNC PROFILES PUBLISHED: rev=" + snapshot.revision()
+                    + " count=" + snapshot.profiles().size()
+                    + "; profile names/UUIDs logged=false.");
+        } catch (IllegalArgumentException invalid) {
+            log("APPSYNC PROFILES publish skipped: snapshot encoding rejected; names logged=false.");
+        } finally {
+            HalTransportSession.wipe(utf8);
+        }
+    }
+
+    static Path resolveSafeStagedFile(Path stagingDir, String fileName, long maxBytes) throws IOException {
+        if (stagingDir == null || fileName == null || fileName.isEmpty()
+                || fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0 || fileName.contains("..")) {
+            throw new IllegalArgumentException("Invalid staged filename");
+        }
+        if (Files.isSymbolicLink(stagingDir) || !Files.isDirectory(stagingDir, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("App install staging directory is absent or invalid");
+        }
+        Path candidate = stagingDir.resolve(fileName);
+        if (Files.isSymbolicLink(candidate) || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Staged file is absent or not a regular file");
+        }
+        Path realDir = stagingDir.toRealPath();
+        Path realFile = candidate.toRealPath();
+        if (!realDir.equals(realFile.getParent())) {
+            throw new IOException("Staged file escapes app-install-staging directory");
+        }
+        long size = Files.size(realFile);
+        if (size <= 0L || size > maxBytes) {
+            throw new IOException("Staged file size out of bounds");
+        }
+        return realFile;
+    }
+
+    static String computeFileSha256Streaming(Path file, long maxBytes) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 unavailable", unavailable);
+        }
+        byte[] buf = new byte[64 * 1024];
+        long total = 0L;
+        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new IOException("Staged file exceeded maximum size while hashing");
+                }
+                if (n > 0) {
+                    digest.update(buf, 0, n);
+                }
+            }
+        } finally {
+            Arrays.fill(buf, (byte) 0);
+        }
+        return toLowerHex(digest.digest());
+    }
+
+    private static byte[] readFileBytesBounded(Path file, int maxBytes) throws IOException {
+        byte[] bytes;
+        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            bytes = in.readNBytes(maxBytes + 1);
+        }
+        if (bytes.length == 0 || bytes.length > maxBytes) {
+            Arrays.fill(bytes, (byte) 0);
+            throw new IOException("Staged profile file size out of bounds");
+        }
+        return bytes;
+    }
+
+    private static String computeBytesSha256(byte[] data) {
+        try {
+            return toLowerHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 unavailable", unavailable);
+        }
+    }
+
+    private static String toLowerHex(byte[] bytes) {
+        char[] hex = new char[bytes.length * 2];
+        final char[] digits = "0123456789abcdef".toCharArray();
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            hex[i * 2] = digits[v >>> 4];
+            hex[i * 2 + 1] = digits[v & 0x0F];
+        }
+        return new String(hex);
     }
 
     String sendAppConduitFrames(
@@ -1304,15 +1758,18 @@ final class ModernIdsAppServiceBridge {
         } finally { if(snapshot!=null)snapshot.destroy();HalTransportSession.wipe(payload);HalTransportSession.wipe(frame); }
     }
 
-    private static void publishWatchDeviceProperties(NanoRegistryPropertyCodec.PropertiesChanged snapshot) {
+    private void publishWatchDeviceProperties(NanoRegistryPropertyCodec.PropertiesChanged snapshot) {
         try {
             WatchHardwareProperties.Properties props = WatchHardwareProperties.fromSnapshot(snapshot);
+            if (props.udid() != null) {
+                runner.observedWatchUdid = props.udid();
+            }
             if (!props.isEmpty()) {
                 System.out.println(WatchHardwareProperties.PREFIX + WatchHardwareProperties.encodeJson(props));
                 System.out.flush();
             }
         } catch (IllegalArgumentException ignored) {
-            // Never log serial numbers or MAC addresses; ignore malformed optional hardware properties.
+            // Never log serial numbers, UDIDs, or MAC addresses; ignore malformed optional hardware properties.
         }
     }
 

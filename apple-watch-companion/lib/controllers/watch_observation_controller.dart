@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/watch_app_catalog.dart';
+import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
 import '../models/watch_device.dart';
 import '../models/watch_features.dart';
@@ -50,6 +51,8 @@ class WatchObservationController extends ChangeNotifier {
   WatchStorageMetadata _watchStorage = const WatchStorageMetadata();
   WatchAppPreferencesMetadata _watchAppPrefs =
       const WatchAppPreferencesMetadata();
+  WatchAppInstallMetadata _watchAppInstall = const WatchAppInstallMetadata();
+  WatchProfilesMetadata _watchProfiles = const WatchProfilesMetadata();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   WatchObservationController({required WatchBridgeService bridge})
@@ -76,6 +79,8 @@ class WatchObservationController extends ChangeNotifier {
     _watchApps = bridge.watchApps;
     _watchStorage = bridge.watchStorage;
     _watchAppPrefs = bridge.watchAppPrefs;
+    _watchAppInstall = bridge.watchAppInstall;
+    _watchProfiles = bridge.watchProfiles;
     _initBridgeListeners();
   }
   WatchDevice get device => _device;
@@ -103,6 +108,8 @@ class WatchObservationController extends ChangeNotifier {
   WatchAppsMetadata get watchApps => _watchApps;
   WatchStorageMetadata get watchStorage => _watchStorage;
   WatchAppPreferencesMetadata get watchAppPrefs => _watchAppPrefs;
+  WatchAppInstallMetadata get watchAppInstall => _watchAppInstall;
+  WatchProfilesMetadata get watchProfiles => _watchProfiles;
   void _changed() {
     if (!_disposed) notifyListeners();
   }
@@ -134,6 +141,8 @@ class WatchObservationController extends ChangeNotifier {
     _watchApps = const WatchAppsMetadata();
     _watchStorage = const WatchStorageMetadata();
     _watchAppPrefs = const WatchAppPreferencesMetadata();
+    _watchAppInstall = const WatchAppInstallMetadata();
+    _watchProfiles = const WatchProfilesMetadata();
     _changed();
   }
 
@@ -167,7 +176,9 @@ class WatchObservationController extends ChangeNotifier {
             _sysdiagnose != state.sysdiagnose ||
             _watchApps != state.watchApps ||
             _watchStorage != state.watchStorage ||
-            _watchAppPrefs != state.watchAppPrefs;
+            _watchAppPrefs != state.watchAppPrefs ||
+            _watchAppInstall != state.watchAppInstall ||
+            _watchProfiles != state.watchProfiles;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -195,6 +206,8 @@ class WatchObservationController extends ChangeNotifier {
         _watchApps = state.watchApps;
         _watchStorage = state.watchStorage;
         _watchAppPrefs = state.watchAppPrefs;
+        _watchAppInstall = state.watchAppInstall;
+        _watchProfiles = state.watchProfiles;
         _changed();
       }),
     );

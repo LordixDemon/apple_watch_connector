@@ -46,7 +46,32 @@ final class ModernIdsOutputProcessor {
                 if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED
                         || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED
                         || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT
-                        || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED) {
+                        || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED
+                        || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED) {
+                    if (runner.appConduitInstall != null
+                            && IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE.equals(event.topic)) {
+                        long nowMono = BridgeClock.elapsedRealtime();
+                        long nowWall = System.currentTimeMillis();
+                        if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED) {
+                            log("IDS APPCONDUIT JOINED: connId=" + event.connectionId + "; names logged=false.");
+                            runner.appServices.applyAppConduitInstallStep(
+                                    runner.appConduitInstall.onChannelJoined(nowMono, nowWall), remoteCid);
+                        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) {
+                            byte[] rawPayload = event.payload();
+                            try {
+                                runner.appServices.applyAppConduitInstallStep(
+                                        runner.appConduitInstall.onRawBytes(rawPayload, nowMono, nowWall), remoteCid);
+                            } finally {
+                                HalTransportSession.wipe(rawPayload);
+                            }
+                        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED
+                                || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED) {
+                            log("IDS APPCONDUIT CLOSED: type=" + event.type + " connId=" + event.connectionId + ".");
+                            runner.appServices.applyAppConduitInstallStep(
+                                    runner.appConduitInstall.onChannelClosed(nowMono, nowWall), remoteCid);
+                        }
+                        continue;
+                    }
                     if (runner.airTrafficSession != null
                             && IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE.equals(event.topic)) {
                         if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED) {
@@ -440,6 +465,38 @@ final class ModernIdsOutputProcessor {
                                         } finally {
                                             HalTransportSession.wipe(reply);
                                         }
+                                    }
+                                } else if (runner.operationalSnapshotPublished
+                                        && session.operationalPairingId != null
+                                        && runner.clockFaceObservationEpoch != null
+                                        && runner.activeIdsBridge != null
+                                        && (msgType == AppSyncConduitCodec.TYPE_INSTALL_PROFILE_RESPONSE
+                                                || msgType == AppSyncConduitCodec.TYPE_FETCH_PROFILES_RESPONSE
+                                                || msgType == AppSyncConduitCodec.TYPE_REMOVE_PROFILE_RESPONSE)) {
+                                    UUID pair = UUID.fromString(session.operationalPairingId);
+                                    UUID epoch = runner.clockFaceObservationEpoch;
+                                    AppConduitProfileSession profileSession =
+                                            runner.ensureAppConduitProfiles(pair, epoch);
+                                    long monoNow = BridgeClock.elapsedRealtime();
+                                    AppConduitProfileSession.ReceiveResult profileResult = profileSession.receive(
+                                            appSyncPayload, event.peerResponseIdentifier,
+                                            monoNow, System.currentTimeMillis());
+                                    try {
+                                        for (AppConduitProfileSession.CompletedRequest completed
+                                                : profileResult.completedRequests()) {
+                                            OPERATIONAL_REQUESTS.completeAppSyncRequest(
+                                                    completed.requestId(), completed.success(), monoNow);
+                                        }
+                                        if (profileResult.snapshotChanged()) {
+                                            runner.appServices.publishWatchProfiles(profileSession.snapshot());
+                                        }
+                                        if (!profileResult.followUps().isEmpty()) {
+                                            runner.appServices.sendAppConduitProfileFrames(
+                                                    profileSession, profileResult.followUps(), null, remoteCid,
+                                                    "APPSYNC PROFILES FOLLOWUP TX");
+                                        }
+                                    } finally {
+                                        profileResult.destroy();
                                     }
                                 } else if (runner.operationalSnapshotPublished
                                         && session.operationalPairingId != null
@@ -1188,6 +1245,9 @@ final class ModernIdsOutputProcessor {
         }
         if (service.contains("/" + IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE + "/")) {
             return "airtraffic";
+        }
+        if (service.contains("/" + IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE + "/")) {
+            return "appconduit";
         }
         int slash =
                 service.lastIndexOf(

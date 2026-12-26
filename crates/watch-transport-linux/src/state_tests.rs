@@ -2129,3 +2129,350 @@ fn desktop_app_prefs_v1_validates_invariants_fences_journal_and_clears_on_all_7_
     s_down.observe("BRIDGE_TRANSPORT_V1:DOWN");
     assert!(s_down.watch_app_prefs.is_none());
 }
+
+#[test]
+fn desktop_app_install_and_profiles_validate_fences_revisions_and_all_7_reset_paths() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let other_pair = "99999999-9999-4999-8999-999999999999";
+    let epoch1 = "22222222-2222-4222-8222-222222222222";
+    let epoch2 = "33333333-3333-4333-8333-333333333333";
+    let install_id = "44444444-4444-4444-8444-444444444444";
+
+    let make_install = |rev: i64, state_name: &str, progress: f64| {
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch1,
+            "revision": rev,
+            "observedAt": 1_766_700_000_000i64,
+            "installId": install_id,
+            "bundleId": "com.example.watchapp",
+            "displayName": "Example Watch",
+            "shortVersion": "1.2.3",
+            "state": state_name,
+            "progress": progress,
+            "bytesSent": 65536,
+            "totalBytes": 131072,
+            "profileUdidStatus": "MATCHED"
+        })
+    };
+    let make_profiles = |rev: i64| {
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch1,
+            "revision": rev,
+            "observedAt": 1_766_700_000_000i64,
+            "canManage": true,
+            "profiles": [
+                {
+                    "uuid": "55555555-5555-4555-8555-555555555555",
+                    "name": "Watch Dev Profile",
+                    "teamName": "Example Corp",
+                    "teamId": "ABCDE12345",
+                    "appId": "ABCDE12345.com.example.watchapp",
+                    "expirationEpochMs": 1_800_000_000_000i64,
+                    "expired": false,
+                    "provisionsAllDevices": false
+                }
+            ],
+            "lastError": {
+                "action": "install",
+                "code": 17,
+                "misErrorCode": -402620395
+            }
+        })
+    };
+
+    let mut s = State {
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch1.into()),
+        ready: true,
+        verified: true,
+        activated: true,
+        phase: "OPERATIONAL".into(),
+        ..State::default()
+    };
+
+    // Defensive fences never log to journal and never mutate state.
+    s.observe(&format!("BRIDGE_APP_INSTALL_V1:{}", make_install(1, "STAGE2_TRANSFERRING", 0.5)));
+    s.observe(&format!("BRIDGE_PROFILES_V1:{}", make_profiles(1)));
+    assert!(s.watch_app_install.is_none());
+    assert!(s.watch_profiles.is_none());
+    assert!(s.journal.is_empty());
+
+    // Valid envelopes accepted without logging to journal.
+    let valid_install = make_install(2, "STAGE2_TRANSFERRING", 0.5);
+    let valid_profiles = make_profiles(2);
+    s.observe(&format!("DESKTOP_APP_INSTALL_V1:{valid_install}"));
+    s.observe(&format!("DESKTOP_PROFILES_V1:{valid_profiles}"));
+    assert!(s.journal.is_empty());
+    assert_eq!(s.watch_app_install_revision, Some(2));
+    assert_eq!(s.watch_app_install_state.as_deref(), Some("STAGE2_TRANSFERRING"));
+    assert_eq!(s.watch_app_install_progress, Some(0.5));
+    assert_eq!(s.watch_app_install_bundle_id.as_deref(), Some("com.example.watchapp"));
+    assert_eq!(s.watch_app_install_install_id.as_deref(), Some(install_id));
+    assert_eq!(s.watch_profiles_revision, Some(2));
+    assert_eq!(s.watch_profiles_count, 1);
+
+    let install_seq = s.watch_app_install_seq;
+    let profiles_seq = s.watch_profiles_seq;
+
+    // Regressing revision is ignored.
+    s.observe(&format!("DESKTOP_APP_INSTALL_V1:{}", make_install(1, "COMPLETED", 1.0)));
+    s.observe(&format!("DESKTOP_PROFILES_V1:{}", make_profiles(1)));
+    assert_eq!(s.watch_app_install_seq, install_seq);
+    assert_eq!(s.watch_profiles_seq, profiles_seq);
+
+    // Invalid install envelopes rejected fail-closed.
+    let bad_installs = [
+        make_install(3, "UNKNOWN_STATE", 0.5),
+        make_install(3, "STAGE2_TRANSFERRING", 1.5),
+        {
+            let mut v = make_install(3, "STAGE2_TRANSFERRING", 0.5);
+            v["pair"] = json!(other_pair);
+            v
+        },
+        {
+            let mut v = make_install(3, "STAGE2_TRANSFERRING", 0.5);
+            v["epoch"] = json!(epoch2);
+            v
+        },
+        {
+            let mut v = make_install(3, "STAGE2_TRANSFERRING", 0.5);
+            v["profileUdidStatus"] = json!("BOGUS");
+            v
+        },
+    ];
+    for bad in bad_installs {
+        s.observe(&format!("DESKTOP_APP_INSTALL_V1:{bad}"));
+        assert_eq!(s.watch_app_install_seq, install_seq);
+        assert!(s.journal.is_empty());
+    }
+    // > 16 KiB install JSON rejected.
+    let oversized_install = format!(
+        "DESKTOP_APP_INSTALL_V1:{{\"version\":1,\"pad\":\"{}\"}}",
+        "a".repeat(WATCH_APP_INSTALL_MAX_JSON_BYTES)
+    );
+    s.observe(&oversized_install);
+    assert_eq!(s.watch_app_install_seq, install_seq);
+
+    // Invalid profiles envelopes rejected fail-closed (sensitive keys, duplicate UUID, wrong pair/epoch, > 128 KiB).
+    let bad_profiles = [
+        {
+            let mut v = make_profiles(3);
+            v["profiles"][0]["DeveloperCertificates"] = json!(["cert"]);
+            v
+        },
+        {
+            let mut v = make_profiles(3);
+            v["profiles"][0]["ProvisionedDevices"] = json!(["00008101-0011223344556677"]);
+            v
+        },
+        {
+            let mut v = make_profiles(3);
+            let dup = v["profiles"][0].clone();
+            v["profiles"].as_array_mut().unwrap().push(dup);
+            v
+        },
+        {
+            let mut v = make_profiles(3);
+            v["pair"] = json!(other_pair);
+            v
+        },
+        {
+            let mut v = make_profiles(3);
+            v["epoch"] = json!(epoch2);
+            v
+        },
+    ];
+    for bad in bad_profiles {
+        s.observe(&format!("DESKTOP_PROFILES_V1:{bad}"));
+        assert_eq!(s.watch_profiles_seq, profiles_seq);
+        assert!(s.journal.is_empty());
+    }
+    let oversized_profiles = format!(
+        "DESKTOP_PROFILES_V1:{{\"version\":1,\"pad\":\"{}\"}}",
+        "a".repeat(WATCH_PROFILES_MAX_JSON_BYTES)
+    );
+    s.observe(&oversized_profiles);
+    assert_eq!(s.watch_profiles_seq, profiles_seq);
+
+    // All 7 lifecycle reset paths clear BOTH watch_app_install and watch_profiles.
+    let seeded = || {
+        let mut st = State {
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch1.into()),
+            ready: true,
+            verified: true,
+            activated: true,
+            phase: "OPERATIONAL".into(),
+            ..State::default()
+        };
+        st.observe(&format!("DESKTOP_APP_INSTALL_V1:{valid_install}"));
+        st.observe(&format!("DESKTOP_PROFILES_V1:{valid_profiles}"));
+        assert!(st.watch_app_install.is_some() && st.watch_profiles.is_some());
+        st
+    };
+
+    // 1. fail
+    let mut s1 = seeded();
+    s1.fail("err");
+    assert!(s1.watch_app_install.is_none() && s1.watch_profiles.is_none());
+
+    // 2. begin_stop
+    let mut s2 = seeded();
+    s2.begin_stop();
+    assert!(s2.watch_app_install.is_none() && s2.watch_profiles.is_none());
+
+    // 3. restore_public_pair on pair change
+    let dir = std::env::temp_dir().join(format!(
+        "watch-state-m4-reset-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("identity")).unwrap();
+    std::fs::write(
+        dir.join("identity/pair-public.json"),
+        serde_json::to_vec(&json!({
+            "pairId": other_pair,
+            "productType": "Watch7,5",
+            "activationConfirmed": true,
+            "protocolVerified": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut s3 = seeded();
+    s3.restore_public_pair(&dir);
+    assert!(s3.watch_app_install.is_none() && s3.watch_profiles.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 4. READY epoch change
+    let mut s4 = seeded();
+    s4.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch2}"));
+    assert!(s4.watch_app_install.is_none() && s4.watch_profiles.is_none());
+
+    // 5. LINUX_PAIR_ID_V1 pair change
+    let mut s5 = seeded();
+    s5.observe(&format!("LINUX_PAIR_ID_V1:{other_pair}"));
+    assert!(s5.watch_app_install.is_none() && s5.watch_profiles.is_none());
+
+    // 6. LE ACL CONNECTED
+    let mut s6 = seeded();
+    s6.observe("[WatchHal] LE ACL CONNECTED: handle=0x0040");
+    assert!(s6.watch_app_install.is_none() && s6.watch_profiles.is_none());
+
+    // 7. BRIDGE_TRANSPORT_V1:DOWN
+    let mut s7 = seeded();
+    s7.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(s7.watch_app_install.is_none() && s7.watch_profiles.is_none());
+}
+
+#[test]
+fn desktop_app_install_and_profiles_accept_signed_and_unsigned_32bit_mis_error_codes() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let install_id = "44444444-4444-4444-8444-444444444444";
+
+    let mut s = State {
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch.into()),
+        ready: true,
+        verified: true,
+        activated: true,
+        phase: "OPERATIONAL".into(),
+        ..State::default()
+    };
+
+    let make_install = |rev: i64, mis: Value| {
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": rev,
+            "observedAt": 1_766_700_000_000i64,
+            "installId": install_id,
+            "bundleId": "com.example.watchapp",
+            "state": "FAILED",
+            "progress": 0.0,
+            "bytesSent": 0,
+            "totalBytes": 1024,
+            "profileUdidStatus": "NONE",
+            "errorCode": 17,
+            "errorDomain": "ACXErrorDomain",
+            "misErrorCode": mis,
+            "errorMessage": "Code signature invalid"
+        })
+    };
+    let make_profiles = |rev: i64, mis: Value| {
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": rev,
+            "observedAt": 1_766_700_000_000i64,
+            "canManage": true,
+            "profiles": [],
+            "lastError": {
+                "action": "install",
+                "code": 17,
+                "misErrorCode": mis
+            }
+        })
+    };
+
+    // Valid signed int32 (-402620395), unsigned uint32 (0xE8008015 = 3892346901), and exact bounds.
+    let valid_codes: [i64; 4] = [
+        -402_620_395,
+        3_892_346_901,
+        i64::from(i32::MIN),
+        i64::from(u32::MAX),
+    ];
+    for (idx, code) in valid_codes.into_iter().enumerate() {
+        let rev = (idx as i64) + 1;
+        s.observe(&format!(
+            "DESKTOP_APP_INSTALL_V1:{}",
+            make_install(rev, json!(code))
+        ));
+        assert_eq!(s.watch_app_install_revision, Some(rev));
+        assert_eq!(
+            s.watch_app_install.as_ref().unwrap()["misErrorCode"].as_i64(),
+            Some(code)
+        );
+
+        s.observe(&format!(
+            "DESKTOP_PROFILES_V1:{}",
+            make_profiles(rev, json!(code))
+        ));
+        assert_eq!(s.watch_profiles_revision, Some(rev));
+        assert_eq!(
+            s.watch_profiles.as_ref().unwrap()["lastError"]["misErrorCode"].as_i64(),
+            Some(code)
+        );
+    }
+
+    let install_seq_before = s.watch_app_install_seq;
+    let profiles_seq_before = s.watch_profiles_seq;
+
+    // Reject out-of-range misErrorCode values (< i32::MIN or > u32::MAX or wrong type).
+    let invalid_codes = [
+        json!(i64::from(i32::MIN) - 1),
+        json!(i64::from(u32::MAX) + 1),
+        json!("0xE8008015"),
+    ];
+    for (idx, bad_mis) in invalid_codes.into_iter().enumerate() {
+        let rev = 100 + (idx as i64);
+        s.observe(&format!(
+            "DESKTOP_APP_INSTALL_V1:{}",
+            make_install(rev, bad_mis.clone())
+        ));
+        assert_eq!(s.watch_app_install_seq, install_seq_before);
+
+        s.observe(&format!(
+            "DESKTOP_PROFILES_V1:{}",
+            make_profiles(rev, bad_mis)
+        ));
+        assert_eq!(s.watch_profiles_seq, profiles_seq_before);
+    }
+}

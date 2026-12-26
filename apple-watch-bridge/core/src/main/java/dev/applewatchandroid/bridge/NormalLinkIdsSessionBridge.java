@@ -474,6 +474,35 @@ final class NormalLinkIdsSessionBridge
         }
     }
 
+    /** Composes the opt-in AppConduit raw-stream install channel policy. */
+    void enableAppConduitChannel(java.util.function.Consumer<String> log) {
+        requireUsable();
+        ids.setEncryptedChannelPolicy(IdsEncryptedChannelPolicy.composite(
+                ids.encryptedChannelPolicy(),
+                IdsEncryptedChannelPolicy.appConduit()));
+        if (log != null) {
+            log.accept("IDS APPCONDUIT: opted in to com.apple.private.alloy.appconduit.v2 raw-stream channel.");
+        }
+    }
+
+    Output openDedicatedRawStream(IdsServiceConnectorName connectorName) {
+        requireUsable();
+        return route(ids.openDedicatedRawStream(connectorName));
+    }
+
+    Output closeDedicatedRawStream(String connectorService, boolean abort) {
+        requireUsable();
+        return route(ids.closeDedicatedRawStream(connectorService, abort));
+    }
+
+    boolean isRawStreamJoined(String connectorService) {
+        return !poisoned && !closed && ids.isRawStreamJoined(connectorService);
+    }
+
+    long rawStreamUnacknowledgedSendBytes(String connectorService) {
+        return poisoned || closed ? 0L : ids.rawStreamUnacknowledgedSendBytes(connectorService);
+    }
+
     Output sendRawStreamBytes(String connectorService, byte[] rawBytes) {
         requireUsable();
         return route(ids.sendRawStreamBytes(connectorService, rawBytes));

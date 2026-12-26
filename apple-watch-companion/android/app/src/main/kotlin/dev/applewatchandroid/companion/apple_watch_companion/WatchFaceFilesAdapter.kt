@@ -8,6 +8,10 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -16,6 +20,7 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
     private val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "dev.applewatchandroid.companion/face_files")
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    @Volatile
     private var closed = false
     private var pending: MethodChannel.Result? = null
     private var pendingRequest: Int = 0
@@ -24,6 +29,8 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
 
     private class ActiveWrite(val result: MethodChannel.Result) {
         val completed = AtomicBoolean(false)
+        @Volatile
+        var tempFile: File? = null
     }
 
     init {
@@ -73,13 +80,27 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
                         finishError("Could not open the video picker")
                     }
                 }
+                "pickWatchAppPackage" -> {
+                    pending = result
+                    pendingRequest = REQUEST_PICK_WATCH_APP
+                    try {
+                        activity.startActivityForResult(
+                            Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("*/*"),
+                            REQUEST_PICK_WATCH_APP,
+                        )
+                    } catch (_: Exception) {
+                        finishError("Could not open the Watch app package picker")
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
     fun activityResult(request: Int, status: Int, data: Intent?): Boolean {
-        if (request != REQUEST_SAVE && request != REQUEST_PICK_VIDEO) return false
+        if (request != REQUEST_SAVE && request != REQUEST_PICK_VIDEO && request != REQUEST_PICK_WATCH_APP) return false
         val result = pending ?: return true
         val expected = pendingRequest
         val payload = bytes
@@ -103,6 +124,25 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
                 return true
             }
             result.success(uri.toString())
+            return true
+        }
+        if (request == REQUEST_PICK_WATCH_APP) {
+            if (status != Activity.RESULT_OK || uri == null) {
+                result.success(null)
+                return true
+            }
+            val write = ActiveWrite(result)
+            activeWrite = write
+            try {
+                io.execute {
+                    streamPickedWatchApp(uri, write)
+                }
+            } catch (_: Exception) {
+                if (activeWrite === write) activeWrite = null
+                if (write.completed.compareAndSet(false, true)) {
+                    result.error("READ_FAILED", "Could not read the Watch app package", null)
+                }
+            }
             return true
         }
         if (status != Activity.RESULT_OK || uri == null || payload == null) {
@@ -142,6 +182,138 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         return true
     }
 
+    private fun streamPickedWatchApp(uri: Uri, write: ActiveWrite) {
+        var tempFile: File? = null
+        var delivered = false
+        val buffer = ByteArray(STREAM_COPY_CHUNK_BYTES)
+        try {
+            if (closed || write.completed.get() || Thread.currentThread().isInterrupted) {
+                error("File dialog closed")
+            }
+            val reportedSize = queryDocumentSize(uri)
+            if (reportedSize != null && reportedSize > MAX_WATCH_APP_INPUT_BYTES) {
+                postWatchAppError(write, null, "OVERSIZED", "Watch app package exceeds 128 MiB.")
+                return
+            }
+            val pickerDir = File(activity.cacheDir, WATCH_APP_PICKER_DIR)
+            if (!pickerDir.exists() && !pickerDir.mkdirs() && !pickerDir.isDirectory) {
+                error("Cannot create Watch app cache directory")
+            }
+            sweepExpiredPickerFiles(pickerDir)
+            val displayName = sanitizeDisplayName(queryDocumentDisplayName(uri))
+            val outFile = File(pickerDir, "watch-app-${UUID.randomUUID()}.ipa.tmp")
+            tempFile = outFile
+            write.tempFile = outFile
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalBytes = 0L
+            activity.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    while (true) {
+                        if (closed || write.completed.get() || Thread.currentThread().isInterrupted) {
+                            error("File dialog closed")
+                        }
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        totalBytes += read.toLong()
+                        if (totalBytes > MAX_WATCH_APP_INPUT_BYTES) {
+                            postWatchAppError(write, outFile, "OVERSIZED", "Watch app package exceeds 128 MiB.")
+                            return
+                        }
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            } ?: error("Cannot read selected Watch app package")
+            if (totalBytes == 0L) {
+                postWatchAppError(write, outFile, "EMPTY", "Selected Watch app package is empty.")
+                return
+            }
+            val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            val payload = mapOf(
+                "path" to outFile.absolutePath,
+                "name" to displayName,
+                "totalBytes" to totalBytes,
+                "sha256" to sha256,
+            )
+            delivered = true
+            main.post {
+                if (activeWrite === write) activeWrite = null
+                if (write.completed.compareAndSet(false, true)) {
+                    write.tempFile = null
+                    write.result.success(payload)
+                } else {
+                    outFile.delete()
+                }
+            }
+        } catch (_: Exception) {
+            postWatchAppError(write, tempFile, "READ_FAILED", "Could not read the Watch app package")
+        } finally {
+            buffer.fill(0)
+            if (!delivered) {
+                tempFile?.delete()
+                write.tempFile = null
+            }
+        }
+    }
+
+    private fun postWatchAppError(
+        write: ActiveWrite,
+        tempFile: File?,
+        code: String,
+        message: String,
+    ) {
+        tempFile?.delete()
+        write.tempFile = null
+        main.post {
+            if (activeWrite === write) activeWrite = null
+            if (write.completed.compareAndSet(false, true)) {
+                write.result.error(code, message, null)
+            }
+        }
+    }
+
+    private fun sweepExpiredPickerFiles(pickerDir: File) {
+        val cutoff = System.currentTimeMillis() - WATCH_APP_PICKER_TTL_MS
+        val children = pickerDir.listFiles() ?: return
+        for (child in children) {
+            if (child.isFile && child.name.endsWith(".ipa.tmp") && child.lastModified() < cutoff) {
+                child.delete()
+            }
+        }
+    }
+
+    private fun queryDocumentDisplayName(uri: Uri): String? {
+        return try {
+            activity.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst() && !cursor.isNull(idx)) {
+                    cursor.getString(idx)
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sanitizeDisplayName(raw: String?): String {
+        if (raw.isNullOrBlank()) return "watch-app.ipa"
+        val cleaned = raw.trim()
+            .replace('/', '_')
+            .replace('\\', '_')
+            .filter { it >= ' ' && it != '\u007F' }
+        return if (cleaned.isEmpty()) "watch-app.ipa" else cleaned.take(200)
+    }
+
     private fun queryDocumentSize(uri: Uri): Long? {
         return try {
             activity.contentResolver.query(
@@ -171,8 +343,13 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         pendingRequest = 0
         val write = activeWrite
         activeWrite = null
-        if (write != null && write.completed.compareAndSet(false, true)) {
-            write.result.error("UNAVAILABLE", message, null)
+        if (write != null) {
+            val completedNow = write.completed.compareAndSet(false, true)
+            write.tempFile?.delete()
+            write.tempFile = null
+            if (completedNow) {
+                write.result.error("UNAVAILABLE", message, null)
+            }
         }
     }
 
@@ -188,7 +365,12 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
     companion object {
         private const val REQUEST_SAVE = 4817
         private const val REQUEST_PICK_VIDEO = 4818
+        private const val REQUEST_PICK_WATCH_APP = 4819
         private const val MAX_VIDEO_INPUT_BYTES = 80L * 1024L * 1024L
+        private const val MAX_WATCH_APP_INPUT_BYTES = 128L * 1024L * 1024L
+        private const val STREAM_COPY_CHUNK_BYTES = 64 * 1024
+        private const val WATCH_APP_PICKER_DIR = "watch-app-picker"
+        private const val WATCH_APP_PICKER_TTL_MS = 30L * 60L * 1000L
         private val ALLOWED_MIME_TYPES = setOf(
             "application/octet-stream",
             "application/json",

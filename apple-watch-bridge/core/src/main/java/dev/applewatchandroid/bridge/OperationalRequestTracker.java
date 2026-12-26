@@ -127,6 +127,15 @@ final class OperationalRequestTracker {
             emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
         }
     }
+    synchronized void completeAppInstallConsumed(BridgeCommandCodec.Request request) {
+        if (request == null || !WatchAppInstallCodec.isAppInstallCommand(request.command())) {
+            throw new IllegalArgumentException("Not a Watch app install command");
+        }
+        Entry entry = entries.get(request.id());
+        if (entry != null && request.epoch().equals(epoch) && entry.stage == HAL_ACCEPTED) {
+            emit(entry, HAL_CONSUMED);
+        }
+    }
     synchronized void completeNssStorageRequest(UUID requestId, boolean success, long now) {
         expire(now);
         if (requestId == null) return;

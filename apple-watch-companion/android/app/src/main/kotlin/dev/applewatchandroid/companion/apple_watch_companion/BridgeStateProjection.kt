@@ -56,11 +56,25 @@ internal object BridgeStateProjection {
     internal const val MAX_WATCH_APPS_BYTES = 256 * 1024
     internal const val MAX_WATCH_STORAGE_BYTES = 256 * 1024
     internal const val MAX_WATCH_APP_PREFS_BYTES = 256 * 1024
+    internal const val MAX_WATCH_APP_INSTALL_BYTES = 16 * 1024
+    internal const val MAX_WATCH_PROFILES_BYTES = 128 * 1024
+    private const val MAX_BUNDLE_ID_CHARS = 255
+    private const val MAX_DETAIL_CHARS = 512
     private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_992L
     private const val MAX_EPOCH_MS = 8_640_000_000_000_000L
     private val WATCH_SETTING_NAME_PATTERN = Regex("^[A-Z][A-Z0-9_]{1,63}$")
     private val VALID_WATCH_SETTING_VALUE_TYPES = setOf("BOOLEAN", "INTEGER", "FLOAT", "DOUBLE", "STRING")
     private val VALID_WATCH_SETTING_ORIGINS = setOf("phone", "watch")
+    private val VALID_WATCH_APP_INSTALL_STATES = setOf(
+        "OPENING_CHANNEL",
+        "STAGE1_PLACEHOLDER",
+        "STAGE2_TRANSFERRING",
+        "STAGE2_INSTALLING",
+        "CANCELLING",
+        "COMPLETED",
+        "FAILED",
+        "CANCELLED",
+    )
 
     private fun sanitizeBoundedAscii(raw: String?, maxLen: Int): String? {
         if (raw == null) return null
@@ -165,6 +179,7 @@ internal object BridgeStateProjection {
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
             "health" to true, "appManagement" to true, "appStorage" to true, "appLayout" to true,
+            "appInstaller" to true,
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -365,6 +380,53 @@ internal object BridgeStateProjection {
             put("watchAppPrefsAppStoreReady", data.getBoolean("watchAppPrefsAppStoreReady"))
         }
         for (key in listOf("watchAppPrefsPair", "watchAppPrefsEpoch")) {
+            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
+        }
+        if (data.containsKey("watchAppInstallObservedAt")) {
+            val observedAt = data.getLong("watchAppInstallObservedAt")
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put("watchAppInstallObservedAt", observedAt)
+            }
+        }
+        if (data.containsKey("watchAppInstallRevision")) {
+            val rev = data.getLong("watchAppInstallRevision")
+            if (rev in 0L..MAX_SAFE_JSON_INT) {
+                put("watchAppInstallRevision", rev)
+            }
+        }
+        if (data.containsKey("watchAppInstallProgress")) {
+            val progress = data.getDouble("watchAppInstallProgress")
+            if (progress.isFinite() && progress in 0.0..1.0) {
+                put("watchAppInstallProgress", if (progress == 0.0) 0.0 else progress)
+            }
+        }
+        sanitizeBoundedAscii(data.getString("watchAppInstallState"), 32)
+            ?.takeIf { it in VALID_WATCH_APP_INSTALL_STATES }
+            ?.let { put("watchAppInstallState", it) }
+        sanitizeBoundedAscii(data.getString("watchAppInstallBundleId"), MAX_BUNDLE_ID_CHARS)
+            ?.let { put("watchAppInstallBundleId", it) }
+        for (key in listOf("watchAppInstallPair", "watchAppInstallEpoch", "watchAppInstallInstallId")) {
+            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
+        }
+        if (data.containsKey("watchProfilesObservedAt")) {
+            val observedAt = data.getLong("watchProfilesObservedAt")
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put("watchProfilesObservedAt", observedAt)
+            }
+        }
+        if (data.containsKey("watchProfilesRevision")) {
+            val rev = data.getLong("watchProfilesRevision")
+            if (rev in 0L..MAX_SAFE_JSON_INT) {
+                put("watchProfilesRevision", rev)
+            }
+        }
+        if (data.containsKey("watchProfilesCount")) {
+            val count = data.getInt("watchProfilesCount")
+            if (count >= 0) {
+                put("watchProfilesCount", count)
+            }
+        }
+        for (key in listOf("watchProfilesPair", "watchProfilesEpoch")) {
             sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
         }
         if (data.containsKey("sysdiagnoseEntryCount")) {
@@ -576,8 +638,61 @@ internal object BridgeStateProjection {
                     put("watchAppPrefsObservedAt", observedAt)
                 }
             }
-            for (key in listOf("featureStatus", "receivingNumber", "setting", "packageName")) {
-                data.getString(key)?.let { put(key, it) }
+            data.getByteArray("watchAppInstallUtf8")?.let { raw ->
+                decodeStrictUtf8(raw, MAX_WATCH_APP_INSTALL_BYTES)?.let { decoded ->
+                    put("watchAppInstallJson", decoded)
+                }
+            }
+            if (data.containsKey("watchAppInstallLive")) {
+                put("watchAppInstallLive", data.getBoolean("watchAppInstallLive"))
+            }
+            if (data.containsKey("watchAppInstallRevision")) {
+                val rev = data.getLong("watchAppInstallRevision")
+                if (rev in 0L..MAX_SAFE_JSON_INT) {
+                    put("watchAppInstallRevision", rev)
+                }
+            }
+            if (data.containsKey("watchAppInstallObservedAt")) {
+                val observedAt = data.getLong("watchAppInstallObservedAt")
+                if (observedAt in 0L..MAX_EPOCH_MS) {
+                    put("watchAppInstallObservedAt", observedAt)
+                }
+            }
+            data.getByteArray("watchProfilesUtf8")?.let { raw ->
+                decodeStrictUtf8(raw, MAX_WATCH_PROFILES_BYTES)?.let { decoded ->
+                    put("watchProfilesJson", decoded)
+                }
+            }
+            if (data.containsKey("watchProfilesLive")) {
+                put("watchProfilesLive", data.getBoolean("watchProfilesLive"))
+            }
+            if (data.containsKey("watchProfilesRevision")) {
+                val rev = data.getLong("watchProfilesRevision")
+                if (rev in 0L..MAX_SAFE_JSON_INT) {
+                    put("watchProfilesRevision", rev)
+                }
+            }
+            if (data.containsKey("watchProfilesObservedAt")) {
+                val observedAt = data.getLong("watchProfilesObservedAt")
+                if (observedAt in 0L..MAX_EPOCH_MS) {
+                    put("watchProfilesObservedAt", observedAt)
+                }
+            }
+            for (key in listOf(
+                "featureStatus",
+                "receivingNumber",
+                "setting",
+                "packageName",
+                "bundleId",
+                "displayName",
+                "shortVersion",
+                "profileUdidStatus",
+            )) {
+                data.getString(key)?.takeIf { it.length <= MAX_BUNDLE_ID_CHARS }?.let { put(key, it) }
+            }
+            data.getString("detail")?.takeIf { it.length <= MAX_DETAIL_CHARS }?.let { put("detail", it) }
+            if (data.containsKey("errorCode")) {
+                data.getScalar("errorCode")?.let { put("errorCode", it) }
             }
             if (data.containsKey("value")) {
                 data.getScalar("value")?.let { put("value", it) }
@@ -615,6 +730,14 @@ internal object BridgeStateProjection {
             }
             for (key in listOf("catalogRevision", "lastLightsObservedMs")) {
                 if (data.containsKey(key)) put(key, data.getLong(key))
+            }
+            for (key in listOf("byteOffset", "totalBytes")) {
+                if (data.containsKey(key)) {
+                    val value = data.getLong(key)
+                    if (value in 0L..MAX_SAFE_JSON_INT) {
+                        put(key, value)
+                    }
+                }
             }
             data.getSourceList("apps")?.let { rows ->
                 if (rows.size <= MAX_NOTIFICATION_APPS) {

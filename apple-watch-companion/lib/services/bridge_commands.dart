@@ -10,6 +10,7 @@ import '../models/native_watch_settings.dart';
 import '../models/notification_relay_state.dart';
 import '../models/software_update_state.dart';
 import '../models/watch_app_catalog.dart';
+import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
 import '../models/watch_storage.dart';
 import 'native_monogram_text_rules.dart';
@@ -19,6 +20,7 @@ mixin BridgeCommands {
   static final RegExp _uuidPattern = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   );
+  static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
   static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
   static const Set<String> _validQueueStatuses = {
     'QUEUED',
@@ -52,6 +54,9 @@ mixin BridgeCommands {
   WatchStorageMetadata get watchStorage => const WatchStorageMetadata();
   WatchAppPreferencesMetadata get watchAppPreferences =>
       const WatchAppPreferencesMetadata();
+  WatchAppInstallMetadata get watchAppInstall =>
+      const WatchAppInstallMetadata();
+  WatchProfilesMetadata get watchProfiles => const WatchProfilesMetadata();
   String? nativeFaceRequestId;
 
   String? get sessionPairId =>
@@ -59,13 +64,29 @@ mixin BridgeCommands {
       softwareUpdate.pair ??
       watchApps.pair ??
       watchStorage.pair ??
-      watchAppPreferences.pair;
+      watchAppPreferences.pair ??
+      watchAppInstall.pair ??
+      watchProfiles.pair;
   String? get sessionEpoch =>
       faceCollection.epoch ??
       softwareUpdate.epoch ??
       watchApps.epoch ??
       watchStorage.epoch ??
-      watchAppPreferences.epoch;
+      watchAppPreferences.epoch ??
+      watchAppInstall.epoch ??
+      watchProfiles.epoch;
+
+  bool _sameActiveWatchAppInstallSession(String pair, String epoch) {
+    final currentPair = watchAppInstall.pair ?? sessionPairId;
+    final currentEpoch = watchAppInstall.epoch ?? sessionEpoch;
+    return currentPair == pair && currentEpoch == epoch;
+  }
+
+  bool _sameActiveWatchProfilesSession(String pair, String epoch) {
+    final currentPair = watchProfiles.pair ?? sessionPairId;
+    final currentEpoch = watchProfiles.epoch ?? sessionEpoch;
+    return currentPair == pair && currentEpoch == epoch;
+  }
 
   bool _sameActiveWatchAppsSession(String pair, String epoch) {
     final currentPair = watchApps.pair ?? sessionPairId;
@@ -742,6 +763,453 @@ mixin BridgeCommands {
       {'pairId': pair, 'epoch': ep, 'payloadJson': payloadJson},
       isStaleAfterCall: (status) =>
           status == 'QUEUED' && !_sameActiveWatchAppPrefsSession(pair, ep),
+    );
+  }
+
+  /// Starts a chunked WatchKit `.ipa` upload session (`<= 128 MiB`).
+  Future<({String status, String? uploadId, int? byteOffset, int? totalBytes, String? errorCode, String? detail})>
+  beginWatchAppUpload({
+    required String pairId,
+    required String epoch,
+    required int totalBytes,
+    required String sha256,
+  }) async {
+    if (pairId.isEmpty ||
+        epoch.isEmpty ||
+        totalBytes < 1 ||
+        totalBytes > 128 * 1024 * 1024 ||
+        !_sha256Pattern.hasMatch(sha256)) {
+      return (
+        status: 'REJECTED',
+        uploadId: null,
+        byteOffset: null,
+        totalBytes: null,
+        errorCode: 'INVALID_ARGUMENT',
+        detail: null,
+      );
+    }
+    try {
+      final receipt = await invokeBridgeMethod('beginWatchAppUpload', {
+        'pairId': pairId,
+        'epoch': epoch,
+        'totalBytes': totalBytes,
+        'sha256': sha256,
+      });
+      if (receipt is Map && receipt['status'] is String) {
+        final rawOffset = receipt['byteOffset'];
+        final rawTotal = receipt['totalBytes'];
+        final rawErrorCode = receipt['errorCode'];
+        return (
+          status: receipt['status'] as String,
+          uploadId: receipt['uploadId'] is String
+              ? receipt['uploadId'] as String
+              : null,
+          byteOffset: rawOffset is int ? rawOffset : null,
+          totalBytes: rawTotal is int ? rawTotal : null,
+          errorCode: rawErrorCode?.toString(),
+          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+        );
+      }
+    } on MissingPluginException {
+      return (
+        status: 'UNAVAILABLE',
+        uploadId: null,
+        byteOffset: null,
+        totalBytes: null,
+        errorCode: null,
+        detail: null,
+      );
+    } on PlatformException catch (e) {
+      return (
+        status: _statusFromPlatformException(e),
+        uploadId: null,
+        byteOffset: null,
+        totalBytes: null,
+        errorCode: e.code,
+        detail: e.message,
+      );
+    }
+    return (
+      status: 'UNAVAILABLE',
+      uploadId: null,
+      byteOffset: null,
+      totalBytes: null,
+      errorCode: null,
+      detail: null,
+    );
+  }
+
+  /// Appends a sequential `<= 64 KiB` chunk to an active `.ipa` upload session.
+  Future<({String status, int? byteOffset, int? totalBytes, String? errorCode, String? detail})>
+  appendWatchAppUpload({
+    required String pairId,
+    required String epoch,
+    required String uploadId,
+    required int byteOffset,
+    required Uint8List chunk,
+  }) async {
+    if (pairId.isEmpty ||
+        epoch.isEmpty ||
+        !_uuidPattern.hasMatch(uploadId) ||
+        byteOffset < 0 ||
+        chunk.isEmpty ||
+        chunk.length > 65536) {
+      return (
+        status: 'REJECTED',
+        byteOffset: null,
+        totalBytes: null,
+        errorCode: 'INVALID_CHUNK',
+        detail: null,
+      );
+    }
+    try {
+      final receipt = await invokeBridgeMethod('appendWatchAppUpload', {
+        'pairId': pairId,
+        'epoch': epoch,
+        'uploadId': uploadId,
+        'byteOffset': byteOffset,
+        'chunk': chunk,
+      });
+      if (receipt is Map && receipt['status'] is String) {
+        final rawOffset = receipt['byteOffset'];
+        final rawTotal = receipt['totalBytes'];
+        final rawErrorCode = receipt['errorCode'];
+        return (
+          status: receipt['status'] as String,
+          byteOffset: rawOffset is int ? rawOffset : null,
+          totalBytes: rawTotal is int ? rawTotal : null,
+          errorCode: rawErrorCode?.toString(),
+          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+        );
+      }
+    } on MissingPluginException {
+      return (
+        status: 'UNAVAILABLE',
+        byteOffset: null,
+        totalBytes: null,
+        errorCode: null,
+        detail: null,
+      );
+    } on PlatformException catch (e) {
+      return (
+        status: _statusFromPlatformException(e),
+        byteOffset: null,
+        totalBytes: null,
+        errorCode: e.code,
+        detail: e.message,
+      );
+    }
+    return (
+      status: 'UNAVAILABLE',
+      byteOffset: null,
+      totalBytes: null,
+      errorCode: null,
+      detail: null,
+    );
+  }
+
+  /// Finalizes a chunked `.ipa` upload and queues Watch installation.
+  /// Pre-flight metadata fields (`bundleId`, `displayName`, `shortVersion`,
+  /// `profileUdidStatus`) are optional and populated inline on Android.
+  Future<({
+    String status,
+    String? requestId,
+    String? uploadId,
+    String? bundleId,
+    String? displayName,
+    String? shortVersion,
+    WatchAppProfileUdidStatus? profileUdidStatus,
+    String? errorCode,
+    String? detail,
+  })> finishWatchAppUpload({
+    required String pairId,
+    required String epoch,
+    required String uploadId,
+    required String sha256,
+  }) async {
+    if (pairId.isEmpty ||
+        epoch.isEmpty ||
+        !_uuidPattern.hasMatch(uploadId) ||
+        !_sha256Pattern.hasMatch(sha256)) {
+      return (
+        status: 'REJECTED',
+        requestId: null,
+        uploadId: null,
+        bundleId: null,
+        displayName: null,
+        shortVersion: null,
+        profileUdidStatus: null,
+        errorCode: 'INVALID_ARGUMENT',
+        detail: null,
+      );
+    }
+    try {
+      final receipt = await invokeBridgeMethod('finishWatchAppUpload', {
+        'pairId': pairId,
+        'epoch': epoch,
+        'uploadId': uploadId,
+        'sha256': sha256,
+      });
+      if (receipt is Map && receipt['status'] is String) {
+        final rawStatus = receipt['status'] as String;
+        final requestId = _readNativeRequestId(receipt);
+        final stale =
+            rawStatus == 'QUEUED' &&
+            !_sameActiveWatchAppInstallSession(pairId, epoch);
+        return (
+          status: stale ? 'UNKNOWN' : rawStatus,
+          requestId: requestId,
+          uploadId: receipt['uploadId'] is String
+              ? receipt['uploadId'] as String
+              : uploadId,
+          bundleId: receipt['bundleId'] is String
+              ? receipt['bundleId'] as String
+              : null,
+          displayName: receipt['displayName'] is String
+              ? receipt['displayName'] as String
+              : null,
+          shortVersion: receipt['shortVersion'] is String
+              ? receipt['shortVersion'] as String
+              : null,
+          profileUdidStatus: WatchAppProfileUdidStatus.fromWire(
+            receipt['profileUdidStatus'],
+          ),
+          errorCode: receipt['errorCode']?.toString(),
+          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+        );
+      }
+    } on MissingPluginException {
+      return (
+        status: 'UNAVAILABLE',
+        requestId: null,
+        uploadId: null,
+        bundleId: null,
+        displayName: null,
+        shortVersion: null,
+        profileUdidStatus: null,
+        errorCode: null,
+        detail: null,
+      );
+    } on PlatformException catch (e) {
+      return (
+        status: _statusFromPlatformException(e),
+        requestId: null,
+        uploadId: null,
+        bundleId: null,
+        displayName: null,
+        shortVersion: null,
+        profileUdidStatus: null,
+        errorCode: e.code,
+        detail: e.message,
+      );
+    }
+    return (
+      status: 'UNAVAILABLE',
+      requestId: null,
+      uploadId: null,
+      bundleId: null,
+      displayName: null,
+      shortVersion: null,
+      profileUdidStatus: null,
+      errorCode: null,
+      detail: null,
+    );
+  }
+
+  /// Discards an incomplete `.ipa` upload session.
+  Future<void> cancelWatchAppUpload(String uploadId) async {
+    if (!_uuidPattern.hasMatch(uploadId)) return;
+    try {
+      await invokeBridgeMethod('cancelWatchAppUpload', {'uploadId': uploadId});
+    } on MissingPluginException {
+      // Host unavailable.
+    } on PlatformException {
+      // Host also expires incomplete uploads automatically.
+    }
+  }
+
+  /// Desktop-only fast-path staging a validated local `.ipa` file path (`<= 4 MiB` from UI).
+  Future<({
+    String status,
+    String? requestId,
+    String? uploadId,
+    String? errorCode,
+    String? detail,
+  })> installWatchAppFromPath({
+    required String pairId,
+    required String epoch,
+    required String filePath,
+  }) async {
+    if (pairId.isEmpty ||
+        epoch.isEmpty ||
+        filePath.isEmpty ||
+        filePath.length > 4096 ||
+        _controlCharsPattern.hasMatch(filePath)) {
+      return (
+        status: 'REJECTED',
+        requestId: null,
+        uploadId: null,
+        errorCode: 'INVALID_PATH',
+        detail: null,
+      );
+    }
+    try {
+      final receipt = await invokeBridgeMethod('installWatchAppFromPath', {
+        'pairId': pairId,
+        'epoch': epoch,
+        'filePath': filePath,
+      });
+      if (receipt is Map && receipt['status'] is String) {
+        final rawStatus = receipt['status'] as String;
+        final requestId = _readNativeRequestId(receipt);
+        final stale =
+            rawStatus == 'QUEUED' &&
+            !_sameActiveWatchAppInstallSession(pairId, epoch);
+        return (
+          status: stale ? 'UNKNOWN' : rawStatus,
+          requestId: requestId,
+          uploadId: receipt['uploadId'] is String
+              ? receipt['uploadId'] as String
+              : null,
+          errorCode: receipt['errorCode']?.toString(),
+          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+        );
+      }
+    } on MissingPluginException {
+      return (
+        status: 'UNAVAILABLE',
+        requestId: null,
+        uploadId: null,
+        errorCode: null,
+        detail: null,
+      );
+    } on PlatformException catch (e) {
+      return (
+        status: _statusFromPlatformException(e),
+        requestId: null,
+        uploadId: null,
+        errorCode: e.code,
+        detail: e.message,
+      );
+    }
+    return (
+      status: 'UNAVAILABLE',
+      requestId: null,
+      uploadId: null,
+      errorCode: null,
+      detail: null,
+    );
+  }
+
+  /// Requests cancelling an active Watch app installation (`T=7`).
+  Future<({String status, String? requestId})> cancelWatchAppInstall({
+    String? pairId,
+    String? epoch,
+  }) {
+    final pair = pairId ?? watchAppInstall.pair ?? sessionPairId;
+    final ep = epoch ?? watchAppInstall.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'cancelWatchAppInstall',
+      {'pairId': pair, 'epoch': ep},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchAppInstallSession(pair, ep),
+    );
+  }
+
+  /// Loads the latest live Watch app installation state snapshot.
+  Future<WatchAppInstallState?> getWatchAppInstallState() async {
+    try {
+      final response = await invokeBridgeMethod('getWatchAppInstallState');
+      return WatchAppInstallState.fromBridgeResponse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Loads the latest live Watch provisioning profiles snapshot.
+  Future<WatchProfilesSnapshot?> getWatchProfiles() async {
+    try {
+      final response = await invokeBridgeMethod('getWatchProfiles');
+      return WatchProfilesSnapshot.fromBridgeResponse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Requests fetching provisioning profiles from Apple Watch (`T=8/9`).
+  Future<({String status, String? requestId})> refreshWatchProfiles({
+    String? pairId,
+    String? epoch,
+  }) {
+    final pair = pairId ?? watchProfiles.pair ?? sessionPairId;
+    final ep = epoch ?? watchProfiles.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'refreshWatchProfiles',
+      {'pairId': pair, 'epoch': ep},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchProfilesSession(pair, ep),
+    );
+  }
+
+  /// Installs a `.mobileprovision` file (`<= 128 KiB`) onto Apple Watch (`T=6/7`).
+  Future<({String status, String? requestId})> installWatchProfile({
+    required Uint8List profileBytes,
+    required String sha256,
+    String? pairId,
+    String? epoch,
+  }) {
+    if (profileBytes.isEmpty ||
+        profileBytes.length > 128 * 1024 ||
+        !_sha256Pattern.hasMatch(sha256)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final pair = pairId ?? watchProfiles.pair ?? sessionPairId;
+    final ep = epoch ?? watchProfiles.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'installWatchProfile',
+      {
+        'pairId': pair,
+        'epoch': ep,
+        'profileBytes': profileBytes,
+        'sha256': sha256,
+      },
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchProfilesSession(pair, ep),
+    );
+  }
+
+  /// Removes a provisioning profile from Apple Watch by UUID (`T=12/13`).
+  Future<({String status, String? requestId})> removeWatchProfile(
+    String profileUuid, {
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!WatchProfilesSnapshot.isValidProfileUuid(profileUuid)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final pair = pairId ?? watchProfiles.pair ?? sessionPairId;
+    final ep = epoch ?? watchProfiles.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      'removeWatchProfile',
+      {'pairId': pair, 'epoch': ep, 'profileUuid': profileUuid},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' && !_sameActiveWatchProfilesSession(pair, ep),
     );
   }
 

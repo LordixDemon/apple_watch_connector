@@ -3036,5 +3036,105 @@
   "generalDepthSelectedApp": "Selected App",
   "generalQuickSwitchHeader": "Action Button Quick Switch",
   "generalQuickSwitchEnabled": "Quick Switch",
-  "generalQuickSwitchFooter": "Press and hold the Action Button on Apple Watch Ultra to switch between enabled actions."
+  "generalQuickSwitchFooter": "Press and hold the Action Button on Apple Watch Ultra to switch between enabled actions.",
+  "watchAppInstallerFeature": "App Installer & Profiles",
+  "watchAppInstallerTitle": "Install Watch App (.ipa)",
+  "watchAppInstallerSectionHeader": "Install & Profiles",
+  "watchAppInstallerPickButton": "Choose .ipa Package",
+  "watchAppInstallerPickFooter": "Select a signed WatchKit .ipa or .zip archive (up to 128 MiB) to install onto Apple Watch.",
+  "watchAppInstallerConnectRequired": "Connect Apple Watch to install signed WatchKit apps.",
+  "watchAppInstallerCancelButton": "Cancel Installation",
+  "watchAppInstallerStagePreparing": "Preparing package…",
+  "watchAppInstallerStageUploading": "Uploading package…",
+  "watchAppInstallerStageFinalizing": "Validating package…",
+  "watchAppInstallerStageQueued": "Queued for Apple Watch…",
+  "watchAppInstallerStageOpeningChannel": "Opening AppConduit channel…",
+  "watchAppInstallerStagePlaceholder": "Installing app placeholder…",
+  "watchAppInstallerStageTransferring": "Transferring app to Apple Watch…",
+  "watchAppInstallerStageInstalling": "Installing on Apple Watch…",
+  "watchAppInstallerStageCancelling": "Cancelling installation…",
+  "watchAppInstallerStageCompleted": "Installed on Apple Watch.",
+  "watchAppInstallerStageCancelled": "Installation cancelled.",
+  "watchAppInstallerStageFailed": "Installation failed.",
+  "watchAppInstallerSummaryHeader": "Package Summary",
+  "watchAppInstallerBundleIdLabel": "Bundle ID",
+  "watchAppInstallerVersionLabel": "Version",
+  "watchAppInstallerUdidStatusLabel": "Provisioning Profile",
+  "watchAppInstallerUdidMatched": "Watch UDID Matched",
+  "watchAppInstallerUdidMismatch": "Watch UDID Mismatch",
+  "watchAppInstallerUdidEnterprise": "Enterprise Profile",
+  "watchAppInstallerUdidUnchecked": "UDID Not Verified",
+  "watchAppInstallerUdidNone": "No Embedded Profile",
+  "watchAppInstallerErrorCode": "Error code: {code}",
+  "@watchAppInstallerErrorCode": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "watchAppInstallerMisErrorCode": "MIS error: {code}",
+  "@watchAppInstallerMisErrorCode": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "watchAppInstallerPackageTooLarge": "Watch app package exceeds the 128 MiB limit.",
+  "watchAppInstallerPackageInvalid": "Could not read the selected Watch app package.",
+  "watchProfilesTitle": "Provisioning Profiles",
+  "watchProfilesInstallButton": "Install .mobileprovision",
+  "watchProfilesInstallFooter": "Install or remove Apple Watch provisioning profiles (.mobileprovision, up to 128 KiB).",
+  "watchProfilesConnectRequired": "Connect Apple Watch to view or manage provisioning profiles.",
+  "watchProfilesOfflineBanner": "Showing last loaded profiles. Connect Apple Watch to install or remove profiles.",
+  "watchProfilesEmpty": "No provisioning profiles installed on Apple Watch.",
+  "watchProfilesCountLabel": "Installed Profiles",
+  "watchProfilesTeamLabel": "Team",
+  "watchProfilesAppIdLabel": "App ID",
+  "watchProfilesUuidLabel": "UUID",
+  "watchProfilesExpiresLabel": "Expires",
+  "watchProfilesExpiredBadge": "Expired",
+  "watchProfilesEnterpriseBadge": "Enterprise",
+  "watchProfilesRemoveButton": "Remove",
+  "watchProfilesRemoveTitle": "Remove Provisioning Profile?",
+  "watchProfilesRemoveMessage": "Remove \"{name}\" from Apple Watch? Signed apps relying on this profile may stop launching.",
+  "@watchProfilesRemoveMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "watchProfilesStatusQueued": "Sending request to Apple Watch…",
+  "watchProfilesStatusConfirmed": "Updated on Apple Watch.",
+  "watchProfilesStatusRejected": "Request was rejected by Apple Watch.",
+  "watchProfilesStatusFailed": "Apple Watch could not complete the profile operation.",
+  "watchProfilesStatusUnavailable": "Connect Apple Watch to manage provisioning profiles.",
+  "watchProfilesFileTooLarge": "Provisioning profile exceeds the 128 KiB limit.",
+  "watchProfilesErrorDetail": "Last error ({action}): {code}",
+  "@watchProfilesErrorDetail": {
+    "placeholders": {
+      "action": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "watchProfilesActionFetch": "fetch",
+  "watchProfilesActionInstall": "install",
+  "watchProfilesActionRemove": "remove",
+  "watchProfilesErrorCodeWithMis": "{code} (MIS {misCode})",
+  "@watchProfilesErrorCodeWithMis": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      },
+      "misCode": {
+        "type": "String"
+      }
+    }
+  }
 }

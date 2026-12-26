@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:crypto/crypto.dart';
 import '../controllers/watch_observation_controller.dart';
 import '../controllers/native_pigment_sync_controller.dart';
 import '../controllers/native_monogram_sync_controller.dart';
 import 'package:flutter/foundation.dart';
 import '../models/watch_app_catalog.dart';
+import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
 import '../models/watch_device.dart';
 import '../models/watch_face.dart';
@@ -14,6 +17,7 @@ import '../controllers/face_library_controller.dart';
 import '../controllers/native_face_controller.dart';
 import '../controllers/native_face_autosave_controller.dart';
 import '../services/bridge_observation.dart';
+import '../services/companion_platform.dart';
 import '../services/settings_storage.dart';
 import '../services/watch_bridge_service.dart';
 import '../services/watch_face_api_service.dart';
@@ -55,6 +59,8 @@ class WatchProvider extends ChangeNotifier {
 
   static const int _maxIconCacheEntries = 512;
   static const int _maxIconBatchSize = 32;
+  static const int desktopFastPathMaxBytes = 4 * 1024 * 1024;
+  static const int _uploadChunkBytes = 65536;
 
   final WatchObservationController _observations;
   WatchDevice get _device => _observations.device;
@@ -111,6 +117,42 @@ class WatchProvider extends ChangeNotifier {
   String? _failedWatchAppPrefsEpoch;
   bool? _failedWatchAppPrefsLive;
   Future<WatchAppPreferencesSnapshot?>? _inFlightWatchAppPrefsFetch;
+  WatchAppInstallState? _watchAppInstallState;
+  WatchAppLocalUploadState _watchAppLocalUpload =
+      const WatchAppLocalUploadState();
+  bool _watchAppInstallLoading = false;
+  bool _watchAppInstallRequested = false;
+  bool _lastWatchAppInstallConnected = false;
+  int _watchAppInstallGeneration = 0;
+  int _loadedWatchAppInstallRevision = -1;
+  String? _loadedWatchAppInstallPair;
+  String? _loadedWatchAppInstallEpoch;
+  bool _loadedWatchAppInstallLive = false;
+  int? _failedWatchAppInstallRevision;
+  String? _failedWatchAppInstallEpoch;
+  bool? _failedWatchAppInstallLive;
+  Future<WatchAppInstallState?>? _inFlightWatchAppInstallFetch;
+  int _localUploadGeneration = 0;
+  bool _localUploadCancelled = false;
+  String? _activeLocalUploadId;
+  String? _localUploadPair;
+  String? _localUploadEpoch;
+  int? _watchAppInstallBaselineRevision;
+  String? _watchAppInstallBaselineInstallId;
+  String? _watchAppInstallBaselineEpoch;
+  WatchProfilesSnapshot? _watchProfilesSnapshot;
+  bool _watchProfilesLoading = false;
+  bool _watchProfilesRequested = false;
+  bool _lastWatchProfilesConnected = false;
+  int _watchProfilesGeneration = 0;
+  int _loadedWatchProfilesRevision = -1;
+  String? _loadedWatchProfilesPair;
+  String? _loadedWatchProfilesEpoch;
+  bool _loadedWatchProfilesLive = false;
+  int? _failedWatchProfilesRevision;
+  String? _failedWatchProfilesEpoch;
+  bool? _failedWatchProfilesLive;
+  Future<WatchProfilesSnapshot?>? _inFlightWatchProfilesFetch;
 
   WatchProvider({
     required SettingsStorage storage,
@@ -170,6 +212,8 @@ class WatchProvider extends ChangeNotifier {
     _syncWatchAppsState();
     _syncWatchStorageState();
     _syncWatchAppPrefsState();
+    _syncWatchAppInstallState();
+    _syncWatchProfilesState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -585,6 +629,272 @@ class WatchProvider extends ChangeNotifier {
     }
   }
 
+  bool get _hasWatchAppInstallFailure => _failedWatchAppInstallLive != null;
+
+  bool _matchesFailedWatchAppInstall(int? revision, String? epoch, bool live) =>
+      _hasWatchAppInstallFailure &&
+      _failedWatchAppInstallRevision == revision &&
+      _failedWatchAppInstallEpoch == epoch &&
+      _failedWatchAppInstallLive == live;
+
+  void _recordWatchAppInstallFailure(int? revision, String? epoch, bool live) {
+    _failedWatchAppInstallRevision = revision;
+    _failedWatchAppInstallEpoch = epoch;
+    _failedWatchAppInstallLive = live;
+  }
+
+  void _clearWatchAppInstallFailure() {
+    _failedWatchAppInstallRevision = null;
+    _failedWatchAppInstallEpoch = null;
+    _failedWatchAppInstallLive = null;
+  }
+
+  bool _watchAppInstallNeedsRefresh(WatchAppInstallMetadata meta) =>
+      meta.revision != _loadedWatchAppInstallRevision ||
+      (meta.epoch != null && meta.epoch != _loadedWatchAppInstallEpoch) ||
+      !_loadedWatchAppInstallLive;
+
+  void _clearWatchAppInstallBaseline() {
+    _watchAppInstallBaselineRevision = null;
+    _watchAppInstallBaselineInstallId = null;
+    _watchAppInstallBaselineEpoch = null;
+  }
+
+  bool _isSupersededByPendingInstall(WatchAppInstallState state) {
+    if (_watchAppInstallBaselineRevision == null &&
+        _watchAppInstallBaselineInstallId == null) {
+      return false;
+    }
+    if (!state.phase.isTerminal) return false;
+    if (_watchAppInstallBaselineEpoch != null &&
+        state.epoch != _watchAppInstallBaselineEpoch) {
+      return false;
+    }
+    if (_watchAppInstallBaselineRevision != null &&
+        state.revision > _watchAppInstallBaselineRevision!) {
+      return false;
+    }
+    if (_watchAppInstallBaselineInstallId != null &&
+        state.installId != _watchAppInstallBaselineInstallId) {
+      return false;
+    }
+    return true;
+  }
+
+  void _clearWatchAppInstallCache() {
+    _watchAppInstallGeneration++;
+    _localUploadGeneration++;
+    _localUploadCancelled = true;
+    final staleUploadId = _activeLocalUploadId;
+    _activeLocalUploadId = null;
+    _localUploadPair = null;
+    _localUploadEpoch = null;
+    _clearWatchAppInstallBaseline();
+    if (staleUploadId != null) {
+      unawaited(_bridge.cancelWatchAppUpload(staleUploadId));
+    }
+    _watchAppInstallState = null;
+    _watchAppLocalUpload = const WatchAppLocalUploadState();
+    _watchAppInstallLoading = false;
+    _watchAppInstallRequested = false;
+    _lastWatchAppInstallConnected = false;
+    _loadedWatchAppInstallRevision = -1;
+    _loadedWatchAppInstallPair = null;
+    _loadedWatchAppInstallEpoch = null;
+    _loadedWatchAppInstallLive = false;
+    _clearWatchAppInstallFailure();
+    _inFlightWatchAppInstallFetch = null;
+  }
+
+  void _syncWatchAppInstallState() {
+    if (!features.appInstaller ||
+        (!hasPair && !_observations.device.isConnected)) {
+      _lastWatchAppInstallConnected = false;
+      if (_watchAppInstallState != null ||
+          _watchAppLocalUpload.stage != WatchAppLocalUploadStage.idle ||
+          _watchAppInstallLoading ||
+          _watchAppInstallRequested ||
+          _hasWatchAppInstallFailure ||
+          _loadedWatchAppInstallPair != null ||
+          _localUploadPair != null ||
+          _watchAppInstallBaselineRevision != null ||
+          _watchAppInstallBaselineInstallId != null) {
+        _clearWatchAppInstallCache();
+      }
+      return;
+    }
+    final currentPair = _observations.device.id;
+    if (currentPair.isNotEmpty &&
+        ((_loadedWatchAppInstallPair != null &&
+                currentPair != _loadedWatchAppInstallPair) ||
+            (_localUploadPair != null && currentPair != _localUploadPair))) {
+      _clearWatchAppInstallCache();
+      _lastWatchAppInstallConnected = _observations.device.isConnected;
+      return;
+    }
+    final connected = _observations.device.isConnected;
+    final reconnected = !_lastWatchAppInstallConnected && connected;
+    _lastWatchAppInstallConnected = connected;
+    if (!connected) {
+      _clearWatchAppInstallBaseline();
+      if (_watchAppLocalUpload.isBusy ||
+          _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued) {
+        _localUploadGeneration++;
+        _localUploadCancelled = true;
+        final staleUploadId = _activeLocalUploadId;
+        _activeLocalUploadId = null;
+        _localUploadPair = null;
+        _localUploadEpoch = null;
+        if (staleUploadId != null) {
+          unawaited(_bridge.cancelWatchAppUpload(staleUploadId));
+        }
+        _watchAppLocalUpload = const WatchAppLocalUploadState();
+      }
+      if (_hasWatchAppInstallFailure && _failedWatchAppInstallLive == true) {
+        _clearWatchAppInstallFailure();
+      }
+      if (_watchAppInstallState != null && _watchAppInstallState!.live) {
+        _watchAppInstallState = _watchAppInstallState!.asOfflineReadOnly();
+        _loadedWatchAppInstallLive = false;
+      }
+      return;
+    }
+    final activeEpoch = _activeAppInstallerSession()?.epoch;
+    if (activeEpoch != null &&
+        ((_localUploadEpoch != null && activeEpoch != _localUploadEpoch) ||
+            (_watchAppInstallBaselineEpoch != null &&
+                activeEpoch != _watchAppInstallBaselineEpoch))) {
+      _clearWatchAppInstallBaseline();
+      if (_watchAppLocalUpload.isBusy ||
+          _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued) {
+        _localUploadGeneration++;
+        _localUploadCancelled = true;
+        final staleUploadId = _activeLocalUploadId;
+        _activeLocalUploadId = null;
+        if (staleUploadId != null) {
+          unawaited(_bridge.cancelWatchAppUpload(staleUploadId));
+        }
+        _watchAppLocalUpload = const WatchAppLocalUploadState();
+      }
+      _localUploadPair = null;
+      _localUploadEpoch = null;
+    }
+    final meta = _observations.watchAppInstall;
+    if (reconnected) {
+      _clearWatchAppInstallFailure();
+    } else if (_hasWatchAppInstallFailure &&
+        !_matchesFailedWatchAppInstall(
+          meta.observed ? meta.revision : null,
+          meta.observed ? meta.epoch : null,
+          true,
+        )) {
+      _clearWatchAppInstallFailure();
+    }
+    if ((_watchAppInstallState != null ||
+            _watchAppInstallRequested ||
+            _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued ||
+            (meta.observed && meta.phase?.isActive == true)) &&
+        meta.observed &&
+        _inFlightWatchAppInstallFetch == null &&
+        _watchAppInstallNeedsRefresh(meta) &&
+        !_matchesFailedWatchAppInstall(meta.revision, meta.epoch, true)) {
+      unawaited(_startWatchAppInstallFetch());
+    }
+  }
+
+  bool get _hasWatchProfilesFailure => _failedWatchProfilesLive != null;
+
+  bool _matchesFailedWatchProfiles(int? revision, String? epoch, bool live) =>
+      _hasWatchProfilesFailure &&
+      _failedWatchProfilesRevision == revision &&
+      _failedWatchProfilesEpoch == epoch &&
+      _failedWatchProfilesLive == live;
+
+  void _recordWatchProfilesFailure(int? revision, String? epoch, bool live) {
+    _failedWatchProfilesRevision = revision;
+    _failedWatchProfilesEpoch = epoch;
+    _failedWatchProfilesLive = live;
+  }
+
+  void _clearWatchProfilesFailure() {
+    _failedWatchProfilesRevision = null;
+    _failedWatchProfilesEpoch = null;
+    _failedWatchProfilesLive = null;
+  }
+
+  bool _watchProfilesNeedsRefresh(WatchProfilesMetadata meta) =>
+      meta.revision != _loadedWatchProfilesRevision ||
+      (meta.epoch != null && meta.epoch != _loadedWatchProfilesEpoch) ||
+      !_loadedWatchProfilesLive;
+
+  void _clearWatchProfilesCache() {
+    _watchProfilesGeneration++;
+    _watchProfilesSnapshot = null;
+    _watchProfilesLoading = false;
+    _watchProfilesRequested = false;
+    _lastWatchProfilesConnected = false;
+    _loadedWatchProfilesRevision = -1;
+    _loadedWatchProfilesPair = null;
+    _loadedWatchProfilesEpoch = null;
+    _loadedWatchProfilesLive = false;
+    _clearWatchProfilesFailure();
+    _inFlightWatchProfilesFetch = null;
+  }
+
+  void _syncWatchProfilesState() {
+    if (!features.appInstaller ||
+        (!hasPair && !_observations.device.isConnected)) {
+      _lastWatchProfilesConnected = false;
+      if (_watchProfilesSnapshot != null ||
+          _watchProfilesLoading ||
+          _watchProfilesRequested ||
+          _hasWatchProfilesFailure ||
+          _loadedWatchProfilesPair != null) {
+        _clearWatchProfilesCache();
+      }
+      return;
+    }
+    final currentPair = _observations.device.id;
+    if (currentPair.isNotEmpty &&
+        _loadedWatchProfilesPair != null &&
+        currentPair != _loadedWatchProfilesPair) {
+      _clearWatchProfilesCache();
+      _lastWatchProfilesConnected = _observations.device.isConnected;
+      return;
+    }
+    final connected = _observations.device.isConnected;
+    final reconnected = !_lastWatchProfilesConnected && connected;
+    _lastWatchProfilesConnected = connected;
+    if (!connected) {
+      if (_hasWatchProfilesFailure && _failedWatchProfilesLive == true) {
+        _clearWatchProfilesFailure();
+      }
+      if (_watchProfilesSnapshot != null && _watchProfilesSnapshot!.live) {
+        _watchProfilesSnapshot = _watchProfilesSnapshot!.asOfflineReadOnly();
+        _loadedWatchProfilesLive = false;
+      }
+      return;
+    }
+    final meta = _observations.watchProfiles;
+    if (reconnected) {
+      _clearWatchProfilesFailure();
+    } else if (_hasWatchProfilesFailure &&
+        !_matchesFailedWatchProfiles(
+          meta.observed ? meta.revision : null,
+          meta.observed ? meta.epoch : null,
+          true,
+        )) {
+      _clearWatchProfilesFailure();
+    }
+    if ((_watchProfilesSnapshot != null || _watchProfilesRequested) &&
+        meta.observed &&
+        _inFlightWatchProfilesFetch == null &&
+        _watchProfilesNeedsRefresh(meta) &&
+        !_matchesFailedWatchProfiles(meta.revision, meta.epoch, true)) {
+      unawaited(_startWatchProfilesFetch());
+    }
+  }
+
   void _changed() {
     if (_disposed) return;
     _syncCachedFaceCollection();
@@ -593,6 +903,8 @@ class WatchProvider extends ChangeNotifier {
     _syncWatchAppsState();
     _syncWatchStorageState();
     _syncWatchAppPrefsState();
+    _syncWatchAppInstallState();
+    _syncWatchProfilesState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -1201,6 +1513,929 @@ class WatchProvider extends ChangeNotifier {
       epoch: epoch,
     );
   }
+
+  WatchAppInstallMetadata get watchAppInstallMetadata =>
+      _observations.watchAppInstall;
+  WatchAppInstallState? get watchAppInstallState => _watchAppInstallState;
+  WatchAppLocalUploadState get watchAppLocalUpload => _watchAppLocalUpload;
+  bool get watchAppInstallLoading => _watchAppInstallLoading;
+
+  Future<WatchAppInstallState?> getWatchAppInstallState({bool force = false}) {
+    if (_disposed) return Future.value(null);
+    _watchAppInstallRequested = true;
+    if (force) {
+      _clearWatchAppInstallFailure();
+    }
+    final meta = _observations.watchAppInstall;
+    if (!force &&
+        _watchAppInstallState != null &&
+        _observations.device.isConnected == _loadedWatchAppInstallLive &&
+        (!_observations.device.isConnected ||
+            (meta.observed && !_watchAppInstallNeedsRefresh(meta)))) {
+      return Future.value(_watchAppInstallState);
+    }
+    final existing = _inFlightWatchAppInstallFetch;
+    if (existing != null && !force) return existing;
+    return _startWatchAppInstallFetch();
+  }
+
+  Future<WatchAppInstallState?> _startWatchAppInstallFetch() {
+    final generation = ++_watchAppInstallGeneration;
+    final request = _fetchWatchAppInstallState(generation);
+    if (generation == _watchAppInstallGeneration && _watchAppInstallLoading) {
+      _inFlightWatchAppInstallFetch = request;
+    }
+    return request;
+  }
+
+  Future<WatchAppInstallState?> _fetchWatchAppInstallState(
+    int generation,
+  ) async {
+    final targetPair = _observations.device.id;
+    final targetLive = _observations.device.isConnected;
+    final targetMeta = _observations.watchAppInstall;
+    final targetRevision = targetMeta.observed ? targetMeta.revision : null;
+    final targetEpoch = targetMeta.observed ? targetMeta.epoch : null;
+
+    final wasLoading = _watchAppInstallLoading;
+    _watchAppInstallLoading = true;
+    if (!wasLoading && !_disposed) notifyListeners();
+    var succeeded = false;
+    try {
+      if (_disposed || generation != _watchAppInstallGeneration) return null;
+      final state = await _bridge.getWatchAppInstallState();
+      if (_disposed || generation != _watchAppInstallGeneration) return null;
+      final currentPair = _observations.device.id;
+      if (currentPair.isNotEmpty &&
+          state != null &&
+          state.pair != currentPair) {
+        return null;
+      }
+      if (state != null) {
+        final effective = _observations.device.isConnected
+            ? state
+            : state.asOfflineReadOnly();
+        if (_isSupersededByPendingInstall(effective)) {
+          _loadedWatchAppInstallRevision = effective.revision;
+          _loadedWatchAppInstallPair = effective.pair;
+          _loadedWatchAppInstallEpoch = effective.epoch;
+          _loadedWatchAppInstallLive = effective.live;
+          _clearWatchAppInstallFailure();
+          succeeded = true;
+          return _watchAppInstallState;
+        }
+        _clearWatchAppInstallBaseline();
+        final prevPhase = _watchAppInstallState?.phase;
+        _watchAppInstallState = effective;
+        _loadedWatchAppInstallRevision = effective.revision;
+        _loadedWatchAppInstallPair = effective.pair;
+        _loadedWatchAppInstallEpoch = effective.epoch;
+        _loadedWatchAppInstallLive = effective.live;
+        if (effective.live &&
+            _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued) {
+          _watchAppLocalUpload = const WatchAppLocalUploadState();
+          _localUploadPair = null;
+          _localUploadEpoch = null;
+        }
+        if (effective.live &&
+            effective.phase == WatchAppInstallPhase.completed &&
+            prevPhase != WatchAppInstallPhase.completed &&
+            features.appManagement) {
+          unawaited(getWatchApps(force: true));
+        }
+        final currentLive = _observations.device.isConnected;
+        final currentMeta = _observations.watchAppInstall;
+        final matchesCurrent =
+            currentMeta.observed &&
+            effective.revision == currentMeta.revision &&
+            (currentMeta.epoch == null || effective.epoch == currentMeta.epoch);
+        final matchesTarget =
+            targetLive &&
+            targetRevision != null &&
+            effective.revision == targetRevision &&
+            (targetEpoch == null || effective.epoch == targetEpoch);
+        final noExpectedMeta = !currentMeta.observed && targetRevision == null;
+        final isFresh =
+            !currentLive ||
+            (effective.live &&
+                (matchesCurrent || matchesTarget || noExpectedMeta));
+        if (isFresh) {
+          _clearWatchAppInstallFailure();
+          succeeded = true;
+        } else {
+          _recordWatchAppInstallFailure(targetRevision, targetEpoch, targetLive);
+        }
+        return effective;
+      }
+      _recordWatchAppInstallFailure(targetRevision, targetEpoch, targetLive);
+      return _watchAppInstallState;
+    } finally {
+      if (generation == _watchAppInstallGeneration) {
+        final currentPair = _observations.device.id;
+        final pairChanged =
+            currentPair.isNotEmpty && currentPair != targetPair;
+        if (!succeeded && !pairChanged && !_disposed) {
+          _recordWatchAppInstallFailure(targetRevision, targetEpoch, targetLive);
+        }
+        _inFlightWatchAppInstallFetch = null;
+        _watchAppInstallLoading = false;
+        if (!_disposed) {
+          notifyListeners();
+          final meta = _observations.watchAppInstall;
+          final metaAdvanced =
+              meta.observed &&
+              (pairChanged ||
+                  meta.revision != targetRevision ||
+                  meta.epoch != targetEpoch ||
+                  !targetLive);
+          if (_observations.device.isConnected &&
+              metaAdvanced &&
+              _watchAppInstallNeedsRefresh(meta) &&
+              !_matchesFailedWatchAppInstall(meta.revision, meta.epoch, true)) {
+            unawaited(_startWatchAppInstallFetch());
+          }
+        }
+      }
+    }
+  }
+
+  ({String pair, String epoch})? _activeAppInstallerSession() {
+    if (!_observations.device.isConnected) return null;
+    final pair =
+        _observations.watchAppInstall.pair ??
+        _observations.watchProfiles.pair ??
+        _bridge.sessionPairId ??
+        (_observations.device.id.isNotEmpty ? _observations.device.id : null);
+    final epoch =
+        _observations.watchAppInstall.epoch ??
+        _observations.watchProfiles.epoch ??
+        _bridge.sessionEpoch;
+    if (pair == null || pair.isEmpty || epoch == null || epoch.isEmpty) {
+      return null;
+    }
+    return (pair: pair, epoch: epoch);
+  }
+
+  bool _isUploadActive(int uploadGen, String pairId, String epoch) {
+    if (_disposed || _localUploadCancelled || uploadGen != _localUploadGeneration) {
+      return false;
+    }
+    final active = _activeAppInstallerSession();
+    return active != null && active.pair == pairId && active.epoch == epoch;
+  }
+
+  void _setLocalUploadState(WatchAppLocalUploadState next) {
+    if (_disposed || _watchAppLocalUpload == next) return;
+    _watchAppLocalUpload = next;
+    notifyListeners();
+  }
+
+  Future<({String status, String? requestId, String? errorCode, String? detail})>
+  installWatchAppPackage(PickedWatchAppPackage package) async {
+    Future<void> deleteTempIfOwned() async {
+      if (!package.isTemporaryFile) return;
+      try {
+        final f = File(package.path);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      } catch (_) {
+        // Best-effort cleanup of Android picker temp file.
+      }
+    }
+
+    if (_disposed || !features.appInstaller || !_observations.device.isConnected) {
+      await deleteTempIfOwned();
+      return (
+        status: 'UNAVAILABLE',
+        requestId: null,
+        errorCode: null,
+        detail: null,
+      );
+    }
+    if (_watchAppLocalUpload.isBusy ||
+        _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued ||
+        (_watchAppInstallState?.live == true &&
+            _watchAppInstallState!.phase.isActive)) {
+      await deleteTempIfOwned();
+      return (
+        status: 'BUSY',
+        requestId: null,
+        errorCode: 'INSTALL_IN_PROGRESS',
+        detail: null,
+      );
+    }
+    final session = _activeAppInstallerSession();
+    if (session == null) {
+      await deleteTempIfOwned();
+      return (
+        status: 'UNAVAILABLE',
+        requestId: null,
+        errorCode: null,
+        detail: null,
+      );
+    }
+
+    final uploadGen = ++_localUploadGeneration;
+    _localUploadCancelled = false;
+    _localUploadPair = session.pair;
+    _localUploadEpoch = session.epoch;
+    _watchAppInstallRequested = true;
+    final priorState = _watchAppInstallState;
+    final priorMeta = _observations.watchAppInstall;
+    if (priorState != null && priorState.phase.isTerminal) {
+      _watchAppInstallBaselineRevision = priorState.revision;
+      _watchAppInstallBaselineInstallId = priorState.installId;
+      _watchAppInstallBaselineEpoch = priorState.epoch;
+      _watchAppInstallState = null;
+    } else if (priorMeta.observed && priorMeta.phase?.isTerminal == true) {
+      _watchAppInstallBaselineRevision = priorMeta.revision;
+      _watchAppInstallBaselineInstallId = priorMeta.installId;
+      _watchAppInstallBaselineEpoch = priorMeta.epoch ?? session.epoch;
+    } else {
+      _clearWatchAppInstallBaseline();
+    }
+    String? uploadId;
+    var queued = false;
+    final chunkBuf = Uint8List(_uploadChunkBytes);
+
+    try {
+      final file = File(package.path);
+      final actualLength = await file.length();
+      if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+        return (
+          status: 'CANCELLED',
+          requestId: null,
+          errorCode: null,
+          detail: null,
+        );
+      }
+      if (actualLength < 1 || actualLength > 128 * 1024 * 1024) {
+        _setLocalUploadState(
+          WatchAppLocalUploadState(
+            stage: WatchAppLocalUploadStage.failed,
+            fileName: package.name,
+            totalBytes: actualLength,
+            errorCode: 'INVALID_SIZE',
+          ),
+        );
+        return (
+          status: 'REJECTED',
+          requestId: null,
+          errorCode: 'INVALID_SIZE',
+          detail: null,
+        );
+      }
+
+      // Paint "Preparing package..." before any file/FFI I/O.
+      _setLocalUploadState(
+        WatchAppLocalUploadState(
+          stage: WatchAppLocalUploadStage.preparing,
+          fileName: package.name,
+          bytesSent: 0,
+          totalBytes: actualLength,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+        return (
+          status: 'CANCELLED',
+          requestId: null,
+          errorCode: null,
+          detail: null,
+        );
+      }
+
+      // Desktop fast-path ONLY for packages <= 4 MiB so UI isolate never stalls.
+      final useDesktopFastPath =
+          _bridge.platform != CompanionPlatform.android &&
+          !package.isTemporaryFile &&
+          actualLength <= desktopFastPathMaxBytes;
+      if (useDesktopFastPath) {
+        final receipt = await _bridge.installWatchAppFromPath(
+          pairId: session.pair,
+          epoch: session.epoch,
+          filePath: package.path,
+        );
+        if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+          if (receipt.status == 'QUEUED') {
+            queued = true;
+            if (!_disposed && _localUploadCancelled) {
+              final current = _activeAppInstallerSession();
+              if (current != null &&
+                  current.pair == session.pair &&
+                  current.epoch == session.epoch) {
+                unawaited(
+                  _bridge.cancelWatchAppInstall(
+                    pairId: session.pair,
+                    epoch: session.epoch,
+                  ),
+                );
+              }
+            }
+          }
+          return (
+            status: 'CANCELLED',
+            requestId: null,
+            errorCode: null,
+            detail: null,
+          );
+        }
+        if (receipt.status == 'QUEUED' || receipt.status == 'UNKNOWN') {
+          queued = true;
+          _setLocalUploadState(
+            WatchAppLocalUploadState(
+              stage: WatchAppLocalUploadStage.queued,
+              fileName: package.name,
+              bytesSent: actualLength,
+              totalBytes: actualLength,
+              uploadId: receipt.uploadId,
+              requestId: receipt.requestId,
+            ),
+          );
+          unawaited(getWatchAppInstallState(force: true));
+        } else {
+          _setLocalUploadState(
+            WatchAppLocalUploadState(
+              stage: WatchAppLocalUploadStage.failed,
+              fileName: package.name,
+              totalBytes: actualLength,
+              errorCode: receipt.errorCode ?? receipt.status,
+              detail: receipt.detail,
+            ),
+          );
+        }
+        return (
+          status: receipt.status,
+          requestId: receipt.requestId,
+          errorCode: receipt.errorCode,
+          detail: receipt.detail,
+        );
+      }
+
+      // Streaming 64 KiB chunked upload path (always on Android; Desktop > 4 MiB).
+      var digest = package.sha256;
+      if (digest == null) {
+        final sink = _SingleDigestSink();
+        final conv = sha256.startChunkedConversion(sink);
+        var hashedBytes = 0;
+        await for (final piece in file.openRead()) {
+          if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+            conv.close();
+            return (
+              status: 'CANCELLED',
+              requestId: null,
+              errorCode: null,
+              detail: null,
+            );
+          }
+          hashedBytes += piece.length;
+          if (hashedBytes > 128 * 1024 * 1024) {
+            conv.close();
+            _setLocalUploadState(
+              WatchAppLocalUploadState(
+                stage: WatchAppLocalUploadStage.failed,
+                fileName: package.name,
+                totalBytes: actualLength,
+                errorCode: 'INVALID_SIZE',
+              ),
+            );
+            return (
+              status: 'REJECTED',
+              requestId: null,
+              errorCode: 'INVALID_SIZE',
+              detail: null,
+            );
+          }
+          conv.add(piece);
+        }
+        conv.close();
+        if (hashedBytes != actualLength || sink.digest == null) {
+          _setLocalUploadState(
+            WatchAppLocalUploadState(
+              stage: WatchAppLocalUploadStage.failed,
+              fileName: package.name,
+              totalBytes: actualLength,
+              errorCode: 'READ_FAILED',
+            ),
+          );
+          return (
+            status: 'REJECTED',
+            requestId: null,
+            errorCode: 'READ_FAILED',
+            detail: null,
+          );
+        }
+        digest = sink.digest.toString();
+      }
+
+      final start = await _bridge.beginWatchAppUpload(
+        pairId: session.pair,
+        epoch: session.epoch,
+        totalBytes: actualLength,
+        sha256: digest,
+      );
+      if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+        if (start.uploadId != null) {
+          await _bridge.cancelWatchAppUpload(start.uploadId!);
+        }
+        return (
+          status: 'CANCELLED',
+          requestId: null,
+          errorCode: null,
+          detail: null,
+        );
+      }
+      if (start.status != 'UPLOADING' || start.uploadId == null) {
+        _setLocalUploadState(
+          WatchAppLocalUploadState(
+            stage: WatchAppLocalUploadStage.failed,
+            fileName: package.name,
+            totalBytes: actualLength,
+            errorCode: start.errorCode ?? start.status,
+            detail: start.detail,
+          ),
+        );
+        return (
+          status: start.status,
+          requestId: null,
+          errorCode: start.errorCode,
+          detail: start.detail,
+        );
+      }
+
+      uploadId = start.uploadId!;
+      _activeLocalUploadId = uploadId;
+      _setLocalUploadState(
+        WatchAppLocalUploadState(
+          stage: WatchAppLocalUploadStage.uploading,
+          fileName: package.name,
+          bytesSent: 0,
+          totalBytes: actualLength,
+          uploadId: uploadId,
+        ),
+      );
+
+      var byteOffset = 0;
+      var filled = 0;
+      var lastReportedOffset = 0;
+
+      Future<({String status, String? errorCode, String? detail})?> sendSlice(
+        Uint8List slice,
+      ) async {
+        final resp = await _bridge.appendWatchAppUpload(
+          pairId: session.pair,
+          epoch: session.epoch,
+          uploadId: uploadId!,
+          byteOffset: byteOffset,
+          chunk: slice,
+        );
+        if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+          return (status: 'CANCELLED', errorCode: null, detail: null);
+        }
+        final expectedEnd = byteOffset + slice.length;
+        if (resp.status != 'UPLOADING' || resp.byteOffset != expectedEnd) {
+          return (
+            status: resp.status == 'UPLOADING' ? 'REJECTED' : resp.status,
+            errorCode: resp.errorCode ?? 'UPLOAD_FAILED',
+            detail: resp.detail,
+          );
+        }
+        byteOffset = expectedEnd;
+        if (byteOffset == actualLength ||
+            byteOffset - lastReportedOffset >= 256 * 1024) {
+          lastReportedOffset = byteOffset;
+          _setLocalUploadState(
+            WatchAppLocalUploadState(
+              stage: WatchAppLocalUploadStage.uploading,
+              fileName: package.name,
+              bytesSent: byteOffset,
+              totalBytes: actualLength,
+              uploadId: uploadId,
+            ),
+          );
+        }
+        return null;
+      }
+
+      await for (final rawChunk in file.openRead()) {
+        if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+          return (
+            status: 'CANCELLED',
+            requestId: null,
+            errorCode: null,
+            detail: null,
+          );
+        }
+        var pos = 0;
+        while (pos < rawChunk.length) {
+          final take = (rawChunk.length - pos).clamp(
+            0,
+            _uploadChunkBytes - filled,
+          );
+          chunkBuf.setRange(filled, filled + take, rawChunk, pos);
+          filled += take;
+          pos += take;
+          if (filled == _uploadChunkBytes) {
+            final slice = Uint8List.fromList(chunkBuf);
+            filled = 0;
+            final failure = await sendSlice(slice);
+            if (failure != null) {
+              if (failure.status != 'CANCELLED') {
+                _setLocalUploadState(
+                  WatchAppLocalUploadState(
+                    stage: WatchAppLocalUploadStage.failed,
+                    fileName: package.name,
+                    bytesSent: byteOffset,
+                    totalBytes: actualLength,
+                    errorCode: failure.errorCode,
+                    detail: failure.detail,
+                  ),
+                );
+              }
+              return (
+                status: failure.status,
+                requestId: null,
+                errorCode: failure.errorCode,
+                detail: failure.detail,
+              );
+            }
+          }
+        }
+      }
+      if (filled > 0) {
+        final slice = Uint8List.fromList(
+          Uint8List.sublistView(chunkBuf, 0, filled),
+        );
+        filled = 0;
+        final failure = await sendSlice(slice);
+        if (failure != null) {
+          if (failure.status != 'CANCELLED') {
+            _setLocalUploadState(
+              WatchAppLocalUploadState(
+                stage: WatchAppLocalUploadStage.failed,
+                fileName: package.name,
+                bytesSent: byteOffset,
+                totalBytes: actualLength,
+                errorCode: failure.errorCode,
+                detail: failure.detail,
+              ),
+            );
+          }
+          return (
+            status: failure.status,
+            requestId: null,
+            errorCode: failure.errorCode,
+            detail: failure.detail,
+          );
+        }
+      }
+
+      if (byteOffset != actualLength) {
+        _setLocalUploadState(
+          WatchAppLocalUploadState(
+            stage: WatchAppLocalUploadStage.failed,
+            fileName: package.name,
+            bytesSent: byteOffset,
+            totalBytes: actualLength,
+            errorCode: 'INCOMPLETE_UPLOAD',
+          ),
+        );
+        return (
+          status: 'REJECTED',
+          requestId: null,
+          errorCode: 'INCOMPLETE_UPLOAD',
+          detail: null,
+        );
+      }
+
+      _setLocalUploadState(
+        WatchAppLocalUploadState(
+          stage: WatchAppLocalUploadStage.finalizing,
+          fileName: package.name,
+          bytesSent: actualLength,
+          totalBytes: actualLength,
+          uploadId: uploadId,
+        ),
+      );
+      final finish = await _bridge.finishWatchAppUpload(
+        pairId: session.pair,
+        epoch: session.epoch,
+        uploadId: uploadId,
+        sha256: digest,
+      );
+      if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+        if (finish.status == 'QUEUED') {
+          queued = true;
+          if (!_disposed && _localUploadCancelled) {
+            final current = _activeAppInstallerSession();
+            if (current != null &&
+                current.pair == session.pair &&
+                current.epoch == session.epoch) {
+              unawaited(
+                _bridge.cancelWatchAppInstall(
+                  pairId: session.pair,
+                  epoch: session.epoch,
+                ),
+              );
+            }
+          }
+        }
+        return (
+          status: 'CANCELLED',
+          requestId: null,
+          errorCode: null,
+          detail: null,
+        );
+      }
+      if (finish.status == 'QUEUED' || finish.status == 'UNKNOWN') {
+        queued = true;
+        _setLocalUploadState(
+          WatchAppLocalUploadState(
+            stage: WatchAppLocalUploadStage.queued,
+            fileName: package.name,
+            bytesSent: actualLength,
+            totalBytes: actualLength,
+            uploadId: finish.uploadId ?? uploadId,
+            requestId: finish.requestId,
+            bundleId: finish.bundleId,
+            displayName: finish.displayName,
+            shortVersion: finish.shortVersion,
+            profileUdidStatus: finish.profileUdidStatus,
+          ),
+        );
+        unawaited(getWatchAppInstallState(force: true));
+      } else {
+        _setLocalUploadState(
+          WatchAppLocalUploadState(
+            stage: WatchAppLocalUploadStage.failed,
+            fileName: package.name,
+            bytesSent: actualLength,
+            totalBytes: actualLength,
+            errorCode: finish.errorCode ?? finish.status,
+            detail: finish.detail,
+          ),
+        );
+      }
+      return (
+        status: finish.status,
+        requestId: finish.requestId,
+        errorCode: finish.errorCode,
+        detail: finish.detail,
+      );
+    } on FileSystemException catch (e) {
+      if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+        return (
+          status: 'CANCELLED',
+          requestId: null,
+          errorCode: null,
+          detail: null,
+        );
+      }
+      _setLocalUploadState(
+        WatchAppLocalUploadState(
+          stage: WatchAppLocalUploadStage.failed,
+          fileName: package.name,
+          totalBytes: package.totalBytes,
+          errorCode: 'FILE_READ_ERROR',
+          detail: e.message,
+        ),
+      );
+      return (
+        status: 'REJECTED',
+        requestId: null,
+        errorCode: 'FILE_READ_ERROR',
+        detail: e.message,
+      );
+    } finally {
+      chunkBuf.fillRange(0, chunkBuf.length, 0);
+      if (_activeLocalUploadId == uploadId) {
+        _activeLocalUploadId = null;
+      }
+      if (uploadId != null && !queued) {
+        await _bridge.cancelWatchAppUpload(uploadId);
+      }
+      await deleteTempIfOwned();
+    }
+  }
+
+  Future<({String status, String? requestId})> cancelWatchAppInstall() async {
+    if (_disposed) return (status: 'UNAVAILABLE', requestId: null);
+    if (_watchAppLocalUpload.isBusy) {
+      _localUploadGeneration++;
+      _localUploadCancelled = true;
+      final activeId = _activeLocalUploadId;
+      _activeLocalUploadId = null;
+      if (activeId != null) {
+        await _bridge.cancelWatchAppUpload(activeId);
+      }
+      _setLocalUploadState(
+        WatchAppLocalUploadState(
+          stage: WatchAppLocalUploadStage.cancelled,
+          fileName: _watchAppLocalUpload.fileName,
+          bytesSent: _watchAppLocalUpload.bytesSent,
+          totalBytes: _watchAppLocalUpload.totalBytes,
+        ),
+      );
+      return (status: 'CANCELLED', requestId: null);
+    }
+    if (!_observations.device.isConnected) {
+      return (status: 'UNAVAILABLE', requestId: null);
+    }
+    final session = _activeAppInstallerSession();
+    if (session == null) {
+      return (status: 'UNAVAILABLE', requestId: null);
+    }
+    final res = await _bridge.cancelWatchAppInstall(
+      pairId: session.pair,
+      epoch: session.epoch,
+    );
+    if (!_disposed &&
+        _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued &&
+        (res.status == 'QUEUED' || res.status == 'CANCELLED')) {
+      _setLocalUploadState(
+        WatchAppLocalUploadState(
+          stage: WatchAppLocalUploadStage.cancelled,
+          fileName: _watchAppLocalUpload.fileName,
+          bytesSent: _watchAppLocalUpload.bytesSent,
+          totalBytes: _watchAppLocalUpload.totalBytes,
+        ),
+      );
+    }
+    return res;
+  }
+
+  WatchProfilesMetadata get watchProfilesMetadata =>
+      _observations.watchProfiles;
+  WatchProfilesSnapshot? get watchProfilesSnapshot => _watchProfilesSnapshot;
+  bool get watchProfilesLoading => _watchProfilesLoading;
+
+  Future<WatchProfilesSnapshot?> getWatchProfiles({bool force = false}) {
+    if (_disposed) return Future.value(null);
+    _watchProfilesRequested = true;
+    if (force) {
+      _clearWatchProfilesFailure();
+    }
+    final meta = _observations.watchProfiles;
+    if (!force &&
+        _watchProfilesSnapshot != null &&
+        _observations.device.isConnected == _loadedWatchProfilesLive &&
+        (!_observations.device.isConnected ||
+            (meta.observed && !_watchProfilesNeedsRefresh(meta)))) {
+      return Future.value(_watchProfilesSnapshot);
+    }
+    final existing = _inFlightWatchProfilesFetch;
+    if (existing != null && !force) return existing;
+    return _startWatchProfilesFetch();
+  }
+
+  Future<WatchProfilesSnapshot?> _startWatchProfilesFetch() {
+    final generation = ++_watchProfilesGeneration;
+    final request = _fetchWatchProfiles(generation);
+    if (generation == _watchProfilesGeneration && _watchProfilesLoading) {
+      _inFlightWatchProfilesFetch = request;
+    }
+    return request;
+  }
+
+  Future<WatchProfilesSnapshot?> _fetchWatchProfiles(int generation) async {
+    final targetPair = _observations.device.id;
+    final targetLive = _observations.device.isConnected;
+    final targetMeta = _observations.watchProfiles;
+    final targetRevision = targetMeta.observed ? targetMeta.revision : null;
+    final targetEpoch = targetMeta.observed ? targetMeta.epoch : null;
+
+    final wasLoading = _watchProfilesLoading;
+    _watchProfilesLoading = true;
+    if (!wasLoading && !_disposed) notifyListeners();
+    var succeeded = false;
+    try {
+      if (_disposed || generation != _watchProfilesGeneration) return null;
+      final snapshot = await _bridge.getWatchProfiles();
+      if (_disposed || generation != _watchProfilesGeneration) return null;
+      final currentPair = _observations.device.id;
+      if (currentPair.isNotEmpty &&
+          snapshot != null &&
+          snapshot.pair != currentPair) {
+        return null;
+      }
+      if (snapshot != null) {
+        final effective = _observations.device.isConnected
+            ? snapshot
+            : snapshot.asOfflineReadOnly();
+        _watchProfilesSnapshot = effective;
+        _loadedWatchProfilesRevision = effective.revision;
+        _loadedWatchProfilesPair = effective.pair;
+        _loadedWatchProfilesEpoch = effective.epoch;
+        _loadedWatchProfilesLive = effective.live;
+        final currentLive = _observations.device.isConnected;
+        final currentMeta = _observations.watchProfiles;
+        final matchesCurrent =
+            currentMeta.observed &&
+            effective.revision == currentMeta.revision &&
+            (currentMeta.epoch == null || effective.epoch == currentMeta.epoch);
+        final matchesTarget =
+            targetLive &&
+            targetRevision != null &&
+            effective.revision == targetRevision &&
+            (targetEpoch == null || effective.epoch == targetEpoch);
+        final noExpectedMeta = !currentMeta.observed && targetRevision == null;
+        final isFresh =
+            !currentLive ||
+            (effective.live &&
+                (matchesCurrent || matchesTarget || noExpectedMeta));
+        if (isFresh) {
+          _clearWatchProfilesFailure();
+          succeeded = true;
+        } else {
+          _recordWatchProfilesFailure(targetRevision, targetEpoch, targetLive);
+        }
+        return effective;
+      }
+      _recordWatchProfilesFailure(targetRevision, targetEpoch, targetLive);
+      return _watchProfilesSnapshot;
+    } finally {
+      if (generation == _watchProfilesGeneration) {
+        final currentPair = _observations.device.id;
+        final pairChanged =
+            currentPair.isNotEmpty && currentPair != targetPair;
+        if (!succeeded && !pairChanged && !_disposed) {
+          _recordWatchProfilesFailure(targetRevision, targetEpoch, targetLive);
+        }
+        _inFlightWatchProfilesFetch = null;
+        _watchProfilesLoading = false;
+        if (!_disposed) {
+          notifyListeners();
+          final meta = _observations.watchProfiles;
+          final metaAdvanced =
+              meta.observed &&
+              (pairChanged ||
+                  meta.revision != targetRevision ||
+                  meta.epoch != targetEpoch ||
+                  !targetLive);
+          if (_observations.device.isConnected &&
+              metaAdvanced &&
+              _watchProfilesNeedsRefresh(meta) &&
+              !_matchesFailedWatchProfiles(meta.revision, meta.epoch, true)) {
+            unawaited(_startWatchProfilesFetch());
+          }
+        }
+      }
+    }
+  }
+
+  Future<({String status, String? requestId})> refreshWatchProfiles() {
+    if (_disposed || !features.appInstaller || !_observations.device.isConnected) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    final session = _activeAppInstallerSession();
+    if (session == null) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _bridge.refreshWatchProfiles(
+      pairId: session.pair,
+      epoch: session.epoch,
+    );
+  }
+
+  Future<({String status, String? requestId})> installWatchProfile(
+    Uint8List profileBytes,
+    String sha256,
+  ) {
+    if (_disposed || !features.appInstaller || !_observations.device.isConnected) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    final session = _activeAppInstallerSession();
+    if (session == null) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _bridge.installWatchProfile(
+      profileBytes: profileBytes,
+      sha256: sha256,
+      pairId: session.pair,
+      epoch: session.epoch,
+    );
+  }
+
+  Future<({String status, String? requestId})> removeWatchProfile(
+    String profileUuid,
+  ) {
+    if (_disposed || !features.appInstaller || !_observations.device.isConnected) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    if (!WatchProfilesSnapshot.isValidProfileUuid(profileUuid)) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final session = _activeAppInstallerSession();
+    if (session == null) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _bridge.removeWatchProfile(
+      profileUuid,
+      pairId: session.pair,
+      epoch: session.epoch,
+    );
+  }
   int? get sysdiagnoseObservedAt => _observations.sysdiagnose.observedAt;
   int? get sysdiagnoseEntryCount => _observations.sysdiagnose.entryCount;
   List<String> get sysdiagnoseArchives => _observations.sysdiagnose.archives;
@@ -1529,6 +2764,8 @@ class WatchProvider extends ChangeNotifier {
     _clearWatchAppsCache();
     _clearWatchStorageCache();
     _clearWatchAppPrefsCache();
+    _clearWatchAppInstallCache();
+    _clearWatchProfilesCache();
     await _storage.clearCachedFaceCollection();
     await _storage.clearCachedHealthDashboard();
     _observations.disconnectLocally();
@@ -1553,6 +2790,8 @@ class WatchProvider extends ChangeNotifier {
         _clearWatchAppsCache();
         _clearWatchStorageCache();
         _clearWatchAppPrefsCache();
+        _clearWatchAppInstallCache();
+        _clearWatchProfilesCache();
         await _storage.clearCachedFaceCollection();
         await _storage.clearCachedHealthDashboard();
         _observations.disconnectLocally();
@@ -1586,4 +2825,16 @@ class WatchProvider extends ChangeNotifier {
     _observations.dispose();
     super.dispose();
   }
+}
+
+final class _SingleDigestSink implements Sink<Digest> {
+  Digest? digest;
+
+  @override
+  void add(Digest data) {
+    digest = data;
+  }
+
+  @override
+  void close() {}
 }

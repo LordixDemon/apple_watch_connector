@@ -58,7 +58,8 @@ final class IdsModernSessionCoordinator
         RAW_STREAM_JOINED,
         RAW_STREAM_RECEIVED,
         RAW_STREAM_SENT,
-        RAW_STREAM_SUPERSEDED
+        RAW_STREAM_SUPERSEDED,
+        RAW_STREAM_CLOSED
     }
 
     /** Bounded reopen budget for a control service the peer defers. */
@@ -102,6 +103,73 @@ final class IdsModernSessionCoordinator
         return encryptedChannelPolicy;
     }
 
+    synchronized Output openDedicatedRawStream(
+            IdsServiceConnectorName connectorName) {
+        requireUsable();
+        if (connectorName == null) {
+            throw new IllegalArgumentException("Dedicated raw stream connector name is absent");
+        }
+        try (OutputBuilder output = new OutputBuilder()) {
+            boolean opened = controlExchange.openDedicatedRawStream(connectorName, output);
+            if (!opened) {
+                output.events.add(
+                        SessionEvent.rawStream(
+                                EventType.RAW_STREAM_CLOSED,
+                                0L,
+                                connectorName.encode(),
+                                connectorName.service,
+                                null));
+            }
+            drainDeferredPackets(output);
+            return output.build();
+        }
+    }
+
+    synchronized Output closeDedicatedRawStream(
+            String connectorService,
+            boolean abort) {
+        requireUsable();
+        if (connectorService == null || connectorService.isEmpty()) {
+            throw new IllegalArgumentException("Raw stream connector service is absent");
+        }
+        try (OutputBuilder output = new OutputBuilder()) {
+            controlExchange.closeDedicatedRawStream(connectorService, abort, output);
+            drainDeferredPackets(output);
+            return output.build();
+        }
+    }
+
+    synchronized boolean isRawStreamJoined(String connectorService) {
+        if (closed || poisoned || connectorService == null || connectorService.isEmpty()) {
+            return false;
+        }
+        DataState state = dataByService.get(connectorService);
+        return state != null
+                && !state.stateClosed
+                && state.isRawStream()
+                && state.connection != null
+                && !state.connection.transportGone
+                && transport.isServiceActive(state.connection.connectionId);
+    }
+
+    synchronized long rawStreamUnacknowledgedSendBytes(String connectorService) {
+        if (closed || poisoned || connectorService == null || connectorService.isEmpty()) {
+            return 0L;
+        }
+        DataState state = dataByService.get(connectorService);
+        if (state == null || state.stateClosed || !state.isRawStream()) {
+            return 0L;
+        }
+        long pending = 0L;
+        for (PendingFrame frame : state.pendingFrames) {
+            pending += frame.bytes.length;
+        }
+        if (state.connection != null && !state.connection.transportGone) {
+            pending += transport.connectionUnacknowledgedSendBytes(state.connection.connectionId);
+        }
+        return pending;
+    }
+
     synchronized Output sendRawStreamBytes(
             String connectorService,
             byte[] rawBytes) {
@@ -116,9 +184,6 @@ final class IdsModernSessionCoordinator
             dataChannelEngine.sendRawStreamBytes(connectorService, rawBytes, output);
             drainDeferredPackets(output);
             return output.build();
-        } catch (RuntimeException failure) {
-            fail(failure);
-            throw failure;
         }
     }
 
@@ -917,7 +982,8 @@ final class IdsModernSessionCoordinator
             }
             case ACTIVE_SUPERSEDED -> {
                 dataChannelEngine.handleSuperseded(
-                        event.relatedConnectionId);
+                        event.relatedConnectionId,
+                        output);
                 output.events.add(
                         SessionEvent.transport(
                                 event));
@@ -1040,6 +1106,20 @@ final class IdsModernSessionCoordinator
             OutputBuilder output) {
         try (IdsServiceConnectorCoordinator.PacketBatch sent =
                      transport.sendApplication(
+                             connectionId,
+                             bytes)) {
+            addPackets(
+                    output,
+                    sent.packets());
+        }
+    }
+
+    void sendDedicatedApplication(
+            long connectionId,
+            byte[] bytes,
+            OutputBuilder output) {
+        try (IdsServiceConnectorCoordinator.PacketBatch sent =
+                     transport.sendDedicatedApplication(
                              connectionId,
                              bytes)) {
             addPackets(

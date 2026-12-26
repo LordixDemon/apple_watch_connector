@@ -690,6 +690,14 @@ final class BridgeSetupEngine implements AutoCloseable {
                             appendLog("WATCH APP PREFS ignored outside operational service; values logged=false.");
                             continue;
                         }
+                        if (line.startsWith(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX)) {
+                            appendLog("WATCH APP INSTALL ignored outside operational service; values logged=false.");
+                            continue;
+                        }
+                        if (line.startsWith(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX)) {
+                            appendLog("WATCH PROFILES ignored outside operational service; values logged=false.");
+                            continue;
+                        }
                         if (line.startsWith(BridgeApplicationEventCodec.PREFIX)) {
                             handleBridgeApplicationEvent(line.substring(BridgeApplicationEventCodec.PREFIX.length()));
                             continue; // Payloads bypass journal and UI log.
@@ -887,10 +895,13 @@ final class BridgeSetupEngine implements AutoCloseable {
             WatchStorageStore.clearAll(filesDir.toPath());
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
+            WatchAppTransferDispatcher.clearAll(filesDir.toPath());
         }
         BridgeIpcDispatcher.getInstance().clearWatchApps();
         BridgeIpcDispatcher.getInstance().clearWatchStorage();
         BridgeIpcDispatcher.getInstance().clearWatchAppPreferences();
+        BridgeIpcDispatcher.getInstance().clearWatchAppInstall();
+        BridgeIpcDispatcher.getInstance().clearWatchProfiles();
         CompanionSessionState.refreshIdentity(context);
         appendLog("OPTICAL REPLACEMENT: encrypted previous pair archived and verified; Android identities retained.");
     }

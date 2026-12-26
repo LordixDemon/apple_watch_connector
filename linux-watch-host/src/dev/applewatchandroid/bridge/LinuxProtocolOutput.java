@@ -27,6 +27,10 @@ final class LinuxProtocolOutput implements AutoCloseable {
             WatchStorageCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII);
     private static final byte[] DESKTOP_APP_PREFS_PREFIX_BYTES =
             WatchAppPreferencesCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] DESKTOP_APP_INSTALL_PREFIX_BYTES =
+            WatchAppInstallCodec.DESKTOP_INSTALL_PREFIX.getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] DESKTOP_PROFILES_PREFIX_BYTES =
+            WatchAppInstallCodec.DESKTOP_PROFILES_PREFIX.getBytes(StandardCharsets.US_ASCII);
     private static final int MAX_FACE_WIRE_LINE =
             4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32;
     private static final int MAX_FACE_PROJECTION_BYTES = 2 * 1024 * 1024 - 1;
@@ -206,16 +210,64 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 }
                 return;
             }
+            if (text.startsWith(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX)) {
+                byte[] utf8 = null;
+                try {
+                    WatchAppInstallCodec.InstallSnapshot snapshot = WatchAppInstallCodec.decodeInstallJson(
+                            text.substring(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX.length()));
+                    utf8 = WatchAppInstallCodec.encodeInstallUtf8(snapshot);
+                    if (utf8.length <= WatchAppInstallCodec.MAX_INSTALL_JSON_BYTES) {
+                        previous.write(DESKTOP_APP_INSTALL_PREFIX_BYTES);
+                        previous.write(utf8);
+                        previous.write('\n');
+                        previous.flush();
+                    }
+                } catch (IllegalArgumentException invalid) {
+                    // Malformed Watch app install payload is dropped silently and never written to protocol.log.
+                } finally {
+                    if (utf8 != null) {
+                        Arrays.fill(utf8, (byte) 0);
+                    }
+                }
+                return;
+            }
+            if (text.startsWith(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX)) {
+                byte[] utf8 = null;
+                try {
+                    WatchAppInstallCodec.ProfilesSnapshot snapshot = WatchAppInstallCodec.decodeProfilesJson(
+                            text.substring(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX.length()));
+                    utf8 = WatchAppInstallCodec.encodeProfilesUtf8(snapshot);
+                    if (utf8.length <= WatchAppInstallCodec.MAX_PROFILES_JSON_BYTES) {
+                        previous.write(DESKTOP_PROFILES_PREFIX_BYTES);
+                        previous.write(utf8);
+                        previous.write('\n');
+                        previous.flush();
+                    }
+                } catch (IllegalArgumentException invalid) {
+                    // Malformed Watch profiles payload is dropped silently and never written to protocol.log.
+                } finally {
+                    if (utf8 != null) {
+                        Arrays.fill(utf8, (byte) 0);
+                    }
+                }
+                return;
+            }
             if (text.startsWith(WatchHardwareProperties.PREFIX)) {
                 try {
                     WatchHardwareProperties.Properties props = WatchHardwareProperties.decodeJson(
                             text.substring(WatchHardwareProperties.PREFIX.length()));
-                    writeUtf8Line(WatchHardwareProperties.DESKTOP_PREFIX + WatchHardwareProperties.encodeJson(props));
-                    previous.flush();
-                    journal.append("DESKTOP DEVICE PROPERTIES RX: hasSerial=" + (props.serialNumber() != null)
-                            + " hasBtMac=" + (props.bluetoothAddress() != null)
-                            + " hasWifiMac=" + (props.wifiAddress() != null)
-                            + "; values logged=false.");
+                    // Strip internal-only UDID so raw Watch UDID never crosses stdout/UI or breaks state.rs.
+                    WatchHardwareProperties.Properties stripped = new WatchHardwareProperties.Properties(
+                            props.serialNumber(), props.bluetoothAddress(), props.wifiAddress());
+                    if (!stripped.isEmpty()) {
+                        writeUtf8Line(WatchHardwareProperties.DESKTOP_PREFIX
+                                + WatchHardwareProperties.encodeJson(stripped));
+                        previous.flush();
+                        journal.append("DESKTOP DEVICE PROPERTIES RX: hasSerial=" + (stripped.serialNumber() != null)
+                                + " hasBtMac=" + (stripped.bluetoothAddress() != null)
+                                + " hasWifiMac=" + (stripped.wifiAddress() != null)
+                                + "; values logged=false.");
+                    }
                 } catch (IllegalArgumentException invalid) {
                     journal.append("DESKTOP DEVICE PROPERTIES rejected; values logged=false.");
                 }

@@ -35,6 +35,10 @@ final class ModernIdsSessionRunner {
     final Object softwareUpdatePublishLock = new Object();
     boolean healthPeerIdentityPublished;
     AppConduitCatalogSession appConduitCatalog;
+    AppConduitInstallSession appConduitInstall;
+    long appConduitInstallRevision;
+    AppConduitProfileSession appConduitProfiles;
+    volatile String observedWatchUdid;
     WatchStorageSession watchStorageSession;
     UUID clockFaceObservationEpoch;
     ClockFaceSyncReceiver retainedClockFaceReceiver;
@@ -132,6 +136,13 @@ final class ModernIdsSessionRunner {
             activeIdsBootstrap = null;
         }
         appConduitCatalog = null;
+        if (appConduitInstall != null) {
+            appConduitInstall.destroy();
+            appConduitInstall = null;
+        }
+        appConduitInstallRevision = 0L;
+        appConduitProfiles = null;
+        observedWatchUdid = null;
         watchStorageSession = null;
         if (appPreferencesMirror != null) {
             appPreferencesMirror.destroy();
@@ -248,6 +259,13 @@ final class ModernIdsSessionRunner {
         if (closingUpdate != null) closingUpdate.close();
         healthPeerIdentityPublished = false;
         appConduitCatalog = null;
+        if (appConduitInstall != null) {
+            appConduitInstall.destroy();
+            appConduitInstall = null;
+        }
+        appConduitInstallRevision = 0L;
+        appConduitProfiles = null;
+        observedWatchUdid = null;
         watchStorageSession = null;
         if (appPreferencesMirror != null) {
             appPreferencesMirror.destroy();
@@ -523,6 +541,7 @@ final class ModernIdsSessionRunner {
                 bridge.enableAirTrafficChannel(ProtocolHost::log);
                 airTrafficSession = new AirTrafficSessionController();
             }
+            bridge.enableAppConduitChannel(ProtocolHost::log);
             activeIdsBridge =
                     bridge;
             observedLegacySaGeneration = bridge.legacySaReplacementGeneration();
@@ -916,6 +935,7 @@ final class ModernIdsSessionRunner {
             pollInitialWifiSync(remoteCid);
             session.postCommit.pumpStoredTwoWayPreferences(remoteCid);
             drainOutboundAppMessages(remoteCid);
+            appServices.pollAppConduitInstall(remoteCid);
             if (activeIdsBridge != null) {
                 flushPendingIdsFrames(remoteCid);
                 List<byte[]> linkDirectorFrames = activeIdsBridge.pollLinkDirectorAnnouncements(
@@ -945,7 +965,8 @@ final class ModernIdsSessionRunner {
             }
             maybeUpdateLeLinkParameters();
             long sliceMs =
-                    callRelay.audioPending() ? 20L : pendingNanoSetup
+                    (appConduitInstall != null && appConduitInstall.isActivelyStreaming()) ? 15L
+                            : callRelay.audioPending() ? 20L : pendingNanoSetup
                             ? 80L
                             : (activeIdsBridge != null && activeIdsBridge.hasActiveInternetRelayFlows()
                             ? 25L
@@ -1195,6 +1216,7 @@ final class ModernIdsSessionRunner {
         maybeStartPairedClassDSetup(remoteCid);
         flushPendingIdsFrames(remoteCid);
         drainOutboundAppMessages(remoteCid);
+        appServices.pollAppConduitInstall(remoteCid);
         drainStaleFlowSeeds(remoteCid);
     }
 
@@ -1397,7 +1419,8 @@ final class ModernIdsSessionRunner {
         boolean forceActive = !operationalLink() || !session.priorityOutboundAppMessages.isEmpty()
                 || !session.outboundAppMessages.isEmpty()
                 || activeIdsBridge.hasPendingApplicationFrames()
-                || activeIdsBridge.hasActiveInternetRelayFlows();
+                || activeIdsBridge.hasActiveInternetRelayFlows()
+                || (appConduitInstall != null && appConduitInstall.isActive());
         byte[] update = scheduler.poll(BridgeClock.elapsedRealtime(), session.connectionHandle, forceActive);
         if (update == null) return;
         try {
@@ -1559,6 +1582,17 @@ final class ModernIdsSessionRunner {
             appConduitCatalog = new AppConduitCatalogSession(pair, epoch);
         }
         return appConduitCatalog;
+    }
+    AppConduitProfileSession ensureAppConduitProfiles(UUID pair, UUID epoch) {
+        if (pair == null || epoch == null) {
+            throw new IllegalArgumentException("Missing AppConduit profiles context");
+        }
+        if (appConduitProfiles == null
+                || !pair.equals(appConduitProfiles.pairId())
+                || !epoch.equals(appConduitProfiles.epoch())) {
+            appConduitProfiles = new AppConduitProfileSession(pair, epoch);
+        }
+        return appConduitProfiles;
     }
     WatchStorageSession ensureWatchStorageSession(UUID pair, UUID epoch) {
         if (pair == null || epoch == null) {

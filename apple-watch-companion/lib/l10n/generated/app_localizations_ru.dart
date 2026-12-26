@@ -4197,4 +4197,205 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get generalQuickSwitchFooter =>
       'Удерживайте кнопку действия на Apple Watch Ultra для переключения между включёнными действиями.';
+
+  @override
+  String get watchAppInstallerFeature => 'Установка приложений и профили';
+
+  @override
+  String get watchAppInstallerTitle => 'Установить приложение (.ipa)';
+
+  @override
+  String get watchAppInstallerSectionHeader => 'Установка и профили';
+
+  @override
+  String get watchAppInstallerPickButton => 'Выбрать пакет .ipa';
+
+  @override
+  String get watchAppInstallerPickFooter =>
+      'Выберите подписанный архив WatchKit .ipa или .zip (до 128 МиБ) для установки на Apple Watch.';
+
+  @override
+  String get watchAppInstallerConnectRequired =>
+      'Подключите Apple Watch для установки подписанных приложений WatchKit.';
+
+  @override
+  String get watchAppInstallerCancelButton => 'Отменить установку';
+
+  @override
+  String get watchAppInstallerStagePreparing => 'Подготовка пакета…';
+
+  @override
+  String get watchAppInstallerStageUploading => 'Загрузка пакета…';
+
+  @override
+  String get watchAppInstallerStageFinalizing => 'Проверка пакета…';
+
+  @override
+  String get watchAppInstallerStageQueued => 'Отправлено на Apple Watch…';
+
+  @override
+  String get watchAppInstallerStageOpeningChannel =>
+      'Открытие канала AppConduit…';
+
+  @override
+  String get watchAppInstallerStagePlaceholder =>
+      'Установка заглушки приложения…';
+
+  @override
+  String get watchAppInstallerStageTransferring =>
+      'Передача приложения на Apple Watch…';
+
+  @override
+  String get watchAppInstallerStageInstalling => 'Установка на Apple Watch…';
+
+  @override
+  String get watchAppInstallerStageCancelling => 'Отмена установки…';
+
+  @override
+  String get watchAppInstallerStageCompleted => 'Установлено на Apple Watch.';
+
+  @override
+  String get watchAppInstallerStageCancelled => 'Установка отменена.';
+
+  @override
+  String get watchAppInstallerStageFailed => 'Ошибка установки.';
+
+  @override
+  String get watchAppInstallerSummaryHeader => 'Сведения о пакете';
+
+  @override
+  String get watchAppInstallerBundleIdLabel => 'ID пакета';
+
+  @override
+  String get watchAppInstallerVersionLabel => 'Версия';
+
+  @override
+  String get watchAppInstallerUdidStatusLabel => 'Профиль обеспечения';
+
+  @override
+  String get watchAppInstallerUdidMatched => 'UDID часов совпадает';
+
+  @override
+  String get watchAppInstallerUdidMismatch => 'UDID часов не совпадает';
+
+  @override
+  String get watchAppInstallerUdidEnterprise => 'Корпоративный профиль';
+
+  @override
+  String get watchAppInstallerUdidUnchecked => 'UDID не проверен';
+
+  @override
+  String get watchAppInstallerUdidNone => 'Без встроенного профиля';
+
+  @override
+  String watchAppInstallerErrorCode(String code) {
+    return 'Код ошибки: $code';
+  }
+
+  @override
+  String watchAppInstallerMisErrorCode(String code) {
+    return 'Ошибка MIS: $code';
+  }
+
+  @override
+  String get watchAppInstallerPackageTooLarge =>
+      'Размер пакета приложения превышает 128 МиБ.';
+
+  @override
+  String get watchAppInstallerPackageInvalid =>
+      'Не удалось прочитать выбранный пакет приложения.';
+
+  @override
+  String get watchProfilesTitle => 'Профили обеспечения';
+
+  @override
+  String get watchProfilesInstallButton => 'Установить .mobileprovision';
+
+  @override
+  String get watchProfilesInstallFooter =>
+      'Устанавливайте или удаляйте профили обеспечения Apple Watch (.mobileprovision, до 128 КиБ).';
+
+  @override
+  String get watchProfilesConnectRequired =>
+      'Подключите Apple Watch для просмотра и управления профилями обеспечения.';
+
+  @override
+  String get watchProfilesOfflineBanner =>
+      'Показаны последние загруженные профили. Подключите Apple Watch для установки или удаления профилей.';
+
+  @override
+  String get watchProfilesEmpty =>
+      'На Apple Watch нет установленных профилей обеспечения.';
+
+  @override
+  String get watchProfilesCountLabel => 'Установленные профили';
+
+  @override
+  String get watchProfilesTeamLabel => 'Команда';
+
+  @override
+  String get watchProfilesAppIdLabel => 'ID приложения';
+
+  @override
+  String get watchProfilesUuidLabel => 'UUID';
+
+  @override
+  String get watchProfilesExpiresLabel => 'Истекает';
+
+  @override
+  String get watchProfilesExpiredBadge => 'Истёк';
+
+  @override
+  String get watchProfilesEnterpriseBadge => 'Корпоративный';
+
+  @override
+  String get watchProfilesRemoveButton => 'Удалить';
+
+  @override
+  String get watchProfilesRemoveTitle => 'Удалить профиль обеспечения?';
+
+  @override
+  String watchProfilesRemoveMessage(String name) {
+    return 'Удалить «$name» с Apple Watch? Подписанные приложения, использующие этот профиль, могут перестать запускаться.';
+  }
+
+  @override
+  String get watchProfilesStatusQueued => 'Отправка запроса на Apple Watch…';
+
+  @override
+  String get watchProfilesStatusConfirmed => 'Обновлено на Apple Watch.';
+
+  @override
+  String get watchProfilesStatusRejected => 'Запрос отклонён Apple Watch.';
+
+  @override
+  String get watchProfilesStatusFailed =>
+      'Apple Watch не удалось выполнить операцию с профилем.';
+
+  @override
+  String get watchProfilesStatusUnavailable =>
+      'Подключите Apple Watch для управления профилями обеспечения.';
+
+  @override
+  String get watchProfilesFileTooLarge =>
+      'Размер профиля обеспечения превышает 128 КиБ.';
+
+  @override
+  String watchProfilesErrorDetail(String action, String code) {
+    return 'Последняя ошибка ($action): $code';
+  }
+
+  @override
+  String get watchProfilesActionFetch => 'загрузка';
+
+  @override
+  String get watchProfilesActionInstall => 'установка';
+
+  @override
+  String get watchProfilesActionRemove => 'удаление';
+
+  @override
+  String watchProfilesErrorCodeWithMis(String code, String misCode) {
+    return '$code (ошибка MIS $misCode)';
+  }
 }

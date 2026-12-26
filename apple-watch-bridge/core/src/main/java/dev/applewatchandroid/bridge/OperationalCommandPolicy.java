@@ -45,6 +45,7 @@ final class OperationalCommandPolicy {
         if (WatchAppCatalogCodec.isCommand(line)) return true;
         if (WatchStorageCodec.isCommand(line)) return true;
         if (WatchAppPreferencesCodec.isCommand(line)) return true;
+        if (WatchAppInstallCodec.isCommand(line)) return true;
         if (line.equals("PING_WATCH")) return true;
         if (line.equals("REQUEST_REGISTRY")) return true;
         if (line.equals("REQUEST_DEVICE_ABOUT")) return true;

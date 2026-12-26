@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'bluetooth_adapter.dart';
 import 'pairing_strategy.dart';
 import 'watch_app_catalog.dart';
+import 'watch_app_install.dart';
 import 'watch_app_preferences.dart';
 import 'watch_features.dart';
 import 'watch_model_catalog.dart';
@@ -124,6 +125,8 @@ final class WatchConnectionState {
   final WatchAppsMetadata watchApps;
   final WatchStorageMetadata watchStorage;
   final WatchAppPreferencesMetadata watchAppPrefs;
+  final WatchAppInstallMetadata watchAppInstall;
+  final WatchProfilesMetadata watchProfiles;
   final bool bridgeAvailable,
       identityKnown,
       hasPair,
@@ -166,6 +169,8 @@ final class WatchConnectionState {
     this.watchApps = const WatchAppsMetadata(),
     this.watchStorage = const WatchStorageMetadata(),
     this.watchAppPrefs = const WatchAppPreferencesMetadata(),
+    this.watchAppInstall = const WatchAppInstallMetadata(),
+    this.watchProfiles = const WatchProfilesMetadata(),
     this.bridgeAvailable = false,
     this.identityKnown = false,
     this.hasPair = false,
@@ -241,6 +246,8 @@ final class WatchConnectionState {
     watchApps: WatchAppsMetadata.fromBridge(data),
     watchStorage: WatchStorageMetadata.fromBridge(data),
     watchAppPrefs: WatchAppPreferencesMetadata.fromBridge(data),
+    watchAppInstall: WatchAppInstallMetadata.fromBridge(data),
+    watchProfiles: WatchProfilesMetadata.fromBridge(data),
     bridgeAvailable: data['bridgeAvailable'] == true,
     identityKnown: data['identityKnown'] == true,
     hasPair: data['hasPair'] == true,
@@ -401,6 +408,8 @@ final class WatchConnectionState {
           watchApps == other.watchApps &&
           watchStorage == other.watchStorage &&
           watchAppPrefs == other.watchAppPrefs &&
+          watchAppInstall == other.watchAppInstall &&
+          watchProfiles == other.watchProfiles &&
           bridgeAvailable == other.bridgeAvailable &&
           identityKnown == other.identityKnown &&
           hasPair == other.hasPair &&

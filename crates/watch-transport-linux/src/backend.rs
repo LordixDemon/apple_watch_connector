@@ -1,12 +1,17 @@
 //! Linux command facade and ownership of the portable protocol worker.
 use crate::{
+    app_install_staging::{
+        AppInstallStaging, MAX_WATCH_APP_BYTES, MAX_WATCH_APP_CHUNK_B64,
+        MAX_WATCH_APP_CHUNK_BYTES, MAX_WATCH_PROFILE_B64, MAX_WATCH_PROFILE_BYTES, StagingError,
+        remove_staged_file,
+    },
     state::{
         State, WATCH_APP_PREFS_MAX_COMMAND_JSON_BYTES, WATCH_APP_PREFS_MAX_FAVORITES,
         WATCH_APP_PREFS_MAX_JSON_BYTES, WATCH_APP_PREFS_MAX_NODES,
         WATCH_APP_PREFS_MAX_STING_ACTIONS, WATCH_APPS_MAX_JSON_BYTES,
-        WATCH_STORAGE_MAX_JSON_BYTES, parse_watch_app_prefs_json, parse_watch_apps_json,
-        parse_watch_storage_json, token, valid_bundle_id, valid_per_app_bundle_id,
-        valid_sting_action_key,
+        WATCH_STORAGE_MAX_JSON_BYTES, lowercase_token, parse_watch_app_prefs_json,
+        parse_watch_apps_json, parse_watch_storage_json, token, valid_bundle_id,
+        valid_per_app_bundle_id, valid_profile_uuid, valid_sha256_hex, valid_sting_action_key,
     },
     watch_settings::find_spec,
 };
@@ -56,6 +61,7 @@ pub struct LinuxBackend {
     stop_deadline: Option<Instant>,
     adapters: crate::adapters::AdapterRegistry,
     health: crate::health::HealthSnapshotCache,
+    app_install_staging: AppInstallStaging,
     active_strategies: Vec<u8>,
 }
 impl Default for LinuxBackend {
@@ -107,6 +113,7 @@ impl LinuxBackend {
             helper,
             adapters: crate::adapters::AdapterRegistry::new(state_dir.clone()),
             health: crate::health::HealthSnapshotCache::default(),
+            app_install_staging: AppInstallStaging::default(),
             state_dir,
             resume_after_stop: false,
             stop_deadline: None,
@@ -244,6 +251,8 @@ impl LinuxBackend {
             state.clear_watch_apps();
             state.clear_watch_storage();
             state.clear_watch_app_prefs();
+            state.clear_watch_app_install();
+            state.clear_watch_profiles();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.pending_initial_apps_epoch = None;
@@ -260,6 +269,8 @@ impl LinuxBackend {
             if !resume {
                 self.resume_after_stop = false;
             }
+            drop(state);
+            self.app_install_staging.clear_all(&self.state_dir);
         }
         if resume {
             self.start(true, &[4]);
@@ -327,6 +338,8 @@ impl LinuxBackend {
         let next_watch_apps_seq = state.watch_apps_seq.wrapping_add(1);
         let next_watch_storage_seq = state.watch_storage_seq.wrapping_add(1);
         let next_watch_app_prefs_seq = state.watch_app_prefs_seq.wrapping_add(1);
+        let next_watch_app_install_seq = state.watch_app_install_seq.wrapping_add(1);
+        let next_watch_profiles_seq = state.watch_profiles_seq.wrapping_add(1);
         let prev_pair_id = state.pair_id.clone();
         let preserved_settings = if resume && prev_pair_id.is_some() {
             state.watch_settings.clone()
@@ -340,6 +353,8 @@ impl LinuxBackend {
             watch_apps_seq: next_watch_apps_seq,
             watch_storage_seq: next_watch_storage_seq,
             watch_app_prefs_seq: next_watch_app_prefs_seq,
+            watch_app_install_seq: next_watch_app_install_seq,
+            watch_profiles_seq: next_watch_profiles_seq,
             watch_settings: preserved_settings,
             ..State::default()
         };
@@ -502,6 +517,7 @@ impl LinuxBackend {
             "appManagement": available,
             "appStorage": available,
             "appLayout": available,
+            "appInstaller": available,
         });
         let capabilities = json!({
             "platform": if cfg!(target_os="windows") {"windows"} else {"linux"},
@@ -546,6 +562,8 @@ impl LinuxBackend {
             "watchAppsSeq": state.watch_apps_seq,
             "watchStorageSeq": state.watch_storage_seq,
             "watchAppPrefsSeq": state.watch_app_prefs_seq,
+            "watchAppInstallSeq": state.watch_app_install_seq,
+            "watchProfilesSeq": state.watch_profiles_seq,
             "operationStatuses": state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities": capabilities,
         });
@@ -702,6 +720,53 @@ impl LinuxBackend {
                         if let Some(epoch) = prefs["epoch"].as_str() {
                             obj.insert("watchAppPrefsEpoch".into(), json!(epoch));
                         }
+                    }
+                    if let Some(install) = &state.watch_app_install
+                        && install["pair"].as_str() == state.pair_id.as_deref()
+                        && install["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        if let Some(pair) = state.watch_app_install_pair.as_deref() {
+                            obj.insert("watchAppInstallPair".into(), json!(pair));
+                        }
+                        if let Some(epoch) = state.watch_app_install_epoch.as_deref() {
+                            obj.insert("watchAppInstallEpoch".into(), json!(epoch));
+                        }
+                        if let Some(rev) = state.watch_app_install_revision {
+                            obj.insert("watchAppInstallRevision".into(), json!(rev));
+                        }
+                        if let Some(ts) = state.watch_app_install_observed_at {
+                            obj.insert("watchAppInstallObservedAt".into(), json!(ts));
+                        }
+                        if let Some(st) = state.watch_app_install_state.as_deref() {
+                            obj.insert("watchAppInstallState".into(), json!(st));
+                        }
+                        if let Some(progress) = state.watch_app_install_progress {
+                            obj.insert("watchAppInstallProgress".into(), json!(progress));
+                        }
+                        if let Some(bid) = state.watch_app_install_bundle_id.as_deref() {
+                            obj.insert("watchAppInstallBundleId".into(), json!(bid));
+                        }
+                        if let Some(iid) = state.watch_app_install_install_id.as_deref() {
+                            obj.insert("watchAppInstallInstallId".into(), json!(iid));
+                        }
+                    }
+                    if let Some(profiles) = &state.watch_profiles
+                        && profiles["pair"].as_str() == state.pair_id.as_deref()
+                        && profiles["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        if let Some(pair) = state.watch_profiles_pair.as_deref() {
+                            obj.insert("watchProfilesPair".into(), json!(pair));
+                        }
+                        if let Some(epoch) = state.watch_profiles_epoch.as_deref() {
+                            obj.insert("watchProfilesEpoch".into(), json!(epoch));
+                        }
+                        if let Some(rev) = state.watch_profiles_revision {
+                            obj.insert("watchProfilesRevision".into(), json!(rev));
+                        }
+                        if let Some(ts) = state.watch_profiles_observed_at {
+                            obj.insert("watchProfilesObservedAt".into(), json!(ts));
+                        }
+                        obj.insert("watchProfilesCount".into(), json!(state.watch_profiles_count));
                     }
                 }
                 state.append_watch_settings_to_snapshot(obj);
@@ -1507,6 +1572,461 @@ impl LinuxBackend {
                     result
                 }
             }
+            Some("beginWatchAppUpload") => {
+                let (pair_id, epoch) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    (pair.to_owned(), epoch.to_owned())
+                };
+                let Some(total_bytes) = request["totalBytes"]
+                    .as_u64()
+                    .filter(|&n| (1..=MAX_WATCH_APP_BYTES).contains(&n))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_SIZE","detail":"totalBytes must be 1..=128 MiB"});
+                };
+                let Some(sha256) = request["sha256"].as_str().filter(|s| valid_sha256_hex(s))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_SHA256","detail":"Expected 64-char lowercase hex SHA-256"});
+                };
+                let upload_id = generate_uuid_v4();
+                match self.app_install_staging.begin_upload(
+                    &self.state_dir,
+                    &pair_id,
+                    &epoch,
+                    total_bytes,
+                    sha256,
+                    upload_id,
+                ) {
+                    Ok(upload_id) => json!({
+                        "status": "UPLOADING",
+                        "uploadId": upload_id,
+                        "byteOffset": 0u64,
+                        "totalBytes": total_bytes,
+                    }),
+                    Err(StagingError::Rejected(code, detail)) => {
+                        json!({"status":"REJECTED","errorCode":code,"detail":detail})
+                    }
+                    Err(StagingError::Unavailable(detail)) => {
+                        json!({"status":"UNAVAILABLE","detail":detail})
+                    }
+                }
+            }
+            Some("appendWatchAppUpload") => {
+                let (pair_id, epoch) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    (pair.to_owned(), epoch.to_owned())
+                };
+                let Some(upload_id) = request["uploadId"].as_str().filter(|s| lowercase_token(s))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_UPLOAD_ID"});
+                };
+                let Some(byte_offset) = request["byteOffset"].as_u64() else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_OFFSET"});
+                };
+                let Some(chunk_b64) = request["chunk"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= MAX_WATCH_APP_CHUNK_B64)
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_CHUNK"});
+                };
+                let Some(mut decoded) = crate::b64::decode(chunk_b64) else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_CHUNK"});
+                };
+                if decoded.is_empty() || decoded.len() > MAX_WATCH_APP_CHUNK_BYTES {
+                    decoded.fill(0);
+                    return json!({"status":"REJECTED","errorCode":"INVALID_CHUNK"});
+                }
+                let result = self.app_install_staging.append_chunk(
+                    &self.state_dir,
+                    &pair_id,
+                    &epoch,
+                    upload_id,
+                    byte_offset,
+                    &decoded,
+                );
+                decoded.fill(0);
+                match result {
+                    Ok((new_offset, total_bytes)) => json!({
+                        "status": "UPLOADING",
+                        "uploadId": upload_id,
+                        "byteOffset": new_offset,
+                        "totalBytes": total_bytes,
+                    }),
+                    Err(StagingError::Rejected(code, detail)) => {
+                        json!({"status":"REJECTED","errorCode":code,"detail":detail})
+                    }
+                    Err(StagingError::Unavailable(detail)) => {
+                        json!({"status":"UNAVAILABLE","detail":detail})
+                    }
+                }
+            }
+            Some("finishWatchAppUpload") => {
+                let (pair_id, epoch) = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    (pair.to_owned(), epoch.to_owned())
+                };
+                let Some(upload_id) = request["uploadId"].as_str().filter(|s| lowercase_token(s))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_UPLOAD_ID"});
+                };
+                let Some(sha256) = request["sha256"].as_str().filter(|s| valid_sha256_hex(s))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_SHA256"});
+                };
+                let staged = match self.app_install_staging.finish_upload(
+                    &self.state_dir,
+                    &pair_id,
+                    &epoch,
+                    upload_id,
+                    sha256,
+                ) {
+                    Ok(staged) => staged,
+                    Err(StagingError::Rejected(code, detail)) => {
+                        return json!({"status":"REJECTED","errorCode":code,"detail":detail});
+                    }
+                    Err(StagingError::Unavailable(detail)) => {
+                        return json!({"status":"UNAVAILABLE","detail":detail});
+                    }
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:INSTALL_WATCH_APP_FILE:{}:{}",
+                    staged.token, staged.sha256
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({
+                        "status": "QUEUED",
+                        "requestId": request_id,
+                        "uploadId": staged.token,
+                    })
+                } else {
+                    remove_staged_file(&staged.final_path);
+                    result
+                }
+            }
+            Some("cancelWatchAppUpload") => {
+                let Some(upload_id) = request["uploadId"].as_str().filter(|s| lowercase_token(s))
+                else {
+                    return json!({"status":"REJECTED"});
+                };
+                self.app_install_staging
+                    .cancel_upload(&self.state_dir, upload_id);
+                json!({"status":"CANCELLED","uploadId":upload_id})
+            }
+            Some("installWatchAppFromPath") => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    epoch.to_owned()
+                };
+                let Some(file_path) = request["filePath"].as_str() else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_PATH"});
+                };
+                let upload_id = generate_uuid_v4();
+                let staged = match self.app_install_staging.stage_app_from_path(
+                    &self.state_dir,
+                    file_path,
+                    upload_id,
+                ) {
+                    Ok(staged) => staged,
+                    Err(StagingError::Rejected(code, detail)) => {
+                        return json!({"status":"REJECTED","errorCode":code,"detail":detail});
+                    }
+                    Err(StagingError::Unavailable(detail)) => {
+                        return json!({"status":"UNAVAILABLE","detail":detail});
+                    }
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:INSTALL_WATCH_APP_FILE:{}:{}",
+                    staged.token, staged.sha256
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({
+                        "status": "QUEUED",
+                        "requestId": request_id,
+                        "uploadId": staged.token,
+                        "sha256": staged.sha256,
+                        "totalBytes": staged.total_bytes,
+                    })
+                } else {
+                    remove_staged_file(&staged.final_path);
+                    result
+                }
+            }
+            Some("cancelWatchAppInstall") => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    epoch.to_owned()
+                };
+                let request_id = generate_uuid_v4();
+                let line =
+                    format!("DESKTOP_COMMAND_V1:{epoch}:{request_id}:CANCEL_WATCH_APP_INSTALL");
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
+            Some("getWatchAppInstallState") => {
+                let state = self.state.lock().unwrap();
+                let seq = state.watch_app_install_seq;
+                if self.child.is_some()
+                    && state.ready
+                    && state.verified
+                    && let Some(install) = &state.watch_app_install
+                    && install["pair"].as_str() == state.pair_id.as_deref()
+                    && install["epoch"].as_str() == state.transport_epoch.as_deref()
+                {
+                    json!({
+                        "status": "OK",
+                        "watchAppInstall": install.clone(),
+                        "watchAppInstallLive": true,
+                        "watchAppInstallSeq": seq,
+                        "watchAppInstallRevision": state.watch_app_install_revision,
+                        "watchAppInstallObservedAt": state.watch_app_install_observed_at,
+                    })
+                } else {
+                    json!({
+                        "status": "OK",
+                        "watchAppInstall": Value::Null,
+                        "watchAppInstallLive": false,
+                        "watchAppInstallSeq": seq,
+                        "watchAppInstallRevision": Value::Null,
+                        "watchAppInstallObservedAt": Value::Null,
+                    })
+                }
+            }
+            Some("getWatchProfiles") => {
+                let state = self.state.lock().unwrap();
+                let seq = state.watch_profiles_seq;
+                if self.child.is_some()
+                    && state.ready
+                    && state.verified
+                    && let Some(profiles) = &state.watch_profiles
+                    && profiles["pair"].as_str() == state.pair_id.as_deref()
+                    && profiles["epoch"].as_str() == state.transport_epoch.as_deref()
+                {
+                    json!({
+                        "status": "OK",
+                        "watchProfiles": profiles.clone(),
+                        "watchProfilesLive": true,
+                        "watchProfilesSeq": seq,
+                        "watchProfilesRevision": state.watch_profiles_revision,
+                        "watchProfilesObservedAt": state.watch_profiles_observed_at,
+                    })
+                } else {
+                    json!({
+                        "status": "OK",
+                        "watchProfiles": Value::Null,
+                        "watchProfilesLive": false,
+                        "watchProfilesSeq": seq,
+                        "watchProfilesRevision": Value::Null,
+                        "watchProfilesObservedAt": Value::Null,
+                    })
+                }
+            }
+            Some("refreshWatchProfiles") => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    epoch.to_owned()
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!("DESKTOP_COMMAND_V1:{epoch}:{request_id}:REQUEST_WATCH_PROFILES");
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
+            Some("installWatchProfile") => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    epoch.to_owned()
+                };
+                let Some(sha256) = request["sha256"].as_str().filter(|s| valid_sha256_hex(s))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_SHA256"});
+                };
+                let Some(profile_b64) = request["profileBytes"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= MAX_WATCH_PROFILE_B64)
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_PROFILE"});
+                };
+                let Some(mut decoded) = crate::b64::decode(profile_b64) else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_PROFILE"});
+                };
+                if decoded.is_empty() || decoded.len() > MAX_WATCH_PROFILE_BYTES {
+                    decoded.fill(0);
+                    return json!({"status":"REJECTED","errorCode":"INVALID_SIZE"});
+                }
+                let token_uuid = generate_uuid_v4();
+                let staged_result = self.app_install_staging.stage_profile_bytes(
+                    &self.state_dir,
+                    &decoded,
+                    sha256,
+                    token_uuid,
+                );
+                decoded.fill(0);
+                let staged = match staged_result {
+                    Ok(staged) => staged,
+                    Err(StagingError::Rejected(code, detail)) => {
+                        return json!({"status":"REJECTED","errorCode":code,"detail":detail});
+                    }
+                    Err(StagingError::Unavailable(detail)) => {
+                        return json!({"status":"UNAVAILABLE","detail":detail});
+                    }
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:INSTALL_WATCH_PROFILE_FILE:{}:{}",
+                    staged.token, staged.sha256
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    remove_staged_file(&staged.final_path);
+                    result
+                }
+            }
+            Some("removeWatchProfile") => {
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    let Some(pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if self.child.is_none()
+                        || !state.ready
+                        || !state.verified
+                        || request["pairId"].as_str() != Some(pair)
+                        || request["epoch"].as_str() != Some(epoch)
+                    {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    epoch.to_owned()
+                };
+                let Some(profile_uuid) = request["profileUuid"]
+                    .as_str()
+                    .filter(|u| valid_profile_uuid(u))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_PROFILE_UUID"});
+                };
+                let request_id = generate_uuid_v4();
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:REMOVE_WATCH_PROFILE:{profile_uuid}"
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
             Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
                 let request_id = generate_uuid_v4();
                 let adding = request["method"] == "addNativeFace";
@@ -1730,6 +2250,7 @@ impl LinuxBackend {
                     }
                 }
                 secure_remove_app_prefs_mirror(&self.state_dir.join("app-prefs-mirror"));
+                self.app_install_staging.clear_all(&self.state_dir);
                 let storage_path = self.state_dir.join("storage/usage.json");
                 if let Ok(meta) = std::fs::symlink_metadata(&storage_path)
                     && meta.is_file()
@@ -1753,6 +2274,8 @@ impl LinuxBackend {
                 state.clear_watch_apps();
                 state.clear_watch_storage();
                 state.clear_watch_app_prefs();
+                state.clear_watch_app_install();
+                state.clear_watch_profiles();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
                 state.pending_initial_about_epoch = None;
@@ -2650,6 +3173,7 @@ impl Drop for LinuxBackend {
         if let Some(mut child) = self.child.take() {
             let _ = crate::worker::finish_child(&mut child, Duration::from_secs(2));
         }
+        self.app_install_staging.clear_all(&self.state_dir);
     }
 }
 

@@ -836,6 +836,43 @@ public final class OperationalWatchService extends Service implements Operationa
                         } catch (IllegalArgumentException invalid) {
                             log("OPERATIONAL Watch storage IPC rejected; values logged=false.");
                         }
+                    } else if (line.startsWith(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
+                                throw new IllegalArgumentException("Watch app install outside ready epoch");
+                            }
+                            WatchAppInstallCodec.InstallSnapshot snapshot = WatchAppInstallCodec.decodeInstallJson(
+                                    line.substring(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX.length()));
+                            if (!snapshot.pair().toString().equals(pairing)
+                                    || !snapshot.epoch().equals(transportEpoch)) {
+                                throw new IllegalArgumentException("Foreign Watch app install snapshot");
+                            }
+                            BridgeIpcDispatcher.getInstance().observeWatchAppInstall(snapshot);
+                            log("OPERATIONAL Watch app install: rev=" + snapshot.revision()
+                                    + " state=" + snapshot.state()
+                                    + " udidStatus=" + snapshot.profileUdidStatus()
+                                    + "; names/bundleId logged=false.");
+                        } catch (IllegalArgumentException invalid) {
+                            log("OPERATIONAL Watch app install IPC rejected; values logged=false.");
+                        }
+                    } else if (line.startsWith(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
+                                throw new IllegalArgumentException("Watch profiles outside ready epoch");
+                            }
+                            WatchAppInstallCodec.ProfilesSnapshot snapshot = WatchAppInstallCodec.decodeProfilesJson(
+                                    line.substring(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX.length()));
+                            if (!snapshot.pair().toString().equals(pairing)
+                                    || !snapshot.epoch().equals(transportEpoch)) {
+                                throw new IllegalArgumentException("Foreign Watch profiles snapshot");
+                            }
+                            BridgeIpcDispatcher.getInstance().observeWatchProfiles(snapshot);
+                            log("OPERATIONAL Watch profiles: rev=" + snapshot.revision()
+                                    + " count=" + snapshot.profiles().size()
+                                    + "; names/UUIDs logged=false.");
+                        } catch (IllegalArgumentException invalid) {
+                            log("OPERATIONAL Watch profiles IPC rejected; values logged=false.");
+                        }
                     } else if (line.startsWith(WatchAppPreferencesCodec.BRIDGE_PREFIX)) {
                         try {
                             if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {

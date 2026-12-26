@@ -4081,4 +4081,198 @@ class AppLocalizationsKo extends AppLocalizations {
   @override
   String get generalQuickSwitchFooter =>
       'Apple Watch Ultra에서 동작 버튼을 길게 눌러 활성화된 동작 간에 전환합니다.';
+
+  @override
+  String get watchAppInstallerFeature => '앱 설치 및 프로파일';
+
+  @override
+  String get watchAppInstallerTitle => 'Watch 앱 설치 (.ipa)';
+
+  @override
+  String get watchAppInstallerSectionHeader => '설치 및 프로파일';
+
+  @override
+  String get watchAppInstallerPickButton => '.ipa 패키지 선택';
+
+  @override
+  String get watchAppInstallerPickFooter =>
+      'Apple Watch에 설치할 서명된 WatchKit .ipa 또는 .zip 아카이브(최대 128 MiB)를 선택하세요.';
+
+  @override
+  String get watchAppInstallerConnectRequired =>
+      '서명된 WatchKit 앱을 설치하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchAppInstallerCancelButton => '설치 취소';
+
+  @override
+  String get watchAppInstallerStagePreparing => '패키지 준비 중…';
+
+  @override
+  String get watchAppInstallerStageUploading => '패키지 업로드 중…';
+
+  @override
+  String get watchAppInstallerStageFinalizing => '패키지 검증 중…';
+
+  @override
+  String get watchAppInstallerStageQueued => 'Apple Watch 대기열에 추가됨…';
+
+  @override
+  String get watchAppInstallerStageOpeningChannel => 'AppConduit 채널 여는 중…';
+
+  @override
+  String get watchAppInstallerStagePlaceholder => '앱 자리표시자 설치 중…';
+
+  @override
+  String get watchAppInstallerStageTransferring => 'Apple Watch로 앱 전송 중…';
+
+  @override
+  String get watchAppInstallerStageInstalling => 'Apple Watch에 설치 중…';
+
+  @override
+  String get watchAppInstallerStageCancelling => '설치 취소 중…';
+
+  @override
+  String get watchAppInstallerStageCompleted => 'Apple Watch에 설치되었습니다.';
+
+  @override
+  String get watchAppInstallerStageCancelled => '설치가 취소되었습니다.';
+
+  @override
+  String get watchAppInstallerStageFailed => '설치에 실패했습니다.';
+
+  @override
+  String get watchAppInstallerSummaryHeader => '패키지 요약';
+
+  @override
+  String get watchAppInstallerBundleIdLabel => '번들 ID';
+
+  @override
+  String get watchAppInstallerVersionLabel => '버전';
+
+  @override
+  String get watchAppInstallerUdidStatusLabel => '프로비저닝 프로파일';
+
+  @override
+  String get watchAppInstallerUdidMatched => 'Watch UDID 일치';
+
+  @override
+  String get watchAppInstallerUdidMismatch => 'Watch UDID 불일치';
+
+  @override
+  String get watchAppInstallerUdidEnterprise => '엔터프라이즈 프로파일';
+
+  @override
+  String get watchAppInstallerUdidUnchecked => 'UDID 미확인';
+
+  @override
+  String get watchAppInstallerUdidNone => '포함된 프로파일 없음';
+
+  @override
+  String watchAppInstallerErrorCode(String code) {
+    return '오류 코드: $code';
+  }
+
+  @override
+  String watchAppInstallerMisErrorCode(String code) {
+    return 'MIS 오류: $code';
+  }
+
+  @override
+  String get watchAppInstallerPackageTooLarge =>
+      'Watch 앱 패키지가 128 MiB 제한을 초과합니다.';
+
+  @override
+  String get watchAppInstallerPackageInvalid => '선택한 Watch 앱 패키지를 읽을 수 없습니다.';
+
+  @override
+  String get watchProfilesTitle => '프로비저닝 프로파일';
+
+  @override
+  String get watchProfilesInstallButton => '.mobileprovision 설치';
+
+  @override
+  String get watchProfilesInstallFooter =>
+      'Apple Watch 프로비저닝 프로파일(.mobileprovision, 최대 128 KiB)을 설치하거나 제거합니다.';
+
+  @override
+  String get watchProfilesConnectRequired =>
+      '프로비저닝 프로파일을 보거나 관리하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchProfilesOfflineBanner =>
+      '마지막으로 불러온 프로파일을 표시하고 있습니다. 설치하거나 제거하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchProfilesEmpty => 'Apple Watch에 설치된 프로비저닝 프로파일이 없습니다.';
+
+  @override
+  String get watchProfilesCountLabel => '설치된 프로파일';
+
+  @override
+  String get watchProfilesTeamLabel => '팀';
+
+  @override
+  String get watchProfilesAppIdLabel => '앱 ID';
+
+  @override
+  String get watchProfilesUuidLabel => 'UUID';
+
+  @override
+  String get watchProfilesExpiresLabel => '만료';
+
+  @override
+  String get watchProfilesExpiredBadge => '만료됨';
+
+  @override
+  String get watchProfilesEnterpriseBadge => '엔터프라이즈';
+
+  @override
+  String get watchProfilesRemoveButton => '제거';
+
+  @override
+  String get watchProfilesRemoveTitle => '프로비저닝 프로파일을 제거할까요?';
+
+  @override
+  String watchProfilesRemoveMessage(String name) {
+    return 'Apple Watch에서 \"$name\"을(를) 제거할까요? 이 프로파일에 의존하는 서명된 앱이 더 이상 실행되지 않을 수 있습니다.';
+  }
+
+  @override
+  String get watchProfilesStatusQueued => 'Apple Watch로 요청 전송 중…';
+
+  @override
+  String get watchProfilesStatusConfirmed => 'Apple Watch에서 업데이트되었습니다.';
+
+  @override
+  String get watchProfilesStatusRejected => 'Apple Watch에서 요청을 거부했습니다.';
+
+  @override
+  String get watchProfilesStatusFailed => 'Apple Watch에서 프로파일 작업을 완료하지 못했습니다.';
+
+  @override
+  String get watchProfilesStatusUnavailable =>
+      '프로비저닝 프로파일을 관리하려면 Apple Watch를 연결하세요.';
+
+  @override
+  String get watchProfilesFileTooLarge => '프로비저닝 프로파일이 128 KiB 제한을 초과합니다.';
+
+  @override
+  String watchProfilesErrorDetail(String action, String code) {
+    return '최근 오류($action): $code';
+  }
+
+  @override
+  String get watchProfilesActionFetch => '가져오기';
+
+  @override
+  String get watchProfilesActionInstall => '설치';
+
+  @override
+  String get watchProfilesActionRemove => '제거';
+
+  @override
+  String watchProfilesErrorCodeWithMis(String code, String misCode) {
+    return '$code (MIS 오류 $misCode)';
+  }
 }
