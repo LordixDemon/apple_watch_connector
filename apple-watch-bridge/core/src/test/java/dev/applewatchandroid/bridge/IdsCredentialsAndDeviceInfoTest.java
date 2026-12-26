@@ -350,6 +350,103 @@ public final class IdsCredentialsAndDeviceInfoTest {
             assertThrows(IllegalStateException.class, () -> negPhone.nextRetryRequest(0L));
         }
 
+    @Test
+        public void observedPeerIdentifierRequiresExplicitOptInAndRejectsZeroOrReflectedUuid() {
+            byte[] reqDefault = null;
+            byte[] replyDefault = null;
+            byte[] reqLegacy = null;
+            byte[] replyLegacy = null;
+            byte[] badZero = null;
+            byte[] badReflected = null;
+            byte[] lowercaseReply = null;
+            byte[] peerKeyA = null;
+            try (IdsDeviceInfoExchange defaultPhone = new IdsDeviceInfoExchange(phoneKeys, PHONE, null, false);
+                 IdsDeviceInfoExchange watch = new IdsDeviceInfoExchange(watchKeys, WATCH, PHONE, false)) {
+                reqDefault = defaultPhone.begin();
+                replyDefault = watch.accept(reqDefault);
+                // Default 4-arg constructor with expectedPeerIdentifier == null stays strictly fail-closed (S4).
+                defaultPhone.accept(replyDefault);
+                assertFalse(defaultPhone.hasVerifiedPeerIdentity());
+                assertThrows(IllegalStateException.class, defaultPhone::verifiedPeerIdentifier);
+                assertThrows(IllegalStateException.class, defaultPhone::peerClassAPublicKey);
+
+                // Even without opt-in, zero UUID and reflected localIdentifier are unconditionally rejected.
+                Map<?, ?> decodedDefault = (Map<?, ?>) AppleBinaryPropertyList.decode(replyDefault);
+                Map<String, Object> zeroMap = new LinkedHashMap<>();
+                decodedDefault.forEach((k, v) -> zeroMap.put((String) k, v));
+                zeroMap.put("identifier", "00000000-0000-0000-0000-000000000000");
+                badZero = AppleBinaryPropertyList.encode(zeroMap);
+                byte[] zeroBytes = badZero;
+                assertThrows(IllegalArgumentException.class, () -> defaultPhone.accept(zeroBytes));
+
+                Map<String, Object> reflectedMap = new LinkedHashMap<>();
+                decodedDefault.forEach((k, v) -> reflectedMap.put((String) k, v));
+                reflectedMap.put("identifier", PHONE);
+                badReflected = AppleBinaryPropertyList.encode(reflectedMap);
+                byte[] reflectedBytes = badReflected;
+                assertThrows(IllegalArgumentException.class, () -> defaultPhone.accept(reflectedBytes));
+            } finally {
+                if (reqDefault != null) java.util.Arrays.fill(reqDefault, (byte) 0);
+                if (replyDefault != null) java.util.Arrays.fill(replyDefault, (byte) 0);
+                if (badZero != null) java.util.Arrays.fill(badZero, (byte) 0);
+                if (badReflected != null) java.util.Arrays.fill(badReflected, (byte) 0);
+            }
+
+            IdsDeviceInfoExchange legacyPhone = new IdsDeviceInfoExchange(phoneKeys, PHONE, null, false, true);
+            try (IdsDeviceInfoExchange watch = new IdsDeviceInfoExchange(watchKeys, WATCH, PHONE, false)) {
+                assertFalse(legacyPhone.hasVerifiedPeerIdentity());
+                reqLegacy = legacyPhone.begin();
+                replyLegacy = watch.accept(reqLegacy);
+
+                Map<?, ?> decoded = (Map<?, ?>) AppleBinaryPropertyList.decode(replyLegacy);
+                Map<String, Object> zeroMap = new LinkedHashMap<>();
+                decoded.forEach((k, v) -> zeroMap.put((String) k, v));
+                zeroMap.put("identifier", "00000000-0000-0000-0000-000000000000");
+                badZero = AppleBinaryPropertyList.encode(zeroMap);
+                byte[] zeroBytes = badZero;
+                assertThrows(IllegalArgumentException.class, () -> legacyPhone.accept(zeroBytes));
+                assertFalse(legacyPhone.hasVerifiedPeerIdentity());
+
+                Map<String, Object> reflectedMap = new LinkedHashMap<>();
+                decoded.forEach((k, v) -> reflectedMap.put((String) k, v));
+                reflectedMap.put("identifier", PHONE.toLowerCase(java.util.Locale.ROOT));
+                badReflected = AppleBinaryPropertyList.encode(reflectedMap);
+                byte[] reflectedBytes = badReflected;
+                assertThrows(IllegalArgumentException.class, () -> legacyPhone.accept(reflectedBytes));
+                assertFalse(legacyPhone.hasVerifiedPeerIdentity());
+
+                // Lowercase valid peer UUID is accepted and canonicalized to uppercase.
+                Map<String, Object> lowerMap = new LinkedHashMap<>();
+                decoded.forEach((k, v) -> lowerMap.put((String) k, v));
+                lowerMap.put("identifier", WATCH.toLowerCase(java.util.Locale.ROOT));
+                lowercaseReply = AppleBinaryPropertyList.encode(lowerMap);
+                legacyPhone.accept(lowercaseReply);
+
+                assertTrue(legacyPhone.hasVerifiedPeerIdentity());
+                assertEquals(WATCH.toUpperCase(java.util.Locale.ROOT), legacyPhone.verifiedPeerIdentifier());
+                Map<String, byte[]> expectedWatchKeys = IdsMessageProtectionIdentity.parsePublicBundle(watchKeys);
+                try {
+                    peerKeyA = legacyPhone.peerClassAPublicKey();
+                    assertArrayEquals(expectedWatchKeys.get("A"), peerKeyA);
+                } finally {
+                    IdsMessageProtectionIdentity.wipeValues(expectedWatchKeys);
+                }
+
+                legacyPhone.close();
+                assertFalse(legacyPhone.hasVerifiedPeerIdentity());
+                assertThrows(IllegalStateException.class, legacyPhone::verifiedPeerIdentifier);
+                assertThrows(IllegalStateException.class, legacyPhone::peerClassAPublicKey);
+            } finally {
+                legacyPhone.close();
+                if (reqLegacy != null) java.util.Arrays.fill(reqLegacy, (byte) 0);
+                if (replyLegacy != null) java.util.Arrays.fill(replyLegacy, (byte) 0);
+                if (badZero != null) java.util.Arrays.fill(badZero, (byte) 0);
+                if (badReflected != null) java.util.Arrays.fill(badReflected, (byte) 0);
+                if (lowercaseReply != null) java.util.Arrays.fill(lowercaseReply, (byte) 0);
+                if (peerKeyA != null) java.util.Arrays.fill(peerKeyA, (byte) 0);
+            }
+        }
+
     // --- IdsRemoteAccountExchangeTest ---
 
     private static final String REQUEST = "00112233-4455-6677-8899-aabbccddeeff";

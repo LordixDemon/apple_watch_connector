@@ -216,7 +216,10 @@ final class OperationalHealthController implements AutoCloseable {
      * 3-second incremental polling + instant speculative push forwarding) for up to 3 minutes.
      */
     boolean startLiveHeartRate() {
-        if (host.stopping() || !host.connected() || host.input() == null || host.epoch() == null) {
+        HealthRegistryObservationCodec.Observation obs = healthRegistryObservation;
+        if (host.stopping() || !host.connected() || host.input() == null || host.epoch() == null
+                || !host.epoch().equals(healthPeerEpoch) || obs == null
+                || !host.epoch().equals(obs.epoch())) {
             return false;
         }
         historyEpoch = null;
@@ -436,12 +439,17 @@ final class OperationalHealthController implements AutoCloseable {
         }
     }
 
-    private record HealthContext(UUID pair, UUID local, UUID peer, String peerBuild) { }
+    record HealthContext(UUID pair, UUID local, UUID peer, String peerBuild) { }
 
-    private HealthContext healthContext(PairingSessionRecord record) {
+    HealthContext healthContext(PairingSessionRecord record) {
         OperationalSessionPolicy.requireMatchingActivatedPair(record, host.pairing());
-        return new HealthContext(UUID.fromString(host.pairing()), UUID.fromString(record.localIdsDeviceUuid()),
-                UUID.fromString(record.peerIdsDeviceId()), record.peerBuildVersion());
+        String localIds = record.localIdsDeviceUuid();
+        String peerIds = record.peerIdsDeviceId();
+        if (localIds == null || localIds.isBlank() || peerIds == null || peerIds.isBlank()) {
+            throw new IllegalStateException("Health endpoint IDS identity unavailable");
+        }
+        return new HealthContext(UUID.fromString(host.pairing()), UUID.fromString(localIds),
+                UUID.fromString(peerIds), record.peerBuildVersion());
     }
 
     private HealthContext healthContext() throws Exception {
@@ -659,8 +667,13 @@ final class OperationalHealthController implements AutoCloseable {
         PairingSessionRecord record = host.identities().readRecord();
         try {
             OperationalSessionPolicy.requireMatchingActivatedPair(record, host.pairing());
+            String localIds = record.localIdsDeviceUuid();
+            String peerIds = record.peerIdsDeviceId();
+            if (localIds == null || localIds.isBlank() || peerIds == null || peerIds.isBlank()) {
+                return null;
+            }
             return healthPeerStore().read(UUID.fromString(host.pairing()),
-                    UUID.fromString(record.localIdsDeviceUuid()), UUID.fromString(record.peerIdsDeviceId()));
+                    UUID.fromString(localIds), UUID.fromString(peerIds));
         } finally { record.destroy(); }
     }
 
@@ -676,8 +689,13 @@ final class OperationalHealthController implements AutoCloseable {
                 PairingSessionRecord record = host.identities().readRecord();
                 try {
                     OperationalSessionPolicy.requireMatchingActivatedPair(record, host.pairing());
+                    String localIds = record.localIdsDeviceUuid();
+                    String peerIds = record.peerIdsDeviceId();
+                    if (localIds == null || localIds.isBlank() || peerIds == null || peerIds.isBlank()) {
+                        throw new IllegalStateException("Health endpoint IDS identity unavailable");
+                    }
                     healthPeerStore().store(identity, UUID.fromString(host.pairing()), host.epoch(),
-                            UUID.fromString(record.localIdsDeviceUuid()), UUID.fromString(record.peerIdsDeviceId()));
+                            UUID.fromString(localIds), UUID.fromString(peerIds));
                     healthPeerEpoch = identity.epoch;
                 } finally { record.destroy(); }
             }

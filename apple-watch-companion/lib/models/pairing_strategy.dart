@@ -29,7 +29,7 @@ final class PairingStrategyInfo {
       id: 3,
       slug: 'direct_ipsec_legacy',
       maturity: 'experimental',
-      watchOs: 'watchOS 6-10',
+      watchOs: 'watchOS 6-11',
     ),
     PairingStrategyInfo(
       id: 2,

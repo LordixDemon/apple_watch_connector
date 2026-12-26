@@ -500,7 +500,7 @@ public final class WatchDiscoveryTest {
 
     @Test
         public void encodeV2EmitsAsciiHyphenWatchOsRangesForLegacyStrategies() {
-            assertEquals("watchOS 6-10", PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange());
+            assertEquals("watchOS 6-11", PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange());
             assertEquals("watchOS 1-3", PairingStrategyId.SIMULTANEOUS_S1.watchOsRange());
             assertEquals("watchOS 3-5", PairingStrategyId.SEQUENTIAL_S2.watchOsRange());
 
@@ -509,9 +509,9 @@ public final class WatchDiscoveryTest {
                     PairingStrategyId.DIRECT_IPSEC_S3.watchOsRange(), -55,
                     PairingStrategyId.DIRECT_IPSEC_S3, true, Set.of(AuthStyle.PIN, AuthStyle.OOB_KEY));
             String encodedS3 = DiscoveryEventCodec.encodeV2(s3);
-            assertTrue(encodedS3, encodedS3.contains("\"watchOs\":\"watchOS 6-10\""));
+            assertTrue(encodedS3, encodedS3.contains("\"watchOs\":\"watchOS 6-11\""));
             assertFalse(encodedS3, encodedS3.contains("\u2013"));
-            assertEquals("watchOS 6-10", DiscoveryEventCodec.decodeV2(encodedS3).watchOs());
+            assertEquals("watchOS 6-11", DiscoveryEventCodec.decodeV2(encodedS3).watchOs());
 
             DiscoveredWatch s1 = new DiscoveredWatch(
                     UUID.randomUUID().toString(), null, "Apple Watch (Legacy S1)",

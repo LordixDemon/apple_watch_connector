@@ -738,4 +738,40 @@ public final class NativeHealthPolicyAndDefaultsTest {
         map.put("unknown", true);
         assertThrows(IllegalArgumentException.class, () -> HealthRegistryObservationCodec.decode(AppleBinaryPropertyList.encode(map)));
     }
+
+    @Test
+    public void extractUnboundValidatesFullSnapshotUpfrontAndBindsIdenticallyToFromSnapshot() {
+        byte[] pairingBytes = new byte[16];
+        java.nio.ByteBuffer.wrap(pairingBytes)
+                .putLong(REGISTRY.getMostSignificantBits())
+                .putLong(REGISTRY.getLeastSignificantBits());
+        NanoRegistryPropertyCodec.PropertiesChanged full = new NanoRegistryPropertyCodec.PropertiesChanged(
+                true,
+                List.of(
+                        property("productType", NanoRegistryPropertyCodec.PropertyValue.string("Watch6,18")),
+                        property("systemBuildVersion", NanoRegistryPropertyCodec.PropertyValue.string("22U95")),
+                        property("pairingID", NanoRegistryPropertyCodec.PropertyValue.uuid(pairingBytes))),
+                null);
+        NanoRegistryPropertyCodec.PropertiesChanged partial = new NanoRegistryPropertyCodec.PropertiesChanged(
+                false,
+                List.of(property("productType", NanoRegistryPropertyCodec.PropertyValue.string("Watch6,18"))),
+                null);
+        try {
+            HealthRegistryObservationCodec.UnboundObservation unbound =
+                    HealthRegistryObservationCodec.extractUnbound(full);
+            assertEquals("Watch6,18", unbound.product());
+            assertEquals("22U95", unbound.build());
+            assertEquals(REGISTRY, unbound.nativePairing());
+            assertEquals(
+                    HealthRegistryObservationCodec.fromSnapshot(REG_PAIR, REG_EPOCH, REG_LOCAL, REG_PEER, full),
+                    unbound.bind(REG_PAIR, REG_EPOCH, REG_LOCAL, REG_PEER));
+            assertThrows(IllegalArgumentException.class, () -> HealthRegistryObservationCodec.extractUnbound(null));
+            assertThrows(IllegalArgumentException.class, () -> HealthRegistryObservationCodec.extractUnbound(partial));
+            assertThrows(IllegalArgumentException.class, () -> unbound.bind(REG_PAIR, REG_EPOCH, REG_LOCAL, REG_LOCAL));
+        } finally {
+            full.destroy();
+            partial.destroy();
+            BridgeTestBytes.wipe(pairingBytes);
+        }
+    }
 }

@@ -785,10 +785,14 @@ final class ModernIdsAppServiceBridge {
     void publishHealthPeerIdentity() {
         if (runner.healthPeerIdentityPublished || session.operationalPairingId == null || !runner.operationalSnapshotPublished
                 || runner.clockFaceObservationEpoch == null || runner.idsDeviceInfoExchange == null
-                || !runner.idsDeviceInfoExchange.hasVerifiedPeerIdentity()) return;
+                || !runner.idsDeviceInfoExchange.hasVerifiedPeerIdentity()
+                || session.activePairingSessionRecord == null) return;
+        String localIdsId = session.activePairingSessionRecord.localIdsDeviceUuid();
+        String peerIdsId = session.activePairingSessionRecord.peerIdsDeviceId();
+        if (localIdsId == null || localIdsId.isBlank() || peerIdsId == null || peerIdsId.isBlank()) return;
         byte[] key = runner.idsDeviceInfoExchange.peerClassAPublicKey(), frame = null;
         try (var identity = new HealthPeerIdentityCodec.Identity(UUID.fromString(session.operationalPairingId),
-                runner.clockFaceObservationEpoch, UUID.fromString(session.activePairingSessionRecord.localIdsDeviceUuid()),
+                runner.clockFaceObservationEpoch, UUID.fromString(localIdsId),
                 UUID.fromString(runner.idsDeviceInfoExchange.verifiedPeerIdentifier()), key)) {
             frame = HealthPeerIdentityCodec.encode(identity);
             System.out.println(HealthPeerIdentityCodec.PREFIX + BridgeBase64.encodeToString(frame,BridgeBase64.NO_WRAP));
@@ -1032,27 +1036,73 @@ final class ModernIdsAppServiceBridge {
         try {
             snapshot=NanoRegistryPropertyCodec.decodePropertiesChanged(payload);
             publishWatchDeviceProperties(snapshot);
+            HealthRegistryObservationCodec.UnboundObservation unbound =
+                    HealthRegistryObservationCodec.extractUnbound(snapshot);
             // A health observation needs both endpoint UUIDs. Legacy S3 pairs
-            // may carry no peer IDS identifier on the record (it lives in the
-            // strategy extension or the IDS device-info exchange); calling
-            // UUID.fromString(null) throws an NPE that aborts the entire paired
-            // reconnect. Skip this optional observation instead of crashing.
+            // omit 0xBDDF at pairing time and learn the peer IDS UUID from
+            // authenticated command 12; defer the validated full snapshot until
+            // peerIdsDeviceId is persisted.
             String localIdsId = session.activePairingSessionRecord.localIdsDeviceUuid();
             String peerIdsId = session.activePairingSessionRecord.peerIdsDeviceId();
-            if (localIdsId == null || localIdsId.isBlank()
-                    || peerIdsId == null || peerIdsId.isBlank()) {
+            if (localIdsId == null || localIdsId.isBlank()) {
                 log("HEALTH registry observation unavailable: endpoint IDS identity unknown; values logged=false.");
                 return;
             }
-            var observation=HealthRegistryObservationCodec.fromSnapshot(UUID.fromString(session.operationalPairingId),
-                    runner.clockFaceObservationEpoch,UUID.fromString(localIdsId),
-                    UUID.fromString(peerIdsId),snapshot);
+            if (peerIdsId == null || peerIdsId.isBlank()) {
+                if (session.activePairingSessionRecord.isLegacyStrategy()) {
+                    runner.pendingHealthRegistryObservation = unbound;
+                    runner.pendingHealthRegistryEpoch = runner.clockFaceObservationEpoch;
+                    log("HEALTH registry observation deferred: waiting for Legacy S3 peer IDS identity; values logged=false.");
+                } else {
+                    log("HEALTH registry observation unavailable: endpoint IDS identity unknown; values logged=false.");
+                }
+                return;
+            }
+            runner.clearPendingHealthRegistryObservation();
+            var observation = unbound.bind(UUID.fromString(session.operationalPairingId),
+                    runner.clockFaceObservationEpoch, UUID.fromString(localIdsId),
+                    UUID.fromString(peerIdsId));
             frame=HealthRegistryObservationCodec.encode(observation);
             System.out.println(HealthRegistryObservationCodec.PREFIX+BridgeBase64.encodeToString(frame,BridgeBase64.NO_WRAP));System.out.flush();
         } catch(IllegalArgumentException invalid) {
             log("HEALTH registry observation unavailable: "+(snapshot==null?"snapshot malformed":HealthRegistryObservationCodec.describe(snapshot))
                     +"; values logged=false.");
         } finally { if(snapshot!=null)snapshot.destroy();HalTransportSession.wipe(payload);HalTransportSession.wipe(frame); }
+    }
+
+    void publishPendingHealthRegistryObservation() {
+        HealthRegistryObservationCodec.UnboundObservation pending = runner.pendingHealthRegistryObservation;
+        if (pending == null) return;
+        if (runner.clockFaceObservationEpoch == null
+                || !runner.clockFaceObservationEpoch.equals(runner.pendingHealthRegistryEpoch)) {
+            runner.clearPendingHealthRegistryObservation();
+            return;
+        }
+        if (session.operationalPairingId == null || !runner.operationalSnapshotPublished
+                || session.activePairingSessionRecord == null) {
+            return;
+        }
+        String localIdsId = session.activePairingSessionRecord.localIdsDeviceUuid();
+        String peerIdsId = session.activePairingSessionRecord.peerIdsDeviceId();
+        if (localIdsId == null || localIdsId.isBlank() || peerIdsId == null || peerIdsId.isBlank()) {
+            return;
+        }
+        runner.clearPendingHealthRegistryObservation();
+        byte[] frame = null;
+        try {
+            var observation = pending.bind(UUID.fromString(session.operationalPairingId),
+                    runner.clockFaceObservationEpoch, UUID.fromString(localIdsId),
+                    UUID.fromString(peerIdsId));
+            frame = HealthRegistryObservationCodec.encode(observation);
+            System.out.println(HealthRegistryObservationCodec.PREFIX
+                    + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
+            System.out.flush();
+            log("HEALTH registry observation replayed after Legacy S3 peer IDS identity; values logged=false.");
+        } catch (IllegalArgumentException invalid) {
+            log("HEALTH registry observation unavailable: deferred snapshot rejected; values logged=false.");
+        } finally {
+            HalTransportSession.wipe(frame);
+        }
     }
 
     private void publishWatchDeviceProperties(NanoRegistryPropertyCodec.PropertiesChanged snapshot) {

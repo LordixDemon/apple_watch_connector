@@ -3488,7 +3488,7 @@ abstract class AppLocalizations {
   /// Opt-in toggle to include experimental pairing strategies for legacy Apple Watch models.
   ///
   /// In en, this message translates to:
-  /// **'Include Legacy Watches (watchOS 1–9)'**
+  /// **'Include Legacy Watches (watchOS 1–11)'**
   String get includeLegacyWatches;
 
   /// Subtitle explaining the experimental legacy Apple Watch pairing strategies toggle.

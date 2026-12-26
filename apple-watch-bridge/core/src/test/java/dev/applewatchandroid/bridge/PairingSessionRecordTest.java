@@ -55,6 +55,143 @@ public final class PairingSessionRecordTest {
         }
 
     @Test
+        public void withLegacyObservedPeerIdsDeviceIdPopulatesCanonicalLowercasePreservesFieldsAndEnforcesGuards() {
+            Fixture fixture = Fixture.create();
+            List<PairingSessionRecord> records = new ArrayList<>();
+            byte[] bond = null;
+            byte[] spsMetadata = null;
+            byte[] remoteClassA = null;
+            byte[] strategyExt = new byte[]{0x01, 0x02, 0x03, 0x04};
+            byte[] serialized = null;
+            AppleNetworkRelayPairingMaterial peerMat = null;
+            AppleNetworkRelayInnerAddresses addresses = null;
+            try (var sps = IdsSpsCompanionInfo.fromMessage(java.util.Map.of("command", 5L,
+                    "sps-device-udid", IdsCredentialsAndDeviceInfoTest.UDID, "sps-phone-numbers", List.of()))) {
+                spsMetadata = sps.serialize();
+                bond = fixture.bondRecord();
+                peerMat = AppleNetworkRelayPairingMaterial.generate(fixture.random);
+                remoteClassA = peerMat.classDPublicKeysPayload();
+                addresses = AppleNetworkRelayInnerAddresses.generate(fixture.random);
+                String localIds = "20314253-6475-8697-a8b9-cadbecfd0e1f";
+                String peerIdsUpper = "11111111-2222-4333-8444-555555555555".toUpperCase(java.util.Locale.ROOT);
+                String peerIdsLower = "11111111-2222-4333-8444-555555555555";
+
+                PairingSessionRecord bonded = PairingSessionRecord.createLegacyBonded(
+                        fixture.generation,
+                        PairingStrategyId.DIRECT_IPSEC_S3,
+                        IdsLinkKind.DIRECT_IPSEC_OOBK,
+                        bond,
+                        true,
+                        0,
+                        new byte[8],
+                        "Apple Watch",
+                        "22U95",
+                        "Watch6,18",
+                        "00112233-4455-6677-8899-aabbccddeeff",
+                        "10213243-5465-7687-98a9-bacbdcedfe0f",
+                        localIds,
+                        strategyExt);
+                records.add(bonded);
+                assertNull(bonded.peerIdsDeviceId());
+                // Pre-IDS_CONTROL_READY states are rejected with IllegalStateException.
+                assertThrows(IllegalStateException.class, () -> bonded.withLegacyObservedPeerIdsDeviceId(peerIdsUpper));
+
+                byte[] localSnap = fixture.localMaterial.privateSnapshot();
+                byte[] remoteId = peerMat.identityPayload();
+                byte[] remoteD = peerMat.classDPublicKeysPayload();
+                byte[] remoteC = peerMat.classCPublicKeysPayload();
+                PairingSessionRecord classC;
+                try {
+                    classC = bonded.withLegacyS3ClassCEstablished(
+                            localSnap, remoteId, remoteD, remoteC, remoteClassA,
+                            addresses, "Apple Watch", "22U95", null);
+                } finally {
+                    BridgeTestBytes.wipe(localSnap);
+                    BridgeTestBytes.wipe(remoteId);
+                    BridgeTestBytes.wipe(remoteD);
+                    BridgeTestBytes.wipe(remoteC);
+                }
+                records.add(classC);
+                assertThrows(IllegalStateException.class, () -> classC.withLegacyObservedPeerIdsDeviceId(peerIdsUpper));
+
+                PairingSessionRecord activated = classC.withLegacyProgress(
+                        PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                        IdsLinkKind.DIRECT_IPSEC_OOBK,
+                        "Watch6,18",
+                        "22U95",
+                        null,
+                        strategyExt);
+                records.add(activated);
+                PairingSessionRecord withSps = activated.withPeerSpsMetadata(spsMetadata);
+                records.add(withSps);
+                PairingSessionRecord withDevInfo = withSps.markIdsDeviceInfoExchanged();
+                records.add(withDevInfo);
+                assertNull(withDevInfo.peerIdsDeviceId());
+                assertTrue(withDevInfo.hasObservedSetupEvidence());
+                assertTrue(withDevInfo.hasExchangedIdsDeviceInfo());
+
+                // Invalid, zero, malformed, non-canonical, and reflected UUIDs are rejected with IllegalArgumentException.
+                assertThrows(IllegalArgumentException.class, () -> withDevInfo.withLegacyObservedPeerIdsDeviceId(null));
+                assertThrows(IllegalArgumentException.class, () -> withDevInfo.withLegacyObservedPeerIdsDeviceId(""));
+                assertThrows(IllegalArgumentException.class, () -> withDevInfo.withLegacyObservedPeerIdsDeviceId("not-a-uuid"));
+                assertThrows(IllegalArgumentException.class, () -> withDevInfo.withLegacyObservedPeerIdsDeviceId("1-2-3-4-5"));
+                assertThrows(IllegalArgumentException.class,
+                        () -> withDevInfo.withLegacyObservedPeerIdsDeviceId("00000000-0000-0000-0000-000000000000"));
+                assertThrows(IllegalArgumentException.class, () -> withDevInfo.withLegacyObservedPeerIdsDeviceId(localIds));
+                assertThrows(IllegalArgumentException.class,
+                        () -> withDevInfo.withLegacyObservedPeerIdsDeviceId(localIds.toUpperCase(java.util.Locale.ROOT)));
+
+                PairingSessionRecord updated = withDevInfo.withLegacyObservedPeerIdsDeviceId(peerIdsUpper);
+                records.add(updated);
+                assertEquals(peerIdsLower, updated.peerIdsDeviceId());
+                assertEquals(withDevInfo.state(), updated.state());
+                assertEquals(withDevInfo.transitionCounter() + 1, updated.transitionCounter());
+                assertArrayEquals(spsMetadata, updated.peerSpsMetadata());
+                assertArrayEquals(remoteClassA, updated.remoteClassA);
+                assertTrue(updated.hasObservedSetupEvidence());
+                assertTrue(updated.hasExchangedIdsDeviceInfo());
+                assertArrayEquals(strategyExt, updated.strategyExtension());
+
+                // Round-trips cleanly through AWP2 serialization.
+                serialized = updated.serialize();
+                PairingSessionRecord reparsed = PairingSessionRecord.parse(serialized);
+                records.add(reparsed);
+                assertEquals(peerIdsLower, reparsed.peerIdsDeviceId());
+                assertArrayEquals(spsMetadata, reparsed.peerSpsMetadata());
+                assertArrayEquals(remoteClassA, reparsed.remoteClassA);
+                assertTrue(reparsed.hasObservedSetupEvidence());
+                assertTrue(reparsed.hasExchangedIdsDeviceInfo());
+                assertArrayEquals(strategyExt, reparsed.strategyExtension());
+
+                // Already-populated idsDeviceId is rejected with IllegalStateException.
+                assertThrows(IllegalStateException.class,
+                        () -> reparsed.withLegacyObservedPeerIdsDeviceId("99999999-2222-4333-8444-555555555555"));
+
+                // Non-legacy S4 record is rejected with IllegalStateException even at IDS_CONTROL_READY.
+                PairingSessionRecord s4 = fixture.createRecord(); records.add(s4);
+                s4 = s4.withBluetoothBond(bond); records.add(s4);
+                s4 = s4.withPreludeNegotiated(NrLinkBluetoothPrelude.LocalRole.RESPONDER); records.add(s4);
+                s4 = s4.withClassDEstablished(null); records.add(s4);
+                s4 = s4.advanceTo(PairingSessionRecord.DurableState.CLASS_C_ESTABLISHED); records.add(s4);
+                s4 = s4.markIdsAuthenticationAccepted(); records.add(s4);
+                PairingSessionRecord s4Ready = s4.advanceTo(PairingSessionRecord.DurableState.IDS_CONTROL_READY);
+                records.add(s4Ready);
+                assertThrows(IllegalStateException.class,
+                        () -> s4Ready.withLegacyObservedPeerIdsDeviceId(peerIdsUpper));
+            } finally {
+                records.forEach(PairingSessionRecord::destroy);
+                if (peerMat != null) peerMat.destroy();
+                if (addresses != null) addresses.destroy();
+                fixture.destroy();
+                BridgeTestBytes.wipe(bond);
+                BridgeTestBytes.wipe(spsMetadata);
+                BridgeTestBytes.wipe(remoteClassA);
+                BridgeTestBytes.wipe(strategyExt);
+                BridgeTestBytes.wipe(serialized);
+            }
+        }
+
+    @Test
         public void spsMetadataSurvivesRecordCopiesWithoutClaimingSetupOrActivation() {
             Fixture fixture = Fixture.create();
             List<PairingSessionRecord> records = new ArrayList<>();

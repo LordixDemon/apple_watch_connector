@@ -1909,7 +1909,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Pair, reconnect, and check bridge link status';
 
   @override
-  String get includeLegacyWatches => 'Include Legacy Watches (watchOS 1–9)';
+  String get includeLegacyWatches => 'Include Legacy Watches (watchOS 1–11)';
 
   @override
   String get includeLegacyWatchesSubtitle =>

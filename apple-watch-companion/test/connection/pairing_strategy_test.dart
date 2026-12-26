@@ -83,8 +83,8 @@ void main() {
       final s3 = PairingStrategyInfo.defaults[1];
       expect(s3.slug, 'direct_ipsec_legacy');
       expect(s3.maturity, 'experimental');
-      expect(s3.watchOs, 'watchOS 6-10');
-      expect(s3.watchOsRange, 'watchOS 6-10');
+      expect(s3.watchOs, 'watchOS 6-11');
+      expect(s3.watchOsRange, 'watchOS 6-11');
       expect(s3.isExperimental, isTrue);
       expect(s3.experimental, isTrue);
       expect(s3.defaultEnabled, isFalse);
@@ -118,7 +118,7 @@ void main() {
           'id': 3,
           'slug': 'direct_ipsec_legacy',
           'maturity': 'experimental',
-          'watchOs': 'watchOS 6-10',
+          'watchOs': 'watchOS 6-11',
         });
         expect(full, PairingStrategyInfo.byId(3));
 
@@ -504,7 +504,7 @@ void main() {
         await tester.pump();
 
         expect(
-          find.text('Include Legacy Watches (watchOS 1–9)'),
+          find.text('Include Legacy Watches (watchOS 1–11)'),
           findsOneWidget,
         );
         expect(
@@ -683,19 +683,19 @@ void main() {
         }
         expect(
           lookupAppLocalizations(const Locale('en')).includeLegacyWatches,
-          'Include Legacy Watches (watchOS 1–9)',
+          'Include Legacy Watches (watchOS 1–11)',
         );
         expect(
           lookupAppLocalizations(const Locale('ru')).includeLegacyWatches,
-          'Старые часы Apple Watch (watchOS 1–9)',
+          'Старые часы Apple Watch (watchOS 1–11)',
         );
         expect(
           lookupAppLocalizations(const Locale('zh')).includeLegacyWatches,
-          '包含旧款 Apple Watch (watchOS 1–9)',
+          '包含旧款 Apple Watch (watchOS 1–11)',
         );
         expect(
           lookupAppLocalizations(const Locale('ko')).includeLegacyWatches,
-          '구형 Apple Watch 포함 (watchOS 1–9)',
+          '구형 Apple Watch 포함 (watchOS 1–11)',
         );
       },
     );

@@ -1204,6 +1204,45 @@ public final class PairingSessionRecord {
     String peerIdsDeviceId() { requireLive(); return idsDeviceId; }
     String peerBuildVersion() { requireLive(); return observedPeerBuild == null ? buildVersion : observedPeerBuild; }
     Integer observedPeerMaximum() { requireLive(); return observedPeerMaximum; }
+
+    PairingSessionRecord withLegacyObservedPeerIdsDeviceId(String authenticatedIdsIdentifier) {
+        requireLive();
+        if (!isLegacyStrategy()
+                || state.wireValue() < DurableState.IDS_CONTROL_READY.wireValue()
+                || (idsDeviceId != null && !idsDeviceId.isBlank())) {
+            throw new IllegalStateException(
+                    "Observed legacy peer IDS identifier cannot be applied in this pairing state");
+        }
+        String canonical = IdsDeviceIdentifier.canonical(authenticatedIdsIdentifier);
+        if (localIdsDeviceUuid != null && canonical.equalsIgnoreCase(localIdsDeviceUuid)) {
+            throw new IllegalArgumentException(
+                    "Observed Watch IDS identifier matches the local installation identity");
+        }
+        PairingSessionRecord next = copyWithCommitIntent(
+                state,
+                Math.addExact(transitionCounter, 1),
+                localRole,
+                addressesConfirmed,
+                idsAuthConsumed,
+                bluetoothBond,
+                pendingLocalC547,
+                pendingRemoteC547,
+                pendingIdsAuthData,
+                initiatorClassDAddress,
+                responderClassDAddress,
+                initiatorClassCAddress,
+                responderClassCAddress,
+                canonical,
+                isPairedCommitIntentPersisted);
+        try {
+            next.validate();
+            return next;
+        } catch (Throwable invalid) {
+            next.destroy();
+            throw invalid;
+        }
+    }
+
     PairingSessionRecord withObservedPeerSystem(String authenticatedIdsIdentifier, int maximum, String build) {
         requireLive();
         if (state.wireValue() < DurableState.IDS_CONTROL_READY.wireValue() || idsDeviceId == null
@@ -1541,6 +1580,40 @@ public final class PairingSessionRecord {
             byte[] newInitiatorC,
             byte[] newResponderC,
             boolean newIsPairedCommitIntentPersisted) {
+        return copyWithCommitIntent(
+                newState,
+                newCounter,
+                newRole,
+                newAddressesConfirmed,
+                newIdsAuthConsumed,
+                newBluetoothBond,
+                newPendingLocalC547,
+                newPendingRemoteC547,
+                newPendingIdsAuthData,
+                newInitiatorD,
+                newResponderD,
+                newInitiatorC,
+                newResponderC,
+                idsDeviceId,
+                newIsPairedCommitIntentPersisted);
+    }
+
+    private PairingSessionRecord copyWithCommitIntent(
+            DurableState newState,
+            long newCounter,
+            NrLinkBluetoothPrelude.LocalRole newRole,
+            boolean newAddressesConfirmed,
+            boolean newIdsAuthConsumed,
+            byte[] newBluetoothBond,
+            byte[] newPendingLocalC547,
+            byte[] newPendingRemoteC547,
+            byte[] newPendingIdsAuthData,
+            byte[] newInitiatorD,
+            byte[] newResponderD,
+            byte[] newInitiatorC,
+            byte[] newResponderC,
+            String newIdsDeviceId,
+            boolean newIsPairedCommitIntentPersisted) {
         PairingSessionRecord copied = new PairingSessionRecord(
                 generationUuid,
                 newState,
@@ -1567,7 +1640,7 @@ public final class PairingSessionRecord {
                 alwaysOnWifi,
                 deviceName,
                 buildVersion,
-                idsDeviceId,
+                newIdsDeviceId,
                 productType,
                 boardId,
                 bluetoothCbUuid,

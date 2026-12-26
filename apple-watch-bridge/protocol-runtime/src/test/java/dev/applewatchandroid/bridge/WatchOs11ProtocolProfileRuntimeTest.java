@@ -488,6 +488,335 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
         }
     }
 
+    @Test
+    public void legacyS3OperationalHealthRecoversPeerIdentityReplaysDeferredRegistryAndSendsHealth() throws Exception {
+        SecureRandom random = new SecureRandom();
+        List<PairingSessionRecord> records = new ArrayList<>();
+        java.io.PrintStream previousOut = System.out;
+        List<String> lines = new ArrayList<>();
+        byte[] phoneKeys = null;
+        byte[] watchKeys = null;
+        byte[] reqFromPhone = null;
+        byte[] reqFromWatch = null;
+        byte[] replyFromWatch = null;
+        byte[] replyFromPhone = null;
+        byte[] pairingIdBytes = null;
+        byte[] encryptedHealth = null;
+        NanoRegistryPropertyCodec.PropertiesChanged fullSnapshot = null;
+        NanoRegistryPropertyCodec.PropertiesChanged partialDelta = null;
+        HalTransportSession session = null;
+        IdsDeviceInfoExchange phoneDevInfo = null;
+        try (IdsMessageProtectionIdentity phoneId = IdsMessageProtectionIdentity.generate(random);
+             IdsMessageProtectionIdentity watchId = IdsMessageProtectionIdentity.generate(random);
+             IdsDeviceInfoExchange watchDevInfo = new IdsDeviceInfoExchange(
+                     watchId.publicBundle(), PEER_IDS_UUID, LOCAL_IDS_UUID, false);
+             IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(CompanionProtocolProfile.IOS_LEGACY_S3, true)) {
+            phoneKeys = phoneId.publicBundle();
+            watchKeys = watchId.publicBundle();
+            IdsRuntimeTestPair.injectObservedPeerHello(
+                    pair.phoneBridge.ids(), 24, "11.6.2", "22U95", "Watch6,18");
+
+            PairingSessionRecord s3Record = createS3OperationalRecordWithoutPeerIds(records);
+            String pairId = OperationalSessionPolicy.pairingId(s3Record);
+            session = new HalTransportSession(
+                    new dev.applewatchandroid.bridge.testing.FakeBluetoothController(),
+                    new java.util.concurrent.atomic.AtomicBoolean(),
+                    new java.util.concurrent.LinkedBlockingQueue<>(),
+                    new java.util.concurrent.LinkedBlockingQueue<>(),
+                    new java.util.concurrent.LinkedBlockingQueue<>(),
+                    new java.util.concurrent.LinkedBlockingQueue<>(),
+                    new java.util.concurrent.LinkedBlockingQueue<>(),
+                    new java.util.concurrent.LinkedBlockingQueue<>(),
+                    new java.util.concurrent.LinkedBlockingQueue<>(16),
+                    false,
+                    pairId);
+            session.connectionHandle = 0x0042;
+            session.aclCredits.configure(64);
+            session.aclCredits.connected(0x0042);
+            session.activePairingSessionRecord = s3Record;
+            session.idsSession.activeIdsBridge = pair.phoneBridge;
+            session.idsSession.idsControlReadyObserved = true;
+            session.idsSession.operationalSnapshotPublished = true;
+            UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+            session.idsSession.clockFaceObservationEpoch = epoch;
+            phoneDevInfo = new IdsDeviceInfoExchange(phoneKeys, LOCAL_IDS_UUID, null, false, true);
+            session.idsSession.idsDeviceInfoExchange = phoneDevInfo;
+
+            HalTransportSession liveSession = session;
+            liveSession.pairingSessionStoreResults.clear();
+            System.setOut(new java.io.PrintStream(
+                    new PairingStrategyContractTest.LineDispatchOutputStream(line -> {
+                        synchronized (lines) {
+                            lines.add(line);
+                        }
+                        if (line.startsWith(ProtocolHost.PAIRING_SESSION_PREFIX)) {
+                            liveSession.pairingSessionStoreResults.offer(true);
+                        }
+                    }),
+                    true,
+                    java.nio.charset.StandardCharsets.UTF_8));
+
+            // 1. Full Class-C PropertiesChanged arrives BEFORE command 12 -> deferred, not emitted.
+            UUID nativePairing = UUID.fromString("aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb");
+            pairingIdBytes = ByteBuffer.allocate(16)
+                    .putLong(nativePairing.getMostSignificantBits())
+                    .putLong(nativePairing.getLeastSignificantBits())
+                    .array();
+            fullSnapshot = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    true,
+                    List.of(
+                            new NanoRegistryPropertyCodec.Property(
+                                    "productType",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("Watch6,18")),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "systemBuildVersion",
+                                    NanoRegistryPropertyCodec.PropertyValue.string("22U95")),
+                            new NanoRegistryPropertyCodec.Property(
+                                    "pairingID",
+                                    NanoRegistryPropertyCodec.PropertyValue.uuid(pairingIdBytes))),
+                    42.0);
+            deliverWatchClassCToRunner(pair, session, fullSnapshot);
+            assertNull(findPrefixedLine(lines, HealthRegistryObservationCodec.PREFIX));
+            assertNull(findPrefixedLine(lines, HealthPeerIdentityCodec.PREFIX));
+            assertNotNull(session.idsSession.pendingHealthRegistryObservation);
+            assertEquals(epoch, session.idsSession.pendingHealthRegistryEpoch);
+            assertEquals("Watch6,18", session.idsSession.pendingHealthRegistryObservation.product());
+            assertEquals("22U95", session.idsSession.pendingHealthRegistryObservation.build());
+
+            // 2. Partial Class-C delta arrives -> throws inside extractUnbound, MUST NOT clobber deferred full observation!
+            partialDelta = new NanoRegistryPropertyCodec.PropertiesChanged(
+                    false,
+                    List.of(new NanoRegistryPropertyCodec.Property(
+                            "productType",
+                            NanoRegistryPropertyCodec.PropertyValue.string("Watch6,18"))),
+                    43.0);
+            deliverWatchClassCToRunner(pair, session, partialDelta);
+            assertNull(findPrefixedLine(lines, HealthRegistryObservationCodec.PREFIX));
+            assertNotNull(session.idsSession.pendingHealthRegistryObservation);
+            assertEquals(epoch, session.idsSession.pendingHealthRegistryEpoch);
+            assertEquals("Watch6,18", session.idsSession.pendingHealthRegistryObservation.product());
+
+            // 3. Command 11/12 exchange completes over Class-D -> persists peerIdsDeviceId + observedPeerSystem,
+            //    emits BRIDGE_HEALTH_PEER_V1:, and replays deferred BRIDGE_HEALTH_REGISTRY_V1:.
+            reqFromPhone = phoneDevInfo.begin();
+            reqFromWatch = watchDevInfo.begin();
+            replyFromWatch = watchDevInfo.accept(reqFromPhone);
+            replyFromPhone = phoneDevInfo.accept(reqFromWatch);
+            phoneDevInfo.onResponseQueued(77L);
+            assertTrue(phoneDevInfo.onAcknowledgement(CLASS_D_SERVICE_ID, 77L));
+
+            deliverWatchApplicationDataToRunner(pair, session, IdsDeviceInfoExchange.TOPIC, replyFromWatch);
+
+            assertEquals(PEER_IDS_UUID, session.activePairingSessionRecord.peerIdsDeviceId());
+            assertEquals(Integer.valueOf(24), session.activePairingSessionRecord.observedPeerMaximum());
+            assertEquals("22U95", session.activePairingSessionRecord.peerBuildVersion());
+            assertNull(session.idsSession.pendingHealthRegistryObservation);
+            assertNull(session.idsSession.pendingHealthRegistryEpoch);
+
+            String peerLine = findPrefixedLine(lines, HealthPeerIdentityCodec.PREFIX);
+            assertNotNull("Expected BRIDGE_HEALTH_PEER_V1 after command 12", peerLine);
+            byte[] peerFrame = BridgeBase64.decode(
+                    peerLine.substring(HealthPeerIdentityCodec.PREFIX.length()), BridgeBase64.NO_WRAP);
+            try (HealthPeerIdentityCodec.Identity decodedPeer = HealthPeerIdentityCodec.decode(peerFrame)) {
+                assertEquals(UUID.fromString(pairId), decodedPeer.pair);
+                assertEquals(epoch, decodedPeer.epoch);
+                assertEquals(UUID.fromString(LOCAL_IDS_UUID), decodedPeer.local);
+                assertEquals(UUID.fromString(PEER_IDS_UUID), decodedPeer.peer);
+                assertArrayEquals(watchId.publicClassA(), decodedPeer.key());
+            } finally {
+                Arrays.fill(peerFrame, (byte) 0);
+            }
+
+            String registryLine = findPrefixedLine(lines, HealthRegistryObservationCodec.PREFIX);
+            assertNotNull("Expected replayed BRIDGE_HEALTH_REGISTRY_V1 after command 12", registryLine);
+            byte[] regFrame = BridgeBase64.decode(
+                    registryLine.substring(HealthRegistryObservationCodec.PREFIX.length()), BridgeBase64.NO_WRAP);
+            try {
+                HealthRegistryObservationCodec.Observation obs = HealthRegistryObservationCodec.decode(regFrame);
+                assertEquals(UUID.fromString(pairId), obs.pair());
+                assertEquals(epoch, obs.epoch());
+                assertEquals(UUID.fromString(LOCAL_IDS_UUID), obs.local());
+                assertEquals(UUID.fromString(PEER_IDS_UUID), obs.peer());
+                assertEquals("Watch6,18", obs.product());
+                assertEquals("22U95", obs.build());
+                assertEquals(nativePairing, obs.nativePairing());
+            } finally {
+                Arrays.fill(regFrame, (byte) 0);
+            }
+
+            // 4. Outbound BRIDGE_HEALTH_SEND_V1 succeeds now that peerIdsDeviceId is persisted and devInfo is ready.
+            assertTrue(phoneDevInfo.ready());
+            UUID healthMsgId = UUID.randomUUID();
+            HealthOutboundIpcCodec.Header header = new HealthOutboundIpcCodec.Header(
+                    UUID.fromString(pairId),
+                    UUID.fromString(LOCAL_IDS_UUID),
+                    UUID.fromString(PEER_IDS_UUID),
+                    epoch,
+                    healthMsgId,
+                    BridgeClock.elapsedRealtime() + 60_000L);
+            byte[] watchClassA = watchId.publicClassA();
+            try {
+                encryptedHealth = phoneId.encryptClassA(new byte[]{0x01, 0x02, 0x03, 0x04}, watchClassA, random);
+            } finally {
+                Arrays.fill(watchClassA, (byte) 0);
+            }
+            assertTrue(session.outboundAppMessages.offer(new ProtocolHost.OutboundAppMessage(
+                    IdsApplicationRoute.HEALTH_SYNC_SERVICE, 1, encryptedHealth, true, null, header)));
+            session.idsSession.appServices.drainOutboundAppMessages(0x41);
+
+            boolean queuedFound = false;
+            synchronized (lines) {
+                for (String line : lines) {
+                    if (line.startsWith(HealthOutboundIpcCodec.STATUS_PREFIX)) {
+                        byte[] statusBytes = BridgeBase64.decode(
+                                line.substring(HealthOutboundIpcCodec.STATUS_PREFIX.length()), BridgeBase64.NO_WRAP);
+                        try {
+                            BridgeCommandCodec.Status status = BridgeCommandCodec.decodeStatus(statusBytes);
+                            if (healthMsgId.equals(status.id())
+                                    && status.stage() == BridgeCommandCodec.Stage.IDS_QUEUED) {
+                                queuedFound = true;
+                            }
+                        } finally {
+                            Arrays.fill(statusBytes, (byte) 0);
+                        }
+                    }
+                }
+            }
+            assertTrue("Expected IDS_QUEUED status for outbound Legacy S3 Health request", queuedFound);
+
+            // 5. Stale-epoch guard clears pending observation without emitting when epoch rotates before command 12.
+            synchronized (lines) {
+                lines.clear();
+            }
+            UUID oldEpoch = UUID.randomUUID();
+            UUID newEpoch = UUID.randomUUID();
+            session.idsSession.pendingHealthRegistryObservation =
+                    HealthRegistryObservationCodec.extractUnbound(fullSnapshot);
+            session.idsSession.pendingHealthRegistryEpoch = oldEpoch;
+            session.idsSession.clockFaceObservationEpoch = newEpoch;
+            session.idsSession.appServices.publishPendingHealthRegistryObservation();
+            assertNull(session.idsSession.pendingHealthRegistryObservation);
+            assertNull(session.idsSession.pendingHealthRegistryEpoch);
+            assertNull(findPrefixedLine(lines, HealthRegistryObservationCodec.PREFIX));
+
+            // 6. cleanup() also clears any pending deferred observation.
+            session.idsSession.pendingHealthRegistryObservation =
+                    HealthRegistryObservationCodec.extractUnbound(fullSnapshot);
+            session.idsSession.pendingHealthRegistryEpoch = newEpoch;
+            session.idsSession.cleanup();
+            assertNull(session.idsSession.pendingHealthRegistryObservation);
+            assertNull(session.idsSession.pendingHealthRegistryEpoch);
+            // cleanup() already closed phoneBridge and phoneDevInfo.
+            phoneDevInfo = null;
+        } finally {
+            System.setOut(previousOut);
+            if (phoneDevInfo != null) phoneDevInfo.close();
+            if (fullSnapshot != null) fullSnapshot.destroy();
+            if (partialDelta != null) partialDelta.destroy();
+            if (session != null && session.activePairingSessionRecord != null) {
+                session.activePairingSessionRecord.destroy();
+            }
+            records.forEach(PairingSessionRecord::destroy);
+            if (phoneKeys != null) Arrays.fill(phoneKeys, (byte) 0);
+            if (watchKeys != null) Arrays.fill(watchKeys, (byte) 0);
+            if (reqFromPhone != null) Arrays.fill(reqFromPhone, (byte) 0);
+            if (reqFromWatch != null) Arrays.fill(reqFromWatch, (byte) 0);
+            if (replyFromWatch != null) Arrays.fill(replyFromWatch, (byte) 0);
+            if (replyFromPhone != null) Arrays.fill(replyFromPhone, (byte) 0);
+            if (pairingIdBytes != null) Arrays.fill(pairingIdBytes, (byte) 0);
+            if (encryptedHealth != null) Arrays.fill(encryptedHealth, (byte) 0);
+        }
+    }
+
+    private static PairingSessionRecord createS3OperationalRecordWithoutPeerIds(List<PairingSessionRecord> track) {
+        byte[] generation = sequence(90, 16);
+        byte[] bond = bondRecord();
+        try {
+            PairingSessionRecord base = PairingSessionRecord.createLegacyBonded(
+                    generation,
+                    PairingStrategyId.DIRECT_IPSEC_S3,
+                    IdsLinkKind.DIRECT_IPSEC_OOBK,
+                    bond,
+                    true,
+                    0,
+                    new byte[8],
+                    "Apple Watch",
+                    "watchOS 6-11",
+                    "Watch6,18",
+                    CB_UUID,
+                    NR_UUID,
+                    LOCAL_IDS_UUID,
+                    null);
+            track.add(base);
+            PairingSessionRecord activated = base.withLegacyProgress(
+                    PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED,
+                    IdsLinkKind.DIRECT_IPSEC_OOBK,
+                    "Watch6,18",
+                    "watchOS 6-11",
+                    null,
+                    null);
+            track.add(activated);
+            return activated;
+        } finally {
+            Arrays.fill(generation, (byte) 0);
+            Arrays.fill(bond, (byte) 0);
+        }
+    }
+
+    private static void deliverWatchClassCToRunner(
+            IdsRuntimeTestPair pair,
+            HalTransportSession session,
+            NanoRegistryPropertyCodec.PropertiesChanged message) throws Exception {
+        try (IdsModernSessionCoordinator.Output watchOut = pair.watchIds.sendClassC(message)) {
+            deliverWatchPacketsToRunner(pair, session, watchOut, "TEST CLASS-C RX");
+        }
+    }
+
+    private static void deliverWatchApplicationDataToRunner(
+            IdsRuntimeTestPair pair,
+            HalTransportSession session,
+            String topic,
+            byte[] payload) throws Exception {
+        try (IdsModernSessionCoordinator.Output watchOut = pair.watchIds.sendApplicationData(topic, payload)) {
+            deliverWatchPacketsToRunner(pair, session, watchOut, "TEST DATA RX");
+        }
+    }
+
+    private static void deliverWatchPacketsToRunner(
+            IdsRuntimeTestPair pair,
+            HalTransportSession session,
+            IdsModernSessionCoordinator.Output watchOut,
+            String label) throws Exception {
+        List<NormalLinkPipeSession.DeliveredIp> delivered = new ArrayList<>();
+        try {
+            for (IdsModernSessionCoordinator.RoutedPacket routed : watchOut.packets()) {
+                byte[] ip = routed.clearIpv6Packet();
+                try {
+                    delivered.add(new NormalLinkPipeSession.DeliveredIp(routed.dataClass, true, ip));
+                } finally {
+                    Arrays.fill(ip, (byte) 0);
+                }
+            }
+            NormalLinkIdsSessionBridge.Output phoneOut = pair.phoneBridge.acceptDeliveredIp(delivered);
+            session.idsSession.processModernIdsOutput(phoneOut, 0x41, label);
+        } finally {
+            for (NormalLinkPipeSession.DeliveredIp packet : delivered) {
+                packet.destroy();
+            }
+        }
+    }
+
+    private static String findPrefixedLine(List<String> lines, String prefix) {
+        synchronized (lines) {
+            for (String line : lines) {
+                if (line.startsWith(prefix)) {
+                    return line;
+                }
+            }
+            return null;
+        }
+    }
+
     private static PairingSessionRecord createS3Record(
             List<PairingSessionRecord> track,
             String build,

@@ -34,6 +34,8 @@ final class ModernIdsSessionRunner {
     volatile SoftwareUpdateSession softwareUpdate;
     final Object softwareUpdatePublishLock = new Object();
     boolean healthPeerIdentityPublished;
+    HealthRegistryObservationCodec.UnboundObservation pendingHealthRegistryObservation;
+    UUID pendingHealthRegistryEpoch;
     AppConduitCatalogSession appConduitCatalog;
     AppConduitInstallSession appConduitInstall;
     long appConduitInstallRevision;
@@ -112,7 +114,13 @@ final class ModernIdsSessionRunner {
         this.session = session;
     }
 
+    void clearPendingHealthRegistryObservation() {
+        pendingHealthRegistryObservation = null;
+        pendingHealthRegistryEpoch = null;
+    }
+
     void cleanup() {
+        clearPendingHealthRegistryObservation();
         callRelay.reset();
         initialWifiSync.close();
         findMyPhone.reset(null);
@@ -251,7 +259,8 @@ final class ModernIdsSessionRunner {
         }
         idsDeviceInfoExchange = new IdsDeviceInfoExchange(session.localIdsPublicBundle,
                 installedIdentifier, session.activePairingSessionRecord.peerIdsDeviceId(),
-                session.activePairingSessionRecord.hasExchangedIdsDeviceInfo());
+                session.activePairingSessionRecord.hasExchangedIdsDeviceInfo(),
+                session.activePairingSessionRecord.isLegacyStrategy());
         idsDeviceInfoExchange.useProfile(session.companionProfile());
         if (session.postCommit.activeInitialSetup != null) session.postCommit.activeInitialSetup.close();
         session.postCommit.activeInitialSetup = null;
@@ -265,6 +274,7 @@ final class ModernIdsSessionRunner {
         }
         if (closingUpdate != null) closingUpdate.close();
         healthPeerIdentityPublished = false;
+        clearPendingHealthRegistryObservation();
         appConduitCatalog = null;
         if (appConduitInstall != null) {
             appConduitInstall.destroy();

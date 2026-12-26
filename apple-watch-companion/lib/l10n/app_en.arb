@@ -1551,7 +1551,7 @@
   "copiedToClipboard": "Copied",
   "noMatchingJournalLines": "No matching log lines",
   "watchConnectionSubtitle": "Pair, reconnect, and check bridge link status",
-  "includeLegacyWatches": "Include Legacy Watches (watchOS 1–9)",
+  "includeLegacyWatches": "Include Legacy Watches (watchOS 1–11)",
   "@includeLegacyWatches": {
     "description": "Opt-in toggle to include experimental pairing strategies for legacy Apple Watch models."
   },

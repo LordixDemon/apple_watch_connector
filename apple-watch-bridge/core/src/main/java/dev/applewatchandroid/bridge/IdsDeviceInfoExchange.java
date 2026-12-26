@@ -14,13 +14,16 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
     static final long RESPONSE_DEVICE_INFO = 12;
     static final long RETRY_INTERVAL_MS = 12_000L;
     static final int MAX_RETRIES = 3;
+    private static final String ZERO_UUID = "00000000-0000-0000-0000-000000000000";
     private final Map<String, byte[]> localKeys;
     private final String localIdentifier;
     private final String expectedPeerIdentifier;
+    private final boolean allowObservedPeerIdentifier;
     private final String requestId = UUID.randomUUID().toString().toUpperCase(java.util.Locale.ROOT);
     private final Set<String> peerRequests = new HashSet<>();
     private final Set<Long> localResponseSequences = new HashSet<>();
     private Map<String, byte[]> peerKeys;
+    private String verifiedPeerIdentifier;
     private boolean started;
     private boolean retryClockArmed;
     private long lastRequestSentAtMs;
@@ -37,10 +40,17 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
 
     IdsDeviceInfoExchange(byte[] publicBundle, String localIdentifier,
                          String expectedPeerIdentifier, boolean previouslyExchanged) {
+        this(publicBundle, localIdentifier, expectedPeerIdentifier, previouslyExchanged, false);
+    }
+
+    IdsDeviceInfoExchange(byte[] publicBundle, String localIdentifier,
+                         String expectedPeerIdentifier, boolean previouslyExchanged,
+                         boolean allowObservedPeerIdentifier) {
         this.localKeys = IdsMessageProtectionIdentity.parsePublicBundle(publicBundle);
         this.localIdentifier = canonicalUuid(localIdentifier);
         this.expectedPeerIdentifier = expectedPeerIdentifier;
         this.localInfoDelivered = previouslyExchanged;
+        this.allowObservedPeerIdentifier = allowObservedPeerIdentifier;
     }
 
     byte[] begin() {
@@ -121,8 +131,11 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
             if (!(message.get("identifier") instanceof String identifier)) {
                 throw new IllegalArgumentException("Watch IDS identifier is absent");
             }
-            canonicalUuid(identifier);
-            if (expectedPeerIdentifier != null && !expectedPeerIdentifier.equalsIgnoreCase(identifier)) {
+            String normalizedIdentifier = canonicalUuid(identifier);
+            if (ZERO_UUID.equals(normalizedIdentifier) || localIdentifier.equals(normalizedIdentifier)) {
+                throw new IllegalArgumentException("Watch IDS identifier is invalid or reflected");
+            }
+            if (expectedPeerIdentifier != null && !expectedPeerIdentifier.equalsIgnoreCase(normalizedIdentifier)) {
                 throw new IllegalArgumentException("Watch IDS identifier differs from the authenticated pairing");
             }
             Map<String, byte[]> received = new LinkedHashMap<>();
@@ -139,6 +152,9 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
                 peerKeys = received;
                 received = null;
                 peerInfoReceived = true;
+                verifiedPeerIdentifier = (expectedPeerIdentifier != null || allowObservedPeerIdentifier)
+                        ? normalizedIdentifier
+                        : null;
             } finally { IdsMessageProtectionIdentity.wipeValues(received); }
             return null;
         } finally { IdsMessageProtectionIdentity.wipeValues(decoded); }
@@ -158,11 +174,11 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
     }
 
     boolean ready() { return !closed && peerInfoReceived && localInfoDelivered; }
-    boolean hasVerifiedPeerIdentity() { return !closed && peerInfoReceived && expectedPeerIdentifier != null; }
+    boolean hasVerifiedPeerIdentity() { return !closed && peerInfoReceived && verifiedPeerIdentifier != null; }
     String verifiedPeerIdentifier() {
         requireOpen();
         if (!hasVerifiedPeerIdentity()) throw new IllegalStateException("IDS peer identity is not verified");
-        return canonicalUuid(expectedPeerIdentifier);
+        return verifiedPeerIdentifier;
     }
     byte[] peerClassAPublicKey() {
         requireOpen();
@@ -190,6 +206,7 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
+        verifiedPeerIdentifier = null;
         IdsMessageProtectionIdentity.wipeValues(localKeys);
         IdsMessageProtectionIdentity.wipeValues(peerKeys);
         peerRequests.clear(); localResponseSequences.clear();

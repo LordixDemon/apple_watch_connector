@@ -1803,7 +1803,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get watchConnectionSubtitle => '配对、重连以及查看 Bridge 连接状态';
 
   @override
-  String get includeLegacyWatches => '包含旧款 Apple Watch (watchOS 1–9)';
+  String get includeLegacyWatches => '包含旧款 Apple Watch (watchOS 1–11)';
 
   @override
   String get includeLegacyWatchesSubtitle => '实验性支持旧款手表的配对策略 1–3。';

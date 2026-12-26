@@ -1910,7 +1910,7 @@ class AppLocalizationsRu extends AppLocalizations {
       'Сопряжение, переподключение и статус Bridge';
 
   @override
-  String get includeLegacyWatches => 'Старые часы Apple Watch (watchOS 1–9)';
+  String get includeLegacyWatches => 'Старые часы Apple Watch (watchOS 1–11)';
 
   @override
   String get includeLegacyWatchesSubtitle =>

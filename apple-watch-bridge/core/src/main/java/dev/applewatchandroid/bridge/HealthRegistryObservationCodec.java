@@ -8,6 +8,15 @@ import java.util.UUID;
 final class HealthRegistryObservationCodec {
     static final String PREFIX="BRIDGE_HEALTH_REGISTRY_V1:";
     static final int MAX_FRAME=2048;
+    record UnboundObservation(String product,String build,UUID nativePairing) {
+        UnboundObservation {
+            if(product==null || !product.matches("Watch[0-9]{1,3},[0-9]{1,3}")
+                    || build!=null && !build.matches("[0-9]{1,3}[A-Z][0-9]{1,6}[a-z]?")) throw new IllegalArgumentException();
+        }
+        Observation bind(UUID pair,UUID epoch,UUID local,UUID peer) {
+            return new Observation(pair,epoch,local,peer,product,build,nativePairing);
+        }
+    }
     record Observation(UUID pair,UUID epoch,UUID local,UUID peer,String product,String build,UUID nativePairing) {
         Observation {
             if(pair==null || epoch==null || local==null || peer==null || local.equals(peer)
@@ -20,8 +29,8 @@ final class HealthRegistryObservationCodec {
             }
         }
     }
-    static Observation fromSnapshot(UUID pair,UUID epoch,UUID local,UUID peer,NanoRegistryPropertyCodec.PropertiesChanged snapshot) {
-        if(!snapshot.thisIsAllOfThem)throw new IllegalArgumentException("Not a full registry snapshot");
+    static UnboundObservation extractUnbound(NanoRegistryPropertyCodec.PropertiesChanged snapshot) {
+        if(snapshot==null || !snapshot.thisIsAllOfThem)throw new IllegalArgumentException("Not a full registry snapshot");
         String product=null,build=null;UUID pairing=null;var seen=new java.util.HashSet<String>();
         for(var property:snapshot.properties) {
             if(!java.util.Set.of("productType","systemBuildVersion","pairingID").contains(property.name))continue;
@@ -40,7 +49,10 @@ final class HealthRegistryObservationCodec {
                 }
             }
         }
-        return new Observation(pair,epoch,local,peer,product,build,pairing);
+        return new UnboundObservation(product,build,pairing);
+    }
+    static Observation fromSnapshot(UUID pair,UUID epoch,UUID local,UUID peer,NanoRegistryPropertyCodec.PropertiesChanged snapshot) {
+        return extractUnbound(snapshot).bind(pair,epoch,local,peer);
     }
     static byte[] encode(Observation value) {
         var map=new java.util.LinkedHashMap<String,Object>();

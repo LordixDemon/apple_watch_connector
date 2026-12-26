@@ -76,7 +76,7 @@ final class HalCommandReader {
                     }
                     if ("EXPERIMENTAL_LEGACY_PAIRING_V1:1".equals(line.trim())) {
                         setStrategyPolicy(StrategyPolicy.ALL_WITH_EXPERIMENTAL);
-                        log("[EXPERIMENTAL] Legacy Watch pairing (watchOS 1-9, strategies 1-3) enabled; "
+                        log("[EXPERIMENTAL] Legacy Watch pairing (watchOS 1-11, strategies 1-3) enabled; "
                                 + "modern Strategy 4 remains default priority.");
                         continue;
                     }

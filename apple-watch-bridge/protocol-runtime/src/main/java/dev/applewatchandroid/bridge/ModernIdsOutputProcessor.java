@@ -354,7 +354,48 @@ final class ModernIdsOutputProcessor {
                                 log("IDS " + deviceInfoValues);
                             }
                             response = runner.idsDeviceInfoExchange.accept(payload);
+                            if (runner.idsDeviceInfoExchange.hasVerifiedPeerIdentity()
+                                    && session.activePairingSessionRecord != null
+                                    && session.activePairingSessionRecord.isLegacyStrategy()
+                                    && (session.activePairingSessionRecord.peerIdsDeviceId() == null
+                                            || session.activePairingSessionRecord.peerIdsDeviceId().isBlank())
+                                    && session.activePairingSessionRecord.state().wireValue()
+                                            >= PairingSessionRecord.DurableState.IDS_CONTROL_READY.wireValue()) {
+                                PairingSessionRecord withPeerId =
+                                        session.activePairingSessionRecord.withLegacyObservedPeerIdsDeviceId(
+                                                runner.idsDeviceInfoExchange.verifiedPeerIdentifier());
+                                try {
+                                    session.persistAndReplaceActivePairingSession(withPeerId);
+                                    withPeerId = null;
+                                } finally {
+                                    if (withPeerId != null) withPeerId.destroy();
+                                }
+                                log("IDS DEVICE INFO: persisted verified Legacy S3 peer IDS identifier; values logged=false.");
+                                if (runner.activeIdsBridge != null) {
+                                    Integer maximum = runner.activeIdsBridge.observedPeerMaxPairingVersion();
+                                    String build = runner.activeIdsBridge.observedPeerBuildVersion();
+                                    if (maximum != null && maximum >= 1 && maximum <= 0xffff
+                                            && build != null && build.matches("[0-9]{1,3}[A-Za-z][0-9]{1,6}[a-z]?")
+                                            && runner.activeIdsBridge.ids().peerHelloMatchesIdentity(
+                                                    session.activePairingSessionRecord.peerIdsDeviceId())
+                                            && (!maximum.equals(session.activePairingSessionRecord.observedPeerMaximum())
+                                                    || !build.equals(session.activePairingSessionRecord.peerBuildVersion()))) {
+                                        PairingSessionRecord observed =
+                                                session.activePairingSessionRecord.withObservedPeerSystem(
+                                                        session.activePairingSessionRecord.peerIdsDeviceId(),
+                                                        maximum,
+                                                        build);
+                                        try {
+                                            session.persistAndReplaceActivePairingSession(observed);
+                                            observed = null;
+                                        } finally {
+                                            if (observed != null) observed.destroy();
+                                        }
+                                    }
+                                }
+                            }
                             runner.appServices.publishHealthPeerIdentity();
+                            runner.appServices.publishPendingHealthRegistryObservation();
                             if (!before.equals(runner.idsDeviceInfoExchange.summary())) {
                                 log("IDS DEVICE INFO: " + runner.idsDeviceInfoExchange.summary() + "; key/identifier values logged=false.");
                             }
