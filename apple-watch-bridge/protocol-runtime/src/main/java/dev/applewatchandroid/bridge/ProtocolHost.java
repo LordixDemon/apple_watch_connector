@@ -247,6 +247,14 @@ class ProtocolHost {
                 topic = NanoSystemSettingsDiagnostics.TOPIC;
                 type = NanoSystemSettingsDiagnostics.PURGE_USAGE_REQUEST;
                 payload = new byte[0];
+            } else if (WatchAccountsInfoCodec.COMMAND_REFRESH.equals(command)) {
+                topic = NanoSystemSettingsDiagnostics.TOPIC;
+                type = NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_REQUEST;
+                payload = new byte[0];
+            } else if (WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE.equals(command)) {
+                topic = IdsApplicationRoute.ANISETTE_SERVICE;
+                type = 0;
+                payload = new byte[0];
             } else if (command.equals(NativeWatchReboot.COMMAND)) {
                 topic = NativeWatchReboot.TOPIC;
                 type = NativeWatchReboot.TYPE;
@@ -400,6 +408,7 @@ class ProtocolHost {
                     || command.startsWith(NativeCallHistorySyncCodec.COMMAND)
                     || command.startsWith(NativeAddressBookSyncCodec.COMMAND)
                     || SoftwareUpdateSession.allows(command)
+                    || WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE.equals(command)
                     || command.equals(WifiNetworkSyncCodec.COMMAND) || ClockFaceDeltaCommand.matches(command), request);
             OutboundAppMessage outgoing = message;
             boolean accepted = OPERATIONAL_REQUESTS.accept(request, BridgeClock.elapsedRealtime(),

@@ -583,6 +583,52 @@ public final class LinuxProtocolOutputTest {
                     WatchConnectivityCodec.BRIDGE_STATE_PREFIX, WatchConnectivityCodec.BRIDGE_EVENT_PREFIX}) {
                 assertNotContains(wcJournal, sensitive, "Sensitive WC value leaked to protocol.log: " + sensitive);
             }
+
+            // Verify Phase A1: BRIDGE_WATCH_ACCOUNTS_V1: -> DESKTOP_WATCH_ACCOUNTS_V1:
+            // projection without appearing in protocol.log, and silent drop on malformed JSON.
+            ByteArrayOutputStream acctOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(acctOut, true, nonUtf8));
+            WatchAccountsInfoCodec.Snapshot acctSnap = new WatchAccountsInfoCodec.Snapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    5L,
+                    1_750_000_009_000L,
+                    java.util.List.of(new WatchAccountsInfoCodec.AccountSummary(
+                            "com.apple.account.AppleAccount",
+                            true, true, false, true, true, true, true)),
+                    true,
+                    1_750_000_009_000L,
+                    true,
+                    1_750_000_009_000L,
+                    1_750_000_069_000L,
+                    null);
+            String acctJson = WatchAccountsInfoCodec.encodeJson(acctSnap);
+            try (var output = new LinuxProtocolOutput(root.resolve("a1-acct-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(WatchAccountsInfoCodec.BRIDGE_PREFIX + acctJson);
+                System.out.println(WatchAccountsInfoCodec.BRIDGE_PREFIX
+                        + "{\"version\":1,\"email\":\"SECRET_ACCT_LEAK@icloud.test\"}");
+            }
+            String acctVisible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(acctOut.toByteArray()))
+                    .toString();
+            String acctJournal = Files.readString(root.resolve("a1-acct-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(acctVisible.contains(WatchAccountsInfoCodec.DESKTOP_PREFIX)
+                    && acctVisible.contains("com.apple.account.AppleAccount")
+                    && acctVisible.contains("\"watchDevicePresent\":true")
+                    && acctVisible.contains("\"anisettePresent\":true"),
+                    "Missing projected DESKTOP_WATCH_ACCOUNTS_V1: " + acctVisible);
+            assertNotContains(acctVisible, WatchAccountsInfoCodec.BRIDGE_PREFIX, "Raw BRIDGE_WATCH_ACCOUNTS_V1 leaked");
+            assertNotContains(acctVisible, "SECRET_ACCT_LEAK", "Malformed accounts JSON leaked to stdout");
+            for (String sensitive : new String[]{
+                    WatchAccountsInfoCodec.BRIDGE_PREFIX,
+                    WatchAccountsInfoCodec.DESKTOP_PREFIX,
+                    "com.apple.account.AppleAccount",
+                    "SECRET_ACCT_LEAK"}) {
+                assertNotContains(acctJournal, sensitive, "Watch accounts line leaked to protocol.log: " + sensitive);
+            }
         } finally {
             System.setOut(console);
             deleteRecursively(root);

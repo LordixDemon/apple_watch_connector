@@ -630,6 +630,7 @@ final class HalCommandReader {
                     || SysdiagnoseCollection.COMMAND.equals(command)
                     || WatchAppCatalogCodec.isCommand(command)
                     || WatchStorageCodec.isCommand(command)
+                    || WatchAccountsInfoCodec.isCommand(command)
                     || WatchAppPreferencesCodec.isCommand(command)
                     || WatchAppInstallCodec.isCommand(command);
             if (!allowed && (command.startsWith(ClockFaceDeltaCommand.SELECT)
@@ -651,6 +652,7 @@ final class HalCommandReader {
                     || command.startsWith(ClockFaceDeltaCommand.ADD)
                     || WatchAppCatalogCodec.isCommand(command)
                     || WatchStorageCodec.isCommand(command)
+                    || WatchAccountsInfoCodec.isCommand(command)
                     || WatchAppInstallCodec.isProfileCommand(command))
                     ? 60_000L
                     : 20_000L;

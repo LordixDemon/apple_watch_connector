@@ -133,6 +133,7 @@ final class BridgeIdentityStore {
         }
         WatchConnectivityPluginService.disconnectAllForPair(unlockPair);
         BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
+        BridgeIpcDispatcher.getInstance().clearWatchAccounts();
         HealthObservationDatabase.clearMemoryCacheAndKeys();
         if (!removed) return false;
         AndroidWatchUnlockAgent.enabled(context, false);
@@ -544,6 +545,7 @@ final class BridgeIdentityStore {
         }
         WatchConnectivityPluginService.disconnectAllForPair(null);
         BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
+        BridgeIpcDispatcher.getInstance().clearWatchAccounts();
     }
 
     private static boolean sameGeneration(

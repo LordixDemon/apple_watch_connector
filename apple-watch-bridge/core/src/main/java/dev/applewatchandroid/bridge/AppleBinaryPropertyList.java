@@ -53,11 +53,17 @@ final class AppleBinaryPropertyList {
 
     /** Explicit length and object-count bounds (clamped to <= 8 MiB and 1..65,536 objects). */
     static Object decodeBounded(byte[] encoded, int maximumLength, int maximumObjects) {
+        return decodeBounded(encoded, maximumLength, maximumObjects, false);
+    }
+
+    /** Explicit length, object-count, and 16-byte CFBinaryPList wide-integer bounds. */
+    static Object decodeBounded(
+            byte[] encoded, int maximumLength, int maximumObjects, boolean allowWideIntegers) {
         if (maximumLength <= 0 || maximumLength > 8 * 1024 * 1024
                 || maximumObjects < 1 || maximumObjects > HARD_MAX_OBJECTS) {
             throw new IllegalArgumentException("Invalid binary plist caller bound");
         }
-        return new Parser(encoded, maximumLength, maximumObjects, false).parseRoot();
+        return new Parser(encoded, maximumLength, maximumObjects, allowWideIntegers).parseRoot();
     }
 
     static byte[] encode(

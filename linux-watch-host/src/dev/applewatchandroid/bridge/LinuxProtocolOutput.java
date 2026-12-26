@@ -43,6 +43,11 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     WatchStorageCodec.MAX_JSON_BYTES,
                     raw -> WatchStorageCodec.encodeUtf8(WatchStorageCodec.decodeJson(raw))),
             new BridgeJsonForwardRule(
+                    WatchAccountsInfoCodec.BRIDGE_PREFIX,
+                    WatchAccountsInfoCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchAccountsInfoCodec.MAX_JSON_BYTES,
+                    raw -> WatchAccountsInfoCodec.encodeUtf8(WatchAccountsInfoCodec.decodeJson(raw))),
+            new BridgeJsonForwardRule(
                     WatchAppPreferencesCodec.BRIDGE_PREFIX,
                     WatchAppPreferencesCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
                     WatchAppPreferencesCodec.MAX_JSON_BYTES,

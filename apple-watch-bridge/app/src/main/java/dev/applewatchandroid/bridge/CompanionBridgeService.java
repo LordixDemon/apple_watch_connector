@@ -1404,6 +1404,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                         BridgeIpcDispatcher.getInstance().clearHealthSummary();
                         BridgeIpcDispatcher.getInstance().clearWatchApps();
                         BridgeIpcDispatcher.getInstance().clearWatchStorage();
+                        BridgeIpcDispatcher.getInstance().clearWatchAccounts();
                         BridgeIpcDispatcher.getInstance().clearWatchAppPreferences();
                         BridgeIpcDispatcher.getInstance().clearWatchAppInstall();
                         BridgeIpcDispatcher.getInstance().clearWatchProfiles();

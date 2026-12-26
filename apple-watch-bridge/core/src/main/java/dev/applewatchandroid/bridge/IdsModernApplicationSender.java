@@ -531,6 +531,22 @@ final class IdsModernApplicationSender {
         return sendApplicationData(topic, payload, IdsSocketPairCodec.COMMAND_DICTIONARY);
     }
 
+    IdsModernSessionCoordinator.Output sendApplicationDictionaryResponse(
+            String topic, byte[] payload, String outgoingResponseIdentifier) {
+        if (topic == null) {
+            throw new IllegalArgumentException("IDS topic is absent");
+        }
+        if (payload == null) {
+            throw new IllegalArgumentException("IDS payload is absent");
+        }
+        if (NativeAutoUnlockWire.topic(topic) || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+                || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
+            throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
+        }
+        return sendApplicationResponse(IdsApplicationRoute.forTopic(topic), payload, outgoingResponseIdentifier,
+                IdsSocketPairCodec.COMMAND_DICTIONARY);
+    }
+
     IdsModernSessionCoordinator.Output sendApplicationDictionaryWithExpiry(
             String topic, byte[] payload, long expirySeconds) {
         coord.requireUsable();

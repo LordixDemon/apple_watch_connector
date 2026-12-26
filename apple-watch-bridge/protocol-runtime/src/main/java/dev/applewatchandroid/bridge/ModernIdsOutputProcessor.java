@@ -153,7 +153,8 @@ final class ModernIdsOutputProcessor {
                         && !IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(event.topic)
                         && !(NanoSystemSettingsDiagnostics.TOPIC.equals(event.topic)
                                 && (event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
-                                        || event.protobufType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE))) {
+                                        || event.protobufType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE
+                                        || event.protobufType == NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_RESPONSE))) {
                     OPERATIONAL_REQUESTS.appResponse(event.topic, event.peerResponseIdentifier,
                             event.protobufType, event.response, BridgeClock.elapsedRealtime());
                 }
@@ -274,18 +275,25 @@ final class ModernIdsOutputProcessor {
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
                         && event.command == IdsSocketPairCodec.COMMAND_DICTIONARY) {
-                    byte[] dictionary = event.payload();
-                    try {
-                        if (NowPlayingCodec.TOPIC.equals(event.topic) && runner.nowPlaying != null && runner.operationalSnapshotPublished) {
-                            try {
-                                runner.appServices.processNowPlaying(runner.nowPlaying.receive(dictionary, BridgeClock.elapsedRealtime()), remoteCid);
-                            } catch (IllegalArgumentException malformed) {
-                                log("NOW PLAYING ignored malformed envelope");
-                            }
-                        }
+                    if (IdsApplicationRoute.ANISETTE_SERVICE.equals(event.topic)) {
+                        runner.appServices.handleAnisetteDictionaryEvent(event);
+                    } else if (IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(event.topic)) {
                         log("IDS DICTIONARY RX: topic=" + idsTopicLogLabel(event.topic)
-                                + " " + IdsCredentialsDiagnostics.describe(dictionary));
-                    } finally { HalTransportSession.wipe(dictionary); }
+                                + "; credentials/values logged=false.");
+                    } else {
+                        byte[] dictionary = event.payload();
+                        try {
+                            if (NowPlayingCodec.TOPIC.equals(event.topic) && runner.nowPlaying != null && runner.operationalSnapshotPublished) {
+                                try {
+                                    runner.appServices.processNowPlaying(runner.nowPlaying.receive(dictionary, BridgeClock.elapsedRealtime()), remoteCid);
+                                } catch (IllegalArgumentException malformed) {
+                                    log("NOW PLAYING ignored malformed envelope");
+                                }
+                            }
+                            log("IDS DICTIONARY RX: topic=" + idsTopicLogLabel(event.topic)
+                                    + " " + IdsCredentialsDiagnostics.describe(dictionary));
+                        } finally { HalTransportSession.wipe(dictionary); }
+                    }
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED && runner.counterpartCatalog != null
                         && event.command == IdsSocketPairCodec.COMMAND_DATA && NativeMapsCompanionCodec.TOPIC.equals(event.topic)
@@ -1134,6 +1142,8 @@ final class ModernIdsOutputProcessor {
                             }
                         }
                     }
+                } else if (event.protobufType == NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_RESPONSE) {
+                    runner.appServices.handleAccountsInfoResponse(event, nssPayload);
                 } else {
                     String observation = runner.nssDiagnostics.response(event.protobufType,
                             event.response, event.peerResponseIdentifier, nssPayload);

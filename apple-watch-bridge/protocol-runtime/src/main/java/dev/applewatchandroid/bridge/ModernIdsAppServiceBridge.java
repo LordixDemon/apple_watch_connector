@@ -15,6 +15,7 @@ final class ModernIdsAppServiceBridge {
     private final ModernIdsAppConduitBridge appConduit;
     private final ModernIdsWatchStorageAndPrefsBridge storageAndPrefs;
     private final ModernIdsWatchConnectivityBridge watchConnectivity;
+    private final ModernIdsWatchAccountBridge watchAccount;
 
     /** WatchOS 10 peers (max <= 21) use resumable image transfers and may alias session replies. */
     boolean usesCompatibility21Bulletins() {
@@ -36,6 +37,7 @@ final class ModernIdsAppServiceBridge {
         this.appConduit = new ModernIdsAppConduitBridge(session, runner);
         this.storageAndPrefs = new ModernIdsWatchStorageAndPrefsBridge(session, runner);
         this.watchConnectivity = new ModernIdsWatchConnectivityBridge(session, runner);
+        this.watchAccount = new ModernIdsWatchAccountBridge(session, runner);
     }
 
     void processNowPlaying(NowPlayingSession.Output output, int remoteCid) throws Exception {
@@ -198,6 +200,18 @@ final class ModernIdsAppServiceBridge {
                         && NanoSystemSettingsDiagnostics.TOPIC.equals(msg.topic)
                         && WatchStorageCodec.isCommand(msg.request.command())) {
                     storageAndPrefs.handleStorageCommand(msg, remoteCid);
+                    continue;
+                }
+                if (msg.request != null
+                        && NanoSystemSettingsDiagnostics.TOPIC.equals(msg.topic)
+                        && WatchAccountsInfoCodec.COMMAND_REFRESH.equals(msg.request.command())) {
+                    watchAccount.handleAccountsCommand(msg, remoteCid);
+                    continue;
+                }
+                if (msg.request != null
+                        && IdsApplicationRoute.ANISETTE_SERVICE.equals(msg.topic)
+                        && WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE.equals(msg.request.command())) {
+                    watchAccount.handleAnisetteCommand(msg, remoteCid);
                     continue;
                 }
                 if (msg.request != null
@@ -1290,5 +1304,21 @@ final class ModernIdsAppServiceBridge {
 
     void publishWatchConnectivityEvent(WatchConnectivityCodec.Event event) {
         watchConnectivity.publishWatchConnectivityEvent(event);
+    }
+
+    void handleAccountsInfoResponse(IdsModernSessionCoordinator.SessionEvent event, byte[] nssPayload) {
+        watchAccount.handleAccountsInfoResponse(event, nssPayload);
+    }
+
+    void handleAnisetteDictionaryEvent(IdsModernSessionCoordinator.SessionEvent event) {
+        watchAccount.handleAnisetteDictionaryEvent(event);
+    }
+
+    void pollWatchAccount() {
+        watchAccount.pollWatchAccount();
+    }
+
+    void pollWatchAccount(long nowElapsed, long nowWall) {
+        watchAccount.pollWatchAccount(nowElapsed, nowWall);
     }
 }

@@ -1033,6 +1033,25 @@ public final class OperationalWatchService extends Service implements Operationa
             }
             return true;
         }
+        if (line.startsWith(WatchAccountsInfoCodec.BRIDGE_PREFIX)) {
+            try {
+                WatchAccountsInfoCodec.Snapshot snapshot = decodeReadyWatchAppSuiteLine(
+                        line.substring(WatchAccountsInfoCodec.BRIDGE_PREFIX.length()),
+                        ready, pairing, "Watch accounts",
+                        WatchAccountsInfoCodec::decodeJson,
+                        WatchAccountsInfoCodec.Snapshot::pair,
+                        WatchAccountsInfoCodec.Snapshot::epoch);
+                BridgeIpcDispatcher.getInstance().observeWatchAccounts(snapshot);
+                log("OPERATIONAL Watch accounts: rev=" + snapshot.revision()
+                        + " accounts=" + snapshot.accounts().size()
+                        + " hasDevice=" + snapshot.watchDevicePresent()
+                        + " hasAnisette=" + snapshot.anisettePresent()
+                        + "; values logged=false.");
+            } catch (IllegalArgumentException invalid) {
+                log("OPERATIONAL Watch accounts IPC rejected; values logged=false.");
+            }
+            return true;
+        }
         if (line.startsWith(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX)) {
             try {
                 WatchAppInstallCodec.InstallSnapshot snapshot = decodeReadyWatchAppSuiteLine(

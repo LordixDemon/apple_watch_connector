@@ -248,6 +248,7 @@ public final class BridgeIpcDispatcher {
     private volatile SysdiagnoseArchiveInventory.Snapshot sysdiagnoseInventory;
     private volatile WatchAppCatalogCodec.Snapshot watchApps;
     private volatile WatchStorageCodec.Snapshot watchStorage;
+    private volatile WatchAccountsInfoCodec.Snapshot watchAccounts;
     private volatile WatchAppPreferencesCodec.Snapshot watchAppPreferences;
     private volatile WatchAppInstallCodec.InstallSnapshot watchAppInstall;
     private volatile WatchAppInstallCodec.ProfilesSnapshot watchProfiles;
@@ -256,6 +257,7 @@ public final class BridgeIpcDispatcher {
     interface OnSysdiagnoseInventoryListener { void onSysdiagnoseInventoryChanged(); }
     interface OnWatchAppsListener { void onWatchAppsChanged(); }
     interface OnWatchStorageListener { void onWatchStorageChanged(); }
+    interface OnWatchAccountsListener { void onWatchAccountsChanged(); }
     interface OnWatchAppPreferencesListener { void onWatchAppPreferencesChanged(); }
     interface OnWatchAppInstallListener { void onWatchAppInstallChanged(); }
     interface OnWatchProfilesListener { void onWatchProfilesChanged(); }
@@ -265,6 +267,7 @@ public final class BridgeIpcDispatcher {
     private final CopyOnWriteArrayList<OnSysdiagnoseInventoryListener> sysdiagnoseInventoryListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAppsListener> watchAppsListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchStorageListener> watchStorageListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<OnWatchAccountsListener> watchAccountsListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAppPreferencesListener> watchAppPreferencesListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchAppInstallListener> watchAppInstallListeners = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<OnWatchProfilesListener> watchProfilesListeners = new CopyOnWriteArrayList<>();
@@ -280,6 +283,12 @@ public final class BridgeIpcDispatcher {
     }
     WatchStorageCodec.Snapshot watchStorage(UUID pair, UUID epoch) {
         var value = watchStorage;
+        return isConnected && pair != null && epoch != null && value != null
+                && value.pair().equals(pair) && value.epoch().equals(epoch)
+                ? value : null;
+    }
+    WatchAccountsInfoCodec.Snapshot watchAccounts(UUID pair, UUID epoch) {
+        var value = watchAccounts;
         return isConnected && pair != null && epoch != null && value != null
                 && value.pair().equals(pair) && value.epoch().equals(epoch)
                 ? value : null;
@@ -331,6 +340,12 @@ public final class BridgeIpcDispatcher {
     }
     void removeWatchStorageListener(OnWatchStorageListener listener) {
         watchStorageListeners.remove(listener);
+    }
+    void addWatchAccountsListener(OnWatchAccountsListener listener) {
+        if (listener != null) watchAccountsListeners.addIfAbsent(listener);
+    }
+    void removeWatchAccountsListener(OnWatchAccountsListener listener) {
+        watchAccountsListeners.remove(listener);
     }
     void addWatchAppPreferencesListener(OnWatchAppPreferencesListener listener) {
         if (listener != null) watchAppPreferencesListeners.addIfAbsent(listener);
@@ -465,6 +480,25 @@ public final class BridgeIpcDispatcher {
         watchStorage = null;
         if (changed) {
             notifyAll(watchStorageListeners, OnWatchStorageListener::onWatchStorageChanged);
+        }
+    }
+    void observeWatchAccounts(WatchAccountsInfoCodec.Snapshot snapshot) {
+        if (!isConnected || snapshot == null) return;
+        var previous = watchAccounts;
+        if (previous != null
+                && previous.pair().equals(snapshot.pair())
+                && previous.epoch().equals(snapshot.epoch())
+                && snapshot.revision() < previous.revision()) {
+            return;
+        }
+        watchAccounts = snapshot;
+        notifyAll(watchAccountsListeners, OnWatchAccountsListener::onWatchAccountsChanged);
+    }
+    void clearWatchAccounts() {
+        boolean changed = watchAccounts != null;
+        watchAccounts = null;
+        if (changed) {
+            notifyAll(watchAccountsListeners, OnWatchAccountsListener::onWatchAccountsChanged);
         }
     }
     void observeWatchAppPreferences(WatchAppPreferencesCodec.Snapshot snapshot) {
@@ -802,7 +836,7 @@ public final class BridgeIpcDispatcher {
     public void updateConnectionState(boolean connected, String deviceName) {
         if (!connected) deviceObservation = new DeviceObservation(null, new BatteryObservation(null, null, 0));
         if (!connected) { clockFaces = null; currentFaceId = null; }
-        if (!connected) { watchDeviceProperties = null; sysdiagnoseInventory = null; watchApps = null; watchStorage = null; watchAppPreferences = null; watchAppInstall = null; watchProfiles = null; watchConnectivity = null; }
+        if (!connected) { watchDeviceProperties = null; sysdiagnoseInventory = null; watchApps = null; watchStorage = null; watchAccounts = null; watchAppPreferences = null; watchAppInstall = null; watchProfiles = null; watchConnectivity = null; }
         this.isConnected = connected;
         if (!connected) watchSettings.clear();
         if (!connected) { pigments.clear(); pigmentMirror = null; }

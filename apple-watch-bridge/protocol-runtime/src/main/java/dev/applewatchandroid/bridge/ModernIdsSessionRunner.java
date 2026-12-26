@@ -43,6 +43,7 @@ final class ModernIdsSessionRunner {
     volatile String observedAppSyncTopic;
     volatile String observedWatchUdid;
     WatchStorageSession watchStorageSession;
+    WatchAccountSession watchAccountSession;
     WatchConnectivitySession watchConnectivity;
     UUID clockFaceObservationEpoch;
     ClockFaceSyncReceiver retainedClockFaceReceiver;
@@ -155,6 +156,10 @@ final class ModernIdsSessionRunner {
         observedAppSyncTopic = null;
         observedWatchUdid = null;
         watchStorageSession = null;
+        if (watchAccountSession != null) {
+            watchAccountSession.destroy();
+            watchAccountSession = null;
+        }
         if (watchConnectivity != null) {
             watchConnectivity.destroy();
             watchConnectivity = null;
@@ -285,6 +290,10 @@ final class ModernIdsSessionRunner {
         observedAppSyncTopic = null;
         observedWatchUdid = null;
         watchStorageSession = null;
+        if (watchAccountSession != null) {
+            watchAccountSession.destroy();
+            watchAccountSession = null;
+        }
         if (watchConnectivity != null) {
             watchConnectivity.destroy();
             watchConnectivity = null;
@@ -1178,6 +1187,7 @@ final class ModernIdsSessionRunner {
                     drainOutboundAppMessages(remoteCid);
                     appServices.drainWatchConnectivityCommands(remoteCid);
                     appServices.pollWatchConnectivity(remoteCid);
+                    appServices.pollWatchAccount();
                     drainStaleFlowSeeds(remoteCid);
                     continue;
                 }
@@ -1252,6 +1262,7 @@ final class ModernIdsSessionRunner {
         appServices.pollAppConduitCatalog();
         appServices.pollAppConduitInstall(remoteCid);
         appServices.pollWatchConnectivity(remoteCid);
+        appServices.pollWatchAccount();
     }
 
     /**
@@ -1686,6 +1697,21 @@ final class ModernIdsSessionRunner {
             watchStorageSession = new WatchStorageSession(pair, epoch);
         }
         return watchStorageSession;
+    }
+
+    WatchAccountSession ensureWatchAccountSession(UUID pair, UUID epoch) {
+        if (pair == null || epoch == null) {
+            throw new IllegalArgumentException("Missing Watch account session context");
+        }
+        if (watchAccountSession == null
+                || !pair.equals(watchAccountSession.pairId())
+                || !epoch.equals(watchAccountSession.epoch())) {
+            if (watchAccountSession != null) {
+                watchAccountSession.destroy();
+            }
+            watchAccountSession = new WatchAccountSession(pair, epoch);
+        }
+        return watchAccountSession;
     }
 
     WatchConnectivitySession ensureWatchConnectivitySession(UUID pair, UUID epoch) {

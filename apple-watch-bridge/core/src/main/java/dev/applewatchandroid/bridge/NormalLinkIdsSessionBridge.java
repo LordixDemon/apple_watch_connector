@@ -216,6 +216,11 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendApplicationDictionary(topic, payload));
     }
 
+    Output sendApplicationDictionaryResponse(String topic, byte[] payload, String outgoingResponseIdentifier) {
+        requireUsable();
+        return route(ids.sendApplicationDictionaryResponse(topic, payload, outgoingResponseIdentifier));
+    }
+
     Output sendApplicationDictionaryWithExpiry(String topic, byte[] payload, long expirySeconds) {
         requireUsable();
         return route(ids.sendApplicationDictionaryWithExpiry(topic, payload, expirySeconds));

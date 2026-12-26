@@ -44,6 +44,7 @@ final class OperationalCommandPolicy {
         if (WeatherCompanionCatalog.COMMAND.equals(line) || WeatherCompanionCatalog.DISABLE.equals(line)) return true;
         if (WatchAppCatalogCodec.isCommand(line)) return true;
         if (WatchStorageCodec.isCommand(line)) return true;
+        if (WatchAccountsInfoCodec.isCommand(line)) return true;
         if (WatchAppPreferencesCodec.isCommand(line)) return true;
         if (WatchAppInstallCodec.isCommand(line)) return true;
         if (line.equals("PING_WATCH")) return true;

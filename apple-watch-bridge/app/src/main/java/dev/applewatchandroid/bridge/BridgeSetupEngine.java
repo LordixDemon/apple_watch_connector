@@ -884,6 +884,7 @@ final class BridgeSetupEngine implements AutoCloseable {
         WatchConnectivityPluginService.disconnectAllForPair(expected);
         BridgeIpcDispatcher.getInstance().clearWatchApps();
         BridgeIpcDispatcher.getInstance().clearWatchStorage();
+        BridgeIpcDispatcher.getInstance().clearWatchAccounts();
         BridgeIpcDispatcher.getInstance().clearWatchAppPreferences();
         BridgeIpcDispatcher.getInstance().clearWatchAppInstall();
         BridgeIpcDispatcher.getInstance().clearWatchProfiles();
@@ -1209,6 +1210,8 @@ final class BridgeSetupEngine implements AutoCloseable {
                     "WATCH APPS ignored outside operational service; names logged=false." },
             { WatchStorageCodec.BRIDGE_PREFIX,
                     "WATCH STORAGE ignored outside operational service; names logged=false." },
+            { WatchAccountsInfoCodec.BRIDGE_PREFIX,
+                    "WATCH ACCOUNTS ignored outside operational service; values logged=false." },
             { WatchAppPreferencesCodec.BRIDGE_PREFIX,
                     "WATCH APP PREFS ignored outside operational service; values logged=false." },
             { WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX,

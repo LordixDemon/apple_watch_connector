@@ -591,6 +591,7 @@ final class IdsModernSessionCoordinator
         return appSender.sendAppSyncConduit(topic, urgent, payload, absoluteExpirySeconds, expectReply, responseTo);
     }
     synchronized Output sendApplicationDictionary(String topic, byte[] payload) { return appSender.sendApplicationDictionary(topic, payload); }
+    synchronized Output sendApplicationDictionaryResponse(String topic, byte[] payload, String outgoingResponseIdentifier) { return appSender.sendApplicationDictionaryResponse(topic, payload, outgoingResponseIdentifier); }
     synchronized Output sendApplicationDictionaryWithExpiry(String topic, byte[] payload, long expirySeconds) { return appSender.sendApplicationDictionaryWithExpiry(topic, payload, expirySeconds); }
     synchronized String pendingApplicationFramesSummary() { return dataChannelEngine.pendingApplicationFramesSummary(); }
     synchronized boolean hasPendingApplicationFrames() { return dataChannelEngine.hasPendingApplicationFrames(); }

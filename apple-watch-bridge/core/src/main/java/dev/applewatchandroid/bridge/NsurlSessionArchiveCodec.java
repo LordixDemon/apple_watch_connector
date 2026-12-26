@@ -1,13 +1,13 @@
 package dev.applewatchandroid.bridge;
 
+import static dev.applewatchandroid.bridge.KeyedArchiverCodec.*;
+
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,9 +51,6 @@ public final class NsurlSessionArchiveCodec {
     static final String ERROR_USER_INFO_LOCALIZED_DESCRIPTION_KEY = "NSLocalizedDescription";
     static final String ERROR_USER_INFO_FAILING_URL_STRING_KEY = "NSErrorFailingURLStringKey";
 
-    private static final String ARCHIVER = "NSKeyedArchiver";
-    private static final long KEYED_ARCHIVE_VERSION = 100000L;
-    private static final String ROOT_KEY = "root";
     private static final String SHADOWED_HEADER_ARRAYS = "__hhaa__";
 
     // NSURLRequest CFNetwork archive layout (v9: 16 non-HTTP / 22 HTTP objects)
@@ -79,27 +76,13 @@ public final class NsurlSessionArchiveCodec {
             "NSURLRequest", "NSMutableURLRequest");
     private static final Set<String> HTTP_RESPONSE_CLASSES = Set.of(
             "NSHTTPURLResponse");
-    private static final Set<String> DICTIONARY_CLASSES = Set.of(
-            "NSDictionary", "NSMutableDictionary");
-    private static final Set<String> ARRAY_CLASSES = Set.of(
-            "NSArray", "NSMutableArray");
-    private static final Set<String> NSSTRING_CLASSES = Set.of(
-            "NSString", "NSMutableString");
-    private static final Set<String> NSDATA_CLASSES = Set.of(
-            "NSData", "NSMutableData");
-    private static final Set<String> NSERROR_CLASSES = Set.of(
-            "NSError", "NSURLError");
 
-    private static final int MAX_ARCHIVE_BYTES = 1024 * 1024;
     private static final int MAX_URL_LENGTH = 16 * 1024;
     private static final int MAX_HEADERS = 256;
     private static final int MAX_HEADER_COMPONENT_LENGTH = 64 * 1024;
     private static final int MAX_TOTAL_HEADER_LENGTH = 256 * 1024;
-    private static final int MAX_BODY_BYTES = 768 * 1024;
     private static final int MAX_TEXT_LENGTH = 16 * 1024;
     private static final int MAX_PROPERTIES = 128;
-    private static final int MAX_GRAPH_DEPTH = 8;
-    private static final int MAX_DECODE_NODES = 1024;
     private static final double MAX_TIMEOUT_SECONDS = 365.0 * 86400.0;
 
     private NsurlSessionArchiveCodec() {
@@ -950,8 +933,8 @@ public final class NsurlSessionArchiveCodec {
         if (request == null) {
             throw new IllegalArgumentException("ArchivedRequest must not be null");
         }
-        KeyedArchiverBuilder builder = new KeyedArchiverBuilder();
-        AppleBinaryPropertyList.Uid rootUid = builder.addUrlRequest(request);
+        Builder builder = new Builder();
+        AppleBinaryPropertyList.Uid rootUid = addUrlRequest(builder, request);
         return builder.finish(rootUid);
     }
 
@@ -964,8 +947,8 @@ public final class NsurlSessionArchiveCodec {
         if (response == null) {
             throw new IllegalArgumentException("ArchivedHttpResponse must not be null");
         }
-        KeyedArchiverBuilder builder = new KeyedArchiverBuilder();
-        AppleBinaryPropertyList.Uid rootUid = builder.addHttpResponse(response);
+        Builder builder = new Builder();
+        AppleBinaryPropertyList.Uid rootUid = addHttpResponse(builder, response);
         return builder.finish(rootUid);
     }
 
@@ -978,8 +961,8 @@ public final class NsurlSessionArchiveCodec {
         if (taskInfo == null) {
             throw new IllegalArgumentException("ArchivedTaskInfo must not be null");
         }
-        KeyedArchiverBuilder builder = new KeyedArchiverBuilder();
-        AppleBinaryPropertyList.Uid rootUid = builder.addTaskInfo(taskInfo);
+        Builder builder = new Builder();
+        AppleBinaryPropertyList.Uid rootUid = addTaskInfo(builder, taskInfo);
         return builder.finish(rootUid);
     }
 
@@ -991,7 +974,7 @@ public final class NsurlSessionArchiveCodec {
      */
     public static byte[] encodeErrorUserInfo(String localizedDescription, String failingUrl) {
         Map<String, String> entries = buildSafeErrorUserInfo(localizedDescription, failingUrl);
-        KeyedArchiverBuilder builder = new KeyedArchiverBuilder();
+        Builder builder = new Builder();
         AppleBinaryPropertyList.Uid rootUid = builder.addStringDictionary(entries, false);
         return builder.finish(rootUid);
     }
@@ -1005,8 +988,8 @@ public final class NsurlSessionArchiveCodec {
         if (error == null) {
             throw new IllegalArgumentException("ArchivedError must not be null");
         }
-        KeyedArchiverBuilder builder = new KeyedArchiverBuilder();
-        AppleBinaryPropertyList.Uid rootUid = builder.addError(error);
+        Builder builder = new Builder();
+        AppleBinaryPropertyList.Uid rootUid = addError(builder, error);
         return builder.finish(rootUid);
     }
 
@@ -1451,376 +1434,193 @@ public final class NsurlSessionArchiveCodec {
     }
 
     // -------------------------------------------------------------------------
-    // Internal NSKeyedArchiver builder
+    // Internal CFNetwork NSKeyedArchiver builders (delegating to KeyedArchiverCodec.Builder)
     // -------------------------------------------------------------------------
 
-    private static final class KeyedArchiverBuilder {
-        private final List<Object> objects = new ArrayList<>();
-        private final Map<String, AppleBinaryPropertyList.Uid> classCache = new HashMap<>();
+    private static AppleBinaryPropertyList.Uid addUrlRequest(Builder builder, ArchivedRequest request) {
+        AppleBinaryPropertyList.Uid rootUid = builder.reserve();
+        AppleBinaryPropertyList.Uid nullUid = builder.nullUid();
+        AppleBinaryPropertyList.Uid trueUid = builder.add(Boolean.TRUE);
+        AppleBinaryPropertyList.Uid urlUid = builder.addUrl(request.url());
+        AppleBinaryPropertyList.Uid timeoutUid = builder.add(Double.valueOf(request.timeoutSeconds()));
+        AppleBinaryPropertyList.Uid cachePolicyUid = builder.add(Long.valueOf(request.cachePolicy()));
+        AppleBinaryPropertyList.Uid flagsUid = builder.add(Long.valueOf(388L));
+        AppleBinaryPropertyList.Uid falseUid = builder.add(Boolean.FALSE);
+        AppleBinaryPropertyList.Uid zeroIntUid = builder.add(Long.valueOf(0L));
+        AppleBinaryPropertyList.Uid zeroDoubleUid = builder.add(Double.valueOf(0.0));
+        AppleBinaryPropertyList.Uid negOneUid = builder.add(Long.valueOf(-1L));
+        AppleBinaryPropertyList.Uid twoUid = builder.add(Long.valueOf(2L));
+        AppleBinaryPropertyList.Uid methodUid = builder.add(request.method());
+        AppleBinaryPropertyList.Uid headersUid = request.headers().isEmpty()
+                ? nullUid
+                : builder.addStringDictionary(request.headers(), true);
+        byte[] bodyBytes = request.body();
+        AppleBinaryPropertyList.Uid bodyUid = bodyBytes == null ? nullUid : builder.add(bodyBytes);
+        AppleBinaryPropertyList.Uid classUid = builder.addClass(
+                "NSURLRequest", List.of("NSURLRequest", "NSObject"));
 
-        KeyedArchiverBuilder() {
-            objects.add("$null");
-        }
+        LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+        map.put("$0", Long.valueOf(URL_REQUEST_ENCODING_VERSION));
+        map.put("$1", Long.valueOf(URL_REQUEST_ARCHIVE_VERSION));
+        map.put("$2", Long.valueOf(URL_REQUEST_HTTP_OBJECT_COUNT));
+        map.put(protoPropKey(0), trueUid);
+        map.put(protoPropKey(1), urlUid);
+        map.put(protoPropKey(2), timeoutUid);
+        map.put(protoPropKey(3), cachePolicyUid);
+        map.put(protoPropKey(4), nullUid);
+        map.put(protoPropKey(5), trueUid);
+        map.put(protoPropKey(6), flagsUid);
+        map.put(protoPropKey(7), nullUid);
+        map.put(protoPropKey(8), nullUid);
+        map.put(protoPropKey(9), trueUid);
+        map.put(protoPropKey(10), falseUid);
+        map.put(protoPropKey(11), zeroIntUid);
+        map.put(protoPropKey(12), zeroDoubleUid);
+        map.put(protoPropKey(13), zeroDoubleUid);
+        map.put(protoPropKey(14), zeroIntUid);
+        map.put(protoPropKey(15), negOneUid);
+        map.put(protoPropKey(16), nullUid);
+        map.put(protoPropKey(17), twoUid);
+        map.put(protoPropKey(18), methodUid);
+        map.put(protoPropKey(19), headersUid);
+        map.put(protoPropKey(20), bodyUid);
+        map.put(protoPropKey(21), nullUid);
+        map.put("__nsurlrequest_proto_props", nullUid);
+        map.put("$class", classUid);
+        builder.set(rootUid, map);
+        return rootUid;
+    }
 
-        private AppleBinaryPropertyList.Uid reserve() {
-            int index = objects.size();
-            objects.add(null);
-            return new AppleBinaryPropertyList.Uid(index);
-        }
+    private static AppleBinaryPropertyList.Uid addHttpResponse(Builder builder, ArchivedHttpResponse response) {
+        AppleBinaryPropertyList.Uid rootUid = builder.reserve();
+        AppleBinaryPropertyList.Uid nullUid = builder.nullUid();
 
-        private void set(AppleBinaryPropertyList.Uid uid, Object value) {
-            objects.set(uid.value(), value);
-        }
-
-        private AppleBinaryPropertyList.Uid add(Object value) {
-            int index = objects.size();
-            objects.add(value);
-            return new AppleBinaryPropertyList.Uid(index);
-        }
-
-        private AppleBinaryPropertyList.Uid addClass(String className, List<String> classes) {
-            String key = className + ":" + classes;
-            AppleBinaryPropertyList.Uid cached = classCache.get(key);
-            if (cached != null) {
-                return cached;
+        Map<String, String> effectiveHeaders = effectiveResponseHeaders(response);
+        String effectiveMimeType = response.mimeType();
+        if (effectiveMimeType == null) {
+            String contentType = findHeaderIgnoreCase(effectiveHeaders, "Content-Type");
+            if (contentType != null) {
+                effectiveMimeType = extractMimeType(contentType);
             }
-            LinkedHashMap<String, Object> descriptor = new LinkedHashMap<>();
-            descriptor.put("$classname", className);
-            descriptor.put("$classes", classes);
-            AppleBinaryPropertyList.Uid uid = add(descriptor);
-            classCache.put(key, uid);
-            return uid;
         }
+        boolean hasExtra = response.expectedContentLength() >= 0L || effectiveMimeType != null;
 
-        private AppleBinaryPropertyList.Uid addUrl(URI uri) {
-            AppleBinaryPropertyList.Uid uid = reserve();
-            AppleBinaryPropertyList.Uid relativeUid = add(uri.toASCIIString());
-            AppleBinaryPropertyList.Uid classUid = addClass("NSURL", List.of("NSURL", "NSObject"));
-            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
-            map.put("NS.base", new AppleBinaryPropertyList.Uid(0));
-            map.put("NS.relative", relativeUid);
-            map.put("$class", classUid);
-            set(uid, map);
-            return uid;
+        AppleBinaryPropertyList.Uid urlUid = builder.addUrl(response.url());
+        AppleBinaryPropertyList.Uid creationTimeUid = builder.add(Double.valueOf(response.creationTimeSecondsSince2001()));
+        AppleBinaryPropertyList.Uid storagePolicyUid = builder.add(Long.valueOf(0L));
+        AppleBinaryPropertyList.Uid statusCodeUid = builder.add(Long.valueOf(response.statusCode()));
+        AppleBinaryPropertyList.Uid headersUid = builder.addStringDictionary(effectiveHeaders, true);
+        AppleBinaryPropertyList.Uid expectedLenUid = hasExtra && response.expectedContentLength() >= 0L
+                ? builder.add(Long.valueOf(response.expectedContentLength()))
+                : nullUid;
+        AppleBinaryPropertyList.Uid mimeUid = hasExtra && effectiveMimeType != null
+                ? builder.add(effectiveMimeType)
+                : nullUid;
+        AppleBinaryPropertyList.Uid classUid = builder.addClass(
+                "NSHTTPURLResponse",
+                List.of("NSHTTPURLResponse", "NSURLResponse", "NSObject"));
+
+        LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+        map.put("$0", Long.valueOf(URL_RESPONSE_SUPER_VERSION));
+        map.put("$1", Long.valueOf(URL_RESPONSE_HTTP_ARCHIVE_VERSION));
+        map.put("$2", Long.valueOf(hasExtra ? 7L : 5L));
+        map.put("$3", Long.valueOf(HTTP_URL_RESPONSE_SUBCLASS_VERSION));
+        map.put("$4", Boolean.FALSE);
+        map.put(protoPropKey(0), urlUid);
+        map.put(protoPropKey(1), creationTimeUid);
+        map.put(protoPropKey(2), storagePolicyUid);
+        map.put(protoPropKey(3), statusCodeUid);
+        map.put(protoPropKey(4), headersUid);
+        if (hasExtra) {
+            map.put(protoPropKey(5), expectedLenUid);
+            map.put(protoPropKey(6), mimeUid);
         }
+        map.put("$class", classUid);
+        builder.set(rootUid, map);
+        return rootUid;
+    }
 
-        private AppleBinaryPropertyList.Uid addUuid(UUID uuid) {
-            AppleBinaryPropertyList.Uid uid = reserve();
-            byte[] raw = new byte[16];
-            ByteBuffer.wrap(raw).putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits());
-            AppleBinaryPropertyList.Uid classUid = addClass("NSUUID", List.of("NSUUID", "NSObject"));
-            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
-            map.put("NS.uuidbytes", raw);
-            map.put("$class", classUid);
-            set(uid, map);
-            return uid;
-        }
+    private static AppleBinaryPropertyList.Uid addError(Builder builder, ArchivedError error) {
+        AppleBinaryPropertyList.Uid rootUid = builder.reserve();
+        AppleBinaryPropertyList.Uid nullUid = builder.nullUid();
+        AppleBinaryPropertyList.Uid domainUid = builder.add(error.domain());
+        Map<String, String> userInfo = buildSafeErrorUserInfo(
+                error.localizedDescription(), error.failingUrl());
+        AppleBinaryPropertyList.Uid userInfoUid = userInfo.isEmpty()
+                ? nullUid
+                : builder.addStringDictionary(userInfo, false);
+        AppleBinaryPropertyList.Uid classUid = builder.addClass("NSError", List.of("NSError", "NSObject"));
 
-        AppleBinaryPropertyList.Uid addStringDictionary(Map<String, String> source, boolean mutable) {
-            List<Map.Entry<String, String>> entries = sortedEntries(source);
-            AppleBinaryPropertyList.Uid uid = reserve();
-            List<Object> keyRefs = new ArrayList<>(entries.size());
-            List<Object> valueRefs = new ArrayList<>(entries.size());
-            for (Map.Entry<String, String> entry : entries) {
-                keyRefs.add(add(entry.getKey()));
-            }
-            for (Map.Entry<String, String> entry : entries) {
-                valueRefs.add(add(entry.getValue()));
-            }
-            AppleBinaryPropertyList.Uid classUid = mutable
-                    ? addClass("NSMutableDictionary", List.of("NSMutableDictionary", "NSDictionary", "NSObject"))
-                    : addClass("NSDictionary", List.of("NSDictionary", "NSObject"));
-            LinkedHashMap<String, Object> dict = new LinkedHashMap<>();
-            dict.put("NS.keys", keyRefs);
-            dict.put("NS.objects", valueRefs);
-            dict.put("$class", classUid);
-            set(uid, dict);
-            return uid;
-        }
+        LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+        map.put("NSCode", Long.valueOf(error.code()));
+        map.put("NSDomain", domainUid);
+        map.put("NSUserInfo", userInfoUid);
+        map.put("$class", classUid);
+        builder.set(rootUid, map);
+        return rootUid;
+    }
 
-        AppleBinaryPropertyList.Uid addUrlRequest(ArchivedRequest request) {
-            AppleBinaryPropertyList.Uid rootUid = reserve();
-            AppleBinaryPropertyList.Uid nullUid = new AppleBinaryPropertyList.Uid(0);
-            AppleBinaryPropertyList.Uid trueUid = add(Boolean.TRUE);
-            AppleBinaryPropertyList.Uid urlUid = addUrl(request.url());
-            AppleBinaryPropertyList.Uid timeoutUid = add(Double.valueOf(request.timeoutSeconds()));
-            AppleBinaryPropertyList.Uid cachePolicyUid = add(Long.valueOf(request.cachePolicy()));
-            AppleBinaryPropertyList.Uid flagsUid = add(Long.valueOf(388L));
-            AppleBinaryPropertyList.Uid falseUid = add(Boolean.FALSE);
-            AppleBinaryPropertyList.Uid zeroIntUid = add(Long.valueOf(0L));
-            AppleBinaryPropertyList.Uid zeroDoubleUid = add(Double.valueOf(0.0));
-            AppleBinaryPropertyList.Uid negOneUid = add(Long.valueOf(-1L));
-            AppleBinaryPropertyList.Uid twoUid = add(Long.valueOf(2L));
-            AppleBinaryPropertyList.Uid methodUid = add(request.method());
-            AppleBinaryPropertyList.Uid headersUid = request.headers().isEmpty()
-                    ? nullUid
-                    : addStringDictionary(request.headers(), true);
-            byte[] bodyBytes = request.body();
-            AppleBinaryPropertyList.Uid bodyUid = bodyBytes == null ? nullUid : add(bodyBytes);
-            AppleBinaryPropertyList.Uid classUid = addClass(
-                    "NSURLRequest", List.of("NSURLRequest", "NSObject"));
+    private static AppleBinaryPropertyList.Uid addTaskInfo(Builder builder, ArchivedTaskInfo info) {
+        AppleBinaryPropertyList.Uid rootUid = builder.reserve();
+        AppleBinaryPropertyList.Uid nullUid = builder.nullUid();
+        AppleBinaryPropertyList.Uid descUid = info.taskDescription() == null
+                ? nullUid
+                : builder.add(info.taskDescription());
+        AppleBinaryPropertyList.Uid origReqUid = info.originalRequest() == null
+                ? nullUid
+                : addUrlRequest(builder, info.originalRequest());
+        AppleBinaryPropertyList.Uid currReqUid = info.currentRequest() == null
+                ? nullUid
+                : addUrlRequest(builder, info.currentRequest());
+        AppleBinaryPropertyList.Uid respUid = info.response() == null
+                ? nullUid
+                : addHttpResponse(builder, info.response());
+        AppleBinaryPropertyList.Uid errUid = info.error() == null
+                ? nullUid
+                : addError(builder, info.error());
+        AppleBinaryPropertyList.Uid bundleUid = info.bundleID() == null
+                ? nullUid
+                : builder.add(info.bundleID());
+        AppleBinaryPropertyList.Uid sessionUid = info.sessionID() == null
+                ? nullUid
+                : builder.add(info.sessionID());
+        AppleBinaryPropertyList.Uid uuidUid = info.uniqueIdentifierUUID() == null
+                ? nullUid
+                : builder.addUuid(info.uniqueIdentifierUUID());
+        AppleBinaryPropertyList.Uid legacyUuidStrUid = info.uniqueIdentifierUUID() == null
+                ? nullUid
+                : builder.add(info.uniqueIdentifierUUID().toString().toUpperCase(Locale.ROOT));
+        AppleBinaryPropertyList.Uid classUid = builder.addClass(
+                "__NSCFURLSessionTaskInfo",
+                List.of("__NSCFURLSessionTaskInfo", "NSObject"));
 
-            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
-            map.put("$0", Long.valueOf(URL_REQUEST_ENCODING_VERSION));
-            map.put("$1", Long.valueOf(URL_REQUEST_ARCHIVE_VERSION));
-            map.put("$2", Long.valueOf(URL_REQUEST_HTTP_OBJECT_COUNT));
-            map.put(protoPropKey(0), trueUid);
-            map.put(protoPropKey(1), urlUid);
-            map.put(protoPropKey(2), timeoutUid);
-            map.put(protoPropKey(3), cachePolicyUid);
-            map.put(protoPropKey(4), nullUid);
-            map.put(protoPropKey(5), trueUid);
-            map.put(protoPropKey(6), flagsUid);
-            map.put(protoPropKey(7), nullUid);
-            map.put(protoPropKey(8), nullUid);
-            map.put(protoPropKey(9), trueUid);
-            map.put(protoPropKey(10), falseUid);
-            map.put(protoPropKey(11), zeroIntUid);
-            map.put(protoPropKey(12), zeroDoubleUid);
-            map.put(protoPropKey(13), zeroDoubleUid);
-            map.put(protoPropKey(14), zeroIntUid);
-            map.put(protoPropKey(15), negOneUid);
-            map.put(protoPropKey(16), nullUid);
-            map.put(protoPropKey(17), twoUid);
-            map.put(protoPropKey(18), methodUid);
-            map.put(protoPropKey(19), headersUid);
-            map.put(protoPropKey(20), bodyUid);
-            map.put(protoPropKey(21), nullUid);
-            map.put("__nsurlrequest_proto_props", nullUid);
-            map.put("$class", classUid);
-            set(rootUid, map);
-            return rootUid;
-        }
-
-        AppleBinaryPropertyList.Uid addHttpResponse(ArchivedHttpResponse response) {
-            AppleBinaryPropertyList.Uid rootUid = reserve();
-            AppleBinaryPropertyList.Uid nullUid = new AppleBinaryPropertyList.Uid(0);
-
-            Map<String, String> effectiveHeaders = effectiveResponseHeaders(response);
-            String effectiveMimeType = response.mimeType();
-            if (effectiveMimeType == null) {
-                String contentType = findHeaderIgnoreCase(effectiveHeaders, "Content-Type");
-                if (contentType != null) {
-                    effectiveMimeType = extractMimeType(contentType);
-                }
-            }
-            boolean hasExtra = response.expectedContentLength() >= 0L || effectiveMimeType != null;
-
-            AppleBinaryPropertyList.Uid urlUid = addUrl(response.url());
-            AppleBinaryPropertyList.Uid creationTimeUid = add(Double.valueOf(response.creationTimeSecondsSince2001()));
-            AppleBinaryPropertyList.Uid storagePolicyUid = add(Long.valueOf(0L));
-            AppleBinaryPropertyList.Uid statusCodeUid = add(Long.valueOf(response.statusCode()));
-            AppleBinaryPropertyList.Uid headersUid = addStringDictionary(effectiveHeaders, true);
-            AppleBinaryPropertyList.Uid expectedLenUid = hasExtra && response.expectedContentLength() >= 0L
-                    ? add(Long.valueOf(response.expectedContentLength()))
-                    : nullUid;
-            AppleBinaryPropertyList.Uid mimeUid = hasExtra && effectiveMimeType != null
-                    ? add(effectiveMimeType)
-                    : nullUid;
-            AppleBinaryPropertyList.Uid classUid = addClass(
-                    "NSHTTPURLResponse",
-                    List.of("NSHTTPURLResponse", "NSURLResponse", "NSObject"));
-
-            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
-            map.put("$0", Long.valueOf(URL_RESPONSE_SUPER_VERSION));
-            map.put("$1", Long.valueOf(URL_RESPONSE_HTTP_ARCHIVE_VERSION));
-            map.put("$2", Long.valueOf(hasExtra ? 7L : 5L));
-            map.put("$3", Long.valueOf(HTTP_URL_RESPONSE_SUBCLASS_VERSION));
-            map.put("$4", Boolean.FALSE);
-            map.put(protoPropKey(0), urlUid);
-            map.put(protoPropKey(1), creationTimeUid);
-            map.put(protoPropKey(2), storagePolicyUid);
-            map.put(protoPropKey(3), statusCodeUid);
-            map.put(protoPropKey(4), headersUid);
-            if (hasExtra) {
-                map.put(protoPropKey(5), expectedLenUid);
-                map.put(protoPropKey(6), mimeUid);
-            }
-            map.put("$class", classUid);
-            set(rootUid, map);
-            return rootUid;
-        }
-
-        AppleBinaryPropertyList.Uid addError(ArchivedError error) {
-            AppleBinaryPropertyList.Uid rootUid = reserve();
-            AppleBinaryPropertyList.Uid nullUid = new AppleBinaryPropertyList.Uid(0);
-            AppleBinaryPropertyList.Uid domainUid = add(error.domain());
-            Map<String, String> userInfo = buildSafeErrorUserInfo(
-                    error.localizedDescription(), error.failingUrl());
-            AppleBinaryPropertyList.Uid userInfoUid = userInfo.isEmpty()
-                    ? nullUid
-                    : addStringDictionary(userInfo, false);
-            AppleBinaryPropertyList.Uid classUid = addClass("NSError", List.of("NSError", "NSObject"));
-
-            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
-            map.put("NSCode", Long.valueOf(error.code()));
-            map.put("NSDomain", domainUid);
-            map.put("NSUserInfo", userInfoUid);
-            map.put("$class", classUid);
-            set(rootUid, map);
-            return rootUid;
-        }
-
-        AppleBinaryPropertyList.Uid addTaskInfo(ArchivedTaskInfo info) {
-            AppleBinaryPropertyList.Uid rootUid = reserve();
-            AppleBinaryPropertyList.Uid nullUid = new AppleBinaryPropertyList.Uid(0);
-            AppleBinaryPropertyList.Uid descUid = info.taskDescription() == null
-                    ? nullUid
-                    : add(info.taskDescription());
-            AppleBinaryPropertyList.Uid origReqUid = info.originalRequest() == null
-                    ? nullUid
-                    : addUrlRequest(info.originalRequest());
-            AppleBinaryPropertyList.Uid currReqUid = info.currentRequest() == null
-                    ? nullUid
-                    : addUrlRequest(info.currentRequest());
-            AppleBinaryPropertyList.Uid respUid = info.response() == null
-                    ? nullUid
-                    : addHttpResponse(info.response());
-            AppleBinaryPropertyList.Uid errUid = info.error() == null
-                    ? nullUid
-                    : addError(info.error());
-            AppleBinaryPropertyList.Uid bundleUid = info.bundleID() == null
-                    ? nullUid
-                    : add(info.bundleID());
-            AppleBinaryPropertyList.Uid sessionUid = info.sessionID() == null
-                    ? nullUid
-                    : add(info.sessionID());
-            AppleBinaryPropertyList.Uid uuidUid = info.uniqueIdentifierUUID() == null
-                    ? nullUid
-                    : addUuid(info.uniqueIdentifierUUID());
-            AppleBinaryPropertyList.Uid legacyUuidStrUid = info.uniqueIdentifierUUID() == null
-                    ? nullUid
-                    : add(info.uniqueIdentifierUUID().toString().toUpperCase(Locale.ROOT));
-            AppleBinaryPropertyList.Uid classUid = addClass(
-                    "__NSCFURLSessionTaskInfo",
-                    List.of("__NSCFURLSessionTaskInfo", "NSObject"));
-
-            LinkedHashMap<String, Object> map = new LinkedHashMap<>();
-            map.put("identifier", Long.valueOf(info.identifier()));
-            map.put("taskKind", Long.valueOf(info.taskKind()));
-            map.put("creationTime", Double.valueOf(info.creationTime()));
-            map.put("state", Long.valueOf(info.state()));
-            map.put("suspendCount", Long.valueOf(info.suspendCount()));
-            map.put("taskDescription", descUid);
-            map.put("originalRequest", origReqUid);
-            map.put("currentRequest", currReqUid);
-            map.put("response", respUid);
-            map.put("error", errUid);
-            map.put("bundleID", bundleUid);
-            map.put("sessionID", sessionUid);
-            map.put("uniqueIdentifier", legacyUuidStrUid);
-            map.put("uniqueIdentifierUUID", uuidUid);
-            map.put("countOfBytesReceived", Long.valueOf(info.countOfBytesReceived()));
-            map.put("countOfBytesSent", Long.valueOf(info.countOfBytesSent()));
-            map.put("countOfBytesExpectedToSend", Long.valueOf(info.countOfBytesExpectedToSend()));
-            map.put("countOfBytesExpectedToReceive", Long.valueOf(info.countOfBytesExpectedToReceive()));
-            map.put("$class", classUid);
-            set(rootUid, map);
-            return rootUid;
-        }
-
-        byte[] finish(AppleBinaryPropertyList.Uid rootUid) {
-            LinkedHashMap<String, Object> top = new LinkedHashMap<>();
-            top.put(ROOT_KEY, rootUid);
-            LinkedHashMap<String, Object> root = new LinkedHashMap<>();
-            root.put("$version", Long.valueOf(KEYED_ARCHIVE_VERSION));
-            root.put("$archiver", ARCHIVER);
-            root.put("$top", top);
-            root.put("$objects", objects);
-            return AppleBinaryPropertyList.encode(root);
-        }
+        LinkedHashMap<String, Object> map = new LinkedHashMap<>();
+        map.put("identifier", Long.valueOf(info.identifier()));
+        map.put("taskKind", Long.valueOf(info.taskKind()));
+        map.put("creationTime", Double.valueOf(info.creationTime()));
+        map.put("state", Long.valueOf(info.state()));
+        map.put("suspendCount", Long.valueOf(info.suspendCount()));
+        map.put("taskDescription", descUid);
+        map.put("originalRequest", origReqUid);
+        map.put("currentRequest", currReqUid);
+        map.put("response", respUid);
+        map.put("error", errUid);
+        map.put("bundleID", bundleUid);
+        map.put("sessionID", sessionUid);
+        map.put("uniqueIdentifier", legacyUuidStrUid);
+        map.put("uniqueIdentifierUUID", uuidUid);
+        map.put("countOfBytesReceived", Long.valueOf(info.countOfBytesReceived()));
+        map.put("countOfBytesSent", Long.valueOf(info.countOfBytesSent()));
+        map.put("countOfBytesExpectedToSend", Long.valueOf(info.countOfBytesExpectedToSend()));
+        map.put("countOfBytesExpectedToReceive", Long.valueOf(info.countOfBytesExpectedToReceive()));
+        map.put("$class", classUid);
+        builder.set(rootUid, map);
+        return rootUid;
     }
 
     // -------------------------------------------------------------------------
-    // Archive parsing and validation helpers
+    // CFNetwork-specific parsing and validation helpers
     // -------------------------------------------------------------------------
-
-    private static Archive decodeArchive(byte[] encoded) {
-        if (encoded == null || encoded.length == 0 || encoded.length > MAX_ARCHIVE_BYTES) {
-            throw new IllegalArgumentException("Keyed archive length is invalid");
-        }
-        Map<String, Object> root = requireDictionary(
-                AppleBinaryPropertyList.decode(encoded), "keyed archive root");
-        if (root.size() != 4 || !ARCHIVER.equals(root.get("$archiver"))) {
-            throw new IllegalArgumentException("NSKeyedArchiver root metadata is invalid");
-        }
-        Object version = root.get("$version");
-        if (!(version instanceof Long v) || v != KEYED_ARCHIVE_VERSION) {
-            throw new IllegalArgumentException("NSKeyedArchiver version is invalid");
-        }
-        List<Object> objects = requireList(root.get("$objects"), "NSKeyedArchiver objects");
-        if (objects.isEmpty() || !"$null".equals(objects.get(0))) {
-            throw new IllegalArgumentException("NSKeyedArchiver null object is invalid");
-        }
-        Map<String, Object> top = requireDictionary(root.get("$top"), "NSKeyedArchiver top");
-        if (top.size() != 1 || !top.containsKey(ROOT_KEY)) {
-            throw new IllegalArgumentException("NSKeyedArchiver top key is invalid");
-        }
-        AppleBinaryPropertyList.Uid topReference = requireUid(top.get(ROOT_KEY), "NSKeyedArchiver top reference");
-        requireObjectIndex(objects, topReference, "NSKeyedArchiver top reference");
-        return new Archive(objects, topReference);
-    }
-
-    private static boolean isNullReference(List<Object> objects, Object reference) {
-        if (reference == null) {
-            return true;
-        }
-        if (reference instanceof AppleBinaryPropertyList.Uid uid) {
-            requireObjectIndex(objects, uid, "object reference");
-            return uid.value() == 0 || "$null".equals(objects.get(uid.value()));
-        }
-        return "$null".equals(reference);
-    }
-
-    private static boolean isNsNullObject(List<Object> objects, Object value) {
-        if (!(value instanceof Map<?, ?>)) {
-            return false;
-        }
-        Map<String, Object> map = requireDictionary(value, "NSNull candidate");
-        Object classRef = map.get("$class");
-        if (!(classRef instanceof AppleBinaryPropertyList.Uid)) {
-            return false;
-        }
-        Map<String, Object> descriptor = requireObjectDictionary(objects, classRef, "class descriptor");
-        if (!"NSNull".equals(descriptor.get("$classname"))) {
-            return false;
-        }
-        requireClass(objects, classRef, Set.of("NSNull"), "NSNull");
-        if (map.size() != 1) {
-            throw new IllegalArgumentException("Archived NSNull object has unexpected keys");
-        }
-        return true;
-    }
-
-    private static String readClassName(List<Object> objects, Object classRef) {
-        Map<String, Object> descriptor = requireObjectDictionary(objects, classRef, "class descriptor");
-        if (!(descriptor.get("$classname") instanceof String className)) {
-            throw new IllegalArgumentException("NSKeyedArchiver class descriptor is missing classname");
-        }
-        return className;
-    }
-
-    private static void requireClass(
-            List<Object> objects,
-            Object reference,
-            Set<String> allowedClassNames,
-            String requiredBaseClass) {
-        Map<String, Object> descriptor = requireObjectDictionary(objects, reference, "class descriptor");
-        if (descriptor.size() != 2
-                || !(descriptor.get("$classname") instanceof String className)
-                || !allowedClassNames.contains(className)) {
-            throw new IllegalArgumentException("NSKeyedArchiver class descriptor is invalid");
-        }
-        List<Object> classes = requireList(descriptor.get("$classes"), "class hierarchy");
-        if (!classes.contains(requiredBaseClass) || !classes.contains("NSObject")) {
-            throw new IllegalArgumentException("NSKeyedArchiver class hierarchy is invalid");
-        }
-        for (Object item : classes) {
-            if (!(item instanceof String)) {
-                throw new IllegalArgumentException("NSKeyedArchiver class hierarchy is malformed");
-            }
-        }
-    }
 
     private static String requireSessionConfigClass(List<Object> objects, Object reference) {
         Map<String, Object> descriptor = requireObjectDictionary(objects, reference, "class descriptor");
@@ -2005,18 +1805,6 @@ public final class NsurlSessionArchiveCodec {
         }
     }
 
-    private static String optionalStringField(
-            List<Object> objects, Map<String, Object> root, String key, String label, DecodeBudget budget) {
-        Object ref = root.get(key);
-        if (ref == null || isNullReference(objects, ref)) {
-            return null;
-        }
-        if (ref instanceof String s) {
-            return s;
-        }
-        return requireStringObject(objects, ref, label, budget);
-    }
-
     private static String requireHeaderStringOrNumber(
             List<Object> objects, Object reference, DecodeBudget budget) {
         Object resolved = resolveObject(objects, reference, "header value");
@@ -2027,166 +1815,6 @@ public final class NsurlSessionArchiveCodec {
             return Double.toString(d);
         }
         return requireStringObject(objects, reference, "header value", budget);
-    }
-
-    private static String requireStringObject(
-            List<Object> objects, Object reference, String label, DecodeBudget budget) {
-        AppleBinaryPropertyList.Uid uid = requireUid(reference, label);
-        Object value = resolveObject(objects, uid, label);
-        if (value instanceof String s) {
-            return s;
-        }
-        if (value instanceof Map<?, ?>) {
-            budget.consumeNode();
-            budget.enterUid(uid.value());
-            try {
-                return unwrapStringWrapper(objects, requireDictionary(value, label), label, budget);
-            } finally {
-                budget.exitUid(uid.value());
-            }
-        }
-        throw new IllegalArgumentException(label + " is not a string");
-    }
-
-    private static String unwrapStringWrapper(
-            List<Object> objects, Map<String, Object> dictionary, String label, DecodeBudget budget) {
-        requireClass(objects, dictionary.get("$class"), NSSTRING_CLASSES, "NSString");
-        if (dictionary.size() != 2 || !dictionary.containsKey("NS.string")) {
-            throw new IllegalArgumentException(label + " NSString wrapper is invalid");
-        }
-        Object raw = dictionary.get("NS.string");
-        if (raw instanceof AppleBinaryPropertyList.Uid rawUid) {
-            budget.enterUid(rawUid.value());
-            try {
-                raw = resolveObject(objects, rawUid, label);
-            } finally {
-                budget.exitUid(rawUid.value());
-            }
-        }
-        if (raw instanceof String s) {
-            return s;
-        }
-        throw new IllegalArgumentException(label + " NSString wrapper value is invalid");
-    }
-
-    private static byte[] requireDataObject(
-            List<Object> objects, Object reference, String label, DecodeBudget budget) {
-        AppleBinaryPropertyList.Uid uid = requireUid(reference, label);
-        Object value = resolveObject(objects, uid, label);
-        if (value instanceof byte[] bytes) {
-            budget.consumeBytes(bytes.length);
-            return bytes.clone();
-        }
-        if (value instanceof Map<?, ?>) {
-            budget.consumeNode();
-            budget.enterUid(uid.value());
-            try {
-                return unwrapDataWrapper(objects, requireDictionary(value, label), label, budget);
-            } finally {
-                budget.exitUid(uid.value());
-            }
-        }
-        throw new IllegalArgumentException(label + " is not data");
-    }
-
-    private static byte[] unwrapDataWrapper(
-            List<Object> objects, Map<String, Object> dictionary, String label, DecodeBudget budget) {
-        requireClass(objects, dictionary.get("$class"), NSDATA_CLASSES, "NSData");
-        if (dictionary.size() != 2 || !dictionary.containsKey("NS.data")) {
-            throw new IllegalArgumentException(label + " NSData wrapper is invalid");
-        }
-        Object raw = dictionary.get("NS.data");
-        if (raw instanceof AppleBinaryPropertyList.Uid rawUid) {
-            budget.enterUid(rawUid.value());
-            try {
-                raw = resolveObject(objects, rawUid, label);
-            } finally {
-                budget.exitUid(rawUid.value());
-            }
-        }
-        if (raw instanceof byte[] bytes) {
-            budget.consumeBytes(bytes.length);
-            return bytes.clone();
-        }
-        throw new IllegalArgumentException(label + " NSData wrapper value is invalid");
-    }
-
-    private static double requireNumberObject(List<Object> objects, Object reference, String label) {
-        Object value = resolveObject(objects, reference, label);
-        if (!(value instanceof Number n) || !Double.isFinite(n.doubleValue())) {
-            throw new IllegalArgumentException(label + " is not a finite number");
-        }
-        return n.doubleValue();
-    }
-
-    private static long requireIntegralObject(List<Object> objects, Object reference, String label) {
-        Object value = resolveObject(objects, reference, label);
-        if (!(value instanceof Long l)) {
-            throw new IllegalArgumentException(label + " is not an integer");
-        }
-        return l;
-    }
-
-    private static long requireIntegralScalar(Object value, String label) {
-        if (!(value instanceof Long l)) {
-            throw new IllegalArgumentException(label + " is not an integer");
-        }
-        return l;
-    }
-
-    private static Map<String, Object> requireObjectDictionary(
-            List<Object> objects, Object reference, String label) {
-        return requireDictionary(resolveObject(objects, reference, label), label);
-    }
-
-    private static Object resolveObject(List<Object> objects, Object reference, String label) {
-        AppleBinaryPropertyList.Uid uid = requireUid(reference, label);
-        int index = requireObjectIndex(objects, uid, label);
-        if (index == 0) {
-            throw new IllegalArgumentException(label + " is null");
-        }
-        Object resolved = objects.get(index);
-        if (resolved instanceof AppleBinaryPropertyList.Uid) {
-            throw new IllegalArgumentException(label + " is an indirect UID reference");
-        }
-        return resolved;
-    }
-
-    private static int requireObjectIndex(
-            List<Object> objects, AppleBinaryPropertyList.Uid uid, String label) {
-        int index = uid.value();
-        if (index < 0 || index >= objects.size()) {
-            throw new IllegalArgumentException(label + " points outside the object table");
-        }
-        return index;
-    }
-
-    private static AppleBinaryPropertyList.Uid requireUid(Object value, String label) {
-        if (!(value instanceof AppleBinaryPropertyList.Uid uid)) {
-            throw new IllegalArgumentException(label + " is not a UID reference");
-        }
-        return uid;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> requireDictionary(Object value, String label) {
-        if (!(value instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException(label + " is not a dictionary");
-        }
-        for (Object key : map.keySet()) {
-            if (!(key instanceof String)) {
-                throw new IllegalArgumentException(label + " contains a non-string key");
-            }
-        }
-        return (Map<String, Object>) map;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static List<Object> requireList(Object value, String label) {
-        if (!(value instanceof List<?> list)) {
-            throw new IllegalArgumentException(label + " is not an array");
-        }
-        return (List<Object>) list;
     }
 
     private static Map<String, String> validatedHeaderMap(
@@ -2216,13 +1844,6 @@ public final class NsurlSessionArchiveCodec {
             result.put(key, value);
         }
         return Collections.unmodifiableMap(result);
-    }
-
-    private static List<Map.Entry<String, String>> sortedEntries(Map<String, String> map) {
-        List<Map.Entry<String, String>> list = new ArrayList<>(map.entrySet());
-        list.sort(Comparator.comparing(Map.Entry<String, String>::getKey, String.CASE_INSENSITIVE_ORDER)
-                .thenComparing(Map.Entry::getKey));
-        return list;
     }
 
     private static Map<String, String> effectiveResponseHeaders(ArchivedHttpResponse response) {
@@ -2402,43 +2023,5 @@ public final class NsurlSessionArchiveCodec {
 
     private record HttpRequestIndices(boolean hasHttpFields, int methodIndex, int headersIndex, int bodyIndex) {
         static final HttpRequestIndices NONE = new HttpRequestIndices(false, -1, -1, -1);
-    }
-
-    private record Archive(List<Object> objects, AppleBinaryPropertyList.Uid topReference) {
-    }
-
-    private static final class ArchiveBudgetException extends IllegalArgumentException {
-        ArchiveBudgetException(String message) {
-            super(message);
-        }
-    }
-
-    private static final class DecodeBudget {
-        private final Set<Integer> activeUids = new HashSet<>();
-        private int remainingNodes = MAX_DECODE_NODES;
-        private int remainingBytes = MAX_BODY_BYTES;
-
-        void enterUid(int uid) {
-            if (!activeUids.add(uid)) {
-                throw new ArchiveBudgetException("Archived object graph contains a UID cycle");
-            }
-        }
-
-        void exitUid(int uid) {
-            activeUids.remove(uid);
-        }
-
-        void consumeNode() {
-            if (--remainingNodes < 0) {
-                throw new ArchiveBudgetException("Archived object graph exceeds node budget");
-            }
-        }
-
-        void consumeBytes(int byteCount) {
-            if (byteCount < 0 || byteCount > remainingBytes) {
-                throw new ArchiveBudgetException("Archived object graph exceeds byte budget");
-            }
-            remainingBytes -= byteCount;
-        }
     }
 }

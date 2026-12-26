@@ -20,6 +20,8 @@ final class NanoSystemSettingsDiagnostics {
     static final int PURGE_USAGE_RESPONSE = 4;
     static final int ABOUT_REQUEST = 5;
     static final int ABOUT_RESPONSE = 6;
+    static final int ACCOUNTS_INFO_REQUEST = 9;
+    static final int ACCOUNTS_INFO_RESPONSE = 10;
     static final int LOGS_REQUEST = 24;
     static final int LOGS_RESPONSE = 25;
     private static final int MAX_BYTES = 256 * 1024;
@@ -30,6 +32,12 @@ final class NanoSystemSettingsDiagnostics {
     private About about;
 
     static void requireReadOnlyRequest(int type, byte[] payload) {
+        if (type == ACCOUNTS_INFO_REQUEST) {
+            if (payload == null || !WatchAccountsInfoCodec.isValidAccountsInfoRequest(payload)) {
+                throw new IllegalArgumentException("Invalid NSS AccountsInfo request payload");
+            }
+            return;
+        }
         if ((type != USAGE_REQUEST && type != ABOUT_REQUEST && type != LOGS_REQUEST)
                 || payload == null || payload.length != 0) {
             throw new IllegalArgumentException(
