@@ -76,7 +76,7 @@ One Android Bridge APK contains `app`, `hal`, `protocol-runtime`, `core`, and th
 
 Flutter owns the user connection flow. The Bridge launcher redirects into Companion. Closing a screen leaves the operational foreground service running. One owner holds the HAL; one serial transport state machine orders packets.
 
-Additional deep dives: [Bridge Architecture](BRIDGE_ARCHITECTURE.md), [Companion Architecture](COMPANION_ARCHITECTURE.md), [macOS Rust Core](MACOS_RUST_CORE.md).
+Additional deep dives: [Bridge Architecture](BRIDGE_ARCHITECTURE.md), [Companion Architecture](COMPANION_ARCHITECTURE.md), [macOS Rust Core](MACOS_RUST_CORE.md), [WatchConnectivity SDK](WATCH_CONNECTIVITY_SDK.md), and [Watch Apps Acceptance Runbook](WATCH_APPS_ACCEPTANCE.md).
 
 ---
 
@@ -228,6 +228,11 @@ Sources: [CompanionConnectionPolicy](../apple-watch-bridge/core/src/main/java/de
 | `pullHealth` | `PULL_HEALTH` | Triggers `OperationalHealthController` / `LinuxHealthController` read-only `Restore → Changes` pull |
 | `stopPhonePing` | Local Android effect stop | `STOPPED` on successful local stop |
 | Software Update (OTA) | `querySoftwareUpdate` / `checkSoftwareUpdate` / `downloadSoftwareUpdate` / `installSoftwareUpdate` *(desktop Rust FFI also exposes `acceptSoftwareUpdateTerms`)* | Authenticated peer Hello build after Watch reboot |
+| Watch Apps Catalog (M1/M6) | `getWatchApps`, `refreshWatchApps` (`REQUEST_WATCH_APPS`), `uninstallWatchApp` (`UNINSTALL_WATCH_APP:`), `installSystemWatchApp` (`INSTALL_SYSTEM_WATCH_APP:`) | `BRIDGE_APPS_V1:` snapshot + `APP_RESPONSE_RECEIVED`; uninstall gated fail-closed by `IXAppRemovability` (`>= 10.3`) |
+| Watch Storage (M2) | `getWatchStorage`, `refreshWatchStorage` (`REQUEST_WATCH_STORAGE`), `purgeWatchStorageCache` (`PURGE_WATCH_STORAGE_CACHE:`) | `BRIDGE_STORAGE_V1:` snapshot + `APP_RESPONSE_RECEIVED` + post-purge follow-up scan |
+| Watch App Preferences & Layout (M3) | `getWatchAppPreferences`, `updateWatchAppPreferences` (`UPDATE_WATCH_APP_PREF:`) | `BRIDGE_APP_PREFS_V1:` mirror snapshot + `APP_ACK_RECEIVED` (raw `ActiveDSID` never exposed) |
+| Watch App Installer & Profiles (M4/M6) | `beginWatchAppUpload`, `appendWatchAppUpload`, `finishWatchAppUpload`, `cancelWatchAppUpload`, `installWatchAppFromPath` *(desktop)*, `cancelWatchAppInstall`, `getWatchAppInstallState`, `getWatchProfiles`, `refreshWatchProfiles`, `installWatchProfile`, `removeWatchProfile` | `BRIDGE_APP_INSTALL_V1:` (`COMPLETED` after two-stage `ACXSocket` `P=true` → `P=false`) & `BRIDGE_PROFILES_V1:` (`T=6..13`) |
+| WatchConnectivity Management (M5) | `getWatchConnectivityState`, `approveWatchConnectivityPlugin`, `revokeWatchConnectivityPlugin`, `rotateWatchConnectivityToken` *(desktop FFI)* | `BRIDGE_WC_V1:` binding/allowlist state (`COMPANION_IPC` / Desktop FFI owner-only; never exposed on `control.sock`) |
 
 The operational service checks readiness/policy; root validates the envelope again. Face operations also require known current inventory. Root rejects legacy `SET_ACTIVE_FACE:`: native collection protocol is required.
 
@@ -249,7 +254,16 @@ The operational service checks readiness/policy; root validates the envelope aga
 | `stopOpticalDecoder` | Closes reader/worker resources |
 | `discardOpticalCandidate` | Discards the temporary native candidate handle |
 
-Upload/export live in [NativeFaceTransferDispatcher](../apple-watch-bridge/app/src/main/java/dev/applewatchandroid/bridge/NativeFaceTransferDispatcher.java). The package store also checks limits/lifetime. `replaceNativeFaceResources` is a Dart upload wrapper, not a separate Bridge IPC method.
+Upload/export live in [NativeFaceTransferDispatcher](../apple-watch-bridge/app/src/main/java/dev/applewatchandroid/bridge/NativeFaceTransferDispatcher.java) (and [WatchAppTransferDispatcher](../apple-watch-bridge/app/src/main/java/dev/applewatchandroid/bridge/WatchAppTransferDispatcher.java) for `.ipa` staging). The package store also checks limits/lifetime. `replaceNativeFaceResources` is a Dart upload wrapper, not a separate Bridge IPC method.
+
+### Isolated third-party WatchConnectivity SDK endpoints
+
+Third-party WatchKit companion apps NEVER bind to `CompanionBridgeService` (`COMPANION_IPC`) and NEVER access the desktop `control.sock` management socket:
+
+- **Android:** Exported `dev.applewatchandroid.bridge.WatchConnectivityPluginService` (`Messenger` + `ParcelFileDescriptor`) verifies caller UID, single-package signing certificate SHA-256 (`GET_SIGNING_CERTIFICATES`), and owner-approved `(pairId, watchAppBundleId)` bindings while hard-blocking `com.apple.*`.
+- **Linux / Windows Desktop:** Dedicated multi-client JSON-lines `WatchConnectivityService` on `$XDG_RUNTIME_DIR/watch-companion/wc.sock` (`0700`/`0600`) on Linux and `\\.\pipe\watch-companion-wc-<SID>` (`FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, user-only SDDL DACL) on Windows, authenticating 256-bit tokens via constant-time SHA-256 comparison (`tokenSha256` only on disk).
+
+See [WATCH_CONNECTIVITY_SDK.md](WATCH_CONNECTIVITY_SDK.md) for the complete wire/SDK specification and [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md) for live hardware acceptance criteria.
 
 ### Flutter methods without a current Android implementation
 

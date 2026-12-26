@@ -27,7 +27,7 @@ final class WatchAppCatalogCodec {
     static final int VERSION = 1;
     static final int MAX_JSON_BYTES = 256 * 1024;
     static final int MAX_JSON_NODES = 32_768;
-    static final long MAX_SAFE_JSON_INT = 9_007_199_254_740_992L;
+    static final long MAX_SAFE_JSON_INT = BridgeCodecSupport.MAX_SAFE_JSON_INT;
     private static final int[] STAGE4_NAME_JSON_BYTE_CAPS = {96, 48, 24, 12, 4, 1};
     static final int MAX_INSTALLED = 512;
     static final int MAX_AVAILABLE_SYSTEM = 128;
@@ -485,20 +485,16 @@ final class WatchAppCatalogCodec {
         if (!(decoded instanceof Map<?, ?> root)) {
             throw new IllegalArgumentException("Watch app catalog root must be an object");
         }
-        for (Object key : root.keySet()) {
-            if (!(key instanceof String name) || !ROOT_KEYS.contains(name)) {
-                throw new IllegalArgumentException("Unexpected Watch app catalog field");
-            }
-        }
-        int version = requireInt(root, "version");
-        UUID pair = requireCanonicalUuid(root, "pair");
-        UUID epoch = requireCanonicalUuid(root, "epoch");
-        long revision = requireLong(root, "revision");
-        long observedAt = requireLong(root, "observedAt");
-        boolean reunionComplete = requireBoolean(root, "reunionComplete");
-        boolean appInfoComplete = requireBoolean(root, "appInfoComplete");
-        boolean removabilityObserved = requireBoolean(root, "removabilityObserved");
-        boolean availableSystemAppsObserved = requireBoolean(root, "availableSystemAppsObserved");
+        BridgeCodecSupport.requireAllowedKeys(root, ROOT_KEYS, "Watch app catalog");
+        int version = BridgeCodecSupport.requireInt(root, "version");
+        UUID pair = BridgeCodecSupport.requireLowercaseCanonicalUuid(root, "pair");
+        UUID epoch = BridgeCodecSupport.requireLowercaseCanonicalUuid(root, "epoch");
+        long revision = BridgeCodecSupport.requireLong(root, "revision");
+        long observedAt = BridgeCodecSupport.requireLong(root, "observedAt");
+        boolean reunionComplete = BridgeCodecSupport.requireBoolean(root, "reunionComplete");
+        boolean appInfoComplete = BridgeCodecSupport.requireBoolean(root, "appInfoComplete");
+        boolean removabilityObserved = BridgeCodecSupport.requireBoolean(root, "removabilityObserved");
+        boolean availableSystemAppsObserved = BridgeCodecSupport.requireBoolean(root, "availableSystemAppsObserved");
 
         List<AppEntry> installed = parseInstalledList(root.get("installed"));
         List<AvailableSystemApp> availableSystem = parseAvailableSystemList(root.get("availableSystem"));
@@ -539,9 +535,9 @@ final class WatchAppCatalogCodec {
         StringBuilder out = new StringBuilder(1024);
         out.append("{\"version\":").append(snapshot.version());
         out.append(",\"pair\":");
-        appendJsonString(out, snapshot.pair().toString());
+        BridgeCodecSupport.appendJsonString(out, snapshot.pair().toString());
         out.append(",\"epoch\":");
-        appendJsonString(out, snapshot.epoch().toString());
+        BridgeCodecSupport.appendJsonString(out, snapshot.epoch().toString());
         out.append(",\"revision\":").append(snapshot.revision());
         out.append(",\"observedAt\":").append(snapshot.observedAt());
         out.append(",\"reunionComplete\":").append(snapshot.reunionComplete());
@@ -553,35 +549,8 @@ final class WatchAppCatalogCodec {
         List<AppEntry> installed = snapshot.installed();
         for (int i = 0; i < installed.size(); i++) {
             if (i > 0) out.append(',');
-            AppEntry entry = installed.get(i);
-            out.append("{\"bundleId\":");
-            appendJsonString(out, entry.bundleId());
-            out.append(",\"name\":");
-            appendJsonString(out, truncateNameForJsonBytes(entry.name(), entry.bundleId(), maxNameJsonBytes));
-            if (includeLocalizedNames && !entry.localizedNames().isEmpty()) {
-                out.append(",\"localizedNames\":");
-                appendStringMap(out, entry.localizedNames());
-            }
-            if (includeShortVersion && entry.shortVersion() != null) {
-                out.append(",\"shortVersion\":");
-                appendJsonString(out, entry.shortVersion());
-            }
-            if (includeOptionalMetadata && entry.bundleVersion() != null) {
-                out.append(",\"bundleVersion\":");
-                appendJsonString(out, entry.bundleVersion());
-            }
-            out.append(",\"appType\":").append(entry.appType());
-            out.append(",\"appMode\":").append(entry.appMode());
-            if (includeOptionalMetadata && entry.companionBundleId() != null) {
-                out.append(",\"companionBundleId\":");
-                appendJsonString(out, entry.companionBundleId());
-            }
-            out.append(",\"removability\":").append(entry.removability());
-            out.append(",\"canUninstall\":").append(entry.canUninstall());
-            out.append(",\"placeholder\":").append(entry.placeholder());
-            out.append(",\"beta\":").append(entry.beta());
-            out.append(",\"profileValidated\":").append(entry.profileValidated());
-            out.append('}');
+            appendAppEntry(out, installed.get(i),
+                    includeLocalizedNames, includeOptionalMetadata, includeShortVersion, maxNameJsonBytes);
         }
         out.append(']');
 
@@ -589,104 +558,114 @@ final class WatchAppCatalogCodec {
         List<AvailableSystemApp> available = snapshot.availableSystem();
         for (int i = 0; i < available.size(); i++) {
             if (i > 0) out.append(',');
-            AvailableSystemApp item = available.get(i);
-            out.append("{\"bundleId\":");
-            appendJsonString(out, item.bundleId());
-            out.append(",\"name\":");
-            appendJsonString(out, truncateNameForJsonBytes(item.name(), item.bundleId(), maxNameJsonBytes));
-            if (includeLocalizedNames && !item.localizedNames().isEmpty()) {
-                out.append(",\"localizedNames\":");
-                appendStringMap(out, item.localizedNames());
-            }
-            if (includeShortVersion && item.shortVersion() != null) {
-                out.append(",\"shortVersion\":");
-                appendJsonString(out, item.shortVersion());
-            }
-            if (includeOptionalMetadata && item.bundleVersion() != null) {
-                out.append(",\"bundleVersion\":");
-                appendJsonString(out, item.bundleVersion());
-            }
-            out.append(",\"appType\":").append(item.appType());
-            out.append(",\"appMode\":").append(item.appMode());
-            out.append(",\"canReinstall\":").append(item.canReinstall());
-            out.append('}');
+            appendAvailableSystemApp(out, available.get(i),
+                    includeLocalizedNames, includeOptionalMetadata, includeShortVersion, maxNameJsonBytes);
         }
         out.append(']');
 
-        LastError error = snapshot.lastError();
-        if (error != null) {
-            out.append(",\"lastError\":{");
-            boolean first = true;
-            if (error.bundleId() != null) {
-                out.append("\"bundleId\":");
-                appendJsonString(out, error.bundleId());
-                first = false;
-            }
-            if (!first) out.append(',');
-            out.append("\"action\":");
-            appendJsonString(out, error.action());
-            out.append(",\"code\":").append(error.code());
-            out.append(",\"domain\":");
-            appendJsonString(out, error.domain());
-            out.append('}');
-        }
+        appendLastError(out, snapshot.lastError());
         out.append('}');
         return out.toString();
+    }
+
+    private static void appendAppEntry(
+            StringBuilder out,
+            AppEntry entry,
+            boolean includeLocalizedNames,
+            boolean includeOptionalMetadata,
+            boolean includeShortVersion,
+            int maxNameJsonBytes) {
+        out.append("{\"bundleId\":");
+        BridgeCodecSupport.appendJsonString(out, entry.bundleId());
+        out.append(",\"name\":");
+        BridgeCodecSupport.appendJsonString(
+                out, truncateNameForJsonBytes(entry.name(), entry.bundleId(), maxNameJsonBytes));
+        if (includeLocalizedNames && !entry.localizedNames().isEmpty()) {
+            out.append(",\"localizedNames\":");
+            appendStringMap(out, entry.localizedNames());
+        }
+        if (includeShortVersion && entry.shortVersion() != null) {
+            out.append(",\"shortVersion\":");
+            BridgeCodecSupport.appendJsonString(out, entry.shortVersion());
+        }
+        if (includeOptionalMetadata && entry.bundleVersion() != null) {
+            out.append(",\"bundleVersion\":");
+            BridgeCodecSupport.appendJsonString(out, entry.bundleVersion());
+        }
+        out.append(",\"appType\":").append(entry.appType());
+        out.append(",\"appMode\":").append(entry.appMode());
+        if (includeOptionalMetadata && entry.companionBundleId() != null) {
+            out.append(",\"companionBundleId\":");
+            BridgeCodecSupport.appendJsonString(out, entry.companionBundleId());
+        }
+        out.append(",\"removability\":").append(entry.removability());
+        out.append(",\"canUninstall\":").append(entry.canUninstall());
+        out.append(",\"placeholder\":").append(entry.placeholder());
+        out.append(",\"beta\":").append(entry.beta());
+        out.append(",\"profileValidated\":").append(entry.profileValidated());
+        out.append('}');
+    }
+
+    private static void appendAvailableSystemApp(
+            StringBuilder out,
+            AvailableSystemApp item,
+            boolean includeLocalizedNames,
+            boolean includeOptionalMetadata,
+            boolean includeShortVersion,
+            int maxNameJsonBytes) {
+        out.append("{\"bundleId\":");
+        BridgeCodecSupport.appendJsonString(out, item.bundleId());
+        out.append(",\"name\":");
+        BridgeCodecSupport.appendJsonString(
+                out, truncateNameForJsonBytes(item.name(), item.bundleId(), maxNameJsonBytes));
+        if (includeLocalizedNames && !item.localizedNames().isEmpty()) {
+            out.append(",\"localizedNames\":");
+            appendStringMap(out, item.localizedNames());
+        }
+        if (includeShortVersion && item.shortVersion() != null) {
+            out.append(",\"shortVersion\":");
+            BridgeCodecSupport.appendJsonString(out, item.shortVersion());
+        }
+        if (includeOptionalMetadata && item.bundleVersion() != null) {
+            out.append(",\"bundleVersion\":");
+            BridgeCodecSupport.appendJsonString(out, item.bundleVersion());
+        }
+        out.append(",\"appType\":").append(item.appType());
+        out.append(",\"appMode\":").append(item.appMode());
+        out.append(",\"canReinstall\":").append(item.canReinstall());
+        out.append('}');
+    }
+
+    private static void appendLastError(StringBuilder out, LastError error) {
+        if (error == null) {
+            return;
+        }
+        out.append(",\"lastError\":{");
+        boolean first = true;
+        if (error.bundleId() != null) {
+            out.append("\"bundleId\":");
+            BridgeCodecSupport.appendJsonString(out, error.bundleId());
+            first = false;
+        }
+        if (!first) out.append(',');
+        out.append("\"action\":");
+        BridgeCodecSupport.appendJsonString(out, error.action());
+        out.append(",\"code\":").append(error.code());
+        out.append(",\"domain\":");
+        BridgeCodecSupport.appendJsonString(out, error.domain());
+        out.append('}');
     }
 
     private static String truncateNameForJsonBytes(String name, String bundleId, int maxJsonBytes) {
         if (maxJsonBytes == Integer.MAX_VALUE) {
             return name;
         }
-        StringBuilder out = new StringBuilder(Math.min(name.length(), maxJsonBytes));
-        int usedBytes = 0;
-        for (int i = 0; i < name.length(); ) {
-            char c = name.charAt(i);
-            int cpBytes;
-            int step = 1;
-            if (Character.isHighSurrogate(c)
-                    && i + 1 < name.length()
-                    && Character.isLowSurrogate(name.charAt(i + 1))) {
-                cpBytes = 4;
-                step = 2;
-            } else {
-                cpBytes = jsonCharUtf8Bytes(c);
-            }
-            if (usedBytes + cpBytes > maxJsonBytes) {
-                break;
-            }
-            out.append(c);
-            if (step == 2) {
-                out.append(name.charAt(i + 1));
-            }
-            usedBytes += cpBytes;
-            i += step;
-        }
-        int end = out.length();
-        while (end > 0 && AppSyncConduitCodec.isUnicodeTrimWhitespace(out.charAt(end - 1))) {
-            end--;
-        }
-        if (end > 0) {
-            return out.substring(0, end);
+        String truncated = BridgeCodecSupport.truncateCodePointsToJsonBytes(name, maxJsonBytes);
+        if (truncated != null) {
+            return truncated;
         }
         int fallbackLen = Math.min(bundleId.length(), Math.max(1, maxJsonBytes));
         return bundleId.substring(0, fallbackLen);
-    }
-
-    private static int jsonCharUtf8Bytes(char c) {
-        if (c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') {
-            return 2;
-        }
-        if (c < 0x20) {
-            return 6;
-        }
-        if (c < 0x80) {
-            return 1;
-        }
-        if (c < 0x800) {
-            return 2;
-        }
-        return 3;
     }
 
     private static List<AppEntry> parseInstalledList(Object raw) {
@@ -695,28 +674,22 @@ final class WatchAppCatalogCodec {
         }
         List<AppEntry> entries = new ArrayList<>(list.size());
         for (Object item : list) {
-            if (!(item instanceof Map<?, ?> map)) {
-                throw new IllegalArgumentException("Invalid installed entry");
-            }
-            for (Object key : map.keySet()) {
-                if (!(key instanceof String name) || !INSTALLED_KEYS.contains(name)) {
-                    throw new IllegalArgumentException("Unexpected installed app field");
-                }
-            }
+            Map<?, ?> map = BridgeCodecSupport.requireObject(item, "installed entry");
+            BridgeCodecSupport.requireAllowedKeys(map, INSTALLED_KEYS, "installed app");
             entries.add(new AppEntry(
-                    requireString(map, "bundleId"),
-                    requireString(map, "name"),
+                    BridgeCodecSupport.requireString(map, "bundleId"),
+                    BridgeCodecSupport.requireString(map, "name"),
                     optionalStringMap(map, "localizedNames"),
-                    optionalString(map, "shortVersion"),
-                    optionalString(map, "bundleVersion"),
-                    requireInt(map, "appType"),
-                    requireInt(map, "appMode"),
-                    optionalString(map, "companionBundleId"),
-                    requireInt(map, "removability"),
-                    requireBoolean(map, "canUninstall"),
-                    requireBoolean(map, "placeholder"),
-                    requireBoolean(map, "beta"),
-                    requireBoolean(map, "profileValidated")));
+                    BridgeCodecSupport.optionalString(map, "shortVersion"),
+                    BridgeCodecSupport.optionalString(map, "bundleVersion"),
+                    BridgeCodecSupport.requireInt(map, "appType"),
+                    BridgeCodecSupport.requireInt(map, "appMode"),
+                    BridgeCodecSupport.optionalString(map, "companionBundleId"),
+                    BridgeCodecSupport.requireInt(map, "removability"),
+                    BridgeCodecSupport.requireBoolean(map, "canUninstall"),
+                    BridgeCodecSupport.requireBoolean(map, "placeholder"),
+                    BridgeCodecSupport.requireBoolean(map, "beta"),
+                    BridgeCodecSupport.requireBoolean(map, "profileValidated")));
         }
         return entries;
     }
@@ -727,41 +700,29 @@ final class WatchAppCatalogCodec {
         }
         List<AvailableSystemApp> entries = new ArrayList<>(list.size());
         for (Object item : list) {
-            if (!(item instanceof Map<?, ?> map)) {
-                throw new IllegalArgumentException("Invalid availableSystem entry");
-            }
-            for (Object key : map.keySet()) {
-                if (!(key instanceof String name) || !AVAILABLE_SYSTEM_KEYS.contains(name)) {
-                    throw new IllegalArgumentException("Unexpected availableSystem field");
-                }
-            }
+            Map<?, ?> map = BridgeCodecSupport.requireObject(item, "availableSystem entry");
+            BridgeCodecSupport.requireAllowedKeys(map, AVAILABLE_SYSTEM_KEYS, "availableSystem");
             entries.add(new AvailableSystemApp(
-                    requireString(map, "bundleId"),
-                    requireString(map, "name"),
+                    BridgeCodecSupport.requireString(map, "bundleId"),
+                    BridgeCodecSupport.requireString(map, "name"),
                     optionalStringMap(map, "localizedNames"),
-                    optionalString(map, "shortVersion"),
-                    optionalString(map, "bundleVersion"),
-                    requireInt(map, "appType"),
-                    requireInt(map, "appMode"),
-                    requireBoolean(map, "canReinstall")));
+                    BridgeCodecSupport.optionalString(map, "shortVersion"),
+                    BridgeCodecSupport.optionalString(map, "bundleVersion"),
+                    BridgeCodecSupport.requireInt(map, "appType"),
+                    BridgeCodecSupport.requireInt(map, "appMode"),
+                    BridgeCodecSupport.requireBoolean(map, "canReinstall")));
         }
         return entries;
     }
 
     private static LastError parseLastError(Object raw) {
-        if (!(raw instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException("Invalid lastError object");
-        }
-        for (Object key : map.keySet()) {
-            if (!(key instanceof String name) || !LAST_ERROR_KEYS.contains(name)) {
-                throw new IllegalArgumentException("Unexpected lastError field");
-            }
-        }
+        Map<?, ?> map = BridgeCodecSupport.requireObject(raw, "lastError");
+        BridgeCodecSupport.requireAllowedKeys(map, LAST_ERROR_KEYS, "lastError");
         return new LastError(
-                optionalString(map, "bundleId"),
-                requireString(map, "action"),
-                requireLong(map, "code"),
-                requireString(map, "domain"));
+                BridgeCodecSupport.optionalString(map, "bundleId"),
+                BridgeCodecSupport.requireString(map, "action"),
+                BridgeCodecSupport.requireLong(map, "code"),
+                BridgeCodecSupport.requireString(map, "domain"));
     }
 
     private static String validateOptionalField(String raw, int maxChars, String label) {
@@ -773,35 +734,6 @@ final class WatchAppCatalogCodec {
             throw new IllegalArgumentException("Blank optional field: " + label);
         }
         return clean;
-    }
-
-    private static void rejectIsoControl(String text, String label) {
-        for (int i = 0; i < text.length(); i++) {
-            if (Character.isISOControl(text.charAt(i))) {
-                throw new IllegalArgumentException("Control character in field: " + label);
-            }
-        }
-    }
-
-    private static String requireString(Map<?, ?> map, String key) {
-        Object value = map.get(key);
-        if (!(value instanceof String text)) {
-            throw new IllegalArgumentException("Missing string field: " + key);
-        }
-        rejectIsoControl(text, key);
-        return text;
-    }
-
-    private static String optionalString(Map<?, ?> map, String key) {
-        if (!map.containsKey(key) || map.get(key) == null) {
-            return null;
-        }
-        Object value = map.get(key);
-        if (!(value instanceof String text)) {
-            throw new IllegalArgumentException("Invalid optional string field: " + key);
-        }
-        rejectIsoControl(text, key);
-        return text;
     }
 
     private static Map<String, String> optionalStringMap(Map<?, ?> map, String key) {
@@ -817,50 +749,11 @@ final class WatchAppCatalogCodec {
             if (!(entry.getKey() instanceof String k) || !(entry.getValue() instanceof String v)) {
                 throw new IllegalArgumentException("Invalid localizedNames entry");
             }
-            rejectIsoControl(k, key);
-            rejectIsoControl(v, key);
+            BridgeCodecSupport.rejectIsoControl(k, key);
+            BridgeCodecSupport.rejectIsoControl(v, key);
             out.put(k, v);
         }
         return out;
-    }
-
-    private static boolean requireBoolean(Map<?, ?> map, String key) {
-        Object value = map.get(key);
-        if (!(value instanceof Boolean flag)) {
-            throw new IllegalArgumentException("Missing boolean field: " + key);
-        }
-        return flag;
-    }
-
-    private static long requireLong(Map<?, ?> map, String key) {
-        Object value = map.get(key);
-        if (!(value instanceof Double number) || !Double.isFinite(number) || Math.rint(number) != number
-                || number < -(double) MAX_SAFE_JSON_INT || number > (double) MAX_SAFE_JSON_INT) {
-            throw new IllegalArgumentException("Missing integer field: " + key);
-        }
-        return number.longValue();
-    }
-
-    private static int requireInt(Map<?, ?> map, String key) {
-        long value = requireLong(map, key);
-        if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Integer out of range: " + key);
-        }
-        return (int) value;
-    }
-
-    private static UUID requireCanonicalUuid(Map<?, ?> map, String key) {
-        String text = requireString(map, key);
-        UUID parsed;
-        try {
-            parsed = UUID.fromString(text);
-        } catch (IllegalArgumentException invalid) {
-            throw new IllegalArgumentException("Invalid UUID field: " + key, invalid);
-        }
-        if (!parsed.toString().equals(text)) {
-            throw new IllegalArgumentException("Non-canonical UUID field: " + key);
-        }
-        return parsed;
     }
 
     private static void appendStringMap(StringBuilder out, Map<String, String> map) {
@@ -868,37 +761,11 @@ final class WatchAppCatalogCodec {
         boolean first = true;
         for (Map.Entry<String, String> entry : map.entrySet()) {
             if (!first) out.append(',');
-            appendJsonString(out, entry.getKey());
+            BridgeCodecSupport.appendJsonString(out, entry.getKey());
             out.append(':');
-            appendJsonString(out, entry.getValue());
+            BridgeCodecSupport.appendJsonString(out, entry.getValue());
             first = false;
         }
         out.append('}');
-    }
-
-    private static void appendJsonString(StringBuilder out, String value) {
-        out.append('"');
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '"' -> out.append("\\\"");
-                case '\\' -> out.append("\\\\");
-                case '\b' -> out.append("\\b");
-                case '\f' -> out.append("\\f");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        out.append("\\u00");
-                        out.append("0123456789abcdef".charAt((c >>> 4) & 0xf));
-                        out.append("0123456789abcdef".charAt(c & 0xf));
-                    } else {
-                        out.append(c);
-                    }
-                }
-            }
-        }
-        out.append('"');
     }
 }

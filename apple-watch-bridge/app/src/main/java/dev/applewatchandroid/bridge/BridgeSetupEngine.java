@@ -678,29 +678,7 @@ final class BridgeSetupEngine implements AutoCloseable {
                             appendLog("SYSDIAGNOSE INVENTORY ignored outside operational service; names logged=false.");
                             continue;
                         }
-                        if (line.startsWith(WatchAppCatalogCodec.BRIDGE_PREFIX)) {
-                            appendLog("WATCH APPS ignored outside operational service; names logged=false.");
-                            continue;
-                        }
-                        if (line.startsWith(WatchStorageCodec.BRIDGE_PREFIX)) {
-                            appendLog("WATCH STORAGE ignored outside operational service; names logged=false.");
-                            continue;
-                        }
-                        if (line.startsWith(WatchAppPreferencesCodec.BRIDGE_PREFIX)) {
-                            appendLog("WATCH APP PREFS ignored outside operational service; values logged=false.");
-                            continue;
-                        }
-                        if (line.startsWith(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX)) {
-                            appendLog("WATCH APP INSTALL ignored outside operational service; values logged=false.");
-                            continue;
-                        }
-                        if (line.startsWith(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX)) {
-                            appendLog("WATCH PROFILES ignored outside operational service; values logged=false.");
-                            continue;
-                        }
-                        if (line.startsWith(WatchConnectivityCodec.BRIDGE_STATE_PREFIX)
-                                || line.startsWith(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX)) {
-                            appendLog("WATCH CONNECTIVITY ignored outside operational service; values logged=false.");
+                        if (suppressOperationalWatchAppLine(line)) {
                             continue;
                         }
                         if (line.startsWith(BridgeApplicationEventCodec.PREFIX)) {
@@ -1224,6 +1202,33 @@ final class BridgeSetupEngine implements AutoCloseable {
             }
             wipe(encoded);
         }
+    }
+
+    private static final String[][] OPERATIONAL_WATCH_APP_SUPPRESSIONS = {
+            { WatchAppCatalogCodec.BRIDGE_PREFIX,
+                    "WATCH APPS ignored outside operational service; names logged=false." },
+            { WatchStorageCodec.BRIDGE_PREFIX,
+                    "WATCH STORAGE ignored outside operational service; names logged=false." },
+            { WatchAppPreferencesCodec.BRIDGE_PREFIX,
+                    "WATCH APP PREFS ignored outside operational service; values logged=false." },
+            { WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX,
+                    "WATCH APP INSTALL ignored outside operational service; values logged=false." },
+            { WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX,
+                    "WATCH PROFILES ignored outside operational service; values logged=false." },
+            { WatchConnectivityCodec.BRIDGE_STATE_PREFIX,
+                    "WATCH CONNECTIVITY ignored outside operational service; values logged=false." },
+            { WatchConnectivityCodec.BRIDGE_EVENT_PREFIX,
+                    "WATCH CONNECTIVITY ignored outside operational service; values logged=false." },
+    };
+
+    private boolean suppressOperationalWatchAppLine(String line) {
+        for (String[] rule : OPERATIONAL_WATCH_APP_SUPPRESSIONS) {
+            if (line.startsWith(rule[0])) {
+                appendLog(rule[1]);
+                return true;
+            }
+        }
+        return false;
     }
 
     private void acknowledgeBondStore(

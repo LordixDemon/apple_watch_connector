@@ -81,35 +81,83 @@ mixin BridgeCommands {
       watchProfiles.epoch ??
       watchConnectivity.epoch;
 
-  bool _sameActiveWatchAppInstallSession(String pair, String epoch) {
-    final currentPair = watchAppInstall.pair ?? sessionPairId;
-    final currentEpoch = watchAppInstall.epoch ?? sessionEpoch;
+  bool _sameActiveDomainSession(
+    ({String? pair, String? epoch}) Function() readDomainSession,
+    String pair,
+    String epoch,
+  ) {
+    final current = readDomainSession();
+    final currentPair = current.pair ?? sessionPairId;
+    final currentEpoch = current.epoch ?? sessionEpoch;
     return currentPair == pair && currentEpoch == epoch;
   }
 
-  bool _sameActiveWatchProfilesSession(String pair, String epoch) {
-    final currentPair = watchProfiles.pair ?? sessionPairId;
-    final currentEpoch = watchProfiles.epoch ?? sessionEpoch;
-    return currentPair == pair && currentEpoch == epoch;
+  Future<T?> _invokeDomainRead<T>(
+    String method,
+    T? Function(dynamic response) parse,
+  ) async {
+    try {
+      final response = await invokeBridgeMethod(method);
+      return parse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
   }
 
-  bool _sameActiveWatchAppsSession(String pair, String epoch) {
-    final currentPair = watchApps.pair ?? sessionPairId;
-    final currentEpoch = watchApps.epoch ?? sessionEpoch;
-    return currentPair == pair && currentEpoch == epoch;
+  Future<({String status, String? requestId})> _invokeSessionNativeRequest(
+    String method, {
+    required ({String? pair, String? epoch}) Function() readDomainSession,
+    String? pairId,
+    String? epoch,
+    Map<String, dynamic> extraArgs = const {},
+  }) {
+    final current = readDomainSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value((status: 'UNAVAILABLE', requestId: null));
+    }
+    return _invokeNativeRequest(
+      method,
+      {'pairId': pair, 'epoch': ep, ...extraArgs},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' &&
+          !_sameActiveDomainSession(readDomainSession, pair, ep),
+    );
   }
 
-  bool _sameActiveWatchStorageSession(String pair, String epoch) {
-    final currentPair = watchStorage.pair ?? sessionPairId;
-    final currentEpoch = watchStorage.epoch ?? sessionEpoch;
-    return currentPair == pair && currentEpoch == epoch;
+  Future<T> _invokeMappedReceipt<T>(
+    String method,
+    Map<String, dynamic> args, {
+    required T Function(Map receipt, String status) onReceipt,
+    required T Function(String status, String? errorCode, String? detail)
+    onFailure,
+  }) async {
+    try {
+      final receipt = await invokeBridgeMethod(method, args);
+      if (receipt is Map && receipt['status'] is String) {
+        return onReceipt(receipt, receipt['status'] as String);
+      }
+    } on MissingPluginException {
+      return onFailure('UNAVAILABLE', null, null);
+    } on PlatformException catch (e) {
+      return onFailure(_statusFromPlatformException(e), e.code, e.message);
+    }
+    return onFailure('UNAVAILABLE', null, null);
   }
 
-  bool _sameActiveWatchAppPrefsSession(String pair, String epoch) {
-    final currentPair = watchAppPreferences.pair ?? sessionPairId;
-    final currentEpoch = watchAppPreferences.epoch ?? sessionEpoch;
-    return currentPair == pair && currentEpoch == epoch;
-  }
+  ({String? pair, String? epoch}) _watchAppsSession() =>
+      (pair: watchApps.pair, epoch: watchApps.epoch);
+  ({String? pair, String? epoch}) _watchStorageSession() =>
+      (pair: watchStorage.pair, epoch: watchStorage.epoch);
+  ({String? pair, String? epoch}) _watchAppPrefsSession() =>
+      (pair: watchAppPreferences.pair, epoch: watchAppPreferences.epoch);
+  ({String? pair, String? epoch}) _watchAppInstallSession() =>
+      (pair: watchAppInstall.pair, epoch: watchAppInstall.epoch);
+  ({String? pair, String? epoch}) _watchProfilesSession() =>
+      (pair: watchProfiles.pair, epoch: watchProfiles.epoch);
 
   Future<dynamic> invokeBridgeMethod(
     String method, [
@@ -609,34 +657,19 @@ mixin BridgeCommands {
       _invokeReceiptStatus('rebootWatch', _sessionArgs());
 
   /// Loads the on-demand live or offline cached Watch app catalog.
-  Future<WatchAppCatalog?> getWatchApps() async {
-    try {
-      final response = await invokeBridgeMethod('getWatchApps');
-      return WatchAppCatalog.fromBridgeResponse(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<WatchAppCatalog?> getWatchApps() =>
+      _invokeDomainRead('getWatchApps', WatchAppCatalog.fromBridgeResponse);
 
   /// Requests an on-demand AppConduit reunion/appInfo/removability refresh.
   Future<({String status, String? requestId})> refreshWatchApps({
     String? pairId,
     String? epoch,
-  }) {
-    final pair = pairId ?? watchApps.pair ?? sessionPairId;
-    final ep = epoch ?? watchApps.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
-      'refreshWatchApps',
-      {'pairId': pair, 'epoch': ep},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchAppsSession(pair, ep),
-    );
-  }
+  }) => _invokeSessionNativeRequest(
+    'refreshWatchApps',
+    readDomainSession: _watchAppsSession,
+    pairId: pairId,
+    epoch: epoch,
+  );
 
   /// Requests uninstalling a Watch app (`T=3`), gated by live removability.
   Future<({String status, String? requestId})> uninstallWatchApp(
@@ -647,16 +680,12 @@ mixin BridgeCommands {
     if (!WatchAppCatalog.isValidBundleId(bundleId)) {
       return Future.value((status: 'REJECTED', requestId: null));
     }
-    final pair = pairId ?? watchApps.pair ?? sessionPairId;
-    final ep = epoch ?? watchApps.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
+    return _invokeSessionNativeRequest(
       'uninstallWatchApp',
-      {'pairId': pair, 'epoch': ep, 'bundleId': bundleId},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchAppsSession(pair, ep),
+      readDomainSession: _watchAppsSession,
+      pairId: pairId,
+      epoch: epoch,
+      extraArgs: {'bundleId': bundleId},
     );
   }
 
@@ -669,48 +698,31 @@ mixin BridgeCommands {
     if (!WatchAppCatalog.isValidBundleId(bundleId)) {
       return Future.value((status: 'REJECTED', requestId: null));
     }
-    final pair = pairId ?? watchApps.pair ?? sessionPairId;
-    final ep = epoch ?? watchApps.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
+    return _invokeSessionNativeRequest(
       'installSystemWatchApp',
-      {'pairId': pair, 'epoch': ep, 'bundleId': bundleId},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchAppsSession(pair, ep),
+      readDomainSession: _watchAppsSession,
+      pairId: pairId,
+      epoch: epoch,
+      extraArgs: {'bundleId': bundleId},
     );
   }
 
   /// Loads the on-demand live or offline cached Watch storage usage snapshot.
-  Future<WatchStorageSnapshot?> getWatchStorage() async {
-    try {
-      final response = await invokeBridgeMethod('getWatchStorage');
-      return WatchStorageSnapshot.fromBridgeResponse(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<WatchStorageSnapshot?> getWatchStorage() => _invokeDomainRead(
+    'getWatchStorage',
+    WatchStorageSnapshot.fromBridgeResponse,
+  );
 
   /// Requests an on-demand `NSSUsage` storage scan from the connected Watch.
   Future<({String status, String? requestId})> refreshWatchStorage({
     String? pairId,
     String? epoch,
-  }) {
-    final pair = pairId ?? watchStorage.pair ?? sessionPairId;
-    final ep = epoch ?? watchStorage.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
-      'refreshWatchStorage',
-      {'pairId': pair, 'epoch': ep},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchStorageSession(pair, ep),
-    );
-  }
+  }) => _invokeSessionNativeRequest(
+    'refreshWatchStorage',
+    readDomainSession: _watchStorageSession,
+    pairId: pairId,
+    epoch: epoch,
+  );
 
   /// Requests purging cache for a Watch app (`NSSUsagePurgeBundleReqMsg`).
   Future<({String status, String? requestId})> purgeWatchStorageCache(
@@ -721,30 +733,21 @@ mixin BridgeCommands {
     if (!WatchStorageSnapshot.isValidBundleId(bundleId)) {
       return Future.value((status: 'REJECTED', requestId: null));
     }
-    final pair = pairId ?? watchStorage.pair ?? sessionPairId;
-    final ep = epoch ?? watchStorage.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
+    return _invokeSessionNativeRequest(
       'purgeWatchStorageCache',
-      {'pairId': pair, 'epoch': ep, 'bundleId': bundleId},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchStorageSession(pair, ep),
+      readDomainSession: _watchStorageSession,
+      pairId: pairId,
+      epoch: epoch,
+      extraArgs: {'bundleId': bundleId},
     );
   }
 
   /// Loads the on-demand live or offline cached Watch app preferences & layout snapshot.
-  Future<WatchAppPreferencesSnapshot?> getWatchAppPreferences() async {
-    try {
-      final response = await invokeBridgeMethod('getWatchAppPreferences');
-      return WatchAppPreferencesSnapshot.fromBridgeResponse(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<WatchAppPreferencesSnapshot?> getWatchAppPreferences() =>
+      _invokeDomainRead(
+        'getWatchAppPreferences',
+        WatchAppPreferencesSnapshot.fromBridgeResponse,
+      );
 
   /// Submits a structured Watch app preference or layout JSON delta (`UPDATE_WATCH_APP_PREF`).
   Future<({String status, String? requestId})> updateWatchAppPreferences(
@@ -758,209 +761,211 @@ mixin BridgeCommands {
             WatchAppPreferencesSnapshot.maxCommandJsonBytes) {
       return Future.value((status: 'REJECTED', requestId: null));
     }
-    final pair = pairId ?? watchAppPreferences.pair ?? sessionPairId;
-    final ep = epoch ?? watchAppPreferences.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
+    return _invokeSessionNativeRequest(
       'updateWatchAppPreferences',
-      {'pairId': pair, 'epoch': ep, 'payloadJson': payloadJson},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchAppPrefsSession(pair, ep),
+      readDomainSession: _watchAppPrefsSession,
+      pairId: pairId,
+      epoch: epoch,
+      extraArgs: {'payloadJson': payloadJson},
     );
   }
 
   /// Starts a chunked WatchKit `.ipa` upload session (`<= 128 MiB`).
-  Future<({String status, String? uploadId, int? byteOffset, int? totalBytes, String? errorCode, String? detail})>
+  Future<
+    ({
+      String status,
+      String? uploadId,
+      int? byteOffset,
+      int? totalBytes,
+      String? errorCode,
+      String? detail,
+    })
+  >
   beginWatchAppUpload({
     required String pairId,
     required String epoch,
     required int totalBytes,
     required String sha256,
-  }) async {
+  }) {
+    ({
+      String status,
+      String? uploadId,
+      int? byteOffset,
+      int? totalBytes,
+      String? errorCode,
+      String? detail,
+    })
+    fail(String status, String? errorCode, String? detail) => (
+      status: status,
+      uploadId: null,
+      byteOffset: null,
+      totalBytes: null,
+      errorCode: errorCode,
+      detail: detail,
+    );
     if (pairId.isEmpty ||
         epoch.isEmpty ||
         totalBytes < 1 ||
         totalBytes > 128 * 1024 * 1024 ||
         !_sha256Pattern.hasMatch(sha256)) {
-      return (
-        status: 'REJECTED',
-        uploadId: null,
-        byteOffset: null,
-        totalBytes: null,
-        errorCode: 'INVALID_ARGUMENT',
-        detail: null,
-      );
+      return Future.value(fail('REJECTED', 'INVALID_ARGUMENT', null));
     }
-    try {
-      final receipt = await invokeBridgeMethod('beginWatchAppUpload', {
+    return _invokeMappedReceipt(
+      'beginWatchAppUpload',
+      {
         'pairId': pairId,
         'epoch': epoch,
         'totalBytes': totalBytes,
         'sha256': sha256,
-      });
-      if (receipt is Map && receipt['status'] is String) {
+      },
+      onReceipt: (receipt, status) {
         final rawOffset = receipt['byteOffset'];
         final rawTotal = receipt['totalBytes'];
-        final rawErrorCode = receipt['errorCode'];
         return (
-          status: receipt['status'] as String,
+          status: status,
           uploadId: receipt['uploadId'] is String
               ? receipt['uploadId'] as String
               : null,
           byteOffset: rawOffset is int ? rawOffset : null,
           totalBytes: rawTotal is int ? rawTotal : null,
-          errorCode: rawErrorCode?.toString(),
-          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+          errorCode: receipt['errorCode']?.toString(),
+          detail: receipt['detail'] is String
+              ? receipt['detail'] as String
+              : null,
         );
-      }
-    } on MissingPluginException {
-      return (
-        status: 'UNAVAILABLE',
-        uploadId: null,
-        byteOffset: null,
-        totalBytes: null,
-        errorCode: null,
-        detail: null,
-      );
-    } on PlatformException catch (e) {
-      return (
-        status: _statusFromPlatformException(e),
-        uploadId: null,
-        byteOffset: null,
-        totalBytes: null,
-        errorCode: e.code,
-        detail: e.message,
-      );
-    }
-    return (
-      status: 'UNAVAILABLE',
-      uploadId: null,
-      byteOffset: null,
-      totalBytes: null,
-      errorCode: null,
-      detail: null,
+      },
+      onFailure: fail,
     );
   }
 
   /// Appends a sequential `<= 64 KiB` chunk to an active `.ipa` upload session.
-  Future<({String status, int? byteOffset, int? totalBytes, String? errorCode, String? detail})>
+  Future<
+    ({
+      String status,
+      int? byteOffset,
+      int? totalBytes,
+      String? errorCode,
+      String? detail,
+    })
+  >
   appendWatchAppUpload({
     required String pairId,
     required String epoch,
     required String uploadId,
     required int byteOffset,
     required Uint8List chunk,
-  }) async {
+  }) {
+    ({
+      String status,
+      int? byteOffset,
+      int? totalBytes,
+      String? errorCode,
+      String? detail,
+    })
+    fail(String status, String? errorCode, String? detail) => (
+      status: status,
+      byteOffset: null,
+      totalBytes: null,
+      errorCode: errorCode,
+      detail: detail,
+    );
     if (pairId.isEmpty ||
         epoch.isEmpty ||
         !_uuidPattern.hasMatch(uploadId) ||
         byteOffset < 0 ||
         chunk.isEmpty ||
         chunk.length > 65536) {
-      return (
-        status: 'REJECTED',
-        byteOffset: null,
-        totalBytes: null,
-        errorCode: 'INVALID_CHUNK',
-        detail: null,
-      );
+      return Future.value(fail('REJECTED', 'INVALID_CHUNK', null));
     }
-    try {
-      final receipt = await invokeBridgeMethod('appendWatchAppUpload', {
+    return _invokeMappedReceipt(
+      'appendWatchAppUpload',
+      {
         'pairId': pairId,
         'epoch': epoch,
         'uploadId': uploadId,
         'byteOffset': byteOffset,
         'chunk': chunk,
-      });
-      if (receipt is Map && receipt['status'] is String) {
+      },
+      onReceipt: (receipt, status) {
         final rawOffset = receipt['byteOffset'];
         final rawTotal = receipt['totalBytes'];
-        final rawErrorCode = receipt['errorCode'];
         return (
-          status: receipt['status'] as String,
+          status: status,
           byteOffset: rawOffset is int ? rawOffset : null,
           totalBytes: rawTotal is int ? rawTotal : null,
-          errorCode: rawErrorCode?.toString(),
-          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+          errorCode: receipt['errorCode']?.toString(),
+          detail: receipt['detail'] is String
+              ? receipt['detail'] as String
+              : null,
         );
-      }
-    } on MissingPluginException {
-      return (
-        status: 'UNAVAILABLE',
-        byteOffset: null,
-        totalBytes: null,
-        errorCode: null,
-        detail: null,
-      );
-    } on PlatformException catch (e) {
-      return (
-        status: _statusFromPlatformException(e),
-        byteOffset: null,
-        totalBytes: null,
-        errorCode: e.code,
-        detail: e.message,
-      );
-    }
-    return (
-      status: 'UNAVAILABLE',
-      byteOffset: null,
-      totalBytes: null,
-      errorCode: null,
-      detail: null,
+      },
+      onFailure: fail,
     );
   }
 
   /// Finalizes a chunked `.ipa` upload and queues Watch installation.
   /// Pre-flight metadata fields (`bundleId`, `displayName`, `shortVersion`,
   /// `profileUdidStatus`) are optional and populated inline on Android.
-  Future<({
-    String status,
-    String? requestId,
-    String? uploadId,
-    String? bundleId,
-    String? displayName,
-    String? shortVersion,
-    WatchAppProfileUdidStatus? profileUdidStatus,
-    String? errorCode,
-    String? detail,
-  })> finishWatchAppUpload({
+  Future<
+    ({
+      String status,
+      String? requestId,
+      String? uploadId,
+      String? bundleId,
+      String? displayName,
+      String? shortVersion,
+      WatchAppProfileUdidStatus? profileUdidStatus,
+      String? errorCode,
+      String? detail,
+    })
+  >
+  finishWatchAppUpload({
     required String pairId,
     required String epoch,
     required String uploadId,
     required String sha256,
-  }) async {
+  }) {
+    ({
+      String status,
+      String? requestId,
+      String? uploadId,
+      String? bundleId,
+      String? displayName,
+      String? shortVersion,
+      WatchAppProfileUdidStatus? profileUdidStatus,
+      String? errorCode,
+      String? detail,
+    })
+    fail(String status, String? errorCode, String? detail) => (
+      status: status,
+      requestId: null,
+      uploadId: null,
+      bundleId: null,
+      displayName: null,
+      shortVersion: null,
+      profileUdidStatus: null,
+      errorCode: errorCode,
+      detail: detail,
+    );
     if (pairId.isEmpty ||
         epoch.isEmpty ||
         !_uuidPattern.hasMatch(uploadId) ||
         !_sha256Pattern.hasMatch(sha256)) {
-      return (
-        status: 'REJECTED',
-        requestId: null,
-        uploadId: null,
-        bundleId: null,
-        displayName: null,
-        shortVersion: null,
-        profileUdidStatus: null,
-        errorCode: 'INVALID_ARGUMENT',
-        detail: null,
-      );
+      return Future.value(fail('REJECTED', 'INVALID_ARGUMENT', null));
     }
-    try {
-      final receipt = await invokeBridgeMethod('finishWatchAppUpload', {
+    return _invokeMappedReceipt(
+      'finishWatchAppUpload',
+      {
         'pairId': pairId,
         'epoch': epoch,
         'uploadId': uploadId,
         'sha256': sha256,
-      });
-      if (receipt is Map && receipt['status'] is String) {
-        final rawStatus = receipt['status'] as String;
+      },
+      onReceipt: (receipt, rawStatus) {
         final requestId = _readNativeRequestId(receipt);
         final stale =
             rawStatus == 'QUEUED' &&
-            !_sameActiveWatchAppInstallSession(pairId, epoch);
+            !_sameActiveDomainSession(_watchAppInstallSession, pairId, epoch);
         return (
           status: stale ? 'UNKNOWN' : rawStatus,
           requestId: requestId,
@@ -980,44 +985,12 @@ mixin BridgeCommands {
             receipt['profileUdidStatus'],
           ),
           errorCode: receipt['errorCode']?.toString(),
-          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+          detail: receipt['detail'] is String
+              ? receipt['detail'] as String
+              : null,
         );
-      }
-    } on MissingPluginException {
-      return (
-        status: 'UNAVAILABLE',
-        requestId: null,
-        uploadId: null,
-        bundleId: null,
-        displayName: null,
-        shortVersion: null,
-        profileUdidStatus: null,
-        errorCode: null,
-        detail: null,
-      );
-    } on PlatformException catch (e) {
-      return (
-        status: _statusFromPlatformException(e),
-        requestId: null,
-        uploadId: null,
-        bundleId: null,
-        displayName: null,
-        shortVersion: null,
-        profileUdidStatus: null,
-        errorCode: e.code,
-        detail: e.message,
-      );
-    }
-    return (
-      status: 'UNAVAILABLE',
-      requestId: null,
-      uploadId: null,
-      bundleId: null,
-      displayName: null,
-      shortVersion: null,
-      profileUdidStatus: null,
-      errorCode: null,
-      detail: null,
+      },
+      onFailure: fail,
     );
   }
 
@@ -1034,42 +1007,49 @@ mixin BridgeCommands {
   }
 
   /// Desktop-only fast-path staging a validated local `.ipa` file path (`<= 4 MiB` from UI).
-  Future<({
-    String status,
-    String? requestId,
-    String? uploadId,
-    String? errorCode,
-    String? detail,
-  })> installWatchAppFromPath({
+  Future<
+    ({
+      String status,
+      String? requestId,
+      String? uploadId,
+      String? errorCode,
+      String? detail,
+    })
+  >
+  installWatchAppFromPath({
     required String pairId,
     required String epoch,
     required String filePath,
-  }) async {
+  }) {
+    ({
+      String status,
+      String? requestId,
+      String? uploadId,
+      String? errorCode,
+      String? detail,
+    })
+    fail(String status, String? errorCode, String? detail) => (
+      status: status,
+      requestId: null,
+      uploadId: null,
+      errorCode: errorCode,
+      detail: detail,
+    );
     if (pairId.isEmpty ||
         epoch.isEmpty ||
         filePath.isEmpty ||
         filePath.length > 4096 ||
         _controlCharsPattern.hasMatch(filePath)) {
-      return (
-        status: 'REJECTED',
-        requestId: null,
-        uploadId: null,
-        errorCode: 'INVALID_PATH',
-        detail: null,
-      );
+      return Future.value(fail('REJECTED', 'INVALID_PATH', null));
     }
-    try {
-      final receipt = await invokeBridgeMethod('installWatchAppFromPath', {
-        'pairId': pairId,
-        'epoch': epoch,
-        'filePath': filePath,
-      });
-      if (receipt is Map && receipt['status'] is String) {
-        final rawStatus = receipt['status'] as String;
+    return _invokeMappedReceipt(
+      'installWatchAppFromPath',
+      {'pairId': pairId, 'epoch': epoch, 'filePath': filePath},
+      onReceipt: (receipt, rawStatus) {
         final requestId = _readNativeRequestId(receipt);
         final stale =
             rawStatus == 'QUEUED' &&
-            !_sameActiveWatchAppInstallSession(pairId, epoch);
+            !_sameActiveDomainSession(_watchAppInstallSession, pairId, epoch);
         return (
           status: stale ? 'UNKNOWN' : rawStatus,
           requestId: requestId,
@@ -1077,32 +1057,12 @@ mixin BridgeCommands {
               ? receipt['uploadId'] as String
               : null,
           errorCode: receipt['errorCode']?.toString(),
-          detail: receipt['detail'] is String ? receipt['detail'] as String : null,
+          detail: receipt['detail'] is String
+              ? receipt['detail'] as String
+              : null,
         );
-      }
-    } on MissingPluginException {
-      return (
-        status: 'UNAVAILABLE',
-        requestId: null,
-        uploadId: null,
-        errorCode: null,
-        detail: null,
-      );
-    } on PlatformException catch (e) {
-      return (
-        status: _statusFromPlatformException(e),
-        requestId: null,
-        uploadId: null,
-        errorCode: e.code,
-        detail: e.message,
-      );
-    }
-    return (
-      status: 'UNAVAILABLE',
-      requestId: null,
-      uploadId: null,
-      errorCode: null,
-      detail: null,
+      },
+      onFailure: fail,
     );
   }
 
@@ -1110,61 +1070,35 @@ mixin BridgeCommands {
   Future<({String status, String? requestId})> cancelWatchAppInstall({
     String? pairId,
     String? epoch,
-  }) {
-    final pair = pairId ?? watchAppInstall.pair ?? sessionPairId;
-    final ep = epoch ?? watchAppInstall.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
-      'cancelWatchAppInstall',
-      {'pairId': pair, 'epoch': ep},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchAppInstallSession(pair, ep),
-    );
-  }
+  }) => _invokeSessionNativeRequest(
+    'cancelWatchAppInstall',
+    readDomainSession: _watchAppInstallSession,
+    pairId: pairId,
+    epoch: epoch,
+  );
 
   /// Loads the latest live Watch app installation state snapshot.
-  Future<WatchAppInstallState?> getWatchAppInstallState() async {
-    try {
-      final response = await invokeBridgeMethod('getWatchAppInstallState');
-      return WatchAppInstallState.fromBridgeResponse(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<WatchAppInstallState?> getWatchAppInstallState() => _invokeDomainRead(
+    'getWatchAppInstallState',
+    WatchAppInstallState.fromBridgeResponse,
+  );
 
   /// Loads the latest live Watch provisioning profiles snapshot.
-  Future<WatchProfilesSnapshot?> getWatchProfiles() async {
-    try {
-      final response = await invokeBridgeMethod('getWatchProfiles');
-      return WatchProfilesSnapshot.fromBridgeResponse(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<WatchProfilesSnapshot?> getWatchProfiles() => _invokeDomainRead(
+    'getWatchProfiles',
+    WatchProfilesSnapshot.fromBridgeResponse,
+  );
 
   /// Requests fetching provisioning profiles from Apple Watch (`T=8/9`).
   Future<({String status, String? requestId})> refreshWatchProfiles({
     String? pairId,
     String? epoch,
-  }) {
-    final pair = pairId ?? watchProfiles.pair ?? sessionPairId;
-    final ep = epoch ?? watchProfiles.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
-      'refreshWatchProfiles',
-      {'pairId': pair, 'epoch': ep},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchProfilesSession(pair, ep),
-    );
-  }
+  }) => _invokeSessionNativeRequest(
+    'refreshWatchProfiles',
+    readDomainSession: _watchProfilesSession,
+    pairId: pairId,
+    epoch: epoch,
+  );
 
   /// Installs a `.mobileprovision` file (`<= 128 KiB`) onto Apple Watch (`T=6/7`).
   Future<({String status, String? requestId})> installWatchProfile({
@@ -1178,21 +1112,12 @@ mixin BridgeCommands {
         !_sha256Pattern.hasMatch(sha256)) {
       return Future.value((status: 'REJECTED', requestId: null));
     }
-    final pair = pairId ?? watchProfiles.pair ?? sessionPairId;
-    final ep = epoch ?? watchProfiles.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
+    return _invokeSessionNativeRequest(
       'installWatchProfile',
-      {
-        'pairId': pair,
-        'epoch': ep,
-        'profileBytes': profileBytes,
-        'sha256': sha256,
-      },
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchProfilesSession(pair, ep),
+      readDomainSession: _watchProfilesSession,
+      pairId: pairId,
+      epoch: epoch,
+      extraArgs: {'profileBytes': profileBytes, 'sha256': sha256},
     );
   }
 
@@ -1205,148 +1130,101 @@ mixin BridgeCommands {
     if (!WatchProfilesSnapshot.isValidProfileUuid(profileUuid)) {
       return Future.value((status: 'REJECTED', requestId: null));
     }
-    final pair = pairId ?? watchProfiles.pair ?? sessionPairId;
-    final ep = epoch ?? watchProfiles.epoch ?? sessionEpoch;
-    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _invokeNativeRequest(
+    return _invokeSessionNativeRequest(
       'removeWatchProfile',
-      {'pairId': pair, 'epoch': ep, 'profileUuid': profileUuid},
-      isStaleAfterCall: (status) =>
-          status == 'QUEUED' && !_sameActiveWatchProfilesSession(pair, ep),
+      readDomainSession: _watchProfilesSession,
+      pairId: pairId,
+      epoch: epoch,
+      extraArgs: {'profileUuid': profileUuid},
     );
   }
 
   /// Loads the combined live or offline-pair WatchConnectivity (`wcd`) state.
-  Future<WatchConnectivityState?> getWatchConnectivityState() async {
-    try {
-      final response = await invokeBridgeMethod('getWatchConnectivityState');
-      return WatchConnectivityState.fromBridgeResponse(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<WatchConnectivityState?> getWatchConnectivityState() =>
+      _invokeDomainRead(
+        'getWatchConnectivityState',
+        WatchConnectivityState.fromBridgeResponse,
+      );
 
   /// Approves a third-party plugin binding for the active paired Apple Watch.
   /// On Desktop, returns a one-time `clientToken` that callers must NOT persist in app state.
-  Future<({
-    String status,
-    String? bindingId,
-    String? watchAppBundleId,
-    String? clientToken,
-    String? endpoint,
-    String? errorCode,
-  })> approveWatchConnectivityPlugin({
+  Future<
+    ({
+      String status,
+      String? bindingId,
+      String? watchAppBundleId,
+      String? clientToken,
+      String? endpoint,
+      String? errorCode,
+    })
+  >
+  approveWatchConnectivityPlugin({
     required String pairId,
     required String watchAppBundleId,
     String? androidPackage,
     String? certSha256,
     String? displayName,
     String? pluginName,
-  }) async {
-    if (!WatchConnectivityState.isValidUuid(pairId) ||
-        !WatchConnectivityState.isValidBundleId(watchAppBundleId)) {
-      return (
-        status: 'REJECTED',
-        bindingId: null,
-        watchAppBundleId: null,
-        clientToken: null,
-        endpoint: null,
-        errorCode: 'INVALID_BUNDLE_ID',
-      );
-    }
-    if (androidPackage != null &&
-        !WatchConnectivityState.isValidAndroidPackage(androidPackage)) {
-      return (
-        status: 'REJECTED',
-        bindingId: null,
-        watchAppBundleId: null,
-        clientToken: null,
-        endpoint: null,
-        errorCode: 'INVALID_ANDROID_PACKAGE',
-      );
-    }
-    if (certSha256 != null &&
-        !WatchConnectivityState.isValidSha256Hex(certSha256)) {
-      return (
-        status: 'REJECTED',
-        bindingId: null,
-        watchAppBundleId: null,
-        clientToken: null,
-        endpoint: null,
-        errorCode: 'INVALID_CERT_SHA256',
-      );
-    }
-    if (displayName != null &&
-        !WatchConnectivityState.parseOptionalText(displayName, 120).$1) {
-      return (
-        status: 'REJECTED',
-        bindingId: null,
-        watchAppBundleId: null,
-        clientToken: null,
-        endpoint: null,
-        errorCode: 'INVALID_DISPLAY_NAME',
-      );
-    }
-    try {
-      final receipt = await invokeBridgeMethod(
-        'approveWatchConnectivityPlugin',
-        {
-          'pairId': pairId,
-          'watchAppBundleId': watchAppBundleId,
-          'androidPackage': ?androidPackage,
-          'certSha256': ?certSha256,
-          'displayName': ?displayName,
-          'pluginName': ?pluginName,
-        },
-      );
-      if (receipt is Map && receipt['status'] is String) {
-        return (
-          status: receipt['status'] as String,
-          bindingId: receipt['bindingId'] is String
-              ? receipt['bindingId'] as String
-              : null,
-          watchAppBundleId: receipt['watchAppBundleId'] is String
-              ? receipt['watchAppBundleId'] as String
-              : null,
-          clientToken: receipt['clientToken'] is String
-              ? receipt['clientToken'] as String
-              : null,
-          endpoint: receipt['endpoint'] is String
-              ? receipt['endpoint'] as String
-              : null,
-          errorCode: receipt['errorCode']?.toString(),
-        );
-      }
-    } on MissingPluginException {
-      return (
-        status: 'UNAVAILABLE',
-        bindingId: null,
-        watchAppBundleId: null,
-        clientToken: null,
-        endpoint: null,
-        errorCode: null,
-      );
-    } on PlatformException catch (e) {
-      return (
-        status: _statusFromPlatformException(e),
-        bindingId: null,
-        watchAppBundleId: null,
-        clientToken: null,
-        endpoint: null,
-        errorCode: e.code,
-      );
-    }
-    return (
-      status: 'UNAVAILABLE',
+  }) {
+    ({
+      String status,
+      String? bindingId,
+      String? watchAppBundleId,
+      String? clientToken,
+      String? endpoint,
+      String? errorCode,
+    })
+    fail(String status, String? errorCode, [String? _]) => (
+      status: status,
       bindingId: null,
       watchAppBundleId: null,
       clientToken: null,
       endpoint: null,
-      errorCode: null,
+      errorCode: errorCode,
+    );
+    if (!WatchConnectivityState.isValidUuid(pairId) ||
+        !WatchConnectivityState.isValidBundleId(watchAppBundleId)) {
+      return Future.value(fail('REJECTED', 'INVALID_BUNDLE_ID'));
+    }
+    if (androidPackage != null &&
+        !WatchConnectivityState.isValidAndroidPackage(androidPackage)) {
+      return Future.value(fail('REJECTED', 'INVALID_ANDROID_PACKAGE'));
+    }
+    if (certSha256 != null &&
+        !WatchConnectivityState.isValidSha256Hex(certSha256)) {
+      return Future.value(fail('REJECTED', 'INVALID_CERT_SHA256'));
+    }
+    if (displayName != null &&
+        !WatchConnectivityState.parseOptionalText(displayName, 120).$1) {
+      return Future.value(fail('REJECTED', 'INVALID_DISPLAY_NAME'));
+    }
+    return _invokeMappedReceipt(
+      'approveWatchConnectivityPlugin',
+      {
+        'pairId': pairId,
+        'watchAppBundleId': watchAppBundleId,
+        'androidPackage': ?androidPackage,
+        'certSha256': ?certSha256,
+        'displayName': ?displayName,
+        'pluginName': ?pluginName,
+      },
+      onReceipt: (receipt, status) => (
+        status: status,
+        bindingId: receipt['bindingId'] is String
+            ? receipt['bindingId'] as String
+            : null,
+        watchAppBundleId: receipt['watchAppBundleId'] is String
+            ? receipt['watchAppBundleId'] as String
+            : null,
+        clientToken: receipt['clientToken'] is String
+            ? receipt['clientToken'] as String
+            : null,
+        endpoint: receipt['endpoint'] is String
+            ? receipt['endpoint'] as String
+            : null,
+        errorCode: receipt['errorCode']?.toString(),
+      ),
+      onFailure: fail,
     );
   }
 
@@ -1355,93 +1233,73 @@ mixin BridgeCommands {
   revokeWatchConnectivityPlugin({
     required String pairId,
     required String bindingId,
-  }) async {
+  }) {
+    ({String status, String? bindingId, String? errorCode}) fail(
+      String status,
+      String? errorCode, [
+      String? _,
+    ]) => (status: status, bindingId: null, errorCode: errorCode);
     if (!WatchConnectivityState.isValidUuid(pairId) ||
         !WatchConnectivityState.isValidUuid(bindingId)) {
-      return (status: 'REJECTED', bindingId: null, errorCode: 'INVALID_ARGUMENT');
+      return Future.value(fail('REJECTED', 'INVALID_ARGUMENT'));
     }
-    try {
-      final receipt = await invokeBridgeMethod('revokeWatchConnectivityPlugin', {
-        'pairId': pairId,
-        'bindingId': bindingId,
-      });
-      if (receipt is Map && receipt['status'] is String) {
-        return (
-          status: receipt['status'] as String,
-          bindingId: receipt['bindingId'] is String
-              ? receipt['bindingId'] as String
-              : null,
-          errorCode: receipt['errorCode']?.toString(),
-        );
-      }
-    } on MissingPluginException {
-      return (status: 'UNAVAILABLE', bindingId: null, errorCode: null);
-    } on PlatformException catch (e) {
-      return (
-        status: _statusFromPlatformException(e),
-        bindingId: null,
-        errorCode: e.code,
-      );
-    }
-    return (status: 'UNAVAILABLE', bindingId: null, errorCode: null);
+    return _invokeMappedReceipt(
+      'revokeWatchConnectivityPlugin',
+      {'pairId': pairId, 'bindingId': bindingId},
+      onReceipt: (receipt, status) => (
+        status: status,
+        bindingId: receipt['bindingId'] is String
+            ? receipt['bindingId'] as String
+            : null,
+        errorCode: receipt['errorCode']?.toString(),
+      ),
+      onFailure: fail,
+    );
   }
 
   /// Desktop-only: rotates a plugin's CSPRNG token and disconnects active clients.
-  Future<({
-    String status,
-    String? bindingId,
-    String? clientToken,
-    String? errorCode,
-  })> rotateWatchConnectivityToken({
+  Future<
+    ({
+      String status,
+      String? bindingId,
+      String? clientToken,
+      String? errorCode,
+    })
+  >
+  rotateWatchConnectivityToken({
     required String pairId,
     required String bindingId,
-  }) async {
-    if (!WatchConnectivityState.isValidUuid(pairId) ||
-        !WatchConnectivityState.isValidUuid(bindingId)) {
-      return (
-        status: 'REJECTED',
-        bindingId: null,
-        clientToken: null,
-        errorCode: 'INVALID_ARGUMENT',
-      );
-    }
-    try {
-      final receipt = await invokeBridgeMethod('rotateWatchConnectivityToken', {
-        'pairId': pairId,
-        'bindingId': bindingId,
-      });
-      if (receipt is Map && receipt['status'] is String) {
-        return (
-          status: receipt['status'] as String,
-          bindingId: receipt['bindingId'] is String
-              ? receipt['bindingId'] as String
-              : null,
-          clientToken: receipt['clientToken'] is String
-              ? receipt['clientToken'] as String
-              : null,
-          errorCode: receipt['errorCode']?.toString(),
-        );
-      }
-    } on MissingPluginException {
-      return (
-        status: 'UNAVAILABLE',
-        bindingId: null,
-        clientToken: null,
-        errorCode: null,
-      );
-    } on PlatformException catch (e) {
-      return (
-        status: _statusFromPlatformException(e),
-        bindingId: null,
-        clientToken: null,
-        errorCode: e.code,
-      );
-    }
-    return (
-      status: 'UNAVAILABLE',
+  }) {
+    ({
+      String status,
+      String? bindingId,
+      String? clientToken,
+      String? errorCode,
+    })
+    fail(String status, String? errorCode, [String? _]) => (
+      status: status,
       bindingId: null,
       clientToken: null,
-      errorCode: null,
+      errorCode: errorCode,
+    );
+    if (!WatchConnectivityState.isValidUuid(pairId) ||
+        !WatchConnectivityState.isValidUuid(bindingId)) {
+      return Future.value(fail('REJECTED', 'INVALID_ARGUMENT'));
+    }
+    return _invokeMappedReceipt(
+      'rotateWatchConnectivityToken',
+      {'pairId': pairId, 'bindingId': bindingId},
+      onReceipt: (receipt, status) => (
+        status: status,
+        bindingId: receipt['bindingId'] is String
+            ? receipt['bindingId'] as String
+            : null,
+        clientToken: receipt['clientToken'] is String
+            ? receipt['clientToken'] as String
+            : null,
+        errorCode: receipt['errorCode']?.toString(),
+      ),
+      onFailure: fail,
     );
   }
 
@@ -1580,16 +1438,10 @@ mixin BridgeCommands {
     'packages': ?packages,
   });
 
-  Future<NotificationAppCatalog?> listNotificationApps() async {
-    try {
-      final response = await invokeBridgeMethod('listNotificationApps');
-      return NotificationAppCatalog.fromBridge(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<NotificationAppCatalog?> listNotificationApps() => _invokeDomainRead(
+    'listNotificationApps',
+    NotificationAppCatalog.fromBridge,
+  );
 
   /// Fetches up to 32 PNG app icons in a single bounded IPC batch.
   Future<({Map<String, Uint8List> icons, bool capped, bool ok})>
@@ -1631,16 +1483,11 @@ mixin BridgeCommands {
     }
   }
 
-  Future<NotificationDiagnosticsSnapshot?> loadNotificationDiagnostics() async {
-    try {
-      final response = await invokeBridgeMethod('notificationDiagnostics');
-      return NotificationDiagnosticsSnapshot.fromBridge(response);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
+  Future<NotificationDiagnosticsSnapshot?> loadNotificationDiagnostics() =>
+      _invokeDomainRead(
+        'notificationDiagnostics',
+        NotificationDiagnosticsSnapshot.fromBridge,
+      );
 
   Future<String> retryPendingNotifications() =>
       _invokeReceiptStatus('retryPendingNotifications');

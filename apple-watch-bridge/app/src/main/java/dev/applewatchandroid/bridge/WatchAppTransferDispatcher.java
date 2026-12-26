@@ -3,7 +3,6 @@ package dev.applewatchandroid.bridge;
 import android.content.Context;
 import android.os.Bundle;
 import android.os.SystemClock;
-import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -12,7 +11,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -128,7 +126,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
                 channel.close();
             } catch (IOException ignored) {
             }
-            AppConduitInstallSession.deleteFileWindowsSafe(partialPath);
+            DurableFileIo.deleteRegularFileWindowsSafe(partialPath);
         }
     }
 
@@ -234,7 +232,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
                 }
                 DurableFileIo.createPrivateFile(partialPath);
                 channel = FileChannel.open(partialPath, StandardOpenOption.WRITE);
-                MessageDigest digest = sha256Digest();
+                MessageDigest digest = DurableFileIo.newSha256();
                 Upload upload = new Upload(
                         pairId,
                         epoch,
@@ -259,7 +257,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
                     } catch (IOException ignored) {
                     }
                 }
-                AppConduitInstallSession.deleteFileWindowsSafe(partialPath);
+                DurableFileIo.deleteRegularFileWindowsSafe(partialPath);
                 throw new IllegalArgumentException("Unable to stage Watch app upload", ioError);
             }
         }
@@ -349,7 +347,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             detached.channel.force(true);
             detached.channel.close();
 
-            String actualSha256 = toLowerHex(detached.sha256.digest());
+            String actualSha256 = DurableFileIo.toLowerHex(detached.sha256.digest());
             if (!detached.expectedSha256.equals(actualSha256)) {
                 Bundle rejected = reply(detached.requestId, "REJECTED");
                 rejected.putString("errorCode", "SHA256_MISMATCH");
@@ -380,7 +378,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             queued = commandSender.send(
                     command, UUID.fromString(detached.requestId), UUID.fromString(detached.epoch));
             if (!queued) {
-                AppConduitInstallSession.deleteFileWindowsSafe(detached.readyPath);
+                DurableFileIo.deleteRegularFileWindowsSafe(detached.readyPath);
                 return reply(detached.requestId, "UNAVAILABLE");
             }
             Bundle out = reply(detached.requestId, "QUEUED");
@@ -405,9 +403,9 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             } catch (IOException ignored) {
             }
             if (!moved) {
-                AppConduitInstallSession.deleteFileWindowsSafe(detached.partialPath);
+                DurableFileIo.deleteRegularFileWindowsSafe(detached.partialPath);
             } else if (!queued) {
-                AppConduitInstallSession.deleteFileWindowsSafe(detached.readyPath);
+                DurableFileIo.deleteRegularFileWindowsSafe(detached.readyPath);
             }
         }
     }
@@ -429,7 +427,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             }
             copy = raw.clone();
             String tokenUuid = requireLowercaseUuidValue(requestId);
-            String actualSha256 = toLowerHex(sha256Digest().digest(copy));
+            String actualSha256 = DurableFileIo.computeBytesSha256Hex(copy);
             if (!expectedSha256.equals(actualSha256)) {
                 Bundle rejected = reply(requestId, "REJECTED");
                 rejected.putString("errorCode", "SHA256_MISMATCH");
@@ -466,7 +464,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             String cmd = WatchAppInstallCodec.installProfileCommand(tokenUuid, expectedSha256);
             queued = commandSender.send(cmd, UUID.fromString(requestId), UUID.fromString(epoch));
             if (!queued) {
-                AppConduitInstallSession.deleteFileWindowsSafe(readyPath);
+                DurableFileIo.deleteRegularFileWindowsSafe(readyPath);
             }
             return reply(requestId, queued ? "QUEUED" : "UNAVAILABLE");
         } catch (IOException failure) {
@@ -482,9 +480,9 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
                 data.remove("profileBytes");
             }
             if (!moved) {
-                AppConduitInstallSession.deleteFileWindowsSafe(tempPath);
+                DurableFileIo.deleteRegularFileWindowsSafe(tempPath);
             } else if (!queued) {
-                AppConduitInstallSession.deleteFileWindowsSafe(readyPath);
+                DurableFileIo.deleteRegularFileWindowsSafe(readyPath);
             }
         }
     }
@@ -527,7 +525,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
                         || name.matches("\\.[0-9a-f-]{36}\\.mobileprovision\\.tmp")) {
                     long modified = Files.getLastModifiedTime(entry, LinkOption.NOFOLLOW_LINKS).toMillis();
                     if (nowWall - modified > UPLOAD_TTL_MS) {
-                        AppConduitInstallSession.deleteFileWindowsSafe(entry);
+                        DurableFileIo.deleteRegularFileWindowsSafe(entry);
                     }
                 }
             }
@@ -553,7 +551,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             upload.channel.close();
         } catch (IOException ignored) {
         }
-        AppConduitInstallSession.deleteFileWindowsSafe(upload.partialPath);
+        DurableFileIo.deleteRegularFileWindowsSafe(upload.partialPath);
     }
 
     /** Null-safe, symlink-safe, Windows-safe cleanup of {@code <filesDir>/app-install-staging/}. */
@@ -578,14 +576,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
                 List<Path> entries = new ArrayList<>();
                 listing.forEach(entries::add);
                 for (Path entry : entries) {
-                    if (Files.isSymbolicLink(entry)) {
-                        continue;
-                    }
-                    if (Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
-                        File f = entry.toFile();
-                        f.setWritable(true);
-                        Files.deleteIfExists(entry);
-                    }
+                    DurableFileIo.deleteRegularFileWindowsSafe(entry);
                 }
             }
             Files.deleteIfExists(realStaging);
@@ -659,25 +650,6 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         out.putString("requestId", requestId);
         out.putString("status", status);
         return out;
-    }
-
-    private static MessageDigest sha256Digest() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException unavailable) {
-            throw new IllegalStateException("SHA-256 unavailable", unavailable);
-        }
-    }
-
-    private static String toLowerHex(byte[] bytes) {
-        char[] hex = new char[bytes.length * 2];
-        final char[] digits = "0123456789abcdef".toCharArray();
-        for (int i = 0; i < bytes.length; i++) {
-            int v = bytes[i] & 0xFF;
-            hex[i * 2] = digits[v >>> 4];
-            hex[i * 2 + 1] = digits[v & 0x0F];
-        }
-        return new String(hex);
     }
 
     private static String safeDetail(String raw) {

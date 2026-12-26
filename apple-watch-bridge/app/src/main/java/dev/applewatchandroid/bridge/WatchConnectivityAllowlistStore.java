@@ -1,7 +1,6 @@
 package dev.applewatchandroid.bridge;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -303,13 +302,13 @@ final class WatchConnectivityAllowlistStore {
             if (pairId != null) {
                 PENDING_BY_PAIR.remove(pairId);
                 if (filesDir != null) {
-                    IdsResourceTransferStore.deleteFileWindowsSafe(storeFile(filesDir, pairId));
-                    IdsResourceTransferStore.deleteTreeWindowsSafe(
+                    DurableFileIo.deleteEntryWindowsSafe(storeFile(filesDir, pairId));
+                    DurableFileIo.deleteTreeWindowsSafe(
                             filesDir.resolve(RESOURCES_DIR_NAME).resolve(pairId.toString()));
                 }
             }
             if (filesDir != null) {
-                IdsResourceTransferStore.deleteTreeWindowsSafe(filesDir.resolve(STAGING_DIR_NAME));
+                DurableFileIo.deleteTreeWindowsSafe(filesDir.resolve(STAGING_DIR_NAME));
             }
         }
     }
@@ -318,9 +317,9 @@ final class WatchConnectivityAllowlistStore {
         synchronized (LOCK) {
             PENDING_BY_PAIR.clear();
             if (filesDir != null) {
-                IdsResourceTransferStore.deleteTreeWindowsSafe(filesDir.resolve(ALLOWLIST_DIR_NAME));
-                IdsResourceTransferStore.deleteTreeWindowsSafe(filesDir.resolve(RESOURCES_DIR_NAME));
-                IdsResourceTransferStore.deleteTreeWindowsSafe(filesDir.resolve(STAGING_DIR_NAME));
+                DurableFileIo.deleteTreeWindowsSafe(filesDir.resolve(ALLOWLIST_DIR_NAME));
+                DurableFileIo.deleteTreeWindowsSafe(filesDir.resolve(RESOURCES_DIR_NAME));
+                DurableFileIo.deleteTreeWindowsSafe(filesDir.resolve(STAGING_DIR_NAME));
             }
         }
     }
@@ -330,7 +329,7 @@ final class WatchConnectivityAllowlistStore {
             return;
         }
         synchronized (LOCK) {
-            IdsResourceTransferStore.deleteTreeWindowsSafe(filesDir.resolve(STAGING_DIR_NAME));
+            DurableFileIo.deleteTreeWindowsSafe(filesDir.resolve(STAGING_DIR_NAME));
         }
     }
 
@@ -454,27 +453,13 @@ final class WatchConnectivityAllowlistStore {
         }
         sb.append("]}");
         byte[] utf8 = sb.toString().getBytes(StandardCharsets.UTF_8);
-        Path dest = storeFile(filesDir, pairId);
-        Path tmp = dir.resolve(pairId.toString() + ".json.tmp");
-        boolean moved = false;
         try {
             if (utf8.length > MAX_STORE_BYTES) {
                 throw new IOException("WC allowlist JSON exceeds 64 KiB");
             }
-            IdsResourceTransferStore.deleteFileWindowsSafe(tmp);
-            DurableFileIo.createPrivateFile(tmp);
-            try (OutputStream os = Files.newOutputStream(tmp)) {
-                os.write(utf8);
-                os.flush();
-            }
-            DurableFileIo.atomicMove(tmp, dest, true);
-            DurableFileIo.syncDirectory(dir);
-            moved = true;
+            DurableFileIo.writePrivateFileAtomic(dir, pairId.toString() + ".json", null, utf8);
         } finally {
             Arrays.fill(utf8, (byte) 0);
-            if (!moved) {
-                IdsResourceTransferStore.deleteFileWindowsSafe(tmp);
-            }
         }
     }
 }

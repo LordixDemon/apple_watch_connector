@@ -579,11 +579,30 @@ final class IdsModernApplicationSender {
             long absoluteExpirySeconds,
             boolean expectReply,
             String responseTo) {
+        return sendAppSyncConduit(
+                AppSyncConduitCodec.TOPIC,
+                urgent,
+                payload,
+                absoluteExpirySeconds,
+                expectReply,
+                responseTo);
+    }
+
+    IdsModernSessionCoordinator.Output sendAppSyncConduit(
+            String topic,
+            boolean urgent,
+            byte[] payload,
+            long absoluteExpirySeconds,
+            boolean expectReply,
+            String responseTo) {
+        if (!AppSyncConduitCodec.isTopic(topic)) {
+            throw new IllegalArgumentException("Invalid AppSyncConduit topic: " + topic);
+        }
         if (payload == null || payload.length == 0) {
             throw new IllegalArgumentException("AppSync payload is absent");
         }
-        IdsApplicationRoute defaultRoute = IdsApplicationRoute.counterpartCatalog();
-        IdsApplicationRoute urgentRoute = IdsApplicationRoute.forTopic(AppSyncConduitCodec.TOPIC);
+        IdsApplicationRoute defaultRoute = IdsApplicationRoute.counterpartCatalog(topic);
+        IdsApplicationRoute urgentRoute = IdsApplicationRoute.forTopic(topic);
         IdsApplicationRoute route = urgent
                 ? urgentRoute
                 : (coord.directMessagingSupported

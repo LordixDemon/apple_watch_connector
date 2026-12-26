@@ -12,8 +12,10 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import static dev.applewatchandroid.bridge.ProtocolHost.*;
 
 /** Consumes private persistence envelopes before stdout, Rust or the disk journal. */
@@ -21,20 +23,50 @@ final class LinuxProtocolOutput implements AutoCloseable {
     private static final int MAX_LINE = 512 * 1024;
     private static final byte[] CLOCK_FACE_PREFIX_BYTES =
             ClockFaceObservationCodec.PREFIX.getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] DESKTOP_APPS_PREFIX_BYTES =
-            WatchAppCatalogCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] DESKTOP_STORAGE_PREFIX_BYTES =
-            WatchStorageCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] DESKTOP_APP_PREFS_PREFIX_BYTES =
-            WatchAppPreferencesCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] DESKTOP_APP_INSTALL_PREFIX_BYTES =
-            WatchAppInstallCodec.DESKTOP_INSTALL_PREFIX.getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] DESKTOP_PROFILES_PREFIX_BYTES =
-            WatchAppInstallCodec.DESKTOP_PROFILES_PREFIX.getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] DESKTOP_WC_STATE_PREFIX_BYTES =
-            WatchConnectivityCodec.DESKTOP_STATE_PREFIX.getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] DESKTOP_WC_EVENT_PREFIX_BYTES =
-            WatchConnectivityCodec.DESKTOP_EVENT_PREFIX.getBytes(StandardCharsets.US_ASCII);
+
+    private record BridgeJsonForwardRule(
+            String bridgePrefix,
+            byte[] desktopPrefixBytes,
+            int maxBytes,
+            Function<String, byte[]> validatorAndEncoder) {
+    }
+
+    private static final List<BridgeJsonForwardRule> BRIDGE_JSON_FORWARD_RULES = List.of(
+            new BridgeJsonForwardRule(
+                    WatchAppCatalogCodec.BRIDGE_PREFIX,
+                    WatchAppCatalogCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchAppCatalogCodec.MAX_JSON_BYTES,
+                    raw -> WatchAppCatalogCodec.encodeUtf8(WatchAppCatalogCodec.decodeJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchStorageCodec.BRIDGE_PREFIX,
+                    WatchStorageCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchStorageCodec.MAX_JSON_BYTES,
+                    raw -> WatchStorageCodec.encodeUtf8(WatchStorageCodec.decodeJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchAppPreferencesCodec.BRIDGE_PREFIX,
+                    WatchAppPreferencesCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchAppPreferencesCodec.MAX_JSON_BYTES,
+                    raw -> WatchAppPreferencesCodec.encodeUtf8(WatchAppPreferencesCodec.decodeJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX,
+                    WatchAppInstallCodec.DESKTOP_INSTALL_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchAppInstallCodec.MAX_INSTALL_JSON_BYTES,
+                    raw -> WatchAppInstallCodec.encodeInstallUtf8(WatchAppInstallCodec.decodeInstallJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX,
+                    WatchAppInstallCodec.DESKTOP_PROFILES_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchAppInstallCodec.MAX_PROFILES_JSON_BYTES,
+                    raw -> WatchAppInstallCodec.encodeProfilesUtf8(WatchAppInstallCodec.decodeProfilesJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchConnectivityCodec.BRIDGE_STATE_PREFIX,
+                    WatchConnectivityCodec.DESKTOP_STATE_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchConnectivityCodec.MAX_STATE_JSON_BYTES,
+                    raw -> WatchConnectivityCodec.encodeStateUtf8(WatchConnectivityCodec.decodeStateJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchConnectivityCodec.BRIDGE_EVENT_PREFIX,
+                    WatchConnectivityCodec.DESKTOP_EVENT_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchConnectivityCodec.MAX_EVENT_JSON_BYTES,
+                    raw -> WatchConnectivityCodec.encodeEventUtf8(WatchConnectivityCodec.decodeEventJson(raw))));
     private static final int MAX_FACE_WIRE_LINE =
             4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32;
     private static final int MAX_FACE_PROJECTION_BYTES = 2 * 1024 * 1024 - 1;
@@ -151,151 +183,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
                 previous.flush();
                 return;
             }
-            if (text.startsWith(WatchAppCatalogCodec.BRIDGE_PREFIX)) {
-                byte[] utf8 = null;
-                try {
-                    WatchAppCatalogCodec.Snapshot snapshot = WatchAppCatalogCodec.decodeJson(
-                            text.substring(WatchAppCatalogCodec.BRIDGE_PREFIX.length()));
-                    utf8 = WatchAppCatalogCodec.encodeUtf8(snapshot);
-                    if (utf8.length <= WatchAppCatalogCodec.MAX_JSON_BYTES) {
-                        previous.write(DESKTOP_APPS_PREFIX_BYTES);
-                        previous.write(utf8);
-                        previous.write('\n');
-                        previous.flush();
-                    }
-                } catch (IllegalArgumentException invalid) {
-                    // Malformed Watch apps payload is dropped silently and never written to protocol.log.
-                } finally {
-                    if (utf8 != null) {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
-                }
-                return;
-            }
-            if (text.startsWith(WatchStorageCodec.BRIDGE_PREFIX)) {
-                byte[] utf8 = null;
-                try {
-                    WatchStorageCodec.Snapshot snapshot = WatchStorageCodec.decodeJson(
-                            text.substring(WatchStorageCodec.BRIDGE_PREFIX.length()));
-                    utf8 = WatchStorageCodec.encodeUtf8(snapshot);
-                    if (utf8.length <= WatchStorageCodec.MAX_JSON_BYTES) {
-                        previous.write(DESKTOP_STORAGE_PREFIX_BYTES);
-                        previous.write(utf8);
-                        previous.write('\n');
-                        previous.flush();
-                    }
-                } catch (IllegalArgumentException invalid) {
-                    // Malformed Watch storage payload is dropped silently and never written to protocol.log.
-                } finally {
-                    if (utf8 != null) {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
-                }
-                return;
-            }
-            if (text.startsWith(WatchAppPreferencesCodec.BRIDGE_PREFIX)) {
-                byte[] utf8 = null;
-                try {
-                    WatchAppPreferencesCodec.Snapshot snapshot = WatchAppPreferencesCodec.decodeJson(
-                            text.substring(WatchAppPreferencesCodec.BRIDGE_PREFIX.length()));
-                    utf8 = WatchAppPreferencesCodec.encodeUtf8(snapshot);
-                    if (utf8.length <= WatchAppPreferencesCodec.MAX_JSON_BYTES) {
-                        previous.write(DESKTOP_APP_PREFS_PREFIX_BYTES);
-                        previous.write(utf8);
-                        previous.write('\n');
-                        previous.flush();
-                    }
-                } catch (IllegalArgumentException invalid) {
-                    // Malformed Watch app preferences payload is dropped silently and never written to protocol.log.
-                } finally {
-                    if (utf8 != null) {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
-                }
-                return;
-            }
-            if (text.startsWith(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX)) {
-                byte[] utf8 = null;
-                try {
-                    WatchAppInstallCodec.InstallSnapshot snapshot = WatchAppInstallCodec.decodeInstallJson(
-                            text.substring(WatchAppInstallCodec.BRIDGE_INSTALL_PREFIX.length()));
-                    utf8 = WatchAppInstallCodec.encodeInstallUtf8(snapshot);
-                    if (utf8.length <= WatchAppInstallCodec.MAX_INSTALL_JSON_BYTES) {
-                        previous.write(DESKTOP_APP_INSTALL_PREFIX_BYTES);
-                        previous.write(utf8);
-                        previous.write('\n');
-                        previous.flush();
-                    }
-                } catch (IllegalArgumentException invalid) {
-                    // Malformed Watch app install payload is dropped silently and never written to protocol.log.
-                } finally {
-                    if (utf8 != null) {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
-                }
-                return;
-            }
-            if (text.startsWith(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX)) {
-                byte[] utf8 = null;
-                try {
-                    WatchAppInstallCodec.ProfilesSnapshot snapshot = WatchAppInstallCodec.decodeProfilesJson(
-                            text.substring(WatchAppInstallCodec.BRIDGE_PROFILES_PREFIX.length()));
-                    utf8 = WatchAppInstallCodec.encodeProfilesUtf8(snapshot);
-                    if (utf8.length <= WatchAppInstallCodec.MAX_PROFILES_JSON_BYTES) {
-                        previous.write(DESKTOP_PROFILES_PREFIX_BYTES);
-                        previous.write(utf8);
-                        previous.write('\n');
-                        previous.flush();
-                    }
-                } catch (IllegalArgumentException invalid) {
-                    // Malformed Watch profiles payload is dropped silently and never written to protocol.log.
-                } finally {
-                    if (utf8 != null) {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
-                }
-                return;
-            }
-            if (text.startsWith(WatchConnectivityCodec.BRIDGE_STATE_PREFIX)) {
-                byte[] utf8 = null;
-                try {
-                    WatchConnectivityCodec.LiveState state = WatchConnectivityCodec.decodeStateJson(
-                            text.substring(WatchConnectivityCodec.BRIDGE_STATE_PREFIX.length()));
-                    utf8 = WatchConnectivityCodec.encodeStateUtf8(state);
-                    if (utf8.length <= WatchConnectivityCodec.MAX_STATE_JSON_BYTES) {
-                        previous.write(DESKTOP_WC_STATE_PREFIX_BYTES);
-                        previous.write(utf8);
-                        previous.write('\n');
-                        previous.flush();
-                    }
-                } catch (IllegalArgumentException invalid) {
-                    // Malformed WC state payload is dropped silently and never written to protocol.log.
-                } finally {
-                    if (utf8 != null) {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
-                }
-                return;
-            }
-            if (text.startsWith(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX)) {
-                byte[] utf8 = null;
-                try {
-                    WatchConnectivityCodec.Event event = WatchConnectivityCodec.decodeEventJson(
-                            text.substring(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX.length()));
-                    utf8 = WatchConnectivityCodec.encodeEventUtf8(event);
-                    if (utf8.length <= WatchConnectivityCodec.MAX_EVENT_JSON_BYTES) {
-                        previous.write(DESKTOP_WC_EVENT_PREFIX_BYTES);
-                        previous.write(utf8);
-                        previous.write('\n');
-                        previous.flush();
-                    }
-                } catch (IllegalArgumentException invalid) {
-                    // Malformed WC event payload is dropped silently and never written to protocol.log.
-                } finally {
-                    if (utf8 != null) {
-                        Arrays.fill(utf8, (byte) 0);
-                    }
-                }
+            if (tryForwardBridgeJson(text)) {
                 return;
             }
             if (text.startsWith(WatchHardwareProperties.PREFIX)) {
@@ -407,6 +295,32 @@ final class LinuxProtocolOutput implements AutoCloseable {
             if (decoded != null) Arrays.fill(decoded, (byte) 0);
             previous.flush();
         }
+    }
+
+    private boolean tryForwardBridgeJson(String text) throws IOException {
+        for (BridgeJsonForwardRule rule : BRIDGE_JSON_FORWARD_RULES) {
+            if (!text.startsWith(rule.bridgePrefix())) {
+                continue;
+            }
+            byte[] utf8 = null;
+            try {
+                utf8 = rule.validatorAndEncoder().apply(text.substring(rule.bridgePrefix().length()));
+                if (utf8 != null && utf8.length <= rule.maxBytes()) {
+                    previous.write(rule.desktopPrefixBytes());
+                    previous.write(utf8);
+                    previous.write('\n');
+                    previous.flush();
+                }
+            } catch (IllegalArgumentException invalid) {
+                // Malformed bridge JSON payload is dropped silently and never written to protocol.log.
+            } finally {
+                if (utf8 != null) {
+                    Arrays.fill(utf8, (byte) 0);
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     @Override public void close() throws IOException {

@@ -230,7 +230,7 @@ Disconnect cleans up and releases ownership. A second flow cannot acquire HAL du
 
 ## IDS routes and handlers
 
-The table follows [IdsApplicationRoute](../apple-watch-bridge/core/src/main/java/dev/applewatchandroid/bridge/IdsApplicationRoute.java). **`alloy.X` expands to `com.apple.private.alloy.X`.** All listed application routes use urgent priority. A valid route does not establish complete feature support.
+The table follows [IdsApplicationRoute](../apple-watch-bridge/core/src/main/java/dev/applewatchandroid/bridge/IdsApplicationRoute.java) and [IdsEncryptedChannelPolicy](../apple-watch-bridge/core/src/main/java/dev/applewatchandroid/bridge/IdsEncryptedChannelPolicy.java). **`alloy.X` expands to `com.apple.private.alloy.X`.** Standard socket-pair routes use urgent priority unless noted otherwise (default/sync priorities and dedicated raw-stream connectors are marked in the table below). A valid route does not establish complete feature support.
 
 | Topic suffix | Class | Phone codec / consumer | Watch-side purpose |
 | --- | --- | --- | --- |
@@ -238,7 +238,7 @@ The table follows [IdsApplicationRoute](../apple-watch-bridge/core/src/main/java
 | `alloy.bluetoothregistryclassc` | C | Initial/property registry path | Class-C registry exchange |
 | `alloy.pbbridge` | C | `PbBridgeCodec`, post-commit coordinator | Activation / Buddy / Setup |
 | `alloy.preferencessync.pairedsync` | C | `PairedSyncCodec`, paired mirror, sync coordinator | Paired preferences / sync state |
-| `alloy.preferencessync` | D | `PreferencesSyncCodec`, NPS consumers | Ordinary preferences |
+| `alloy.preferencessync` | D | `PreferencesSyncCodec`, `WatchAppPreferencesMirror`, NPS consumers | Ordinary preferences, Watch App Store & Carousel layout settings |
 | `alloy.bulletindistributor` | C | Bulletin transport, notification listener | Notifications / actions |
 | `alloy.bulletindistributor.settings` | D | Bulletin settings | Notification policy |
 | `alloy.findmylocaldevice` | D | `FindMyLocalDeviceCodec`, `OperationalPhoneFinder` | Play sound / Find Phone |
@@ -247,13 +247,17 @@ The table follows [IdsApplicationRoute](../apple-watch-bridge/core/src/main/java
 | `alloy.timesync` | D | Timesync messages | Time exchange |
 | `alloy.timezonesync` | D | Timezone messages | Timezone exchange |
 | `alloy.clockface.sync` | D | `ClockFaceSyncClient/Receiver`, delta session | NanoTimeKit native collection |
-| `alloy.systemsettings` | D | `NanoSystemSettingsDiagnostics`, reboot codec | About / native diagnostic operations |
+| `alloy.systemsettings` | D | `NanoSystemSettingsDiagnostics`, `WatchStorageSession`, reboot codec | About, `NSSUsage` app storage/cache purge (`types 1–4`), reboot & diagnostics |
 | `alloy.wifi.networksync` | C | `WifiNetworkSyncCodec`, workers | Network archive V2 ADD |
 | `alloy.sysdiagnose` | C | `SysdiagnoseArchiveInventory/Collection` | Diagnostic archive operations |
 | `alloy.idscredentials` | D | `IdsDeviceInfoExchange`, commands 11/12 | Mutual device credentials, separate from login/activation |
 | `alloy.otaupdate` | D | `SoftwareUpdateCodec`, `SoftwareUpdateSession` | Native watchOS OTA query, terms, download & install |
-| `alloy.appsyncconduit.v2` | C | `AppSyncConduitCodec` | Default apps list & sync finished handshake |
-| `alloy.airtraffic` (raw TCP connector, port `61314`) | C | `AirTrafficSessionController`, `AirTrafficWireCodec` *(opt-in `-Dwatch.airtraffic.enabled=true` via `IdsEncryptedChannelPolicy`)* | Media-sync session handshake & Ping ([Watch6,1 report](WATCH61_23U95_AIRTRAFFIC_MEDIA_SYNC.md)) |
+| `alloy.appsyncconduit` *(legacy V1, watchOS 6–7)* | D *(Default-D / Urgent-D)* | `AppSyncConduitCodec`, `AppConduitCatalogSession`, `AppConduitProfileSession` | Legacy V1 Watch app catalog, built-in system apps, provisioning profiles (`T=6..13`), counterpart catalog (pre-10.3 fail-closed removability, no `T=34`) |
+| `alloy.appsyncconduit.v2` *(V2, watchOS 8+)* | C *(Default-C / Urgent-C)* | `AppSyncConduitCodec`, `AppConduitCatalogSession`, `AppConduitProfileSession` | Watch app catalog (`T=1/2`, `T=23/24`, `T=30/31`), `IXAppRemovability` (`T=34/35`, `T=33` on `>= 10.3`; fail-closed on `8.0–10.2`), uninstall (`T=3/5`), system reinstall (`T=21/22`), profiles (`T=6..13`) |
+| `alloy.appconduit` / `alloy.appconduit.v2` *(raw TCP connector, port `61314`)* | D default *(C & D admitted, `RAW_STREAM`)* | `AppConduitInstallSession`, `AcxSocketFramer`, `StreamableZipReader` | Two-stage (`P=true` → `P=false`) `ACXSocket` WatchKit `.ipa` installation (`appconduit` for watchOS 6–7; `appconduit.v2` for watchOS 8+) |
+| `alloy.watchconnectivity` *(+ third-party `subService` + `0x16`)* | C *(Default / Sync / Urgent)* | `WatchConnectivitySession`, `WatchConnectivityCodec`, `PizBufCodec`, `IdsResourceTransferStore` / `IdsResourceTransferSender` | WatchConnectivity `WCDProto*` messaging, application context, userInfo, and `COMMAND_RESOURCE_TRANSFER (0x16)` file transfers ([SDK spec](WATCH_CONNECTIVITY_SDK.md)) |
+| `alloy.watchconnectivity.classd` | D | `WatchConnectivitySession`, `WatchConnectivityCodec` | WatchConnectivity Class-D lifecycle (`FirstUnlock*` types 10–12, `PairedSyncComplications*` types 15–16) |
+| `alloy.airtraffic` *(raw TCP connector, port `61314`)* | C *(C & D admitted, `RAW_STREAM`)* | `AirTrafficSessionController`, `AirTrafficWireCodec` *(opt-in `-Dwatch.airtraffic.enabled=true` via `IdsEncryptedChannelPolicy`)* | Media-sync session handshake & Ping ([Watch6,1 report](WATCH61_23U95_AIRTRAFFIC_MEDIA_SYNC.md)) |
 
 `pairedsync` has its own **Class-C** route; inheriting Class-D from ordinary `preferencessync` is incorrect. Unknown topics are rejected. Companion Internet Relay ("Shoes" TCP proxy over IPv6/ESP, IKE `ProxyNotify 0xC60D`, port `62742`) and StateReplicator over NetworkRelay/QUIC are documented in [Features & Services](FEATURES_AND_SERVICES.md#companion-internet-relay-shoes-proxy).
 

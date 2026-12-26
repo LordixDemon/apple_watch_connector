@@ -7,12 +7,12 @@ import '../../models/watch_connection_state.dart';
 import '../../models/watch_connectivity.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
-import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import 'watch_app_ui_helpers.dart';
 
 typedef _WcSlice = ({
   WatchConnectivityState? state,
@@ -507,63 +507,266 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
     }
   }
 
-  Widget _buildBanner({
-    required IconData icon,
-    required Color tint,
-    required String text,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        CompanionSpacing.pageInset,
-        8,
-        CompanionSpacing.pageInset,
-        8,
-      ),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: IosColors.secondaryGroupedBackground,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: IosColors.cardSpecularBorder, width: 0.5),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, size: 18, color: tint),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                text,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 13.5,
-                  height: 1.35,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  String _shortSha256(String sha) =>
-      sha.length >= 16 ? '${sha.substring(0, 8)}…${sha.substring(sha.length - 8)}' : sha;
-
-  String _formatBytes(int bytes) {
-    if (bytes >= 1024 * 1024) {
-      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
-    }
-    if (bytes >= 1024) {
-      return '${(bytes / 1024).toStringAsFixed(1)} KiB';
-    }
-    return '$bytes B';
-  }
+  String _shortSha256(String sha) => sha.length >= 16
+      ? '${sha.substring(0, 8)}…${sha.substring(sha.length - 8)}'
+      : sha;
 
   String _transferKindLabel(AppLocalizations s, String kind) => switch (kind) {
     'file' => s.watchConnectivityTransferKindFile,
     'userInfo' => s.watchConnectivityTransferKindUserInfo,
     _ => s.watchConnectivityTransferKindFile,
   };
+
+  Widget _buildStatusSection(
+    AppLocalizations s,
+    WatchConnectivityState? wc,
+    String? endpoint,
+  ) {
+    return IosListSection(
+      header: s.watchConnectivityStatusHeader,
+      children: [
+        IosListTile(
+          icon: CupertinoIcons.antenna_radiowaves_left_right,
+          iconBackgroundColor: (wc?.daemonReady ?? false)
+              ? IosColors.systemGreen
+              : IosColors.systemGray,
+          title: s.watchConnectivityDaemonReadyLabel,
+          showChevron: false,
+          trailingText: (wc?.daemonReady ?? false)
+              ? s.watchConnectivityDaemonReadyYes
+              : s.watchConnectivityDaemonReadyNo,
+        ),
+        IosListTile(
+          icon: CupertinoIcons.lock_open_fill,
+          iconBackgroundColor: (wc?.firstUnlocked ?? false)
+              ? IosColors.systemBlue
+              : IosColors.systemGray,
+          title: s.watchConnectivityFirstUnlockLabel,
+          showChevron: false,
+          trailingText: (wc?.firstUnlocked ?? false)
+              ? s.watchConnectivityFirstUnlockYes
+              : s.watchConnectivityFirstUnlockNo,
+        ),
+        if (endpoint != null && endpoint.isNotEmpty)
+          IosListTile(
+            key: const ValueKey('wc_endpoint_tile'),
+            icon: CupertinoIcons.desktopcomputer,
+            iconBackgroundColor: IosColors.systemIndigo,
+            title: s.watchConnectivityEndpointLabel,
+            subtitle: endpoint,
+            showChevron: false,
+            trailing: CupertinoButton(
+              key: const ValueKey('wc_copy_endpoint_button'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: const Size(44, 28),
+              onPressed: () => _copyText(endpoint),
+              child: const Icon(
+                CupertinoIcons.doc_on_clipboard,
+                size: 18,
+                color: IosColors.systemOrange,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTransfersSection(
+    AppLocalizations s,
+    List<WatchConnectivityTransfer> transfers,
+  ) {
+    return IosListSection(
+      header: s.watchConnectivityTransfersHeader,
+      children: [
+        for (final transfer in transfers)
+          IosListTile(
+            icon: transfer.isOutgoing
+                ? CupertinoIcons.arrow_up_circle_fill
+                : CupertinoIcons.arrow_down_circle_fill,
+            iconBackgroundColor: IosColors.systemBlue,
+            title: transfer.communicationId,
+            subtitle:
+                '${transfer.isOutgoing ? s.watchConnectivityTransferOutgoing : s.watchConnectivityTransferIncoming} • ${_transferKindLabel(s, transfer.kind)} • ${formatBinaryBytes(transfer.bytesTransferred)} / ${formatBinaryBytes(transfer.totalBytes)}',
+            showChevron: false,
+            trailingText: '${(transfer.progress * 100).round()}%',
+          ),
+      ],
+    );
+  }
+
+  Widget _buildDiscoveredSection(
+    AppLocalizations s,
+    List<String> discoveredApps, {
+    required bool isDesktop,
+  }) {
+    return IosListSection(
+      header: s.watchConnectivityDiscoveredHeader,
+      footer: s.watchConnectivityDiscoveredFooter,
+      children: [
+        for (final bundleId in discoveredApps)
+          IosListTile(
+            icon: CupertinoIcons.sparkles,
+            iconBackgroundColor: IosColors.systemOrange,
+            title: bundleId,
+            showChevron: false,
+            trailing: CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              minimumSize: const Size(60, 28),
+              color: IosColors.systemOrange.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(14),
+              onPressed: _submitting
+                  ? null
+                  : () => _openApproveDialog(
+                      isDesktop: isDesktop,
+                      initialWatchBundleId: bundleId,
+                    ),
+              child: Text(
+                s.watchConnectivityApproveAction,
+                style: const TextStyle(
+                  color: IosColors.systemOrange,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildPendingCallersSection(
+    AppLocalizations s,
+    List<WatchConnectivityPendingCaller> pendingCallers,
+  ) {
+    return IosListSection(
+      header: s.watchConnectivityPendingHeader,
+      footer: s.watchConnectivityPendingFooter,
+      children: [
+        for (final caller in pendingCallers)
+          IosListTile(
+            key: ValueKey('wc_pending_${caller.androidPackage}'),
+            icon: CupertinoIcons.shield_lefthalf_fill,
+            iconBackgroundColor: IosColors.systemYellow,
+            title: caller.androidPackage,
+            subtitle:
+                '${_shortSha256(caller.certSha256)}${caller.requestedWatchAppBundleId != null ? ' • ${caller.requestedWatchAppBundleId}' : ''}',
+            showChevron: false,
+            trailing: CupertinoButton(
+              key: ValueKey('wc_approve_pending_${caller.androidPackage}'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              minimumSize: const Size(60, 28),
+              color: IosColors.systemGreen.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(14),
+              onPressed: _submitting
+                  ? null
+                  : () => _openApproveDialog(
+                      isDesktop: false,
+                      initialAndroidPackage: caller.androidPackage,
+                      initialCertSha256: caller.certSha256,
+                      initialWatchBundleId: caller.requestedWatchAppBundleId,
+                    ),
+              child: Text(
+                s.watchConnectivityApproveAction,
+                style: const TextStyle(
+                  color: IosColors.systemGreen,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildBindingsSection(
+    AppLocalizations s,
+    WatchConnectivityState? wc, {
+    required bool isDesktop,
+  }) {
+    return IosListSection(
+      header: s.watchConnectivityBindingsHeader,
+      footer: s.watchConnectivityBindingsFooter,
+      children: [
+        if (wc == null || wc.bindings.isEmpty)
+          IosListTile(
+            title: s.watchConnectivityBindingsEmpty,
+            showChevron: false,
+          )
+        else
+          for (final binding in wc.bindings)
+            IosListTile(
+              key: ValueKey('wc_binding_${binding.bindingId}'),
+              icon: CupertinoIcons.link_circle_fill,
+              iconBackgroundColor: IosColors.systemTeal,
+              title: binding.effectiveTitle,
+              subtitle: [
+                binding.watchAppBundleId,
+                if (binding.androidPackage != null) binding.androidPackage!,
+                if (binding.certSha256 != null)
+                  _shortSha256(binding.certSha256!),
+                if (binding.connectedClients > 0)
+                  s.watchConnectivityClientsConnected(binding.connectedClients),
+              ].join(' • '),
+              showChevron: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isDesktop)
+                    CupertinoButton(
+                      key: ValueKey('wc_rotate_${binding.bindingId}'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: const Size(36, 28),
+                      onPressed: _submitting
+                          ? null
+                          : () => _rotateToken(binding),
+                      child: Text(
+                        s.watchConnectivityRotateButton,
+                        style: const TextStyle(
+                          color: IosColors.systemBlue,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  CupertinoButton(
+                    key: ValueKey('wc_revoke_${binding.bindingId}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(36, 28),
+                    onPressed: _submitting
+                        ? null
+                        : () => _confirmRevoke(binding),
+                    child: Text(
+                      s.watchConnectivityRevokeButton,
+                      style: const TextStyle(
+                        color: IosColors.systemRed,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        IosListTile(
+          key: const ValueKey('wc_authorize_plugin_button'),
+          icon: CupertinoIcons.plus_circle_fill,
+          iconBackgroundColor: IosColors.systemOrange,
+          title: s.watchConnectivityApproveButton,
+          showChevron: false,
+          onTap: _submitting
+              ? null
+              : () => _openApproveDialog(isDesktop: isDesktop),
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -617,7 +820,7 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
         ),
         children: [
           if (_statusMessage != null)
-            _buildBanner(
+            WatchStatusBanner(
               icon: _statusIsError
                   ? CupertinoIcons.exclamationmark_triangle_fill
                   : CupertinoIcons.checkmark_circle_fill,
@@ -640,79 +843,14 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
             )
           else ...[
             if (!connected)
-              _buildBanner(
+              WatchStatusBanner(
                 icon: CupertinoIcons.wifi_slash,
                 tint: IosColors.systemOrange,
                 text: s.watchConnectivityOfflineBanner,
               ),
-            IosListSection(
-              header: s.watchConnectivityStatusHeader,
-              children: [
-                IosListTile(
-                  icon: CupertinoIcons.antenna_radiowaves_left_right,
-                  iconBackgroundColor: (wc?.daemonReady ?? false)
-                      ? IosColors.systemGreen
-                      : IosColors.systemGray,
-                  title: s.watchConnectivityDaemonReadyLabel,
-                  showChevron: false,
-                  trailingText: (wc?.daemonReady ?? false)
-                      ? s.watchConnectivityDaemonReadyYes
-                      : s.watchConnectivityDaemonReadyNo,
-                ),
-                IosListTile(
-                  icon: CupertinoIcons.lock_open_fill,
-                  iconBackgroundColor: (wc?.firstUnlocked ?? false)
-                      ? IosColors.systemBlue
-                      : IosColors.systemGray,
-                  title: s.watchConnectivityFirstUnlockLabel,
-                  showChevron: false,
-                  trailingText: (wc?.firstUnlocked ?? false)
-                      ? s.watchConnectivityFirstUnlockYes
-                      : s.watchConnectivityFirstUnlockNo,
-                ),
-                if (endpoint != null && endpoint.isNotEmpty)
-                  IosListTile(
-                    key: const ValueKey('wc_endpoint_tile'),
-                    icon: CupertinoIcons.desktopcomputer,
-                    iconBackgroundColor: IosColors.systemIndigo,
-                    title: s.watchConnectivityEndpointLabel,
-                    subtitle: endpoint,
-                    showChevron: false,
-                    trailing: CupertinoButton(
-                      key: const ValueKey('wc_copy_endpoint_button'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      minimumSize: const Size(44, 28),
-                      onPressed: () => _copyText(endpoint),
-                      child: const Icon(
-                        CupertinoIcons.doc_on_clipboard,
-                        size: 18,
-                        color: IosColors.systemOrange,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            _buildStatusSection(s, wc, endpoint),
             if (wc != null && wc.activeTransfers.isNotEmpty)
-              IosListSection(
-                header: s.watchConnectivityTransfersHeader,
-                children: [
-                  for (final transfer in wc.activeTransfers)
-                    IosListTile(
-                      icon: transfer.isOutgoing
-                          ? CupertinoIcons.arrow_up_circle_fill
-                          : CupertinoIcons.arrow_down_circle_fill,
-                      iconBackgroundColor: IosColors.systemBlue,
-                      title: transfer.communicationId,
-                      subtitle:
-                          '${transfer.isOutgoing ? s.watchConnectivityTransferOutgoing : s.watchConnectivityTransferIncoming} • ${_transferKindLabel(s, transfer.kind)} • ${_formatBytes(transfer.bytesTransferred)} / ${_formatBytes(transfer.totalBytes)}',
-                      showChevron: false,
-                      trailingText: '${(transfer.progress * 100).round()}%',
-                    ),
-                ],
-              ),
+              _buildTransfersSection(s, wc.activeTransfers),
             if (wc != null && wc.reachableApps.isNotEmpty)
               IosListSection(
                 header: s.watchConnectivityReachableHeader,
@@ -728,173 +866,14 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
                 ],
               ),
             if (wc != null && wc.discoveredApps.isNotEmpty)
-              IosListSection(
-                header: s.watchConnectivityDiscoveredHeader,
-                footer: s.watchConnectivityDiscoveredFooter,
-                children: [
-                  for (final bundleId in wc.discoveredApps)
-                    IosListTile(
-                      icon: CupertinoIcons.sparkles,
-                      iconBackgroundColor: IosColors.systemOrange,
-                      title: bundleId,
-                      showChevron: false,
-                      trailing: CupertinoButton(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
-                        ),
-                        minimumSize: const Size(60, 28),
-                        color: IosColors.systemOrange.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(14),
-                        onPressed: _submitting
-                            ? null
-                            : () => _openApproveDialog(
-                                isDesktop: isDesktop,
-                                initialWatchBundleId: bundleId,
-                              ),
-                        child: Text(
-                          s.watchConnectivityApproveAction,
-                          style: const TextStyle(
-                            color: IosColors.systemOrange,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+              _buildDiscoveredSection(
+                s,
+                wc.discoveredApps,
+                isDesktop: isDesktop,
               ),
             if (!isDesktop && wc != null && wc.pendingCallers.isNotEmpty)
-              IosListSection(
-                header: s.watchConnectivityPendingHeader,
-                footer: s.watchConnectivityPendingFooter,
-                children: [
-                  for (final caller in wc.pendingCallers)
-                    IosListTile(
-                      key: ValueKey('wc_pending_${caller.androidPackage}'),
-                      icon: CupertinoIcons.shield_lefthalf_fill,
-                      iconBackgroundColor: IosColors.systemYellow,
-                      title: caller.androidPackage,
-                      subtitle:
-                          '${_shortSha256(caller.certSha256)}${caller.requestedWatchAppBundleId != null ? ' • ${caller.requestedWatchAppBundleId}' : ''}',
-                      showChevron: false,
-                      trailing: CupertinoButton(
-                        key: ValueKey(
-                          'wc_approve_pending_${caller.androidPackage}',
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
-                        ),
-                        minimumSize: const Size(60, 28),
-                        color: IosColors.systemGreen.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(14),
-                        onPressed: _submitting
-                            ? null
-                            : () => _openApproveDialog(
-                                isDesktop: false,
-                                initialAndroidPackage: caller.androidPackage,
-                                initialCertSha256: caller.certSha256,
-                                initialWatchBundleId:
-                                    caller.requestedWatchAppBundleId,
-                              ),
-                        child: Text(
-                          s.watchConnectivityApproveAction,
-                          style: const TextStyle(
-                            color: IosColors.systemGreen,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            IosListSection(
-              header: s.watchConnectivityBindingsHeader,
-              footer: s.watchConnectivityBindingsFooter,
-              children: [
-                if (wc == null || wc.bindings.isEmpty)
-                  IosListTile(
-                    title: s.watchConnectivityBindingsEmpty,
-                    showChevron: false,
-                  )
-                else
-                  for (final binding in wc.bindings)
-                    IosListTile(
-                      key: ValueKey('wc_binding_${binding.bindingId}'),
-                      icon: CupertinoIcons.link_circle_fill,
-                      iconBackgroundColor: IosColors.systemTeal,
-                      title: binding.effectiveTitle,
-                      subtitle: [
-                        binding.watchAppBundleId,
-                        if (binding.androidPackage != null)
-                          binding.androidPackage!,
-                        if (binding.certSha256 != null)
-                          _shortSha256(binding.certSha256!),
-                        if (binding.connectedClients > 0)
-                          s.watchConnectivityClientsConnected(
-                            binding.connectedClients,
-                          ),
-                      ].join(' • '),
-                      showChevron: false,
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (isDesktop)
-                            CupertinoButton(
-                              key: ValueKey('wc_rotate_${binding.bindingId}'),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              minimumSize: const Size(36, 28),
-                              onPressed: _submitting
-                                  ? null
-                                  : () => _rotateToken(binding),
-                              child: Text(
-                                s.watchConnectivityRotateButton,
-                                style: const TextStyle(
-                                  color: IosColors.systemBlue,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          CupertinoButton(
-                            key: ValueKey('wc_revoke_${binding.bindingId}'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            minimumSize: const Size(36, 28),
-                            onPressed: _submitting
-                                ? null
-                                : () => _confirmRevoke(binding),
-                            child: Text(
-                              s.watchConnectivityRevokeButton,
-                              style: const TextStyle(
-                                color: IosColors.systemRed,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                IosListTile(
-                  key: const ValueKey('wc_authorize_plugin_button'),
-                  icon: CupertinoIcons.plus_circle_fill,
-                  iconBackgroundColor: IosColors.systemOrange,
-                  title: s.watchConnectivityApproveButton,
-                  showChevron: false,
-                  onTap: _submitting
-                      ? null
-                      : () => _openApproveDialog(isDesktop: isDesktop),
-                ),
-              ],
-            ),
+              _buildPendingCallersSection(s, wc.pendingCallers),
+            _buildBindingsSection(s, wc, isDesktop: isDesktop),
           ],
         ],
       ),

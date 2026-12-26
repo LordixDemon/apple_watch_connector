@@ -11,6 +11,7 @@ mod backend;
 mod health;
 #[cfg(all(test, not(target_os = "windows")))]
 mod rtl8852ce;
+mod staging_fs;
 mod state;
 mod watch_connectivity;
 mod watch_settings;

@@ -50,49 +50,37 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
                     if (payload == null || payload.size > 16 * 1024 * 1024 || name == null || name.isBlank() || name.contains('/') || name.contains('\\')) {
                         result.error("INVALID", "Invalid export file", null); return@setMethodCallHandler
                     }
-                    pending = result
-                    pendingRequest = REQUEST_SAVE
-                    bytes = payload.copyOf()
-                    try {
-                        activity.startActivityForResult(
-                            Intent(Intent.ACTION_CREATE_DOCUMENT)
-                                // Defaulting to application/octet-stream avoids DocumentsUI appending .zip to .watchface/.watchlayout.
-                                .addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType(mimeType)
-                                .putExtra(Intent.EXTRA_TITLE, name),
-                            REQUEST_SAVE,
-                        )
-                    } catch (_: Exception) {
-                        finishError("Could not open the save dialog")
-                    }
+                    launchDocumentPicker(
+                        requestCode = REQUEST_SAVE,
+                        intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            // Defaulting to application/octet-stream avoids DocumentsUI appending .zip to .watchface/.watchlayout.
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType(mimeType)
+                            .putExtra(Intent.EXTRA_TITLE, name),
+                        result = result,
+                        errorMessage = "Could not open the save dialog",
+                        payloadBytes = payload.copyOf(),
+                    )
                 }
                 "pickVideo" -> {
-                    pending = result
-                    pendingRequest = REQUEST_PICK_VIDEO
-                    try {
-                        activity.startActivityForResult(
-                            Intent(Intent.ACTION_OPEN_DOCUMENT)
-                                .addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType("video/*"),
-                            REQUEST_PICK_VIDEO,
-                        )
-                    } catch (_: Exception) {
-                        finishError("Could not open the video picker")
-                    }
+                    launchDocumentPicker(
+                        requestCode = REQUEST_PICK_VIDEO,
+                        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("video/*"),
+                        result = result,
+                        errorMessage = "Could not open the video picker",
+                    )
                 }
                 "pickWatchAppPackage" -> {
-                    pending = result
-                    pendingRequest = REQUEST_PICK_WATCH_APP
-                    try {
-                        activity.startActivityForResult(
-                            Intent(Intent.ACTION_OPEN_DOCUMENT)
-                                .addCategory(Intent.CATEGORY_OPENABLE)
-                                .setType("*/*"),
-                            REQUEST_PICK_WATCH_APP,
-                        )
-                    } catch (_: Exception) {
-                        finishError("Could not open the Watch app package picker")
-                    }
+                    launchDocumentPicker(
+                        requestCode = REQUEST_PICK_WATCH_APP,
+                        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("*/*"),
+                        result = result,
+                        errorMessage = "Could not open the Watch app package picker",
+                    )
                 }
                 else -> result.notImplemented()
             }
@@ -138,8 +126,7 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
                     streamPickedWatchApp(uri, write)
                 }
             } catch (_: Exception) {
-                if (activeWrite === write) activeWrite = null
-                if (write.completed.compareAndSet(false, true)) {
+                completeActiveWrite(write) {
                     result.error("READ_FAILED", "Could not read the Watch app package", null)
                 }
             }
@@ -165,8 +152,7 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
                     payload.fill(0)
                 }
                 main.post {
-                    if (activeWrite === write) activeWrite = null
-                    if (write.completed.compareAndSet(false, true)) {
+                    completeActiveWrite(write) {
                         if (saved) result.success(true)
                         else result.error("SAVE_FAILED", "Could not save the Watch face file", null)
                     }
@@ -174,8 +160,7 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
             }
         } catch (_: Exception) {
             payload.fill(0)
-            if (activeWrite === write) activeWrite = null
-            if (write.completed.compareAndSet(false, true)) {
+            completeActiveWrite(write) {
                 result.error("SAVE_FAILED", "Could not save the Watch face file", null)
             }
         }
@@ -239,13 +224,14 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
             )
             delivered = true
             main.post {
-                if (activeWrite === write) activeWrite = null
-                if (write.completed.compareAndSet(false, true)) {
-                    write.tempFile = null
-                    write.result.success(payload)
-                } else {
-                    outFile.delete()
-                }
+                completeActiveWrite(
+                    write,
+                    onComplete = {
+                        write.tempFile = null
+                        write.result.success(payload)
+                    },
+                    onAlreadyCompleted = { outFile.delete() },
+                )
             }
         } catch (_: Exception) {
             postWatchAppError(write, tempFile, "READ_FAILED", "Could not read the Watch app package")
@@ -258,6 +244,36 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         }
     }
 
+    private fun launchDocumentPicker(
+        requestCode: Int,
+        intent: Intent,
+        result: MethodChannel.Result,
+        errorMessage: String,
+        payloadBytes: ByteArray? = null,
+    ) {
+        pending = result
+        pendingRequest = requestCode
+        bytes = payloadBytes
+        try {
+            activity.startActivityForResult(intent, requestCode)
+        } catch (_: Exception) {
+            finishError(errorMessage)
+        }
+    }
+
+    private fun completeActiveWrite(
+        write: ActiveWrite,
+        onAlreadyCompleted: (() -> Unit)? = null,
+        onComplete: () -> Unit,
+    ) {
+        if (activeWrite === write) activeWrite = null
+        if (write.completed.compareAndSet(false, true)) {
+            onComplete()
+        } else {
+            onAlreadyCompleted?.invoke()
+        }
+    }
+
     private fun postWatchAppError(
         write: ActiveWrite,
         tempFile: File?,
@@ -267,8 +283,7 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         tempFile?.delete()
         write.tempFile = null
         main.post {
-            if (activeWrite === write) activeWrite = null
-            if (write.completed.compareAndSet(false, true)) {
+            completeActiveWrite(write) {
                 write.result.error(code, message, null)
             }
         }

@@ -185,6 +185,11 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendCounterpartCatalog(payload, responseTo));
     }
 
+    Output sendCounterpartCatalog(String topic, byte[] payload, String responseTo) {
+        requireUsable();
+        return route(ids.sendCounterpartCatalog(topic, payload, responseTo));
+    }
+
     Output sendAppSyncConduit(
             boolean urgent,
             byte[] payload,
@@ -193,6 +198,17 @@ final class NormalLinkIdsSessionBridge
             String responseTo) {
         requireUsable();
         return route(ids.sendAppSyncConduit(urgent, payload, absoluteExpirySeconds, expectReply, responseTo));
+    }
+
+    Output sendAppSyncConduit(
+            String topic,
+            boolean urgent,
+            byte[] payload,
+            long absoluteExpirySeconds,
+            boolean expectReply,
+            String responseTo) {
+        requireUsable();
+        return route(ids.sendAppSyncConduit(topic, urgent, payload, absoluteExpirySeconds, expectReply, responseTo));
     }
 
     Output sendApplicationDictionary(String topic, byte[] payload) {
@@ -518,14 +534,14 @@ final class NormalLinkIdsSessionBridge
         }
     }
 
-    /** Composes the opt-in AppConduit raw-stream install channel policy. */
+    /** Composes the opt-in AppConduit raw-stream install channel policy (V1 + V2). */
     void enableAppConduitChannel(java.util.function.Consumer<String> log) {
         requireUsable();
         ids.setEncryptedChannelPolicy(IdsEncryptedChannelPolicy.composite(
                 ids.encryptedChannelPolicy(),
                 IdsEncryptedChannelPolicy.appConduit()));
         if (log != null) {
-            log.accept("IDS APPCONDUIT: opted in to com.apple.private.alloy.appconduit.v2 raw-stream channel.");
+            log.accept("IDS APPCONDUIT: opted in to com.apple.private.alloy.appconduit(.v2) raw-stream channel (Class D default, Class C/D admitted).");
         }
     }
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'watch_json_helpers.dart';
 
 /// App Store automatic download/update settings (`com.apple.appstored` / `AutoSettingsData`).
 /// Raw Apple DSID values are never exposed across IPC; only [activeDsidPresent] is projected.
@@ -101,9 +102,7 @@ final class WatchIconPositionsPreferences {
     if (raw is! Map) return null;
     final observed = raw['observed'];
     final verticalOnly = raw['verticalOnly'];
-    final lastReason = WatchAppPreferencesSnapshot._safeNonNegativeInt(
-      raw['lastReason'],
-    );
+    final lastReason = parseWatchSafeInt(raw['lastReason']);
     final rawNodes = raw['nodes'];
     if (observed is! bool ||
         verticalOnly is! bool ||
@@ -677,15 +676,8 @@ final class WatchAppPreferencesSnapshot {
   static const int maxHexCoord = 1000;
   static const int maxReturnTimeoutSeconds = 86400;
   static const String globalAllAppsBundleId = 'com.apple.Carousel.AllApps';
-  static const int maxSafeJsonInt = 9007199254740992;
-  static const int _maxEpochMs = 8640000000000000;
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-  static final RegExp _bundleIdPattern = RegExp(r'^[A-Za-z0-9._-]{1,255}$');
-  static final RegExp _asciiAlnumPattern = RegExp(r'[A-Za-z0-9]');
+  static const int maxSafeJsonInt = kWatchMaxSafeInt;
   static final RegExp _stingActionKeyPattern = RegExp(r'^[A-Za-z0-9._-]{1,64}$');
-  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 
   final String pair;
   final String epoch;
@@ -721,10 +713,7 @@ final class WatchAppPreferencesSnapshot {
     this.stingQuickSwitch = const WatchStingQuickSwitchPreferences(),
   });
 
-  static bool isValidBundleId(String value) =>
-      _bundleIdPattern.hasMatch(value) &&
-      !value.contains('..') &&
-      _asciiAlnumPattern.hasMatch(value);
+  static bool isValidBundleId(String value) => isValidWatchBundleId(value);
 
   static bool isValidPerAppBundleId(String value) =>
       isValidBundleId(value) && value != globalAllAppsBundleId;
@@ -732,37 +721,28 @@ final class WatchAppPreferencesSnapshot {
   static bool isValidStingActionKey(String value) =>
       _stingActionKeyPattern.hasMatch(value);
 
-  static int? _safeNonNegativeInt(Object? raw) =>
-      raw is int && raw >= 0 && raw <= maxSafeJsonInt ? raw : null;
-
   static WatchAppPreferencesSnapshot? fromJsonString(
     String raw, {
     required bool live,
   }) {
-    if (raw.isEmpty || _controlCharsPattern.hasMatch(raw)) return null;
-    if (utf8.encode(raw).length > maxJsonBytes) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<Object?, Object?>) return null;
-      return fromJsonMap(decoded, live: live);
-    } on FormatException {
-      return null;
-    }
+    final decoded = decodeBoundedWatchJsonMap(
+      raw,
+      maxJsonBytes,
+      rejectControlChars: true,
+    );
+    if (decoded == null) return null;
+    return fromJsonMap(decoded, live: live);
   }
 
-  static WatchAppPreferencesSnapshot? fromBridgeResponse(Object? response) {
-    if (response is! Map || response['status'] != 'OK') return null;
-    final live = response['watchAppPrefsLive'] == true;
-    final rawJson = response['watchAppPrefsJson'];
-    if (rawJson is String) {
-      return fromJsonString(rawJson, live: live);
-    }
-    final rawMap = response['watchAppPrefs'];
-    if (rawMap is Map<Object?, Object?>) {
-      return fromJsonMap(rawMap, live: live);
-    }
-    return null;
-  }
+  static WatchAppPreferencesSnapshot? fromBridgeResponse(Object? response) =>
+      unpackWatchBridgeResponse(
+        response,
+        liveKey: 'watchAppPrefsLive',
+        jsonKey: 'watchAppPrefsJson',
+        mapKey: 'watchAppPrefs',
+        fromJsonString: fromJsonString,
+        fromJsonMap: fromJsonMap,
+      );
 
   static WatchAppPreferencesSnapshot? fromJsonMap(
     Map<Object?, Object?> map, {
@@ -771,18 +751,16 @@ final class WatchAppPreferencesSnapshot {
     if (map['version'] != 1) return null;
     final pair = map['pair'];
     final epoch = map['epoch'];
-    final revision = _safeNonNegativeInt(map['revision']);
-    final observedAt = map['observedAt'];
+    final revision = parseWatchSafeInt(map['revision']);
+    final observedAt = parseWatchEpochMs(map['observedAt']);
     final rawCanEdit = map['canEdit'];
     final rawTruncated = map['truncated'];
     if (pair is! String ||
-        !_uuidPattern.hasMatch(pair) ||
+        !isValidWatchUuid(pair) ||
         epoch is! String ||
-        !_uuidPattern.hasMatch(epoch) ||
+        !isValidWatchUuid(epoch) ||
         revision == null ||
-        observedAt is! int ||
-        observedAt < 0 ||
-        observedAt > _maxEpochMs ||
+        observedAt == null ||
         rawCanEdit is! bool ||
         (rawTruncated != null && rawTruncated is! bool)) {
       return null;
@@ -861,7 +839,7 @@ final class WatchAppPreferencesSnapshot {
   static String? _encodeBoundedDelta(Map<String, Object?> payload) {
     final encoded = jsonEncode(payload);
     if (utf8.encode(encoded).length > maxCommandJsonBytes ||
-        _controlCharsPattern.hasMatch(encoded)) {
+        kWatchControlCharsPattern.hasMatch(encoded)) {
       return null;
     }
     return encoded;
@@ -1111,11 +1089,6 @@ final class WatchAppPreferencesSnapshot {
 
 /// Compact Watch app preferences metadata carried in connection state broadcasts.
 final class WatchAppPreferencesMetadata {
-  static const int _maxEpochMs = 8640000000000000;
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-
   final int? observedAt;
   final int? revision;
   final int iconCount;
@@ -1142,30 +1115,18 @@ final class WatchAppPreferencesMetadata {
     if (data['connected'] != true) {
       return const WatchAppPreferencesMetadata();
     }
-    final rawObservedAt = data['watchAppPrefsObservedAt'];
-    final observedAt =
-        rawObservedAt is int &&
-            rawObservedAt >= 0 &&
-            rawObservedAt <= _maxEpochMs
-        ? rawObservedAt
-        : null;
-    final rawRevision = data['watchAppPrefsRevision'];
-    final revision =
-        rawRevision is int &&
-            rawRevision >= 0 &&
-            rawRevision <= WatchAppPreferencesSnapshot.maxSafeJsonInt
-        ? rawRevision
-        : null;
+    final observedAt = parseWatchEpochMs(data['watchAppPrefsObservedAt']);
+    final revision = parseWatchSafeInt(data['watchAppPrefsRevision']);
     final rawIcons = data['watchAppPrefsIconCount'];
     final iconCount = rawIcons is int && rawIcons >= 0 ? rawIcons : 0;
     final rawFavs = data['watchAppPrefsFavoritesCount'];
     final favoritesCount = rawFavs is int && rawFavs >= 0 ? rawFavs : 0;
     final rawPair = data['watchAppPrefsPair'];
-    final pair = rawPair is String && _uuidPattern.hasMatch(rawPair)
+    final pair = rawPair is String && isValidWatchUuid(rawPair)
         ? rawPair
         : null;
     final rawEpoch = data['watchAppPrefsEpoch'];
-    final epoch = rawEpoch is String && _uuidPattern.hasMatch(rawEpoch)
+    final epoch = rawEpoch is String && isValidWatchUuid(rawEpoch)
         ? rawEpoch
         : null;
     final rawSeq = data['watchAppPrefsSeq'];

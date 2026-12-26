@@ -1,7 +1,13 @@
 //! Symlink-hardened, Windows-safe staged file manager for M4 WatchKit `.ipa`
 //! uploads and `.mobileprovision` profiles under `<state_dir>/app-install-staging/`.
 
-use crate::state::{lowercase_token, valid_sha256_hex};
+use crate::{
+    staging_fs::{
+        create_private_new_file, ensure_private_subdir, hex_lower, verified_private_subdir,
+    },
+    state::{lowercase_token, valid_sha256_hex},
+};
+pub(crate) use crate::staging_fs::{remove_regular_file_safe as remove_staged_file, sha256_hex};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -63,7 +69,7 @@ impl AppInstallStaging {
             .filter(|(_, u)| u.created_at.elapsed() >= ttl)
             .map(|(id, _)| id.clone())
             .collect();
-        let verified_dir = verified_existing_staging_dir(state_dir);
+        let verified_dir = verified_private_subdir(state_dir, APP_INSTALL_STAGING_DIR);
         for id in expired_ids {
             if let Some(upload) = self.uploads.remove(&id) {
                 drop(upload.file);
@@ -142,7 +148,7 @@ impl AppInstallStaging {
             .map(|(id, _)| id.clone())
             .collect();
         if !stale_ids.is_empty() {
-            let staging_safe = verified_existing_staging_dir(state_dir).is_some();
+            let staging_safe = verified_private_subdir(state_dir, APP_INSTALL_STAGING_DIR).is_some();
             for id in stale_ids {
                 if let Some(upload) = self.uploads.remove(&id) {
                     drop(upload.file);
@@ -158,11 +164,12 @@ impl AppInstallStaging {
                 "Maximum concurrent Watch app uploads reached",
             ));
         }
-        let staging_dir = ensure_staging_dir(state_dir)
+        let staging_dir = ensure_private_subdir(state_dir, APP_INSTALL_STAGING_DIR)
             .ok_or(StagingError::Unavailable("Staging directory unavailable"))?;
         let partial_path = staging_dir.join(format!("{upload_id}.ipa.partial"));
         let final_path = staging_dir.join(format!("{upload_id}.ipa"));
-        let file = create_private_file(&partial_path)
+        let file = create_private_new_file(&partial_path)
+            .ok()
             .ok_or(StagingError::Unavailable("Could not create staged upload"))?;
         self.uploads.insert(
             upload_id.clone(),
@@ -288,7 +295,7 @@ impl AppInstallStaging {
                 "Staged Watch app SHA-256 digest mismatch",
             ));
         }
-        let Some(staging_dir) = verified_existing_staging_dir(state_dir) else {
+        let Some(staging_dir) = verified_private_subdir(state_dir, APP_INSTALL_STAGING_DIR) else {
             return Err(StagingError::Unavailable(
                 "Staging directory unavailable",
             ));
@@ -311,7 +318,7 @@ impl AppInstallStaging {
         if !lowercase_token(upload_id) {
             return false;
         }
-        let verified_dir = verified_existing_staging_dir(state_dir);
+        let verified_dir = verified_private_subdir(state_dir, APP_INSTALL_STAGING_DIR);
         let removed_active = if let Some(upload) = self.uploads.remove(upload_id) {
             drop(upload.file);
             if verified_dir.is_some() {
@@ -387,11 +394,12 @@ impl AppInstallStaging {
                 "Watch app package must be a regular file within 128 MiB",
             ));
         }
-        let staging_dir = ensure_staging_dir(state_dir)
+        let staging_dir = ensure_private_subdir(state_dir, APP_INSTALL_STAGING_DIR)
             .ok_or(StagingError::Unavailable("Staging directory unavailable"))?;
         let partial_path = staging_dir.join(format!("{upload_id}.ipa.partial"));
         let final_path = staging_dir.join(format!("{upload_id}.ipa"));
-        let mut dst_file = create_private_file(&partial_path)
+        let mut dst_file = create_private_new_file(&partial_path)
+            .ok()
             .ok_or(StagingError::Unavailable("Could not create staged file"))?;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; STREAM_COPY_BUF_BYTES];
@@ -475,11 +483,12 @@ impl AppInstallStaging {
                 "Provisioning profile SHA-256 mismatch",
             ));
         }
-        let staging_dir = ensure_staging_dir(state_dir)
+        let staging_dir = ensure_private_subdir(state_dir, APP_INSTALL_STAGING_DIR)
             .ok_or(StagingError::Unavailable("Staging directory unavailable"))?;
         let partial_path = staging_dir.join(format!("{token_uuid}.mobileprovision.partial"));
         let final_path = staging_dir.join(format!("{token_uuid}.mobileprovision"));
-        let mut file = create_private_file(&partial_path)
+        let mut file = create_private_new_file(&partial_path)
+            .ok()
             .ok_or(StagingError::Unavailable("Could not stage provisioning profile"))?;
         if file
             .write_all(bytes)
@@ -522,105 +531,6 @@ impl AppInstallStaging {
     }
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex_lower(&hasher.finalize())
-}
-
-fn hex_lower(digest: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(digest.len() * 2);
-    for &b in digest {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
-fn verified_existing_staging_dir(state_dir: &Path) -> Option<PathBuf> {
-    if state_dir.as_os_str().is_empty() {
-        return None;
-    }
-    let root_meta = std::fs::symlink_metadata(state_dir).ok()?;
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
-        return None;
-    }
-    let dir = state_dir.join(APP_INSTALL_STAGING_DIR);
-    let dir_meta = std::fs::symlink_metadata(&dir).ok()?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
-        return None;
-    }
-    let canon_root = std::fs::canonicalize(state_dir).ok()?;
-    let canon_dir = std::fs::canonicalize(&dir).ok()?;
-    if canon_dir.parent() != Some(canon_root.as_path())
-        || canon_dir.file_name() != Some(std::ffi::OsStr::new(APP_INSTALL_STAGING_DIR))
-    {
-        return None;
-    }
-    Some(dir)
-}
-
-fn ensure_staging_dir(state_dir: &Path) -> Option<PathBuf> {
-    if state_dir.as_os_str().is_empty() {
-        return None;
-    }
-    if let Ok(root_meta) = std::fs::symlink_metadata(state_dir)
-        && (root_meta.file_type().is_symlink() || !root_meta.is_dir())
-    {
-        return None;
-    }
-    let dir = state_dir.join(APP_INSTALL_STAGING_DIR);
-    if let Ok(meta) = std::fs::symlink_metadata(&dir)
-        && (meta.file_type().is_symlink() || !meta.is_dir())
-    {
-        return None;
-    }
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir).ok()?;
-    let verified = verified_existing_staging_dir(state_dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&verified, std::fs::Permissions::from_mode(0o700));
-    }
-    Some(verified)
-}
-
-fn create_private_file(path: &Path) -> Option<File> {
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return None;
-        }
-        return None;
-    }
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = opts.open(path).ok()?;
-    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
-        drop(file);
-        remove_staged_file(path);
-        return None;
-    }
-    Some(file)
-}
-
 fn atomic_promote_staged_file(staging_dir: &Path, partial_path: &Path, final_path: &Path) -> bool {
     if let Ok(dir_meta) = std::fs::symlink_metadata(staging_dir) {
         if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
@@ -648,32 +558,8 @@ fn atomic_promote_staged_file(staging_dir: &Path, partial_path: &Path, final_pat
     true
 }
 
-pub(crate) fn remove_staged_file(path: &Path) {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return;
-    }
-    let mut perms = meta.permissions();
-    if perms.readonly() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            perms.set_mode(0o600);
-        }
-        #[cfg(not(unix))]
-        {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-        }
-        let _ = std::fs::set_permissions(path, perms);
-    }
-    let _ = std::fs::remove_file(path);
-}
-
 pub(crate) fn cleanup_staging_dir(state_dir: &Path) {
-    let Some(staging_dir) = verified_existing_staging_dir(state_dir) else {
+    let Some(staging_dir) = verified_private_subdir(state_dir, APP_INSTALL_STAGING_DIR) else {
         return;
     };
     let Ok(entries) = std::fs::read_dir(&staging_dir) else {

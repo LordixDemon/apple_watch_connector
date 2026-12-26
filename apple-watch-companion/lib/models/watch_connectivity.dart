@@ -1,10 +1,8 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'watch_json_helpers.dart';
 
 /// Active WatchConnectivity file or userInfo transfer (`0x16` resource stream).
 final class WatchConnectivityTransfer {
-  static const int _maxSafeInt = 9007199254740992;
-
   final String transferId;
   final String communicationId;
   final String direction;
@@ -32,20 +30,16 @@ final class WatchConnectivityTransfer {
     final communicationId = raw['communicationId'];
     final direction = raw['direction'];
     final kind = raw['kind'];
-    final bytesTransferred = raw['bytesTransferred'];
-    final totalBytes = raw['totalBytes'];
+    final bytesTransferred = parseWatchSafeInt(raw['bytesTransferred']);
+    final totalBytes = parseWatchSafeInt(raw['totalBytes']);
     if (transferId is! String ||
         !WatchConnectivityState.isValidUuid(transferId) ||
         communicationId is! String ||
         !WatchConnectivityState.isValidBundleId(communicationId) ||
         (direction != 'outgoing' && direction != 'incoming') ||
         (kind != 'file' && kind != 'userInfo') ||
-        bytesTransferred is! int ||
-        bytesTransferred < 0 ||
-        bytesTransferred > _maxSafeInt ||
-        totalBytes is! int ||
-        totalBytes < 0 ||
-        totalBytes > _maxSafeInt) {
+        bytesTransferred == null ||
+        totalBytes == null) {
       return null;
     }
     return WatchConnectivityTransfer(
@@ -295,24 +289,18 @@ final class WatchConnectivityPendingCaller {
 /// (`watchConnectivityJson` on Android, `watchConnectivity` on Desktop).
 final class WatchConnectivityState {
   static const int maxJsonBytes = 64 * 1024;
-  static const int maxEpochMs = 8640000000000000;
-  static const int _maxSafeInt = 9007199254740992;
+  static const int maxEpochMs = kWatchMaxEpochMs;
   static const int maxApps = 64;
   static const int maxBindings = 32;
   static const int maxPendingCallers = 16;
   static const int maxTransfers = 64;
 
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-  static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
   static final RegExp _reverseDnsPattern = RegExp(
     r'^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$',
   );
   static final RegExp _androidPackagePattern = RegExp(
     r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$',
   );
-  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 
   final String pair;
   final String? epoch;
@@ -344,9 +332,9 @@ final class WatchConnectivityState {
     this.endpoint,
   });
 
-  static bool isValidUuid(String value) => _uuidPattern.hasMatch(value);
+  static bool isValidUuid(String value) => isValidWatchUuid(value);
 
-  static bool isValidSha256Hex(String value) => _sha256Pattern.hasMatch(value);
+  static bool isValidSha256Hex(String value) => isValidWatchSha256Hex(value);
 
   /// Strict reverse-DNS WatchKit bundle ID validation rejecting `com.apple` / `com.apple.*`.
   static bool isValidBundleId(String value) {
@@ -373,45 +361,30 @@ final class WatchConnectivityState {
   static (bool valid, String? value) parseOptionalText(
     Object? raw,
     int maxChars,
-  ) {
-    if (raw == null) return (true, null);
-    if (raw is! String || _controlCharsPattern.hasMatch(raw)) {
-      return (false, null);
-    }
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return (true, null);
-    if (trimmed.length > maxChars) return (false, null);
-    return (true, trimmed);
-  }
+  ) => parseWatchOptionalText(raw, maxChars);
 
   static WatchConnectivityState? fromJsonString(
     String raw, {
     required bool live,
   }) {
-    if (raw.isEmpty || _controlCharsPattern.hasMatch(raw)) return null;
-    if (utf8.encode(raw).length > maxJsonBytes) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<Object?, Object?>) return null;
-      return fromJsonMap(decoded, live: live);
-    } on FormatException {
-      return null;
-    }
+    final decoded = decodeBoundedWatchJsonMap(
+      raw,
+      maxJsonBytes,
+      rejectControlChars: true,
+    );
+    if (decoded == null) return null;
+    return fromJsonMap(decoded, live: live);
   }
 
-  static WatchConnectivityState? fromBridgeResponse(Object? response) {
-    if (response is! Map || response['status'] != 'OK') return null;
-    final live = response['watchConnectivityLive'] == true;
-    final rawJson = response['watchConnectivityJson'];
-    if (rawJson is String) {
-      return fromJsonString(rawJson, live: live);
-    }
-    final rawMap = response['watchConnectivity'];
-    if (rawMap is Map<Object?, Object?>) {
-      return fromJsonMap(rawMap, live: live);
-    }
-    return null;
-  }
+  static WatchConnectivityState? fromBridgeResponse(Object? response) =>
+      unpackWatchBridgeResponse(
+        response,
+        liveKey: 'watchConnectivityLive',
+        jsonKey: 'watchConnectivityJson',
+        mapKey: 'watchConnectivity',
+        fromJsonString: fromJsonString,
+        fromJsonMap: fromJsonMap,
+      );
 
   static WatchConnectivityState? fromJsonMap(
     Map<Object?, Object?> map, {
@@ -426,16 +399,12 @@ final class WatchConnectivityState {
       if (rawEpoch is! String || !isValidUuid(rawEpoch)) return null;
       epoch = rawEpoch;
     }
-    final revision = map['revision'];
-    final observedAt = map['observedAt'];
+    final revision = parseWatchSafeInt(map['revision']);
+    final observedAt = parseWatchEpochMs(map['observedAt']);
     final daemonReady = map['daemonReady'];
     final firstUnlocked = map['firstUnlocked'];
-    if (revision is! int ||
-        revision < 0 ||
-        revision > _maxSafeInt ||
-        observedAt is! int ||
-        observedAt < 0 ||
-        observedAt > maxEpochMs ||
+    if (revision == null ||
+        observedAt == null ||
         daemonReady is! bool ||
         firstUnlocked is! bool) {
       return null;
@@ -570,8 +539,6 @@ final class WatchConnectivityState {
 /// Compact WatchConnectivity metadata carried in connection broadcasts
 /// (supports offline-pair visibility for binding/pending counts and Desktop endpoint).
 final class WatchConnectivityMetadata {
-  static const int _maxSafeInt = 9007199254740992;
-
   final String? pair;
   final String? epoch;
   final int? revision;
@@ -638,17 +605,8 @@ final class WatchConnectivityMetadata {
         rawEpoch is String && WatchConnectivityState.isValidUuid(rawEpoch)
         ? rawEpoch
         : null;
-    final rawRev = data['watchConnectivityRevision'];
-    final revision = rawRev is int && rawRev >= 0 && rawRev <= _maxSafeInt
-        ? rawRev
-        : null;
-    final rawObs = data['watchConnectivityObservedAt'];
-    final observedAt =
-        rawObs is int &&
-            rawObs >= 0 &&
-            rawObs <= WatchConnectivityState.maxEpochMs
-        ? rawObs
-        : null;
+    final revision = parseWatchSafeInt(data['watchConnectivityRevision']);
+    final observedAt = parseWatchEpochMs(data['watchConnectivityObservedAt']);
     final daemonReady = data['watchConnectivityDaemonReady'] == true;
     final rawReachableCount = data['watchConnectivityReachableCount'];
     final reachableCount =

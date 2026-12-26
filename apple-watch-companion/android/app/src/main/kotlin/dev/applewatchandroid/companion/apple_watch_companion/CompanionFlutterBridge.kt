@@ -147,66 +147,95 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         client.start()
     }
 
-    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+    private class ValidatedBridgeArguments(
+        val rawArgs: Map<*, *>?,
+        val packages: ArrayList<String>?,
+        val scalarValue: CompanionBridgeContract.ScalarValue?,
+    )
+
+    private fun tryHandleOpticalCall(call: MethodCall, result: MethodChannel.Result): Boolean {
         val opticalResult = object : BridgeResult {
             override fun success(value: Any?) = result.success(value)
             override fun error(code: String, message: String, details: Any?) = result.error(code, message, details)
         }
         when (call.method) {
-            "startOpticalDecoder" -> { optical.start(call.argument<Int>("width") ?: 0, call.argument<Int>("height") ?: 0, opticalResult); return }
-            "processOpticalFrame" -> { optical.frame(call.argument<ByteArray>("uv") ?: byteArrayOf(), opticalResult); return }
-            "stopOpticalDecoder" -> { optical.stop(opticalResult); return }
-            "discardOpticalCandidate" -> { optical.discard(call.argument<String>("opticalToken")); result.success(null); return }
+            "startOpticalDecoder" -> optical.start(
+                call.argument<Int>("width") ?: 0,
+                call.argument<Int>("height") ?: 0,
+                opticalResult,
+            )
+            "processOpticalFrame" -> optical.frame(
+                call.argument<ByteArray>("uv") ?: byteArrayOf(),
+                opticalResult,
+            )
+            "stopOpticalDecoder" -> optical.stop(opticalResult)
+            "discardOpticalCandidate" -> {
+                optical.discard(call.argument<String>("opticalToken"))
+                result.success(null)
+            }
+            else -> return false
         }
-        if (call.method == "getState") { result.success(client.observedState); return }
+        return true
+    }
+
+    private fun tryHandlePermissionActivity(call: MethodCall, result: MethodChannel.Result): Boolean {
         if (call.method == "openWatchUnlockSettings") {
             try {
-                activity.startActivity(Intent().setComponent(ComponentName(client.bridgePackage,
-                    "${client.bridgePackage}.WatchUnlockSettingsActivity")))
+                activity.startActivity(
+                    Intent().setComponent(
+                        ComponentName(
+                            client.bridgePackage,
+                            "${client.bridgePackage}.WatchUnlockSettingsActivity",
+                        )
+                    )
+                )
                 result.success(mapOf("status" to "OPENED"))
-            } catch (_: SecurityException) { result.error("UNAVAILABLE", "Bridge settings denied", null) }
-            catch (_: android.content.ActivityNotFoundException) { result.error("UNAVAILABLE", "Update Bridge first", null) }
-            return
+            } catch (_: SecurityException) {
+                result.error("UNAVAILABLE", "Bridge settings denied", null)
+            } catch (_: android.content.ActivityNotFoundException) {
+                result.error("UNAVAILABLE", "Update Bridge first", null)
+            }
+            return true
         }
-        val phonePermissionScope = when (call.method) {
+        val permissionScope = when (call.method) {
             "requestContactsPermission" -> "contacts"
             "requestCallHistoryPermission" -> "callHistory"
             "requestSmsPermission" -> "sms"
             "requestSmsSendPermission" -> "smsSend"
             "requestCallPhonePermission" -> "calls"
-            else -> null
+            "requestPhoneFlashPermission" -> "flash"
+            "requestNotificationAccess" -> "notifications"
+            "requestHealthConnectPermissions" -> "healthConnect"
+            "requestConnectionPermissions" -> "connection"
+            else -> return false
         }
-        if (phonePermissionScope != null || call.method in setOf("requestPhoneFlashPermission", "requestConnectionPermissions", "requestNotificationAccess", "requestHealthConnectPermissions")) {
-            try {
-                activity.startActivity(Intent().setComponent(ComponentName(client.bridgePackage,
-                    "${client.bridgePackage}.BridgePermissionActivity"))
-                    .putExtra("scope", phonePermissionScope ?: when (call.method) {
-                        "requestPhoneFlashPermission" -> "flash"
-                        "requestNotificationAccess" -> "notifications"
-                        "requestHealthConnectPermissions" -> "healthConnect"
-                        else -> "connection"
-                    }))
-                result.success(mapOf("status" to "OPENED"))
-            } catch (_: SecurityException) { result.error("UNAVAILABLE", "Bridge permission screen denied", null) }
-            catch (_: android.content.ActivityNotFoundException) { result.error("UNAVAILABLE", "Update Bridge first", null) }
-            return
+        try {
+            activity.startActivity(
+                Intent().setComponent(
+                    ComponentName(
+                        client.bridgePackage,
+                        "${client.bridgePackage}.BridgePermissionActivity",
+                    )
+                ).putExtra("scope", permissionScope)
+            )
+            result.success(mapOf("status" to "OPENED"))
+        } catch (_: SecurityException) {
+            result.error("UNAVAILABLE", "Bridge permission screen denied", null)
+        } catch (_: android.content.ActivityNotFoundException) {
+            result.error("UNAVAILABLE", "Update Bridge first", null)
         }
-        if (call.method !in CompanionBridgeContract.allowedBridgeMethods) {
-            result.error("UNIMPLEMENTED", "This Watch operation has no verified implementation yet", null)
-            return
-        }
-        if (call.method == "getNotificationAppIcons") {
-            val packages = CompanionBridgeContract.parsePackagesArgument(call.argument<Any>("packages"))
-            if (packages == null) {
-                result.error("REJECTED", "Invalid packages list", null)
-                return
-            }
-        }
+        return true
+    }
+
+    private fun validateAndExtractArguments(
+        call: MethodCall,
+        result: MethodChannel.Result,
+    ): ValidatedBridgeArguments? {
         val rawPackages = call.argument<Any>("packages")
-        val validatedPackages = if (rawPackages != null) {
+        val validatedPackages = if (call.method == "getNotificationAppIcons" || rawPackages != null) {
             CompanionBridgeContract.parsePackagesArgument(rawPackages) ?: run {
                 result.error("REJECTED", "Invalid packages list", null)
-                return
+                return null
             }
         } else null
         if (call.method == "setNativeMonogram") {
@@ -216,7 +245,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             if (text == null || text.length !in 1..5
                 || revision == null || !revision.matches(Regex("[0-9a-f]{64}"))) {
                 result.error("REJECTED", "Invalid monogram change", null)
-                return
+                return null
             }
         }
         if (call.method == "setNativePigmentVisibility") {
@@ -232,7 +261,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 || automaticNames !is List<*> || automaticNames.size > 1023 || automaticNames.any { it !is String }
                 || automaticTimestamp !is Double || !automaticTimestamp.isFinite()) {
                 result.error("REJECTED", "Invalid color preference change", null)
-                return
+                return null
             }
         }
         val rawArgs = call.arguments as? Map<*, *>
@@ -242,16 +271,21 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             val settingName = rawArgs?.get("setting") as? String
             if (settingName.isNullOrEmpty() || !hasValueArg || rawValueArg == null) {
                 result.error("INVALID_ARGUMENT", "Missing watch setting or value", null)
-                return
+                return null
             }
         }
         val parsedValueArg: CompanionBridgeContract.ScalarValue? = if (hasValueArg && rawValueArg != null) {
             CompanionBridgeContract.parseScalarValue(rawValueArg) ?: run {
                 result.error("INVALID_ARGUMENT", "Unsupported scalar value", null)
-                return
+                return null
             }
         } else null
-        val args = Bundle().apply {
+        return ValidatedBridgeArguments(rawArgs, validatedPackages, parsedValueArg)
+    }
+
+    private fun buildIpcArgsBundle(call: MethodCall, validated: ValidatedBridgeArguments): Bundle {
+        val rawArgs = validated.rawArgs
+        return Bundle().apply {
             putString("method", call.method)
             for (key in CompanionBridgeContract.stringArgKeys) {
                 val raw = if (rawArgs != null) rawArgs[key] as? String else call.argument<String>(key)
@@ -261,7 +295,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 val raw = if (rawArgs != null) rawArgs[key] as? Boolean else call.argument<Boolean>(key)
                 raw?.let { putBoolean(key, it) }
             }
-            parsedValueArg?.let { CompanionBridgeContract.writeScalarValue(this, "value", it) }
+            validated.scalarValue?.let { CompanionBridgeContract.writeScalarValue(this, "value", it) }
             call.argument<Number>("seconds")?.let { putDouble("seconds", it.toDouble()) }
             call.argument<List<*>>("strategies")?.let { raw ->
                 val ints = raw.mapNotNull { (it as? Number)?.toInt() }
@@ -270,7 +304,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 }
             }
             call.argument<List<String>>("faceIds")?.let { putStringArrayList("faceIds", ArrayList(it)) }
-            validatedPackages?.let { putStringArrayList("packages", it) }
+            validated.packages?.let { putStringArrayList("packages", it) }
             if (call.method == "setNativePigmentVisibility") {
                 putDouble("sourceTimestamp", call.argument<Double>("sourceTimestamp")!!)
                 putStringArrayList("expectedNames", ArrayList(call.argument<List<String>>("expectedNames")!!))
@@ -297,6 +331,21 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 })
             }
         }
+    }
+
+    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        if (tryHandleOpticalCall(call, result)) return
+        if (call.method == "getState") {
+            result.success(client.observedState)
+            return
+        }
+        if (tryHandlePermissionActivity(call, result)) return
+        if (call.method !in CompanionBridgeContract.allowedBridgeMethods) {
+            result.error("UNIMPLEMENTED", "This Watch operation has no verified implementation yet", null)
+            return
+        }
+        val validated = validateAndExtractArguments(call, result) ?: return
+        val args = buildIpcArgsBundle(call, validated)
         val chunkBytes = args.getByteArray("chunk")
         val profileBytes = args.getByteArray("profileBytes")
         val opticalCode = if (call.method in setOf("beginOpticalPairing", "replacePairOptically")) {
@@ -312,10 +361,12 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
             args.putByteArray("opticalCode", payload)
             payload
         } else null
-        try { client.send(3, args, object : BridgeResult {
-            override fun success(value: Any?) = result.success(value)
-            override fun error(code: String, message: String, details: Any?) = result.error(code, message, details)
-        }) } finally {
+        try {
+            client.send(3, args, object : BridgeResult {
+                override fun success(value: Any?) = result.success(value)
+                override fun error(code: String, message: String, details: Any?) = result.error(code, message, details)
+            })
+        } finally {
             CompanionBridgeContract.wipeSensitiveByteArrays(opticalCode, chunkBytes, profileBytes)
             args.remove("opticalCode")
             for (key in CompanionBridgeContract.wipedByteArrayArgKeys) {

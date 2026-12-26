@@ -7,7 +7,6 @@ import '../../models/watch_app_catalog.dart';
 import '../../models/watch_app_preferences.dart';
 import '../../models/watch_features.dart';
 import '../../providers/watch_provider.dart';
-import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_list_section.dart';
@@ -15,6 +14,8 @@ import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import '../../widgets/watch_settings_controls.dart';
+import 'app_view_preview_card.dart';
+import 'watch_app_ui_helpers.dart';
 
 typedef _AppViewSlice = ({
   NativeWatchSettings settings,
@@ -264,51 +265,287 @@ class _AppViewScreenState extends State<AppViewScreen>
     );
   }
 
-  Widget _buildLayoutBanner({
-    required IconData icon,
-    required Color tint,
-    required String text,
-    Widget? leading,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        CompanionSpacing.pageInset,
-        8,
-        CompanionSpacing.pageInset,
-        8,
-      ),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: IosColors.secondaryGroupedBackground,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: IosColors.cardSpecularBorder, width: 0.5),
-        ),
-        child: Row(
-          children: [
-            leading ?? Icon(icon, size: 18, color: tint),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                text,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 13.5,
-                  height: 1.35,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   void dispose() {
     _provider?.removeListener(_handleSessionChanged);
     unawaited(_opSub?.cancel());
     super.dispose();
+  }
+
+  Widget _buildPreviewSection(
+    AppLocalizations s,
+    _AppViewSlice slice,
+    WatchProvider provider, {
+    required bool interactive,
+    required AppleWatchFinish finish,
+  }) {
+    return ListenableBuilder(
+      listenable: watchSettingsController,
+      builder: (context, _) {
+        final effectiveMode = watchSettingsController.effectiveInt(
+          NativeWatchSetting.appViewMode,
+          slice.settings,
+        );
+        return IosListSection(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final cardWidth = ((constraints.maxWidth - 12) / 2).clamp(
+                    100.0,
+                    220.0,
+                  );
+                  final screenWidth =
+                      AppleWatchCaseFrame.screenWidthForOuterWidth(
+                        (cardWidth * 0.72).clamp(64.0, 108.0),
+                      );
+                  return Row(
+                    children: [
+                      Expanded(
+                        child: AppViewPreviewCard(
+                          key: const ValueKey('app_view_card_grid'),
+                          label: s.appViewGrid,
+                          selected: effectiveMode == _gridViewMode,
+                          enabled: interactive,
+                          finish: finish,
+                          screenWidth: screenWidth,
+                          onTap: interactive
+                              ? () => unawaited(
+                                  watchSettingsController.setValue(
+                                    provider,
+                                    NativeWatchSetting.appViewMode,
+                                    _gridViewMode,
+                                  ),
+                                )
+                              : null,
+                          screen: const GridViewWatchArt(),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: AppViewPreviewCard(
+                          key: const ValueKey('app_view_card_list'),
+                          label: s.appViewList,
+                          selected: effectiveMode == _listViewMode,
+                          enabled: interactive,
+                          finish: finish,
+                          screenWidth: screenWidth,
+                          onTap: interactive
+                              ? () => unawaited(
+                                  watchSettingsController.setValue(
+                                    provider,
+                                    NativeWatchSetting.appViewMode,
+                                    _listViewMode,
+                                  ),
+                                )
+                              : null,
+                          screen: const ListViewWatchArt(),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildFavoritesSection(
+    AppLocalizations s,
+    Locale locale,
+    WatchAppPreferencesSnapshot? prefs,
+    WatchAppCatalog? catalog,
+    WatchFavoriteAppsPreferences favorites, {
+    required bool canEditLayout,
+  }) {
+    return IosListSection(
+      header: s.appLayoutFavoritesHeader,
+      footer: s.appLayoutFavoritesFooter(favorites.maxFavorites),
+      children: [
+        if (favorites.bundleIds.isEmpty)
+          IosListTile(title: s.appLayoutFavoritesEmpty, showChevron: false)
+        else
+          for (var i = 0; i < favorites.bundleIds.length; i++)
+            IosListTile(
+              key: ValueKey('favorite_row_${favorites.bundleIds[i]}'),
+              title: _appDisplayName(favorites.bundleIds[i], catalog, locale),
+              subtitle: catalog?.findInstalled(favorites.bundleIds[i]) != null
+                  ? favorites.bundleIds[i]
+                  : null,
+              showChevron: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CupertinoButton(
+                    key: ValueKey('favorite_up_${favorites.bundleIds[i]}'),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: const Size(28, 28),
+                    onPressed: canEditLayout && i > 0
+                        ? () {
+                            final next = List<String>.of(favorites.bundleIds);
+                            final item = next.removeAt(i);
+                            next.insert(i - 1, item);
+                            unawaited(
+                              _submitLayoutDelta(
+                                WatchAppPreferencesSnapshot
+                                    .encodeFavoritesDelta(next),
+                              ),
+                            );
+                          }
+                        : null,
+                    child: Icon(
+                      CupertinoIcons.chevron_up,
+                      size: 16,
+                      semanticLabel: s.appLayoutMoveUp,
+                    ),
+                  ),
+                  CupertinoButton(
+                    key: ValueKey('favorite_down_${favorites.bundleIds[i]}'),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: const Size(28, 28),
+                    onPressed:
+                        canEditLayout && i + 1 < favorites.bundleIds.length
+                        ? () {
+                            final next = List<String>.of(favorites.bundleIds);
+                            final item = next.removeAt(i);
+                            next.insert(i + 1, item);
+                            unawaited(
+                              _submitLayoutDelta(
+                                WatchAppPreferencesSnapshot
+                                    .encodeFavoritesDelta(next),
+                              ),
+                            );
+                          }
+                        : null,
+                    child: Icon(
+                      CupertinoIcons.chevron_down,
+                      size: 16,
+                      semanticLabel: s.appLayoutMoveDown,
+                    ),
+                  ),
+                  CupertinoButton(
+                    key: ValueKey('favorite_remove_${favorites.bundleIds[i]}'),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: const Size(28, 28),
+                    onPressed: canEditLayout
+                        ? () {
+                            final next = List<String>.of(favorites.bundleIds)
+                              ..removeAt(i);
+                            unawaited(
+                              _submitLayoutDelta(
+                                WatchAppPreferencesSnapshot
+                                    .encodeFavoritesDelta(next),
+                              ),
+                            );
+                          }
+                        : null,
+                    child: Icon(
+                      CupertinoIcons.minus_circle_fill,
+                      size: 18,
+                      color: canEditLayout
+                          ? IosColors.systemRed
+                          : IosColors.systemGray2,
+                      semanticLabel: s.appLayoutRemove,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        if (canEditLayout &&
+            prefs != null &&
+            favorites.bundleIds.length < favorites.maxFavorites)
+          IosListTile(
+            key: const ValueKey('favorite_add_row'),
+            title: s.appLayoutAddFavorite,
+            icon: CupertinoIcons.plus_circle_fill,
+            iconBackgroundColor: IosColors.systemGreen,
+            onTap: () => unawaited(_pickFavoriteToAdd(prefs, catalog, locale)),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildArrangementSection(
+    AppLocalizations s,
+    Locale locale,
+    WatchAppCatalog? catalog,
+    List<WatchIconPositionNode> iconNodes, {
+    required bool appPrefsLoading,
+    required bool canEditLayout,
+  }) {
+    return IosListSection(
+      header: s.appLayoutArrangementHeader,
+      footer: s.appLayoutArrangementFooter,
+      children: [
+        if (iconNodes.isEmpty)
+          IosListTile(
+            title: s.appLayoutArrangementEmpty,
+            showChevron: false,
+            trailing: appPrefsLoading
+                ? const CupertinoActivityIndicator(radius: 8)
+                : null,
+          )
+        else
+          for (var i = 0; i < iconNodes.length; i++)
+            IosListTile(
+              key: ValueKey('icon_row_${iconNodes[i].bundleId}'),
+              title: _appDisplayName(iconNodes[i].bundleId, catalog, locale),
+              subtitle: catalog?.findInstalled(iconNodes[i].bundleId) != null
+                  ? iconNodes[i].bundleId
+                  : null,
+              showChevron: false,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CupertinoButton(
+                    key: ValueKey('icon_move_up_${iconNodes[i].bundleId}'),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: const Size(28, 28),
+                    onPressed: canEditLayout && i > 0
+                        ? () => unawaited(
+                            _submitLayoutDelta(
+                              WatchAppPreferencesSnapshot.encodeIconMoveDelta(
+                                moveBundleId: iconNodes[i].bundleId,
+                                toIndex: i - 1,
+                              ),
+                            ),
+                          )
+                        : null,
+                    child: Icon(
+                      CupertinoIcons.chevron_up,
+                      size: 16,
+                      semanticLabel: s.appLayoutMoveUp,
+                    ),
+                  ),
+                  CupertinoButton(
+                    key: ValueKey('icon_move_down_${iconNodes[i].bundleId}'),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: const Size(28, 28),
+                    onPressed: canEditLayout && i + 1 < iconNodes.length
+                        ? () => unawaited(
+                            _submitLayoutDelta(
+                              WatchAppPreferencesSnapshot.encodeIconMoveDelta(
+                                moveBundleId: iconNodes[i].bundleId,
+                                toIndex: i + 1,
+                              ),
+                            ),
+                          )
+                        : null,
+                    child: Icon(
+                      CupertinoIcons.chevron_down,
+                      size: 16,
+                      semanticLabel: s.appLayoutMoveDown,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+      ],
+    );
   }
 
   @override
@@ -360,79 +597,12 @@ class _AppViewScreenState extends State<AppViewScreen>
             hasPair: slice.hasPair,
             supported: supported,
           ),
-          ListenableBuilder(
-            listenable: watchSettingsController,
-            builder: (context, _) {
-              final effectiveMode = watchSettingsController.effectiveInt(
-                NativeWatchSetting.appViewMode,
-                slice.settings,
-              );
-              return IosListSection(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 18,
-                    ),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final cardWidth = ((constraints.maxWidth - 12) / 2)
-                            .clamp(100.0, 220.0);
-                        final screenWidth =
-                            AppleWatchCaseFrame.screenWidthForOuterWidth(
-                              (cardWidth * 0.72).clamp(64.0, 108.0),
-                            );
-                        return Row(
-                          children: [
-                            Expanded(
-                              child: _AppViewPreviewCard(
-                                key: const ValueKey('app_view_card_grid'),
-                                label: s.appViewGrid,
-                                selected: effectiveMode == _gridViewMode,
-                                enabled: interactive,
-                                finish: finish,
-                                screenWidth: screenWidth,
-                                onTap: interactive
-                                    ? () => unawaited(
-                                        watchSettingsController.setValue(
-                                          provider,
-                                          NativeWatchSetting.appViewMode,
-                                          _gridViewMode,
-                                        ),
-                                      )
-                                    : null,
-                                screen: const _GridViewWatchArt(),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: _AppViewPreviewCard(
-                                key: const ValueKey('app_view_card_list'),
-                                label: s.appViewList,
-                                selected: effectiveMode == _listViewMode,
-                                enabled: interactive,
-                                finish: finish,
-                                screenWidth: screenWidth,
-                                onTap: interactive
-                                    ? () => unawaited(
-                                        watchSettingsController.setValue(
-                                          provider,
-                                          NativeWatchSetting.appViewMode,
-                                          _listViewMode,
-                                        ),
-                                      )
-                                    : null,
-                                screen: const _ListViewWatchArt(),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              );
-            },
+          _buildPreviewSection(
+            s,
+            slice,
+            provider,
+            interactive: interactive,
+            finish: finish,
           ),
           WatchSettingRadioSection<int>(
             setting: NativeWatchSetting.appViewMode,
@@ -465,7 +635,7 @@ class _AppViewScreenState extends State<AppViewScreen>
           ),
           if (slice.features.appLayout) ...[
             if (_layoutStatusMessage != null)
-              _buildLayoutBanner(
+              WatchStatusBanner(
                 icon: _layoutStatusIsError
                     ? CupertinoIcons.exclamationmark_triangle_fill
                     : CupertinoIcons.checkmark_circle_fill,
@@ -478,450 +648,29 @@ class _AppViewScreenState extends State<AppViewScreen>
                     : null,
               ),
             if (!slice.connected && prefs != null)
-              _buildLayoutBanner(
+              WatchStatusBanner(
                 icon: CupertinoIcons.wifi_slash,
                 tint: IosColors.systemOrange,
                 text: s.appPrefsOfflineBanner,
               ),
-            IosListSection(
-              header: s.appLayoutFavoritesHeader,
-              footer: s.appLayoutFavoritesFooter(favorites.maxFavorites),
-              children: [
-                if (favorites.bundleIds.isEmpty)
-                  IosListTile(
-                    title: s.appLayoutFavoritesEmpty,
-                    showChevron: false,
-                  )
-                else
-                  for (var i = 0; i < favorites.bundleIds.length; i++)
-                    IosListTile(
-                      key: ValueKey('favorite_row_${favorites.bundleIds[i]}'),
-                      title: _appDisplayName(
-                        favorites.bundleIds[i],
-                        slice.appCatalog,
-                        locale,
-                      ),
-                      subtitle:
-                          slice.appCatalog?.findInstalled(
-                                favorites.bundleIds[i],
-                              ) !=
-                              null
-                          ? favorites.bundleIds[i]
-                          : null,
-                      showChevron: false,
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CupertinoButton(
-                            key: ValueKey(
-                              'favorite_up_${favorites.bundleIds[i]}',
-                            ),
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            minimumSize: const Size(28, 28),
-                            onPressed: canEditLayout && i > 0
-                                ? () {
-                                    final next = List<String>.of(
-                                      favorites.bundleIds,
-                                    );
-                                    final item = next.removeAt(i);
-                                    next.insert(i - 1, item);
-                                    unawaited(
-                                      _submitLayoutDelta(
-                                        WatchAppPreferencesSnapshot
-                                            .encodeFavoritesDelta(next),
-                                      ),
-                                    );
-                                  }
-                                : null,
-                            child: Icon(
-                              CupertinoIcons.chevron_up,
-                              size: 16,
-                              semanticLabel: s.appLayoutMoveUp,
-                            ),
-                          ),
-                          CupertinoButton(
-                            key: ValueKey(
-                              'favorite_down_${favorites.bundleIds[i]}',
-                            ),
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            minimumSize: const Size(28, 28),
-                            onPressed:
-                                canEditLayout &&
-                                    i + 1 < favorites.bundleIds.length
-                                ? () {
-                                    final next = List<String>.of(
-                                      favorites.bundleIds,
-                                    );
-                                    final item = next.removeAt(i);
-                                    next.insert(i + 1, item);
-                                    unawaited(
-                                      _submitLayoutDelta(
-                                        WatchAppPreferencesSnapshot
-                                            .encodeFavoritesDelta(next),
-                                      ),
-                                    );
-                                  }
-                                : null,
-                            child: Icon(
-                              CupertinoIcons.chevron_down,
-                              size: 16,
-                              semanticLabel: s.appLayoutMoveDown,
-                            ),
-                          ),
-                          CupertinoButton(
-                            key: ValueKey(
-                              'favorite_remove_${favorites.bundleIds[i]}',
-                            ),
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            minimumSize: const Size(28, 28),
-                            onPressed: canEditLayout
-                                ? () {
-                                    final next = List<String>.of(
-                                      favorites.bundleIds,
-                                    )..removeAt(i);
-                                    unawaited(
-                                      _submitLayoutDelta(
-                                        WatchAppPreferencesSnapshot
-                                            .encodeFavoritesDelta(next),
-                                      ),
-                                    );
-                                  }
-                                : null,
-                            child: Icon(
-                              CupertinoIcons.minus_circle_fill,
-                              size: 18,
-                              color: canEditLayout
-                                  ? IosColors.systemRed
-                                  : IosColors.systemGray2,
-                              semanticLabel: s.appLayoutRemove,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                if (canEditLayout &&
-                    favorites.bundleIds.length < favorites.maxFavorites)
-                  IosListTile(
-                    key: const ValueKey('favorite_add_row'),
-                    title: s.appLayoutAddFavorite,
-                    icon: CupertinoIcons.plus_circle_fill,
-                    iconBackgroundColor: IosColors.systemGreen,
-                    onTap: () => unawaited(
-                      _pickFavoriteToAdd(prefs, slice.appCatalog, locale),
-                    ),
-                  ),
-              ],
+            _buildFavoritesSection(
+              s,
+              locale,
+              prefs,
+              slice.appCatalog,
+              favorites,
+              canEditLayout: canEditLayout,
             ),
-            IosListSection(
-              header: s.appLayoutArrangementHeader,
-              footer: s.appLayoutArrangementFooter,
-              children: [
-                if (iconNodes.isEmpty)
-                  IosListTile(
-                    title: s.appLayoutArrangementEmpty,
-                    showChevron: false,
-                    trailing: slice.appPrefsLoading
-                        ? const CupertinoActivityIndicator(radius: 8)
-                        : null,
-                  )
-                else
-                  for (var i = 0; i < iconNodes.length; i++)
-                    IosListTile(
-                      key: ValueKey('icon_row_${iconNodes[i].bundleId}'),
-                      title: _appDisplayName(
-                        iconNodes[i].bundleId,
-                        slice.appCatalog,
-                        locale,
-                      ),
-                      subtitle:
-                          slice.appCatalog?.findInstalled(
-                                iconNodes[i].bundleId,
-                              ) !=
-                              null
-                          ? iconNodes[i].bundleId
-                          : null,
-                      showChevron: false,
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          CupertinoButton(
-                            key: ValueKey(
-                              'icon_move_up_${iconNodes[i].bundleId}',
-                            ),
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            minimumSize: const Size(28, 28),
-                            onPressed: canEditLayout && i > 0
-                                ? () => unawaited(
-                                    _submitLayoutDelta(
-                                      WatchAppPreferencesSnapshot
-                                          .encodeIconMoveDelta(
-                                            moveBundleId: iconNodes[i].bundleId,
-                                            toIndex: i - 1,
-                                          ),
-                                    ),
-                                  )
-                                : null,
-                            child: Icon(
-                              CupertinoIcons.chevron_up,
-                              size: 16,
-                              semanticLabel: s.appLayoutMoveUp,
-                            ),
-                          ),
-                          CupertinoButton(
-                            key: ValueKey(
-                              'icon_move_down_${iconNodes[i].bundleId}',
-                            ),
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            minimumSize: const Size(28, 28),
-                            onPressed:
-                                canEditLayout && i + 1 < iconNodes.length
-                                ? () => unawaited(
-                                    _submitLayoutDelta(
-                                      WatchAppPreferencesSnapshot
-                                          .encodeIconMoveDelta(
-                                            moveBundleId: iconNodes[i].bundleId,
-                                            toIndex: i + 1,
-                                          ),
-                                    ),
-                                  )
-                                : null,
-                            child: Icon(
-                              CupertinoIcons.chevron_down,
-                              size: 16,
-                              semanticLabel: s.appLayoutMoveDown,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-              ],
+            _buildArrangementSection(
+              s,
+              locale,
+              slice.appCatalog,
+              iconNodes,
+              appPrefsLoading: slice.appPrefsLoading,
+              canEditLayout: canEditLayout,
             ),
           ],
         ],
-      ),
-    );
-  }
-}
-
-class _AppViewPreviewCard extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final bool enabled;
-  final AppleWatchFinish finish;
-  final double screenWidth;
-  final VoidCallback? onTap;
-  final Widget screen;
-
-  const _AppViewPreviewCard({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.enabled,
-    required this.finish,
-    required this.screenWidth,
-    required this.onTap,
-    required this.screen,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      enabled: enabled,
-      label: label,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Opacity(
-          opacity: enabled ? 1.0 : 0.55,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOut,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-            decoration: BoxDecoration(
-              color: selected
-                  ? IosColors.systemOrange.withValues(alpha: 0.12)
-                  : IosColors.tertiarySystemBackground.withValues(alpha: 0.5),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: selected
-                    ? IosColors.systemOrange
-                    : IosColors.cardSpecularBorder,
-                width: selected ? 1.5 : 0.75,
-              ),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AppleWatchCaseFrame(
-                  screenWidth: screenWidth,
-                  finish: finish,
-                  showBands: false,
-                  showShadow: false,
-                  child: screen,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: selected ? IosColors.label : IosColors.secondaryLabel,
-                    fontSize: 15,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    letterSpacing: -0.24,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  width: 20,
-                  height: 20,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: selected
-                        ? IosColors.systemOrange
-                        : CupertinoColors.transparent,
-                    border: Border.all(
-                      color: selected
-                          ? IosColors.systemOrange
-                          : IosColors.systemGray2,
-                      width: 1.5,
-                    ),
-                  ),
-                  child: selected
-                      ? const Icon(
-                          CupertinoIcons.check_mark,
-                          color: CupertinoColors.black,
-                          size: 12,
-                        )
-                      : null,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Miniature watchOS hexagonal bubble cluster artwork for Grid View.
-class _GridViewWatchArt extends StatelessWidget {
-  const _GridViewWatchArt();
-
-  static const List<List<Color>> _rows = [
-    [IosColors.systemBlue, IosColors.systemGreen, IosColors.systemOrange],
-    [
-      IosColors.systemPink,
-      IosColors.systemYellow,
-      IosColors.systemTeal,
-      IosColors.systemPurple,
-    ],
-    [IosColors.systemRed, IosColors.systemIndigo, IosColors.systemGreen],
-    [IosColors.systemTeal, IosColors.systemOrange],
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(
-      color: CupertinoColors.black,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final dot = (constraints.maxWidth * 0.19).clamp(6.0, 14.0);
-          final gap = (dot * 0.22).clamp(1.5, 3.5);
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var r = 0; r < _rows.length; r++) ...[
-                  if (r > 0) SizedBox(height: gap),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var c = 0; c < _rows[r].length; c++) ...[
-                        if (c > 0) SizedBox(width: gap),
-                        Container(
-                          width: dot,
-                          height: dot,
-                          decoration: BoxDecoration(
-                            color: _rows[r][c],
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-/// Miniature watchOS alphabetical list artwork for List View.
-class _ListViewWatchArt extends StatelessWidget {
-  const _ListViewWatchArt();
-
-  static const List<({Color color, double widthFraction})> _items = [
-    (color: IosColors.activityRed, widthFraction: 0.72),
-    (color: IosColors.systemOrange, widthFraction: 0.56),
-    (color: IosColors.systemBlue, widthFraction: 0.80),
-    (color: IosColors.systemGreen, widthFraction: 0.64),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return ColoredBox(
-      color: CupertinoColors.black,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final padX = (constraints.maxWidth * 0.12).clamp(4.0, 10.0);
-          final dot = (constraints.maxWidth * 0.17).clamp(6.0, 12.0);
-          final gapY = (constraints.maxHeight * 0.06).clamp(3.0, 7.0);
-          return Padding(
-            padding: EdgeInsets.symmetric(horizontal: padX),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (var i = 0; i < _items.length; i++) ...[
-                  if (i > 0) SizedBox(height: gapY),
-                  Row(
-                    children: [
-                      Container(
-                        width: dot,
-                        height: dot,
-                        decoration: BoxDecoration(
-                          color: _items[i].color,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: FractionallySizedBox(
-                            widthFactor: _items[i].widthFraction,
-                            child: Container(
-                              height: (dot * 0.42).clamp(2.5, 5.0),
-                              decoration: BoxDecoration(
-                                color: IosColors.systemGray2,
-                                borderRadius: BorderRadius.circular(3),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          );
-        },
       ),
     );
   }

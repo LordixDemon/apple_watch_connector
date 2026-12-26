@@ -1,5 +1,5 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'watch_json_helpers.dart';
 
 /// Storage usage category reported by watchOS `NSSUsageRespMsgSizeCategory`.
 final class WatchStorageCategory {
@@ -118,7 +118,7 @@ final class WatchStoragePurgeError {
     if (raw is! Map) return null;
     final rawBundle = raw['bundleId'];
     final rawCode = raw['code'];
-    final domain = WatchStorageSnapshot._cleanText(raw['domain'], 128);
+    final domain = cleanWatchText(raw['domain'], 128);
     if (rawBundle is! String ||
         !WatchStorageSnapshot.isValidBundleId(rawBundle) ||
         rawCode is! int ||
@@ -151,14 +151,7 @@ final class WatchStorageSnapshot {
   static const int maxJsonBytes = 256 * 1024;
   static const int maxCategories = 32;
   static const int maxApps = 512;
-  static const int maxSafeJsonInt = 9007199254740992;
-  static const int _maxEpochMs = 8640000000000000;
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-  static final RegExp _bundleIdPattern = RegExp(r'^[A-Za-z0-9._-]{1,255}$');
-  static final RegExp _asciiAlnumPattern = RegExp(r'[A-Za-z0-9]');
-  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
+  static const int maxSafeJsonInt = kWatchMaxSafeInt;
 
   final String pair;
   final String epoch;
@@ -194,50 +187,26 @@ final class WatchStorageSnapshot {
     this.lastPurgeError,
   });
 
-  static bool isValidBundleId(String value) =>
-      _bundleIdPattern.hasMatch(value) &&
-      !value.contains('..') &&
-      _asciiAlnumPattern.hasMatch(value);
-
-  static String? _cleanText(Object? raw, int maxChars) {
-    if (raw == null) return null;
-    if (raw is! String || _controlCharsPattern.hasMatch(raw)) return null;
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty || trimmed.length > maxChars) return null;
-    return trimmed;
-  }
-
-  static int? _safeNonNegativeInt(Object? raw) =>
-      raw is int && raw >= 0 && raw <= maxSafeJsonInt ? raw : null;
+  static bool isValidBundleId(String value) => isValidWatchBundleId(value);
 
   static WatchStorageSnapshot? fromJsonString(
     String raw, {
     required bool live,
   }) {
-    if (raw.isEmpty) return null;
-    if (utf8.encode(raw).length > maxJsonBytes) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<Object?, Object?>) return null;
-      return fromJsonMap(decoded, live: live);
-    } on FormatException {
-      return null;
-    }
+    final decoded = decodeBoundedWatchJsonMap(raw, maxJsonBytes);
+    if (decoded == null) return null;
+    return fromJsonMap(decoded, live: live);
   }
 
-  static WatchStorageSnapshot? fromBridgeResponse(Object? response) {
-    if (response is! Map || response['status'] != 'OK') return null;
-    final live = response['watchStorageLive'] == true;
-    final rawJson = response['watchStorageJson'];
-    if (rawJson is String) {
-      return fromJsonString(rawJson, live: live);
-    }
-    final rawMap = response['watchStorage'];
-    if (rawMap is Map<Object?, Object?>) {
-      return fromJsonMap(rawMap, live: live);
-    }
-    return null;
-  }
+  static WatchStorageSnapshot? fromBridgeResponse(Object? response) =>
+      unpackWatchBridgeResponse(
+        response,
+        liveKey: 'watchStorageLive',
+        jsonKey: 'watchStorageJson',
+        mapKey: 'watchStorage',
+        fromJsonString: fromJsonString,
+        fromJsonMap: fromJsonMap,
+      );
 
   static WatchStorageSnapshot? fromJsonMap(
     Map<Object?, Object?> map, {
@@ -246,23 +215,21 @@ final class WatchStorageSnapshot {
     if (map['version'] != 1) return null;
     final pair = map['pair'];
     final epoch = map['epoch'];
-    final revision = _safeNonNegativeInt(map['revision']);
-    final rawObservedAt = map['observedAt'];
-    final capacityBytes = _safeNonNegativeInt(map['capacityBytes']);
-    final usedBytes = _safeNonNegativeInt(map['usedBytes']);
-    final availableBytes = _safeNonNegativeInt(map['availableBytes']);
+    final revision = parseWatchSafeInt(map['revision']);
+    final observedAt = parseWatchEpochMs(map['observedAt']);
+    final capacityBytes = parseWatchSafeInt(map['capacityBytes']);
+    final usedBytes = parseWatchSafeInt(map['usedBytes']);
+    final availableBytes = parseWatchSafeInt(map['availableBytes']);
     final trusted = map['trusted'];
     final partiallyCharged = map['partiallyCharged'];
     final rawCategories = map['categories'];
     final rawApps = map['apps'];
     if (pair is! String ||
-        !_uuidPattern.hasMatch(pair) ||
+        !isValidWatchUuid(pair) ||
         epoch is! String ||
-        !_uuidPattern.hasMatch(epoch) ||
+        !isValidWatchUuid(epoch) ||
         revision == null ||
-        rawObservedAt is! int ||
-        rawObservedAt < 0 ||
-        rawObservedAt > _maxEpochMs ||
+        observedAt == null ||
         capacityBytes == null ||
         usedBytes == null ||
         availableBytes == null ||
@@ -277,12 +244,12 @@ final class WatchStorageSnapshot {
 
     int? usageTimeSeconds;
     if (map['usageTimeSeconds'] != null) {
-      usageTimeSeconds = _safeNonNegativeInt(map['usageTimeSeconds']);
+      usageTimeSeconds = parseWatchSafeInt(map['usageTimeSeconds']);
       if (usageTimeSeconds == null) return null;
     }
     int? standbyTimeSeconds;
     if (map['standbyTimeSeconds'] != null) {
-      standbyTimeSeconds = _safeNonNegativeInt(map['standbyTimeSeconds']);
+      standbyTimeSeconds = parseWatchSafeInt(map['standbyTimeSeconds']);
       if (standbyTimeSeconds == null) return null;
     }
 
@@ -290,12 +257,12 @@ final class WatchStorageSnapshot {
     final categoryList = <WatchStorageCategory>[];
     for (final item in rawCategories) {
       if (item is! Map) return null;
-      final id = _cleanText(item['id'], 128);
+      final id = cleanWatchText(item['id'], 128);
       if (id == null || !seenCategoryIds.add(id)) return null;
-      final name = _cleanText(item['name'], 255);
-      final fixedBytes = _safeNonNegativeInt(item['fixedBytes']);
-      final docsAndDataBytes = _safeNonNegativeInt(item['docsAndDataBytes']);
-      final purgeableBytes = _safeNonNegativeInt(item['purgeableBytes']);
+      final name = cleanWatchText(item['name'], 255);
+      final fixedBytes = parseWatchSafeInt(item['fixedBytes']);
+      final docsAndDataBytes = parseWatchSafeInt(item['docsAndDataBytes']);
+      final purgeableBytes = parseWatchSafeInt(item['purgeableBytes']);
       if (name == null ||
           fixedBytes == null ||
           docsAndDataBytes == null ||
@@ -323,19 +290,19 @@ final class WatchStorageSnapshot {
           !seenBundleIds.add(bundleId)) {
         return null;
       }
-      final name = _cleanText(item['name'], 255);
+      final name = cleanWatchText(item['name'], 255);
       if (name == null) return null;
       final rawVersion = item['bundleVersion'];
       final bundleVersion = rawVersion == null
           ? null
-          : _cleanText(rawVersion, 128);
+          : cleanWatchText(rawVersion, 128);
       if (rawVersion != null && bundleVersion == null) return null;
       final rawVendor = item['vendor'];
-      final vendor = rawVendor == null ? null : _cleanText(rawVendor, 255);
+      final vendor = rawVendor == null ? null : cleanWatchText(rawVendor, 255);
       if (rawVendor != null && vendor == null) return null;
-      final fixedBytes = _safeNonNegativeInt(item['fixedBytes']);
-      final docsAndDataBytes = _safeNonNegativeInt(item['docsAndDataBytes']);
-      final purgeableBytes = _safeNonNegativeInt(item['purgeableBytes']);
+      final fixedBytes = parseWatchSafeInt(item['fixedBytes']);
+      final docsAndDataBytes = parseWatchSafeInt(item['docsAndDataBytes']);
+      final purgeableBytes = parseWatchSafeInt(item['purgeableBytes']);
       final supportsManualPurge = item['supportsManualPurge'];
       final rawCanPurge = item['canPurge'];
       if (fixedBytes == null ||
@@ -373,7 +340,7 @@ final class WatchStorageSnapshot {
       pair: pair,
       epoch: epoch,
       revision: revision,
-      observedAt: rawObservedAt,
+      observedAt: observedAt,
       live: live,
       capacityBytes: capacityBytes,
       usedBytes: usedBytes,
@@ -463,11 +430,6 @@ final class WatchStorageSnapshot {
 
 /// Compact Watch storage metadata carried in connection state broadcasts.
 final class WatchStorageMetadata {
-  static const int _maxEpochMs = 8640000000000000;
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-
   final int? observedAt;
   final int? revision;
   final int? capacityBytes;
@@ -492,38 +454,27 @@ final class WatchStorageMetadata {
 
   bool get observed => observedAt != null && revision != null;
 
-  static int? _safeNonNegativeInt(Object? raw) =>
-      raw is int && raw >= 0 && raw <= WatchStorageSnapshot.maxSafeJsonInt
-      ? raw
-      : null;
-
   factory WatchStorageMetadata.fromBridge(Map data) {
     if (data['connected'] != true) {
       return const WatchStorageMetadata();
     }
-    final rawObservedAt = data['watchStorageObservedAt'];
-    final observedAt =
-        rawObservedAt is int &&
-            rawObservedAt >= 0 &&
-            rawObservedAt <= _maxEpochMs
-        ? rawObservedAt
-        : null;
-    final revision = _safeNonNegativeInt(data['watchStorageRevision']);
-    final capacityBytes = _safeNonNegativeInt(
+    final observedAt = parseWatchEpochMs(data['watchStorageObservedAt']);
+    final revision = parseWatchSafeInt(data['watchStorageRevision']);
+    final capacityBytes = parseWatchSafeInt(
       data['watchStorageCapacityBytes'],
     );
-    final usedBytes = _safeNonNegativeInt(data['watchStorageUsedBytes']);
-    final availableBytes = _safeNonNegativeInt(
+    final usedBytes = parseWatchSafeInt(data['watchStorageUsedBytes']);
+    final availableBytes = parseWatchSafeInt(
       data['watchStorageAvailableBytes'],
     );
     final rawAppCount = data['watchStorageAppCount'];
     final appCount = rawAppCount is int && rawAppCount >= 0 ? rawAppCount : 0;
     final rawPair = data['watchStoragePair'];
-    final pair = rawPair is String && _uuidPattern.hasMatch(rawPair)
+    final pair = rawPair is String && isValidWatchUuid(rawPair)
         ? rawPair
         : null;
     final rawEpoch = data['watchStorageEpoch'];
-    final epoch = rawEpoch is String && _uuidPattern.hasMatch(rawEpoch)
+    final epoch = rawEpoch is String && isValidWatchUuid(rawEpoch)
         ? rawEpoch
         : null;
     final rawSeq = data['watchStorageSeq'];

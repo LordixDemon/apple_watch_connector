@@ -15,6 +15,12 @@ import java.util.Set;
 interface IdsEncryptedChannelPolicy {
     String AIRTRAFFIC_SERVICE = "com.apple.private.alloy.airtraffic";
     String APPCONDUIT_SERVICE = "com.apple.private.alloy.appconduit.v2";
+    String APPCONDUIT_LEGACY_SERVICE = "com.apple.private.alloy.appconduit";
+
+    static boolean isAppConduitService(String service) {
+        return APPCONDUIT_SERVICE.equals(service)
+                || APPCONDUIT_LEGACY_SERVICE.equals(service);
+    }
 
     enum FramingMode {
         /** Standard IDS socket-pair framing with Handshake + command/length frames. */
@@ -130,13 +136,14 @@ interface IdsEncryptedChannelPolicy {
 
     /**
      * Opt-in policy admitting Apple Watch AppConduit raw-stream install channels
-     * ({@code <account>/com.apple.private.alloy.appconduit.v2/<domain>}) on the normal
+     * ({@code <account>/com.apple.private.alloy.appconduit.v2/<domain>} and legacy
+     * {@code <account>/com.apple.private.alloy.appconduit/<domain>}) on the normal
      * connector (port 61314) across Class-D (default) and Class-C, supporting active
      * phone-initiated or passive peer-initiated connectors and clean supersession on re-setup.
      */
     static IdsEncryptedChannelPolicy appConduit() {
         return connectorName -> {
-            if (connectorName == null || !APPCONDUIT_SERVICE.equals(connectorName.service)) {
+            if (connectorName == null || !isAppConduitService(connectorName.service)) {
                 return null;
             }
             IdsIpsecServiceRoute route = IdsIpsecServiceRoute.dedicatedService(

@@ -60,6 +60,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     private Messenger endpoint;
     private NativeFaceTransferDispatcher faceTransfers;
     private WatchAppTransferDispatcher appTransfers;
+    private WatchAppsCompanionIpcHandler watchAppsIpc;
     private volatile boolean destroyed;
     private final Runnable sessionListener = this::publishState;
 
@@ -76,6 +77,14 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         super.onCreate();
         faceTransfers = new NativeFaceTransferDispatcher(this);
         appTransfers = new WatchAppTransferDispatcher(this);
+        watchAppsIpc = new WatchAppsCompanionIpcHandler(
+                this,
+                main,
+                appInstallFinishExecutor,
+                appTransfers,
+                () -> destroyed,
+                (replyTo, payload) -> reply(replyTo, RESPONSE, payload),
+                this::publishState);
         CompanionSessionState.add(sessionListener);
         CompanionSessionState.refreshIdentity(this);
         endpoint = new Messenger(new Handler(Looper.getMainLooper()) {
@@ -167,32 +176,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 if (clockResult != null) { reply(message.replyTo, RESPONSE, clockResult); return; }
                 Bundle transfer = faceTransfers.handle(method, data, requestId);
                 if (transfer != null) { reply(message.replyTo, RESPONSE, transfer); return; }
-                if ("finishWatchAppUpload".equals(method)) {
-                    handleFinishWatchAppUpload(data, requestId, message.replyTo);
-                    return;
-                }
-                Bundle appTransfer = appTransfers.handleSync(method, data, requestId);
-                if (appTransfer != null) { reply(message.replyTo, RESPONSE, appTransfer); return; }
-                if ("getWatchAppInstallState".equals(method)) {
-                    handleGetWatchAppInstallState(requestId, message.replyTo);
-                    return;
-                }
-                if ("getWatchProfiles".equals(method)) {
-                    handleGetWatchProfiles(requestId, message.replyTo);
-                    return;
-                }
-                if ("getWatchConnectivityState".equals(method)) {
-                    handleGetWatchConnectivityState(requestId, message.replyTo);
-                    return;
-                }
-                if ("approveWatchConnectivityPlugin".equals(method)) {
-                    handleApproveWatchConnectivityPlugin(data, requestId, message.replyTo);
-                    return;
-                }
-                if ("revokeWatchConnectivityPlugin".equals(method)) {
-                    handleRevokeWatchConnectivityPlugin(data, requestId, message.replyTo);
-                    return;
-                }
+                if (watchAppsIpc.tryHandleDirectCommand(method, data, requestId, message.replyTo)) return;
                 if ("stopPhonePing".equals(method)) {
                     reply(message.replyTo, RESPONSE, response(requestId,
                             OperationalWatchService.stopPhonePing() ? "STOPPED" : "UNAVAILABLE"));
@@ -204,18 +188,6 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 }
                 if ("readSoftwareUpdateTerms".equals(method)) {
                     handleReadSoftwareUpdateTerms(data, requestId, message.replyTo);
-                    return;
-                }
-                if ("getWatchApps".equals(method)) {
-                    handleGetWatchApps(requestId, message.replyTo);
-                    return;
-                }
-                if ("getWatchStorage".equals(method)) {
-                    handleGetWatchStorage(requestId, message.replyTo);
-                    return;
-                }
-                if ("getWatchAppPreferences".equals(method)) {
-                    handleGetWatchAppPreferences(requestId, message.replyTo);
                     return;
                 }
                 if ("setHealthConnectExport".equals(method)) {
@@ -306,6 +278,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 UUID expectedCommandEpoch = null;
                 String nativeFaceTarget = null;
                 String testNotificationSectionId = null;
+                WatchAppsCompanionIpcHandler.OperationalCommandSpec appSpec;
                 if ("pingWatch".equals(method)) command = "PING_WATCH";
                 else if ("refreshWatchState".equals(method)) command = "REQUEST_DEVICE_ABOUT";
                 else if ("refreshFaceCollection".equals(method)) command = "REQUEST_FACE_COLLECTION";
@@ -360,124 +333,9 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                         default -> SysdiagnoseCollection.COMMAND;
                     };
                 }
-                else if ("refreshWatchApps".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    if (!BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch apps session changed");
-                    }
-                    command = WatchAppCatalogCodec.COMMAND_REFRESH;
-                }
-                else if ("uninstallWatchApp".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    String bundleId = text(data, "bundleId", 255);
-                    if (!AppSyncConduitCodec.validBundleId(bundleId)
-                            || !BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch app uninstall session invalid");
-                    }
-                    WatchAppCatalogCodec.Snapshot live = BridgeIpcDispatcher.getInstance()
-                            .watchApps(UUID.fromString(pair), expectedCommandEpoch);
-                    if (live == null || !live.canUninstall(bundleId)) {
-                        throw new IllegalArgumentException("Watch app is not confirmed removable");
-                    }
-                    command = WatchAppCatalogCodec.uninstallCommand(bundleId);
-                }
-                else if ("installSystemWatchApp".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    String bundleId = text(data, "bundleId", 255);
-                    if (!AppSyncConduitCodec.validBundleId(bundleId)
-                            || !BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("System Watch app install session invalid");
-                    }
-                    WatchAppCatalogCodec.Snapshot live = BridgeIpcDispatcher.getInstance()
-                            .watchApps(UUID.fromString(pair), expectedCommandEpoch);
-                    if (live == null || !live.canReinstall(bundleId)) {
-                        throw new IllegalArgumentException("System Watch app is not confirmed installable");
-                    }
-                    command = WatchAppCatalogCodec.installSystemCommand(bundleId);
-                }
-                else if ("refreshWatchStorage".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    if (!BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch storage session changed");
-                    }
-                    command = WatchStorageCodec.COMMAND_REFRESH;
-                }
-                else if ("purgeWatchStorageCache".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    String bundleId = text(data, "bundleId", 255);
-                    if (!AppSyncConduitCodec.validBundleId(bundleId)
-                            || !BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch storage purge session invalid");
-                    }
-                    WatchStorageCodec.Snapshot live = BridgeIpcDispatcher.getInstance()
-                            .watchStorage(UUID.fromString(pair), expectedCommandEpoch);
-                    if (live == null || !live.canPurge(bundleId)) {
-                        throw new IllegalArgumentException("Watch app cache is not confirmed purgeable");
-                    }
-                    command = WatchStorageCodec.purgeCommand(bundleId);
-                }
-                else if ("cancelWatchAppInstall".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    if (!BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch app install session changed");
-                    }
-                    command = WatchAppInstallCodec.COMMAND_CANCEL_INSTALL;
-                }
-                else if ("refreshWatchProfiles".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    if (!BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch profiles session changed");
-                    }
-                    command = WatchAppInstallCodec.COMMAND_REQUEST_PROFILES;
-                }
-                else if ("removeWatchProfile".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    String profileUuid = text(data, "profileUuid", 128);
-                    if (!AppSyncConduitCodec.validProfileUuid(profileUuid)
-                            || !BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch profile removal session invalid");
-                    }
-                    command = WatchAppInstallCodec.removeProfileCommand(profileUuid);
-                }
-                else if ("updateWatchAppPreferences".equals(method)) {
-                    String pair = text(data, "pairId", 36);
-                    expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
-                    String payloadJson = text(data, "payloadJson", WatchAppPreferencesCodec.MAX_COMMAND_JSON_BYTES);
-                    if (!BridgeIpcDispatcher.getInstance().isConnected()
-                            || !pair.equals(OperationalWatchService.currentPairing())
-                            || !expectedCommandEpoch.equals(OperationalWatchService.readyEpoch())) {
-                        throw new IllegalArgumentException("Watch app preferences session invalid");
-                    }
-                    WatchAppPreferencesCodec.UpdateDelta delta =
-                            WatchAppPreferencesCodec.parseUpdateJson(payloadJson);
-                    WatchAppPreferencesCodec.Snapshot live = BridgeIpcDispatcher.getInstance()
-                            .watchAppPreferences(UUID.fromString(pair), expectedCommandEpoch);
-                    validateWatchAppPreferencesUpdate(delta, live);
-                    command = WatchAppPreferencesCodec.encodeUpdateCommand(payloadJson);
+                else if ((appSpec = watchAppsIpc.tryBuildOperationalCommand(method, data)) != null) {
+                    command = appSpec.command();
+                    expectedCommandEpoch = appSpec.expectedEpoch();
                 }
                 else if ("setActiveFace".equals(method)) {
                     nativeFaceTarget = NtkFacePayloadCodec.uuid(text(data, "faceId", 36));
@@ -998,43 +856,6 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         reply(replyTo, RESPONSE, result);
     }
 
-    private void handleGetWatchApps(String requestId, Messenger replyTo) {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        WatchAppCatalogCodec.Snapshot liveSnapshot = null;
-        if (dispatcher.isConnected()) {
-            String activePairText = OperationalWatchService.currentPairing();
-            UUID activeEpoch = OperationalWatchService.readyEpoch();
-            if (activePairText != null && activeEpoch != null) {
-                try {
-                    liveSnapshot = dispatcher.watchApps(UUID.fromString(activePairText), activeEpoch);
-                } catch (IllegalArgumentException ignored) {
-                    liveSnapshot = null;
-                }
-            }
-        }
-        java.io.File filesDir = getFilesDir();
-        Bundle sessionSnapshot = CompanionSessionState.snapshot();
-        WatchAppsLookup lookup = resolveWatchAppsForIpc(
-                liveSnapshot,
-                filesDir == null ? null : filesDir.toPath(),
-                sessionSnapshot.getBoolean("hasPair"),
-                sessionSnapshot.getString("pairId"));
-        try {
-            Bundle result = response(requestId, "OK");
-            result.putBoolean("watchAppsLive", lookup.live());
-            if (lookup.utf8() != null) {
-                result.putByteArray("watchAppsUtf8", lookup.utf8());
-                result.putLong("watchAppsRevision", lookup.revision());
-                result.putLong("watchAppsObservedAt", lookup.observedAt());
-            }
-            reply(replyTo, RESPONSE, result);
-        } finally {
-            if (lookup.utf8() != null) {
-                Arrays.fill(lookup.utf8(), (byte) 0);
-            }
-        }
-    }
-
     record WatchAppsLookup(boolean live, byte[] utf8, long revision, long observedAt) { }
 
     static WatchAppsLookup resolveWatchAppsForIpc(
@@ -1042,73 +863,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             Path filesDir,
             boolean hasPair,
             String savedPairText) {
-        WatchAppCatalogCodec.Snapshot resolved = liveSnapshot;
-        boolean live = liveSnapshot != null;
-        if (resolved == null && hasPair && filesDir != null && savedPairText != null && !savedPairText.isEmpty()) {
-            try {
-                UUID savedPair = UUID.fromString(savedPairText);
-                if (savedPair.toString().equalsIgnoreCase(savedPairText)) {
-                    WatchAppCatalogCodec.Snapshot cached = WatchAppCatalogStore.load(filesDir, savedPair);
-                    if (cached != null) {
-                        resolved = cached.asOfflineReadOnly();
-                        live = false;
-                    }
-                }
-            } catch (IllegalArgumentException ignored) {
-                resolved = null;
-            }
-        }
-        if (resolved == null) {
-            return new WatchAppsLookup(false, null, 0L, 0L);
-        }
-        byte[] utf8;
-        try {
-            utf8 = WatchAppCatalogCodec.encodeUtf8(resolved);
-        } catch (IllegalArgumentException invalid) {
-            return new WatchAppsLookup(false, null, 0L, 0L);
-        }
-        if (utf8.length > WatchAppCatalogCodec.MAX_JSON_BYTES) {
-            Arrays.fill(utf8, (byte) 0);
-            return new WatchAppsLookup(false, null, 0L, 0L);
-        }
-        return new WatchAppsLookup(live, utf8, resolved.revision(), resolved.observedAt());
-    }
-
-    private void handleGetWatchStorage(String requestId, Messenger replyTo) {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        WatchStorageCodec.Snapshot liveSnapshot = null;
-        if (dispatcher.isConnected()) {
-            String activePairText = OperationalWatchService.currentPairing();
-            UUID activeEpoch = OperationalWatchService.readyEpoch();
-            if (activePairText != null && activeEpoch != null) {
-                try {
-                    liveSnapshot = dispatcher.watchStorage(UUID.fromString(activePairText), activeEpoch);
-                } catch (IllegalArgumentException ignored) {
-                    liveSnapshot = null;
-                }
-            }
-        }
-        java.io.File filesDir = getFilesDir();
-        Bundle sessionSnapshot = CompanionSessionState.snapshot();
-        WatchStorageLookup lookup = resolveWatchStorageForIpc(
-                liveSnapshot,
-                filesDir == null ? null : filesDir.toPath(),
-                sessionSnapshot.getBoolean("hasPair"),
-                sessionSnapshot.getString("pairId"));
-        try {
-            Bundle result = response(requestId, "OK");
-            result.putBoolean("watchStorageLive", lookup.live());
-            if (lookup.utf8() != null) {
-                result.putByteArray("watchStorageUtf8", lookup.utf8());
-                result.putLong("watchStorageRevision", lookup.revision());
-                result.putLong("watchStorageObservedAt", lookup.observedAt());
-            }
-            reply(replyTo, RESPONSE, result);
-        } finally {
-            if (lookup.utf8() != null) {
-                Arrays.fill(lookup.utf8(), (byte) 0);
-            }
-        }
+        return WatchAppsCompanionIpcHandler.resolveWatchAppsForIpc(liveSnapshot, filesDir, hasPair, savedPairText);
     }
 
     record WatchStorageLookup(boolean live, byte[] utf8, long revision, long observedAt) { }
@@ -1118,236 +873,27 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             Path filesDir,
             boolean hasPair,
             String savedPairText) {
-        WatchStorageCodec.Snapshot resolved = liveSnapshot;
-        boolean live = liveSnapshot != null;
-        if (resolved == null && hasPair && filesDir != null && savedPairText != null && !savedPairText.isEmpty()) {
-            try {
-                UUID savedPair = UUID.fromString(savedPairText);
-                if (savedPair.toString().equalsIgnoreCase(savedPairText)) {
-                    WatchStorageCodec.Snapshot cached = WatchStorageStore.load(filesDir, savedPair);
-                    if (cached != null) {
-                        resolved = cached.asOfflineReadOnly();
-                        live = false;
-                    }
-                }
-            } catch (IllegalArgumentException ignored) {
-                resolved = null;
-            }
-        }
-        if (resolved == null) {
-            return new WatchStorageLookup(false, null, 0L, 0L);
-        }
-        byte[] utf8;
-        try {
-            utf8 = WatchStorageCodec.encodeUtf8(resolved);
-        } catch (IllegalArgumentException invalid) {
-            return new WatchStorageLookup(false, null, 0L, 0L);
-        }
-        if (utf8.length > WatchStorageCodec.MAX_JSON_BYTES) {
-            Arrays.fill(utf8, (byte) 0);
-            return new WatchStorageLookup(false, null, 0L, 0L);
-        }
-        return new WatchStorageLookup(live, utf8, resolved.revision(), resolved.observedAt());
+        return WatchAppsCompanionIpcHandler.resolveWatchStorageForIpc(liveSnapshot, filesDir, hasPair, savedPairText);
     }
 
     static void validateWatchAppPreferencesUpdate(
             WatchAppPreferencesCodec.UpdateDelta delta,
             WatchAppPreferencesCodec.Snapshot live) {
-        if (delta == null) {
-            throw new IllegalArgumentException("Missing Watch app preferences delta");
-        }
-        switch (delta.kind()) {
-            case APP_STORE -> {
-                if (live == null || !live.appStore().activeDsidPresent()) {
-                    throw new IllegalArgumentException("App Store update requires observed ActiveDSID");
-                }
-            }
-            case ICON_POSITIONS -> {
-                if (live == null || !live.matchesIconPositionsUpdate(delta)) {
-                    throw new IllegalArgumentException("Icon positions update requires matching observed layout");
-                }
-            }
-            case FAVORITE_APPLICATIONS -> {
-                if (live != null && delta.favoriteBundleIds().size() > live.favorites().maxFavorites()) {
-                    throw new IllegalArgumentException("Favorite applications exceed maximumFavorites");
-                }
-            }
-            case RETURN_TO_APP -> {
-                if (!delta.resetToDefault()
-                        && Boolean.TRUE.equals(delta.alwaysReturnInSession())
-                        && (live == null || !live.returnToApp().isSessionCapable(delta.bundleId()))) {
-                    throw new IllegalArgumentException("alwaysReturnInSession requires Watch-observed SessionCapable");
-                }
-            }
-            default -> {
-            }
-        }
-    }
-
-    private void handleFinishWatchAppUpload(Bundle data, String requestId, Messenger replyTo) {
-        WatchAppTransferDispatcher.DetachedUpload detached = appTransfers.detachForFinish(data, requestId);
-        if (destroyed || appInstallFinishExecutor.isShutdown()) {
-            detached.discardQuietly();
-            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
-            return;
-        }
-        try {
-            appInstallFinishExecutor.execute(() -> {
-                try {
-                    Bundle result = appTransfers.completeDetachedFinish(detached);
-                    main.post(() -> {
-                        if (!destroyed) {
-                            reply(replyTo, RESPONSE, result);
-                        }
-                    });
-                } catch (RuntimeException failed) {
-                    detached.discardQuietly();
-                    main.post(() -> {
-                        if (!destroyed) {
-                            reply(replyTo, RESPONSE, response(requestId, "REJECTED"));
-                        }
-                    });
-                }
-            });
-        } catch (RejectedExecutionException unavailable) {
-            detached.discardQuietly();
-            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
-        }
-    }
-
-    private void handleGetWatchAppInstallState(String requestId, Messenger replyTo) {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        WatchAppInstallCodec.InstallSnapshot liveSnapshot = null;
-        if (dispatcher.isConnected()) {
-            String activePairText = OperationalWatchService.currentPairing();
-            UUID activeEpoch = OperationalWatchService.readyEpoch();
-            if (activePairText != null && activeEpoch != null) {
-                try {
-                    liveSnapshot = dispatcher.watchAppInstall(UUID.fromString(activePairText), activeEpoch);
-                } catch (IllegalArgumentException ignored) {
-                    liveSnapshot = null;
-                }
-            }
-        }
-        WatchAppInstallLookup lookup = resolveWatchAppInstallForIpc(liveSnapshot);
-        try {
-            Bundle result = response(requestId, "OK");
-            result.putBoolean("watchAppInstallLive", lookup.live());
-            if (lookup.utf8() != null) {
-                result.putByteArray("watchAppInstallUtf8", lookup.utf8());
-            }
-            reply(replyTo, RESPONSE, result);
-        } finally {
-            if (lookup.utf8() != null) {
-                Arrays.fill(lookup.utf8(), (byte) 0);
-            }
-        }
+        WatchAppsCompanionIpcHandler.validateWatchAppPreferencesUpdate(delta, live);
     }
 
     record WatchAppInstallLookup(boolean live, byte[] utf8) { }
 
     static WatchAppInstallLookup resolveWatchAppInstallForIpc(
             WatchAppInstallCodec.InstallSnapshot liveSnapshot) {
-        if (liveSnapshot == null) {
-            return new WatchAppInstallLookup(false, null);
-        }
-        byte[] utf8;
-        try {
-            utf8 = WatchAppInstallCodec.encodeInstallUtf8(liveSnapshot);
-        } catch (IllegalArgumentException invalid) {
-            return new WatchAppInstallLookup(false, null);
-        }
-        if (utf8.length > WatchAppInstallCodec.MAX_INSTALL_JSON_BYTES) {
-            Arrays.fill(utf8, (byte) 0);
-            return new WatchAppInstallLookup(false, null);
-        }
-        return new WatchAppInstallLookup(true, utf8);
-    }
-
-    private void handleGetWatchProfiles(String requestId, Messenger replyTo) {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        WatchAppInstallCodec.ProfilesSnapshot liveSnapshot = null;
-        if (dispatcher.isConnected()) {
-            String activePairText = OperationalWatchService.currentPairing();
-            UUID activeEpoch = OperationalWatchService.readyEpoch();
-            if (activePairText != null && activeEpoch != null) {
-                try {
-                    liveSnapshot = dispatcher.watchProfiles(UUID.fromString(activePairText), activeEpoch);
-                } catch (IllegalArgumentException ignored) {
-                    liveSnapshot = null;
-                }
-            }
-        }
-        WatchProfilesLookup lookup = resolveWatchProfilesForIpc(liveSnapshot);
-        try {
-            Bundle result = response(requestId, "OK");
-            result.putBoolean("watchProfilesLive", lookup.live());
-            if (lookup.utf8() != null) {
-                result.putByteArray("watchProfilesUtf8", lookup.utf8());
-            }
-            reply(replyTo, RESPONSE, result);
-        } finally {
-            if (lookup.utf8() != null) {
-                Arrays.fill(lookup.utf8(), (byte) 0);
-            }
-        }
+        return WatchAppsCompanionIpcHandler.resolveWatchAppInstallForIpc(liveSnapshot);
     }
 
     record WatchProfilesLookup(boolean live, byte[] utf8) { }
 
     static WatchProfilesLookup resolveWatchProfilesForIpc(
             WatchAppInstallCodec.ProfilesSnapshot liveSnapshot) {
-        if (liveSnapshot == null) {
-            return new WatchProfilesLookup(false, null);
-        }
-        byte[] utf8;
-        try {
-            utf8 = WatchAppInstallCodec.encodeProfilesUtf8(liveSnapshot);
-        } catch (IllegalArgumentException invalid) {
-            return new WatchProfilesLookup(false, null);
-        }
-        if (utf8.length > WatchAppInstallCodec.MAX_PROFILES_JSON_BYTES) {
-            Arrays.fill(utf8, (byte) 0);
-            return new WatchProfilesLookup(false, null);
-        }
-        return new WatchProfilesLookup(true, utf8);
-    }
-
-    private void handleGetWatchConnectivityState(String requestId, Messenger replyTo) {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        WatchConnectivityCodec.LiveState liveState = null;
-        if (dispatcher.isConnected()) {
-            String activePairText = OperationalWatchService.currentPairing();
-            UUID activeEpoch = OperationalWatchService.readyEpoch();
-            if (activePairText != null && activeEpoch != null) {
-                try {
-                    liveState = dispatcher.watchConnectivity(UUID.fromString(activePairText), activeEpoch);
-                } catch (IllegalArgumentException ignored) {
-                    liveState = null;
-                }
-            }
-        }
-        java.io.File filesDir = getFilesDir();
-        Bundle sessionSnapshot = CompanionSessionState.snapshot();
-        WatchConnectivityLookup lookup = resolveWatchConnectivityForIpc(
-                liveState,
-                filesDir == null ? null : filesDir.toPath(),
-                sessionSnapshot.getBoolean("hasPair"),
-                sessionSnapshot.getString("pairId"),
-                WatchConnectivityPluginService::connectedClientCount,
-                System.currentTimeMillis());
-        try {
-            Bundle result = response(requestId, "OK");
-            result.putBoolean("watchConnectivityLive", lookup.live());
-            if (lookup.utf8() != null) {
-                result.putByteArray("watchConnectivityUtf8", lookup.utf8());
-            }
-            reply(replyTo, RESPONSE, result);
-        } finally {
-            if (lookup.utf8() != null) {
-                Arrays.fill(lookup.utf8(), (byte) 0);
-            }
-        }
+        return WatchAppsCompanionIpcHandler.resolveWatchProfilesForIpc(liveSnapshot);
     }
 
     record WatchConnectivityLookup(boolean live, byte[] utf8) { }
@@ -1359,183 +905,12 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             String savedPairText,
             java.util.function.ToIntFunction<String> connectedClientsLookup,
             long nowWallMs) {
-        UUID pairId = null;
-        if (liveState != null) {
-            pairId = liveState.pair();
-        } else if (hasPair && savedPairText != null && WatchConnectivityCodec.isCanonicalUuid(savedPairText)) {
-            pairId = UUID.fromString(savedPairText);
-        }
-        if (pairId == null) {
-            return new WatchConnectivityLookup(false, null);
-        }
-        List<WatchConnectivityAllowlistStore.Binding> storedBindings =
-                WatchConnectivityAllowlistStore.loadBindings(filesDir, pairId);
-        List<WatchConnectivityCodec.BindingInfo> bindings = new ArrayList<>(storedBindings.size());
-        for (WatchConnectivityAllowlistStore.Binding b : storedBindings) {
-            int count = connectedClientsLookup != null ? Math.max(0, connectedClientsLookup.applyAsInt(b.bindingId())) : 0;
-            bindings.add(b.toCodecInfo(count));
-        }
-        List<WatchConnectivityCodec.PendingCallerInfo> pending =
-                WatchConnectivityAllowlistStore.pendingCallers(pairId);
-        WatchConnectivityCodec.CombinedState combined = liveState != null
-                ? new WatchConnectivityCodec.CombinedState(
-                        WatchConnectivityCodec.VERSION,
-                        pairId,
-                        liveState.epoch(),
-                        liveState.revision(),
-                        liveState.observedAt(),
-                        liveState.daemonReady(),
-                        liveState.firstUnlocked(),
-                        liveState.reachableApps(),
-                        liveState.discoveredApps(),
-                        liveState.activeTransfers(),
-                        bindings,
-                        pending,
-                        null)
-                : new WatchConnectivityCodec.CombinedState(
-                        WatchConnectivityCodec.VERSION,
-                        pairId,
-                        null,
-                        0L,
-                        Math.max(0L, Math.min(nowWallMs, WatchConnectivityCodec.MAX_EPOCH_MS)),
-                        false,
-                        false,
-                        List.of(),
-                        List.of(),
-                        List.of(),
-                        bindings,
-                        pending,
-                        null);
-        byte[] utf8;
-        try {
-            utf8 = WatchConnectivityCodec.encodeCombinedStateUtf8(combined);
-        } catch (IllegalArgumentException invalid) {
-            return new WatchConnectivityLookup(false, null);
-        }
-        return new WatchConnectivityLookup(liveState != null, utf8);
-    }
-
-    private UUID requireActiveSavedPairId(Bundle data) {
-        String requestedPair = text(data, "pairId", 36);
-        if (!WatchConnectivityCodec.isCanonicalUuid(requestedPair)) {
-            throw new IllegalArgumentException("Invalid pairId");
-        }
-        String activePair = OperationalWatchService.currentPairing();
-        if (activePair == null || activePair.isEmpty()) {
-            Bundle snap = CompanionSessionState.snapshot();
-            if (snap.getBoolean("hasPair")) {
-                activePair = snap.getString("pairId");
-            }
-        }
-        if (activePair == null || !activePair.equalsIgnoreCase(requestedPair)) {
-            throw new IllegalArgumentException("pairId does not match active paired watch");
-        }
-        return UUID.fromString(requestedPair);
+        return WatchAppsCompanionIpcHandler.resolveWatchConnectivityForIpc(
+                liveState, filesDir, hasPair, savedPairText, connectedClientsLookup, nowWallMs);
     }
 
     static String parseWatchConnectivityDisplayName(Bundle data) {
-        if (data == null || !data.containsKey("displayName")) {
-            return null;
-        }
-        return WatchConnectivityCodec.sanitizeDisplayString(
-                data.getString("displayName"),
-                WatchConnectivityCodec.MAX_DISPLAY_NAME_CHARS);
-    }
-
-    private void handleApproveWatchConnectivityPlugin(Bundle data, String requestId, Messenger replyTo) {
-        UUID pairId = requireActiveSavedPairId(data);
-        String androidPackage = text(data, "androidPackage", 180);
-        String certSha256 = text(data, "certSha256", 64).toLowerCase(java.util.Locale.ROOT);
-        String watchAppBundleId = text(data, "watchAppBundleId", 180);
-        String displayName = parseWatchConnectivityDisplayName(data);
-        java.io.File filesDir = getFilesDir();
-        if (filesDir == null) {
-            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
-            return;
-        }
-        try {
-            WatchConnectivityAllowlistStore.Binding saved = WatchConnectivityAllowlistStore.approve(
-                    filesDir.toPath(), pairId, androidPackage, certSha256,
-                    watchAppBundleId, displayName, System.currentTimeMillis());
-            WatchConnectivityPluginService.clearUnknownUidRateLimits();
-            if (OperationalWatchService.isConnected()
-                    && pairId.toString().equalsIgnoreCase(OperationalWatchService.currentPairing())) {
-                OperationalWatchService.syncWatchConnectivityAllowlist(this, pairId.toString());
-            }
-            Bundle result = response(requestId, "APPROVED");
-            result.putString("bindingId", saved.bindingId());
-            result.putString("watchAppBundleId", saved.watchAppBundleId());
-            reply(replyTo, RESPONSE, result);
-            publishState();
-        } catch (IOException diskError) {
-            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
-        }
-    }
-
-    private void handleRevokeWatchConnectivityPlugin(Bundle data, String requestId, Messenger replyTo) {
-        UUID pairId = requireActiveSavedPairId(data);
-        String bindingId = text(data, "bindingId", 36);
-        java.io.File filesDir = getFilesDir();
-        if (filesDir == null) {
-            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
-            return;
-        }
-        try {
-            WatchConnectivityAllowlistStore.Binding removed = WatchConnectivityAllowlistStore.revoke(
-                    filesDir.toPath(), pairId, bindingId);
-            if (removed == null) {
-                reply(replyTo, RESPONSE, response(requestId, "REJECTED"));
-                return;
-            }
-            WatchConnectivityPluginService.disconnectBinding(bindingId);
-            if (OperationalWatchService.isConnected()
-                    && pairId.toString().equalsIgnoreCase(OperationalWatchService.currentPairing())) {
-                OperationalWatchService.syncWatchConnectivityAllowlist(this, pairId.toString());
-            }
-            Bundle result = response(requestId, "REVOKED");
-            result.putString("bindingId", bindingId);
-            reply(replyTo, RESPONSE, result);
-            publishState();
-        } catch (IOException diskError) {
-            reply(replyTo, RESPONSE, response(requestId, "UNAVAILABLE"));
-        }
-    }
-
-    private void handleGetWatchAppPreferences(String requestId, Messenger replyTo) {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        WatchAppPreferencesCodec.Snapshot liveSnapshot = null;
-        if (dispatcher.isConnected()) {
-            String activePairText = OperationalWatchService.currentPairing();
-            UUID activeEpoch = OperationalWatchService.readyEpoch();
-            if (activePairText != null && activeEpoch != null) {
-                try {
-                    liveSnapshot = dispatcher.watchAppPreferences(UUID.fromString(activePairText), activeEpoch);
-                } catch (IllegalArgumentException ignored) {
-                    liveSnapshot = null;
-                }
-            }
-        }
-        java.io.File filesDir = getFilesDir();
-        Bundle sessionSnapshot = CompanionSessionState.snapshot();
-        WatchAppPreferencesLookup lookup = resolveWatchAppPreferencesForIpc(
-                liveSnapshot,
-                filesDir == null ? null : filesDir.toPath(),
-                sessionSnapshot.getBoolean("hasPair"),
-                sessionSnapshot.getString("pairId"));
-        try {
-            Bundle result = response(requestId, "OK");
-            result.putBoolean("watchAppPrefsLive", lookup.live());
-            if (lookup.utf8() != null) {
-                result.putByteArray("watchAppPrefsUtf8", lookup.utf8());
-                result.putLong("watchAppPrefsRevision", lookup.revision());
-                result.putLong("watchAppPrefsObservedAt", lookup.observedAt());
-            }
-            reply(replyTo, RESPONSE, result);
-        } finally {
-            if (lookup.utf8() != null) {
-                Arrays.fill(lookup.utf8(), (byte) 0);
-            }
-        }
+        return WatchAppsCompanionIpcHandler.parseWatchConnectivityDisplayName(data);
     }
 
     record WatchAppPreferencesLookup(boolean live, byte[] utf8, long revision, long observedAt) { }
@@ -1545,36 +920,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
             Path filesDir,
             boolean hasPair,
             String savedPairText) {
-        WatchAppPreferencesCodec.Snapshot resolved = liveSnapshot;
-        boolean live = liveSnapshot != null;
-        if (resolved == null && hasPair && filesDir != null && savedPairText != null && !savedPairText.isEmpty()) {
-            try {
-                UUID savedPair = UUID.fromString(savedPairText);
-                if (savedPair.toString().equalsIgnoreCase(savedPairText)) {
-                    WatchAppPreferencesCodec.Snapshot cached = WatchAppPreferencesStore.load(filesDir, savedPair);
-                    if (cached != null) {
-                        resolved = cached.asOfflineReadOnly();
-                        live = false;
-                    }
-                }
-            } catch (IllegalArgumentException ignored) {
-                resolved = null;
-            }
-        }
-        if (resolved == null) {
-            return new WatchAppPreferencesLookup(false, null, 0L, 0L);
-        }
-        byte[] utf8;
-        try {
-            utf8 = WatchAppPreferencesCodec.encodeUtf8(resolved);
-        } catch (IllegalArgumentException invalid) {
-            return new WatchAppPreferencesLookup(false, null, 0L, 0L);
-        }
-        if (utf8.length > WatchAppPreferencesCodec.MAX_JSON_BYTES) {
-            Arrays.fill(utf8, (byte) 0);
-            return new WatchAppPreferencesLookup(false, null, 0L, 0L);
-        }
-        return new WatchAppPreferencesLookup(live, utf8, resolved.revision(), resolved.observedAt());
+        return WatchAppsCompanionIpcHandler.resolveWatchAppPreferencesForIpc(
+                liveSnapshot, filesDir, hasPair, savedPairText);
     }
 
     static byte[] readSoftwareUpdateTermsFile(
@@ -1735,89 +1082,11 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         state.putLong("observedAt", System.currentTimeMillis());
         String pair = OperationalWatchService.currentPairing();
         UUID epoch = OperationalWatchService.readyEpoch();
-        String wcPair = (connected && pair != null)
-                ? pair
-                : (state.getBoolean("hasPair") ? state.getString("pairId") : null);
-        if (wcPair != null && WatchConnectivityCodec.isCanonicalUuid(wcPair)) {
-            UUID wcPairUuid = UUID.fromString(wcPair);
-            java.io.File filesDir = getFilesDir();
-            List<WatchConnectivityAllowlistStore.Binding> wcBindings =
-                    WatchConnectivityAllowlistStore.loadBindings(filesDir == null ? null : filesDir.toPath(), wcPairUuid);
-            List<WatchConnectivityCodec.PendingCallerInfo> wcPending =
-                    WatchConnectivityAllowlistStore.pendingCallers(wcPairUuid);
-            state.putString("watchConnectivityPair", wcPair);
-            state.putInt("watchConnectivityBindingCount", wcBindings.size());
-            state.putInt("watchConnectivityPendingApprovalCount", wcPending.size());
-            if (connected && pair != null && epoch != null && pair.equalsIgnoreCase(wcPair)) {
-                WatchConnectivityCodec.LiveState wcLive = dispatcher.watchConnectivity(wcPairUuid, epoch);
-                if (wcLive != null) {
-                    state.putString("watchConnectivityEpoch", wcLive.epoch().toString());
-                    state.putLong("watchConnectivityRevision", wcLive.revision());
-                    state.putLong("watchConnectivityObservedAt", wcLive.observedAt());
-                    state.putBoolean("watchConnectivityDaemonReady", wcLive.daemonReady());
-                    state.putInt("watchConnectivityReachableCount", wcLive.reachableApps().size());
-                }
-            }
-        }
+        watchAppsIpc.appendWatchConnectivityState(state, dispatcher, connected, pair, epoch);
         if (connected && pair != null && epoch != null) {
             state.putString("faceCollectionPair", pair);
             state.putString("faceCollectionEpoch", epoch.toString());
-            WatchAppCatalogCodec.Snapshot watchApps = dispatcher.watchApps(UUID.fromString(pair), epoch);
-            if (watchApps != null) {
-                state.putLong("watchAppsObservedAt", watchApps.observedAt());
-                state.putLong("watchAppsRevision", watchApps.revision());
-                state.putInt("watchAppsCount", watchApps.installed().size());
-                state.putInt("watchAppsAvailableSystemCount", watchApps.availableSystem().size());
-                state.putBoolean("watchAppsRemovabilityObserved", watchApps.removabilityObserved());
-                state.putBoolean("watchAppsComplete", watchApps.complete());
-                state.putString("watchAppsPair", watchApps.pair().toString());
-                state.putString("watchAppsEpoch", watchApps.epoch().toString());
-            }
-            WatchStorageCodec.Snapshot watchStorage = dispatcher.watchStorage(UUID.fromString(pair), epoch);
-            if (watchStorage != null) {
-                state.putLong("watchStorageObservedAt", watchStorage.observedAt());
-                state.putLong("watchStorageRevision", watchStorage.revision());
-                state.putLong("watchStorageCapacityBytes", watchStorage.capacityBytes());
-                state.putLong("watchStorageUsedBytes", watchStorage.usedBytes());
-                state.putLong("watchStorageAvailableBytes", watchStorage.availableBytes());
-                state.putInt("watchStorageAppCount", watchStorage.apps().size());
-                state.putString("watchStoragePair", watchStorage.pair().toString());
-                state.putString("watchStorageEpoch", watchStorage.epoch().toString());
-            }
-            WatchAppPreferencesCodec.Snapshot watchAppPrefs =
-                    dispatcher.watchAppPreferences(UUID.fromString(pair), epoch);
-            if (watchAppPrefs != null) {
-                state.putLong("watchAppPrefsObservedAt", watchAppPrefs.observedAt());
-                state.putLong("watchAppPrefsRevision", watchAppPrefs.revision());
-                state.putInt("watchAppPrefsIconCount", watchAppPrefs.iconPositions().nodes().size());
-                state.putInt("watchAppPrefsFavoritesCount", watchAppPrefs.favorites().bundleIds().size());
-                state.putBoolean("watchAppPrefsAppStoreReady", watchAppPrefs.appStore().activeDsidPresent());
-                state.putString("watchAppPrefsPair", watchAppPrefs.pair().toString());
-                state.putString("watchAppPrefsEpoch", watchAppPrefs.epoch().toString());
-            }
-            WatchAppInstallCodec.InstallSnapshot watchAppInstall =
-                    dispatcher.watchAppInstall(UUID.fromString(pair), epoch);
-            if (watchAppInstall != null) {
-                state.putString("watchAppInstallPair", watchAppInstall.pair().toString());
-                state.putString("watchAppInstallEpoch", watchAppInstall.epoch().toString());
-                state.putLong("watchAppInstallRevision", watchAppInstall.revision());
-                state.putLong("watchAppInstallObservedAt", watchAppInstall.observedAt());
-                state.putString("watchAppInstallState", watchAppInstall.state().name());
-                state.putDouble("watchAppInstallProgress", watchAppInstall.progress());
-                if (watchAppInstall.bundleId() != null) {
-                    state.putString("watchAppInstallBundleId", watchAppInstall.bundleId());
-                }
-                state.putString("watchAppInstallInstallId", watchAppInstall.installId());
-            }
-            WatchAppInstallCodec.ProfilesSnapshot watchProfiles =
-                    dispatcher.watchProfiles(UUID.fromString(pair), epoch);
-            if (watchProfiles != null) {
-                state.putString("watchProfilesPair", watchProfiles.pair().toString());
-                state.putString("watchProfilesEpoch", watchProfiles.epoch().toString());
-                state.putLong("watchProfilesRevision", watchProfiles.revision());
-                state.putLong("watchProfilesObservedAt", watchProfiles.observedAt());
-                state.putInt("watchProfilesCount", watchProfiles.profiles().size());
-            }
+            watchAppsIpc.appendConnectedState(state, dispatcher, UUID.fromString(pair), epoch);
             var monogram = dispatcher.monogramPreferences(UUID.fromString(pair), epoch);
             var textMirror = dispatcher.monogramMirror(UUID.fromString(pair), epoch);
             if (textMirror != null) {

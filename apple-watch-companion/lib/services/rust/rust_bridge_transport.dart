@@ -12,6 +12,8 @@ import '../../models/watch_connectivity.dart';
 import '../../models/watch_storage.dart';
 import 'rust_core_api.dart';
 
+part 'rust_bridge_transport_apps.dart';
+
 /// Projects observed Rust facts into the same contract used by Android Binder.
 /// No native device UUID is a persisted pairing, and no BLE callback is IDS.
 final class RustBridgeTransport implements OwnedBridgeTransport {
@@ -63,36 +65,12 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
   Uint8List? _cachedFaceCatalog;
   bool? _cachedFaceCatalogComplete;
   List<Object?>? _cachedFaceOrder;
-  (String, String?, int, bool)? _watchAppsCacheKey;
-  Map<String, dynamic>? _cachedWatchAppsResponse;
-  int? _lastWatchAppsSeq;
-  String? _lastWatchAppsPair;
-  String? _lastWatchAppsEpoch;
-  (String, String?, int, bool)? _watchStorageCacheKey;
-  Map<String, dynamic>? _cachedWatchStorageResponse;
-  int? _lastWatchStorageSeq;
-  String? _lastWatchStoragePair;
-  String? _lastWatchStorageEpoch;
-  (String, String?, int, bool)? _watchAppPrefsCacheKey;
-  Map<String, dynamic>? _cachedWatchAppPrefsResponse;
-  int? _lastWatchAppPrefsSeq;
-  String? _lastWatchAppPrefsPair;
-  String? _lastWatchAppPrefsEpoch;
-  (String, String?, int, bool)? _watchAppInstallCacheKey;
-  Map<String, dynamic>? _cachedWatchAppInstallResponse;
-  int? _lastWatchAppInstallSeq;
-  String? _lastWatchAppInstallPair;
-  String? _lastWatchAppInstallEpoch;
-  (String, String?, int, bool)? _watchProfilesCacheKey;
-  Map<String, dynamic>? _cachedWatchProfilesResponse;
-  int? _lastWatchProfilesSeq;
-  String? _lastWatchProfilesPair;
-  String? _lastWatchProfilesEpoch;
-  (String, String?, int, bool)? _watchConnectivityCacheKey;
-  Map<String, dynamic>? _cachedWatchConnectivityResponse;
-  int? _lastWatchConnectivitySeq;
-  String? _lastWatchConnectivityPair;
-  String? _lastWatchConnectivityEpoch;
+  final _SeqCachedDomain _watchAppsDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchStorageDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchAppPrefsDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchAppInstallDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchProfilesDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchConnectivityDomain = _SeqCachedDomain();
   Map<String, dynamic> _connection = const {};
   final Duration? pollInterval;
 
@@ -104,62 +82,40 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     _cachedFaceOrder = null;
   }
 
-  void _clearWatchAppsCache() {
-    _watchAppsCacheKey = null;
-    _cachedWatchAppsResponse = null;
-  }
-
-  void _clearWatchStorageCache() {
-    _watchStorageCacheKey = null;
-    _cachedWatchStorageResponse = null;
-  }
-
-  void _clearWatchAppPrefsCache() {
-    _watchAppPrefsCacheKey = null;
-    _cachedWatchAppPrefsResponse = null;
-  }
-
-  void _clearWatchAppInstallCache() {
-    _watchAppInstallCacheKey = null;
-    _cachedWatchAppInstallResponse = null;
-  }
-
-  void _clearWatchProfilesCache() {
-    _watchProfilesCacheKey = null;
-    _cachedWatchProfilesResponse = null;
-  }
-
-  void _clearWatchConnectivityCache() {
-    _watchConnectivityCacheKey = null;
-    _cachedWatchConnectivityResponse = null;
+  void _clearAllDomainCaches() {
+    _watchAppsDomain.clearCache();
+    _watchStorageDomain.clearCache();
+    _watchAppPrefsDomain.clearCache();
+    _watchAppInstallDomain.clearCache();
+    _watchProfilesDomain.clearCache();
+    _watchConnectivityDomain.clearCache();
   }
 
   void _resetAllCachesAndSeqs() {
     _clearFaceCache();
-    _clearWatchAppsCache();
-    _lastWatchAppsSeq = null;
-    _lastWatchAppsPair = null;
-    _lastWatchAppsEpoch = null;
-    _clearWatchStorageCache();
-    _lastWatchStorageSeq = null;
-    _lastWatchStoragePair = null;
-    _lastWatchStorageEpoch = null;
-    _clearWatchAppPrefsCache();
-    _lastWatchAppPrefsSeq = null;
-    _lastWatchAppPrefsPair = null;
-    _lastWatchAppPrefsEpoch = null;
-    _clearWatchAppInstallCache();
-    _lastWatchAppInstallSeq = null;
-    _lastWatchAppInstallPair = null;
-    _lastWatchAppInstallEpoch = null;
-    _clearWatchProfilesCache();
-    _lastWatchProfilesSeq = null;
-    _lastWatchProfilesPair = null;
-    _lastWatchProfilesEpoch = null;
-    _clearWatchConnectivityCache();
-    _lastWatchConnectivitySeq = null;
-    _lastWatchConnectivityPair = null;
-    _lastWatchConnectivityEpoch = null;
+    _watchAppsDomain.reset();
+    _watchStorageDomain.reset();
+    _watchAppPrefsDomain.reset();
+    _watchAppInstallDomain.reset();
+    _watchProfilesDomain.reset();
+    _watchConnectivityDomain.reset();
+  }
+
+  Map<String, dynamic> _handleCoreCommandFailure(Object error) {
+    _discoveredIds.clear();
+    _operationalIdsAvailable = false;
+    _lastOperationSeq = 0;
+    _resetAllCachesAndSeqs();
+    _publish({
+      'bridgeAvailable': false,
+      'identityKnown': false,
+      'discoveryAvailable': false,
+      'pairingAvailable': false,
+      'wifiAvailable': false,
+      'backendError': 'Rust core command failed',
+      'bridgeJournal': 'Rust core command failed: $error',
+    });
+    return {'status': 'UNAVAILABLE'};
   }
 
   RustBridgeTransport(
@@ -344,173 +300,55 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           rawFaceEpoch is String && _uuidPattern.hasMatch(rawFaceEpoch)
           ? rawFaceEpoch
           : null;
-      final rawWatchAppsSeq = snapshot['watchAppsSeq'];
-      final watchAppsSeq = rawWatchAppsSeq is int && rawWatchAppsSeq >= 0
-          ? rawWatchAppsSeq
-          : null;
-      final rawWatchAppsPair = snapshot['watchAppsPair'];
-      final validWatchAppsPair =
-          rawWatchAppsPair is String && _uuidPattern.hasMatch(rawWatchAppsPair)
-          ? rawWatchAppsPair
-          : null;
-      final rawWatchAppsEpoch = snapshot['watchAppsEpoch'];
-      final validWatchAppsEpoch =
-          rawWatchAppsEpoch is String &&
-              _uuidPattern.hasMatch(rawWatchAppsEpoch)
-          ? rawWatchAppsEpoch
-          : null;
-      final effectiveWatchAppsEpoch = ready
-          ? (validWatchAppsEpoch ?? validFaceEpoch)
-          : null;
       final normalizedPair = pairId.isNotEmpty ? pairId : null;
-      if (normalizedPair != _lastWatchAppsPair ||
-          effectiveWatchAppsEpoch != _lastWatchAppsEpoch ||
-          watchAppsSeq != _lastWatchAppsSeq) {
-        _clearWatchAppsCache();
-      }
-      _lastWatchAppsSeq = watchAppsSeq;
-      _lastWatchAppsPair = normalizedPair;
-      _lastWatchAppsEpoch = effectiveWatchAppsEpoch;
-      final rawWatchStorageSeq = snapshot['watchStorageSeq'];
-      final watchStorageSeq =
-          rawWatchStorageSeq is int && rawWatchStorageSeq >= 0
-          ? rawWatchStorageSeq
-          : null;
-      final rawWatchStoragePair = snapshot['watchStoragePair'];
-      final validWatchStoragePair =
-          rawWatchStoragePair is String &&
-              _uuidPattern.hasMatch(rawWatchStoragePair)
-          ? rawWatchStoragePair
-          : null;
-      final rawWatchStorageEpoch = snapshot['watchStorageEpoch'];
-      final validWatchStorageEpoch =
-          rawWatchStorageEpoch is String &&
-              _uuidPattern.hasMatch(rawWatchStorageEpoch)
-          ? rawWatchStorageEpoch
-          : null;
-      final effectiveWatchStorageEpoch = ready
-          ? (validWatchStorageEpoch ?? validFaceEpoch)
-          : null;
-      if (normalizedPair != _lastWatchStoragePair ||
-          effectiveWatchStorageEpoch != _lastWatchStorageEpoch ||
-          watchStorageSeq != _lastWatchStorageSeq) {
-        _clearWatchStorageCache();
-      }
-      _lastWatchStorageSeq = watchStorageSeq;
-      _lastWatchStoragePair = normalizedPair;
-      _lastWatchStorageEpoch = effectiveWatchStorageEpoch;
-      final rawWatchAppPrefsSeq = snapshot['watchAppPrefsSeq'];
-      final watchAppPrefsSeq =
-          rawWatchAppPrefsSeq is int && rawWatchAppPrefsSeq >= 0
-          ? rawWatchAppPrefsSeq
-          : null;
-      final rawWatchAppPrefsPair = snapshot['watchAppPrefsPair'];
-      final validWatchAppPrefsPair =
-          rawWatchAppPrefsPair is String &&
-              _uuidPattern.hasMatch(rawWatchAppPrefsPair)
-          ? rawWatchAppPrefsPair
-          : null;
-      final rawWatchAppPrefsEpoch = snapshot['watchAppPrefsEpoch'];
-      final validWatchAppPrefsEpoch =
-          rawWatchAppPrefsEpoch is String &&
-              _uuidPattern.hasMatch(rawWatchAppPrefsEpoch)
-          ? rawWatchAppPrefsEpoch
-          : null;
-      final effectiveWatchAppPrefsEpoch = ready
-          ? (validWatchAppPrefsEpoch ?? validFaceEpoch)
-          : null;
-      if (normalizedPair != _lastWatchAppPrefsPair ||
-          effectiveWatchAppPrefsEpoch != _lastWatchAppPrefsEpoch ||
-          watchAppPrefsSeq != _lastWatchAppPrefsSeq) {
-        _clearWatchAppPrefsCache();
-      }
-      _lastWatchAppPrefsSeq = watchAppPrefsSeq;
-      _lastWatchAppPrefsPair = normalizedPair;
-      _lastWatchAppPrefsEpoch = effectiveWatchAppPrefsEpoch;
-      final rawWatchAppInstallSeq = snapshot['watchAppInstallSeq'];
-      final watchAppInstallSeq =
-          rawWatchAppInstallSeq is int && rawWatchAppInstallSeq >= 0
-          ? rawWatchAppInstallSeq
-          : null;
-      final rawWatchAppInstallPair = snapshot['watchAppInstallPair'];
-      final validWatchAppInstallPair =
-          rawWatchAppInstallPair is String &&
-              _uuidPattern.hasMatch(rawWatchAppInstallPair)
-          ? rawWatchAppInstallPair
-          : null;
-      final rawWatchAppInstallEpoch = snapshot['watchAppInstallEpoch'];
-      final validWatchAppInstallEpoch =
-          rawWatchAppInstallEpoch is String &&
-              _uuidPattern.hasMatch(rawWatchAppInstallEpoch)
-          ? rawWatchAppInstallEpoch
-          : null;
-      final effectiveWatchAppInstallEpoch = ready
-          ? (validWatchAppInstallEpoch ?? validFaceEpoch)
-          : null;
-      if (normalizedPair != _lastWatchAppInstallPair ||
-          effectiveWatchAppInstallEpoch != _lastWatchAppInstallEpoch ||
-          watchAppInstallSeq != _lastWatchAppInstallSeq) {
-        _clearWatchAppInstallCache();
-      }
-      _lastWatchAppInstallSeq = watchAppInstallSeq;
-      _lastWatchAppInstallPair = normalizedPair;
-      _lastWatchAppInstallEpoch = effectiveWatchAppInstallEpoch;
-      final rawWatchProfilesSeq = snapshot['watchProfilesSeq'];
-      final watchProfilesSeq =
-          rawWatchProfilesSeq is int && rawWatchProfilesSeq >= 0
-          ? rawWatchProfilesSeq
-          : null;
-      final rawWatchProfilesPair = snapshot['watchProfilesPair'];
-      final validWatchProfilesPair =
-          rawWatchProfilesPair is String &&
-              _uuidPattern.hasMatch(rawWatchProfilesPair)
-          ? rawWatchProfilesPair
-          : null;
-      final rawWatchProfilesEpoch = snapshot['watchProfilesEpoch'];
-      final validWatchProfilesEpoch =
-          rawWatchProfilesEpoch is String &&
-              _uuidPattern.hasMatch(rawWatchProfilesEpoch)
-          ? rawWatchProfilesEpoch
-          : null;
-      final effectiveWatchProfilesEpoch = ready
-          ? (validWatchProfilesEpoch ?? validFaceEpoch)
-          : null;
-      if (normalizedPair != _lastWatchProfilesPair ||
-          effectiveWatchProfilesEpoch != _lastWatchProfilesEpoch ||
-          watchProfilesSeq != _lastWatchProfilesSeq) {
-        _clearWatchProfilesCache();
-      }
-      _lastWatchProfilesSeq = watchProfilesSeq;
-      _lastWatchProfilesPair = normalizedPair;
-      _lastWatchProfilesEpoch = effectiveWatchProfilesEpoch;
-      final rawWatchConnectivitySeq = snapshot['watchConnectivitySeq'];
-      final watchConnectivitySeq =
-          rawWatchConnectivitySeq is int && rawWatchConnectivitySeq >= 0
-          ? rawWatchConnectivitySeq
-          : null;
-      final rawWatchConnectivityPair = snapshot['watchConnectivityPair'];
-      final validWatchConnectivityPair =
-          rawWatchConnectivityPair is String &&
-              _uuidPattern.hasMatch(rawWatchConnectivityPair)
-          ? rawWatchConnectivityPair
-          : null;
-      final rawWatchConnectivityEpoch = snapshot['watchConnectivityEpoch'];
-      final validWatchConnectivityEpoch =
-          rawWatchConnectivityEpoch is String &&
-              _uuidPattern.hasMatch(rawWatchConnectivityEpoch)
-          ? rawWatchConnectivityEpoch
-          : null;
-      final effectiveWatchConnectivityEpoch = ready
-          ? (validWatchConnectivityEpoch ?? validFaceEpoch)
-          : null;
-      if (normalizedPair != _lastWatchConnectivityPair ||
-          effectiveWatchConnectivityEpoch != _lastWatchConnectivityEpoch ||
-          watchConnectivitySeq != _lastWatchConnectivitySeq) {
-        _clearWatchConnectivityCache();
-      }
-      _lastWatchConnectivitySeq = watchConnectivitySeq;
-      _lastWatchConnectivityPair = normalizedPair;
-      _lastWatchConnectivityEpoch = effectiveWatchConnectivityEpoch;
+      final watchAppsMeta = _watchAppsDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchApps',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final watchStorageMeta = _watchStorageDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchStorage',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final watchAppPrefsMeta = _watchAppPrefsDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchAppPrefs',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final watchAppInstallMeta = _watchAppInstallDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchAppInstall',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final watchProfilesMeta = _watchProfilesDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchProfiles',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final watchConnectivityMeta = _watchConnectivityDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchConnectivity',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
       final softwareUpdateMap = snapshot['softwareUpdate'] is Map
           ? snapshot['softwareUpdate'] as Map
           : null;
@@ -694,7 +532,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         'softwareUpdate': snapshot['softwareUpdate'],
         'faceCollectionEpoch': faceCollectionEpoch,
         if (ready && validFaceEpoch != null) 'faceCollectionPair': pairId,
-        if (ready && watchAppsSeq != null) 'watchAppsSeq': watchAppsSeq,
+        if (ready && watchAppsMeta.seq != null)
+          'watchAppsSeq': watchAppsMeta.seq,
         if (ready &&
             snapshot['watchAppsObservedAt'] is int &&
             snapshot['watchAppsRevision'] is int) ...{
@@ -708,11 +547,11 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           'watchAppsRemovabilityObserved':
               snapshot['watchAppsRemovabilityObserved'] == true,
           'watchAppsComplete': snapshot['watchAppsComplete'] == true,
-          'watchAppsPair': ?validWatchAppsPair,
-          'watchAppsEpoch': ?validWatchAppsEpoch,
+          'watchAppsPair': ?watchAppsMeta.pair,
+          'watchAppsEpoch': ?watchAppsMeta.epoch,
         },
-        if (ready && watchStorageSeq != null)
-          'watchStorageSeq': watchStorageSeq,
+        if (ready && watchStorageMeta.seq != null)
+          'watchStorageSeq': watchStorageMeta.seq,
         if (ready &&
             snapshot['watchStorageObservedAt'] is int &&
             snapshot['watchStorageRevision'] is int) ...{
@@ -727,11 +566,11 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
                 snapshot['watchStorageAvailableBytes'],
           if (snapshot['watchStorageAppCount'] is int)
             'watchStorageAppCount': snapshot['watchStorageAppCount'],
-          'watchStoragePair': ?validWatchStoragePair,
-          'watchStorageEpoch': ?validWatchStorageEpoch,
+          'watchStoragePair': ?watchStorageMeta.pair,
+          'watchStorageEpoch': ?watchStorageMeta.epoch,
         },
-        if (ready && watchAppPrefsSeq != null)
-          'watchAppPrefsSeq': watchAppPrefsSeq,
+        if (ready && watchAppPrefsMeta.seq != null)
+          'watchAppPrefsSeq': watchAppPrefsMeta.seq,
         if (ready &&
             snapshot['watchAppPrefsObservedAt'] is int &&
             snapshot['watchAppPrefsRevision'] is int) ...{
@@ -744,11 +583,11 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
                 snapshot['watchAppPrefsFavoritesCount'],
           'watchAppPrefsAppStoreReady':
               snapshot['watchAppPrefsAppStoreReady'] == true,
-          'watchAppPrefsPair': ?validWatchAppPrefsPair,
-          'watchAppPrefsEpoch': ?validWatchAppPrefsEpoch,
+          'watchAppPrefsPair': ?watchAppPrefsMeta.pair,
+          'watchAppPrefsEpoch': ?watchAppPrefsMeta.epoch,
         },
-        if (ready && watchAppInstallSeq != null)
-          'watchAppInstallSeq': watchAppInstallSeq,
+        if (ready && watchAppInstallMeta.seq != null)
+          'watchAppInstallSeq': watchAppInstallMeta.seq,
         if (ready &&
             snapshot['watchAppInstallObservedAt'] is int &&
             snapshot['watchAppInstallRevision'] is int) ...{
@@ -762,11 +601,11 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             'watchAppInstallBundleId': snapshot['watchAppInstallBundleId'],
           if (snapshot['watchAppInstallInstallId'] is String)
             'watchAppInstallInstallId': snapshot['watchAppInstallInstallId'],
-          'watchAppInstallPair': ?validWatchAppInstallPair,
-          'watchAppInstallEpoch': ?validWatchAppInstallEpoch,
+          'watchAppInstallPair': ?watchAppInstallMeta.pair,
+          'watchAppInstallEpoch': ?watchAppInstallMeta.epoch,
         },
-        if (ready && watchProfilesSeq != null)
-          'watchProfilesSeq': watchProfilesSeq,
+        if (ready && watchProfilesMeta.seq != null)
+          'watchProfilesSeq': watchProfilesMeta.seq,
         if (ready &&
             snapshot['watchProfilesObservedAt'] is int &&
             snapshot['watchProfilesRevision'] is int) ...{
@@ -774,15 +613,15 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           'watchProfilesRevision': snapshot['watchProfilesRevision'],
           if (snapshot['watchProfilesCount'] is int)
             'watchProfilesCount': snapshot['watchProfilesCount'],
-          'watchProfilesPair': ?validWatchProfilesPair,
-          'watchProfilesEpoch': ?validWatchProfilesEpoch,
+          'watchProfilesPair': ?watchProfilesMeta.pair,
+          'watchProfilesEpoch': ?watchProfilesMeta.epoch,
         },
-        'watchConnectivitySeq': ?watchConnectivitySeq,
+        'watchConnectivitySeq': ?watchConnectivityMeta.seq,
         if (snapshot['watchConnectivityEndpoint'] is String &&
             (snapshot['watchConnectivityEndpoint'] as String).isNotEmpty)
           'watchConnectivityEndpoint': snapshot['watchConnectivityEndpoint'],
         if (pairId.isNotEmpty) ...{
-          'watchConnectivityPair': validWatchConnectivityPair ?? pairId,
+          'watchConnectivityPair': watchConnectivityMeta.pair ?? pairId,
           if (snapshot['watchConnectivityBindingCount'] is int)
             'watchConnectivityBindingCount':
                 snapshot['watchConnectivityBindingCount'],
@@ -801,7 +640,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           if (snapshot['watchConnectivityReachableCount'] is int)
             'watchConnectivityReachableCount':
                 snapshot['watchConnectivityReachableCount'],
-          'watchConnectivityEpoch': ?validWatchConnectivityEpoch,
+          'watchConnectivityEpoch': ?watchConnectivityMeta.epoch,
         },
         if (facesMatch) ...{
           'faceCollectionKnown': true,
@@ -1123,26 +962,38 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     Map<String, dynamic>? arguments,
   ]) async {
     if (_closed) return {'status': 'UNAVAILABLE'};
-    final preRefreshConnected = _connection['connected'] == true;
-    final preRefreshPair = _connection['pairId'];
-    final preRefreshEpoch = _connection['faceCollectionEpoch'];
-    final preRefreshWatchAppsEpoch =
-        _connection['watchAppsEpoch'] ?? _connection['faceCollectionEpoch'];
-    final preRefreshWatchStorageEpoch =
-        _connection['watchStorageEpoch'] ?? _connection['faceCollectionEpoch'];
-    final preRefreshWatchAppPrefsEpoch =
-        _connection['watchAppPrefsEpoch'] ?? _connection['faceCollectionEpoch'];
-    final preRefreshWatchAppInstallEpoch =
-        _connection['watchAppInstallEpoch'] ??
-        _connection['faceCollectionEpoch'];
-    final preRefreshWatchProfilesEpoch =
-        _connection['watchProfilesEpoch'] ?? _connection['faceCollectionEpoch'];
+    final preRefresh = _PreRefreshSession(
+      connected: _connection['connected'] == true,
+      pair: _connection['pairId'],
+      faceEpoch: _connection['faceCollectionEpoch'],
+      watchAppsEpoch:
+          _connection['watchAppsEpoch'] ?? _connection['faceCollectionEpoch'],
+      watchStorageEpoch:
+          _connection['watchStorageEpoch'] ??
+          _connection['faceCollectionEpoch'],
+      watchAppPrefsEpoch:
+          _connection['watchAppPrefsEpoch'] ??
+          _connection['faceCollectionEpoch'],
+      watchAppInstallEpoch:
+          _connection['watchAppInstallEpoch'] ??
+          _connection['faceCollectionEpoch'],
+      watchProfilesEpoch:
+          _connection['watchProfilesEpoch'] ??
+          _connection['faceCollectionEpoch'],
+    );
     refresh();
     if (_connection['bridgeAvailable'] != true && method != 'disconnectWatch') {
       return {'status': 'UNAVAILABLE'};
     }
+    final appCommand = _handleAppEcosystemCommand(method, arguments, preRefresh);
     Map<String, dynamic> request;
-    switch (method) {
+    if (appCommand != null) {
+      if (appCommand.response != null) {
+        return appCommand.response!;
+      }
+      request = appCommand.request!;
+    } else {
+      switch (method) {
       case 'querySoftwareUpdate':
       case 'checkSoftwareUpdate':
       case 'downloadSoftwareUpdate':
@@ -1191,20 +1042,10 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         }
         request = {'method': 'connect', 'id': id};
       case 'disconnectWatch':
-        _clearWatchAppsCache();
-        _clearWatchStorageCache();
-        _clearWatchAppPrefsCache();
-        _clearWatchAppInstallCache();
-        _clearWatchProfilesCache();
-        _clearWatchConnectivityCache();
+        _clearAllDomainCaches();
         request = {'method': 'stop'};
       case 'unpairWatch':
-        _clearWatchAppsCache();
-        _clearWatchStorageCache();
-        _clearWatchAppPrefsCache();
-        _clearWatchAppInstallCache();
-        _clearWatchProfilesCache();
-        _clearWatchConnectivityCache();
+        _clearAllDomainCaches();
         request = {
           'method': 'unpairWatch',
           if (arguments?['pairId'] is String) 'pairId': arguments!['pairId'],
@@ -1337,815 +1178,14 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           return {'status': 'UNSUPPORTED_OPERATION'};
         }
         request = {'method': 'notificationDiagnostics'};
-      case 'getWatchApps':
-        final appFeatures = _connection['features'];
-        if (appFeatures is! Map || appFeatures['appManagement'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final isConnected = _connection['connected'] == true;
-        final hasPair = _connection['hasPair'] == true;
-        final currentPair = _connection['pairId'];
-        if ((!isConnected && !hasPair) ||
-            currentPair is! String ||
-            currentPair.isEmpty) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentEpoch = isConnected
-            ? ((_connection['watchAppsEpoch'] ??
-                      _connection['faceCollectionEpoch'])
-                  as String?)
-            : null;
-        final seq = _lastWatchAppsSeq;
-        final cacheKey = seq != null
-            ? (currentPair, currentEpoch, seq, isConnected)
-            : null;
-        if (cacheKey != null &&
-            _watchAppsCacheKey == cacheKey &&
-            _cachedWatchAppsResponse != null) {
-          return _cachedWatchAppsResponse!;
-        }
-        try {
-          final result = _api.command({'method': 'getWatchApps'});
-          if (result['status'] == 'OK') {
-            final resLive = result['watchAppsLive'] == true;
-            final resSeq = result['watchAppsSeq'] is int
-                ? result['watchAppsSeq'] as int
-                : seq;
-            if (resSeq != null && resLive == isConnected) {
-              _watchAppsCacheKey = (currentPair, currentEpoch, resSeq, resLive);
-              _cachedWatchAppsResponse = result;
-            } else {
-              _clearWatchAppsCache();
-            }
-          }
-          return result;
-        } catch (error) {
-          _discoveredIds.clear();
-          _operationalIdsAvailable = false;
-          _lastOperationSeq = 0;
-          _clearFaceCache();
-          _clearWatchAppsCache();
-          _lastWatchAppsSeq = null;
-          _lastWatchAppsPair = null;
-          _lastWatchAppsEpoch = null;
-          _clearWatchStorageCache();
-          _lastWatchStorageSeq = null;
-          _lastWatchStoragePair = null;
-          _lastWatchStorageEpoch = null;
-          _publish({
-            'bridgeAvailable': false,
-            'identityKnown': false,
-            'discoveryAvailable': false,
-            'pairingAvailable': false,
-            'wifiAvailable': false,
-            'backendError': 'Rust core command failed',
-            'bridgeJournal': 'Rust core command failed: $error',
-          });
-          return {'status': 'UNAVAILABLE'};
-        }
-      case 'refreshWatchApps':
-      case 'uninstallWatchApp':
-      case 'installSystemWatchApp':
-        if (method != 'refreshWatchApps') {
-          final bundleId = arguments?['bundleId'];
-          if (bundleId is! String ||
-              !WatchAppCatalog.isValidBundleId(bundleId)) {
-            return {'status': 'REJECTED'};
-          }
-        }
-        final appFeatures = _connection['features'];
-        if (_connection['connected'] != true ||
-            appFeatures is! Map ||
-            appFeatures['appManagement'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentPair = _connection['pairId'];
-        final currentEpoch =
-            _connection['watchAppsEpoch'] ?? _connection['faceCollectionEpoch'];
-        if (currentPair is! String ||
-            !_uuidPattern.hasMatch(currentPair) ||
-            currentEpoch is! String ||
-            !_uuidPattern.hasMatch(currentEpoch)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argPair = arguments?['pairId'];
-        if (argPair != null && argPair != currentPair) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argEpoch = arguments?['epoch'];
-        if (argEpoch != null && argEpoch != currentEpoch) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        if (method == 'refreshWatchApps') {
-          if ((preRefreshConnected ||
-                  (preRefreshPair is String && preRefreshPair.isNotEmpty) ||
-                  preRefreshWatchAppsEpoch != null) &&
-              (preRefreshPair != currentPair ||
-                  preRefreshWatchAppsEpoch != currentEpoch)) {
-            return {'status': 'UNAVAILABLE'};
-          }
-        } else {
-          if (!preRefreshConnected ||
-              preRefreshPair != currentPair ||
-              preRefreshWatchAppsEpoch != currentEpoch) {
-            return {'status': 'UNAVAILABLE'};
-          }
-        }
-        request = {
-          'method': method,
-          'pairId': currentPair,
-          'epoch': currentEpoch,
-          if (method != 'refreshWatchApps') 'bundleId': arguments!['bundleId'],
-        };
-      case 'getWatchStorage':
-        final storageFeatures = _connection['features'];
-        if (storageFeatures is! Map || storageFeatures['appStorage'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final isConnected = _connection['connected'] == true;
-        final hasPair = _connection['hasPair'] == true;
-        final currentPair = _connection['pairId'];
-        if ((!isConnected && !hasPair) ||
-            currentPair is! String ||
-            currentPair.isEmpty) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentEpoch = isConnected
-            ? ((_connection['watchStorageEpoch'] ??
-                      _connection['faceCollectionEpoch'])
-                  as String?)
-            : null;
-        final seq = _lastWatchStorageSeq;
-        final cacheKey = seq != null
-            ? (currentPair, currentEpoch, seq, isConnected)
-            : null;
-        if (cacheKey != null &&
-            _watchStorageCacheKey == cacheKey &&
-            _cachedWatchStorageResponse != null) {
-          return _cachedWatchStorageResponse!;
-        }
-        try {
-          final result = _api.command({'method': 'getWatchStorage'});
-          if (result['status'] == 'OK') {
-            final resLive = result['watchStorageLive'] == true;
-            final resSeq = result['watchStorageSeq'] is int
-                ? result['watchStorageSeq'] as int
-                : seq;
-            if (resSeq != null && resLive == isConnected) {
-              _watchStorageCacheKey = (
-                currentPair,
-                currentEpoch,
-                resSeq,
-                resLive,
-              );
-              _cachedWatchStorageResponse = result;
-            } else {
-              _clearWatchStorageCache();
-            }
-          }
-          return result;
-        } catch (error) {
-          _discoveredIds.clear();
-          _operationalIdsAvailable = false;
-          _lastOperationSeq = 0;
-          _clearFaceCache();
-          _clearWatchAppsCache();
-          _lastWatchAppsSeq = null;
-          _lastWatchAppsPair = null;
-          _lastWatchAppsEpoch = null;
-          _clearWatchStorageCache();
-          _lastWatchStorageSeq = null;
-          _lastWatchStoragePair = null;
-          _lastWatchStorageEpoch = null;
-          _publish({
-            'bridgeAvailable': false,
-            'identityKnown': false,
-            'discoveryAvailable': false,
-            'pairingAvailable': false,
-            'wifiAvailable': false,
-            'backendError': 'Rust core command failed',
-            'bridgeJournal': 'Rust core command failed: $error',
-          });
-          return {'status': 'UNAVAILABLE'};
-        }
-      case 'refreshWatchStorage':
-      case 'purgeWatchStorageCache':
-        if (method == 'purgeWatchStorageCache') {
-          final bundleId = arguments?['bundleId'];
-          if (bundleId is! String ||
-              !WatchStorageSnapshot.isValidBundleId(bundleId)) {
-            return {'status': 'REJECTED'};
-          }
-        }
-        final storageFeatures = _connection['features'];
-        if (_connection['connected'] != true ||
-            storageFeatures is! Map ||
-            storageFeatures['appStorage'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentPair = _connection['pairId'];
-        final currentEpoch =
-            _connection['watchStorageEpoch'] ??
-            _connection['faceCollectionEpoch'];
-        if (currentPair is! String ||
-            !_uuidPattern.hasMatch(currentPair) ||
-            currentEpoch is! String ||
-            !_uuidPattern.hasMatch(currentEpoch)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argPair = arguments?['pairId'];
-        if (argPair != null && argPair != currentPair) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argEpoch = arguments?['epoch'];
-        if (argEpoch != null && argEpoch != currentEpoch) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        if (method == 'refreshWatchStorage') {
-          if ((preRefreshConnected ||
-                  (preRefreshPair is String && preRefreshPair.isNotEmpty) ||
-                  preRefreshWatchStorageEpoch != null) &&
-              (preRefreshPair != currentPair ||
-                  preRefreshWatchStorageEpoch != currentEpoch)) {
-            return {'status': 'UNAVAILABLE'};
-          }
-        } else {
-          if (!preRefreshConnected ||
-              preRefreshPair != currentPair ||
-              preRefreshWatchStorageEpoch != currentEpoch) {
-            return {'status': 'UNAVAILABLE'};
-          }
-        }
-        request = {
-          'method': method,
-          'pairId': currentPair,
-          'epoch': currentEpoch,
-          if (method == 'purgeWatchStorageCache')
-            'bundleId': arguments!['bundleId'],
-        };
-      case 'getWatchAppPreferences':
-        final prefsFeatures = _connection['features'];
-        if (prefsFeatures is! Map || prefsFeatures['appLayout'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final isConnected = _connection['connected'] == true;
-        final hasPair = _connection['hasPair'] == true;
-        final currentPair = _connection['pairId'];
-        if ((!isConnected && !hasPair) ||
-            currentPair is! String ||
-            currentPair.isEmpty) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentEpoch = isConnected
-            ? ((_connection['watchAppPrefsEpoch'] ??
-                      _connection['faceCollectionEpoch'])
-                  as String?)
-            : null;
-        final seq = _lastWatchAppPrefsSeq;
-        final cacheKey = seq != null
-            ? (currentPair, currentEpoch, seq, isConnected)
-            : null;
-        if (cacheKey != null &&
-            _watchAppPrefsCacheKey == cacheKey &&
-            _cachedWatchAppPrefsResponse != null) {
-          return _cachedWatchAppPrefsResponse!;
-        }
-        try {
-          final result = _api.command({'method': 'getWatchAppPreferences'});
-          if (result['status'] == 'OK') {
-            final resLive = result['watchAppPrefsLive'] == true;
-            final resSeq = result['watchAppPrefsSeq'] is int
-                ? result['watchAppPrefsSeq'] as int
-                : seq;
-            if (resSeq != null && resLive == isConnected) {
-              _watchAppPrefsCacheKey = (
-                currentPair,
-                currentEpoch,
-                resSeq,
-                resLive,
-              );
-              _cachedWatchAppPrefsResponse = result;
-            } else {
-              _clearWatchAppPrefsCache();
-            }
-          }
-          return result;
-        } catch (error) {
-          _discoveredIds.clear();
-          _operationalIdsAvailable = false;
-          _lastOperationSeq = 0;
-          _clearFaceCache();
-          _clearWatchAppsCache();
-          _lastWatchAppsSeq = null;
-          _lastWatchAppsPair = null;
-          _lastWatchAppsEpoch = null;
-          _clearWatchStorageCache();
-          _lastWatchStorageSeq = null;
-          _lastWatchStoragePair = null;
-          _lastWatchStorageEpoch = null;
-          _clearWatchAppPrefsCache();
-          _lastWatchAppPrefsSeq = null;
-          _lastWatchAppPrefsPair = null;
-          _lastWatchAppPrefsEpoch = null;
-          _publish({
-            'bridgeAvailable': false,
-            'identityKnown': false,
-            'discoveryAvailable': false,
-            'pairingAvailable': false,
-            'wifiAvailable': false,
-            'backendError': 'Rust core command failed',
-            'bridgeJournal': 'Rust core command failed: $error',
-          });
-          return {'status': 'UNAVAILABLE'};
-        }
-      case 'updateWatchAppPreferences':
-        final payloadJson = arguments?['payloadJson'];
-        if (payloadJson is! String ||
-            payloadJson.isEmpty ||
-            _controlCharsPattern.hasMatch(payloadJson) ||
-            utf8.encode(payloadJson).length >
-                WatchAppPreferencesSnapshot.maxCommandJsonBytes) {
-          return {'status': 'REJECTED'};
-        }
-        final prefsFeatures = _connection['features'];
-        if (_connection['connected'] != true ||
-            prefsFeatures is! Map ||
-            prefsFeatures['appLayout'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentPair = _connection['pairId'];
-        final currentEpoch =
-            _connection['watchAppPrefsEpoch'] ??
-            _connection['faceCollectionEpoch'];
-        if (currentPair is! String ||
-            !_uuidPattern.hasMatch(currentPair) ||
-            currentEpoch is! String ||
-            !_uuidPattern.hasMatch(currentEpoch)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argPair = arguments?['pairId'];
-        if (argPair != null && argPair != currentPair) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argEpoch = arguments?['epoch'];
-        if (argEpoch != null && argEpoch != currentEpoch) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        if (!preRefreshConnected ||
-            preRefreshPair != currentPair ||
-            preRefreshWatchAppPrefsEpoch != currentEpoch) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        request = {
-          'method': 'updateWatchAppPreferences',
-          'pairId': currentPair,
-          'epoch': currentEpoch,
-          'payloadJson': payloadJson,
-        };
-      case 'getWatchAppInstallState':
-        final installerFeatures = _connection['features'];
-        if (installerFeatures is! Map ||
-            installerFeatures['appInstaller'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final isConnected = _connection['connected'] == true;
-        final currentPair = _connection['pairId'];
-        final currentEpoch = isConnected
-            ? ((_connection['watchAppInstallEpoch'] ??
-                      _connection['faceCollectionEpoch'])
-                  as String?)
-            : null;
-        final seq = _lastWatchAppInstallSeq;
-        final cacheKey =
-            isConnected &&
-                currentPair is String &&
-                currentPair.isNotEmpty &&
-                seq != null
-            ? (currentPair, currentEpoch, seq, isConnected)
-            : null;
-        if (cacheKey != null &&
-            _watchAppInstallCacheKey == cacheKey &&
-            _cachedWatchAppInstallResponse != null) {
-          return _cachedWatchAppInstallResponse!;
-        }
-        try {
-          final result = _api.command({'method': 'getWatchAppInstallState'});
-          if (result['status'] == 'OK') {
-            final resLive = result['watchAppInstallLive'] == true;
-            final resSeq = result['watchAppInstallSeq'] is int
-                ? result['watchAppInstallSeq'] as int
-                : seq;
-            if (isConnected &&
-                currentPair is String &&
-                currentPair.isNotEmpty &&
-                resSeq != null &&
-                resLive == isConnected) {
-              _watchAppInstallCacheKey = (
-                currentPair,
-                currentEpoch,
-                resSeq,
-                resLive,
-              );
-              _cachedWatchAppInstallResponse = result;
-            } else {
-              _clearWatchAppInstallCache();
-            }
-          }
-          return result;
-        } catch (error) {
-          _discoveredIds.clear();
-          _operationalIdsAvailable = false;
-          _lastOperationSeq = 0;
-          _resetAllCachesAndSeqs();
-          _publish({
-            'bridgeAvailable': false,
-            'identityKnown': false,
-            'discoveryAvailable': false,
-            'pairingAvailable': false,
-            'wifiAvailable': false,
-            'backendError': 'Rust core command failed',
-            'bridgeJournal': 'Rust core command failed: $error',
-          });
-          return {'status': 'UNAVAILABLE'};
-        }
-      case 'getWatchProfiles':
-        final installerFeatures = _connection['features'];
-        if (installerFeatures is! Map ||
-            installerFeatures['appInstaller'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final isConnected = _connection['connected'] == true;
-        final currentPair = _connection['pairId'];
-        final currentEpoch = isConnected
-            ? ((_connection['watchProfilesEpoch'] ??
-                      _connection['faceCollectionEpoch'])
-                  as String?)
-            : null;
-        final seq = _lastWatchProfilesSeq;
-        final cacheKey =
-            isConnected &&
-                currentPair is String &&
-                currentPair.isNotEmpty &&
-                seq != null
-            ? (currentPair, currentEpoch, seq, isConnected)
-            : null;
-        if (cacheKey != null &&
-            _watchProfilesCacheKey == cacheKey &&
-            _cachedWatchProfilesResponse != null) {
-          return _cachedWatchProfilesResponse!;
-        }
-        try {
-          final result = _api.command({'method': 'getWatchProfiles'});
-          if (result['status'] == 'OK') {
-            final resLive = result['watchProfilesLive'] == true;
-            final resSeq = result['watchProfilesSeq'] is int
-                ? result['watchProfilesSeq'] as int
-                : seq;
-            if (isConnected &&
-                currentPair is String &&
-                currentPair.isNotEmpty &&
-                resSeq != null &&
-                resLive == isConnected) {
-              _watchProfilesCacheKey = (
-                currentPair,
-                currentEpoch,
-                resSeq,
-                resLive,
-              );
-              _cachedWatchProfilesResponse = result;
-            } else {
-              _clearWatchProfilesCache();
-            }
-          }
-          return result;
-        } catch (error) {
-          _discoveredIds.clear();
-          _operationalIdsAvailable = false;
-          _lastOperationSeq = 0;
-          _resetAllCachesAndSeqs();
-          _publish({
-            'bridgeAvailable': false,
-            'identityKnown': false,
-            'discoveryAvailable': false,
-            'pairingAvailable': false,
-            'wifiAvailable': false,
-            'backendError': 'Rust core command failed',
-            'bridgeJournal': 'Rust core command failed: $error',
-          });
-          return {'status': 'UNAVAILABLE'};
-        }
-      case 'cancelWatchAppUpload':
-        final uploadId = arguments?['uploadId'];
-        if (uploadId is! String || !_uuidPattern.hasMatch(uploadId)) {
-          return {'status': 'REJECTED'};
-        }
-        request = {'method': 'cancelWatchAppUpload', 'uploadId': uploadId};
-      case 'beginWatchAppUpload':
-      case 'appendWatchAppUpload':
-      case 'finishWatchAppUpload':
-      case 'installWatchAppFromPath':
-      case 'cancelWatchAppInstall':
-        final installerFeatures = _connection['features'];
-        if (_connection['connected'] != true ||
-            installerFeatures is! Map ||
-            installerFeatures['appInstaller'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentPair = _connection['pairId'];
-        final currentEpoch =
-            _connection['watchAppInstallEpoch'] ??
-            _connection['faceCollectionEpoch'];
-        if (currentPair is! String ||
-            !_uuidPattern.hasMatch(currentPair) ||
-            currentEpoch is! String ||
-            !_uuidPattern.hasMatch(currentEpoch)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argPair = arguments?['pairId'];
-        if (argPair != null && argPair != currentPair) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argEpoch = arguments?['epoch'];
-        if (argEpoch != null && argEpoch != currentEpoch) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        if (method != 'cancelWatchAppInstall' &&
-            (!preRefreshConnected ||
-                preRefreshPair != currentPair ||
-                preRefreshWatchAppInstallEpoch != currentEpoch)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        switch (method) {
-          case 'beginWatchAppUpload':
-            final totalBytes = arguments?['totalBytes'];
-            final digest = arguments?['sha256'];
-            if (totalBytes is! int ||
-                totalBytes < 1 ||
-                totalBytes > 128 * 1024 * 1024 ||
-                digest is! String ||
-                !_sha256Pattern.hasMatch(digest)) {
-              return {'status': 'REJECTED'};
-            }
-            request = {
-              'method': 'beginWatchAppUpload',
-              'pairId': currentPair,
-              'epoch': currentEpoch,
-              'totalBytes': totalBytes,
-              'sha256': digest,
-            };
-          case 'appendWatchAppUpload':
-            final uploadId = arguments?['uploadId'];
-            final byteOffset = arguments?['byteOffset'];
-            final chunk = arguments?['chunk'];
-            if (uploadId is! String ||
-                !_uuidPattern.hasMatch(uploadId) ||
-                byteOffset is! int ||
-                byteOffset < 0 ||
-                chunk is! Uint8List ||
-                chunk.isEmpty ||
-                chunk.length > 65536) {
-              return {'status': 'REJECTED'};
-            }
-            request = {
-              'method': 'appendWatchAppUpload',
-              'pairId': currentPair,
-              'epoch': currentEpoch,
-              'uploadId': uploadId,
-              'byteOffset': byteOffset,
-              'chunk': base64Encode(chunk),
-            };
-          case 'finishWatchAppUpload':
-            final uploadId = arguments?['uploadId'];
-            final digest = arguments?['sha256'];
-            if (uploadId is! String ||
-                !_uuidPattern.hasMatch(uploadId) ||
-                digest is! String ||
-                !_sha256Pattern.hasMatch(digest)) {
-              return {'status': 'REJECTED'};
-            }
-            request = {
-              'method': 'finishWatchAppUpload',
-              'pairId': currentPair,
-              'epoch': currentEpoch,
-              'uploadId': uploadId,
-              'sha256': digest,
-            };
-          case 'installWatchAppFromPath':
-            final filePath = arguments?['filePath'];
-            if (filePath is! String ||
-                filePath.isEmpty ||
-                filePath.length > 4096 ||
-                _controlCharsPattern.hasMatch(filePath)) {
-              return {'status': 'REJECTED'};
-            }
-            request = {
-              'method': 'installWatchAppFromPath',
-              'pairId': currentPair,
-              'epoch': currentEpoch,
-              'filePath': filePath,
-            };
-          default:
-            request = {
-              'method': 'cancelWatchAppInstall',
-              'pairId': currentPair,
-              'epoch': currentEpoch,
-            };
-        }
-      case 'refreshWatchProfiles':
-      case 'installWatchProfile':
-      case 'removeWatchProfile':
-        final installerFeatures = _connection['features'];
-        if (_connection['connected'] != true ||
-            installerFeatures is! Map ||
-            installerFeatures['appInstaller'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentPair = _connection['pairId'];
-        final currentEpoch =
-            _connection['watchProfilesEpoch'] ??
-            _connection['faceCollectionEpoch'];
-        if (currentPair is! String ||
-            !_uuidPattern.hasMatch(currentPair) ||
-            currentEpoch is! String ||
-            !_uuidPattern.hasMatch(currentEpoch)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argPair = arguments?['pairId'];
-        if (argPair != null && argPair != currentPair) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argEpoch = arguments?['epoch'];
-        if (argEpoch != null && argEpoch != currentEpoch) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        if (method == 'refreshWatchProfiles') {
-          if ((preRefreshConnected ||
-                  (preRefreshPair is String && preRefreshPair.isNotEmpty) ||
-                  preRefreshWatchProfilesEpoch != null) &&
-              (preRefreshPair != currentPair ||
-                  preRefreshWatchProfilesEpoch != currentEpoch)) {
-            return {'status': 'UNAVAILABLE'};
-          }
-          request = {
-            'method': 'refreshWatchProfiles',
-            'pairId': currentPair,
-            'epoch': currentEpoch,
-          };
-        } else {
-          if (!preRefreshConnected ||
-              preRefreshPair != currentPair ||
-              preRefreshWatchProfilesEpoch != currentEpoch) {
-            return {'status': 'UNAVAILABLE'};
-          }
-          if (method == 'installWatchProfile') {
-            final profileBytes = arguments?['profileBytes'];
-            final digest = arguments?['sha256'];
-            if (profileBytes is! Uint8List ||
-                profileBytes.isEmpty ||
-                profileBytes.length > 128 * 1024 ||
-                digest is! String ||
-                !_sha256Pattern.hasMatch(digest)) {
-              return {'status': 'REJECTED'};
-            }
-            request = {
-              'method': 'installWatchProfile',
-              'pairId': currentPair,
-              'epoch': currentEpoch,
-              'profileBytes': base64Encode(profileBytes),
-              'sha256': digest,
-            };
-          } else {
-            final profileUuid = arguments?['profileUuid'];
-            if (profileUuid is! String ||
-                !WatchProfilesSnapshot.isValidProfileUuid(profileUuid)) {
-              return {'status': 'REJECTED'};
-            }
-            request = {
-              'method': 'removeWatchProfile',
-              'pairId': currentPair,
-              'epoch': currentEpoch,
-              'profileUuid': profileUuid,
-            };
-          }
-        }
-      case 'getWatchConnectivityState':
-        final wcFeatures = _connection['features'];
-        if (wcFeatures is! Map || wcFeatures['watchConnectivity'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final isConnected = _connection['connected'] == true;
-        final hasPair = _connection['hasPair'] == true;
-        final currentPair = _connection['pairId'];
-        if ((!isConnected && !hasPair) ||
-            currentPair is! String ||
-            currentPair.isEmpty) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final currentEpoch = isConnected
-            ? ((_connection['watchConnectivityEpoch'] ??
-                      _connection['faceCollectionEpoch'])
-                  as String?)
-            : null;
-        final seq = _lastWatchConnectivitySeq;
-        final cacheKey = seq != null
-            ? (currentPair, currentEpoch, seq, isConnected)
-            : null;
-        if (cacheKey != null &&
-            _watchConnectivityCacheKey == cacheKey &&
-            _cachedWatchConnectivityResponse != null) {
-          return _cachedWatchConnectivityResponse!;
-        }
-        try {
-          final result = _api.command({'method': 'getWatchConnectivityState'});
-          if (result['status'] == 'OK') {
-            final resLive = result['watchConnectivityLive'] == true;
-            final resSeq = result['watchConnectivitySeq'] is int
-                ? result['watchConnectivitySeq'] as int
-                : seq;
-            if (resSeq != null && resLive == isConnected) {
-              _watchConnectivityCacheKey = (
-                currentPair,
-                currentEpoch,
-                resSeq,
-                resLive,
-              );
-              _cachedWatchConnectivityResponse = result;
-            } else {
-              _clearWatchConnectivityCache();
-            }
-          }
-          return result;
-        } catch (error) {
-          _discoveredIds.clear();
-          _operationalIdsAvailable = false;
-          _lastOperationSeq = 0;
-          _resetAllCachesAndSeqs();
-          _publish({
-            'bridgeAvailable': false,
-            'identityKnown': false,
-            'discoveryAvailable': false,
-            'pairingAvailable': false,
-            'wifiAvailable': false,
-            'backendError': 'Rust core command failed',
-            'bridgeJournal': 'Rust core command failed: $error',
-          });
-          return {'status': 'UNAVAILABLE'};
-        }
-      case 'approveWatchConnectivityPlugin':
-      case 'revokeWatchConnectivityPlugin':
-      case 'rotateWatchConnectivityToken':
-        final wcFeatures = _connection['features'];
-        if (wcFeatures is! Map || wcFeatures['watchConnectivity'] != true) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final isConnected = _connection['connected'] == true;
-        final hasPair = _connection['hasPair'] == true;
-        final currentPair = _connection['pairId'];
-        if ((!isConnected && !hasPair) ||
-            currentPair is! String ||
-            !_uuidPattern.hasMatch(currentPair)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argPair = arguments?['pairId'];
-        if (argPair != null && argPair != currentPair) {
-          return {'status': 'REJECTED'};
-        }
-        if (method == 'approveWatchConnectivityPlugin') {
-          final bundleId = arguments?['watchAppBundleId'];
-          final rawName = arguments?['pluginName'] ?? arguments?['displayName'];
-          if (bundleId is! String ||
-              !WatchConnectivityState.isValidBundleId(bundleId) ||
-              rawName is! String ||
-              rawName.trim().isEmpty ||
-              rawName.trim().length > 80 ||
-              _controlCharsPattern.hasMatch(rawName)) {
-            return {'status': 'REJECTED'};
-          }
-          _clearWatchConnectivityCache();
-          request = {
-            'method': method,
-            'pairId': currentPair,
-            'pluginName': rawName.trim(),
-            'watchAppBundleId': bundleId,
-          };
-        } else {
-          final bindingId = arguments?['bindingId'];
-          if (bindingId is! String || !_uuidPattern.hasMatch(bindingId)) {
-            return {'status': 'REJECTED'};
-          }
-          _clearWatchConnectivityCache();
-          request = {
-            'method': method,
-            'pairId': currentPair,
-            'bindingId': bindingId,
-          };
-        }
       case 'refreshFaceCollection':
       case 'setActiveFace':
       case 'addNativeFace':
         final archive = arguments?['archive'];
         if (method == 'addNativeFace' &&
-            (archive is! Uint8List || archive.isEmpty || archive.length > 128 * 1024)) {
+            (archive is! Uint8List ||
+                archive.isEmpty ||
+                archive.length > 128 * 1024)) {
           return {'status': 'REJECTED'};
         }
         if (method == 'setActiveFace') {
@@ -2154,47 +1194,24 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
             return {'status': 'REJECTED'};
           }
         }
-        final faceFeatures = _connection['features'];
-        if (_connection['connected'] != true ||
-            faceFeatures is! Map ||
-            faceFeatures['faceSelection'] != true) {
+        final session = _resolveConnectedDomainSession(
+          arguments,
+          featureKey: 'faceSelection',
+          epochKey: 'faceCollectionEpoch',
+          preRefresh: preRefresh,
+          preRefreshEpoch: preRefresh.faceEpoch,
+          checkPreRefresh: true,
+          allowFreshConnect: method == 'refreshFaceCollection',
+        );
+        if (session == null) {
           return {'status': 'UNAVAILABLE'};
-        }
-        final currentPair = _connection['pairId'];
-        final currentEpoch = _connection['faceCollectionEpoch'];
-        if (currentPair is! String ||
-            !_uuidPattern.hasMatch(currentPair) ||
-            currentEpoch is! String ||
-            !_uuidPattern.hasMatch(currentEpoch)) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argPair = arguments?['pairId'];
-        if (argPair != null && argPair != currentPair) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        final argEpoch = arguments?['epoch'];
-        if (argEpoch != null && argEpoch != currentEpoch) {
-          return {'status': 'UNAVAILABLE'};
-        }
-        if (method == 'refreshFaceCollection') {
-          if ((preRefreshConnected ||
-                  (preRefreshPair is String && preRefreshPair.isNotEmpty) ||
-                  preRefreshEpoch != null) &&
-              (preRefreshPair != currentPair || preRefreshEpoch != currentEpoch)) {
-            return {'status': 'UNAVAILABLE'};
-          }
-        } else {
-          if (!preRefreshConnected ||
-              preRefreshPair != currentPair ||
-              preRefreshEpoch != currentEpoch) {
-            return {'status': 'UNAVAILABLE'};
-          }
         }
         request = {
           'method': method,
-          'pairId': currentPair,
-          'epoch': currentEpoch,
-          if (method == 'addNativeFace') 'archive': base64Encode(archive as Uint8List),
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          if (method == 'addNativeFace')
+            'archive': base64Encode(archive as Uint8List),
           if (method == 'setActiveFace') 'faceId': arguments!['faceId'],
         };
       case 'sendNotification':
@@ -2247,26 +1264,14 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         return {'status': 'UNSUPPORTED_OPERATION'};
       default:
         return {'status': 'UNSUPPORTED_OPERATION'};
+      }
     }
     try {
       final result = _api.command(request);
       scheduleMicrotask(refresh);
       return result;
     } catch (error) {
-      _discoveredIds.clear();
-      _operationalIdsAvailable = false;
-      _lastOperationSeq = 0;
-      _resetAllCachesAndSeqs();
-      _publish({
-        'bridgeAvailable': false,
-        'identityKnown': false,
-        'discoveryAvailable': false,
-        'pairingAvailable': false,
-        'wifiAvailable': false,
-        'backendError': 'Rust core command failed',
-        'bridgeJournal': 'Rust core command failed: $error',
-      });
-      return {'status': 'UNAVAILABLE'};
+      return _handleCoreCommandFailure(error);
     }
   }
 

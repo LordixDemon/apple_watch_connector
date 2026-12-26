@@ -38,6 +38,7 @@ final class ModernIdsSessionRunner {
     AppConduitInstallSession appConduitInstall;
     long appConduitInstallRevision;
     AppConduitProfileSession appConduitProfiles;
+    volatile String observedAppSyncTopic;
     volatile String observedWatchUdid;
     WatchStorageSession watchStorageSession;
     WatchConnectivitySession watchConnectivity;
@@ -143,6 +144,7 @@ final class ModernIdsSessionRunner {
         }
         appConduitInstallRevision = 0L;
         appConduitProfiles = null;
+        observedAppSyncTopic = null;
         observedWatchUdid = null;
         watchStorageSession = null;
         if (watchConnectivity != null) {
@@ -270,6 +272,7 @@ final class ModernIdsSessionRunner {
         }
         appConduitInstallRevision = 0L;
         appConduitProfiles = null;
+        observedAppSyncTopic = null;
         observedWatchUdid = null;
         watchStorageSession = null;
         if (watchConnectivity != null) {
@@ -944,9 +947,7 @@ final class ModernIdsSessionRunner {
             pollInitialWifiSync(remoteCid);
             session.postCommit.pumpStoredTwoWayPreferences(remoteCid);
             drainOutboundAppMessages(remoteCid);
-            appServices.drainWatchConnectivityCommands(remoteCid);
-            appServices.pollAppConduitInstall(remoteCid);
-            appServices.pollWatchConnectivity(remoteCid);
+            pollWatchAppSuite(remoteCid);
             if (activeIdsBridge != null) {
                 flushPendingIdsFrames(remoteCid);
                 List<byte[]> linkDirectorFrames = activeIdsBridge.pollLinkDirectorAnnouncements(
@@ -1232,10 +1233,15 @@ final class ModernIdsSessionRunner {
         maybeStartPairedClassDSetup(remoteCid);
         flushPendingIdsFrames(remoteCid);
         drainOutboundAppMessages(remoteCid);
+        pollWatchAppSuite(remoteCid);
+        drainStaleFlowSeeds(remoteCid);
+    }
+
+    private void pollWatchAppSuite(int remoteCid) {
         appServices.drainWatchConnectivityCommands(remoteCid);
+        appServices.pollAppConduitCatalog();
         appServices.pollAppConduitInstall(remoteCid);
         appServices.pollWatchConnectivity(remoteCid);
-        drainStaleFlowSeeds(remoteCid);
     }
 
     /**
@@ -1592,6 +1598,51 @@ final class ModernIdsSessionRunner {
     void pollInitialWifiSync(int remoteCid) { appServices.pollInitialWifiSync(remoteCid); }
     void drainOutboundAppMessages(int remoteCid) { appServices.drainOutboundAppMessages(remoteCid); }
     void publishSoftwareUpdate() { appServices.publishSoftwareUpdate(); }
+    String observedPeerProductVersion() {
+        NormalLinkIdsSessionBridge bridge = activeIdsBridge;
+        if (bridge == null) {
+            return null;
+        }
+        try {
+            return bridge.observedPeerProductVersion();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private CompanionProtocolProfile safeCompanionProfile() {
+        try {
+            return session.companionProfile();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    String resolveAppSyncTopic() {
+        String observed = observedAppSyncTopic;
+        if (observed != null) {
+            return observed;
+        }
+        return AppSyncConduitCodec.usesLegacyService(
+                observedPeerProductVersion(), safeCompanionProfile())
+                ? AppSyncConduitCodec.LEGACY_TOPIC
+                : AppSyncConduitCodec.TOPIC;
+    }
+
+    String resolveAppConduitSocketService() {
+        return AppSyncConduitCodec.LEGACY_TOPIC.equals(resolveAppSyncTopic())
+                ? IdsEncryptedChannelPolicy.APPCONDUIT_LEGACY_SERVICE
+                : IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE;
+    }
+
+    boolean peerSupportsAppRemovability() {
+        if (AppSyncConduitCodec.LEGACY_TOPIC.equals(observedAppSyncTopic)) {
+            return false;
+        }
+        return AppSyncConduitCodec.supportsRemovability(
+                observedPeerProductVersion(), safeCompanionProfile());
+    }
+
     AppConduitCatalogSession ensureAppConduitCatalog(UUID pair, UUID epoch) {
         if (pair == null || epoch == null) {
             throw new IllegalArgumentException("Missing AppConduit catalog context");
@@ -1601,6 +1652,7 @@ final class ModernIdsSessionRunner {
                 || !epoch.equals(appConduitCatalog.epoch())) {
             appConduitCatalog = new AppConduitCatalogSession(pair, epoch);
         }
+        appConduitCatalog.setRemovabilitySupported(peerSupportsAppRemovability());
         return appConduitCatalog;
     }
     AppConduitProfileSession ensureAppConduitProfiles(UUID pair, UUID epoch) {

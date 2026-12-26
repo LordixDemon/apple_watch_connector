@@ -21,6 +21,9 @@ import java.util.UUID;
  */
 final class AppSyncConduitCodec {
     static final String TOPIC = IdsApplicationRoute.APP_SYNC_CONDUIT_SERVICE;
+    static final String LEGACY_TOPIC = IdsApplicationRoute.APP_SYNC_CONDUIT_LEGACY_SERVICE;
+    private static final int MAX_VERSION_SEGMENTS = 8;
+    private static final int MAX_VERSION_SEGMENT_VALUE = 999_999;
     static final long APPLE_EPOCH_OFFSET_SECONDS = 978_307_200L;
     static final long DEFAULT_EXPIRY_TTL_SECONDS = 3600L;
     static final long DEFAULT_RPC_TTL_SECONDS = 120L;
@@ -273,6 +276,126 @@ final class AppSyncConduitCodec {
     }
 
     private AppSyncConduitCodec() {
+    }
+
+    static boolean isTopic(String topic) {
+        return IdsApplicationRoute.isAppSyncConduitTopic(topic);
+    }
+
+    /**
+     * Compares two dot-separated non-negative numeric OS version strings (e.g. {@code "7.6.2"},
+     * {@code "8.0"}, {@code "10.3"}, {@code "26.2"}). Ignores an optional trailing non-digit
+     * build/prerelease suffix after a valid leading numeric version and returns {@code null}
+     * if either input is null, blank, or malformed.
+     */
+    static Integer compareNumericVersion(String left, String right) {
+        int[] leftParts = parseNumericVersion(left);
+        int[] rightParts = parseNumericVersion(right);
+        if (leftParts == null || rightParts == null) {
+            return null;
+        }
+        int maxLen = Math.max(leftParts.length, rightParts.length);
+        for (int i = 0; i < maxLen; i++) {
+            int lv = i < leftParts.length ? leftParts[i] : 0;
+            int rv = i < rightParts.length ? rightParts[i] : 0;
+            int cmp = Integer.compare(lv, rv);
+            if (cmp != 0) {
+                return cmp;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * True when the peer uses legacy V1 {@code com.apple.private.alloy.appsyncconduit} (Class D)
+     * and {@code com.apple.private.alloy.appconduit} ({@code watchOS < 8.0} or
+     * {@link CompanionProtocolProfile#IOS_LEGACY_S3_PRE_8}).
+     */
+    static boolean usesLegacyService(String peerProductVersion, CompanionProtocolProfile profile) {
+        Integer cmp = compareNumericVersion(peerProductVersion, "8.0");
+        if (cmp != null) {
+            return cmp < 0;
+        }
+        return profile == CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8;
+    }
+
+    /**
+     * True when the peer supports {@code IXAppRemovability} RPCs ({@code T=34/35}, {@code T=33},
+     * {@code RU/RS} on {@code T=1}): {@code watchOS >= 10.3}. Fails closed ({@code false}) on
+     * {@link CompanionProtocolProfile#IOS_LEGACY_S3_PRE_8} and
+     * {@link CompanionProtocolProfile#IOS_LEGACY_S3} until a version {@code >= 10.3} is observed.
+     */
+    static boolean supportsRemovability(String peerProductVersion, CompanionProtocolProfile profile) {
+        Integer cmp = compareNumericVersion(peerProductVersion, "10.3");
+        if (cmp != null) {
+            return cmp >= 0;
+        }
+        if (profile == CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8
+                || profile == CompanionProtocolProfile.IOS_LEGACY_S3) {
+            return false;
+        }
+        return true;
+    }
+
+    private static int[] parseNumericVersion(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        int len = raw.length();
+        for (int k = 0; k < len; k++) {
+            if (Character.isISOControl(raw.charAt(k))) {
+                return null;
+            }
+        }
+        int i = 0;
+        while (i < len && (raw.charAt(i) == ' ' || raw.charAt(i) == '\t')) {
+            i++;
+        }
+        if (i >= len) {
+            return null;
+        }
+        int[] segments = new int[MAX_VERSION_SEGMENTS];
+        int count = 0;
+        while (true) {
+            if (count >= MAX_VERSION_SEGMENTS || i >= len) {
+                return null;
+            }
+            char first = raw.charAt(i);
+            if (first < '0' || first > '9') {
+                return null;
+            }
+            int value = 0;
+            while (i < len) {
+                char c = raw.charAt(i);
+                if (c < '0' || c > '9') {
+                    break;
+                }
+                value = value * 10 + (c - '0');
+                if (value > MAX_VERSION_SEGMENT_VALUE) {
+                    return null;
+                }
+                i++;
+            }
+            segments[count++] = value;
+            if (i < len && raw.charAt(i) == '.') {
+                i++;
+                continue;
+            }
+            break;
+        }
+        if (i < len) {
+            char next = raw.charAt(i);
+            boolean validSuffixLead = next == ' ' || next == '\t' || next == '-' || next == '_'
+                    || next == '(' || next == '+'
+                    || (next >= 'A' && next <= 'Z')
+                    || (next >= 'a' && next <= 'z');
+            if (!validSuffixLead) {
+                return null;
+            }
+        }
+        int[] result = new int[count];
+        System.arraycopy(segments, 0, result, 0, count);
+        return result;
     }
 
     static boolean validProfileUuid(String uuid) {

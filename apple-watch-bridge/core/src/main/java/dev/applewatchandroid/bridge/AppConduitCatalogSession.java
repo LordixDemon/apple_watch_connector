@@ -21,6 +21,7 @@ import java.util.UUID;
 final class AppConduitCatalogSession {
     private static final int MAX_PENDING_RPCS = 64;
     private static final long PENDING_RPC_TTL_MS = 180_000L;
+    static final long REMOVABILITY_RPC_TTL_MS = 120_000L;
     private static final long AUXILIARY_FETCH_COOLDOWN_MS = 5_000L;
 
     enum RpcKind {
@@ -198,6 +199,8 @@ final class AppConduitCatalogSession {
     private long observedAt;
     private boolean reunionComplete;
     private boolean appInfoComplete;
+    private boolean removabilitySupported = true;
+    private boolean removabilityTimedOut;
     private boolean removabilityObserved;
     private boolean fullRemovabilityFetched;
     private boolean availableSystemAppsObserved;
@@ -243,6 +246,37 @@ final class AppConduitCatalogSession {
         return watchDbSeq;
     }
 
+    boolean isRemovabilitySupported() {
+        return removabilitySupported;
+    }
+
+    boolean isRemovabilityTimedOut() {
+        return removabilityTimedOut;
+    }
+
+    void setRemovabilitySupported(boolean supported) {
+        if (!supported) {
+            if (removabilityObserved) {
+                return;
+            }
+            removabilitySupported = false;
+            removabilityUuid = null;
+            removabilitySeq = null;
+            lastRemovabilityEmitMs = Long.MIN_VALUE;
+            pendingRpcs.values().removeIf(rpc -> rpc.kind == RpcKind.FETCH_REMOVABILITY);
+            return;
+        }
+        if (!removabilitySupported) {
+            removabilityTimedOut = false;
+            lastRemovabilityEmitMs = Long.MIN_VALUE;
+        }
+        removabilitySupported = true;
+    }
+
+    boolean poll(long nowMs) {
+        return pruneExpired(nowMs);
+    }
+
     RefreshPlan beginRefresh(String phoneDbUuid, long phoneDbSeq, UUID requestId, long nowMs) {
         pruneExpired(nowMs);
         List<OutboundFrame> frames = new ArrayList<>(3);
@@ -257,7 +291,10 @@ final class AppConduitCatalogSession {
             } else {
                 fallbackBundleIdListSent = false;
                 byte[] t1 = AppSyncConduitCodec.encodeReunionSync(
-                        phoneDbUuid, phoneDbSeq, removabilityUuid, removabilitySeq);
+                        phoneDbUuid,
+                        phoneDbSeq,
+                        removabilitySupported ? removabilityUuid : null,
+                        removabilitySupported ? removabilitySeq : null);
                 try {
                     frames.add(new OutboundFrame(
                             false,
@@ -276,7 +313,9 @@ final class AppConduitCatalogSession {
                     && (existingReunion == null || !availableSystemAppsObserved)) {
                 enqueueFetchAvailableSystemApps(frames, nowMs);
             }
-            if (findInFlight(RpcKind.FETCH_REMOVABILITY) == null
+            if (removabilitySupported
+                    && !removabilityTimedOut
+                    && findInFlight(RpcKind.FETCH_REMOVABILITY) == null
                     && (existingReunion == null || !fullRemovabilityFetched)) {
                 enqueueFetchRemovability(frames, nowMs);
             }
@@ -301,7 +340,10 @@ final class AppConduitCatalogSession {
             if (!availableSystemAppsObserved && findInFlight(RpcKind.FETCH_AVAILABLE_SYSTEM_APPS) == null) {
                 enqueueFetchAvailableSystemApps(followUps, nowMs);
             }
-            if (!fullRemovabilityFetched && findInFlight(RpcKind.FETCH_REMOVABILITY) == null) {
+            if (removabilitySupported
+                    && !removabilityTimedOut
+                    && !fullRemovabilityFetched
+                    && findInFlight(RpcKind.FETCH_REMOVABILITY) == null) {
                 enqueueFetchRemovability(followUps, nowMs);
             }
             return Collections.unmodifiableList(followUps);
@@ -444,20 +486,29 @@ final class AppConduitCatalogSession {
         boolean changed = false;
 
         try {
+            int type = msg.type();
+            if (type == AppSyncConduitCodec.TYPE_FETCH_REMOVABILITY_RESPONSE
+                    || (type == AppSyncConduitCodec.TYPE_REMOVABILITY_UPDATE
+                            && msg.singleBundleId() != null
+                            && msg.singleRemovability() != null)) {
+                removabilitySupported = true;
+                removabilityTimedOut = false;
+            }
             if (msg.databaseUuid() != null) {
                 watchDbUuid = msg.databaseUuid();
             }
             if (msg.databaseSequence() != null) {
                 watchDbSeq = msg.databaseSequence();
             }
-            if (msg.removabilityUuid() != null) {
-                removabilityUuid = msg.removabilityUuid();
-            }
-            if (msg.removabilitySequence() != null) {
-                removabilitySeq = msg.removabilitySequence();
+            if (removabilitySupported) {
+                if (msg.removabilityUuid() != null) {
+                    removabilityUuid = msg.removabilityUuid();
+                }
+                if (msg.removabilitySequence() != null) {
+                    removabilitySeq = msg.removabilitySequence();
+                }
             }
 
-            int type = msg.type();
             if (type == AppSyncConduitCodec.TYPE_REUNION_SYNC_RESPONSE) {
                 changed = handleReunionSyncResponse(msg, matched, followUps, completed, nowMs);
             } else if (type == AppSyncConduitCodec.TYPE_FETCH_BUNDLE_IDS_RESPONSE) {
@@ -498,6 +549,25 @@ final class AppConduitCatalogSession {
     }
 
     WatchAppCatalogCodec.Snapshot snapshot() {
+        List<WatchAppCatalogCodec.AppEntry> installed = buildInstalledEntries();
+        List<WatchAppCatalogCodec.AvailableSystemApp> available = buildAvailableSystemEntries();
+
+        return new WatchAppCatalogCodec.Snapshot(
+                WatchAppCatalogCodec.VERSION,
+                pairId,
+                epoch,
+                revision,
+                observedAt,
+                reunionComplete,
+                appInfoComplete,
+                removabilityObserved,
+                availableSystemAppsObserved,
+                installed,
+                available,
+                lastError);
+    }
+
+    private List<WatchAppCatalogCodec.AppEntry> buildInstalledEntries() {
         List<WatchAppCatalogCodec.AppEntry> installed = new ArrayList<>(
                 Math.min(installedApps.size() + placeholders.size(), WatchAppCatalogCodec.MAX_INSTALLED));
 
@@ -589,7 +659,10 @@ final class AppConduitCatalogSession {
                     false,
                     false));
         }
+        return installed;
+    }
 
+    private List<WatchAppCatalogCodec.AvailableSystemApp> buildAvailableSystemEntries() {
         List<WatchAppCatalogCodec.AvailableSystemApp> available = new ArrayList<>(
                 Math.min(availableSystemApps.size(), WatchAppCatalogCodec.MAX_AVAILABLE_SYSTEM));
         for (Map.Entry<String, AppSyncConduitCodec.AppInfoRecord> entry : availableSystemApps.entrySet()) {
@@ -615,20 +688,7 @@ final class AppConduitCatalogSession {
                     info.appMode(),
                     canReinstall));
         }
-
-        return new WatchAppCatalogCodec.Snapshot(
-                WatchAppCatalogCodec.VERSION,
-                pairId,
-                epoch,
-                revision,
-                observedAt,
-                reunionComplete,
-                appInfoComplete,
-                removabilityObserved,
-                availableSystemAppsObserved,
-                installed,
-                available,
-                lastError);
+        return available;
     }
 
     private boolean handleReunionSyncResponse(
@@ -712,7 +772,9 @@ final class AppConduitCatalogSession {
                 && !recentlyEmitted(lastSystemAppsEmitMs, nowMs)) {
             enqueueFetchAvailableSystemApps(followUps, nowMs);
         }
-        if (!fullRemovabilityFetched
+        if (removabilitySupported
+                && !removabilityTimedOut
+                && !fullRemovabilityFetched
                 && findInFlight(RpcKind.FETCH_REMOVABILITY) == null
                 && !recentlyEmitted(lastRemovabilityEmitMs, nowMs)) {
             enqueueFetchRemovability(followUps, nowMs);
@@ -913,7 +975,10 @@ final class AppConduitCatalogSession {
                 appInfoComplete = false;
             }
         }
-        if (needsRemovability && findInFlight(RpcKind.FETCH_REMOVABILITY) == null) {
+        if (removabilitySupported
+                && !removabilityTimedOut
+                && needsRemovability
+                && findInFlight(RpcKind.FETCH_REMOVABILITY) == null) {
             enqueueFetchRemovability(followUps, nowMs);
         }
         return changed;
@@ -1169,13 +1234,22 @@ final class AppConduitCatalogSession {
         return false;
     }
 
-    private void pruneExpired(long nowMs) {
+    private boolean pruneExpired(long nowMs) {
+        boolean removabilityPruned = false;
         Iterator<PendingRpc> iterator = pendingRpcs.values().iterator();
         while (iterator.hasNext()) {
             PendingRpc rpc = iterator.next();
-            if (nowMs - rpc.sentAtMs >= PENDING_RPC_TTL_MS) {
+            long ttlMs = rpc.kind == RpcKind.FETCH_REMOVABILITY
+                    ? REMOVABILITY_RPC_TTL_MS
+                    : PENDING_RPC_TTL_MS;
+            if (nowMs - rpc.sentAtMs >= ttlMs) {
                 if (rpc.kind == RpcKind.FETCH_APP_INFO) {
                     clearAppInfoInFlight();
+                } else if (rpc.kind == RpcKind.FETCH_REMOVABILITY) {
+                    removabilityPruned = true;
+                    if (!removabilityObserved) {
+                        removabilityTimedOut = true;
+                    }
                 }
                 iterator.remove();
             }
@@ -1188,6 +1262,7 @@ final class AppConduitCatalogSession {
             clearAppInfoInFlight();
             requeueAppInfoBatchAtFront(orphaned);
         }
+        return removabilityPruned;
     }
 
     private void evictIfFull() {

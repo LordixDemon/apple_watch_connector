@@ -8,12 +8,12 @@ import '../../models/watch_connection_state.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/watch_face_files.dart';
-import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import 'watch_app_ui_helpers.dart';
 
 typedef _ProfilesSlice = ({
   WatchProfilesSnapshot? snapshot,
@@ -423,44 +423,44 @@ class _ProvisioningProfilesScreenState
         _ => action,
       };
 
-  Widget _buildBanner({
-    required IconData icon,
-    required Color tint,
-    required String text,
-    Widget? leading,
+  List<Widget> _buildStatusBanners(
+    AppLocalizations s, {
+    required bool connected,
+    required WatchProfilesSnapshot? snapshot,
   }) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-        CompanionSpacing.pageInset,
-        8,
-        CompanionSpacing.pageInset,
-        8,
-      ),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: IosColors.secondaryGroupedBackground,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: IosColors.cardSpecularBorder, width: 0.5),
+    return [
+      if (_statusMessage != null)
+        WatchStatusBanner(
+          icon: _statusIsError
+              ? CupertinoIcons.exclamationmark_triangle_fill
+              : CupertinoIcons.checkmark_circle_fill,
+          tint: _statusIsError ? IosColors.systemRed : IosColors.systemGreen,
+          text: _statusMessage!,
+          leading: _hasVisiblePending
+              ? const CupertinoActivityIndicator(radius: 8)
+              : null,
         ),
-        child: Row(
-          children: [
-            leading ?? Icon(icon, size: 18, color: tint),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                text,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 13.5,
-                  height: 1.35,
-                ),
-              ),
-            ),
-          ],
+      if (!connected && snapshot != null)
+        WatchStatusBanner(
+          icon: CupertinoIcons.wifi_slash,
+          tint: IosColors.systemOrange,
+          text: s.watchProfilesOfflineBanner,
         ),
-      ),
-    );
+      if (snapshot?.lastError != null && _statusMessage == null)
+        WatchStatusBanner(
+          icon: CupertinoIcons.exclamationmark_triangle_fill,
+          tint: IosColors.systemRed,
+          text: s.watchProfilesErrorDetail(
+            _localizedErrorAction(s, snapshot!.lastError!.action),
+            snapshot.lastError!.misErrorCode != null
+                ? s.watchProfilesErrorCodeWithMis(
+                    snapshot.lastError!.code,
+                    '${snapshot.lastError!.misErrorCode}',
+                  )
+                : snapshot.lastError!.code,
+          ),
+        ),
+    ];
   }
 
   @override
@@ -513,39 +513,7 @@ class _ProvisioningProfilesScreenState
           bottom: bottomClearance,
         ),
         children: [
-          if (_statusMessage != null)
-            _buildBanner(
-              icon: _statusIsError
-                  ? CupertinoIcons.exclamationmark_triangle_fill
-                  : CupertinoIcons.checkmark_circle_fill,
-              tint: _statusIsError
-                  ? IosColors.systemRed
-                  : IosColors.systemGreen,
-              text: _statusMessage!,
-              leading: _hasVisiblePending
-                  ? const CupertinoActivityIndicator(radius: 8)
-                  : null,
-            ),
-          if (!connected && snapshot != null)
-            _buildBanner(
-              icon: CupertinoIcons.wifi_slash,
-              tint: IosColors.systemOrange,
-              text: s.watchProfilesOfflineBanner,
-            ),
-          if (snapshot?.lastError != null && _statusMessage == null)
-            _buildBanner(
-              icon: CupertinoIcons.exclamationmark_triangle_fill,
-              tint: IosColors.systemRed,
-              text: s.watchProfilesErrorDetail(
-                _localizedErrorAction(s, snapshot!.lastError!.action),
-                snapshot.lastError!.misErrorCode != null
-                    ? s.watchProfilesErrorCodeWithMis(
-                        snapshot.lastError!.code,
-                        '${snapshot.lastError!.misErrorCode}',
-                      )
-                    : snapshot.lastError!.code,
-              ),
-            ),
+          ..._buildStatusBanners(s, connected: connected, snapshot: snapshot),
           IosListSection(
             footer: s.watchProfilesInstallFooter,
             children: [

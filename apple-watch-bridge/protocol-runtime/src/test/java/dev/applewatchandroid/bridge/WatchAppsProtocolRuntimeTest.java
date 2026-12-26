@@ -266,7 +266,7 @@ public final class WatchAppsProtocolRuntimeTest {
             runner.activeIdsBridge = null;
             try {
                 assertThrows(NullPointerException.class, () -> runner.appServices.sendAppConduitFrames(
-                        catalog, List.of(fetchInfoFrame), null, 0x41, "FAIL TEST"));
+                        catalog, List.of(fetchInfoFrame), null, AppSyncConduitCodec.TOPIC, 0x41, "FAIL TEST"));
             } finally {
                 r2.destroy();
                 runner.activeIdsBridge = loop.phoneBridge;
@@ -294,7 +294,8 @@ public final class WatchAppsProtocolRuntimeTest {
                     List.of("com.example.rollback"));
             try {
                 assertThrows(IllegalArgumentException.class, () -> runner.appServices.sendAppConduitFrames(
-                        catalog, List.of(goodT34, emptyBadFetchInfo), null, 0x41, "PARTIAL FAIL TEST"));
+                        catalog, List.of(goodT34, emptyBadFetchInfo), null, AppSyncConduitCodec.TOPIC,
+                        0x41, "PARTIAL FAIL TEST"));
             } finally {
                 goodT34.destroy();
                 emptyBadFetchInfo.destroy();

@@ -122,34 +122,12 @@ final class IdsResourceTransferStore {
                 && startsWithBplist(payload, 1);
         boolean type01Header = compressedType01 || uncompressedType01;
         byte[] unwrapped = null;
-        byte[] metadataBplist = null;
-        byte[] existingMetaBplist = null;
-        Object decoded = null;
+        ParsedChunk parsed = null;
         try {
-            if (compressedType01) {
-                try (GZIPInputStream gzip = new GZIPInputStream(
-                        new ByteArrayInputStream(payload, 1, payload.length - 1));
-                     ByteArrayOutputStream plain = new ByteArrayOutputStream()) {
-                    byte[] buffer = new byte[8192];
-                    try {
-                        int count;
-                        while ((count = gzip.read(buffer)) > 0) {
-                            if (plain.size() + count > MAX_HEADER_BYTES) {
-                                throw new IllegalArgumentException("Resource header exceeds limit");
-                            }
-                            plain.write(buffer, 0, count);
-                        }
-                    } finally {
-                        Arrays.fill(buffer, (byte) 0);
-                    }
-                    unwrapped = plain.toByteArray();
-                    payload = unwrapped;
-                }
-            } else if (uncompressedType01) {
-                unwrapped = Arrays.copyOfRange(payload, 1, payload.length);
+            if (type01Header) {
+                unwrapped = unwrapType01Header(payload, compressedType01);
                 payload = unwrapped;
             }
-
             boolean initial = payload != null
                     && payload.length >= 8
                     && startsWithBplist(payload, 0);
@@ -159,85 +137,24 @@ final class IdsResourceTransferStore {
                 return null;
             }
 
-            long total;
-            String name;
-            boolean rawFirstChunk;
-            byte[] chunk = payload;
-
-            if (initial) {
-                decoded = AppleBinaryPropertyList.decode(payload);
-                if (type01Header
-                        && decoded instanceof Map<?, ?> old
-                        && !old.containsKey(PREFIX + "total-bytes")) {
-                    return null;
-                }
-                if (!(decoded instanceof Map<?, ?> values)
-                        || !(values.get(PREFIX + "total-bytes") instanceof Number size)
-                        || !(values.get(PREFIX + "url") instanceof String url)) {
-                    throw new IllegalArgumentException("Resource header is incomplete");
-                }
-                total = size.longValue();
-                rawFirstChunk = type01Header;
-                name = url.substring(url.lastIndexOf('/') + 1);
-                if (total < 0L
-                        || total > maxFileBytes
-                        || (total >>> 56) != 0L
-                        || size.doubleValue() != (double) total
-                        || !name.matches("[A-Za-z0-9._+\\-]{1,180}")
-                        || ".".equals(name)
-                        || name.contains("..")) {
-                    throw new IllegalArgumentException("Resource file size/name is invalid");
-                }
-                Object rawMeta = values.get(PREFIX + "metadata");
-                if (rawMeta != null) {
-                    if (!(rawMeta instanceof Map<?, ?>)) {
-                        throw new IllegalArgumentException("Resource metadata must be a dictionary");
-                    }
-                    metadataBplist = AppleBinaryPropertyList.encodeBounded(rawMeta, MAX_METADATA_BYTES);
-                }
-                Object rawData = values.get(PREFIX + "data");
-                if (rawFirstChunk) {
-                    if (rawData == null) {
-                        chunk = new byte[0];
-                    } else if (rawData instanceof byte[] dataBytes) {
-                        chunk = dataBytes;
-                    } else {
-                        throw new IllegalArgumentException("Resource header data is invalid");
-                    }
-                } else {
-                    if (!(rawData instanceof byte[] dataBytes)) {
-                        throw new IllegalArgumentException("Resource header is incomplete");
-                    }
-                    chunk = dataBytes;
-                }
-            } else {
-                MetaRecord storedMeta = readMetaFile(metadata);
-                total = storedMeta.total;
-                name = storedMeta.name;
-                rawFirstChunk = storedMeta.rawFirstChunk;
-                metadataBplist = storedMeta.metadataBplist;
-                if (total < 0L || total > maxFileBytes || (total >>> 56) != 0L
-                        || !name.matches("[A-Za-z0-9._+\\-]{1,180}")
-                        || ".".equals(name)
-                        || name.contains("..")) {
-                    throw new IllegalArgumentException("Stored resource size/name exceeds store limit");
-                }
-                if (chunk == null || chunk.length < 8 || chunk[0] != 0) {
-                    throw new IllegalArgumentException("Resource continuation chunk header is invalid");
-                }
+            parsed = initial
+                    ? parseInitialHeader(payload, type01Header, maxFileBytes)
+                    : loadContinuationHeader(metadata, payload, maxFileBytes);
+            if (parsed == null) {
+                return null;
             }
 
-            int prefixBytes = rawFirstChunk && initial ? 0 : 8;
-            if (chunk == null || chunk.length < prefixBytes) {
+            int prefixBytes = parsed.rawFirstChunk && initial ? 0 : 8;
+            if (parsed.chunk == null || parsed.chunk.length < prefixBytes) {
                 throw new IllegalArgumentException("Resource offset is missing");
             }
             Path partial = directory.resolve(safeUuid + ".partial");
-            Path complete = directory.resolve(safeUuid + "-" + name);
-            long offset = rawFirstChunk && initial
+            Path complete = directory.resolve(safeUuid + "-" + parsed.name);
+            long offset = parsed.rawFirstChunk && initial
                     ? 0L
-                    : ByteBuffer.wrap(chunk, 0, 8).getLong();
-            int length = chunk.length - prefixBytes;
-            if (offset < 0L || (offset >>> 56) != 0L || offset > total || length > total - offset) {
+                    : ByteBuffer.wrap(parsed.chunk, 0, 8).getLong();
+            int length = parsed.chunk.length - prefixBytes;
+            if (offset < 0L || (offset >>> 56) != 0L || offset > parsed.total || length > parsed.total - offset) {
                 throw new IllegalArgumentException("Resource chunk exceeds declared file");
             }
 
@@ -246,22 +163,7 @@ final class IdsResourceTransferStore {
             }
             DurableFileIo.createPrivateDirectories(directory);
             if (initial) {
-                if (Files.exists(metadata, LinkOption.NOFOLLOW_LINKS)) {
-                    MetaRecord existing = readMetaFile(metadata);
-                    existingMetaBplist = existing.metadataBplist;
-                    if (existing.total != total
-                            || !existing.name.equals(name)
-                            || existing.rawFirstChunk != rawFirstChunk
-                            || !Arrays.equals(existing.metadataBplist, metadataBplist)) {
-                        throw new IllegalArgumentException("Resource header changed during transfer");
-                    }
-                } else {
-                    if (offset != 0L) {
-                        throw new IllegalArgumentException("Initial resource offset is not zero");
-                    }
-                    DurableFileIo.createPrivateFile(metadata);
-                    writeMetaFile(metadata, total, name, rawFirstChunk, metadataBplist);
-                }
+                ensureMetadataFile(metadata, parsed, offset);
             }
 
             Path target = Files.exists(complete, LinkOption.NOFOLLOW_LINKS) ? complete : partial;
@@ -269,61 +171,213 @@ final class IdsResourceTransferStore {
                 DurableFileIo.createPrivateFile(target);
             }
 
-            int written = 0;
-            long received;
-            try (RandomAccessFile file = new RandomAccessFile(target.toFile(), "rw")) {
-                received = file.length();
-                if (offset > received) {
-                    throw new IllegalArgumentException(
-                            "Resource chunk leaves a gap: offset=" + offset
-                                    + " received=" + received
-                                    + " chunkBytes=" + length);
-                }
-                if (offset < received) {
-                    if (length > received - offset) {
-                        throw new IllegalArgumentException("Resource chunks overlap partially");
-                    }
-                    if (length > 0) {
-                        file.seek(offset);
-                        for (int i = prefixBytes; i < chunk.length; i++) {
-                            if (file.readUnsignedByte() != (chunk[i] & 0xff)) {
-                                throw new IllegalArgumentException("Repeated resource chunk changed");
-                            }
-                        }
-                    }
-                } else if (length > 0) {
-                    file.seek(offset);
-                    file.write(chunk, prefixBytes, length);
-                    file.getFD().sync();
-                    written = length;
-                    received += length;
-                }
-            }
-
-            if (received == total && !target.equals(complete)) {
+            ChunkWriteResult writeResult = writeOrVerifyChunk(target, parsed.chunk, prefixBytes, offset, length);
+            if (writeResult.received == parsed.total && !target.equals(complete)) {
                 DurableFileIo.atomicMove(partial, complete, true);
                 DurableFileIo.syncDirectory(directory);
             }
             // Retain .meta on completion so idempotent retries of the final chunk remain valid.
             return new AppendResult(
-                    written,
-                    received,
-                    total,
-                    received == total ? "native/" + complete.getFileName() : null,
-                    name,
-                    metadataBplist);
+                    writeResult.written,
+                    writeResult.received,
+                    parsed.total,
+                    writeResult.received == parsed.total ? "native/" + complete.getFileName() : null,
+                    parsed.name,
+                    parsed.metadataBplist);
         } finally {
-            IdsMessageProtectionIdentity.wipeValues(decoded);
+            if (parsed != null) {
+                IdsMessageProtectionIdentity.wipeValues(parsed.decoded);
+                if (parsed.metadataBplist != null) {
+                    Arrays.fill(parsed.metadataBplist, (byte) 0);
+                }
+            }
             if (unwrapped != null) {
                 Arrays.fill(unwrapped, (byte) 0);
             }
-            if (metadataBplist != null) {
-                Arrays.fill(metadataBplist, (byte) 0);
+        }
+    }
+
+    private static byte[] unwrapType01Header(byte[] payload, boolean compressed) throws IOException {
+        if (!compressed) {
+            return Arrays.copyOfRange(payload, 1, payload.length);
+        }
+        try (GZIPInputStream gzip = new GZIPInputStream(
+                new ByteArrayInputStream(payload, 1, payload.length - 1));
+             ByteArrayOutputStream plain = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            try {
+                int count;
+                while ((count = gzip.read(buffer)) > 0) {
+                    if (plain.size() + count > MAX_HEADER_BYTES) {
+                        throw new IllegalArgumentException("Resource header exceeds limit");
+                    }
+                    plain.write(buffer, 0, count);
+                }
+            } finally {
+                Arrays.fill(buffer, (byte) 0);
             }
-            if (existingMetaBplist != null) {
-                Arrays.fill(existingMetaBplist, (byte) 0);
+            return plain.toByteArray();
+        }
+    }
+
+    private static ParsedChunk parseInitialHeader(
+            byte[] payload,
+            boolean type01Header,
+            long maxFileBytes) throws IOException {
+        Object decoded = null;
+        byte[] metadataBplist = null;
+        boolean ownershipTransferred = false;
+        try {
+            decoded = AppleBinaryPropertyList.decode(payload);
+            if (type01Header
+                    && decoded instanceof Map<?, ?> old
+                    && !old.containsKey(PREFIX + "total-bytes")) {
+                return null;
+            }
+            if (!(decoded instanceof Map<?, ?> values)
+                    || !(values.get(PREFIX + "total-bytes") instanceof Number size)
+                    || !(values.get(PREFIX + "url") instanceof String url)) {
+                throw new IllegalArgumentException("Resource header is incomplete");
+            }
+            long total = size.longValue();
+            boolean rawFirstChunk = type01Header;
+            String name = url.substring(url.lastIndexOf('/') + 1);
+            if (total < 0L
+                    || total > maxFileBytes
+                    || (total >>> 56) != 0L
+                    || size.doubleValue() != (double) total
+                    || !name.matches("[A-Za-z0-9._+\\-]{1,180}")
+                    || ".".equals(name)
+                    || name.contains("..")) {
+                throw new IllegalArgumentException("Resource file size/name is invalid");
+            }
+            Object rawMeta = values.get(PREFIX + "metadata");
+            if (rawMeta != null) {
+                if (!(rawMeta instanceof Map<?, ?>)) {
+                    throw new IllegalArgumentException("Resource metadata must be a dictionary");
+                }
+                metadataBplist = AppleBinaryPropertyList.encodeBounded(rawMeta, MAX_METADATA_BYTES);
+            }
+            Object rawData = values.get(PREFIX + "data");
+            byte[] chunk;
+            if (rawFirstChunk) {
+                if (rawData == null) {
+                    chunk = new byte[0];
+                } else if (rawData instanceof byte[] dataBytes) {
+                    chunk = dataBytes;
+                } else {
+                    throw new IllegalArgumentException("Resource header data is invalid");
+                }
+            } else {
+                if (!(rawData instanceof byte[] dataBytes)) {
+                    throw new IllegalArgumentException("Resource header is incomplete");
+                }
+                chunk = dataBytes;
+            }
+            ParsedChunk parsed = new ParsedChunk(total, name, rawFirstChunk, chunk, metadataBplist, decoded);
+            ownershipTransferred = true;
+            return parsed;
+        } finally {
+            if (!ownershipTransferred) {
+                IdsMessageProtectionIdentity.wipeValues(decoded);
+                if (metadataBplist != null) {
+                    Arrays.fill(metadataBplist, (byte) 0);
+                }
             }
         }
+    }
+
+    private static ParsedChunk loadContinuationHeader(
+            Path metadata,
+            byte[] chunk,
+            long maxFileBytes) throws IOException {
+        MetaRecord storedMeta = readMetaFile(metadata);
+        boolean ownershipTransferred = false;
+        try {
+            long total = storedMeta.total;
+            String name = storedMeta.name;
+            if (total < 0L || total > maxFileBytes || (total >>> 56) != 0L
+                    || !name.matches("[A-Za-z0-9._+\\-]{1,180}")
+                    || ".".equals(name)
+                    || name.contains("..")) {
+                throw new IllegalArgumentException("Stored resource size/name exceeds store limit");
+            }
+            if (chunk == null || chunk.length < 8 || chunk[0] != 0) {
+                throw new IllegalArgumentException("Resource continuation chunk header is invalid");
+            }
+            ParsedChunk parsed = new ParsedChunk(
+                    total, name, storedMeta.rawFirstChunk, chunk, storedMeta.metadataBplist, null);
+            ownershipTransferred = true;
+            return parsed;
+        } finally {
+            if (!ownershipTransferred && storedMeta.metadataBplist != null) {
+                Arrays.fill(storedMeta.metadataBplist, (byte) 0);
+            }
+        }
+    }
+
+    private static void ensureMetadataFile(Path metadata, ParsedChunk parsed, long offset)
+            throws IOException {
+        if (Files.exists(metadata, LinkOption.NOFOLLOW_LINKS)) {
+            MetaRecord existing = readMetaFile(metadata);
+            try {
+                if (existing.total != parsed.total
+                        || !existing.name.equals(parsed.name)
+                        || existing.rawFirstChunk != parsed.rawFirstChunk
+                        || !Arrays.equals(existing.metadataBplist, parsed.metadataBplist)) {
+                    throw new IllegalArgumentException("Resource header changed during transfer");
+                }
+            } finally {
+                if (existing.metadataBplist != null) {
+                    Arrays.fill(existing.metadataBplist, (byte) 0);
+                }
+            }
+        } else {
+            if (offset != 0L) {
+                throw new IllegalArgumentException("Initial resource offset is not zero");
+            }
+            DurableFileIo.createPrivateFile(metadata);
+            writeMetaFile(metadata, parsed.total, parsed.name, parsed.rawFirstChunk, parsed.metadataBplist);
+        }
+    }
+
+    private static ChunkWriteResult writeOrVerifyChunk(
+            Path target,
+            byte[] chunk,
+            int prefixBytes,
+            long offset,
+            int length) throws IOException {
+        int written = 0;
+        long received;
+        try (RandomAccessFile file = new RandomAccessFile(target.toFile(), "rw")) {
+            received = file.length();
+            if (offset > received) {
+                throw new IllegalArgumentException(
+                        "Resource chunk leaves a gap: offset=" + offset
+                                + " received=" + received
+                                + " chunkBytes=" + length);
+            }
+            if (offset < received) {
+                if (length > received - offset) {
+                    throw new IllegalArgumentException("Resource chunks overlap partially");
+                }
+                if (length > 0) {
+                    file.seek(offset);
+                    for (int i = prefixBytes; i < chunk.length; i++) {
+                        if (file.readUnsignedByte() != (chunk[i] & 0xff)) {
+                            throw new IllegalArgumentException("Repeated resource chunk changed");
+                        }
+                    }
+                }
+            } else if (length > 0) {
+                file.seek(offset);
+                file.write(chunk, prefixBytes, length);
+                file.getFD().sync();
+                written = length;
+                received += length;
+            }
+        }
+        return new ChunkWriteResult(written, received);
     }
 
     /**
@@ -347,37 +401,11 @@ final class IdsResourceTransferStore {
     }
 
     static boolean deleteFileWindowsSafe(Path path) {
-        if (path == null) {
-            return false;
-        }
-        try {
-            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-                return false;
-            }
-            if (!Files.isSymbolicLink(path)) {
-                path.toFile().setWritable(true);
-            }
-            return Files.deleteIfExists(path);
-        } catch (IOException | SecurityException ignored) {
-            return false;
-        }
+        return DurableFileIo.deleteEntryWindowsSafe(path);
     }
 
     static void deleteTreeWindowsSafe(Path root) {
-        if (root == null || !Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            deleteFileWindowsSafe(root);
-            return;
-        }
-        java.io.File[] children = root.toFile().listFiles();
-        if (children != null) {
-            for (java.io.File child : children) {
-                deleteTreeWindowsSafe(child.toPath());
-            }
-        }
-        deleteFileWindowsSafe(root);
+        DurableFileIo.deleteTreeWindowsSafe(root);
     }
 
     private static boolean startsWithBplist(byte[] data, int offset) {
@@ -441,6 +469,40 @@ final class IdsResourceTransferStore {
                 metaBplist = null;
             }
             return new MetaRecord(total, name, rawFirstChunk, metaBplist);
+        }
+    }
+
+    private static final class ParsedChunk {
+        final long total;
+        final String name;
+        final boolean rawFirstChunk;
+        final byte[] chunk;
+        final byte[] metadataBplist;
+        final Object decoded;
+
+        ParsedChunk(
+                long total,
+                String name,
+                boolean rawFirstChunk,
+                byte[] chunk,
+                byte[] metadataBplist,
+                Object decoded) {
+            this.total = total;
+            this.name = name;
+            this.rawFirstChunk = rawFirstChunk;
+            this.chunk = chunk;
+            this.metadataBplist = metadataBplist;
+            this.decoded = decoded;
+        }
+    }
+
+    private static final class ChunkWriteResult {
+        final int written;
+        final long received;
+
+        ChunkWriteResult(int written, long received) {
+            this.written = written;
+            this.received = received;
         }
     }
 

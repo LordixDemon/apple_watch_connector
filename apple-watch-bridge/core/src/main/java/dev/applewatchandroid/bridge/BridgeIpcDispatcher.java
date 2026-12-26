@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 /**
  * Central event bus and dispatcher bridging Android OS services, UI layers,
@@ -361,6 +362,11 @@ public final class BridgeIpcDispatcher {
     void removeWatchConnectivityEventListener(OnWatchConnectivityEventListener listener) {
         watchConnectivityEventListeners.remove(listener);
     }
+    private static <T> void notifyAll(CopyOnWriteArrayList<T> listeners, Consumer<T> action) {
+        for (T listener : listeners) {
+            try { action.accept(listener); } catch (RuntimeException ignored) { }
+        }
+    }
     void observeWatchConnectivity(WatchConnectivityCodec.LiveState state) {
         if (!isConnected || state == null) return;
         var previous = watchConnectivity;
@@ -371,23 +377,17 @@ public final class BridgeIpcDispatcher {
             return;
         }
         watchConnectivity = state;
-        for (var listener : watchConnectivityListeners) {
-            try { listener.onWatchConnectivityChanged(); } catch (RuntimeException ignored) { }
-        }
+        notifyAll(watchConnectivityListeners, OnWatchConnectivityListener::onWatchConnectivityChanged);
     }
     void dispatchWatchConnectivityEvent(WatchConnectivityCodec.Event event) {
         if (!isConnected || event == null) return;
-        for (var listener : watchConnectivityEventListeners) {
-            try { listener.onWatchConnectivityEvent(event); } catch (RuntimeException ignored) { }
-        }
+        notifyAll(watchConnectivityEventListeners, listener -> listener.onWatchConnectivityEvent(event));
     }
     void clearWatchConnectivity() {
         boolean changed = watchConnectivity != null;
         watchConnectivity = null;
         if (changed) {
-            for (var listener : watchConnectivityListeners) {
-                try { listener.onWatchConnectivityChanged(); } catch (RuntimeException ignored) { }
-            }
+            notifyAll(watchConnectivityListeners, OnWatchConnectivityListener::onWatchConnectivityChanged);
         }
     }
     void observeWatchAppInstall(WatchAppInstallCodec.InstallSnapshot snapshot) {
@@ -401,17 +401,13 @@ public final class BridgeIpcDispatcher {
             return;
         }
         watchAppInstall = snapshot;
-        for (var listener : watchAppInstallListeners) {
-            try { listener.onWatchAppInstallChanged(); } catch (RuntimeException ignored) { }
-        }
+        notifyAll(watchAppInstallListeners, OnWatchAppInstallListener::onWatchAppInstallChanged);
     }
     void clearWatchAppInstall() {
         boolean changed = watchAppInstall != null;
         watchAppInstall = null;
         if (changed) {
-            for (var listener : watchAppInstallListeners) {
-                try { listener.onWatchAppInstallChanged(); } catch (RuntimeException ignored) { }
-            }
+            notifyAll(watchAppInstallListeners, OnWatchAppInstallListener::onWatchAppInstallChanged);
         }
     }
     void observeWatchProfiles(WatchAppInstallCodec.ProfilesSnapshot snapshot) {
@@ -424,17 +420,13 @@ public final class BridgeIpcDispatcher {
             return;
         }
         watchProfiles = snapshot;
-        for (var listener : watchProfilesListeners) {
-            try { listener.onWatchProfilesChanged(); } catch (RuntimeException ignored) { }
-        }
+        notifyAll(watchProfilesListeners, OnWatchProfilesListener::onWatchProfilesChanged);
     }
     void clearWatchProfiles() {
         boolean changed = watchProfiles != null;
         watchProfiles = null;
         if (changed) {
-            for (var listener : watchProfilesListeners) {
-                try { listener.onWatchProfilesChanged(); } catch (RuntimeException ignored) { }
-            }
+            notifyAll(watchProfilesListeners, OnWatchProfilesListener::onWatchProfilesChanged);
         }
     }
     void observeWatchApps(WatchAppCatalogCodec.Snapshot snapshot) {
@@ -447,17 +439,13 @@ public final class BridgeIpcDispatcher {
             return;
         }
         watchApps = snapshot;
-        for (var listener : watchAppsListeners) {
-            try { listener.onWatchAppsChanged(); } catch (RuntimeException ignored) { }
-        }
+        notifyAll(watchAppsListeners, OnWatchAppsListener::onWatchAppsChanged);
     }
     void clearWatchApps() {
         boolean changed = watchApps != null;
         watchApps = null;
         if (changed) {
-            for (var listener : watchAppsListeners) {
-                try { listener.onWatchAppsChanged(); } catch (RuntimeException ignored) { }
-            }
+            notifyAll(watchAppsListeners, OnWatchAppsListener::onWatchAppsChanged);
         }
     }
     void observeWatchStorage(WatchStorageCodec.Snapshot snapshot) {
@@ -470,17 +458,13 @@ public final class BridgeIpcDispatcher {
             return;
         }
         watchStorage = snapshot;
-        for (var listener : watchStorageListeners) {
-            try { listener.onWatchStorageChanged(); } catch (RuntimeException ignored) { }
-        }
+        notifyAll(watchStorageListeners, OnWatchStorageListener::onWatchStorageChanged);
     }
     void clearWatchStorage() {
         boolean changed = watchStorage != null;
         watchStorage = null;
         if (changed) {
-            for (var listener : watchStorageListeners) {
-                try { listener.onWatchStorageChanged(); } catch (RuntimeException ignored) { }
-            }
+            notifyAll(watchStorageListeners, OnWatchStorageListener::onWatchStorageChanged);
         }
     }
     void observeWatchAppPreferences(WatchAppPreferencesCodec.Snapshot snapshot) {
@@ -493,17 +477,13 @@ public final class BridgeIpcDispatcher {
             return;
         }
         watchAppPreferences = snapshot;
-        for (var listener : watchAppPreferencesListeners) {
-            try { listener.onWatchAppPreferencesChanged(); } catch (RuntimeException ignored) { }
-        }
+        notifyAll(watchAppPreferencesListeners, OnWatchAppPreferencesListener::onWatchAppPreferencesChanged);
     }
     void clearWatchAppPreferences() {
         boolean changed = watchAppPreferences != null;
         watchAppPreferences = null;
         if (changed) {
-            for (var listener : watchAppPreferencesListeners) {
-                try { listener.onWatchAppPreferencesChanged(); } catch (RuntimeException ignored) { }
-            }
+            notifyAll(watchAppPreferencesListeners, OnWatchAppPreferencesListener::onWatchAppPreferencesChanged);
         }
     }
     void observeWatchDeviceProperties(WatchHardwareProperties.Properties next) {

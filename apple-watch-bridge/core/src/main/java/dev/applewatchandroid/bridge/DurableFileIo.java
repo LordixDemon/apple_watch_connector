@@ -1,6 +1,9 @@
 package dev.applewatchandroid.bridge;
 
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.AccessDeniedException;
@@ -14,10 +17,15 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Cross-platform durable file-system helpers for Android, Linux, macOS, and Windows.
@@ -32,6 +40,10 @@ import java.util.Set;
 final class DurableFileIo {
     private static final int WINDOWS_MOVE_MAX_ATTEMPTS = 4;
     private static final long WINDOWS_MOVE_RETRY_BASE_MS = 25L;
+    private static final int HASH_BUFFER_BYTES = 64 * 1024;
+    private static final char[] LOWER_HEX = "0123456789abcdef".toCharArray();
+    private static final Pattern SAFE_FILE_NAME_PATTERN =
+            Pattern.compile("^[A-Za-z0-9._+\\-]{1,180}$");
 
     private DurableFileIo() {
     }
@@ -204,5 +216,214 @@ final class DurableFileIo {
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         }
         return Files.newByteChannel(file, options);
+    }
+
+    /**
+     * Deletes a regular file OR symlink entry itself safely on POSIX and Windows.
+     * Checks {@code !Files.isSymbolicLink(path)} before clearing owner read-only state
+     * so symlink targets and group/world permissions are never modified.
+     */
+    static boolean deleteEntryWindowsSafe(Path path) {
+        if (path == null) {
+            return false;
+        }
+        try {
+            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            if (!Files.isSymbolicLink(path)) {
+                path.toFile().setWritable(true);
+            }
+            return Files.deleteIfExists(path);
+        } catch (IOException | SecurityException ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Deletes a regular file safely on POSIX and Windows without ever deleting symlinks or
+     * non-regular entries. Uses owner-only {@code setWritable(true)}.
+     */
+    static void deleteRegularFileWindowsSafe(Path path) {
+        if (path == null) {
+            return;
+        }
+        try {
+            if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            path.toFile().setWritable(true);
+            Files.deleteIfExists(path);
+        } catch (IOException | SecurityException ignored) {
+        }
+    }
+
+    /**
+     * Recursively deletes a directory tree post-order without following symbolic links.
+     */
+    static void deleteTreeWindowsSafe(Path root) {
+        if (root == null || !Files.exists(root, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            deleteEntryWindowsSafe(root);
+            return;
+        }
+        File[] children = root.toFile().listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteTreeWindowsSafe(child.toPath());
+            }
+        }
+        deleteEntryWindowsSafe(root);
+    }
+
+    static boolean isSafeFileName(String name) {
+        return name != null
+                && !name.isEmpty()
+                && name.length() <= 180
+                && !".".equals(name)
+                && !name.contains("..")
+                && name.indexOf('/') < 0
+                && name.indexOf('\\') < 0
+                && !BridgeCodecSupport.hasControlChar(name)
+                && SAFE_FILE_NAME_PATTERN.matcher(name).matches();
+    }
+
+    static Path resolveSafeStagedFile(
+            Path stagingDir,
+            String fileName,
+            long minBytes,
+            long maxBytes,
+            String label) throws IOException {
+        if (stagingDir == null || !isSafeFileName(fileName)) {
+            throw new IllegalArgumentException("Invalid " + label + " filename");
+        }
+        if (Files.isSymbolicLink(stagingDir) || !Files.isDirectory(stagingDir, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException(label + " staging directory is absent or invalid");
+        }
+        Path candidate = stagingDir.resolve(fileName);
+        if (Files.isSymbolicLink(candidate) || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException(label + " file is absent or not a regular file");
+        }
+        Path realDir = stagingDir.toRealPath();
+        Path realFile = candidate.toRealPath();
+        if (!realDir.equals(realFile.getParent())) {
+            throw new IOException(label + " file escapes staging directory");
+        }
+        long size = Files.size(realFile);
+        if (size < minBytes || size > maxBytes) {
+            throw new IOException(label + " file size out of bounds");
+        }
+        return realFile;
+    }
+
+    static byte[] readFileBytesBounded(Path file, int minBytes, int maxBytes, String label)
+            throws IOException {
+        byte[] bytes = null;
+        boolean ok = false;
+        try {
+            try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                bytes = in.readNBytes(maxBytes + 1);
+            }
+            if (bytes.length < minBytes || bytes.length > maxBytes) {
+                throw new IOException(label + " size out of bounds");
+            }
+            ok = true;
+            return bytes;
+        } finally {
+            if (!ok && bytes != null) {
+                Arrays.fill(bytes, (byte) 0);
+            }
+        }
+    }
+
+    /**
+     * Atomically writes {@code payload} to {@code dir/fileName} via a private ({@code 0600})
+     * temporary file, flushing data before rename and fsyncing {@code dir}.
+     *
+     * <p>On failure, removes ONLY the temporary file and never deletes {@code dest}.</p>
+     */
+    static void writePrivateFileAtomic(Path dir, String fileName, String tempPrefix, byte[] payload)
+            throws IOException {
+        if (dir == null || fileName == null || fileName.isEmpty() || payload == null) {
+            throw new IllegalArgumentException("Directory, file name, and payload are required");
+        }
+        if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Target directory is absent or invalid");
+        }
+        Path dest = dir.resolve(fileName);
+        if (Files.isSymbolicLink(dest)) {
+            throw new IOException("Target file must not be a symlink");
+        }
+        String tmpName = (tempPrefix != null && !tempPrefix.isEmpty())
+                ? tempPrefix + UUID.randomUUID() + ".tmp"
+                : fileName + ".tmp";
+        Path tmp = dir.resolve(tmpName);
+        if (Files.isSymbolicLink(tmp)) {
+            throw new IOException("Temp file path must not be a symlink");
+        }
+        deleteEntryWindowsSafe(tmp);
+        boolean moved = false;
+        try {
+            createPrivateFile(tmp);
+            try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+                ByteBuffer buffer = ByteBuffer.wrap(payload);
+                while (buffer.hasRemaining()) {
+                    channel.write(buffer);
+                }
+                channel.force(true);
+            }
+            atomicMove(tmp, dest, true);
+            moved = true;
+            syncDirectory(dir);
+        } finally {
+            if (!moved) {
+                deleteEntryWindowsSafe(tmp);
+            }
+        }
+    }
+
+    static MessageDigest newSha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 unavailable", unavailable);
+        }
+    }
+
+    static String computeBytesSha256Hex(byte[] bytes) {
+        return toLowerHex(newSha256().digest(bytes));
+    }
+
+    static String computeFileSha256Hex(Path file, long maxBytes) throws IOException {
+        MessageDigest digest = newSha256();
+        byte[] buf = new byte[HASH_BUFFER_BYTES];
+        long total = 0L;
+        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new IOException("File exceeded max bytes while hashing");
+                }
+                if (n > 0) {
+                    digest.update(buf, 0, n);
+                }
+            }
+        } finally {
+            Arrays.fill(buf, (byte) 0);
+        }
+        return toLowerHex(digest.digest());
+    }
+
+    static String toLowerHex(byte[] digest) {
+        char[] hex = new char[digest.length * 2];
+        for (int i = 0; i < digest.length; i++) {
+            int v = digest[i] & 0xFF;
+            hex[i * 2] = LOWER_HEX[v >>> 4];
+            hex[i * 2 + 1] = LOWER_HEX[v & 0x0F];
+        }
+        return new String(hex);
     }
 }

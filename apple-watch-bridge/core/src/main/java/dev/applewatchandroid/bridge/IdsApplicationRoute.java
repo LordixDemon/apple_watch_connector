@@ -35,6 +35,8 @@ final class IdsApplicationRoute {
             "com.apple.private.alloy.timezonesync";
     static final String APP_SYNC_CONDUIT_SERVICE =
             "com.apple.private.alloy.appsyncconduit.v2";
+    static final String APP_SYNC_CONDUIT_LEGACY_SERVICE =
+            "com.apple.private.alloy.appsyncconduit";
     static final String WATCH_CONNECTIVITY_SERVICE =
             "com.apple.private.alloy.watchconnectivity";
     static final String WATCH_CONNECTIVITY_CLASSD_SERVICE =
@@ -80,9 +82,27 @@ final class IdsApplicationRoute {
                                 serviceConnectorName);
     }
 
+    static boolean isAppSyncConduitTopic(String topic) {
+        return APP_SYNC_CONDUIT_SERVICE.equals(topic)
+                || APP_SYNC_CONDUIT_LEGACY_SERVICE.equals(topic);
+    }
+
     static IdsApplicationRoute counterpartCatalog() {
         return new IdsApplicationRoute(APP_SYNC_CONDUIT_SERVICE, IdsUtunConnectionName.PROTECTION_CLASS_C,
                 IdsUtunConnectionName.PRIORITY_DEFAULT);
+    }
+
+    static IdsApplicationRoute counterpartCatalog(String topic) {
+        if (!isAppSyncConduitTopic(topic)) {
+            throw new IllegalArgumentException("Unknown AppSyncConduit topic: " + topic);
+        }
+        if (APP_SYNC_CONDUIT_LEGACY_SERVICE.equals(topic)) {
+            return new IdsApplicationRoute(
+                    APP_SYNC_CONDUIT_LEGACY_SERVICE,
+                    IdsUtunConnectionName.PROTECTION_CLASS_D,
+                    IdsUtunConnectionName.PRIORITY_DEFAULT);
+        }
+        return counterpartCatalog();
     }
 
     static boolean isSmsTopic(String topic) {
@@ -151,6 +171,7 @@ final class IdsApplicationRoute {
                 || isSmsTopic(topic)
                 || CallRelayCodec.TOPIC.equals(topic)
                 || WATCH_CONNECTIVITY_CLASSD_SERVICE.equals(topic)
+                || APP_SYNC_CONDUIT_LEGACY_SERVICE.equals(topic)
                 || FIND_MY_LOCAL_SERVICE.equals(topic)) {
             return new IdsApplicationRoute(
                     topic,

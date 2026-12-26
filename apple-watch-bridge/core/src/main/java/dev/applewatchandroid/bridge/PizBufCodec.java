@@ -901,33 +901,7 @@ final class PizBufCodec {
     }
 
     static void appendJsonString(StringBuilder sb, String value) {
-        sb.append('"');
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append("\\u00");
-                        sb.append(hexDigit((c >>> 4) & 0x0f));
-                        sb.append(hexDigit(c & 0x0f));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        sb.append('"');
-    }
-
-    private static char hexDigit(int nibble) {
-        return (char) (nibble < 10 ? ('0' + nibble) : ('a' + nibble - 10));
+        BridgeCodecSupport.appendJsonString(sb, value);
     }
 
     private static boolean isPureAscii(String s) {

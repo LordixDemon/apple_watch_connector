@@ -286,186 +286,9 @@ internal object BridgeStateProjection {
                 "numberOfApps", "numberOfSongs", "numberOfPhotos", "purgeableSpaceBytes", "userDeletableSpaceBytes")) {
             if (data.containsKey(key)) put(key, data.getLong(key))
         }
-        if (data.containsKey("sysdiagnoseObservedAt")) {
-            val observedAt = data.getLong("sysdiagnoseObservedAt")
-            if (observedAt in 0L..MAX_EPOCH_MS) {
-                put("sysdiagnoseObservedAt", observedAt)
-            }
-        }
-        if (data.containsKey("watchAppsObservedAt")) {
-            val observedAt = data.getLong("watchAppsObservedAt")
-            if (observedAt in 0L..MAX_EPOCH_MS) {
-                put("watchAppsObservedAt", observedAt)
-            }
-        }
-        if (data.containsKey("watchAppsRevision")) {
-            val rev = data.getLong("watchAppsRevision")
-            if (rev >= 0L) {
-                put("watchAppsRevision", rev)
-            }
-        }
-        if (data.containsKey("watchAppsCount")) {
-            val count = data.getInt("watchAppsCount")
-            if (count >= 0) {
-                put("watchAppsCount", count)
-            }
-        }
-        if (data.containsKey("watchAppsAvailableSystemCount")) {
-            val count = data.getInt("watchAppsAvailableSystemCount")
-            if (count >= 0) {
-                put("watchAppsAvailableSystemCount", count)
-            }
-        }
-        if (data.containsKey("watchAppsRemovabilityObserved")) {
-            put("watchAppsRemovabilityObserved", data.getBoolean("watchAppsRemovabilityObserved"))
-        }
-        if (data.containsKey("watchAppsComplete")) {
-            put("watchAppsComplete", data.getBoolean("watchAppsComplete"))
-        }
-        for (key in listOf("watchAppsPair", "watchAppsEpoch")) {
-            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
-        }
-        if (data.containsKey("watchStorageObservedAt")) {
-            val observedAt = data.getLong("watchStorageObservedAt")
-            if (observedAt in 0L..MAX_EPOCH_MS) {
-                put("watchStorageObservedAt", observedAt)
-            }
-        }
-        for (key in listOf(
-            "watchStorageRevision",
-            "watchStorageCapacityBytes",
-            "watchStorageUsedBytes",
-            "watchStorageAvailableBytes",
-        )) {
-            if (data.containsKey(key)) {
-                val value = data.getLong(key)
-                if (value in 0L..MAX_SAFE_JSON_INT) {
-                    put(key, value)
-                }
-            }
-        }
-        if (data.containsKey("watchStorageAppCount")) {
-            val count = data.getInt("watchStorageAppCount")
-            if (count >= 0) {
-                put("watchStorageAppCount", count)
-            }
-        }
-        for (key in listOf("watchStoragePair", "watchStorageEpoch")) {
-            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
-        }
-        if (data.containsKey("watchAppPrefsObservedAt")) {
-            val observedAt = data.getLong("watchAppPrefsObservedAt")
-            if (observedAt in 0L..MAX_EPOCH_MS) {
-                put("watchAppPrefsObservedAt", observedAt)
-            }
-        }
-        if (data.containsKey("watchAppPrefsRevision")) {
-            val rev = data.getLong("watchAppPrefsRevision")
-            if (rev in 0L..MAX_SAFE_JSON_INT) {
-                put("watchAppPrefsRevision", rev)
-            }
-        }
-        if (data.containsKey("watchAppPrefsIconCount")) {
-            val count = data.getInt("watchAppPrefsIconCount")
-            if (count >= 0) {
-                put("watchAppPrefsIconCount", count)
-            }
-        }
-        if (data.containsKey("watchAppPrefsFavoritesCount")) {
-            val count = data.getInt("watchAppPrefsFavoritesCount")
-            if (count >= 0) {
-                put("watchAppPrefsFavoritesCount", count)
-            }
-        }
-        if (data.containsKey("watchAppPrefsAppStoreReady")) {
-            put("watchAppPrefsAppStoreReady", data.getBoolean("watchAppPrefsAppStoreReady"))
-        }
-        for (key in listOf("watchAppPrefsPair", "watchAppPrefsEpoch")) {
-            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
-        }
-        if (data.containsKey("watchAppInstallObservedAt")) {
-            val observedAt = data.getLong("watchAppInstallObservedAt")
-            if (observedAt in 0L..MAX_EPOCH_MS) {
-                put("watchAppInstallObservedAt", observedAt)
-            }
-        }
-        if (data.containsKey("watchAppInstallRevision")) {
-            val rev = data.getLong("watchAppInstallRevision")
-            if (rev in 0L..MAX_SAFE_JSON_INT) {
-                put("watchAppInstallRevision", rev)
-            }
-        }
-        if (data.containsKey("watchAppInstallProgress")) {
-            val progress = data.getDouble("watchAppInstallProgress")
-            if (progress.isFinite() && progress in 0.0..1.0) {
-                put("watchAppInstallProgress", if (progress == 0.0) 0.0 else progress)
-            }
-        }
-        sanitizeBoundedAscii(data.getString("watchAppInstallState"), 32)
-            ?.takeIf { it in VALID_WATCH_APP_INSTALL_STATES }
-            ?.let { put("watchAppInstallState", it) }
-        sanitizeBoundedAscii(data.getString("watchAppInstallBundleId"), MAX_BUNDLE_ID_CHARS)
-            ?.let { put("watchAppInstallBundleId", it) }
-        for (key in listOf("watchAppInstallPair", "watchAppInstallEpoch", "watchAppInstallInstallId")) {
-            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
-        }
-        if (data.containsKey("watchProfilesObservedAt")) {
-            val observedAt = data.getLong("watchProfilesObservedAt")
-            if (observedAt in 0L..MAX_EPOCH_MS) {
-                put("watchProfilesObservedAt", observedAt)
-            }
-        }
-        if (data.containsKey("watchProfilesRevision")) {
-            val rev = data.getLong("watchProfilesRevision")
-            if (rev in 0L..MAX_SAFE_JSON_INT) {
-                put("watchProfilesRevision", rev)
-            }
-        }
-        if (data.containsKey("watchProfilesCount")) {
-            val count = data.getInt("watchProfilesCount")
-            if (count >= 0) {
-                put("watchProfilesCount", count)
-            }
-        }
-        for (key in listOf("watchProfilesPair", "watchProfilesEpoch")) {
-            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
-        }
-        if (data.containsKey("watchConnectivityObservedAt")) {
-            val observedAt = data.getLong("watchConnectivityObservedAt")
-            if (observedAt in 0L..MAX_EPOCH_MS) {
-                put("watchConnectivityObservedAt", observedAt)
-            }
-        }
-        if (data.containsKey("watchConnectivityRevision")) {
-            val rev = data.getLong("watchConnectivityRevision")
-            if (rev in 0L..MAX_SAFE_JSON_INT) {
-                put("watchConnectivityRevision", rev)
-            }
-        }
-        if (data.containsKey("watchConnectivityDaemonReady")) {
-            put("watchConnectivityDaemonReady", data.getBoolean("watchConnectivityDaemonReady"))
-        }
-        for (key in listOf(
-            "watchConnectivityReachableCount",
-            "watchConnectivityBindingCount",
-            "watchConnectivityPendingApprovalCount",
-        )) {
-            if (data.containsKey(key)) {
-                val count = data.getInt(key)
-                if (count >= 0) {
-                    put(key, count)
-                }
-            }
-        }
-        for (key in listOf("watchConnectivityPair", "watchConnectivityEpoch")) {
-            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
-        }
-        if (data.containsKey("sysdiagnoseEntryCount")) {
-            val count = data.getInt("sysdiagnoseEntryCount")
-            if (count >= 0) {
-                put("sysdiagnoseEntryCount", count)
-            }
-        }
+        putEpochMs(data, "sysdiagnoseObservedAt")
+        putAll(projectWatchAppEcosystemMetadata(data))
+        putNonNegativeInt(data, "sysdiagnoseEntryCount")
         data.getStringArrayList("sysdiagnoseArchives")?.let { rawArchives ->
             val safe = ArrayList<String>(minOf(rawArchives.size, MAX_SYSDIAGNOSE_ARCHIVES))
             for (entry in rawArchives) {
@@ -609,126 +432,12 @@ internal object BridgeStateProjection {
                     put("termsUtf8", terms)
                 }
             }
-            data.getByteArray("watchAppsUtf8")?.let { raw ->
-                decodeStrictUtf8(raw, MAX_WATCH_APPS_BYTES)?.let { decoded ->
-                    put("watchAppsJson", decoded)
-                }
-            }
-            if (data.containsKey("watchAppsLive")) {
-                put("watchAppsLive", data.getBoolean("watchAppsLive"))
-            }
-            if (data.containsKey("watchAppsRevision")) {
-                val rev = data.getLong("watchAppsRevision")
-                if (rev >= 0L) {
-                    put("watchAppsRevision", rev)
-                }
-            }
-            if (data.containsKey("watchAppsObservedAt")) {
-                val observedAt = data.getLong("watchAppsObservedAt")
-                if (observedAt in 0L..MAX_EPOCH_MS) {
-                    put("watchAppsObservedAt", observedAt)
-                }
-            }
-            data.getByteArray("watchStorageUtf8")?.let { raw ->
-                decodeStrictUtf8(raw, MAX_WATCH_STORAGE_BYTES)?.let { decoded ->
-                    put("watchStorageJson", decoded)
-                }
-            }
-            if (data.containsKey("watchStorageLive")) {
-                put("watchStorageLive", data.getBoolean("watchStorageLive"))
-            }
-            if (data.containsKey("watchStorageRevision")) {
-                val rev = data.getLong("watchStorageRevision")
-                if (rev in 0L..MAX_SAFE_JSON_INT) {
-                    put("watchStorageRevision", rev)
-                }
-            }
-            if (data.containsKey("watchStorageObservedAt")) {
-                val observedAt = data.getLong("watchStorageObservedAt")
-                if (observedAt in 0L..MAX_EPOCH_MS) {
-                    put("watchStorageObservedAt", observedAt)
-                }
-            }
-            data.getByteArray("watchAppPrefsUtf8")?.let { raw ->
-                decodeStrictUtf8(raw, MAX_WATCH_APP_PREFS_BYTES)?.let { decoded ->
-                    put("watchAppPrefsJson", decoded)
-                }
-            }
-            if (data.containsKey("watchAppPrefsLive")) {
-                put("watchAppPrefsLive", data.getBoolean("watchAppPrefsLive"))
-            }
-            if (data.containsKey("watchAppPrefsRevision")) {
-                val rev = data.getLong("watchAppPrefsRevision")
-                if (rev in 0L..MAX_SAFE_JSON_INT) {
-                    put("watchAppPrefsRevision", rev)
-                }
-            }
-            if (data.containsKey("watchAppPrefsObservedAt")) {
-                val observedAt = data.getLong("watchAppPrefsObservedAt")
-                if (observedAt in 0L..MAX_EPOCH_MS) {
-                    put("watchAppPrefsObservedAt", observedAt)
-                }
-            }
-            data.getByteArray("watchAppInstallUtf8")?.let { raw ->
-                decodeStrictUtf8(raw, MAX_WATCH_APP_INSTALL_BYTES)?.let { decoded ->
-                    put("watchAppInstallJson", decoded)
-                }
-            }
-            if (data.containsKey("watchAppInstallLive")) {
-                put("watchAppInstallLive", data.getBoolean("watchAppInstallLive"))
-            }
-            if (data.containsKey("watchAppInstallRevision")) {
-                val rev = data.getLong("watchAppInstallRevision")
-                if (rev in 0L..MAX_SAFE_JSON_INT) {
-                    put("watchAppInstallRevision", rev)
-                }
-            }
-            if (data.containsKey("watchAppInstallObservedAt")) {
-                val observedAt = data.getLong("watchAppInstallObservedAt")
-                if (observedAt in 0L..MAX_EPOCH_MS) {
-                    put("watchAppInstallObservedAt", observedAt)
-                }
-            }
-            data.getByteArray("watchProfilesUtf8")?.let { raw ->
-                decodeStrictUtf8(raw, MAX_WATCH_PROFILES_BYTES)?.let { decoded ->
-                    put("watchProfilesJson", decoded)
-                }
-            }
-            if (data.containsKey("watchProfilesLive")) {
-                put("watchProfilesLive", data.getBoolean("watchProfilesLive"))
-            }
-            if (data.containsKey("watchProfilesRevision")) {
-                val rev = data.getLong("watchProfilesRevision")
-                if (rev in 0L..MAX_SAFE_JSON_INT) {
-                    put("watchProfilesRevision", rev)
-                }
-            }
-            if (data.containsKey("watchProfilesObservedAt")) {
-                val observedAt = data.getLong("watchProfilesObservedAt")
-                if (observedAt in 0L..MAX_EPOCH_MS) {
-                    put("watchProfilesObservedAt", observedAt)
-                }
-            }
-            data.getByteArray("watchConnectivityUtf8")?.let { raw ->
-                decodeStrictUtf8(raw, MAX_WATCH_CONNECTIVITY_BYTES)?.let { decoded ->
-                    put("watchConnectivityJson", decoded)
-                }
-            }
-            if (data.containsKey("watchConnectivityLive")) {
-                put("watchConnectivityLive", data.getBoolean("watchConnectivityLive"))
-            }
-            if (data.containsKey("watchConnectivityRevision")) {
-                val rev = data.getLong("watchConnectivityRevision")
-                if (rev in 0L..MAX_SAFE_JSON_INT) {
-                    put("watchConnectivityRevision", rev)
-                }
-            }
-            if (data.containsKey("watchConnectivityObservedAt")) {
-                val observedAt = data.getLong("watchConnectivityObservedAt")
-                if (observedAt in 0L..MAX_EPOCH_MS) {
-                    put("watchConnectivityObservedAt", observedAt)
-                }
-            }
+            putAll(projectDomainJsonResponse(data, "watchApps", MAX_WATCH_APPS_BYTES, boundedRevision = false))
+            putAll(projectDomainJsonResponse(data, "watchStorage", MAX_WATCH_STORAGE_BYTES))
+            putAll(projectDomainJsonResponse(data, "watchAppPrefs", MAX_WATCH_APP_PREFS_BYTES))
+            putAll(projectDomainJsonResponse(data, "watchAppInstall", MAX_WATCH_APP_INSTALL_BYTES))
+            putAll(projectDomainJsonResponse(data, "watchProfiles", MAX_WATCH_PROFILES_BYTES))
+            putAll(projectDomainJsonResponse(data, "watchConnectivity", MAX_WATCH_CONNECTIVITY_BYTES))
             for (key in listOf(
                 "featureStatus",
                 "receivingNumber",
@@ -806,4 +515,147 @@ internal object BridgeStateProjection {
                 }
             }
         }
+
+    private fun MutableMap<String, Any>.putEpochMs(source: KeyValueSource, key: String) {
+        if (source.containsKey(key)) {
+            val observedAt = source.getLong(key)
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put(key, observedAt)
+            }
+        }
+    }
+
+    private fun MutableMap<String, Any>.putSafeLong(source: KeyValueSource, key: String) {
+        if (source.containsKey(key)) {
+            val value = source.getLong(key)
+            if (value in 0L..MAX_SAFE_JSON_INT) {
+                put(key, value)
+            }
+        }
+    }
+
+    private fun MutableMap<String, Any>.putNonNegativeLong(source: KeyValueSource, key: String) {
+        if (source.containsKey(key)) {
+            val value = source.getLong(key)
+            if (value >= 0L) {
+                put(key, value)
+            }
+        }
+    }
+
+    private fun MutableMap<String, Any>.putNonNegativeInt(source: KeyValueSource, key: String) {
+        if (source.containsKey(key)) {
+            val count = source.getInt(key)
+            if (count >= 0) {
+                put(key, count)
+            }
+        }
+    }
+
+    private fun MutableMap<String, Any>.putBooleanIfPresent(source: KeyValueSource, key: String) {
+        if (source.containsKey(key)) {
+            put(key, source.getBoolean(key))
+        }
+    }
+
+    private fun MutableMap<String, Any>.putBoundedAscii(
+        source: KeyValueSource,
+        key: String,
+        maxLen: Int = MAX_DEVICE_PROPERTY_CHARS,
+    ) {
+        sanitizeBoundedAscii(source.getString(key), maxLen)?.let { put(key, it) }
+    }
+
+    private fun projectDomainJsonResponse(
+        source: KeyValueSource,
+        prefix: String,
+        maxBytes: Int,
+        boundedRevision: Boolean = true,
+    ): Map<String, Any> = buildMap {
+        source.getByteArray("${prefix}Utf8")?.let { raw ->
+            decodeStrictUtf8(raw, maxBytes)?.let { decoded ->
+                put("${prefix}Json", decoded)
+            }
+        }
+        putBooleanIfPresent(source, "${prefix}Live")
+        if (boundedRevision) {
+            putSafeLong(source, "${prefix}Revision")
+        } else {
+            putNonNegativeLong(source, "${prefix}Revision")
+        }
+        putEpochMs(source, "${prefix}ObservedAt")
+    }
+
+    private fun projectWatchAppEcosystemMetadata(source: KeyValueSource): Map<String, Any> = buildMap {
+        // M1 Watch Apps (revision is non-negative Long without MAX_SAFE_JSON_INT ceiling).
+        putEpochMs(source, "watchAppsObservedAt")
+        putNonNegativeLong(source, "watchAppsRevision")
+        putNonNegativeInt(source, "watchAppsCount")
+        putNonNegativeInt(source, "watchAppsAvailableSystemCount")
+        putBooleanIfPresent(source, "watchAppsRemovabilityObserved")
+        putBooleanIfPresent(source, "watchAppsComplete")
+        putBoundedAscii(source, "watchAppsPair")
+        putBoundedAscii(source, "watchAppsEpoch")
+
+        // M2 Watch Storage.
+        putEpochMs(source, "watchStorageObservedAt")
+        for (key in listOf(
+            "watchStorageRevision",
+            "watchStorageCapacityBytes",
+            "watchStorageUsedBytes",
+            "watchStorageAvailableBytes",
+        )) {
+            putSafeLong(source, key)
+        }
+        putNonNegativeInt(source, "watchStorageAppCount")
+        putBoundedAscii(source, "watchStoragePair")
+        putBoundedAscii(source, "watchStorageEpoch")
+
+        // M3 Watch App Preferences.
+        putEpochMs(source, "watchAppPrefsObservedAt")
+        putSafeLong(source, "watchAppPrefsRevision")
+        putNonNegativeInt(source, "watchAppPrefsIconCount")
+        putNonNegativeInt(source, "watchAppPrefsFavoritesCount")
+        putBooleanIfPresent(source, "watchAppPrefsAppStoreReady")
+        putBoundedAscii(source, "watchAppPrefsPair")
+        putBoundedAscii(source, "watchAppPrefsEpoch")
+
+        // M4 Watch App Install.
+        putEpochMs(source, "watchAppInstallObservedAt")
+        putSafeLong(source, "watchAppInstallRevision")
+        if (source.containsKey("watchAppInstallProgress")) {
+            val progress = source.getDouble("watchAppInstallProgress")
+            if (progress.isFinite() && progress in 0.0..1.0) {
+                put("watchAppInstallProgress", if (progress == 0.0) 0.0 else progress)
+            }
+        }
+        sanitizeBoundedAscii(source.getString("watchAppInstallState"), 32)
+            ?.takeIf { it in VALID_WATCH_APP_INSTALL_STATES }
+            ?.let { put("watchAppInstallState", it) }
+        putBoundedAscii(source, "watchAppInstallBundleId", MAX_BUNDLE_ID_CHARS)
+        putBoundedAscii(source, "watchAppInstallPair")
+        putBoundedAscii(source, "watchAppInstallEpoch")
+        putBoundedAscii(source, "watchAppInstallInstallId")
+
+        // M4 Provisioning Profiles.
+        putEpochMs(source, "watchProfilesObservedAt")
+        putSafeLong(source, "watchProfilesRevision")
+        putNonNegativeInt(source, "watchProfilesCount")
+        putBoundedAscii(source, "watchProfilesPair")
+        putBoundedAscii(source, "watchProfilesEpoch")
+
+        // M5 WatchConnectivity.
+        putEpochMs(source, "watchConnectivityObservedAt")
+        putSafeLong(source, "watchConnectivityRevision")
+        putBooleanIfPresent(source, "watchConnectivityDaemonReady")
+        for (key in listOf(
+            "watchConnectivityReachableCount",
+            "watchConnectivityBindingCount",
+            "watchConnectivityPendingApprovalCount",
+        )) {
+            putNonNegativeInt(source, key)
+        }
+        putBoundedAscii(source, "watchConnectivityPair")
+        putBoundedAscii(source, "watchConnectivityEpoch")
+    }
 }

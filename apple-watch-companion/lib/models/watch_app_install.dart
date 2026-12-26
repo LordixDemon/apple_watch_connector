@@ -1,5 +1,5 @@
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'watch_json_helpers.dart';
 
 /// Verified M4 WatchKit `.ipa`/`.app` installer lifecycle phase.
 enum WatchAppInstallPhase {
@@ -202,15 +202,7 @@ final class PickedProvisioningProfile {
 /// Decoded live Watch app installation state (`BRIDGE_APP_INSTALL_V1` / `DESKTOP_APP_INSTALL_V1`).
 final class WatchAppInstallState {
   static const int maxJsonBytes = 16 * 1024;
-  static const int _maxSafeInt = 9007199254740992;
-  static const int _maxEpochMs = 8640000000000000;
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-  static final RegExp _bundleIdPattern = RegExp(r'^[A-Za-z0-9._-]{1,255}$');
-  static final RegExp _asciiAlnumPattern = RegExp(r'[A-Za-z0-9]');
   static final RegExp _errorCodePattern = RegExp(r'^[A-Za-z0-9._-]{1,64}$');
-  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 
   final String pair;
   final String epoch;
@@ -252,37 +244,11 @@ final class WatchAppInstallState {
     this.errorMessage,
   });
 
-  static bool isValidBundleId(String value) =>
-      _bundleIdPattern.hasMatch(value) &&
-      !value.contains('..') &&
-      _asciiAlnumPattern.hasMatch(value);
-
-  static String? _cleanOptionalText(Object? raw, int maxChars) {
-    if (raw == null) return null;
-    if (raw is! String || _controlCharsPattern.hasMatch(raw)) return null;
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-    if (trimmed.length > maxChars) return null;
-    return trimmed;
-  }
-
-  static (bool valid, String? value) _parseOptionalText(
-    Object? raw,
-    int maxChars,
-  ) {
-    if (raw == null) return (true, null);
-    if (raw is! String || _controlCharsPattern.hasMatch(raw)) {
-      return (false, null);
-    }
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return (true, null);
-    if (trimmed.length > maxChars) return (false, null);
-    return (true, trimmed);
-  }
+  static bool isValidBundleId(String value) => isValidWatchBundleId(value);
 
   static (bool valid, String? value) _parseOptionalErrorCode(Object? raw) {
     if (raw == null) return (true, null);
-    if (raw is int && raw >= -_maxSafeInt && raw <= _maxSafeInt) {
+    if (raw is int && raw >= -kWatchMaxSafeInt && raw <= kWatchMaxSafeInt) {
       return (true, '$raw');
     }
     if (raw is String && _errorCodePattern.hasMatch(raw)) {
@@ -295,30 +261,24 @@ final class WatchAppInstallState {
     String raw, {
     required bool live,
   }) {
-    if (raw.isEmpty || _controlCharsPattern.hasMatch(raw)) return null;
-    if (utf8.encode(raw).length > maxJsonBytes) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<Object?, Object?>) return null;
-      return fromJsonMap(decoded, live: live);
-    } on FormatException {
-      return null;
-    }
+    final decoded = decodeBoundedWatchJsonMap(
+      raw,
+      maxJsonBytes,
+      rejectControlChars: true,
+    );
+    if (decoded == null) return null;
+    return fromJsonMap(decoded, live: live);
   }
 
-  static WatchAppInstallState? fromBridgeResponse(Object? response) {
-    if (response is! Map || response['status'] != 'OK') return null;
-    final live = response['watchAppInstallLive'] == true;
-    final rawJson = response['watchAppInstallJson'];
-    if (rawJson is String) {
-      return fromJsonString(rawJson, live: live);
-    }
-    final rawMap = response['watchAppInstall'];
-    if (rawMap is Map<Object?, Object?>) {
-      return fromJsonMap(rawMap, live: live);
-    }
-    return null;
-  }
+  static WatchAppInstallState? fromBridgeResponse(Object? response) =>
+      unpackWatchBridgeResponse(
+        response,
+        liveKey: 'watchAppInstallLive',
+        jsonKey: 'watchAppInstallJson',
+        mapKey: 'watchAppInstall',
+        fromJsonString: fromJsonString,
+        fromJsonMap: fromJsonMap,
+      );
 
   static WatchAppInstallState? fromJsonMap(
     Map<Object?, Object?> map, {
@@ -327,36 +287,28 @@ final class WatchAppInstallState {
     if (map['version'] != 1) return null;
     final pair = map['pair'];
     final epoch = map['epoch'];
-    final revision = map['revision'];
-    final observedAt = map['observedAt'];
+    final revision = parseWatchSafeInt(map['revision']);
+    final observedAt = parseWatchEpochMs(map['observedAt']);
     final installId = map['installId'];
     final phase = WatchAppInstallPhase.fromWire(map['state']);
     final rawProgress = map['progress'];
-    final bytesSent = map['bytesSent'];
-    final totalBytes = map['totalBytes'];
+    final bytesSent = parseWatchSafeInt(map['bytesSent']);
+    final totalBytes = parseWatchSafeInt(map['totalBytes']);
     if (pair is! String ||
-        !_uuidPattern.hasMatch(pair) ||
+        !isValidWatchUuid(pair) ||
         epoch is! String ||
-        !_uuidPattern.hasMatch(epoch) ||
-        revision is! int ||
-        revision < 0 ||
-        revision > _maxSafeInt ||
-        observedAt is! int ||
-        observedAt < 0 ||
-        observedAt > _maxEpochMs ||
+        !isValidWatchUuid(epoch) ||
+        revision == null ||
+        observedAt == null ||
         installId is! String ||
-        !_uuidPattern.hasMatch(installId) ||
+        !isValidWatchUuid(installId) ||
         phase == null ||
         rawProgress is! num ||
         !rawProgress.isFinite ||
         rawProgress < 0.0 ||
         rawProgress > 1.0 ||
-        bytesSent is! int ||
-        bytesSent < 0 ||
-        bytesSent > _maxSafeInt ||
-        totalBytes is! int ||
-        totalBytes < 0 ||
-        totalBytes > _maxSafeInt) {
+        bytesSent == null ||
+        totalBytes == null) {
       return null;
     }
 
@@ -370,9 +322,15 @@ final class WatchAppInstallState {
       }
     }
 
-    final (displayOk, displayName) = _parseOptionalText(map['displayName'], 255);
+    final (displayOk, displayName) = parseWatchOptionalText(
+      map['displayName'],
+      255,
+    );
     if (!displayOk) return null;
-    final (versionOk, shortVersion) = _parseOptionalText(map['shortVersion'], 64);
+    final (versionOk, shortVersion) = parseWatchOptionalText(
+      map['shortVersion'],
+      64,
+    );
     if (!versionOk) return null;
 
     final rawUdidStatus = map['profileUdidStatus'];
@@ -383,7 +341,10 @@ final class WatchAppInstallState {
 
     final (codeOk, errorCode) = _parseOptionalErrorCode(map['errorCode']);
     if (!codeOk) return null;
-    final (domainOk, errorDomain) = _parseOptionalText(map['errorDomain'], 128);
+    final (domainOk, errorDomain) = parseWatchOptionalText(
+      map['errorDomain'],
+      128,
+    );
     if (!domainOk) return null;
     final rawMis = map['misErrorCode'];
     int? misErrorCode;
@@ -393,7 +354,10 @@ final class WatchAppInstallState {
       }
       misErrorCode = rawMis;
     }
-    final (msgOk, errorMessage) = _parseOptionalText(map['errorMessage'], 512);
+    final (msgOk, errorMessage) = parseWatchOptionalText(
+      map['errorMessage'],
+      512,
+    );
     if (!msgOk) return null;
 
     final progress = rawProgress.toDouble() == 0.0 ? 0.0 : rawProgress.toDouble();
@@ -488,12 +452,6 @@ final class WatchAppInstallState {
 
 /// Compact Watch app install metadata carried in connection broadcasts.
 final class WatchAppInstallMetadata {
-  static const int _maxSafeInt = 9007199254740992;
-  static const int _maxEpochMs = 8640000000000000;
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-
   final String? pair;
   final String? epoch;
   final int? revision;
@@ -523,21 +481,15 @@ final class WatchAppInstallMetadata {
       return const WatchAppInstallMetadata();
     }
     final rawPair = data['watchAppInstallPair'];
-    final pair = rawPair is String && _uuidPattern.hasMatch(rawPair)
+    final pair = rawPair is String && isValidWatchUuid(rawPair)
         ? rawPair
         : null;
     final rawEpoch = data['watchAppInstallEpoch'];
-    final epoch = rawEpoch is String && _uuidPattern.hasMatch(rawEpoch)
+    final epoch = rawEpoch is String && isValidWatchUuid(rawEpoch)
         ? rawEpoch
         : null;
-    final rawRev = data['watchAppInstallRevision'];
-    final revision = rawRev is int && rawRev >= 0 && rawRev <= _maxSafeInt
-        ? rawRev
-        : null;
-    final rawObs = data['watchAppInstallObservedAt'];
-    final observedAt = rawObs is int && rawObs >= 0 && rawObs <= _maxEpochMs
-        ? rawObs
-        : null;
+    final revision = parseWatchSafeInt(data['watchAppInstallRevision']);
+    final observedAt = parseWatchEpochMs(data['watchAppInstallObservedAt']);
     final phase = WatchAppInstallPhase.fromWire(data['watchAppInstallState']);
     final rawProgress = data['watchAppInstallProgress'];
     final double? progress =
@@ -554,7 +506,7 @@ final class WatchAppInstallMetadata {
         : null;
     final rawInstallId = data['watchAppInstallInstallId'];
     final installId =
-        rawInstallId is String && _uuidPattern.hasMatch(rawInstallId)
+        rawInstallId is String && isValidWatchUuid(rawInstallId)
         ? rawInstallId
         : null;
     final rawSeq = data['watchAppInstallSeq'];
@@ -646,26 +598,19 @@ final class WatchProvisioningProfile {
     if (uuid is! String || !WatchProfilesSnapshot.isValidProfileUuid(uuid)) {
       return null;
     }
-    final name = WatchAppInstallState._cleanOptionalText(raw['name'], 255);
+    final name = cleanWatchText(raw['name'], 255);
     if (name == null) return null;
-    final (teamNameOk, teamName) =
-        WatchAppInstallState._parseOptionalText(raw['teamName'], 255);
+    final (teamNameOk, teamName) = parseWatchOptionalText(raw['teamName'], 255);
     if (!teamNameOk) return null;
-    final (teamIdOk, teamId) =
-        WatchAppInstallState._parseOptionalText(raw['teamId'], 64);
+    final (teamIdOk, teamId) = parseWatchOptionalText(raw['teamId'], 64);
     if (!teamIdOk) return null;
-    final (appIdOk, appId) =
-        WatchAppInstallState._parseOptionalText(raw['appId'], 255);
+    final (appIdOk, appId) = parseWatchOptionalText(raw['appId'], 255);
     if (!appIdOk) return null;
     final rawExp = raw['expirationEpochMs'];
     int? expirationEpochMs;
     if (rawExp != null) {
-      if (rawExp is! int ||
-          rawExp < 0 ||
-          rawExp > WatchAppInstallState._maxEpochMs) {
-        return null;
-      }
-      expirationEpochMs = rawExp;
+      expirationEpochMs = parseWatchEpochMs(rawExp);
+      if (expirationEpochMs == null) return null;
     }
     final expired = raw['expired'];
     final provisionsAllDevices = raw['provisionsAllDevices'];
@@ -792,32 +737,24 @@ final class WatchProfilesSnapshot {
     String raw, {
     required bool live,
   }) {
-    if (raw.isEmpty || WatchAppInstallState._controlCharsPattern.hasMatch(raw)) {
-      return null;
-    }
-    if (utf8.encode(raw).length > maxJsonBytes) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<Object?, Object?>) return null;
-      return fromJsonMap(decoded, live: live);
-    } on FormatException {
-      return null;
-    }
+    final decoded = decodeBoundedWatchJsonMap(
+      raw,
+      maxJsonBytes,
+      rejectControlChars: true,
+    );
+    if (decoded == null) return null;
+    return fromJsonMap(decoded, live: live);
   }
 
-  static WatchProfilesSnapshot? fromBridgeResponse(Object? response) {
-    if (response is! Map || response['status'] != 'OK') return null;
-    final live = response['watchProfilesLive'] == true;
-    final rawJson = response['watchProfilesJson'];
-    if (rawJson is String) {
-      return fromJsonString(rawJson, live: live);
-    }
-    final rawMap = response['watchProfiles'];
-    if (rawMap is Map<Object?, Object?>) {
-      return fromJsonMap(rawMap, live: live);
-    }
-    return null;
-  }
+  static WatchProfilesSnapshot? fromBridgeResponse(Object? response) =>
+      unpackWatchBridgeResponse(
+        response,
+        liveKey: 'watchProfilesLive',
+        jsonKey: 'watchProfilesJson',
+        mapKey: 'watchProfiles',
+        fromJsonString: fromJsonString,
+        fromJsonMap: fromJsonMap,
+      );
 
   static WatchProfilesSnapshot? fromJsonMap(
     Map<Object?, Object?> map, {
@@ -826,20 +763,16 @@ final class WatchProfilesSnapshot {
     if (map['version'] != 1) return null;
     final pair = map['pair'];
     final epoch = map['epoch'];
-    final revision = map['revision'];
-    final observedAt = map['observedAt'];
+    final revision = parseWatchSafeInt(map['revision']);
+    final observedAt = parseWatchEpochMs(map['observedAt']);
     final canManage = map['canManage'];
     final rawProfiles = map['profiles'];
     if (pair is! String ||
-        !WatchAppInstallState._uuidPattern.hasMatch(pair) ||
+        !isValidWatchUuid(pair) ||
         epoch is! String ||
-        !WatchAppInstallState._uuidPattern.hasMatch(epoch) ||
-        revision is! int ||
-        revision < 0 ||
-        revision > WatchAppInstallState._maxSafeInt ||
-        observedAt is! int ||
-        observedAt < 0 ||
-        observedAt > WatchAppInstallState._maxEpochMs ||
+        !isValidWatchUuid(epoch) ||
+        revision == null ||
+        observedAt == null ||
         canManage is! bool ||
         rawProfiles is! List ||
         rawProfiles.length > maxProfiles) {
@@ -911,12 +844,6 @@ final class WatchProfilesSnapshot {
 
 /// Compact Watch provisioning profiles metadata carried in connection broadcasts.
 final class WatchProfilesMetadata {
-  static const int _maxSafeInt = 9007199254740992;
-  static const int _maxEpochMs = 8640000000000000;
-  static final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-
   final String? pair;
   final String? epoch;
   final int? revision;
@@ -940,21 +867,15 @@ final class WatchProfilesMetadata {
       return const WatchProfilesMetadata();
     }
     final rawPair = data['watchProfilesPair'];
-    final pair = rawPair is String && _uuidPattern.hasMatch(rawPair)
+    final pair = rawPair is String && isValidWatchUuid(rawPair)
         ? rawPair
         : null;
     final rawEpoch = data['watchProfilesEpoch'];
-    final epoch = rawEpoch is String && _uuidPattern.hasMatch(rawEpoch)
+    final epoch = rawEpoch is String && isValidWatchUuid(rawEpoch)
         ? rawEpoch
         : null;
-    final rawRev = data['watchProfilesRevision'];
-    final revision = rawRev is int && rawRev >= 0 && rawRev <= _maxSafeInt
-        ? rawRev
-        : null;
-    final rawObs = data['watchProfilesObservedAt'];
-    final observedAt = rawObs is int && rawObs >= 0 && rawObs <= _maxEpochMs
-        ? rawObs
-        : null;
+    final revision = parseWatchSafeInt(data['watchProfilesRevision']);
+    final observedAt = parseWatchEpochMs(data['watchProfilesObservedAt']);
     final rawCount = data['watchProfilesCount'];
     final count = rawCount is int && rawCount >= 0 ? rawCount : 0;
     final rawSeq = data['watchProfilesSeq'];

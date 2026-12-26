@@ -358,18 +358,24 @@ Companion ещё не приняты; camera/microphone/network и device author
 
 ## G18 Приложения — этапы8–9
 
-Native AppConduit/installation proxy/WatchConnectivity/App Store исследовать;
-двусторонне. APK/Companion installers нет. WatchOS подпись/entitlements,
-account и actual compatible app; Android APK не является WatchOS app.
+Реализована кросс-платформенная инфраструктура Watch Apps (фазы M1–M6: Android/Linux/Windows/Flutter):
+каталог и удаляемость (`appsyncconduit.v2` Class C / legacy `appsyncconduit` Class D для watchOS 6–7),
+хранилище (`NSSUsage` types 1–4), настройки App Store и компоновки Carousel (`preferencessync` NPS),
+двухэтапный установщик `.ipa` по `RAW_STREAM` (`appconduit.v2` / legacy `appconduit`, `ACXSocket` + `StreamableZip`)
+и управление профилями (`T=6..13`), а также `WatchConnectivity` (`watchconnectivity` / `watchconnectivity.classd` / `subService` + `0x16` resource transfer)
+с изолированным плагин-SDK (`WatchConnectivityPluginService` на Android, `wc.sock` / Named Pipe на Desktop; см. [WATCH_CONNECTIVITY_SDK.md](WATCH_CONNECTIVITY_SDK.md)).
+Поддерживается Strategy 3 (`watchOS 6–10`: `< 8.0` → V1 Class D, `8.0–10.2` → V2 Class C с fail-closed removability без `T=34`, `>= 10.3` → полная removability);
+Strategy 1–2 (`watchOS 1–5`, `IDS_BT_LINK`, `NanoAppRegistry`) явно вне области действия (`OperationalWatchService` отключает современные сервисы на `IDS_BT_LINK`).
+Нативный App Store (`G18.store`) остаётся в статусе `R`. План живой аппаратной приёмки (`I` → `H`): [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md).
 
 | ID | Функция | Статус | Приёмка/оставшаяся проверка |
 |---|---|---|---|
-| G18.catalog | Каталог установленного | R | Реальные bundle/version/storage, не About app count |
-| G18.storage | App storage | R | Native size/readback/delete effect |
-| G18.install | Установка | R | Авторизованный подписанный app installed/launch |
-| G18.update | Обновление | R | Native version сменился, данные/пара сохранены |
-| G18.remove | Удаление | R | Actual absence и корректные зависимые данные |
-| G18.connectivity | WatchConnectivity/companion data | R | Message/file/userInfo/context/reachability/replay |
+| G18.catalog | Каталог установленного | I | M1/M6 офлайн-проверены (V2 Class C + legacy V1 Class D + fail-closed pre-10.3); живой Watch readback по [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md) |
+| G18.storage | App storage | I | M2 офлайн-проверен (`NSSUsage` types 1–4 + cache purge + follow-up); живой Watch size/purge readback по [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md) |
+| G18.install | Установка | I | M4/M6 офлайн-проверены (двухэтапный `ACXSocket` `P=true→false` по `appconduit.v2`/`appconduit` + профили `T=6..13` + встроенные системные `T=21`); живая установка подписанного `.ipa` по [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md) |
+| G18.update | Обновление | I | M3/M4 офлайн-проверены (повторная установка `.ipa` новой версии + настройки `com.apple.appstored`/`com.apple.Carousel`); живая проверка смены версии без потери пары по [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md) |
+| G18.remove | Удаление | I | M1/M6 офлайн-проверены (`T=3/5`, fail-closed `IXAppRemovability` + pre-10.3 блокировка); живая проверка удаления и `G18.catalog` readback по [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md) |
+| G18.connectivity | WatchConnectivity/companion data | I | M5 офлайн-проверен (13 `WCDProto*` + `PizBuf/LZ4` + `0x16` + изолированный SDK); живой двусторонний обмен с WatchKit app по [WATCH_APPS_ACCEPTANCE.md](WATCH_APPS_ACCEPTANCE.md) |
 | G18.store | Native App Store | R | Авторизованные catalog/download/install/account |
 
 ## G19 Siri и интеллект — этапы7,9

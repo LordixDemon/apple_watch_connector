@@ -1,14 +1,10 @@
 package dev.applewatchandroid.bridge;
 
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -651,264 +647,15 @@ final class WatchConnectivitySession implements AutoCloseable {
                 throw new IllegalArgumentException("WatchConnectivity communicationId is not allowlisted");
             }
             switch (cmd.op()) {
-                case "sendMessage" -> {
-                    byte[] rawJson = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_MESSAGE_BYTES);
-                    byte[] piz = null;
-                    try {
-                        String jsonText = new String(rawJson, StandardCharsets.UTF_8);
-                        piz = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_MESSAGE_BYTES);
-                        if (piz.length > WatchConnectivityProtoCodec.MAX_MESSAGE_BYTES) {
-                            throw new IllegalArgumentException("Encoded PizBuf message exceeds 64 KiB");
-                        }
-                        boolean expectsReply = Boolean.TRUE.equals(cmd.expectsReply());
-                        try (WatchConnectivityProtoCodec.MessageRequest req =
-                                     new WatchConnectivityProtoCodec.MessageRequest(
-                                             WatchConnectivityProtoCodec.PROTOCOL_VERSION,
-                                             piz, expectsReply, true, true, null)) {
-                            out.protobufs.add(new ProtobufToSend(
-                                    cmd.communicationId(),
-                                    WatchConnectivityProtoCodec.TYPE_REQUEST,
-                                    req.encode(),
-                                    expectsReply,
-                                    true,
-                                    null,
-                                    MESSAGE_EXPIRY_SECONDS,
-                                    expectsReply ? (cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID().toString()) : null,
-                                    expectsReply ? cmd.communicationId() : null));
-                        }
-                    } finally {
-                        Arrays.fill(rawJson, (byte) 0);
-                        if (piz != null) {
-                            Arrays.fill(piz, (byte) 0);
-                        }
-                    }
-                }
-                case "sendMessageData" -> {
-                    byte[] rawData = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_MESSAGE_BYTES);
-                    try {
-                        boolean expectsReply = Boolean.TRUE.equals(cmd.expectsReply());
-                        try (WatchConnectivityProtoCodec.MessageRequest req =
-                                     new WatchConnectivityProtoCodec.MessageRequest(
-                                             WatchConnectivityProtoCodec.PROTOCOL_VERSION,
-                                             rawData, expectsReply, false, true, null)) {
-                            out.protobufs.add(new ProtobufToSend(
-                                    cmd.communicationId(),
-                                    WatchConnectivityProtoCodec.TYPE_REQUEST,
-                                    req.encode(),
-                                    expectsReply,
-                                    true,
-                                    null,
-                                    MESSAGE_EXPIRY_SECONDS,
-                                    expectsReply ? (cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID().toString()) : null,
-                                    expectsReply ? cmd.communicationId() : null));
-                        }
-                    } finally {
-                        Arrays.fill(rawData, (byte) 0);
-                    }
-                }
-                case "replyMessage" -> {
-                    if (cmd.requestId() == null) {
-                        throw new IllegalArgumentException("replyMessage requires requestId");
-                    }
-                    PendingInboundReply pending = pendingInboundReplies.remove(cmd.requestId());
-                    if (pending == null
-                            || !pending.communicationId.equals(cmd.communicationId())
-                            || nowMonoMs > pending.expiresAtMonoMs) {
-                        throw new IllegalArgumentException("Unknown or expired inbound WC requestId");
-                    }
-                    int errorCode = cmd.errorCode() != null ? cmd.errorCode() : 0;
-                    boolean dictMsg = Boolean.TRUE.equals(cmd.dictionaryMessage());
-                    byte[] replyBytes = null;
-                    byte[] decodedB64 = null;
-                    try {
-                        if (errorCode == 0 && cmd.payloadB64() != null) {
-                            decodedB64 = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_MESSAGE_BYTES);
-                            if (dictMsg) {
-                                String jsonText = new String(decodedB64, StandardCharsets.UTF_8);
-                                replyBytes = PizBufCodec.encodeJsonDictionary(
-                                        jsonText, WatchConnectivityCodec.MAX_MESSAGE_BYTES);
-                                if (replyBytes.length > WatchConnectivityProtoCodec.MAX_MESSAGE_BYTES) {
-                                    throw new IllegalArgumentException("Encoded PizBuf reply exceeds 64 KiB");
-                                }
-                            } else {
-                                replyBytes = decodedB64.clone();
-                            }
-                        }
-                        try (WatchConnectivityProtoCodec.MessageResponse resp =
-                                     new WatchConnectivityProtoCodec.MessageResponse(
-                                             WatchConnectivityProtoCodec.PROTOCOL_VERSION,
-                                             replyBytes, errorCode, dictMsg)) {
-                            out.protobufs.add(new ProtobufToSend(
-                                    cmd.communicationId(),
-                                    WatchConnectivityProtoCodec.TYPE_RESPONSE,
-                                    resp.encode(),
-                                    false,
-                                    true,
-                                    cmd.requestId(),
-                                    MESSAGE_EXPIRY_SECONDS,
-                                    null,
-                                    null));
-                        }
-                    } finally {
-                        if (decodedB64 != null) {
-                            Arrays.fill(decodedB64, (byte) 0);
-                        }
-                        if (replyBytes != null) {
-                            Arrays.fill(replyBytes, (byte) 0);
-                        }
-                    }
-                }
-                case "updateApplicationContext" -> {
-                    byte[] rawJson = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_CONTEXT_BYTES);
-                    byte[] piz = null;
-                    try {
-                        String jsonText = new String(rawJson, StandardCharsets.UTF_8);
-                        piz = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_CONTEXT_BYTES);
-                        if (piz.length > WatchConnectivityProtoCodec.MAX_APPLICATION_CONTEXT_BYTES) {
-                            throw new IllegalArgumentException("Encoded ApplicationContext exceeds 256 KiB");
-                        }
-                        byte[] prev = coalescedContexts.put(cmd.communicationId(), piz.clone());
-                        if (prev != null) {
-                            Arrays.fill(prev, (byte) 0);
-                        }
-                        try (WatchConnectivityProtoCodec.ApplicationContext ctx =
-                                     new WatchConnectivityProtoCodec.ApplicationContext(
-                                             WatchConnectivityProtoCodec.PROTOCOL_VERSION, piz)) {
-                            out.protobufs.add(new ProtobufToSend(
-                                    cmd.communicationId(),
-                                    WatchConnectivityProtoCodec.TYPE_APPLICATION_CONTEXT,
-                                    ctx.encode(),
-                                    false,
-                                    true,
-                                    null,
-                                    0L,
-                                    null,
-                                    null));
-                        }
-                    } finally {
-                        Arrays.fill(rawJson, (byte) 0);
-                        if (piz != null) {
-                            Arrays.fill(piz, (byte) 0);
-                        }
-                    }
-                }
-                case "transferCurrentComplicationUserInfo" -> {
-                    byte[] rawJson = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_USER_INFO_BYTES);
-                    byte[] piz = null;
-                    try {
-                        String jsonText = new String(rawJson, StandardCharsets.UTF_8);
-                        piz = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_USER_INFO_BYTES);
-                        if (piz.length > WatchConnectivityProtoCodec.MAX_USER_INFO_BYTES) {
-                            throw new IllegalArgumentException("Encoded complication userInfo exceeds 64 KiB");
-                        }
-                        String transferId = cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID().toString();
-                        try (WatchConnectivityProtoCodec.UserInfoTransfer transfer =
-                                     new WatchConnectivityProtoCodec.UserInfoTransfer(
-                                             WatchConnectivityProtoCodec.PROTOCOL_VERSION, piz, transferId)) {
-                            out.protobufs.add(new ProtobufToSend(
-                                    cmd.communicationId(),
-                                    WatchConnectivityProtoCodec.TYPE_USER_INFO_COMPLICATION,
-                                    transfer.encode(),
-                                    false,
-                                    true,
-                                    null,
-                                    0L,
-                                    null,
-                                    null));
-                        }
-                    } finally {
-                        Arrays.fill(rawJson, (byte) 0);
-                        if (piz != null) {
-                            Arrays.fill(piz, (byte) 0);
-                        }
-                    }
-                }
-                case "transferUserInfo" -> {
-                    if (activeOutboundTransfers.size() + awaitingAppAckTransfers.size()
-                            >= MAX_CONCURRENT_OUTBOUND_TRANSFERS) {
-                        throw new IllegalStateException("Concurrent outbound WC transfer limit reached");
-                    }
-                    byte[] rawJson = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_USER_INFO_BYTES);
-                    byte[] piz = null;
-                    byte[] protoBytes = null;
-                    try {
-                        String jsonText = new String(rawJson, StandardCharsets.UTF_8);
-                        piz = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_USER_INFO_BYTES);
-                        if (piz.length > WatchConnectivityProtoCodec.MAX_USER_INFO_BYTES) {
-                            throw new IllegalArgumentException("Encoded userInfo exceeds 64 KiB");
-                        }
-                        IdsApplicationMessageAllocator.ResourceTransferAllocation alloc = resourceAllocator.get();
-                        String transferId = cmd.requestId() != null ? cmd.requestId() : alloc.messageUuid;
-                        try (WatchConnectivityProtoCodec.UserInfoTransfer transfer =
-                                     new WatchConnectivityProtoCodec.UserInfoTransfer(
-                                             WatchConnectivityProtoCodec.PROTOCOL_VERSION, piz, transferId)) {
-                            protoBytes = transfer.encode();
-                        }
-                        IdsResourceTransferSender sender = IdsResourceTransferSender.fromBytes(
-                                cmd.communicationId(),
-                                alloc,
-                                protoBytes,
-                                "userinfo-transfer-wire-data",
-                                Collections.singletonMap("t", 2L),
-                                null);
-                        activeOutboundTransfers.put(
-                                alloc.messageUuid,
-                                new OutboundTransfer(alloc.messageUuid, cmd.communicationId(), "userInfo", sender, null));
-                        bumpRevision(nowWallMs);
-                        out.stateChanged = true;
-                    } finally {
-                        Arrays.fill(rawJson, (byte) 0);
-                        if (piz != null) {
-                            Arrays.fill(piz, (byte) 0);
-                        }
-                        if (protoBytes != null) {
-                            Arrays.fill(protoBytes, (byte) 0);
-                        }
-                    }
-                }
+                case "sendMessage" -> sendOutboundInteractiveMessage(cmd, true, out);
+                case "sendMessageData" -> sendOutboundInteractiveMessage(cmd, false, out);
+                case "replyMessage" -> sendOutboundReply(cmd, out, nowMonoMs);
+                case "updateApplicationContext" -> sendOutboundContext(cmd, out);
+                case "transferCurrentComplicationUserInfo" -> sendOutboundComplicationUserInfo(cmd, out);
+                case "transferUserInfo" -> startOutboundUserInfoTransfer(cmd, resourceAllocator, out, nowWallMs);
                 case "transferFile" -> {
-                    if (activeOutboundTransfers.size() + awaitingAppAckTransfers.size()
-                            >= MAX_CONCURRENT_OUTBOUND_TRANSFERS) {
-                        throw new IllegalStateException("Concurrent outbound WC transfer limit reached");
-                    }
-                    if (stagedBinFile == null || cmd.fileSha256() == null) {
-                        throw new IllegalArgumentException("transferFile requires fileToken and fileSha256");
-                    }
-                    String actualFileSha = computeFileSha256(stagedBinFile, MAX_FILE_BYTES);
-                    if (!cmd.fileSha256().equals(actualFileSha)) {
-                        throw new IllegalArgumentException("Staged transferFile SHA-256 mismatch");
-                    }
-                    Map<String, Object> meta = new LinkedHashMap<>();
-                    meta.put("t", 1L);
-                    byte[] metaPiz = null;
-                    try {
-                        if (cmd.metadataJson() != null && !cmd.metadataJson().isEmpty()) {
-                            metaPiz = PizBufCodec.encodeJsonDictionary(
-                                    cmd.metadataJson(), WatchConnectivityCodec.MAX_METADATA_JSON_BYTES);
-                            meta.put("u", metaPiz);
-                        }
-                        IdsApplicationMessageAllocator.ResourceTransferAllocation alloc = resourceAllocator.get();
-                        String wireName = cmd.fileName() != null ? cmd.fileName() : "file.bin";
-                        IdsResourceTransferSender sender = IdsResourceTransferSender.openFile(
-                                cmd.communicationId(),
-                                alloc,
-                                stagedBinFile,
-                                wireName,
-                                meta,
-                                null,
-                                MAX_FILE_BYTES);
-                        activeOutboundTransfers.put(
-                                alloc.messageUuid,
-                                new OutboundTransfer(
-                                        alloc.messageUuid, cmd.communicationId(), "file", sender, stagedBinFile));
-                        binOwnershipTransferred = true;
-                        bumpRevision(nowWallMs);
-                        out.stateChanged = true;
-                    } finally {
-                        if (metaPiz != null) {
-                            Arrays.fill(metaPiz, (byte) 0);
-                        }
-                    }
+                    startOutboundFileTransfer(cmd, stagedBinFile, resourceAllocator, out, nowWallMs);
+                    binOwnershipTransferred = true;
                 }
                 default -> throw new IllegalArgumentException("Unsupported WC staged op");
             }
@@ -920,9 +667,271 @@ final class WatchConnectivitySession implements AutoCloseable {
             if (jsonBytes != null) {
                 Arrays.fill(jsonBytes, (byte) 0);
             }
-            IdsResourceTransferStore.deleteFileWindowsSafe(jsonPath);
+            DurableFileIo.deleteEntryWindowsSafe(jsonPath);
             if (!binOwnershipTransferred && stagedBinFile != null) {
-                IdsResourceTransferStore.deleteFileWindowsSafe(stagedBinFile);
+                DurableFileIo.deleteEntryWindowsSafe(stagedBinFile);
+            }
+        }
+    }
+
+    private void sendOutboundInteractiveMessage(
+            WatchConnectivityCodec.StagedCommand cmd,
+            boolean dictionaryMessage,
+            StepOutput out) {
+        byte[] raw = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_MESSAGE_BYTES);
+        byte[] wirePayload = null;
+        try {
+            if (dictionaryMessage) {
+                String jsonText = new String(raw, StandardCharsets.UTF_8);
+                wirePayload = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_MESSAGE_BYTES);
+                if (wirePayload.length > WatchConnectivityProtoCodec.MAX_MESSAGE_BYTES) {
+                    throw new IllegalArgumentException("Encoded PizBuf message exceeds 64 KiB");
+                }
+            }
+            byte[] payloadForReq = dictionaryMessage ? wirePayload : raw;
+            boolean expectsReply = Boolean.TRUE.equals(cmd.expectsReply());
+            String trackedId = expectsReply
+                    ? (cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID().toString())
+                    : null;
+            try (WatchConnectivityProtoCodec.MessageRequest req =
+                         new WatchConnectivityProtoCodec.MessageRequest(
+                                 WatchConnectivityProtoCodec.PROTOCOL_VERSION,
+                                 payloadForReq, expectsReply, dictionaryMessage, true, null)) {
+                out.protobufs.add(new ProtobufToSend(
+                        cmd.communicationId(),
+                        WatchConnectivityProtoCodec.TYPE_REQUEST,
+                        req.encode(),
+                        expectsReply,
+                        true,
+                        null,
+                        MESSAGE_EXPIRY_SECONDS,
+                        trackedId,
+                        expectsReply ? cmd.communicationId() : null));
+            }
+        } finally {
+            Arrays.fill(raw, (byte) 0);
+            if (wirePayload != null) {
+                Arrays.fill(wirePayload, (byte) 0);
+            }
+        }
+    }
+
+    private void sendOutboundReply(
+            WatchConnectivityCodec.StagedCommand cmd,
+            StepOutput out,
+            long nowMonoMs) {
+        if (cmd.requestId() == null) {
+            throw new IllegalArgumentException("replyMessage requires requestId");
+        }
+        PendingInboundReply pending = pendingInboundReplies.remove(cmd.requestId());
+        if (pending == null
+                || !pending.communicationId.equals(cmd.communicationId())
+                || nowMonoMs > pending.expiresAtMonoMs) {
+            throw new IllegalArgumentException("Unknown or expired inbound WC requestId");
+        }
+        int errorCode = cmd.errorCode() != null ? cmd.errorCode() : 0;
+        boolean dictMsg = Boolean.TRUE.equals(cmd.dictionaryMessage());
+        byte[] replyBytes = null;
+        byte[] decodedB64 = null;
+        try {
+            if (errorCode == 0 && cmd.payloadB64() != null) {
+                decodedB64 = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_MESSAGE_BYTES);
+                if (dictMsg) {
+                    String jsonText = new String(decodedB64, StandardCharsets.UTF_8);
+                    replyBytes = PizBufCodec.encodeJsonDictionary(
+                            jsonText, WatchConnectivityCodec.MAX_MESSAGE_BYTES);
+                    if (replyBytes.length > WatchConnectivityProtoCodec.MAX_MESSAGE_BYTES) {
+                        throw new IllegalArgumentException("Encoded PizBuf reply exceeds 64 KiB");
+                    }
+                } else {
+                    replyBytes = decodedB64.clone();
+                }
+            }
+            try (WatchConnectivityProtoCodec.MessageResponse resp =
+                         new WatchConnectivityProtoCodec.MessageResponse(
+                                 WatchConnectivityProtoCodec.PROTOCOL_VERSION,
+                                 replyBytes, errorCode, dictMsg)) {
+                out.protobufs.add(new ProtobufToSend(
+                        cmd.communicationId(),
+                        WatchConnectivityProtoCodec.TYPE_RESPONSE,
+                        resp.encode(),
+                        false,
+                        true,
+                        cmd.requestId(),
+                        MESSAGE_EXPIRY_SECONDS,
+                        null,
+                        null));
+            }
+        } finally {
+            if (decodedB64 != null) {
+                Arrays.fill(decodedB64, (byte) 0);
+            }
+            if (replyBytes != null) {
+                Arrays.fill(replyBytes, (byte) 0);
+            }
+        }
+    }
+
+    private void sendOutboundContext(WatchConnectivityCodec.StagedCommand cmd, StepOutput out) {
+        byte[] rawJson = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_CONTEXT_BYTES);
+        byte[] piz = null;
+        try {
+            String jsonText = new String(rawJson, StandardCharsets.UTF_8);
+            piz = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_CONTEXT_BYTES);
+            if (piz.length > WatchConnectivityProtoCodec.MAX_APPLICATION_CONTEXT_BYTES) {
+                throw new IllegalArgumentException("Encoded ApplicationContext exceeds 256 KiB");
+            }
+            byte[] prev = coalescedContexts.put(cmd.communicationId(), piz.clone());
+            if (prev != null) {
+                Arrays.fill(prev, (byte) 0);
+            }
+            try (WatchConnectivityProtoCodec.ApplicationContext ctx =
+                         new WatchConnectivityProtoCodec.ApplicationContext(
+                                 WatchConnectivityProtoCodec.PROTOCOL_VERSION, piz)) {
+                out.protobufs.add(new ProtobufToSend(
+                        cmd.communicationId(),
+                        WatchConnectivityProtoCodec.TYPE_APPLICATION_CONTEXT,
+                        ctx.encode(),
+                        false,
+                        true,
+                        null,
+                        0L,
+                        null,
+                        null));
+            }
+        } finally {
+            Arrays.fill(rawJson, (byte) 0);
+            if (piz != null) {
+                Arrays.fill(piz, (byte) 0);
+            }
+        }
+    }
+
+    private void sendOutboundComplicationUserInfo(WatchConnectivityCodec.StagedCommand cmd, StepOutput out) {
+        byte[] rawJson = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_USER_INFO_BYTES);
+        byte[] piz = null;
+        try {
+            String jsonText = new String(rawJson, StandardCharsets.UTF_8);
+            piz = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_USER_INFO_BYTES);
+            if (piz.length > WatchConnectivityProtoCodec.MAX_USER_INFO_BYTES) {
+                throw new IllegalArgumentException("Encoded complication userInfo exceeds 64 KiB");
+            }
+            String transferId = cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID().toString();
+            try (WatchConnectivityProtoCodec.UserInfoTransfer transfer =
+                         new WatchConnectivityProtoCodec.UserInfoTransfer(
+                                 WatchConnectivityProtoCodec.PROTOCOL_VERSION, piz, transferId)) {
+                out.protobufs.add(new ProtobufToSend(
+                        cmd.communicationId(),
+                        WatchConnectivityProtoCodec.TYPE_USER_INFO_COMPLICATION,
+                        transfer.encode(),
+                        false,
+                        true,
+                        null,
+                        0L,
+                        null,
+                        null));
+            }
+        } finally {
+            Arrays.fill(rawJson, (byte) 0);
+            if (piz != null) {
+                Arrays.fill(piz, (byte) 0);
+            }
+        }
+    }
+
+    private void startOutboundUserInfoTransfer(
+            WatchConnectivityCodec.StagedCommand cmd,
+            Supplier<IdsApplicationMessageAllocator.ResourceTransferAllocation> resourceAllocator,
+            StepOutput out,
+            long nowWallMs) throws IOException {
+        if (activeOutboundTransfers.size() + awaitingAppAckTransfers.size()
+                >= MAX_CONCURRENT_OUTBOUND_TRANSFERS) {
+            throw new IllegalStateException("Concurrent outbound WC transfer limit reached");
+        }
+        byte[] rawJson = decodeRequiredBase64(cmd.payloadB64(), WatchConnectivityCodec.MAX_USER_INFO_BYTES);
+        byte[] piz = null;
+        byte[] protoBytes = null;
+        try {
+            String jsonText = new String(rawJson, StandardCharsets.UTF_8);
+            piz = PizBufCodec.encodeJsonDictionary(jsonText, WatchConnectivityCodec.MAX_USER_INFO_BYTES);
+            if (piz.length > WatchConnectivityProtoCodec.MAX_USER_INFO_BYTES) {
+                throw new IllegalArgumentException("Encoded userInfo exceeds 64 KiB");
+            }
+            IdsApplicationMessageAllocator.ResourceTransferAllocation alloc = resourceAllocator.get();
+            String transferId = cmd.requestId() != null ? cmd.requestId() : alloc.messageUuid;
+            try (WatchConnectivityProtoCodec.UserInfoTransfer transfer =
+                         new WatchConnectivityProtoCodec.UserInfoTransfer(
+                                 WatchConnectivityProtoCodec.PROTOCOL_VERSION, piz, transferId)) {
+                protoBytes = transfer.encode();
+            }
+            IdsResourceTransferSender sender = IdsResourceTransferSender.fromBytes(
+                    cmd.communicationId(),
+                    alloc,
+                    protoBytes,
+                    "userinfo-transfer-wire-data",
+                    Collections.singletonMap("t", 2L),
+                    null);
+            activeOutboundTransfers.put(
+                    alloc.messageUuid,
+                    new OutboundTransfer(alloc.messageUuid, cmd.communicationId(), "userInfo", sender, null));
+            bumpRevision(nowWallMs);
+            out.stateChanged = true;
+        } finally {
+            Arrays.fill(rawJson, (byte) 0);
+            if (piz != null) {
+                Arrays.fill(piz, (byte) 0);
+            }
+            if (protoBytes != null) {
+                Arrays.fill(protoBytes, (byte) 0);
+            }
+        }
+    }
+
+    private void startOutboundFileTransfer(
+            WatchConnectivityCodec.StagedCommand cmd,
+            Path stagedBinFile,
+            Supplier<IdsApplicationMessageAllocator.ResourceTransferAllocation> resourceAllocator,
+            StepOutput out,
+            long nowWallMs) throws IOException {
+        if (activeOutboundTransfers.size() + awaitingAppAckTransfers.size()
+                >= MAX_CONCURRENT_OUTBOUND_TRANSFERS) {
+            throw new IllegalStateException("Concurrent outbound WC transfer limit reached");
+        }
+        if (stagedBinFile == null || cmd.fileSha256() == null) {
+            throw new IllegalArgumentException("transferFile requires fileToken and fileSha256");
+        }
+        String actualFileSha = computeFileSha256(stagedBinFile, MAX_FILE_BYTES);
+        if (!cmd.fileSha256().equals(actualFileSha)) {
+            throw new IllegalArgumentException("Staged transferFile SHA-256 mismatch");
+        }
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("t", 1L);
+        byte[] metaPiz = null;
+        try {
+            if (cmd.metadataJson() != null && !cmd.metadataJson().isEmpty()) {
+                metaPiz = PizBufCodec.encodeJsonDictionary(
+                        cmd.metadataJson(), WatchConnectivityCodec.MAX_METADATA_JSON_BYTES);
+                meta.put("u", metaPiz);
+            }
+            IdsApplicationMessageAllocator.ResourceTransferAllocation alloc = resourceAllocator.get();
+            String wireName = cmd.fileName() != null ? cmd.fileName() : "file.bin";
+            IdsResourceTransferSender sender = IdsResourceTransferSender.openFile(
+                    cmd.communicationId(),
+                    alloc,
+                    stagedBinFile,
+                    wireName,
+                    meta,
+                    null,
+                    MAX_FILE_BYTES);
+            activeOutboundTransfers.put(
+                    alloc.messageUuid,
+                    new OutboundTransfer(
+                            alloc.messageUuid, cmd.communicationId(), "file", sender, stagedBinFile));
+            bumpRevision(nowWallMs);
+            out.stateChanged = true;
+        } finally {
+            if (metaPiz != null) {
+                Arrays.fill(metaPiz, (byte) 0);
             }
         }
     }
@@ -1269,220 +1278,252 @@ final class WatchConnectivitySession implements AutoCloseable {
         }
 
         switch (event.protobufType) {
-            case WatchConnectivityProtoCodec.TYPE_REQUEST -> {
-                try (WatchConnectivityProtoCodec.MessageRequest req =
-                             WatchConnectivityProtoCodec.MessageRequest.decode(payload)) {
-                    byte[] rawClientData = req.clientData();
-                    byte[] eventPayloadBytes = null;
-                    try {
-                        if (req.dictionaryMessage) {
-                            String json = PizBufCodec.decodeDictionaryToJson(rawClientData);
-                            eventPayloadBytes = json.getBytes(StandardCharsets.UTF_8);
-                        } else {
-                            eventPayloadBytes = rawClientData.clone();
-                        }
-                        if (eventPayloadBytes.length > WatchConnectivityCodec.MAX_MESSAGE_BYTES) {
-                            throw new IllegalArgumentException("Inbound WC message exceeds 64 KiB");
-                        }
-                        boolean expectsReply = req.expectsResponse
-                                || (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0;
-                        if (expectsReply && event.messageUuid != null) {
-                            if (pendingInboundReplies.size() >= MAX_PENDING_REPLIES) {
-                                String oldest = pendingInboundReplies.keySet().iterator().next();
-                                pendingInboundReplies.remove(oldest);
-                            }
-                            pendingInboundReplies.put(
-                                    event.messageUuid,
-                                    new PendingInboundReply(commId, nowMonoMs + MESSAGE_REPLY_TIMEOUT_MS));
-                        }
-                        out.events.add(new WatchConnectivityCodec.Event(
-                                WatchConnectivityCodec.VERSION,
-                                pairId,
-                                epoch,
-                                UUID.randomUUID().toString(),
-                                commId,
-                                "message",
-                                event.messageUuid,
-                                expectsReply,
-                                req.dictionaryMessage,
-                                java.util.Base64.getEncoder().encodeToString(eventPayloadBytes),
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                clampEpochMs(nowWallMs)));
-                    } finally {
-                        Arrays.fill(rawClientData, (byte) 0);
-                        if (eventPayloadBytes != null) {
-                            Arrays.fill(eventPayloadBytes, (byte) 0);
-                        }
-                    }
-                }
-            }
-            case WatchConnectivityProtoCodec.TYPE_RESPONSE -> {
-                if (event.peerResponseIdentifier == null) {
-                    return;
-                }
-                PendingOutboundReply pending = pendingOutboundReplies.remove(event.peerResponseIdentifier);
-                if (pending == null || !pending.communicationId.equals(commId)) {
-                    return;
-                }
-                try (WatchConnectivityProtoCodec.MessageResponse resp =
-                             WatchConnectivityProtoCodec.MessageResponse.decode(payload)) {
-                    byte[] rawClientData = resp.clientData();
-                    byte[] eventPayloadBytes = null;
-                    try {
-                        String payloadB64 = null;
-                        if (resp.errorCode == 0 && rawClientData.length > 0) {
-                            if (resp.dictionaryMessage) {
-                                String json = PizBufCodec.decodeDictionaryToJson(rawClientData);
-                                eventPayloadBytes = json.getBytes(StandardCharsets.UTF_8);
-                            } else {
-                                eventPayloadBytes = rawClientData.clone();
-                            }
-                            if (eventPayloadBytes.length > WatchConnectivityCodec.MAX_MESSAGE_BYTES) {
-                                throw new IllegalArgumentException("Inbound WC messageReply exceeds 64 KiB");
-                            }
-                            payloadB64 = java.util.Base64.getEncoder().encodeToString(eventPayloadBytes);
-                        }
-                        int safeErr = WatchConnectivityProtoCodec.isValidWcErrorCode(resp.errorCode)
-                                ? resp.errorCode
-                                : WatchConnectivityProtoCodec.WC_ERROR_MESSAGE_REPLY_FAILED;
-                        out.events.add(new WatchConnectivityCodec.Event(
-                                WatchConnectivityCodec.VERSION,
-                                pairId,
-                                epoch,
-                                UUID.randomUUID().toString(),
-                                commId,
-                                "messageReply",
-                                pending.clientRequestId,
-                                null,
-                                resp.dictionaryMessage,
-                                payloadB64,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                safeErr,
-                                clampEpochMs(nowWallMs)));
-                    } finally {
-                        Arrays.fill(rawClientData, (byte) 0);
-                        if (eventPayloadBytes != null) {
-                            Arrays.fill(eventPayloadBytes, (byte) 0);
-                        }
-                    }
-                }
-            }
-            case WatchConnectivityProtoCodec.TYPE_APPLICATION_CONTEXT -> {
-                try (WatchConnectivityProtoCodec.ApplicationContext ctx =
-                             WatchConnectivityProtoCodec.ApplicationContext.decode(payload)) {
-                    byte[] rawPiz = ctx.clientData();
-                    byte[] jsonBytes = null;
-                    try {
-                        String json = PizBufCodec.decodeDictionaryToJson(rawPiz);
-                        jsonBytes = json.getBytes(StandardCharsets.UTF_8);
-                        if (jsonBytes.length > PizBufCodec.MAX_DECOMPRESSED_BYTES) {
-                            throw new IllegalArgumentException("Decoded ApplicationContext JSON exceeds limit");
-                        }
-                        String eventId = UUID.randomUUID().toString();
-                        if (jsonBytes.length <= WatchConnectivityCodec.MAX_MESSAGE_BYTES) {
-                            out.events.add(new WatchConnectivityCodec.Event(
-                                    WatchConnectivityCodec.VERSION,
-                                    pairId,
-                                    epoch,
-                                    eventId,
-                                    commId,
-                                    "applicationContext",
-                                    null,
-                                    null,
-                                    Boolean.TRUE,
-                                    java.util.Base64.getEncoder().encodeToString(jsonBytes),
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    null,
-                                    clampEpochMs(nowWallMs)));
-                        } else {
-                            // > 64 KiB context staged privately under wc-resources/<pairId>/<eventId>.ctx.json
-                            String relPath = eventId + ".ctx.json";
-                            Path dest = writePrivateResourceFile(relPath, jsonBytes);
-                            String sha = computeBytesSha256(jsonBytes);
-                            out.filesToPrepareAccess.add(dest);
-                            out.events.add(new WatchConnectivityCodec.Event(
-                                    WatchConnectivityCodec.VERSION,
-                                    pairId,
-                                    epoch,
-                                    eventId,
-                                    commId,
-                                    "applicationContext",
-                                    null,
-                                    null,
-                                    Boolean.TRUE,
-                                    null,
-                                    relPath,
-                                    sha,
-                                    relPath,
-                                    null,
-                                    null,
-                                    null,
-                                    clampEpochMs(nowWallMs)));
-                        }
-                    } catch (IOException ioError) {
-                        throw new IllegalStateException("Could not stage large ApplicationContext", ioError);
-                    } finally {
-                        Arrays.fill(rawPiz, (byte) 0);
-                        if (jsonBytes != null) {
-                            Arrays.fill(jsonBytes, (byte) 0);
-                        }
-                    }
-                }
-            }
-            case WatchConnectivityProtoCodec.TYPE_USER_INFO_COMPLICATION -> {
-                try (WatchConnectivityProtoCodec.UserInfoTransfer transfer =
-                             WatchConnectivityProtoCodec.UserInfoTransfer.decode(payload)) {
-                    byte[] rawPiz = transfer.clientData();
-                    byte[] jsonBytes = null;
-                    try {
-                        String json = PizBufCodec.decodeDictionaryToJson(rawPiz);
-                        jsonBytes = json.getBytes(StandardCharsets.UTF_8);
-                        if (jsonBytes.length > WatchConnectivityCodec.MAX_USER_INFO_BYTES) {
-                            throw new IllegalArgumentException("Decoded complication userInfo exceeds 64 KiB");
-                        }
-                        String safeRequestId = normalizeTransferIdentifier(
-                                transfer.transferIdentifier, event.messageUuid);
-                        out.events.add(new WatchConnectivityCodec.Event(
-                                WatchConnectivityCodec.VERSION,
-                                pairId,
-                                epoch,
-                                UUID.randomUUID().toString(),
-                                commId,
-                                "complicationUserInfo",
-                                safeRequestId,
-                                null,
-                                Boolean.TRUE,
-                                java.util.Base64.getEncoder().encodeToString(jsonBytes),
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                null,
-                                clampEpochMs(nowWallMs)));
-                    } finally {
-                        Arrays.fill(rawPiz, (byte) 0);
-                        if (jsonBytes != null) {
-                            Arrays.fill(jsonBytes, (byte) 0);
-                        }
-                    }
-                }
-            }
+            case WatchConnectivityProtoCodec.TYPE_REQUEST ->
+                    handleInboundRequest(event, commId, payload, out, nowMonoMs, nowWallMs);
+            case WatchConnectivityProtoCodec.TYPE_RESPONSE ->
+                    handleInboundResponse(event, commId, payload, out, nowWallMs);
+            case WatchConnectivityProtoCodec.TYPE_APPLICATION_CONTEXT ->
+                    handleInboundApplicationContext(commId, payload, out, nowWallMs);
+            case WatchConnectivityProtoCodec.TYPE_USER_INFO_COMPLICATION ->
+                    handleInboundUserInfoOrComplication(event, commId, payload, out, nowWallMs);
             default -> {
                 // Unknown subService protobuf type: ignore cleanly.
+            }
+        }
+    }
+
+    private void handleInboundRequest(
+            IdsModernSessionCoordinator.SessionEvent event,
+            String commId,
+            byte[] payload,
+            StepOutput out,
+            long nowMonoMs,
+            long nowWallMs) {
+        try (WatchConnectivityProtoCodec.MessageRequest req =
+                     WatchConnectivityProtoCodec.MessageRequest.decode(payload)) {
+            byte[] rawClientData = req.clientData();
+            byte[] eventPayloadBytes = null;
+            try {
+                if (req.dictionaryMessage) {
+                    String json = PizBufCodec.decodeDictionaryToJson(rawClientData);
+                    eventPayloadBytes = json.getBytes(StandardCharsets.UTF_8);
+                } else {
+                    eventPayloadBytes = rawClientData.clone();
+                }
+                if (eventPayloadBytes.length > WatchConnectivityCodec.MAX_MESSAGE_BYTES) {
+                    throw new IllegalArgumentException("Inbound WC message exceeds 64 KiB");
+                }
+                boolean expectsReply = req.expectsResponse
+                        || (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0;
+                if (expectsReply && event.messageUuid != null) {
+                    if (pendingInboundReplies.size() >= MAX_PENDING_REPLIES) {
+                        String oldest = pendingInboundReplies.keySet().iterator().next();
+                        pendingInboundReplies.remove(oldest);
+                    }
+                    pendingInboundReplies.put(
+                            event.messageUuid,
+                            new PendingInboundReply(commId, nowMonoMs + MESSAGE_REPLY_TIMEOUT_MS));
+                }
+                out.events.add(new WatchConnectivityCodec.Event(
+                        WatchConnectivityCodec.VERSION,
+                        pairId,
+                        epoch,
+                        UUID.randomUUID().toString(),
+                        commId,
+                        "message",
+                        event.messageUuid,
+                        expectsReply,
+                        req.dictionaryMessage,
+                        java.util.Base64.getEncoder().encodeToString(eventPayloadBytes),
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        clampEpochMs(nowWallMs)));
+            } finally {
+                Arrays.fill(rawClientData, (byte) 0);
+                if (eventPayloadBytes != null) {
+                    Arrays.fill(eventPayloadBytes, (byte) 0);
+                }
+            }
+        }
+    }
+
+    private void handleInboundResponse(
+            IdsModernSessionCoordinator.SessionEvent event,
+            String commId,
+            byte[] payload,
+            StepOutput out,
+            long nowWallMs) {
+        if (event.peerResponseIdentifier == null) {
+            return;
+        }
+        PendingOutboundReply pending = pendingOutboundReplies.remove(event.peerResponseIdentifier);
+        if (pending == null || !pending.communicationId.equals(commId)) {
+            return;
+        }
+        try (WatchConnectivityProtoCodec.MessageResponse resp =
+                     WatchConnectivityProtoCodec.MessageResponse.decode(payload)) {
+            byte[] rawClientData = resp.clientData();
+            byte[] eventPayloadBytes = null;
+            try {
+                String payloadB64 = null;
+                if (resp.errorCode == 0 && rawClientData.length > 0) {
+                    if (resp.dictionaryMessage) {
+                        String json = PizBufCodec.decodeDictionaryToJson(rawClientData);
+                        eventPayloadBytes = json.getBytes(StandardCharsets.UTF_8);
+                    } else {
+                        eventPayloadBytes = rawClientData.clone();
+                    }
+                    if (eventPayloadBytes.length > WatchConnectivityCodec.MAX_MESSAGE_BYTES) {
+                        throw new IllegalArgumentException("Inbound WC messageReply exceeds 64 KiB");
+                    }
+                    payloadB64 = java.util.Base64.getEncoder().encodeToString(eventPayloadBytes);
+                }
+                int safeErr = WatchConnectivityProtoCodec.isValidWcErrorCode(resp.errorCode)
+                        ? resp.errorCode
+                        : WatchConnectivityProtoCodec.WC_ERROR_MESSAGE_REPLY_FAILED;
+                out.events.add(new WatchConnectivityCodec.Event(
+                        WatchConnectivityCodec.VERSION,
+                        pairId,
+                        epoch,
+                        UUID.randomUUID().toString(),
+                        commId,
+                        "messageReply",
+                        pending.clientRequestId,
+                        null,
+                        resp.dictionaryMessage,
+                        payloadB64,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        safeErr,
+                        clampEpochMs(nowWallMs)));
+            } finally {
+                Arrays.fill(rawClientData, (byte) 0);
+                if (eventPayloadBytes != null) {
+                    Arrays.fill(eventPayloadBytes, (byte) 0);
+                }
+            }
+        }
+    }
+
+    private void handleInboundApplicationContext(
+            String commId,
+            byte[] payload,
+            StepOutput out,
+            long nowWallMs) {
+        try (WatchConnectivityProtoCodec.ApplicationContext ctx =
+                     WatchConnectivityProtoCodec.ApplicationContext.decode(payload)) {
+            byte[] rawPiz = ctx.clientData();
+            byte[] jsonBytes = null;
+            try {
+                String json = PizBufCodec.decodeDictionaryToJson(rawPiz);
+                jsonBytes = json.getBytes(StandardCharsets.UTF_8);
+                if (jsonBytes.length > PizBufCodec.MAX_DECOMPRESSED_BYTES) {
+                    throw new IllegalArgumentException("Decoded ApplicationContext JSON exceeds limit");
+                }
+                String eventId = UUID.randomUUID().toString();
+                if (jsonBytes.length <= WatchConnectivityCodec.MAX_MESSAGE_BYTES) {
+                    out.events.add(new WatchConnectivityCodec.Event(
+                            WatchConnectivityCodec.VERSION,
+                            pairId,
+                            epoch,
+                            eventId,
+                            commId,
+                            "applicationContext",
+                            null,
+                            null,
+                            Boolean.TRUE,
+                            java.util.Base64.getEncoder().encodeToString(jsonBytes),
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            clampEpochMs(nowWallMs)));
+                } else {
+                    // > 64 KiB context staged privately under wc-resources/<pairId>/<eventId>.ctx.json
+                    String relPath = eventId + ".ctx.json";
+                    Path dest = writePrivateResourceFile(relPath, jsonBytes);
+                    String sha = computeBytesSha256(jsonBytes);
+                    out.filesToPrepareAccess.add(dest);
+                    out.events.add(new WatchConnectivityCodec.Event(
+                            WatchConnectivityCodec.VERSION,
+                            pairId,
+                            epoch,
+                            eventId,
+                            commId,
+                            "applicationContext",
+                            null,
+                            null,
+                            Boolean.TRUE,
+                            null,
+                            relPath,
+                            sha,
+                            relPath,
+                            null,
+                            null,
+                            null,
+                            clampEpochMs(nowWallMs)));
+                }
+            } catch (IOException ioError) {
+                throw new IllegalStateException("Could not stage large ApplicationContext", ioError);
+            } finally {
+                Arrays.fill(rawPiz, (byte) 0);
+                if (jsonBytes != null) {
+                    Arrays.fill(jsonBytes, (byte) 0);
+                }
+            }
+        }
+    }
+
+    private void handleInboundUserInfoOrComplication(
+            IdsModernSessionCoordinator.SessionEvent event,
+            String commId,
+            byte[] payload,
+            StepOutput out,
+            long nowWallMs) {
+        try (WatchConnectivityProtoCodec.UserInfoTransfer transfer =
+                     WatchConnectivityProtoCodec.UserInfoTransfer.decode(payload)) {
+            byte[] rawPiz = transfer.clientData();
+            byte[] jsonBytes = null;
+            try {
+                String json = PizBufCodec.decodeDictionaryToJson(rawPiz);
+                jsonBytes = json.getBytes(StandardCharsets.UTF_8);
+                if (jsonBytes.length > WatchConnectivityCodec.MAX_USER_INFO_BYTES) {
+                    throw new IllegalArgumentException("Decoded complication userInfo exceeds 64 KiB");
+                }
+                String safeRequestId = normalizeTransferIdentifier(
+                        transfer.transferIdentifier, event.messageUuid);
+                out.events.add(new WatchConnectivityCodec.Event(
+                        WatchConnectivityCodec.VERSION,
+                        pairId,
+                        epoch,
+                        UUID.randomUUID().toString(),
+                        commId,
+                        "complicationUserInfo",
+                        safeRequestId,
+                        null,
+                        Boolean.TRUE,
+                        java.util.Base64.getEncoder().encodeToString(jsonBytes),
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        clampEpochMs(nowWallMs)));
+            } finally {
+                Arrays.fill(rawPiz, (byte) 0);
+                if (jsonBytes != null) {
+                    Arrays.fill(jsonBytes, (byte) 0);
+                }
             }
         }
     }
@@ -1590,25 +1631,8 @@ final class WatchConnectivitySession implements AutoCloseable {
         if (!Files.exists(resourceDir, LinkOption.NOFOLLOW_LINKS)) {
             DurableFileIo.createPrivateDirectory(resourceDir);
         }
-        Path tmp = resourceDir.resolve(relativeFileName + ".tmp");
-        Path dest = resourceDir.resolve(relativeFileName);
-        IdsResourceTransferStore.deleteFileWindowsSafe(tmp);
-        DurableFileIo.createPrivateFile(tmp);
-        boolean moved = false;
-        try {
-            try (OutputStream os = Files.newOutputStream(tmp)) {
-                os.write(contents);
-                os.flush();
-            }
-            DurableFileIo.atomicMove(tmp, dest, true);
-            DurableFileIo.syncDirectory(resourceDir);
-            moved = true;
-            return dest;
-        } finally {
-            if (!moved) {
-                IdsResourceTransferStore.deleteFileWindowsSafe(tmp);
-            }
-        }
+        DurableFileIo.writePrivateFileAtomic(resourceDir, relativeFileName, null, contents);
+        return resourceDir.resolve(relativeFileName);
     }
 
     private Path resolveInsideResourceDir(String relativePath) {
@@ -1623,27 +1647,7 @@ final class WatchConnectivitySession implements AutoCloseable {
     }
 
     static Path resolveSafeStagedFile(Path stagingDir, String fileName, long maxBytes) throws IOException {
-        if (stagingDir == null || fileName == null || fileName.isEmpty()
-                || fileName.indexOf('/') >= 0 || fileName.indexOf('\\') >= 0 || fileName.contains("..")) {
-            throw new IllegalArgumentException("Invalid WC staged filename");
-        }
-        if (Files.isSymbolicLink(stagingDir) || !Files.isDirectory(stagingDir, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("WC staging directory is absent or invalid");
-        }
-        Path candidate = stagingDir.resolve(fileName);
-        if (Files.isSymbolicLink(candidate) || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("WC staged file is absent or not a regular file");
-        }
-        Path realDir = stagingDir.toRealPath();
-        Path realFile = candidate.toRealPath();
-        if (!realDir.equals(realFile.getParent())) {
-            throw new IOException("WC staged file escapes staging directory");
-        }
-        long size = Files.size(realFile);
-        if (size < 0L || size > maxBytes) {
-            throw new IOException("WC staged file size out of bounds");
-        }
-        return realFile;
+        return DurableFileIo.resolveSafeStagedFile(stagingDir, fileName, 0L, maxBytes, "WC staged");
     }
 
     private static byte[] decodeRequiredBase64(String b64, int maxRawBytes) {
@@ -1662,63 +1666,19 @@ final class WatchConnectivitySession implements AutoCloseable {
     }
 
     private static byte[] readFileBytesBounded(Path file, int maxBytes) throws IOException {
-        byte[] bytes;
-        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-            bytes = in.readNBytes(maxBytes + 1);
-        }
-        if (bytes.length > maxBytes) {
-            Arrays.fill(bytes, (byte) 0);
-            throw new IOException("File exceeds maximum read size");
-        }
-        return bytes;
+        return DurableFileIo.readFileBytesBounded(file, 0, maxBytes, "WC file");
     }
 
     static String computeFileSha256(Path file, long maxBytes) throws IOException {
-        MessageDigest digest = newSha256();
-        byte[] buf = new byte[64 * 1024];
-        long total = 0L;
-        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-            int n;
-            while ((n = in.read(buf)) >= 0) {
-                total += n;
-                if (total > maxBytes) {
-                    throw new IOException("File exceeded max bytes while hashing");
-                }
-                if (n > 0) {
-                    digest.update(buf, 0, n);
-                }
-            }
-        } finally {
-            Arrays.fill(buf, (byte) 0);
-        }
-        return toLowerHex(digest.digest());
+        return DurableFileIo.computeFileSha256Hex(file, maxBytes);
     }
 
     static String computeBytesSha256(byte[] data) {
-        return toLowerHex(newSha256().digest(data));
-    }
-
-    private static MessageDigest newSha256() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException unavailable) {
-            throw new IllegalStateException("SHA-256 unavailable", unavailable);
-        }
-    }
-
-    private static String toLowerHex(byte[] bytes) {
-        char[] hex = new char[bytes.length * 2];
-        char[] digits = "0123456789abcdef".toCharArray();
-        for (int i = 0; i < bytes.length; i++) {
-            int v = bytes[i] & 0xff;
-            hex[i * 2] = digits[v >>> 4];
-            hex[i * 2 + 1] = digits[v & 0x0f];
-        }
-        return new String(hex);
+        return DurableFileIo.computeBytesSha256Hex(data);
     }
 
     private static long clampEpochMs(long ms) {
-        return Math.max(0L, Math.min(ms, WatchConnectivityCodec.MAX_EPOCH_MS));
+        return BridgeCodecSupport.clampEpochMs(ms);
     }
 
     private void requireUsable() {

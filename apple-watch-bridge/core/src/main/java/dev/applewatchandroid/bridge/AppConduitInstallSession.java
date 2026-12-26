@@ -1,9 +1,6 @@
 package dev.applewatchandroid.bridge;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -23,6 +20,18 @@ final class AppConduitInstallSession {
     static final IdsServiceConnectorName CONNECTOR_NAME = IdsServiceConnectorName.of(
             "account", IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE, "domain");
     static final String CONNECTOR_SERVICE = CONNECTOR_NAME.encode();
+    static final IdsServiceConnectorName LEGACY_CONNECTOR_NAME = IdsServiceConnectorName.of(
+            "account", IdsEncryptedChannelPolicy.APPCONDUIT_LEGACY_SERVICE, "domain");
+    static final String LEGACY_CONNECTOR_SERVICE = LEGACY_CONNECTOR_NAME.encode();
+
+    static IdsServiceConnectorName connectorNameForService(String service) {
+        if (!IdsEncryptedChannelPolicy.isAppConduitService(service)) {
+            throw new IllegalArgumentException("Unsupported AppConduit service: " + service);
+        }
+        return IdsEncryptedChannelPolicy.APPCONDUIT_LEGACY_SERVICE.equals(service)
+                ? LEGACY_CONNECTOR_NAME
+                : CONNECTOR_NAME;
+    }
 
     static final long CHANNEL_SETUP_TIMEOUT_MS = 130_000L;
     static final long ACTIVE_INSTALL_TIMEOUT_MS = 900_000L;
@@ -104,6 +113,8 @@ final class AppConduitInstallSession {
     private final String installId;
     private final Path stagedIpaPath;
     private final WatchAppPackageValidator.InspectionResult inspection;
+    private final IdsServiceConnectorName connectorName;
+    private final String connectorService;
     private final AcxSocketFramer.Decoder decoder = new AcxSocketFramer.Decoder();
     private final byte[] chunkBuffer = new byte[STREAM_CHUNK_BYTES];
 
@@ -149,6 +160,20 @@ final class AppConduitInstallSession {
             long initialRevision,
             long nowMonoMs,
             long nowWallMs) {
+        this(pairId, epoch, installId, stagedIpaPath, inspection, initialRevision, nowMonoMs, nowWallMs,
+                CONNECTOR_NAME);
+    }
+
+    AppConduitInstallSession(
+            UUID pairId,
+            UUID epoch,
+            String installId,
+            Path stagedIpaPath,
+            WatchAppPackageValidator.InspectionResult inspection,
+            long initialRevision,
+            long nowMonoMs,
+            long nowWallMs,
+            IdsServiceConnectorName connectorName) {
         this.pairId = Objects.requireNonNull(pairId, "Missing pairId");
         this.epoch = Objects.requireNonNull(epoch, "Missing epoch");
         if (!WatchAppInstallCodec.isCanonicalUuid(installId)) {
@@ -157,11 +182,25 @@ final class AppConduitInstallSession {
         this.installId = installId;
         this.stagedIpaPath = Objects.requireNonNull(stagedIpaPath, "Missing stagedIpaPath");
         this.inspection = Objects.requireNonNull(inspection, "Missing inspection");
+        Objects.requireNonNull(connectorName, "Missing connectorName");
+        if (!IdsEncryptedChannelPolicy.isAppConduitService(connectorName.service)) {
+            throw new IllegalArgumentException("Unsupported AppConduit connector service: " + connectorName.service);
+        }
+        this.connectorName = connectorName;
+        this.connectorService = connectorName.encode();
         this.revision = Math.max(1L, initialRevision);
         this.startedMonoMs = nowMonoMs;
         this.channelSetupStartedMonoMs = nowMonoMs;
         this.observedAt = clampWallMs(nowWallMs);
         this.totalBytes = Math.max(0L, inspection.archiveFileSize());
+    }
+
+    IdsServiceConnectorName connectorName() {
+        return connectorName;
+    }
+
+    String connectorService() {
+        return connectorService;
     }
 
     long revision() {
@@ -244,15 +283,20 @@ final class AppConduitInstallSession {
         }
     }
 
+    private static final class FrameStepContext {
+        final List<byte[]> outbound = new ArrayList<>();
+        boolean closeChannel;
+        boolean abortChannel;
+        boolean snapshotChanged;
+        boolean stopLoop;
+        StepOutput immediateFailure;
+    }
+
     StepOutput onRawBytes(byte[] bytes, long nowMonoMs, long nowWallMs) {
         if (destroyed || phase == Phase.TERMINAL || phase == Phase.DRAINING_CLOSE
                 || bytes == null || bytes.length == 0) {
             return StepOutput.noOp();
         }
-        List<byte[]> outbound = new ArrayList<>();
-        boolean closeChannel = false;
-        boolean abortChannel = false;
-        boolean snapshotChanged = false;
         List<AcxSocketFramer.Frame> frames;
         try {
             frames = decoder.push(bytes);
@@ -260,22 +304,22 @@ final class AppConduitInstallSession {
             return failAndAbort("ACXSocket", -1L, null,
                     "Malformed ACXSocket frame: " + safeMsg(malformed), nowWallMs);
         }
+        FrameStepContext ctx = new FrameStepContext();
         try {
             for (AcxSocketFramer.Frame frame : frames) {
-                if (phase == Phase.TERMINAL || phase == Phase.DRAINING_CLOSE) {
+                if (phase == Phase.TERMINAL || phase == Phase.DRAINING_CLOSE || ctx.stopLoop) {
                     break;
                 }
                 if (frame.type == AcxSocketFramer.TYPE_SHUTDOWN) {
                     if (phase == Phase.CANCELLING) {
                         enterDrainingTerminal(WatchAppInstallCodec.State.CANCELLED, null, null, null, null,
-                                nowMonoMs, nowWallMs, outbound, false);
+                                nowMonoMs, nowWallMs, ctx.outbound, false);
                         phase = Phase.TERMINAL;
-                        closeChannel = true;
-                        snapshotChanged = true;
+                        ctx.closeChannel = true;
+                        ctx.snapshotChanged = true;
                     } else {
-                        StepOutput failed = failAndAbort("ACXSocket", -1L, null,
+                        return failAndAbort("ACXSocket", -1L, null,
                                 "Watch closed install socket unexpectedly", nowWallMs);
-                        return failed;
                     }
                     break;
                 }
@@ -298,119 +342,14 @@ final class AppConduitInstallSession {
                     }
                     int t = rawT.intValue();
                     if (t == 2) {
-                        Long er = readLong(msg.get("ER"));
-                        if (er != null && er != 0L) {
-                            String rcf = formatRcf(msg.get("RCF"));
-                            String detail = rcf != null
-                                    ? "Watch rejected install request (ER=" + er + ", missing=" + rcf + ")"
-                                    : "Watch rejected install request (ER=" + er + ")";
-                            enterDrainingTerminal(WatchAppInstallCodec.State.FAILED, er, "AppConduit", null, detail,
-                                    nowMonoMs, nowWallMs, outbound, true);
-                            snapshotChanged = true;
-                            break;
-                        }
-                        if (phase == Phase.STAGE1_AWAITING_T2) {
-                            phase = Phase.STAGE1_STREAMING;
-                        } else if (phase == Phase.STAGE2_AWAITING_T2) {
-                            phase = Phase.STAGE2_STREAMING;
-                        }
-                    } else if (t == 3) {
-                        Long er = readLong(msg.get("ER"));
-                        if (er != null && er != 0L) {
-                            enterDrainingTerminal(WatchAppInstallCodec.State.FAILED, er, "AppConduit", null,
-                                    "Watch rejected streamed archive (ER=" + er + ")",
-                                    nowMonoMs, nowWallMs, outbound, true);
-                            snapshotChanged = true;
-                            break;
-                        }
-                        if (phase == Phase.STAGE1_AWAITING_T3) {
-                            outbound.add(buildInstallMetadataFrame(false));
-                            phase = Phase.STAGE1_AWAITING_T6;
-                        } else if (phase == Phase.STAGE2_AWAITING_T3) {
-                            outbound.add(buildInstallMetadataFrame(true));
-                            phase = Phase.STAGE2_AWAITING_T6;
-                            publicState = WatchAppInstallCodec.State.STAGE2_INSTALLING;
-                            progress = Math.max(progress, 0.55);
-                            bumpRevision(nowWallMs);
-                            lastProgressPublishMonoMs = nowMonoMs;
-                            lastPublishedProgress = progress;
-                            snapshotChanged = true;
-                        }
-                    } else if (t == 5) {
-                        Long er = readLong(msg.get("ER"));
-                        if (er != null && er != 0L) {
-                            enterDrainingTerminal(WatchAppInstallCodec.State.FAILED, er, "AppConduit", null,
-                                    "Watch reported install progress error (ER=" + er + ")",
-                                    nowMonoMs, nowWallMs, outbound, true);
-                            snapshotChanged = true;
-                            break;
-                        }
-                        Double pg = readDouble(msg.get("PG"));
-                        if (pg != null && Double.isFinite(pg)) {
-                            double clamped = Math.max(0.0, Math.min(1.0, pg));
-                            double mapped = phase == Phase.STAGE2_AWAITING_T6
-                                    ? (0.55 + 0.44 * clamped)
-                                    : Math.max(progress, clamped * 0.10);
-                            if (mapped > progress) {
-                                progress = Math.min(0.99, mapped);
-                            }
-                            if (shouldPublishProgress(nowMonoMs)) {
-                                bumpRevision(nowWallMs);
-                                lastProgressPublishMonoMs = nowMonoMs;
-                                lastPublishedProgress = progress;
-                                snapshotChanged = true;
-                            }
-                        }
-                    } else if (t == 6) {
-                        Long er = readLong(msg.get("ER"));
-                        if (er != null && er != 0L) {
-                            DecodedError decodedErr = decodeInstallResultError(msg, er);
-                            enterDrainingTerminal(WatchAppInstallCodec.State.FAILED,
-                                    decodedErr.errorCode, decodedErr.domain, decodedErr.misErrorCode,
-                                    decodedErr.message, nowMonoMs, nowWallMs, outbound, true);
-                            snapshotChanged = true;
-                            break;
-                        }
-                        if (phase == Phase.STAGE1_AWAITING_T6) {
-                            // Placeholder installed! Immediately start Stage 2 (P=false) on the SAME ACXSocket.
-                            closeActiveReader();
-                            activeReader = StreamableZipReader.forFullApp(stagedIpaPath, inspection);
-                            bytesSent = 0L;
-                            totalBytes = activeReader.totalStreamBytes();
-                            outbound.add(buildInstallRequestFrame(false, activeReader.totalUncompressedBytes()));
-                            phase = Phase.STAGE2_AWAITING_T2;
-                            publicState = WatchAppInstallCodec.State.STAGE2_TRANSFERRING;
-                            progress = Math.max(progress, 0.10);
-                            bumpRevision(nowWallMs);
-                            lastProgressPublishMonoMs = nowMonoMs;
-                            lastPublishedProgress = progress;
-                            snapshotChanged = true;
-                        } else if (phase == Phase.STAGE2_AWAITING_T6) {
-                            progress = 1.0;
-                            bytesSent = totalBytes;
-                            enterDrainingTerminal(WatchAppInstallCodec.State.COMPLETED,
-                                    null, null, null, null, nowMonoMs, nowWallMs, outbound, true);
-                            snapshotChanged = true;
-                            break;
-                        }
-                    } else if (t == 8) {
-                        enterDrainingTerminal(WatchAppInstallCodec.State.CANCELLED,
-                                null, null, null, null, nowMonoMs, nowWallMs, outbound, true);
-                        snapshotChanged = true;
-                        break;
-                    } else if (t == 9) {
-                        Long er = readLong(msg.get("ER"));
-                        if (phase == Phase.CANCELLING) {
-                            enterDrainingTerminal(WatchAppInstallCodec.State.CANCELLED,
-                                    null, null, null, null, nowMonoMs, nowWallMs, outbound, false);
-                            phase = Phase.TERMINAL;
-                            abortChannel = true;
-                            snapshotChanged = true;
-                        } else {
-                            return failAndAbort("AppConduit", er != null ? er : -1L, null,
-                                    "Watch reset install session (ER=" + (er != null ? er : -1L) + ")", nowWallMs);
-                        }
-                        break;
+                        handlePreStartFrame(msg, ctx, nowMonoMs, nowWallMs);
+                    } else if (t == 3 || t == 5) {
+                        handleStreamingFrame(t, msg, ctx, nowMonoMs, nowWallMs);
+                    } else if (t == 6 || t == 8 || t == 9) {
+                        handleTerminalFrame(t, msg, ctx, nowMonoMs, nowWallMs);
+                    }
+                    if (ctx.immediateFailure != null) {
+                        return ctx.immediateFailure;
                     }
                 } catch (IOException | RuntimeException failure) {
                     return failAndAbort("AppConduit", -1L, null,
@@ -420,12 +359,156 @@ final class AppConduitInstallSession {
                     IdsMessageProtectionIdentity.wipeValues(decoded);
                 }
             }
-            return new StepOutput(outbound, closeChannel, abortChannel, snapshotChanged);
+            return new StepOutput(ctx.outbound, ctx.closeChannel, ctx.abortChannel, ctx.snapshotChanged);
         } finally {
             for (AcxSocketFramer.Frame frame : frames) {
                 frame.close();
             }
-            wipeAll(outbound);
+            wipeAll(ctx.outbound);
+        }
+    }
+
+    private void handlePreStartFrame(
+            Map<?, ?> msg,
+            FrameStepContext ctx,
+            long nowMonoMs,
+            long nowWallMs) {
+        Long er = readLong(msg.get("ER"));
+        if (er != null && er != 0L) {
+            String rcf = formatRcf(msg.get("RCF"));
+            String detail = rcf != null
+                    ? "Watch rejected install request (ER=" + er + ", missing=" + rcf + ")"
+                    : "Watch rejected install request (ER=" + er + ")";
+            enterDrainingTerminal(WatchAppInstallCodec.State.FAILED, er, "AppConduit", null, detail,
+                    nowMonoMs, nowWallMs, ctx.outbound, true);
+            ctx.snapshotChanged = true;
+            ctx.stopLoop = true;
+            return;
+        }
+        if (phase == Phase.STAGE1_AWAITING_T2) {
+            phase = Phase.STAGE1_STREAMING;
+        } else if (phase == Phase.STAGE2_AWAITING_T2) {
+            phase = Phase.STAGE2_STREAMING;
+        }
+    }
+
+    private void handleStreamingFrame(
+            int t,
+            Map<?, ?> msg,
+            FrameStepContext ctx,
+            long nowMonoMs,
+            long nowWallMs) throws IOException {
+        if (t == 3) {
+            Long er = readLong(msg.get("ER"));
+            if (er != null && er != 0L) {
+                enterDrainingTerminal(WatchAppInstallCodec.State.FAILED, er, "AppConduit", null,
+                        "Watch rejected streamed archive (ER=" + er + ")",
+                        nowMonoMs, nowWallMs, ctx.outbound, true);
+                ctx.snapshotChanged = true;
+                ctx.stopLoop = true;
+                return;
+            }
+            if (phase == Phase.STAGE1_AWAITING_T3) {
+                ctx.outbound.add(buildInstallMetadataFrame(false));
+                phase = Phase.STAGE1_AWAITING_T6;
+            } else if (phase == Phase.STAGE2_AWAITING_T3) {
+                ctx.outbound.add(buildInstallMetadataFrame(true));
+                phase = Phase.STAGE2_AWAITING_T6;
+                publicState = WatchAppInstallCodec.State.STAGE2_INSTALLING;
+                progress = Math.max(progress, 0.55);
+                bumpRevision(nowWallMs);
+                lastProgressPublishMonoMs = nowMonoMs;
+                lastPublishedProgress = progress;
+                ctx.snapshotChanged = true;
+            }
+            return;
+        }
+        Long er = readLong(msg.get("ER"));
+        if (er != null && er != 0L) {
+            enterDrainingTerminal(WatchAppInstallCodec.State.FAILED, er, "AppConduit", null,
+                    "Watch reported install progress error (ER=" + er + ")",
+                    nowMonoMs, nowWallMs, ctx.outbound, true);
+            ctx.snapshotChanged = true;
+            ctx.stopLoop = true;
+            return;
+        }
+        Double pg = readDouble(msg.get("PG"));
+        if (pg != null && Double.isFinite(pg)) {
+            double clamped = Math.max(0.0, Math.min(1.0, pg));
+            double mapped = phase == Phase.STAGE2_AWAITING_T6
+                    ? (0.55 + 0.44 * clamped)
+                    : Math.max(progress, clamped * 0.10);
+            if (mapped > progress) {
+                progress = Math.min(0.99, mapped);
+            }
+            if (shouldPublishProgress(nowMonoMs)) {
+                bumpRevision(nowWallMs);
+                lastProgressPublishMonoMs = nowMonoMs;
+                lastPublishedProgress = progress;
+                ctx.snapshotChanged = true;
+            }
+        }
+    }
+
+    private void handleTerminalFrame(
+            int t,
+            Map<?, ?> msg,
+            FrameStepContext ctx,
+            long nowMonoMs,
+            long nowWallMs) throws IOException {
+        if (t == 6) {
+            Long er = readLong(msg.get("ER"));
+            if (er != null && er != 0L) {
+                DecodedError decodedErr = decodeInstallResultError(msg, er);
+                enterDrainingTerminal(WatchAppInstallCodec.State.FAILED,
+                        decodedErr.errorCode, decodedErr.domain, decodedErr.misErrorCode,
+                        decodedErr.message, nowMonoMs, nowWallMs, ctx.outbound, true);
+                ctx.snapshotChanged = true;
+                ctx.stopLoop = true;
+                return;
+            }
+            if (phase == Phase.STAGE1_AWAITING_T6) {
+                // Placeholder installed! Immediately start Stage 2 (P=false) on the SAME ACXSocket.
+                closeActiveReader();
+                activeReader = StreamableZipReader.forFullApp(stagedIpaPath, inspection);
+                bytesSent = 0L;
+                totalBytes = activeReader.totalStreamBytes();
+                ctx.outbound.add(buildInstallRequestFrame(false, activeReader.totalUncompressedBytes()));
+                phase = Phase.STAGE2_AWAITING_T2;
+                publicState = WatchAppInstallCodec.State.STAGE2_TRANSFERRING;
+                progress = Math.max(progress, 0.10);
+                bumpRevision(nowWallMs);
+                lastProgressPublishMonoMs = nowMonoMs;
+                lastPublishedProgress = progress;
+                ctx.snapshotChanged = true;
+            } else if (phase == Phase.STAGE2_AWAITING_T6) {
+                progress = 1.0;
+                bytesSent = totalBytes;
+                enterDrainingTerminal(WatchAppInstallCodec.State.COMPLETED,
+                        null, null, null, null, nowMonoMs, nowWallMs, ctx.outbound, true);
+                ctx.snapshotChanged = true;
+                ctx.stopLoop = true;
+            }
+            return;
+        }
+        if (t == 8) {
+            enterDrainingTerminal(WatchAppInstallCodec.State.CANCELLED,
+                    null, null, null, null, nowMonoMs, nowWallMs, ctx.outbound, true);
+            ctx.snapshotChanged = true;
+            ctx.stopLoop = true;
+            return;
+        }
+        Long er = readLong(msg.get("ER"));
+        if (phase == Phase.CANCELLING) {
+            enterDrainingTerminal(WatchAppInstallCodec.State.CANCELLED,
+                    null, null, null, null, nowMonoMs, nowWallMs, ctx.outbound, false);
+            phase = Phase.TERMINAL;
+            ctx.abortChannel = true;
+            ctx.snapshotChanged = true;
+            ctx.stopLoop = true;
+        } else {
+            ctx.immediateFailure = failAndAbort("AppConduit", er != null ? er : -1L, null,
+                    "Watch reset install session (ER=" + (er != null ? er : -1L) + ")", nowWallMs);
         }
     }
 
@@ -683,19 +766,7 @@ final class AppConduitInstallSession {
     }
 
     static void deleteFileWindowsSafe(Path path) {
-        if (path == null) {
-            return;
-        }
-        try {
-            if (Files.isSymbolicLink(path) || !Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-                return;
-            }
-            File file = path.toFile();
-            // Best-effort clear read-only bit so deletion succeeds on Windows NTFS too.
-            file.setWritable(true);
-            Files.deleteIfExists(path);
-        } catch (IOException | SecurityException ignored) {
-        }
+        DurableFileIo.deleteRegularFileWindowsSafe(path);
     }
 
     private record DecodedError(Long errorCode, String domain, Long misErrorCode, String message) { }

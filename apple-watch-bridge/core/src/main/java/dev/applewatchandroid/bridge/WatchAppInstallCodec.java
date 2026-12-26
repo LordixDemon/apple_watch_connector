@@ -31,8 +31,8 @@ final class WatchAppInstallCodec {
     static final int MAX_PROFILES_JSON_BYTES = 128 * 1024;
     static final int MAX_JSON_NODES = 16_384;
     static final int MAX_PROFILES = 128;
-    static final long MAX_SAFE_JSON_INT = 9_007_199_254_740_992L;
-    static final long MAX_EPOCH_MS = 8_640_000_000_000_000L;
+    static final long MAX_SAFE_JSON_INT = BridgeCodecSupport.MAX_SAFE_JSON_INT;
+    static final long MAX_EPOCH_MS = BridgeCodecSupport.MAX_EPOCH_MS;
 
     static final String COMMAND_INSTALL_APP_PREFIX = "INSTALL_WATCH_APP_FILE:";
     static final String COMMAND_CANCEL_INSTALL = "CANCEL_WATCH_APP_INSTALL";
@@ -381,38 +381,15 @@ final class WatchAppInstallCodec {
     }
 
     static boolean isLowercaseCanonicalUuid(String value) {
-        if (value == null || value.length() != 36) {
-            return false;
-        }
-        try {
-            return UUID.fromString(value).toString().equals(value);
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
+        return BridgeCodecSupport.isLowercaseCanonicalUuid(value);
     }
 
     static boolean isCanonicalUuid(String value) {
-        if (value == null || value.length() != 36) {
-            return false;
-        }
-        try {
-            return UUID.fromString(value).toString().equalsIgnoreCase(value);
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
+        return BridgeCodecSupport.isCanonicalUuid(value);
     }
 
     static boolean isLowercaseSha256Hex(String value) {
-        if (value == null || value.length() != 64) {
-            return false;
-        }
-        for (int i = 0; i < 64; i++) {
-            char c = value.charAt(i);
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-                return false;
-            }
-        }
-        return true;
+        return BridgeCodecSupport.isLowercaseSha256Hex(value);
     }
 
     // -------------------------------------------------------------------------
@@ -839,81 +816,31 @@ final class WatchAppInstallCodec {
     // -------------------------------------------------------------------------
 
     private static void requireAllowedKeys(Map<?, ?> map, Set<String> allowed, String label) {
-        for (Object key : map.keySet()) {
-            if (!(key instanceof String name) || !allowed.contains(name)) {
-                throw new IllegalArgumentException("Unexpected field in " + label);
-            }
-        }
+        BridgeCodecSupport.requireAllowedKeys(map, allowed, label);
     }
 
     private static UUID requireUuid(Map<?, ?> map, String key) {
-        String text = requireStrictString(map, key);
-        if (!isCanonicalUuid(text)) {
+        String text = BridgeCodecSupport.requireStrictString(map, key);
+        if (!BridgeCodecSupport.isCanonicalUuid(text)) {
             throw new IllegalArgumentException("Invalid UUID for " + key);
         }
         return UUID.fromString(text);
     }
 
     private static String requireStrictString(Map<?, ?> map, String key) {
-        Object value = map.get(key);
-        if (!(value instanceof String text) || text.isEmpty()) {
-            throw new IllegalArgumentException("Missing string field: " + key);
-        }
-        rejectControlChars(text, key);
-        return text;
+        return BridgeCodecSupport.requireStrictString(map, key);
     }
 
     private static String optionalStrictString(Map<?, ?> map, String key) {
-        if (!map.containsKey(key) || map.get(key) == null) {
-            return null;
-        }
-        Object value = map.get(key);
-        if (!(value instanceof String text)) {
-            throw new IllegalArgumentException("Invalid string field: " + key);
-        }
-        rejectControlChars(text, key);
-        return text;
-    }
-
-    private static void rejectControlChars(String text, String key) {
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (Character.isISOControl(c)) {
-                throw new IllegalArgumentException("Control character in field: " + key);
-            }
-        }
+        return BridgeCodecSupport.optionalStrictString(map, key);
     }
 
     private static long requireLong(Map<?, ?> map, String key) {
-        Long value = optionalLong(map, key);
-        if (value == null) {
-            throw new IllegalArgumentException("Missing integer field: " + key);
-        }
-        return value;
+        return BridgeCodecSupport.requireLong(map, key);
     }
 
     private static Long optionalLong(Map<?, ?> map, String key) {
-        if (!map.containsKey(key) || map.get(key) == null) {
-            return null;
-        }
-        Object value = map.get(key);
-        if (value instanceof Long l) {
-            if (l < -MAX_SAFE_JSON_INT || l > MAX_SAFE_JSON_INT) {
-                throw new IllegalArgumentException("Integer out of safe JSON range: " + key);
-            }
-            return l;
-        }
-        if (value instanceof Integer i) {
-            return i.longValue();
-        }
-        if (value instanceof Double d) {
-            if (!Double.isFinite(d) || Math.rint(d) != d
-                    || d < -(double) MAX_SAFE_JSON_INT || d > (double) MAX_SAFE_JSON_INT) {
-                throw new IllegalArgumentException("Invalid integer field: " + key);
-            }
-            return d.longValue();
-        }
-        throw new IllegalArgumentException("Invalid integer field: " + key);
+        return BridgeCodecSupport.optionalLong(map, key);
     }
 
     private static double requireDouble(Map<?, ?> map, String key) {
@@ -928,11 +855,7 @@ final class WatchAppInstallCodec {
     }
 
     private static boolean requireBoolean(Map<?, ?> map, String key) {
-        Object value = map.get(key);
-        if (!(value instanceof Boolean flag)) {
-            throw new IllegalArgumentException("Missing boolean field: " + key);
-        }
-        return flag;
+        return BridgeCodecSupport.requireBoolean(map, key);
     }
 
     private static String formatProgress(double progress) {
@@ -944,26 +867,6 @@ final class WatchAppInstallCodec {
     }
 
     private static void appendJsonString(StringBuilder out, String value) {
-        out.append('"');
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '"' -> out.append("\\\"");
-                case '\\' -> out.append("\\\\");
-                case '\b' -> out.append("\\b");
-                case '\f' -> out.append("\\f");
-                case '\n' -> out.append("\\n");
-                case '\r' -> out.append("\\r");
-                case '\t' -> out.append("\\t");
-                default -> {
-                    if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
-                        out.append(String.format(Locale.US, "\\u%04x", (int) c));
-                    } else {
-                        out.append(c);
-                    }
-                }
-            }
-        }
-        out.append('"');
+        BridgeCodecSupport.appendJsonStringEscapingIsoControl(out, value);
     }
 }

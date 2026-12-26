@@ -562,7 +562,13 @@ final class IdsModernSessionCoordinator
     }
 
     synchronized Output sendCounterpartCatalog(byte[] payload, String responseTo) {
-        var route = IdsApplicationRoute.counterpartCatalog();
+        return sendCounterpartCatalog(AppSyncConduitCodec.TOPIC, payload, responseTo);
+    }
+    synchronized Output sendCounterpartCatalog(String topic, byte[] payload, String responseTo) {
+        if (!AppSyncConduitCodec.isTopic(topic)) {
+            throw new IllegalArgumentException("Invalid AppSyncConduit topic: " + topic);
+        }
+        var route = IdsApplicationRoute.counterpartCatalog(topic);
         return responseTo == null
                 ? appSender.sendApplicationData(route, payload, IdsSocketPairCodec.COMMAND_DICTIONARY, true, null)
                 : appSender.sendApplicationResponse(route, payload, responseTo, IdsSocketPairCodec.COMMAND_DICTIONARY);
@@ -574,6 +580,15 @@ final class IdsModernSessionCoordinator
             boolean expectReply,
             String responseTo) {
         return appSender.sendAppSyncConduit(urgent, payload, absoluteExpirySeconds, expectReply, responseTo);
+    }
+    synchronized Output sendAppSyncConduit(
+            String topic,
+            boolean urgent,
+            byte[] payload,
+            long absoluteExpirySeconds,
+            boolean expectReply,
+            String responseTo) {
+        return appSender.sendAppSyncConduit(topic, urgent, payload, absoluteExpirySeconds, expectReply, responseTo);
     }
     synchronized Output sendApplicationDictionary(String topic, byte[] payload) { return appSender.sendApplicationDictionary(topic, payload); }
     synchronized Output sendApplicationDictionaryWithExpiry(String topic, byte[] payload, long expirySeconds) { return appSender.sendApplicationDictionaryWithExpiry(topic, payload, expirySeconds); }

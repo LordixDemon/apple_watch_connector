@@ -48,28 +48,7 @@ final class ModernIdsOutputProcessor {
                         || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SENT
                         || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED
                         || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED) {
-                    if (runner.appConduitInstall != null
-                            && IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE.equals(event.topic)) {
-                        long nowMono = BridgeClock.elapsedRealtime();
-                        long nowWall = System.currentTimeMillis();
-                        if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED) {
-                            log("IDS APPCONDUIT JOINED: connId=" + event.connectionId + "; names logged=false.");
-                            runner.appServices.applyAppConduitInstallStep(
-                                    runner.appConduitInstall.onChannelJoined(nowMono, nowWall), remoteCid);
-                        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) {
-                            byte[] rawPayload = event.payload();
-                            try {
-                                runner.appServices.applyAppConduitInstallStep(
-                                        runner.appConduitInstall.onRawBytes(rawPayload, nowMono, nowWall), remoteCid);
-                            } finally {
-                                HalTransportSession.wipe(rawPayload);
-                            }
-                        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED
-                                || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED) {
-                            log("IDS APPCONDUIT CLOSED: type=" + event.type + " connId=" + event.connectionId + ".");
-                            runner.appServices.applyAppConduitInstallStep(
-                                    runner.appConduitInstall.onChannelClosed(nowMono, nowWall), remoteCid);
-                        }
+                    if (handleAppConduitInstallRawStreamEvent(event, remoteCid)) {
                         continue;
                     }
                     if (runner.airTrafficSession != null
@@ -291,100 +270,7 @@ final class ModernIdsOutputProcessor {
                     }
                 }
                 if (NanoSystemSettingsDiagnostics.TOPIC.equals(event.topic)) {
-                    if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_SENT
-                            && (event.protobufType == NanoSystemSettingsDiagnostics.ABOUT_REQUEST
-                            || event.protobufType == NanoSystemSettingsDiagnostics.LOGS_REQUEST)) {
-                        runner.nssDiagnostics.queued(event.protobufType, event.messageUuid);
-                        log("NSS DIAGNOSTIC REQUEST: type=" + event.protobufType
-                                + "; read-only; awaiting a correlated application response.");
-                    } else if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED) {
-                        byte[] nssPayload = event.payload();
-                        try {
-                            if (event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
-                                    || event.protobufType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE) {
-                                if (event.response
-                                        && runner.operationalSnapshotPublished
-                                        && session.operationalPairingId != null
-                                        && runner.clockFaceObservationEpoch != null
-                                        && runner.activeIdsBridge != null) {
-                                    UUID pair = UUID.fromString(session.operationalPairingId);
-                                    UUID epoch = runner.clockFaceObservationEpoch;
-                                    WatchStorageSession storage = runner.ensureWatchStorageSession(pair, epoch);
-                                    long monoNow = BridgeClock.elapsedRealtime();
-                                    long wallNow = System.currentTimeMillis();
-                                    WatchStorageSession.ReceiveResult result =
-                                            event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
-                                                    ? storage.receiveUsageResponse(
-                                                            nssPayload, event.peerResponseIdentifier, monoNow, wallNow)
-                                                    : storage.receivePurgeResponse(
-                                                            nssPayload, event.peerResponseIdentifier, monoNow, wallNow);
-                                    for (WatchStorageSession.CompletedRequest completed : result.completedRequests()) {
-                                        OPERATIONAL_REQUESTS.completeNssStorageRequest(
-                                                completed.requestId(), completed.success(), monoNow);
-                                    }
-                                    if (result.snapshotChanged()) {
-                                        try {
-                                            WatchStorageCodec.Snapshot snap = storage.snapshot();
-                                            if (snap != null) {
-                                                String json = WatchStorageCodec.encodeJson(snap);
-                                                System.out.println(WatchStorageCodec.BRIDGE_PREFIX + json);
-                                                System.out.flush();
-                                                log("WATCH STORAGE PUBLISHED: rev=" + snap.revision()
-                                                        + " apps=" + snap.apps().size()
-                                                        + " categories=" + snap.categories().size()
-                                                        + " capacity=" + snap.capacityBytes()
-                                                        + " used=" + snap.usedBytes()
-                                                        + "; app names logged=false.");
-                                            }
-                                        } catch (IllegalArgumentException invalid) {
-                                            log("WATCH STORAGE publish skipped: snapshot encoding rejected; app names logged=false.");
-                                        }
-                                    }
-                                    if (result.followUpRefresh()) {
-                                        WatchStorageSession.RefreshPlan followUp =
-                                                storage.prepareRefresh(null, BridgeClock.elapsedRealtime());
-                                        if (followUp.shouldSend()) {
-                                            try {
-                                                runner.appServices.sendWatchStorageProtobuf(
-                                                        storage,
-                                                        WatchStorageSession.Kind.USAGE_REQUEST,
-                                                        new byte[0],
-                                                        null,
-                                                        null,
-                                                        remoteCid,
-                                                        "WATCH STORAGE FOLLOWUP");
-                                                log("WATCH STORAGE FOLLOWUP REFRESH queued after purge; app names logged=false.");
-                                            } catch (Exception followUpError) {
-                                                log("WATCH STORAGE FOLLOWUP REFRESH unavailable: "
-                                                        + safeMessage(followUpError) + "; app names logged=false.");
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                String observation = runner.nssDiagnostics.response(event.protobufType,
-                                        event.response, event.peerResponseIdentifier, nssPayload);
-                                log("NSS DIAGNOSTIC RX: type=" + event.protobufType + " correlated="
-                                        + (observation != null) + (observation != null ? "; " + observation : "")
-                                        + "; pairing/setup state unchanged.");
-                                // Only this verified response is forwarded; unsolicited About frames
-                                // cannot become device telemetry in the APK.
-                                if (observation != null && event.protobufType == NanoSystemSettingsDiagnostics.ABOUT_RESPONSE) {
-                                    byte[] frame = null;
-                                    try (BridgeApplicationEventCodec.Event aboutEvent =
-                                                 new BridgeApplicationEventCodec.Event(event.topic,
-                                                         event.protobufType, true, nssPayload)) {
-                                        frame = BridgeApplicationEventCodec.encode(aboutEvent);
-                                        System.out.println(BridgeApplicationEventCodec.PREFIX
-                                                + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
-                                        System.out.flush();
-                                    } finally { HalTransportSession.wipe(frame); }
-                                }
-                            }
-                        } catch (IllegalArgumentException invalid) {
-                            log("NSS DIAGNOSTIC RX REJECTED: " + invalid.getMessage());
-                        } finally { HalTransportSession.wipe(nssPayload); }
-                    }
+                    handleNanoSystemSettingsEvent(event, remoteCid);
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
                         && event.command == IdsSocketPairCodec.COMMAND_DICTIONARY) {
@@ -417,137 +303,8 @@ final class ModernIdsOutputProcessor {
                     } finally { HalTransportSession.wipe(request); HalTransportSession.wipe(reply); }
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
-                        && AppSyncConduitCodec.TOPIC.equals(event.topic)) {
-                    byte[] appSyncPayload = event.payload();
-                    try {
-                        log("APPSYNC CONDUIT RX: " + AppSyncConduitCodec.describeInbound(appSyncPayload)
-                                + "; app names logged=false.");
-                        if (event.command == IdsSocketPairCodec.COMMAND_DICTIONARY) {
-                            try {
-                                int msgType = AppSyncConduitCodec.peekMessageType(appSyncPayload);
-                                boolean watchQueryForPhoneCatalog = event.peerResponseIdentifier == null
-                                        && (msgType == AppSyncConduitCodec.TYPE_FETCH_APP_INFO
-                                                || msgType == AppSyncConduitCodec.TYPE_FETCH_APP_EVENTS
-                                                || msgType == AppSyncConduitCodec.TYPE_ACK_APP_EVENTS
-                                                || msgType == AppSyncConduitCodec.TYPE_FETCH_BUNDLE_IDS);
-                                if (watchQueryForPhoneCatalog) {
-                                    if (runner.counterpartCatalog != null && runner.activeIdsBridge != null) {
-                                        byte[] reply = null;
-                                        try {
-                                            var result = runner.counterpartCatalog.receive(appSyncPayload);
-                                            reply = result.reply();
-                                            if (reply != null
-                                                    && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
-                                                processModernIdsOutput(
-                                                        runner.activeIdsBridge.sendCounterpartCatalog(
-                                                                reply, event.outgoingResponseIdentifier()),
-                                                        remoteCid, "WEATHER COUNTERPART REPLY");
-                                                runner.flushPendingIdsFrames(remoteCid);
-                                            }
-                                        } finally {
-                                            HalTransportSession.wipe(reply);
-                                        }
-                                    } else if (runner.operationalSnapshotPublished
-                                            && session.operationalPairingId != null
-                                            && runner.activeIdsBridge != null) {
-                                        byte[] reply = null;
-                                        try {
-                                            UUID pair = UUID.fromString(session.operationalPairingId);
-                                            String emptyDbu = AppSyncConduitCodec.emptyCatalogDatabaseUuid(pair);
-                                            reply = AppSyncConduitCodec.encodeEmptyCompanionCatalogReply(
-                                                    msgType, emptyDbu);
-                                            if (reply != null
-                                                    && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
-                                                processModernIdsOutput(
-                                                        runner.activeIdsBridge.sendAppSyncConduit(
-                                                                false, reply, 0L, false,
-                                                                event.outgoingResponseIdentifier()),
-                                                        remoteCid, "APPSYNC EMPTY COMPANION REPLY");
-                                                runner.flushPendingIdsFrames(remoteCid);
-                                            }
-                                        } finally {
-                                            HalTransportSession.wipe(reply);
-                                        }
-                                    }
-                                } else if (runner.operationalSnapshotPublished
-                                        && session.operationalPairingId != null
-                                        && runner.clockFaceObservationEpoch != null
-                                        && runner.activeIdsBridge != null
-                                        && (msgType == AppSyncConduitCodec.TYPE_INSTALL_PROFILE_RESPONSE
-                                                || msgType == AppSyncConduitCodec.TYPE_FETCH_PROFILES_RESPONSE
-                                                || msgType == AppSyncConduitCodec.TYPE_REMOVE_PROFILE_RESPONSE)) {
-                                    UUID pair = UUID.fromString(session.operationalPairingId);
-                                    UUID epoch = runner.clockFaceObservationEpoch;
-                                    AppConduitProfileSession profileSession =
-                                            runner.ensureAppConduitProfiles(pair, epoch);
-                                    long monoNow = BridgeClock.elapsedRealtime();
-                                    AppConduitProfileSession.ReceiveResult profileResult = profileSession.receive(
-                                            appSyncPayload, event.peerResponseIdentifier,
-                                            monoNow, System.currentTimeMillis());
-                                    try {
-                                        for (AppConduitProfileSession.CompletedRequest completed
-                                                : profileResult.completedRequests()) {
-                                            OPERATIONAL_REQUESTS.completeAppSyncRequest(
-                                                    completed.requestId(), completed.success(), monoNow);
-                                        }
-                                        if (profileResult.snapshotChanged()) {
-                                            runner.appServices.publishWatchProfiles(profileSession.snapshot());
-                                        }
-                                        if (!profileResult.followUps().isEmpty()) {
-                                            runner.appServices.sendAppConduitProfileFrames(
-                                                    profileSession, profileResult.followUps(), null, remoteCid,
-                                                    "APPSYNC PROFILES FOLLOWUP TX");
-                                        }
-                                    } finally {
-                                        profileResult.destroy();
-                                    }
-                                } else if (runner.operationalSnapshotPublished
-                                        && session.operationalPairingId != null
-                                        && runner.clockFaceObservationEpoch != null
-                                        && runner.activeIdsBridge != null) {
-                                    UUID pair = UUID.fromString(session.operationalPairingId);
-                                    UUID epoch = runner.clockFaceObservationEpoch;
-                                    AppConduitCatalogSession catalog = runner.ensureAppConduitCatalog(pair, epoch);
-                                    AppConduitCatalogSession.ReceiveResult result = catalog.receive(
-                                            appSyncPayload, event.peerResponseIdentifier, System.currentTimeMillis());
-                                    try {
-                                        long monoNow = BridgeClock.elapsedRealtime();
-                                        for (AppConduitCatalogSession.CompletedRequest completed
-                                                : result.completedRequests()) {
-                                            OPERATIONAL_REQUESTS.completeAppSyncRequest(
-                                                    completed.requestId(), completed.success(), monoNow);
-                                        }
-                                        if (result.snapshotChanged()) {
-                                            try {
-                                                WatchAppCatalogCodec.Snapshot snap = catalog.snapshot();
-                                                String json = WatchAppCatalogCodec.encodeJson(snap);
-                                                System.out.println(WatchAppCatalogCodec.BRIDGE_PREFIX + json);
-                                                System.out.flush();
-                                                log("APPSYNC CATALOG PUBLISHED: rev=" + snap.revision()
-                                                        + " installed=" + snap.installed().size()
-                                                        + " availableSystem=" + snap.availableSystem().size()
-                                                        + " complete=" + snap.complete()
-                                                        + "; app names logged=false.");
-                                            } catch (IllegalArgumentException invalid) {
-                                                log("APPSYNC CATALOG publish skipped: snapshot encoding rejected; app names logged=false.");
-                                            }
-                                        }
-                                        if (!result.followUps().isEmpty()) {
-                                            runner.appServices.sendAppConduitFrames(
-                                                    catalog, result.followUps(), null, remoteCid,
-                                                    "APPSYNC CATALOG FOLLOWUP TX");
-                                        }
-                                    } finally {
-                                        result.destroy();
-                                    }
-                                }
-                            } catch (IllegalArgumentException invalid) {
-                                log("APPSYNC CONDUIT ignored malformed/unsupported dictionary frame; app names logged=false.");
-                            }
-                        }
-                    } finally {
-                        HalTransportSession.wipe(appSyncPayload);
-                    }
+                        && AppSyncConduitCodec.isTopic(event.topic)) {
+                    handleAppSyncConduitDataEvent(event, remoteCid);
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
                         && SoftwareUpdateCodec.TOPIC.equals(event.topic) && runner.softwareUpdate != null
@@ -876,6 +633,9 @@ final class ModernIdsOutputProcessor {
                     log("IDS PEER VERSIONS: " + runner.activeIdsBridge.ids().peerVersionSummary()
                             + "; setup advertisement=" + (session.activeWatchSetupMetadata != null
                             ? session.activeWatchSetupMetadata.pairingVersion : "unknown"));
+                    if (runner.appConduitCatalog != null) {
+                        runner.appConduitCatalog.setRemovabilitySupported(runner.peerSupportsAppRemovability());
+                    }
                     Integer maximum = runner.activeIdsBridge.observedPeerMaxPairingVersion();
                     String build = runner.activeIdsBridge.observedPeerBuildVersion();
                     if (maximum != null && build != null && session.activePairingSessionRecord != null
@@ -1221,6 +981,283 @@ final class ModernIdsOutputProcessor {
         runner.maybeStartNanoRegistryProbe(remoteCid);
     }
 
+    private boolean handleAppConduitInstallRawStreamEvent(
+            IdsModernSessionCoordinator.SessionEvent event,
+            int remoteCid) throws Exception {
+        AppConduitInstallSession activeInstall = runner.appConduitInstall;
+        if (activeInstall == null
+                || !IdsEncryptedChannelPolicy.isAppConduitService(event.topic)
+                || !activeInstall.connectorName().service.equals(event.topic)
+                || (event.service != null && !activeInstall.connectorService().equals(event.service))) {
+            return false;
+        }
+        long nowMono = BridgeClock.elapsedRealtime();
+        long nowWall = System.currentTimeMillis();
+        if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_JOINED) {
+            log("IDS APPCONDUIT JOINED: connId=" + event.connectionId + "; names logged=false.");
+            runner.appServices.applyAppConduitInstallStep(
+                    activeInstall,
+                    activeInstall.onChannelJoined(nowMono, nowWall),
+                    remoteCid);
+        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_RECEIVED) {
+            byte[] rawPayload = event.payload();
+            try {
+                runner.appServices.applyAppConduitInstallStep(
+                        activeInstall,
+                        activeInstall.onRawBytes(rawPayload, nowMono, nowWall),
+                        remoteCid);
+            } finally {
+                HalTransportSession.wipe(rawPayload);
+            }
+        } else if (event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_CLOSED
+                || event.type == IdsModernSessionCoordinator.EventType.RAW_STREAM_SUPERSEDED) {
+            log("IDS APPCONDUIT CLOSED: type=" + event.type + " connId=" + event.connectionId + ".");
+            runner.appServices.applyAppConduitInstallStep(
+                    activeInstall,
+                    activeInstall.onChannelClosed(nowMono, nowWall),
+                    remoteCid);
+        }
+        return true;
+    }
+
+    private void handleNanoSystemSettingsEvent(
+            IdsModernSessionCoordinator.SessionEvent event,
+            int remoteCid) {
+        if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_SENT
+                && (event.protobufType == NanoSystemSettingsDiagnostics.ABOUT_REQUEST
+                || event.protobufType == NanoSystemSettingsDiagnostics.LOGS_REQUEST)) {
+            runner.nssDiagnostics.queued(event.protobufType, event.messageUuid);
+            log("NSS DIAGNOSTIC REQUEST: type=" + event.protobufType
+                    + "; read-only; awaiting a correlated application response.");
+        } else if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED) {
+            byte[] nssPayload = event.payload();
+            try {
+                if (event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
+                        || event.protobufType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE) {
+                    if (event.response
+                            && runner.operationalSnapshotPublished
+                            && session.operationalPairingId != null
+                            && runner.clockFaceObservationEpoch != null
+                            && runner.activeIdsBridge != null) {
+                        UUID pair = UUID.fromString(session.operationalPairingId);
+                        UUID epoch = runner.clockFaceObservationEpoch;
+                        WatchStorageSession storage = runner.ensureWatchStorageSession(pair, epoch);
+                        long monoNow = BridgeClock.elapsedRealtime();
+                        long wallNow = System.currentTimeMillis();
+                        WatchStorageSession.ReceiveResult result =
+                                event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
+                                        ? storage.receiveUsageResponse(
+                                                nssPayload, event.peerResponseIdentifier, monoNow, wallNow)
+                                        : storage.receivePurgeResponse(
+                                                nssPayload, event.peerResponseIdentifier, monoNow, wallNow);
+                        for (WatchStorageSession.CompletedRequest completed : result.completedRequests()) {
+                            OPERATIONAL_REQUESTS.completeNssStorageRequest(
+                                    completed.requestId(), completed.success(), monoNow);
+                        }
+                        if (result.snapshotChanged()) {
+                            try {
+                                WatchStorageCodec.Snapshot snap = storage.snapshot();
+                                if (snap != null) {
+                                    String json = WatchStorageCodec.encodeJson(snap);
+                                    System.out.println(WatchStorageCodec.BRIDGE_PREFIX + json);
+                                    System.out.flush();
+                                    log("WATCH STORAGE PUBLISHED: rev=" + snap.revision()
+                                            + " apps=" + snap.apps().size()
+                                            + " categories=" + snap.categories().size()
+                                            + " capacity=" + snap.capacityBytes()
+                                            + " used=" + snap.usedBytes()
+                                            + "; app names logged=false.");
+                                }
+                            } catch (IllegalArgumentException invalid) {
+                                log("WATCH STORAGE publish skipped: snapshot encoding rejected; app names logged=false.");
+                            }
+                        }
+                        if (result.followUpRefresh()) {
+                            WatchStorageSession.RefreshPlan followUp =
+                                    storage.prepareRefresh(null, BridgeClock.elapsedRealtime());
+                            if (followUp.shouldSend()) {
+                                try {
+                                    runner.appServices.sendWatchStorageProtobuf(
+                                            storage,
+                                            WatchStorageSession.Kind.USAGE_REQUEST,
+                                            new byte[0],
+                                            null,
+                                            null,
+                                            remoteCid,
+                                            "WATCH STORAGE FOLLOWUP");
+                                    log("WATCH STORAGE FOLLOWUP REFRESH queued after purge; app names logged=false.");
+                                } catch (Exception followUpError) {
+                                    log("WATCH STORAGE FOLLOWUP REFRESH unavailable: "
+                                            + safeMessage(followUpError) + "; app names logged=false.");
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    String observation = runner.nssDiagnostics.response(event.protobufType,
+                            event.response, event.peerResponseIdentifier, nssPayload);
+                    log("NSS DIAGNOSTIC RX: type=" + event.protobufType + " correlated="
+                            + (observation != null) + (observation != null ? "; " + observation : "")
+                            + "; pairing/setup state unchanged.");
+                    // Only this verified response is forwarded; unsolicited About frames
+                    // cannot become device telemetry in the APK.
+                    if (observation != null && event.protobufType == NanoSystemSettingsDiagnostics.ABOUT_RESPONSE) {
+                        byte[] frame = null;
+                        try (BridgeApplicationEventCodec.Event aboutEvent =
+                                     new BridgeApplicationEventCodec.Event(event.topic,
+                                             event.protobufType, true, nssPayload)) {
+                            frame = BridgeApplicationEventCodec.encode(aboutEvent);
+                            System.out.println(BridgeApplicationEventCodec.PREFIX
+                                    + BridgeBase64.encodeToString(frame, BridgeBase64.NO_WRAP));
+                            System.out.flush();
+                        } finally { HalTransportSession.wipe(frame); }
+                    }
+                }
+            } catch (IllegalArgumentException invalid) {
+                log("NSS DIAGNOSTIC RX REJECTED: " + invalid.getMessage());
+            } finally { HalTransportSession.wipe(nssPayload); }
+        }
+    }
+
+    private void handleAppSyncConduitDataEvent(
+            IdsModernSessionCoordinator.SessionEvent event,
+            int remoteCid) throws Exception {
+        runner.observedAppSyncTopic = event.topic;
+        if (runner.appConduitCatalog != null) {
+            runner.appConduitCatalog.setRemovabilitySupported(runner.peerSupportsAppRemovability());
+        }
+        byte[] appSyncPayload = event.payload();
+        try {
+            log("APPSYNC CONDUIT RX: " + AppSyncConduitCodec.describeInbound(appSyncPayload)
+                    + "; app names logged=false.");
+            if (event.command == IdsSocketPairCodec.COMMAND_DICTIONARY) {
+                try {
+                    int msgType = AppSyncConduitCodec.peekMessageType(appSyncPayload);
+                    boolean watchQueryForPhoneCatalog = event.peerResponseIdentifier == null
+                            && (msgType == AppSyncConduitCodec.TYPE_FETCH_APP_INFO
+                                    || msgType == AppSyncConduitCodec.TYPE_FETCH_APP_EVENTS
+                                    || msgType == AppSyncConduitCodec.TYPE_ACK_APP_EVENTS
+                                    || msgType == AppSyncConduitCodec.TYPE_FETCH_BUNDLE_IDS);
+                    if (watchQueryForPhoneCatalog) {
+                        if (runner.counterpartCatalog != null && runner.activeIdsBridge != null) {
+                            byte[] reply = null;
+                            try {
+                                var result = runner.counterpartCatalog.receive(appSyncPayload);
+                                reply = result.reply();
+                                if (reply != null
+                                        && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
+                                    processModernIdsOutput(
+                                            runner.activeIdsBridge.sendCounterpartCatalog(
+                                                    event.topic, reply, event.outgoingResponseIdentifier()),
+                                            remoteCid, "WEATHER COUNTERPART REPLY");
+                                    runner.flushPendingIdsFrames(remoteCid);
+                                }
+                            } finally {
+                                HalTransportSession.wipe(reply);
+                            }
+                        } else if (runner.operationalSnapshotPublished
+                                && session.operationalPairingId != null
+                                && runner.activeIdsBridge != null) {
+                            byte[] reply = null;
+                            try {
+                                UUID pair = UUID.fromString(session.operationalPairingId);
+                                String emptyDbu = AppSyncConduitCodec.emptyCatalogDatabaseUuid(pair);
+                                reply = AppSyncConduitCodec.encodeEmptyCompanionCatalogReply(
+                                        msgType, emptyDbu);
+                                if (reply != null
+                                        && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
+                                    processModernIdsOutput(
+                                            runner.activeIdsBridge.sendAppSyncConduit(
+                                                    event.topic, false, reply, 0L, false,
+                                                    event.outgoingResponseIdentifier()),
+                                            remoteCid, "APPSYNC EMPTY COMPANION REPLY");
+                                    runner.flushPendingIdsFrames(remoteCid);
+                                }
+                            } finally {
+                                HalTransportSession.wipe(reply);
+                            }
+                        }
+                    } else if (runner.operationalSnapshotPublished
+                            && session.operationalPairingId != null
+                            && runner.clockFaceObservationEpoch != null
+                            && runner.activeIdsBridge != null
+                            && (msgType == AppSyncConduitCodec.TYPE_INSTALL_PROFILE_RESPONSE
+                                    || msgType == AppSyncConduitCodec.TYPE_FETCH_PROFILES_RESPONSE
+                                    || msgType == AppSyncConduitCodec.TYPE_REMOVE_PROFILE_RESPONSE)) {
+                        UUID pair = UUID.fromString(session.operationalPairingId);
+                        UUID epoch = runner.clockFaceObservationEpoch;
+                        AppConduitProfileSession profileSession =
+                                runner.ensureAppConduitProfiles(pair, epoch);
+                        long monoNow = BridgeClock.elapsedRealtime();
+                        AppConduitProfileSession.ReceiveResult profileResult = profileSession.receive(
+                                appSyncPayload, event.peerResponseIdentifier,
+                                monoNow, System.currentTimeMillis());
+                        try {
+                            for (AppConduitProfileSession.CompletedRequest completed
+                                    : profileResult.completedRequests()) {
+                                OPERATIONAL_REQUESTS.completeAppSyncRequest(
+                                        completed.requestId(), completed.success(), monoNow);
+                            }
+                            if (profileResult.snapshotChanged()) {
+                                runner.appServices.publishWatchProfiles(profileSession.snapshot());
+                            }
+                            if (!profileResult.followUps().isEmpty()) {
+                                runner.appServices.sendAppConduitProfileFrames(
+                                        profileSession, profileResult.followUps(), null, event.topic,
+                                        remoteCid, "APPSYNC PROFILES FOLLOWUP TX");
+                            }
+                        } finally {
+                            profileResult.destroy();
+                        }
+                    } else if (runner.operationalSnapshotPublished
+                            && session.operationalPairingId != null
+                            && runner.clockFaceObservationEpoch != null
+                            && runner.activeIdsBridge != null) {
+                        UUID pair = UUID.fromString(session.operationalPairingId);
+                        UUID epoch = runner.clockFaceObservationEpoch;
+                        AppConduitCatalogSession catalog = runner.ensureAppConduitCatalog(pair, epoch);
+                        AppConduitCatalogSession.ReceiveResult result = catalog.receive(
+                                appSyncPayload, event.peerResponseIdentifier, System.currentTimeMillis());
+                        try {
+                            long monoNow = BridgeClock.elapsedRealtime();
+                            for (AppConduitCatalogSession.CompletedRequest completed
+                                    : result.completedRequests()) {
+                                OPERATIONAL_REQUESTS.completeAppSyncRequest(
+                                        completed.requestId(), completed.success(), monoNow);
+                            }
+                            if (result.snapshotChanged()) {
+                                try {
+                                    WatchAppCatalogCodec.Snapshot snap = catalog.snapshot();
+                                    String json = WatchAppCatalogCodec.encodeJson(snap);
+                                    System.out.println(WatchAppCatalogCodec.BRIDGE_PREFIX + json);
+                                    System.out.flush();
+                                    log("APPSYNC CATALOG PUBLISHED: rev=" + snap.revision()
+                                            + " installed=" + snap.installed().size()
+                                            + " availableSystem=" + snap.availableSystem().size()
+                                            + " complete=" + snap.complete()
+                                            + "; app names logged=false.");
+                                } catch (IllegalArgumentException invalid) {
+                                    log("APPSYNC CATALOG publish skipped: snapshot encoding rejected; app names logged=false.");
+                                }
+                            }
+                            if (!result.followUps().isEmpty()) {
+                                runner.appServices.sendAppConduitFrames(
+                                        catalog, result.followUps(), null, event.topic,
+                                        remoteCid, "APPSYNC CATALOG FOLLOWUP TX");
+                            }
+                        } finally {
+                            result.destroy();
+                        }
+                    }
+                } catch (IllegalArgumentException invalid) {
+                    log("APPSYNC CONDUIT ignored malformed/unsupported dictionary frame; app names logged=false.");
+                }
+            }
+        } finally {
+            HalTransportSession.wipe(appSyncPayload);
+        }
+    }
+
     static String idsServiceLogLabel(
             String service) {
         if (service == null) {
@@ -1249,7 +1286,8 @@ final class ModernIdsOutputProcessor {
         if (service.contains("/" + IdsEncryptedChannelPolicy.AIRTRAFFIC_SERVICE + "/")) {
             return "airtraffic";
         }
-        if (service.contains("/" + IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE + "/")) {
+        if (service.contains("/" + IdsEncryptedChannelPolicy.APPCONDUIT_SERVICE + "/")
+                || service.contains("/" + IdsEncryptedChannelPolicy.APPCONDUIT_LEGACY_SERVICE + "/")) {
             return "appconduit";
         }
         int slash =

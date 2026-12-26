@@ -15,6 +15,7 @@ import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'provisioning_profiles_screen.dart';
+import 'watch_app_ui_helpers.dart';
 
 typedef _InstallSlice = ({
   WatchAppInstallState? state,
@@ -143,14 +144,6 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
     }
   }
 
-  String _formatBytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) {
-      return '${(bytes / 1024).toStringAsFixed(1)} KiB';
-    }
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MiB';
-  }
-
   String _stageLabel(
     AppLocalizations s,
     WatchAppLocalUploadState local,
@@ -215,6 +208,248 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
       IosColors.secondaryLabel,
     ),
   };
+
+  Widget _buildProgressCard(
+    AppLocalizations s, {
+    required WatchAppLocalUploadState local,
+    required WatchAppInstallState? live,
+    required bool localBusy,
+    required bool localActive,
+    required bool watchActive,
+    required bool canCancel,
+    required String stageText,
+    required double progressValue,
+    required bool isIndeterminate,
+    required bool isFailure,
+    required bool isSuccess,
+    required int bytesSent,
+    required int totalBytes,
+  }) {
+    final showPercent =
+        !isIndeterminate &&
+        (localBusy ||
+            (live != null &&
+                (live.phase == WatchAppInstallPhase.stage1Placeholder ||
+                    live.phase == WatchAppInstallPhase.stage2Transferring ||
+                    live.phase == WatchAppInstallPhase.stage2Installing ||
+                    live.phase == WatchAppInstallPhase.completed)));
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        CompanionSpacing.pageInset,
+        8,
+        CompanionSpacing.pageInset,
+        12,
+      ),
+      child: Container(
+        key: const ValueKey('watch_app_installer_progress_card'),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: IosColors.secondaryGroupedBackground,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isFailure
+                ? IosColors.systemRed.withValues(alpha: 0.45)
+                : isSuccess
+                ? IosColors.systemGreen.withValues(alpha: 0.45)
+                : IosColors.cardSpecularBorder,
+            width: 0.5,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                if (localActive || watchActive)
+                  const CupertinoActivityIndicator(radius: 9)
+                else
+                  Icon(
+                    isSuccess
+                        ? CupertinoIcons.checkmark_circle_fill
+                        : isFailure
+                        ? CupertinoIcons.exclamationmark_triangle_fill
+                        : CupertinoIcons.xmark_circle_fill,
+                    size: 19,
+                    color: isSuccess
+                        ? IosColors.systemGreen
+                        : isFailure
+                        ? IosColors.systemRed
+                        : IosColors.systemOrange,
+                  ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    stageText,
+                    style: const TextStyle(
+                      color: IosColors.label,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (showPercent)
+                  Text(
+                    '${(progressValue * 100).round()}%',
+                    style: const TextStyle(
+                      color: IosColors.secondaryLabel,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Container(
+                height: 6,
+                color: IosColors.systemGray5,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: isIndeterminate
+                        ? 0.35
+                        : progressValue.clamp(0.0, 1.0),
+                    child: Container(
+                      color: isFailure
+                          ? IosColors.systemRed
+                          : isSuccess
+                          ? IosColors.systemGreen
+                          : IosColors.systemOrange,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (totalBytes > 0) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${formatBinaryBytes(bytesSent)} / ${formatBinaryBytes(totalBytes)}',
+                style: const TextStyle(
+                  color: IosColors.secondaryLabel,
+                  fontSize: 12.5,
+                ),
+              ),
+            ],
+            if (isFailure) ...[
+              const SizedBox(height: 10),
+              if (live?.errorMessage != null)
+                Text(
+                  live!.errorMessage!,
+                  style: const TextStyle(
+                    color: IosColors.systemRed,
+                    fontSize: 13.5,
+                    height: 1.35,
+                  ),
+                )
+              else if (local.detail != null)
+                Text(
+                  local.detail!,
+                  style: const TextStyle(
+                    color: IosColors.systemRed,
+                    fontSize: 13.5,
+                    height: 1.35,
+                  ),
+                ),
+              if ((live?.errorCode ?? local.errorCode) != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  s.watchAppInstallerErrorCode(
+                    live?.errorCode ?? local.errorCode!,
+                  ),
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+              if (live?.misErrorCode != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  s.watchAppInstallerMisErrorCode('${live!.misErrorCode}'),
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
+            ],
+            if (canCancel) ...[
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: CupertinoButton(
+                  key: const ValueKey('watch_app_installer_cancel_button'),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  color: IosColors.systemRed.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                  onPressed: _cancelInstall,
+                  child: Text(
+                    s.watchAppInstallerCancelButton,
+                    style: const TextStyle(
+                      color: IosColors.systemRed,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSummarySection(
+    AppLocalizations s, {
+    required String? bundleId,
+    required String? displayName,
+    required String? version,
+    required WatchAppProfileUdidStatus? udid,
+  }) {
+    return IosListSection(
+      header: s.watchAppInstallerSummaryHeader,
+      children: [
+        if (displayName != null)
+          IosListTile(
+            title: displayName,
+            subtitle: bundleId,
+            showChevron: false,
+          )
+        else if (bundleId != null)
+          IosListTile(
+            title: s.watchAppInstallerBundleIdLabel,
+            trailingText: bundleId,
+            showChevron: false,
+          ),
+        if (version != null)
+          IosListTile(
+            title: s.watchAppInstallerVersionLabel,
+            trailingText: version,
+            showChevron: false,
+          ),
+        if (udid != null)
+          Builder(
+            builder: (_) {
+              final (label, color) = _udidBadge(s, udid);
+              return IosListTile(
+                title: s.watchAppInstallerUdidStatusLabel,
+                showChevron: false,
+                trailing: Text(
+                  label,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              );
+            },
+          ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -311,90 +546,18 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
         ),
         children: [
           if (!connected)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                CompanionSpacing.pageInset,
-                8,
-                CompanionSpacing.pageInset,
-                8,
-              ),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: IosColors.secondaryGroupedBackground,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: IosColors.cardSpecularBorder,
-                    width: 0.5,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      CupertinoIcons.wifi_slash,
-                      size: 18,
-                      color: IosColors.systemOrange,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        s.watchAppInstallerConnectRequired,
-                        style: const TextStyle(
-                          color: IosColors.secondaryLabel,
-                          fontSize: 13.5,
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            WatchStatusBanner(
+              icon: CupertinoIcons.wifi_slash,
+              tint: IosColors.systemOrange,
+              text: s.watchAppInstallerConnectRequired,
             ),
           if (_pickerError != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                CompanionSpacing.pageInset,
-                8,
-                CompanionSpacing.pageInset,
-                8,
-              ),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: IosColors.secondaryGroupedBackground,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: IosColors.systemRed.withValues(alpha: 0.45),
-                    width: 0.5,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      CupertinoIcons.exclamationmark_triangle_fill,
-                      size: 18,
-                      color: IosColors.systemRed,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        _pickerError!,
-                        style: const TextStyle(
-                          color: IosColors.systemRed,
-                          fontSize: 13.5,
-                          height: 1.35,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            WatchStatusBanner(
+              icon: CupertinoIcons.exclamationmark_triangle_fill,
+              tint: IosColors.systemRed,
+              text: _pickerError!,
+              borderColor: IosColors.systemRed.withValues(alpha: 0.45),
+              textColor: IosColors.systemRed,
             ),
           IosListSection(
             footer: s.watchAppInstallerPickFooter,
@@ -414,230 +577,29 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
             ],
           ),
           if (showProgressCard)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                CompanionSpacing.pageInset,
-                8,
-                CompanionSpacing.pageInset,
-                12,
-              ),
-              child: Container(
-                key: const ValueKey('watch_app_installer_progress_card'),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: IosColors.secondaryGroupedBackground,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: isFailure
-                        ? IosColors.systemRed.withValues(alpha: 0.45)
-                        : isSuccess
-                        ? IosColors.systemGreen.withValues(alpha: 0.45)
-                        : IosColors.cardSpecularBorder,
-                    width: 0.5,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        if (localActive || watchActive)
-                          const CupertinoActivityIndicator(radius: 9)
-                        else
-                          Icon(
-                            isSuccess
-                                ? CupertinoIcons.checkmark_circle_fill
-                                : isFailure
-                                ? CupertinoIcons.exclamationmark_triangle_fill
-                                : CupertinoIcons.xmark_circle_fill,
-                            size: 19,
-                            color: isSuccess
-                                ? IosColors.systemGreen
-                                : isFailure
-                                ? IosColors.systemRed
-                                : IosColors.systemOrange,
-                          ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            stageText,
-                            style: const TextStyle(
-                              color: IosColors.label,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (!isIndeterminate &&
-                            (localBusy ||
-                                (live != null &&
-                                    (live.phase ==
-                                            WatchAppInstallPhase
-                                                .stage1Placeholder ||
-                                        live.phase ==
-                                            WatchAppInstallPhase
-                                                .stage2Transferring ||
-                                        live.phase ==
-                                            WatchAppInstallPhase
-                                                .stage2Installing ||
-                                        live.phase ==
-                                            WatchAppInstallPhase.completed))))
-                          Text(
-                            '${(progressValue * 100).round()}%',
-                            style: const TextStyle(
-                              color: IosColors.secondaryLabel,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: Container(
-                        height: 6,
-                        color: IosColors.systemGray5,
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: FractionallySizedBox(
-                            widthFactor: isIndeterminate
-                                ? 0.35
-                                : progressValue.clamp(0.0, 1.0),
-                            child: Container(
-                              color: isFailure
-                                  ? IosColors.systemRed
-                                  : isSuccess
-                                  ? IosColors.systemGreen
-                                  : IosColors.systemOrange,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (totalBytes > 0) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        '${_formatBytes(bytesSent)} / ${_formatBytes(totalBytes)}',
-                        style: const TextStyle(
-                          color: IosColors.secondaryLabel,
-                          fontSize: 12.5,
-                        ),
-                      ),
-                    ],
-                    if (isFailure) ...[
-                      const SizedBox(height: 10),
-                      if (live?.errorMessage != null)
-                        Text(
-                          live!.errorMessage!,
-                          style: const TextStyle(
-                            color: IosColors.systemRed,
-                            fontSize: 13.5,
-                            height: 1.35,
-                          ),
-                        )
-                      else if (local.detail != null)
-                        Text(
-                          local.detail!,
-                          style: const TextStyle(
-                            color: IosColors.systemRed,
-                            fontSize: 13.5,
-                            height: 1.35,
-                          ),
-                        ),
-                      if ((live?.errorCode ?? local.errorCode) != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          s.watchAppInstallerErrorCode(
-                            live?.errorCode ?? local.errorCode!,
-                          ),
-                          style: const TextStyle(
-                            color: IosColors.secondaryLabel,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                      if (live?.misErrorCode != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          s.watchAppInstallerMisErrorCode(
-                            '${live!.misErrorCode}',
-                          ),
-                          style: const TextStyle(
-                            color: IosColors.secondaryLabel,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ],
-                    ],
-                    if (canCancel) ...[
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        width: double.infinity,
-                        child: CupertinoButton(
-                          key: const ValueKey(
-                            'watch_app_installer_cancel_button',
-                          ),
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                          color: IosColors.systemRed.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(12),
-                          onPressed: _cancelInstall,
-                          child: Text(
-                            s.watchAppInstallerCancelButton,
-                            style: const TextStyle(
-                              color: IosColors.systemRed,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+            _buildProgressCard(
+              s,
+              local: local,
+              live: live,
+              localBusy: localBusy,
+              localActive: localActive,
+              watchActive: watchActive,
+              canCancel: canCancel,
+              stageText: stageText,
+              progressValue: progressValue,
+              isIndeterminate: isIndeterminate,
+              isFailure: isFailure,
+              isSuccess: isSuccess,
+              bytesSent: bytesSent,
+              totalBytes: totalBytes,
             ),
           if (showSummary)
-            IosListSection(
-              header: s.watchAppInstallerSummaryHeader,
-              children: [
-                if (summaryDisplayName != null)
-                  IosListTile(
-                    title: summaryDisplayName,
-                    subtitle: summaryBundleId,
-                    showChevron: false,
-                  )
-                else if (summaryBundleId != null)
-                  IosListTile(
-                    title: s.watchAppInstallerBundleIdLabel,
-                    trailingText: summaryBundleId,
-                    showChevron: false,
-                  ),
-                if (summaryVersion != null)
-                  IosListTile(
-                    title: s.watchAppInstallerVersionLabel,
-                    trailingText: summaryVersion,
-                    showChevron: false,
-                  ),
-                if (summaryUdid != null)
-                  Builder(
-                    builder: (_) {
-                      final (label, color) = _udidBadge(s, summaryUdid);
-                      return IosListTile(
-                        title: s.watchAppInstallerUdidStatusLabel,
-                        showChevron: false,
-                        trailing: Text(
-                          label,
-                          style: TextStyle(
-                            color: color,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-              ],
+            _buildSummarySection(
+              s,
+              bundleId: summaryBundleId,
+              displayName: summaryDisplayName,
+              version: summaryVersion,
+              udid: summaryUdid,
             ),
           IosListSection(
             children: [

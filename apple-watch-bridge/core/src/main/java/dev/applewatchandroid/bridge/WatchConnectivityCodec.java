@@ -44,8 +44,8 @@ final class WatchConnectivityCodec {
     static final int MAX_TRANSFERS = 32;
     static final int MAX_PENDING_CALLERS = 16;
     static final int MAX_DISPLAY_NAME_CHARS = 120;
-    static final long MAX_SAFE_JSON_INT = 9_007_199_254_740_992L;
-    static final long MAX_EPOCH_MS = 8_640_000_000_000_000L;
+    static final long MAX_SAFE_JSON_INT = BridgeCodecSupport.MAX_SAFE_JSON_INT;
+    static final long MAX_EPOCH_MS = BridgeCodecSupport.MAX_EPOCH_MS;
 
     static final Set<String> VALID_CHANNELS = Set.of(
             "message",
@@ -988,73 +988,37 @@ final class WatchConnectivityCodec {
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> requireObjectWithKeys(Object raw, Set<String> allowedKeys) {
-        if (!(raw instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException("Expected JSON object");
-        }
-        for (Object key : map.keySet()) {
-            if (!(key instanceof String s) || !allowedKeys.contains(s)) {
-                throw new IllegalArgumentException("Unknown JSON key in WC payload");
-            }
-        }
+        Map<?, ?> map = BridgeCodecSupport.requireObject(raw, "WC payload");
+        BridgeCodecSupport.requireAllowedKeys(map, allowedKeys, "WC payload");
         return (Map<String, Object>) map;
     }
 
     private static String requireString(Map<String, Object> obj, String key) {
-        Object val = obj.get(key);
-        if (!(val instanceof String s) || hasControlChar(s)) {
-            throw new IllegalArgumentException("Missing or invalid string field: " + key);
-        }
-        return s;
+        return BridgeCodecSupport.requireString(obj, key);
     }
 
     private static String optionalString(Map<String, Object> obj, String key) {
-        if (!obj.containsKey(key) || obj.get(key) == null) {
-            return null;
-        }
-        return requireString(obj, key);
+        return BridgeCodecSupport.optionalString(obj, key);
     }
 
     private static boolean requireBool(Map<String, Object> obj, String key) {
-        Object val = obj.get(key);
-        if (!(val instanceof Boolean b)) {
-            throw new IllegalArgumentException("Missing or invalid boolean field: " + key);
-        }
-        return b;
+        return BridgeCodecSupport.requireBoolean(obj, key);
     }
 
     private static Boolean optionalBool(Map<String, Object> obj, String key) {
-        if (!obj.containsKey(key) || obj.get(key) == null) {
-            return null;
-        }
-        return requireBool(obj, key);
+        return BridgeCodecSupport.optionalBoolean(obj, key);
     }
 
     private static int requireInt(Map<String, Object> obj, String key) {
-        long v = requireLong(obj, key);
-        if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Integer out of range: " + key);
-        }
-        return (int) v;
+        return BridgeCodecSupport.requireInt(obj, key);
     }
 
     private static Integer optionalInt(Map<String, Object> obj, String key) {
-        if (!obj.containsKey(key) || obj.get(key) == null) {
-            return null;
-        }
-        return requireInt(obj, key);
+        return BridgeCodecSupport.optionalInt(obj, key);
     }
 
     private static long requireLong(Map<String, Object> obj, String key) {
-        Object val = obj.get(key);
-        if (!(val instanceof Number n)) {
-            throw new IllegalArgumentException("Missing or invalid numeric field: " + key);
-        }
-        double d = n.doubleValue();
-        if (!Double.isFinite(d) || d != Math.rint(d)
-                || d < -MAX_SAFE_JSON_INT || d > MAX_SAFE_JSON_INT) {
-            throw new IllegalArgumentException("Non-integral or out-of-range integer field: " + key);
-        }
-        return (long) d;
+        return BridgeCodecSupport.requireLong(obj, key);
     }
 
     private static UUID requireUuid(Map<String, Object> obj, String key) {
@@ -1094,45 +1058,19 @@ final class WatchConnectivityCodec {
     }
 
     static boolean isCanonicalUuid(String value) {
-        if (value == null || value.length() != 36) {
-            return false;
-        }
-        try {
-            return UUID.fromString(value).toString().equalsIgnoreCase(value);
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
+        return BridgeCodecSupport.isCanonicalUuid(value);
     }
 
     static boolean isLowercaseCanonicalUuid(String value) {
-        if (value == null || value.length() != 36) {
-            return false;
-        }
-        try {
-            return UUID.fromString(value).toString().equals(value);
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
+        return BridgeCodecSupport.isLowercaseCanonicalUuid(value);
     }
 
     static UUID parseCanonicalUuid(String value) {
-        if (!isCanonicalUuid(value)) {
-            throw new IllegalArgumentException("Invalid canonical UUID");
-        }
-        return UUID.fromString(value);
+        return BridgeCodecSupport.parseCanonicalUuid(value);
     }
 
     static boolean isLowercaseSha256Hex(String value) {
-        if (value == null || value.length() != 64) {
-            return false;
-        }
-        for (int i = 0; i < 64; i++) {
-            char c = value.charAt(i);
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-                return false;
-            }
-        }
-        return true;
+        return BridgeCodecSupport.isLowercaseSha256Hex(value);
     }
 
     static boolean isValidPackageName(String pkg) {
@@ -1159,15 +1097,7 @@ final class WatchConnectivityCodec {
     }
 
     static boolean isSafeFileName(String name) {
-        return name != null
-                && !name.isEmpty()
-                && name.length() <= 180
-                && !".".equals(name)
-                && !name.contains("..")
-                && !name.contains("/")
-                && !name.contains("\\")
-                && !hasControlChar(name)
-                && name.matches("^[A-Za-z0-9._+\\-]{1,180}$");
+        return DurableFileIo.isSafeFileName(name);
     }
 
     static boolean isSafeToken(String token, int maxLen) {
@@ -1195,13 +1125,7 @@ final class WatchConnectivityCodec {
     }
 
     static boolean hasControlChar(String s) {
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c < 0x20 || (c >= 0x7f && c <= 0x9f)) {
-                return true;
-            }
-        }
-        return false;
+        return BridgeCodecSupport.hasControlChar(s);
     }
 
     private static void validateBase64Length(String b64, int maxRawBytes) {

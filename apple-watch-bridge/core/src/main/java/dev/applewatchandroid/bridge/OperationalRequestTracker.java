@@ -122,7 +122,7 @@ final class OperationalRequestTracker {
         if (requestId == null) return;
         Entry entry = entries.get(requestId);
         if (entry != null && entry.epoch.equals(epoch)
-                && AppSyncConduitCodec.TOPIC.equals(entry.topic)
+                && AppSyncConduitCodec.isTopic(entry.topic)
                 && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
             emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
         }
