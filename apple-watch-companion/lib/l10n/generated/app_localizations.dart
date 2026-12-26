@@ -8014,6 +8014,366 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{code} (MIS {misCode})'**
   String watchProfilesErrorCodeWithMis(String code, String misCode);
+
+  /// No description provided for @watchConnectivityFeature.
+  ///
+  /// In en, this message translates to:
+  /// **'WatchConnectivity Plugins'**
+  String get watchConnectivityFeature;
+
+  /// No description provided for @watchConnectivityTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin Connectivity'**
+  String get watchConnectivityTitle;
+
+  /// No description provided for @watchConnectivitySectionHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin Bridge (WatchConnectivity)'**
+  String get watchConnectivitySectionHeader;
+
+  /// No description provided for @watchConnectivityStatusHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Daemon Status'**
+  String get watchConnectivityStatusHeader;
+
+  /// No description provided for @watchConnectivityDaemonReadyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Daemon (wcd)'**
+  String get watchConnectivityDaemonReadyLabel;
+
+  /// No description provided for @watchConnectivityDaemonReadyYes.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get watchConnectivityDaemonReadyYes;
+
+  /// No description provided for @watchConnectivityDaemonReadyNo.
+  ///
+  /// In en, this message translates to:
+  /// **'Not Ready'**
+  String get watchConnectivityDaemonReadyNo;
+
+  /// No description provided for @watchConnectivityFirstUnlockLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Unlocked'**
+  String get watchConnectivityFirstUnlockLabel;
+
+  /// No description provided for @watchConnectivityFirstUnlockYes.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlocked'**
+  String get watchConnectivityFirstUnlockYes;
+
+  /// No description provided for @watchConnectivityFirstUnlockNo.
+  ///
+  /// In en, this message translates to:
+  /// **'Locked'**
+  String get watchConnectivityFirstUnlockNo;
+
+  /// No description provided for @watchConnectivityEndpointLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Plugin Endpoint'**
+  String get watchConnectivityEndpointLabel;
+
+  /// No description provided for @watchConnectivityCopyEndpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Endpoint'**
+  String get watchConnectivityCopyEndpoint;
+
+  /// No description provided for @watchConnectivityCopiedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied to clipboard.'**
+  String get watchConnectivityCopiedNotice;
+
+  /// No description provided for @watchConnectivityOfflineBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch is offline. You can still authorize, rotate, or revoke local plugins; changes sync automatically on reconnect.'**
+  String get watchConnectivityOfflineBanner;
+
+  /// No description provided for @watchConnectivityPairRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair an Apple Watch to manage WatchConnectivity plugins.'**
+  String get watchConnectivityPairRequired;
+
+  /// No description provided for @watchConnectivityReachableHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Reachable Watch Apps'**
+  String get watchConnectivityReachableHeader;
+
+  /// No description provided for @watchConnectivityReachableBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Reachable'**
+  String get watchConnectivityReachableBadge;
+
+  /// No description provided for @watchConnectivityDiscoveredHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Discovered Watch Apps'**
+  String get watchConnectivityDiscoveredHeader;
+
+  /// No description provided for @watchConnectivityDiscoveredFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Third-party WatchKit apps that attempted to reach a companion plugin.'**
+  String get watchConnectivityDiscoveredFooter;
+
+  /// No description provided for @watchConnectivityTransfersHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Active Transfers'**
+  String get watchConnectivityTransfersHeader;
+
+  /// No description provided for @watchConnectivityTransferOutgoing.
+  ///
+  /// In en, this message translates to:
+  /// **'Outgoing'**
+  String get watchConnectivityTransferOutgoing;
+
+  /// No description provided for @watchConnectivityTransferIncoming.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming'**
+  String get watchConnectivityTransferIncoming;
+
+  /// No description provided for @watchConnectivityTransferKindFile.
+  ///
+  /// In en, this message translates to:
+  /// **'File'**
+  String get watchConnectivityTransferKindFile;
+
+  /// No description provided for @watchConnectivityTransferKindUserInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'User Info'**
+  String get watchConnectivityTransferKindUserInfo;
+
+  /// No description provided for @watchConnectivityPendingHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending Android Callers'**
+  String get watchConnectivityPendingHeader;
+
+  /// No description provided for @watchConnectivityPendingFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Android apps that attempted to connect to WatchConnectivityPluginService. Tap Approve to verify their signing certificate and assign a Watch app.'**
+  String get watchConnectivityPendingFooter;
+
+  /// No description provided for @watchConnectivityBindingsHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorized Plugins'**
+  String get watchConnectivityBindingsHeader;
+
+  /// No description provided for @watchConnectivityBindingsFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Only explicitly authorized third-party apps can exchange WatchConnectivity messages, contexts, userInfo, or files. Apple system bundle IDs (com.apple.*) are never allowed.'**
+  String get watchConnectivityBindingsFooter;
+
+  /// No description provided for @watchConnectivityBindingsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No plugins authorized for this Apple Watch yet.'**
+  String get watchConnectivityBindingsEmpty;
+
+  /// No description provided for @watchConnectivityClientsConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} connected'**
+  String watchConnectivityClientsConnected(int count);
+
+  /// No description provided for @watchConnectivityApproveButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorize Plugin'**
+  String get watchConnectivityApproveButton;
+
+  /// No description provided for @watchConnectivityApproveAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve'**
+  String get watchConnectivityApproveAction;
+
+  /// No description provided for @watchConnectivityRevokeButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke'**
+  String get watchConnectivityRevokeButton;
+
+  /// No description provided for @watchConnectivityRotateButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Rotate Token'**
+  String get watchConnectivityRotateButton;
+
+  /// No description provided for @watchConnectivityRevokeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke Plugin Access?'**
+  String get watchConnectivityRevokeTitle;
+
+  /// No description provided for @watchConnectivityRevokeMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke \"{name}\" ({bundleId})? Active plugin connections will disconnect immediately.'**
+  String watchConnectivityRevokeMessage(String name, String bundleId);
+
+  /// No description provided for @watchConnectivityDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorize Plugin'**
+  String get watchConnectivityDialogTitle;
+
+  /// No description provided for @watchConnectivityPluginNameLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin Name'**
+  String get watchConnectivityPluginNameLabel;
+
+  /// No description provided for @watchConnectivityPluginNamePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'My Desktop Plugin'**
+  String get watchConnectivityPluginNamePlaceholder;
+
+  /// No description provided for @watchConnectivityDisplayNameLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Display Name (Optional)'**
+  String get watchConnectivityDisplayNameLabel;
+
+  /// No description provided for @watchConnectivityAndroidPackageLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Android Package'**
+  String get watchConnectivityAndroidPackageLabel;
+
+  /// No description provided for @watchConnectivityAndroidPackagePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'com.example.androidplugin'**
+  String get watchConnectivityAndroidPackagePlaceholder;
+
+  /// No description provided for @watchConnectivityCertSha256Label.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing Certificate SHA-256'**
+  String get watchConnectivityCertSha256Label;
+
+  /// No description provided for @watchConnectivityCertSha256Placeholder.
+  ///
+  /// In en, this message translates to:
+  /// **'64 lowercase hex characters'**
+  String get watchConnectivityCertSha256Placeholder;
+
+  /// No description provided for @watchConnectivityWatchBundleLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch App Bundle ID'**
+  String get watchConnectivityWatchBundleLabel;
+
+  /// No description provided for @watchConnectivityWatchBundlePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'com.example.MyWatchApp'**
+  String get watchConnectivityWatchBundlePlaceholder;
+
+  /// No description provided for @watchConnectivityValidationAppleReserved.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple system bundle IDs (com.apple.*) are strictly forbidden.'**
+  String get watchConnectivityValidationAppleReserved;
+
+  /// No description provided for @watchConnectivityValidationInvalidBundle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid reverse-DNS bundle ID (for example, com.example.MyApp).'**
+  String get watchConnectivityValidationInvalidBundle;
+
+  /// No description provided for @watchConnectivityValidationInvalidName.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a plugin name (up to 80 characters).'**
+  String get watchConnectivityValidationInvalidName;
+
+  /// No description provided for @watchConnectivityValidationInvalidDisplayName.
+  ///
+  /// In en, this message translates to:
+  /// **'Display name must be up to 120 characters.'**
+  String get watchConnectivityValidationInvalidDisplayName;
+
+  /// No description provided for @watchConnectivityValidationInvalidPackage.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid Android package name.'**
+  String get watchConnectivityValidationInvalidPackage;
+
+  /// No description provided for @watchConnectivityValidationInvalidCert.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a 64-character lowercase SHA-256 hex digest.'**
+  String get watchConnectivityValidationInvalidCert;
+
+  /// No description provided for @watchConnectivityTokenDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'One-Time Plugin Token'**
+  String get watchConnectivityTokenDialogTitle;
+
+  /// No description provided for @watchConnectivityTokenDialogMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy this client token now. It is never stored in plain text and will not be shown again after you close this dialog.'**
+  String get watchConnectivityTokenDialogMessage;
+
+  /// No description provided for @watchConnectivityCopyToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Token'**
+  String get watchConnectivityCopyToken;
+
+  /// No description provided for @watchConnectivityStatusApproved.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin authorized.'**
+  String get watchConnectivityStatusApproved;
+
+  /// No description provided for @watchConnectivityStatusRevoked.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin access revoked.'**
+  String get watchConnectivityStatusRevoked;
+
+  /// No description provided for @watchConnectivityStatusRotated.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin token rotated.'**
+  String get watchConnectivityStatusRotated;
+
+  /// No description provided for @watchConnectivityStatusRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Request was rejected.'**
+  String get watchConnectivityStatusRejected;
+
+  /// No description provided for @watchConnectivityStatusUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'WatchConnectivity management is unavailable.'**
+  String get watchConnectivityStatusUnavailable;
 }
 
 class _AppLocalizationsDelegate

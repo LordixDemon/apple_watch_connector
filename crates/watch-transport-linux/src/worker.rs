@@ -1,7 +1,10 @@
 //! Bounded event input and deterministic child-process cleanup.
-use crate::state::{
-    State, WATCH_APP_PREFS_MAX_JSON_BYTES, WATCH_APPS_MAX_JSON_BYTES,
-    WATCH_STORAGE_MAX_JSON_BYTES,
+use crate::{
+    state::{
+        ObserveSideEffects, State, WATCH_APP_PREFS_MAX_JSON_BYTES, WATCH_APPS_MAX_JSON_BYTES,
+        WATCH_STORAGE_MAX_JSON_BYTES,
+    },
+    watch_connectivity::WatchConnectivityService,
 };
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -20,6 +23,7 @@ pub(crate) fn read_events(
     state: Arc<Mutex<State>>,
     epoch: u64,
     state_dir: PathBuf,
+    wc_service: Option<Arc<WatchConnectivityService>>,
 ) {
     let mut reader = BufReader::new(output);
     loop {
@@ -36,48 +40,69 @@ pub(crate) fn read_events(
             Ok(_) => std::str::from_utf8(&bytes).map_err(|_| "Protocol event is not UTF-8"),
             Err(_) => Err("Protocol event read failed"),
         };
-        let Ok(mut state) = state.lock() else {
-            return;
+        let side_effects = {
+            let Ok(mut state) = state.lock() else {
+                return;
+            };
+            if state.epoch != epoch {
+                return;
+            }
+            if ["DISCONNECTING", "FAILED"].contains(&state.phase.as_str()) {
+                return;
+            }
+            let prev_apps_seq = state.watch_apps_seq;
+            let prev_storage_seq = state.watch_storage_seq;
+            let prev_app_prefs_seq = state.watch_app_prefs_seq;
+            let side_effects = match line {
+                Ok(line) => state.observe(line.trim_end()),
+                Err(reason) => {
+                    state.fail(reason);
+                    ObserveSideEffects::default()
+                }
+            };
+            if state.phase == "FAILED" {
+                return;
+            }
+            if state.epoch == epoch
+                && state.watch_apps_seq != prev_apps_seq
+                && !state_dir.as_os_str().is_empty()
+                && let Some(snapshot) = state.watch_apps.as_ref()
+                && state.pair_id.as_deref()
+                    == snapshot.get("pair").and_then(serde_json::Value::as_str)
+            {
+                persist_watch_apps_catalog(&state_dir, snapshot, state.watch_apps_seq);
+            }
+            if state.epoch == epoch
+                && state.watch_storage_seq != prev_storage_seq
+                && !state_dir.as_os_str().is_empty()
+                && let Some(snapshot) = state.watch_storage.as_ref()
+                && state.pair_id.as_deref()
+                    == snapshot.get("pair").and_then(serde_json::Value::as_str)
+            {
+                persist_watch_storage_usage(&state_dir, snapshot, state.watch_storage_seq);
+            }
+            if state.epoch == epoch
+                && state.watch_app_prefs_seq != prev_app_prefs_seq
+                && !state_dir.as_os_str().is_empty()
+                && let Some(snapshot) = state.watch_app_prefs.as_ref()
+                && state.pair_id.as_deref()
+                    == snapshot.get("pair").and_then(serde_json::Value::as_str)
+            {
+                persist_watch_app_prefs(&state_dir, snapshot, state.watch_app_prefs_seq);
+            }
+            side_effects
         };
-        if state.epoch != epoch {
-            return;
-        }
-        if ["DISCONNECTING", "FAILED"].contains(&state.phase.as_str()) {
-            return;
-        }
-        let prev_apps_seq = state.watch_apps_seq;
-        let prev_storage_seq = state.watch_storage_seq;
-        let prev_app_prefs_seq = state.watch_app_prefs_seq;
-        match line {
-            Ok(line) => state.observe(line.trim_end()),
-            Err(reason) => state.fail(reason),
-        }
-        if state.phase == "FAILED" {
-            return;
-        }
-        if state.epoch == epoch
-            && state.watch_apps_seq != prev_apps_seq
-            && !state_dir.as_os_str().is_empty()
-            && let Some(snapshot) = state.watch_apps.as_ref()
-            && state.pair_id.as_deref() == snapshot.get("pair").and_then(serde_json::Value::as_str)
-        {
-            persist_watch_apps_catalog(&state_dir, snapshot, state.watch_apps_seq);
-        }
-        if state.epoch == epoch
-            && state.watch_storage_seq != prev_storage_seq
-            && !state_dir.as_os_str().is_empty()
-            && let Some(snapshot) = state.watch_storage.as_ref()
-            && state.pair_id.as_deref() == snapshot.get("pair").and_then(serde_json::Value::as_str)
-        {
-            persist_watch_storage_usage(&state_dir, snapshot, state.watch_storage_seq);
-        }
-        if state.epoch == epoch
-            && state.watch_app_prefs_seq != prev_app_prefs_seq
-            && !state_dir.as_os_str().is_empty()
-            && let Some(snapshot) = state.watch_app_prefs.as_ref()
-            && state.pair_id.as_deref() == snapshot.get("pair").and_then(serde_json::Value::as_str)
-        {
-            persist_watch_app_prefs(&state_dir, snapshot, state.watch_app_prefs_seq);
+        // state.lock() is dropped BEFORE invoking WatchConnectivityService!
+        if let Some(wc) = wc_service.as_ref() {
+            if let Some(old_pair) = side_effects.revoked_old_pair.as_deref() {
+                wc.revoke_pair_and_purge(Some(old_pair));
+            }
+            if let Some(new_pair) = side_effects.new_pair.as_deref() {
+                wc.activate_pair_and_purge_other_pairs(new_pair);
+            }
+            if let Some(event) = side_effects.wc_event.as_ref() {
+                wc.dispatch_event(event);
+            }
         }
     }
 }
@@ -237,7 +262,7 @@ mod tests {
                 ids_ready: true,
                 ..State::default()
             }));
-            read_events(Cursor::new(bytes), Arc::clone(&state), 4, PathBuf::new());
+            read_events(Cursor::new(bytes), Arc::clone(&state), 4, PathBuf::new(), None);
             let state = state.lock().unwrap();
             assert_eq!(state.phase, "FAILED");
             assert!(!state.ready);
@@ -258,6 +283,7 @@ mod tests {
             Arc::clone(&state),
             1,
             PathBuf::new(),
+            None,
         );
         let state = state.lock().unwrap();
         assert_eq!(state.phase, "DISCOVERING");
@@ -276,7 +302,7 @@ mod tests {
                 initial.begin_stop();
             }
             let state = Arc::new(Mutex::new(initial));
-            read_events(Cursor::new(b""), Arc::clone(&state), 0, PathBuf::new());
+            read_events(Cursor::new(b""), Arc::clone(&state), 0, PathBuf::new(), None);
             let state = state.lock().unwrap();
             assert_eq!(
                 state.phase,
@@ -370,6 +396,7 @@ mod tests {
                 Arc::clone(&state),
                 7,
                 PathBuf::new(),
+                None,
             );
             let captured = observed.lock().unwrap().clone().expect("face_list must be accepted before EOF");
             assert_eq!(captured["active"], pair);
@@ -396,6 +423,7 @@ mod tests {
             Arc::clone(&state),
             8,
             PathBuf::new(),
+            None,
         );
         let state = state.lock().unwrap();
         assert_eq!(state.phase, "FAILED");
@@ -461,6 +489,7 @@ mod tests {
             Arc::clone(&stale_state),
             4,
             dir.clone(),
+            None,
         );
         assert!(!dir.join("apps/catalog.json").exists());
 
@@ -470,6 +499,7 @@ mod tests {
             Arc::clone(&stale_state),
             5,
             dir.clone(),
+            None,
         );
         let catalog_path = dir.join("apps/catalog.json");
         assert!(catalog_path.is_file());
@@ -547,11 +577,11 @@ mod tests {
         }));
 
         // Stale worker epoch must NOT persist storage/usage.json.
-        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 5, dir.clone());
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 5, dir.clone(), None);
         assert!(!dir.join("storage/usage.json").exists());
 
         // Matching worker epoch persists storage/usage.json with 0600/0700 permissions on Unix.
-        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 6, dir.clone());
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 6, dir.clone(), None);
         let usage_path = dir.join("storage/usage.json");
         assert!(usage_path.is_file());
         let saved: serde_json::Value =
@@ -652,11 +682,11 @@ mod tests {
         }));
 
         // Stale worker epoch must NOT write apps/prefs.json.
-        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 8, dir.clone());
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 8, dir.clone(), None);
         assert!(!dir.join("apps/prefs.json").exists());
 
         // Matching worker epoch persists apps/prefs.json with 0600/0700 permissions on Unix.
-        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 9, dir.clone());
+        read_events(Cursor::new(line.as_bytes()), Arc::clone(&state), 9, dir.clone(), None);
         let prefs_path = dir.join("apps/prefs.json");
         assert!(prefs_path.is_file());
         let saved: serde_json::Value =
@@ -686,6 +716,103 @@ mod tests {
             .unwrap();
         assert!(finish_child(&mut child, Duration::from_secs(1)).unwrap());
         assert!(child.try_wait().unwrap().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_dispatches_wc_events_and_revokes_bindings_on_pair_change_after_unlocking_state() {
+        use std::os::unix::net::UnixStream;
+
+        let dir = std::env::temp_dir().join(format!(
+            "watch-worker-wc-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("run/wc.sock");
+        let pair_a = "11111111-1111-4111-8111-111111111111";
+        let pair_b = "99999999-9999-4999-8999-999999999999";
+        let epoch = "22222222-2222-4222-8222-222222222222";
+        let hal_input = Arc::new(Mutex::new(None));
+
+        let wc = WatchConnectivityService::start_with_unix_path(
+            dir.clone(),
+            sock.clone(),
+            hal_input,
+            Some(pair_a.into()),
+        );
+        let (_rec, tok) = wc.approve(pair_a, "Worker Test", "com.example.WorkerWatch").unwrap();
+        assert!(dir.join("wc/bindings.json").is_file());
+
+        let mut client = UnixStream::connect(&sock).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        writeln!(client, r#"{{"op":"auth","token":"{tok}"}}"#).unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut ack = String::new();
+        reader.read_line(&mut ack).unwrap();
+        assert!(ack.contains("\"ok\":true"));
+
+        let state = Arc::new(Mutex::new(State {
+            epoch: 3,
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some(pair_a.into()),
+            transport_epoch: Some(epoch.into()),
+            ..State::default()
+        }));
+        let ev_line = format!(
+            "DESKTOP_WC_EVENT_V1:{}\n",
+            serde_json::json!({
+                "version": 1,
+                "pair": pair_a,
+                "epoch": epoch,
+                "eventId": "33333333-3333-4333-8333-333333333333",
+                "communicationId": "com.example.WorkerWatch",
+                "channel": "message",
+                "payloadB64": "e30=",
+                "observedAt": 1_766_720_000_000i64
+            })
+        );
+        read_events(
+            Cursor::new(ev_line.into_bytes()),
+            Arc::clone(&state),
+            3,
+            dir.clone(),
+            Some(Arc::clone(&wc)),
+        );
+
+        let mut ev = String::new();
+        reader.read_line(&mut ev).unwrap();
+        assert!(ev.contains("\"communicationId\":\"com.example.WorkerWatch\""));
+
+        // Now reset state back to OPERATIONAL on a new epoch and observe pair-ID change.
+        {
+            let mut st = state.lock().unwrap();
+            st.epoch = 4;
+            st.phase = "OPERATIONAL".into();
+            st.ready = true;
+            st.verified = true;
+            st.pair_id = Some(pair_a.into());
+        }
+        read_events(
+            Cursor::new(format!("LINUX_PAIR_ID_V1:{pair_b}\n").into_bytes()),
+            Arc::clone(&state),
+            4,
+            dir.clone(),
+            Some(Arc::clone(&wc)),
+        );
+        assert!(!dir.join("wc/bindings.json").exists(), "pair change must purge old bindings");
+        let mut after = String::new();
+        assert_eq!(reader.read_line(&mut after).unwrap_or(0), 0, "client disconnected on pair change");
+
+        wc.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

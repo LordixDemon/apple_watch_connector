@@ -27,6 +27,7 @@ final class WatchFeatures {
   bool get appStorage => supports('appStorage');
   bool get appLayout => supports('appLayout');
   bool get appInstaller => supports('appInstaller');
+  bool get watchConnectivity => supports('watchConnectivity');
   bool get phoneServices => supports('phoneServices');
 
   @override
@@ -103,6 +104,10 @@ final class WatchFeatures {
     'refreshWatchProfiles' ||
     'installWatchProfile' ||
     'removeWatchProfile' => 'appInstaller',
+    'getWatchConnectivityState' ||
+    'approveWatchConnectivityPlugin' ||
+    'revokeWatchConnectivityPlugin' ||
+    'rotateWatchConnectivityToken' => 'watchConnectivity',
     'pingWatch' ||
     'rebootWatch' ||
     'listWatchSysdiagnose' ||

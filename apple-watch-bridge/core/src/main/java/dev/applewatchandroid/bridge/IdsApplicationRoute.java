@@ -35,6 +35,13 @@ final class IdsApplicationRoute {
             "com.apple.private.alloy.timezonesync";
     static final String APP_SYNC_CONDUIT_SERVICE =
             "com.apple.private.alloy.appsyncconduit.v2";
+    static final String WATCH_CONNECTIVITY_SERVICE =
+            "com.apple.private.alloy.watchconnectivity";
+    static final String WATCH_CONNECTIVITY_CLASSD_SERVICE =
+            "com.apple.private.alloy.watchconnectivity.classd";
+    static final int MAX_WATCH_CONNECTIVITY_SUBSERVICE_LENGTH = 180;
+    private static final java.util.regex.Pattern WATCH_CONNECTIVITY_SUBSERVICE_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$");
 
     final String topic;
     final int idsPriority;
@@ -82,6 +89,44 @@ final class IdsApplicationRoute {
         return SMS_SERVICE.equals(topic) || WATCH_SMS_SERVICE.equals(topic);
     }
 
+    static boolean isWatchConnectivityService(String topic) {
+        return WATCH_CONNECTIVITY_SERVICE.equals(topic)
+                || WATCH_CONNECTIVITY_CLASSD_SERVICE.equals(topic);
+    }
+
+    /**
+     * Validates a third-party WatchConnectivity {@code subService} wire topic.
+     *
+     * <p>Accepts strictly reverse-DNS identifiers ({@code <= 180} chars) and hard-rejects
+     * {@code com.apple} / {@code com.apple.*} (case-insensitive) as well as all static
+     * {@link IdsApplicationRoute} topics.</p>
+     */
+    static boolean isValidWatchConnectivitySubService(String topic) {
+        if (topic == null
+                || topic.isEmpty()
+                || topic.length() > MAX_WATCH_CONNECTIVITY_SUBSERVICE_LENGTH
+                || !WATCH_CONNECTIVITY_SUBSERVICE_PATTERN.matcher(topic).matches()) {
+            return false;
+        }
+        String lower = topic.toLowerCase(java.util.Locale.ROOT);
+        if ("com.apple".equals(lower) || lower.startsWith("com.apple.")) {
+            return false;
+        }
+        if (isWatchConnectivityService(topic)) {
+            return false;
+        }
+        try {
+            forTopic(topic);
+            return false;
+        } catch (IllegalArgumentException notStaticRoute) {
+            return true;
+        }
+    }
+
+    static boolean isWatchConnectivityTopic(String topic) {
+        return isWatchConnectivityService(topic) || isValidWatchConnectivitySubService(topic);
+    }
+
     static IdsApplicationRoute forTopic(
             String topic) {
         if (NativeMapsCompanionCodec.TOPIC.equals(topic)) {
@@ -105,6 +150,7 @@ final class IdsApplicationRoute {
                 || SoftwareUpdateCodec.TOPIC.equals(topic)
                 || isSmsTopic(topic)
                 || CallRelayCodec.TOPIC.equals(topic)
+                || WATCH_CONNECTIVITY_CLASSD_SERVICE.equals(topic)
                 || FIND_MY_LOCAL_SERVICE.equals(topic)) {
             return new IdsApplicationRoute(
                     topic,
@@ -133,6 +179,7 @@ final class IdsApplicationRoute {
                 || SIRI_DEVICE_SERVICE.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)
                 || APP_SYNC_CONDUIT_SERVICE.equals(topic)
+                || WATCH_CONNECTIVITY_SERVICE.equals(topic)
                 || TELEPHONY_SERVICE.equals(
                         topic)) {
             return new IdsApplicationRoute(

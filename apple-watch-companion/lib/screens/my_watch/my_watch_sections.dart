@@ -28,6 +28,7 @@ import 'software_update_screen.dart';
 import 'sounds_haptics_screen.dart';
 import 'storage_screen.dart';
 import 'watch_app_installer_screen.dart';
+import 'watch_connectivity_screen.dart';
 import 'watch_unlock_screen.dart';
 
 class MyWatchSettingsGroups extends StatelessWidget {
@@ -382,6 +383,18 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           onTap: () => onPushScreen(const ProvisioningProfilesScreen()),
         ),
       ],
+      if (connection.features.watchConnectivity)
+        (
+          title: s.watchConnectivityTitle,
+          keywords:
+              'watchconnectivity plugin sdk wcd bridge token socket pipe ipc authorize revoke '
+              'плагины подключение токен сокет мост разрешение отзыв '
+              '플러그인 연결 토큰 소켓 브리지 승인 철회 '
+              '插件 通信 桥接 令牌 套接字 授权 撤销',
+          icon: CupertinoIcons.antenna_radiowaves_left_right,
+          color: IosColors.systemTeal,
+          onTap: () => onPushScreen(const WatchConnectivityScreen()),
+        ),
       if (connection.features.watchSettings ||
           connection.features.telemetry ||
           connection.features.appStorage ||

@@ -199,6 +199,10 @@ mod tests {
             "{\"method\":\"refreshWatchProfiles\"}",
             "{\"method\":\"installWatchProfile\"}",
             "{\"method\":\"removeWatchProfile\"}",
+            "{\"method\":\"getWatchConnectivityState\"}",
+            "{\"method\":\"approveWatchConnectivityPlugin\",\"pluginName\":\"Demo\",\"watchAppBundleId\":\"com.example.App\"}",
+            "{\"method\":\"revokeWatchConnectivityPlugin\",\"bindingId\":\"11111111-1111-4111-8111-111111111111\"}",
+            "{\"method\":\"rotateWatchConnectivityToken\",\"bindingId\":\"11111111-1111-4111-8111-111111111111\"}",
         ] {
             assert_eq!(control::dispatch(line)["status"], "UNSUPPORTED_OPERATION");
         }
@@ -279,6 +283,18 @@ mod tests {
             json_with_exact_len("installWatchProfile", MAX_INSTALL_PROFILE_REQUEST_BYTES + 1);
         let std_at_profile_max =
             json_with_exact_len("snapshot", MAX_INSTALL_PROFILE_REQUEST_BYTES);
+
+        for wc_method in [
+            "getWatchConnectivityState",
+            "approveWatchConnectivityPlugin",
+            "revokeWatchConnectivityPlugin",
+            "rotateWatchConnectivityToken",
+        ] {
+            let wc_max = json_with_exact_len(wc_method, MAX_STANDARD_REQUEST_BYTES);
+            let wc_over = json_with_exact_len(wc_method, MAX_STANDARD_REQUEST_BYTES + 1);
+            assert!(parse_command_request(&wc_max).is_some());
+            assert!(parse_command_request(&wc_over).is_none());
+        }
 
         assert!(parse_command_request(&std_max).is_some());
         assert!(parse_command_request(&std_over).is_none());

@@ -382,6 +382,57 @@ public final class OperationalWatchService extends Service implements Operationa
         OperationalWatchService service = active;
         return expectedEpoch != null && service != null && service.enqueueCommand(command, requestId, expectedEpoch);
     }
+
+    /**
+     * Writes a raw WatchConnectivity HAL command ({@code WC_SET_ALLOWLIST:},
+     * {@code WC_SEND_STAGED:}, {@code WC_CANCEL_TRANSFER:}) directly to the synchronized
+     * HAL stdin pipe, completely isolated from the 32-slot {@code commandExecutor}.
+     */
+    static boolean sendWatchConnectivityCommand(String rawWcLine) {
+        if (!WatchConnectivityCodec.isRawWcCommand(rawWcLine)
+                || rawWcLine.indexOf('\n') >= 0
+                || rawWcLine.indexOf('\r') >= 0
+                || rawWcLine.indexOf('\0') >= 0) {
+            return false;
+        }
+        OperationalWatchService service = active;
+        if (service == null || service.stopping || !service.connected) {
+            return false;
+        }
+        BufferedWriter input = service.rootInput;
+        java.util.UUID epoch = service.transportEpoch;
+        if (input == null || epoch == null) {
+            return false;
+        }
+        try {
+            synchronized (input) {
+                if (service.stopping || !service.connected || service.rootInput != input
+                        || !epoch.equals(service.transportEpoch)) {
+                    return false;
+                }
+                input.write(rawWcLine);
+                input.write('\n');
+                input.flush();
+            }
+            return true;
+        } catch (IOException error) {
+            service.log("OPERATIONAL WC command write failed; values logged=false.");
+            return false;
+        }
+    }
+
+    static boolean syncWatchConnectivityAllowlist(Context context, String pairId) {
+        if (context == null || pairId == null || !WatchConnectivityCodec.isCanonicalUuid(pairId)) {
+            return false;
+        }
+        java.io.File filesDir = context.getFilesDir();
+        if (filesDir == null) {
+            return false;
+        }
+        java.util.Set<String> allowlist = WatchConnectivityAllowlistStore.approvedWatchAppBundleIds(
+                filesDir.toPath(), java.util.UUID.fromString(pairId));
+        return sendWatchConnectivityCommand(WatchConnectivityCodec.formatSetAllowlistCommand(allowlist));
+    }
     static OperationalHealthController.PullOutcome pullHealth() {
         OperationalWatchService service = active;
         return service != null && service.health != null
@@ -873,6 +924,36 @@ public final class OperationalWatchService extends Service implements Operationa
                         } catch (IllegalArgumentException invalid) {
                             log("OPERATIONAL Watch profiles IPC rejected; values logged=false.");
                         }
+                    } else if (line.startsWith(WatchConnectivityCodec.BRIDGE_STATE_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
+                                throw new IllegalArgumentException("WatchConnectivity state outside ready epoch");
+                            }
+                            WatchConnectivityCodec.LiveState state = WatchConnectivityCodec.decodeStateJson(
+                                    line.substring(WatchConnectivityCodec.BRIDGE_STATE_PREFIX.length()));
+                            if (!state.pair().toString().equals(pairing)
+                                    || !state.epoch().equals(transportEpoch)) {
+                                throw new IllegalArgumentException("Foreign WatchConnectivity state");
+                            }
+                            BridgeIpcDispatcher.getInstance().observeWatchConnectivity(state);
+                        } catch (IllegalArgumentException invalid) {
+                            log("OPERATIONAL WatchConnectivity state IPC rejected; values logged=false.");
+                        }
+                    } else if (line.startsWith(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX)) {
+                        try {
+                            if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
+                                throw new IllegalArgumentException("WatchConnectivity event outside ready epoch");
+                            }
+                            WatchConnectivityCodec.Event event = WatchConnectivityCodec.decodeEventJson(
+                                    line.substring(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX.length()));
+                            if (!event.pair().toString().equals(pairing)
+                                    || !event.epoch().equals(transportEpoch)) {
+                                throw new IllegalArgumentException("Foreign WatchConnectivity event");
+                            }
+                            BridgeIpcDispatcher.getInstance().dispatchWatchConnectivityEvent(event);
+                        } catch (IllegalArgumentException invalid) {
+                            log("OPERATIONAL WatchConnectivity event IPC rejected; values logged=false.");
+                        }
                     } else if (line.startsWith(WatchAppPreferencesCodec.BRIDGE_PREFIX)) {
                         try {
                             if (!ready || active != this || !connected || transportEpoch == null || pairing == null) {
@@ -973,6 +1054,7 @@ public final class OperationalWatchService extends Service implements Operationa
                             ready = true;
                             failures = 0;
                             publishState(getString(R.string.watch_connected), true);
+                            syncWatchConnectivityAllowlist(this, pairing);
                             // Inbox replay runs once in health.handleHealthPeerIdentity() once the
                             // peer Class-A key is bound, avoiding duplicate replay storms on connect.
                             refreshCounterparts();

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_connectivity.dart';
 import '../models/watch_storage.dart';
 import '../models/watch_device.dart';
 import '../models/watch_connection_state.dart';
@@ -97,12 +98,16 @@ class WatchBridgeService with BridgeCommands {
   @override
   WatchProfilesMetadata get watchProfiles => _connectionState.watchProfiles;
   @override
+  WatchConnectivityMetadata get watchConnectivity =>
+      _connectionState.watchConnectivity;
+  @override
   String? get sessionPairId => _connectionState.connected
       ? (watchApps.pair ??
             watchStorage.pair ??
             watchAppPreferences.pair ??
             watchAppInstall.pair ??
             watchProfiles.pair ??
+            watchConnectivity.pair ??
             faceCollection.pair ??
             softwareUpdate.pair ??
             (_connectionState.pairId.isNotEmpty
@@ -116,6 +121,7 @@ class WatchBridgeService with BridgeCommands {
             watchAppPreferences.epoch ??
             watchAppInstall.epoch ??
             watchProfiles.epoch ??
+            watchConnectivity.epoch ??
             faceCollection.epoch ??
             softwareUpdate.epoch)
       : null;

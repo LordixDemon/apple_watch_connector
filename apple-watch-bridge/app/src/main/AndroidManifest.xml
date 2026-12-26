@@ -130,6 +130,7 @@
             android:launchMode="singleTop" android:configChanges="orientation|screenSize" />
         <service android:name=".CompanionBridgeService" android:exported="true"
             android:permission="dev.applewatchandroid.bridge.permission.COMPANION_IPC" />
+        <service android:name=".WatchConnectivityPluginService" android:exported="true" />
         <service android:name=".BridgeSetupService" android:exported="false"
             android:stopWithTask="false" android:foregroundServiceType="connectedDevice" />
         <activity android:name=".BridgePermissionActivity" android:exported="true"

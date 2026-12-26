@@ -4185,4 +4185,199 @@ class AppLocalizationsZh extends AppLocalizations {
   String watchProfilesErrorCodeWithMis(String code, String misCode) {
     return '$code（MIS 错误 $misCode）';
   }
+
+  @override
+  String get watchConnectivityFeature => 'WatchConnectivity 插件';
+
+  @override
+  String get watchConnectivityTitle => '插件通信桥接';
+
+  @override
+  String get watchConnectivitySectionHeader => '插件桥接（WatchConnectivity）';
+
+  @override
+  String get watchConnectivityStatusHeader => '服务状态';
+
+  @override
+  String get watchConnectivityDaemonReadyLabel => '手表服务（wcd）';
+
+  @override
+  String get watchConnectivityDaemonReadyYes => '就绪';
+
+  @override
+  String get watchConnectivityDaemonReadyNo => '未就绪';
+
+  @override
+  String get watchConnectivityFirstUnlockLabel => '手表解锁状态';
+
+  @override
+  String get watchConnectivityFirstUnlockYes => '已解锁';
+
+  @override
+  String get watchConnectivityFirstUnlockNo => '已锁定';
+
+  @override
+  String get watchConnectivityEndpointLabel => '本地插件端点';
+
+  @override
+  String get watchConnectivityCopyEndpoint => '复制端点';
+
+  @override
+  String get watchConnectivityCopiedNotice => '已复制到剪贴板。';
+
+  @override
+  String get watchConnectivityOfflineBanner =>
+      'Apple Watch 离线。您仍可授权、轮换令牌或撤销本地插件；重新连接后将自动同步。';
+
+  @override
+  String get watchConnectivityPairRequired =>
+      '请先配对 Apple Watch 以管理 WatchConnectivity 插件。';
+
+  @override
+  String get watchConnectivityReachableHeader => '可达的手表 App';
+
+  @override
+  String get watchConnectivityReachableBadge => '可达';
+
+  @override
+  String get watchConnectivityDiscoveredHeader => '发现的手表 App';
+
+  @override
+  String get watchConnectivityDiscoveredFooter => '尝试连接配套插件的第三方 WatchKit App。';
+
+  @override
+  String get watchConnectivityTransfersHeader => '进行中的传输';
+
+  @override
+  String get watchConnectivityTransferOutgoing => '发送中';
+
+  @override
+  String get watchConnectivityTransferIncoming => '接收中';
+
+  @override
+  String get watchConnectivityTransferKindFile => '文件';
+
+  @override
+  String get watchConnectivityTransferKindUserInfo => '用户信息';
+
+  @override
+  String get watchConnectivityPendingHeader => '待授权的 Android 调用方';
+
+  @override
+  String get watchConnectivityPendingFooter =>
+      '尝试连接 WatchConnectivityPluginService 的 Android 应用。轻点“授权”以核验其签名证书并绑定手表 App。';
+
+  @override
+  String get watchConnectivityBindingsHeader => '已授权插件';
+
+  @override
+  String get watchConnectivityBindingsFooter =>
+      '仅明确授权的第三方应用可交换 WatchConnectivity 消息、上下文、userInfo 或文件。严禁使用 Apple 系统 Bundle ID（com.apple.*）。';
+
+  @override
+  String get watchConnectivityBindingsEmpty => '尚未为此 Apple Watch 授权任何插件。';
+
+  @override
+  String watchConnectivityClientsConnected(int count) {
+    return '已连接 $count 个客户端';
+  }
+
+  @override
+  String get watchConnectivityApproveButton => '授权插件';
+
+  @override
+  String get watchConnectivityApproveAction => '授权';
+
+  @override
+  String get watchConnectivityRevokeButton => '撤销';
+
+  @override
+  String get watchConnectivityRotateButton => '轮换令牌';
+
+  @override
+  String get watchConnectivityRevokeTitle => '撤销插件访问权限？';
+
+  @override
+  String watchConnectivityRevokeMessage(String name, String bundleId) {
+    return '要撤销“$name”（$bundleId）吗？活动插件连接将立即断开。';
+  }
+
+  @override
+  String get watchConnectivityDialogTitle => '授权插件';
+
+  @override
+  String get watchConnectivityPluginNameLabel => '插件名称';
+
+  @override
+  String get watchConnectivityPluginNamePlaceholder => '我的桌面插件';
+
+  @override
+  String get watchConnectivityDisplayNameLabel => '显示名称（可选）';
+
+  @override
+  String get watchConnectivityAndroidPackageLabel => 'Android 包名';
+
+  @override
+  String get watchConnectivityAndroidPackagePlaceholder =>
+      'com.example.androidplugin';
+
+  @override
+  String get watchConnectivityCertSha256Label => '签名证书 SHA-256';
+
+  @override
+  String get watchConnectivityCertSha256Placeholder => '64 位小写十六进制字符';
+
+  @override
+  String get watchConnectivityWatchBundleLabel => '手表 App Bundle ID';
+
+  @override
+  String get watchConnectivityWatchBundlePlaceholder =>
+      'com.example.MyWatchApp';
+
+  @override
+  String get watchConnectivityValidationAppleReserved =>
+      '严禁授权 Apple 系统 Bundle ID（com.apple.*）。';
+
+  @override
+  String get watchConnectivityValidationInvalidBundle =>
+      '请输入有效的反向域名 Bundle ID（例如 com.example.MyApp）。';
+
+  @override
+  String get watchConnectivityValidationInvalidName => '请输入插件名称（最多 80 个字符）。';
+
+  @override
+  String get watchConnectivityValidationInvalidDisplayName =>
+      '显示名称不能超过 120 个字符。';
+
+  @override
+  String get watchConnectivityValidationInvalidPackage => '请输入有效的 Android 包名。';
+
+  @override
+  String get watchConnectivityValidationInvalidCert =>
+      '请输入 64 位小写 SHA-256 十六进制摘要。';
+
+  @override
+  String get watchConnectivityTokenDialogTitle => '一次性插件令牌';
+
+  @override
+  String get watchConnectivityTokenDialogMessage =>
+      '请立即复制此客户端令牌。系统不会明文保存，关闭此窗口后将无法再次查看。';
+
+  @override
+  String get watchConnectivityCopyToken => '复制令牌';
+
+  @override
+  String get watchConnectivityStatusApproved => '插件已授权。';
+
+  @override
+  String get watchConnectivityStatusRevoked => '插件权限已撤销。';
+
+  @override
+  String get watchConnectivityStatusRotated => '插件令牌已轮换。';
+
+  @override
+  String get watchConnectivityStatusRejected => '请求被拒绝。';
+
+  @override
+  String get watchConnectivityStatusUnavailable => 'WatchConnectivity 管理不可用。';
 }

@@ -31,6 +31,10 @@ final class LinuxProtocolOutput implements AutoCloseable {
             WatchAppInstallCodec.DESKTOP_INSTALL_PREFIX.getBytes(StandardCharsets.US_ASCII);
     private static final byte[] DESKTOP_PROFILES_PREFIX_BYTES =
             WatchAppInstallCodec.DESKTOP_PROFILES_PREFIX.getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] DESKTOP_WC_STATE_PREFIX_BYTES =
+            WatchConnectivityCodec.DESKTOP_STATE_PREFIX.getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] DESKTOP_WC_EVENT_PREFIX_BYTES =
+            WatchConnectivityCodec.DESKTOP_EVENT_PREFIX.getBytes(StandardCharsets.US_ASCII);
     private static final int MAX_FACE_WIRE_LINE =
             4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32;
     private static final int MAX_FACE_PROJECTION_BYTES = 2 * 1024 * 1024 - 1;
@@ -245,6 +249,48 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     }
                 } catch (IllegalArgumentException invalid) {
                     // Malformed Watch profiles payload is dropped silently and never written to protocol.log.
+                } finally {
+                    if (utf8 != null) {
+                        Arrays.fill(utf8, (byte) 0);
+                    }
+                }
+                return;
+            }
+            if (text.startsWith(WatchConnectivityCodec.BRIDGE_STATE_PREFIX)) {
+                byte[] utf8 = null;
+                try {
+                    WatchConnectivityCodec.LiveState state = WatchConnectivityCodec.decodeStateJson(
+                            text.substring(WatchConnectivityCodec.BRIDGE_STATE_PREFIX.length()));
+                    utf8 = WatchConnectivityCodec.encodeStateUtf8(state);
+                    if (utf8.length <= WatchConnectivityCodec.MAX_STATE_JSON_BYTES) {
+                        previous.write(DESKTOP_WC_STATE_PREFIX_BYTES);
+                        previous.write(utf8);
+                        previous.write('\n');
+                        previous.flush();
+                    }
+                } catch (IllegalArgumentException invalid) {
+                    // Malformed WC state payload is dropped silently and never written to protocol.log.
+                } finally {
+                    if (utf8 != null) {
+                        Arrays.fill(utf8, (byte) 0);
+                    }
+                }
+                return;
+            }
+            if (text.startsWith(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX)) {
+                byte[] utf8 = null;
+                try {
+                    WatchConnectivityCodec.Event event = WatchConnectivityCodec.decodeEventJson(
+                            text.substring(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX.length()));
+                    utf8 = WatchConnectivityCodec.encodeEventUtf8(event);
+                    if (utf8.length <= WatchConnectivityCodec.MAX_EVENT_JSON_BYTES) {
+                        previous.write(DESKTOP_WC_EVENT_PREFIX_BYTES);
+                        previous.write(utf8);
+                        previous.write('\n');
+                        previous.flush();
+                    }
+                } catch (IllegalArgumentException invalid) {
+                    // Malformed WC event payload is dropped silently and never written to protocol.log.
                 } finally {
                     if (utf8 != null) {
                         Arrays.fill(utf8, (byte) 0);

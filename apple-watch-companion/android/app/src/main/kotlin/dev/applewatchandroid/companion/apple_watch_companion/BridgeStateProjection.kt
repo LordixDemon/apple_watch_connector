@@ -58,6 +58,7 @@ internal object BridgeStateProjection {
     internal const val MAX_WATCH_APP_PREFS_BYTES = 256 * 1024
     internal const val MAX_WATCH_APP_INSTALL_BYTES = 16 * 1024
     internal const val MAX_WATCH_PROFILES_BYTES = 128 * 1024
+    internal const val MAX_WATCH_CONNECTIVITY_BYTES = 64 * 1024
     private const val MAX_BUNDLE_ID_CHARS = 255
     private const val MAX_DETAIL_CHARS = 512
     private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_992L
@@ -179,7 +180,7 @@ internal object BridgeStateProjection {
             "nativeFaces" to true, "watchSettings" to true, "telemetry" to true,
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
             "health" to true, "appManagement" to true, "appStorage" to true, "appLayout" to true,
-            "appInstaller" to true,
+            "appInstaller" to true, "watchConnectivity" to true,
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -427,6 +428,36 @@ internal object BridgeStateProjection {
             }
         }
         for (key in listOf("watchProfilesPair", "watchProfilesEpoch")) {
+            sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
+        }
+        if (data.containsKey("watchConnectivityObservedAt")) {
+            val observedAt = data.getLong("watchConnectivityObservedAt")
+            if (observedAt in 0L..MAX_EPOCH_MS) {
+                put("watchConnectivityObservedAt", observedAt)
+            }
+        }
+        if (data.containsKey("watchConnectivityRevision")) {
+            val rev = data.getLong("watchConnectivityRevision")
+            if (rev in 0L..MAX_SAFE_JSON_INT) {
+                put("watchConnectivityRevision", rev)
+            }
+        }
+        if (data.containsKey("watchConnectivityDaemonReady")) {
+            put("watchConnectivityDaemonReady", data.getBoolean("watchConnectivityDaemonReady"))
+        }
+        for (key in listOf(
+            "watchConnectivityReachableCount",
+            "watchConnectivityBindingCount",
+            "watchConnectivityPendingApprovalCount",
+        )) {
+            if (data.containsKey(key)) {
+                val count = data.getInt(key)
+                if (count >= 0) {
+                    put(key, count)
+                }
+            }
+        }
+        for (key in listOf("watchConnectivityPair", "watchConnectivityEpoch")) {
             sanitizeBoundedAscii(data.getString(key), MAX_DEVICE_PROPERTY_CHARS)?.let { put(key, it) }
         }
         if (data.containsKey("sysdiagnoseEntryCount")) {
@@ -678,6 +709,26 @@ internal object BridgeStateProjection {
                     put("watchProfilesObservedAt", observedAt)
                 }
             }
+            data.getByteArray("watchConnectivityUtf8")?.let { raw ->
+                decodeStrictUtf8(raw, MAX_WATCH_CONNECTIVITY_BYTES)?.let { decoded ->
+                    put("watchConnectivityJson", decoded)
+                }
+            }
+            if (data.containsKey("watchConnectivityLive")) {
+                put("watchConnectivityLive", data.getBoolean("watchConnectivityLive"))
+            }
+            if (data.containsKey("watchConnectivityRevision")) {
+                val rev = data.getLong("watchConnectivityRevision")
+                if (rev in 0L..MAX_SAFE_JSON_INT) {
+                    put("watchConnectivityRevision", rev)
+                }
+            }
+            if (data.containsKey("watchConnectivityObservedAt")) {
+                val observedAt = data.getLong("watchConnectivityObservedAt")
+                if (observedAt in 0L..MAX_EPOCH_MS) {
+                    put("watchConnectivityObservedAt", observedAt)
+                }
+            }
             for (key in listOf(
                 "featureStatus",
                 "receivingNumber",
@@ -687,6 +738,8 @@ internal object BridgeStateProjection {
                 "displayName",
                 "shortVersion",
                 "profileUdidStatus",
+                "bindingId",
+                "watchAppBundleId",
             )) {
                 data.getString(key)?.takeIf { it.length <= MAX_BUNDLE_ID_CHARS }?.let { put(key, it) }
             }

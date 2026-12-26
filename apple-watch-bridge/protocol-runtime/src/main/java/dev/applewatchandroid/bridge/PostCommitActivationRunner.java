@@ -124,6 +124,8 @@ final class PostCommitActivationRunner {
                 publishResumedPhoneRegistrySnapshot(remoteCid);
                 UUID epoch = OPERATIONAL_REQUESTS.newEpoch();
                 session.idsSession.clockFaceObservationEpoch = epoch;
+                session.idsSession.ensureWatchConnectivitySession(
+                        UUID.fromString(session.operationalPairingId), epoch);
                 session.idsSession.findMyPhone.reset(epoch);
                 session.idsSession.pendingPhoneReplies.clear();
                 FIND_MY_PHONE_RESULTS.clear();

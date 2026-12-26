@@ -4275,4 +4275,204 @@ class AppLocalizationsKo extends AppLocalizations {
   String watchProfilesErrorCodeWithMis(String code, String misCode) {
     return '$code (MIS 오류 $misCode)';
   }
+
+  @override
+  String get watchConnectivityFeature => 'WatchConnectivity 플러그인';
+
+  @override
+  String get watchConnectivityTitle => '플러그인 연결';
+
+  @override
+  String get watchConnectivitySectionHeader => '플러그인 브리지 (WatchConnectivity)';
+
+  @override
+  String get watchConnectivityStatusHeader => '데몬 상태';
+
+  @override
+  String get watchConnectivityDaemonReadyLabel => '워치 데몬 (wcd)';
+
+  @override
+  String get watchConnectivityDaemonReadyYes => '준비됨';
+
+  @override
+  String get watchConnectivityDaemonReadyNo => '준비되지 않음';
+
+  @override
+  String get watchConnectivityFirstUnlockLabel => '워치 잠금 해제';
+
+  @override
+  String get watchConnectivityFirstUnlockYes => '잠금 해제됨';
+
+  @override
+  String get watchConnectivityFirstUnlockNo => '잠김';
+
+  @override
+  String get watchConnectivityEndpointLabel => '로컬 플러그인 엔드포인트';
+
+  @override
+  String get watchConnectivityCopyEndpoint => '엔드포인트 복사';
+
+  @override
+  String get watchConnectivityCopiedNotice => '클립보드에 복사되었습니다.';
+
+  @override
+  String get watchConnectivityOfflineBanner =>
+      'Apple Watch가 오프라인입니다. 로컬 플러그인 승인, 토큰 재발급 및 철회는 가능하며 다시 연결되면 자동으로 동기화됩니다.';
+
+  @override
+  String get watchConnectivityPairRequired =>
+      'WatchConnectivity 플러그인을 관리하려면 Apple Watch를 페어링하세요.';
+
+  @override
+  String get watchConnectivityReachableHeader => '연결 가능한 워치 앱';
+
+  @override
+  String get watchConnectivityReachableBadge => '연결 가능';
+
+  @override
+  String get watchConnectivityDiscoveredHeader => '감지된 워치 앱';
+
+  @override
+  String get watchConnectivityDiscoveredFooter =>
+      '컴패니언 플러그인과 통신을 시도한 타사 WatchKit 앱입니다.';
+
+  @override
+  String get watchConnectivityTransfersHeader => '진행 중인 전송';
+
+  @override
+  String get watchConnectivityTransferOutgoing => '보내는 중';
+
+  @override
+  String get watchConnectivityTransferIncoming => '받는 중';
+
+  @override
+  String get watchConnectivityTransferKindFile => '파일';
+
+  @override
+  String get watchConnectivityTransferKindUserInfo => '사용자 정보';
+
+  @override
+  String get watchConnectivityPendingHeader => '승인 대기 중인 Android 호출자';
+
+  @override
+  String get watchConnectivityPendingFooter =>
+      'WatchConnectivityPluginService 연결을 시도한 Android 앱입니다. 승인을 눌러 서명 인증서를 확인하고 워치 앱을 지정하세요.';
+
+  @override
+  String get watchConnectivityBindingsHeader => '승인된 플러그인';
+
+  @override
+  String get watchConnectivityBindingsFooter =>
+      '명시적으로 승인된 타사 앱만 WatchConnectivity 메시지, 컨텍스트, userInfo 및 파일을 주고받을 수 있습니다. Apple 시스템 번들 ID(com.apple.*)는 허용되지 않습니다.';
+
+  @override
+  String get watchConnectivityBindingsEmpty =>
+      '이 Apple Watch에 승인된 플러그인이 아직 없습니다.';
+
+  @override
+  String watchConnectivityClientsConnected(int count) {
+    return '$count개 연결됨';
+  }
+
+  @override
+  String get watchConnectivityApproveButton => '플러그인 승인';
+
+  @override
+  String get watchConnectivityApproveAction => '승인';
+
+  @override
+  String get watchConnectivityRevokeButton => '철회';
+
+  @override
+  String get watchConnectivityRotateButton => '토큰 재발급';
+
+  @override
+  String get watchConnectivityRevokeTitle => '플러그인 권한을 철회할까요?';
+
+  @override
+  String watchConnectivityRevokeMessage(String name, String bundleId) {
+    return '\"$name\"($bundleId) 권한을 철회할까요? 활성 플러그인 연결이 즉시 종료됩니다.';
+  }
+
+  @override
+  String get watchConnectivityDialogTitle => '플러그인 승인';
+
+  @override
+  String get watchConnectivityPluginNameLabel => '플러그인 이름';
+
+  @override
+  String get watchConnectivityPluginNamePlaceholder => '내 데스크톱 플러그인';
+
+  @override
+  String get watchConnectivityDisplayNameLabel => '표시 이름 (선택 사항)';
+
+  @override
+  String get watchConnectivityAndroidPackageLabel => 'Android 패키지';
+
+  @override
+  String get watchConnectivityAndroidPackagePlaceholder =>
+      'com.example.androidplugin';
+
+  @override
+  String get watchConnectivityCertSha256Label => '서명 인증서 SHA-256';
+
+  @override
+  String get watchConnectivityCertSha256Placeholder => '소문자 16진수 64자리';
+
+  @override
+  String get watchConnectivityWatchBundleLabel => '워치 앱 번들 ID';
+
+  @override
+  String get watchConnectivityWatchBundlePlaceholder =>
+      'com.example.MyWatchApp';
+
+  @override
+  String get watchConnectivityValidationAppleReserved =>
+      'Apple 시스템 번들 ID(com.apple.*)는 절대 허용되지 않습니다.';
+
+  @override
+  String get watchConnectivityValidationInvalidBundle =>
+      '올바른 역방향 DNS 번들 ID를 입력하세요(예: com.example.MyApp).';
+
+  @override
+  String get watchConnectivityValidationInvalidName =>
+      '플러그인 이름을 입력하세요(최대 80자).';
+
+  @override
+  String get watchConnectivityValidationInvalidDisplayName =>
+      '표시 이름은 최대 120자까지 입력할 수 있습니다.';
+
+  @override
+  String get watchConnectivityValidationInvalidPackage =>
+      '올바른 Android 패키지 이름을 입력하세요.';
+
+  @override
+  String get watchConnectivityValidationInvalidCert =>
+      '64자리 소문자 SHA-256 16진수 값을 입력하세요.';
+
+  @override
+  String get watchConnectivityTokenDialogTitle => '일회용 플러그인 토큰';
+
+  @override
+  String get watchConnectivityTokenDialogMessage =>
+      '지금 이 클라이언트 토큰을 복사하세요. 평문으로 저장되지 않으며 이 창을 닫으면 다시 볼 수 없습니다.';
+
+  @override
+  String get watchConnectivityCopyToken => '토큰 복사';
+
+  @override
+  String get watchConnectivityStatusApproved => '플러그인이 승인되었습니다.';
+
+  @override
+  String get watchConnectivityStatusRevoked => '플러그인 권한이 철회되었습니다.';
+
+  @override
+  String get watchConnectivityStatusRotated => '플러그인 토큰이 재발급되었습니다.';
+
+  @override
+  String get watchConnectivityStatusRejected => '요청이 거부되었습니다.';
+
+  @override
+  String get watchConnectivityStatusUnavailable =>
+      'WatchConnectivity 관리를 사용할 수 없습니다.';
 }

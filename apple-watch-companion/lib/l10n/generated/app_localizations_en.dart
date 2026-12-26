@@ -4391,4 +4391,206 @@ class AppLocalizationsEn extends AppLocalizations {
   String watchProfilesErrorCodeWithMis(String code, String misCode) {
     return '$code (MIS $misCode)';
   }
+
+  @override
+  String get watchConnectivityFeature => 'WatchConnectivity Plugins';
+
+  @override
+  String get watchConnectivityTitle => 'Plugin Connectivity';
+
+  @override
+  String get watchConnectivitySectionHeader =>
+      'Plugin Bridge (WatchConnectivity)';
+
+  @override
+  String get watchConnectivityStatusHeader => 'Daemon Status';
+
+  @override
+  String get watchConnectivityDaemonReadyLabel => 'Watch Daemon (wcd)';
+
+  @override
+  String get watchConnectivityDaemonReadyYes => 'Ready';
+
+  @override
+  String get watchConnectivityDaemonReadyNo => 'Not Ready';
+
+  @override
+  String get watchConnectivityFirstUnlockLabel => 'Watch Unlocked';
+
+  @override
+  String get watchConnectivityFirstUnlockYes => 'Unlocked';
+
+  @override
+  String get watchConnectivityFirstUnlockNo => 'Locked';
+
+  @override
+  String get watchConnectivityEndpointLabel => 'Local Plugin Endpoint';
+
+  @override
+  String get watchConnectivityCopyEndpoint => 'Copy Endpoint';
+
+  @override
+  String get watchConnectivityCopiedNotice => 'Copied to clipboard.';
+
+  @override
+  String get watchConnectivityOfflineBanner =>
+      'Apple Watch is offline. You can still authorize, rotate, or revoke local plugins; changes sync automatically on reconnect.';
+
+  @override
+  String get watchConnectivityPairRequired =>
+      'Pair an Apple Watch to manage WatchConnectivity plugins.';
+
+  @override
+  String get watchConnectivityReachableHeader => 'Reachable Watch Apps';
+
+  @override
+  String get watchConnectivityReachableBadge => 'Reachable';
+
+  @override
+  String get watchConnectivityDiscoveredHeader => 'Discovered Watch Apps';
+
+  @override
+  String get watchConnectivityDiscoveredFooter =>
+      'Third-party WatchKit apps that attempted to reach a companion plugin.';
+
+  @override
+  String get watchConnectivityTransfersHeader => 'Active Transfers';
+
+  @override
+  String get watchConnectivityTransferOutgoing => 'Outgoing';
+
+  @override
+  String get watchConnectivityTransferIncoming => 'Incoming';
+
+  @override
+  String get watchConnectivityTransferKindFile => 'File';
+
+  @override
+  String get watchConnectivityTransferKindUserInfo => 'User Info';
+
+  @override
+  String get watchConnectivityPendingHeader => 'Pending Android Callers';
+
+  @override
+  String get watchConnectivityPendingFooter =>
+      'Android apps that attempted to connect to WatchConnectivityPluginService. Tap Approve to verify their signing certificate and assign a Watch app.';
+
+  @override
+  String get watchConnectivityBindingsHeader => 'Authorized Plugins';
+
+  @override
+  String get watchConnectivityBindingsFooter =>
+      'Only explicitly authorized third-party apps can exchange WatchConnectivity messages, contexts, userInfo, or files. Apple system bundle IDs (com.apple.*) are never allowed.';
+
+  @override
+  String get watchConnectivityBindingsEmpty =>
+      'No plugins authorized for this Apple Watch yet.';
+
+  @override
+  String watchConnectivityClientsConnected(int count) {
+    return '$count connected';
+  }
+
+  @override
+  String get watchConnectivityApproveButton => 'Authorize Plugin';
+
+  @override
+  String get watchConnectivityApproveAction => 'Approve';
+
+  @override
+  String get watchConnectivityRevokeButton => 'Revoke';
+
+  @override
+  String get watchConnectivityRotateButton => 'Rotate Token';
+
+  @override
+  String get watchConnectivityRevokeTitle => 'Revoke Plugin Access?';
+
+  @override
+  String watchConnectivityRevokeMessage(String name, String bundleId) {
+    return 'Revoke \"$name\" ($bundleId)? Active plugin connections will disconnect immediately.';
+  }
+
+  @override
+  String get watchConnectivityDialogTitle => 'Authorize Plugin';
+
+  @override
+  String get watchConnectivityPluginNameLabel => 'Plugin Name';
+
+  @override
+  String get watchConnectivityPluginNamePlaceholder => 'My Desktop Plugin';
+
+  @override
+  String get watchConnectivityDisplayNameLabel => 'Display Name (Optional)';
+
+  @override
+  String get watchConnectivityAndroidPackageLabel => 'Android Package';
+
+  @override
+  String get watchConnectivityAndroidPackagePlaceholder =>
+      'com.example.androidplugin';
+
+  @override
+  String get watchConnectivityCertSha256Label => 'Signing Certificate SHA-256';
+
+  @override
+  String get watchConnectivityCertSha256Placeholder =>
+      '64 lowercase hex characters';
+
+  @override
+  String get watchConnectivityWatchBundleLabel => 'Watch App Bundle ID';
+
+  @override
+  String get watchConnectivityWatchBundlePlaceholder =>
+      'com.example.MyWatchApp';
+
+  @override
+  String get watchConnectivityValidationAppleReserved =>
+      'Apple system bundle IDs (com.apple.*) are strictly forbidden.';
+
+  @override
+  String get watchConnectivityValidationInvalidBundle =>
+      'Enter a valid reverse-DNS bundle ID (for example, com.example.MyApp).';
+
+  @override
+  String get watchConnectivityValidationInvalidName =>
+      'Enter a plugin name (up to 80 characters).';
+
+  @override
+  String get watchConnectivityValidationInvalidDisplayName =>
+      'Display name must be up to 120 characters.';
+
+  @override
+  String get watchConnectivityValidationInvalidPackage =>
+      'Enter a valid Android package name.';
+
+  @override
+  String get watchConnectivityValidationInvalidCert =>
+      'Enter a 64-character lowercase SHA-256 hex digest.';
+
+  @override
+  String get watchConnectivityTokenDialogTitle => 'One-Time Plugin Token';
+
+  @override
+  String get watchConnectivityTokenDialogMessage =>
+      'Copy this client token now. It is never stored in plain text and will not be shown again after you close this dialog.';
+
+  @override
+  String get watchConnectivityCopyToken => 'Copy Token';
+
+  @override
+  String get watchConnectivityStatusApproved => 'Plugin authorized.';
+
+  @override
+  String get watchConnectivityStatusRevoked => 'Plugin access revoked.';
+
+  @override
+  String get watchConnectivityStatusRotated => 'Plugin token rotated.';
+
+  @override
+  String get watchConnectivityStatusRejected => 'Request was rejected.';
+
+  @override
+  String get watchConnectivityStatusUnavailable =>
+      'WatchConnectivity management is unavailable.';
 }

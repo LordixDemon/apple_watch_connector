@@ -12,6 +12,7 @@ mod health;
 #[cfg(all(test, not(target_os = "windows")))]
 mod rtl8852ce;
 mod state;
+mod watch_connectivity;
 mod watch_settings;
 #[cfg(all(test, not(target_os = "windows")))]
 #[path = "windows_adapters.rs"]

@@ -732,4 +732,182 @@ final class IdsModernApplicationSender {
             envelope.destroy();
         }
     }
+
+    private IdsModernSessionCoordinator.DataState requireWatchConnectivityDataState(String topic) {
+        if (IdsApplicationRoute.WATCH_CONNECTIVITY_CLASSD_SERVICE.equals(topic)) {
+            IdsApplicationRoute route = IdsApplicationRoute.forTopic(
+                    IdsApplicationRoute.WATCH_CONNECTIVITY_CLASSD_SERVICE);
+            return coord.requireJoinedDataState(route.serviceConnectorName.encode());
+        }
+        if (IdsApplicationRoute.WATCH_CONNECTIVITY_SERVICE.equals(topic)
+                || IdsApplicationRoute.isValidWatchConnectivitySubService(topic)) {
+            IdsApplicationRoute route = IdsApplicationRoute.forTopic(
+                    IdsApplicationRoute.WATCH_CONNECTIVITY_SERVICE);
+            return coord.requireJoinedDataState(route.serviceConnectorName.encode());
+        }
+        throw new IllegalArgumentException("Invalid WatchConnectivity IDS topic");
+    }
+
+    /**
+     * Sends an explicit WatchConnectivity {@code COMMAND_APP_ACK (0x07)}, routing
+     * third-party {@code subService} topics directly to Class C without invoking
+     * {@link IdsApplicationRoute#forTopic(String)}.
+     */
+    IdsModernSessionCoordinator.Output sendWatchConnectivityAppAck(
+            String topic,
+            String outgoingResponseIdentifier) {
+        coord.requireUsable();
+        coord.requireControlReady();
+        IdsModernSessionCoordinator.DataState state = requireWatchConnectivityDataState(topic);
+        IdsModernSessionCoordinator.MessageMetadata metadata =
+                coord.applicationMessages.nextAppAckForIdentifier(outgoingResponseIdentifier);
+        IdsServiceMapState.OutgoingRoute mapped = coord.control.serviceMap().routeOutgoing(topic);
+        IdsSocketPairCodec.AppAckMessage envelope = new IdsSocketPairCodec.AppAckMessage(
+                metadata.sequence,
+                mapped.streamId,
+                metadata.peerResponseIdentifier,
+                mapped.wireTopic());
+        byte[] frame = null;
+        IdsModernSessionCoordinator.OutputBuilder output = new IdsModernSessionCoordinator.OutputBuilder();
+        try {
+            frame = IdsSocketPairCodec.encodeAppAck(envelope);
+            coord.dataChannelEngine.sendSocketPairFrame(state, frame, null, output);
+            output.events.add(IdsModernSessionCoordinator.SessionEvent.appAck(
+                    IdsModernSessionCoordinator.EventType.APP_ACK_SENT,
+                    state.connection != null ? state.connection.connectionId : 0,
+                    state.service,
+                    topic,
+                    envelope));
+            coord.drainDeferredPackets(output);
+            return output.build();
+        } catch (RuntimeException failure) {
+            output.close();
+            throw coord.fail(failure);
+        } finally {
+            IdsModernSessionCoordinator.wipe(frame);
+            envelope.destroy();
+        }
+    }
+
+    /**
+     * Sends a WatchConnectivity protobuf ({@code isResponse} is ALWAYS {@code false} per
+     * {@code wcd} ASM; relative {@code timeoutSeconds > 0} is converted to absolute
+     * {@code CFAbsoluteTime} seconds via {@link AppSyncConduitCodec#expiryForUnixMillis}).
+     */
+    IdsModernSessionCoordinator.Output sendWatchConnectivityProtobuf(
+            String topic,
+            int protobufType,
+            byte[] payload,
+            boolean expectsPeerResponse,
+            boolean wantsAppAck,
+            String peerResponseIdentifier,
+            long timeoutSeconds,
+            long nowWallMs) {
+        coord.requireUsable();
+        coord.requireControlReady();
+        if (payload == null) {
+            throw new IllegalArgumentException("WatchConnectivity protobuf payload is absent");
+        }
+        IdsModernSessionCoordinator.DataState state = requireWatchConnectivityDataState(topic);
+        int flagsWithoutTopic =
+                (expectsPeerResponse ? IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE : 0)
+                        | (wantsAppAck ? IdsSocketPairCodec.FLAG_WANTS_APP_ACK : 0);
+        Long expiry = timeoutSeconds > 0L
+                ? AppSyncConduitCodec.expiryForUnixMillis(nowWallMs, timeoutSeconds)
+                : null;
+        IdsModernSessionCoordinator.MessageMetadata metadata =
+                coord.applicationMessages.nextWatchConnectivityMetadata(
+                        flagsWithoutTopic, peerResponseIdentifier, expiry);
+        IdsServiceMapState.OutgoingRoute mapped = coord.control.serviceMap().routeOutgoing(topic);
+        int flags = metadata.flagsWithoutTopic
+                | (mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0);
+        IdsSocketPairCodec.ProtobufMessage envelope = new IdsSocketPairCodec.ProtobufMessage(
+                metadata.sequence,
+                mapped.streamId,
+                flags,
+                metadata.peerResponseIdentifier,
+                metadata.messageUuid,
+                mapped.wireTopic(),
+                protobufType,
+                false,
+                payload,
+                metadata.expirySeconds);
+        byte[] frame = null;
+        IdsModernSessionCoordinator.OutputBuilder output = new IdsModernSessionCoordinator.OutputBuilder();
+        try {
+            frame = IdsSocketPairCodec.encodeProtobuf(envelope);
+            coord.observeOutgoingFrame("protobuf", topic, protobufType, false, frame);
+            coord.dataChannelEngine.sendSocketPairFrame(state, frame, null, output);
+            output.events.add(IdsModernSessionCoordinator.SessionEvent.protobuf(
+                    IdsModernSessionCoordinator.EventType.PROTOBUF_SENT,
+                    state.connection != null ? state.connection.connectionId : 0,
+                    state.service,
+                    topic,
+                    envelope));
+            coord.drainDeferredPackets(output);
+            return output.build();
+        } catch (RuntimeException failure) {
+            output.close();
+            throw coord.fail(failure);
+        } finally {
+            IdsModernSessionCoordinator.wipe(frame);
+            envelope.destroy();
+        }
+    }
+
+    /** Sends one {@code COMMAND_RESOURCE_TRANSFER (0x16)} frame reusing its allocated sequence/UUID. */
+    IdsModernSessionCoordinator.Output sendWatchConnectivityResourceFrame(
+            IdsResourceTransferSender.OutboundFrame resourceFrame) {
+        coord.requireUsable();
+        coord.requireControlReady();
+        if (resourceFrame == null || !IdsApplicationRoute.isValidWatchConnectivitySubService(resourceFrame.topic)) {
+            throw new IllegalArgumentException("Invalid WatchConnectivity resource frame");
+        }
+        IdsModernSessionCoordinator.DataState state = requireWatchConnectivityDataState(resourceFrame.topic);
+        IdsServiceMapState.OutgoingRoute mapped = coord.control.serviceMap().routeOutgoing(resourceFrame.topic);
+        int flags = (resourceFrame.flagsWithoutTopic & ~IdsSocketPairCodec.FLAG_HAS_TOPIC)
+                | (mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0);
+        byte[] payload = resourceFrame.payload();
+        byte[] frame = null;
+        IdsSocketPairCodec.DataMessage envelope = null;
+        IdsModernSessionCoordinator.OutputBuilder output = new IdsModernSessionCoordinator.OutputBuilder();
+        try {
+            boolean isCancel = payload.length == 2
+                    && payload[0] == IdsResourceTransferSender.TYPE_CANCEL;
+            envelope = new IdsSocketPairCodec.DataMessage(
+                    IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER,
+                    resourceFrame.sequence,
+                    mapped.streamId,
+                    flags,
+                    null,
+                    resourceFrame.messageUuid,
+                    mapped.wireTopic(),
+                    payload,
+                    null);
+            frame = IdsSocketPairCodec.encodeData(envelope);
+            coord.dataChannelEngine.sendSocketPairFrame(state, frame, null, output);
+            if (isCancel) {
+                coord.activeWcResourceTopics.remove(resourceFrame.messageUuid);
+            } else {
+                coord.rememberActiveWcResourceTopic(resourceFrame.messageUuid, resourceFrame.topic);
+            }
+            output.events.add(IdsModernSessionCoordinator.SessionEvent.data(
+                    IdsModernSessionCoordinator.EventType.DATA_SENT,
+                    state.connection != null ? state.connection.connectionId : 0,
+                    state.service,
+                    resourceFrame.topic,
+                    envelope));
+            coord.drainDeferredPackets(output);
+            return output.build();
+        } catch (RuntimeException failure) {
+            output.close();
+            throw coord.fail(failure);
+        } finally {
+            IdsModernSessionCoordinator.wipe(payload);
+            IdsModernSessionCoordinator.wipe(frame);
+            if (envelope != null) {
+                envelope.destroy();
+            }
+        }
+    }
 }

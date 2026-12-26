@@ -356,6 +356,50 @@ final class NormalLinkIdsSessionBridge
                         outgoingResponseIdentifier));
     }
 
+    void enableWatchConnectivity(java.nio.file.Path pairResourceRoot, java.util.Set<String> allowlist) {
+        requireUsable();
+        ids.enableWatchConnectivity(pairResourceRoot, allowlist);
+    }
+
+    void updateWatchConnectivityAllowlist(java.util.Set<String> allowlist) {
+        requireUsable();
+        ids.updateWatchConnectivityAllowlist(allowlist);
+    }
+
+    IdsApplicationMessageAllocator.ResourceTransferAllocation allocateResourceTransfer() {
+        requireUsable();
+        return ids.allocateResourceTransfer();
+    }
+
+    int watchConnectivityPendingFrameCount() {
+        return poisoned || closed ? 0 : ids.watchConnectivityPendingFrameCount();
+    }
+
+    Output sendWatchConnectivityAppAck(String topic, String outgoingResponseIdentifier) {
+        requireUsable();
+        return route(ids.sendWatchConnectivityAppAck(topic, outgoingResponseIdentifier));
+    }
+
+    Output sendWatchConnectivityProtobuf(
+            String topic,
+            int protobufType,
+            byte[] payload,
+            boolean expectsPeerResponse,
+            boolean wantsAppAck,
+            String peerResponseIdentifier,
+            long timeoutSeconds,
+            long nowWallMs) {
+        requireUsable();
+        return route(ids.sendWatchConnectivityProtobuf(
+                topic, protobufType, payload, expectsPeerResponse, wantsAppAck,
+                peerResponseIdentifier, timeoutSeconds, nowWallMs));
+    }
+
+    Output sendWatchConnectivityResourceFrame(IdsResourceTransferSender.OutboundFrame frame) {
+        requireUsable();
+        return route(ids.sendWatchConnectivityResourceFrame(frame));
+    }
+
     Output sendApplicationProtobuf(
             String topic,
             int protobufType,

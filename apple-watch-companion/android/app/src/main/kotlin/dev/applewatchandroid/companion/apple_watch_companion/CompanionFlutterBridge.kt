@@ -28,6 +28,7 @@ internal object CompanionBridgeContract {
         "beginWatchAppUpload", "appendWatchAppUpload", "finishWatchAppUpload", "cancelWatchAppUpload",
         "cancelWatchAppInstall", "getWatchAppInstallState",
         "getWatchProfiles", "refreshWatchProfiles", "installWatchProfile", "removeWatchProfile",
+        "getWatchConnectivityState", "approveWatchConnectivityPlugin", "revokeWatchConnectivityPlugin",
         "rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose",
         "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
         "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",
@@ -38,7 +39,7 @@ internal object CompanionBridgeContract {
         "setting", "packageName", "mode", "pairId", "epoch", "build", "uploadId", "sha256",
         "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid",
         "password", "security", "number", "timerId", "alarmId", "label", "bundleId", "payloadJson",
-        "profileUuid",
+        "profileUuid", "androidPackage", "certSha256", "watchAppBundleId", "bindingId", "displayName",
     )
 
     val booleanArgKeys: List<String> = listOf("clear", "enabled", "soundEnabled", "hidden")

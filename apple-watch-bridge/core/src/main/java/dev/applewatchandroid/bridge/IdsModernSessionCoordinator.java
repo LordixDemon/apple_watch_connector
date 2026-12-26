@@ -59,7 +59,11 @@ final class IdsModernSessionCoordinator
         RAW_STREAM_RECEIVED,
         RAW_STREAM_SENT,
         RAW_STREAM_SUPERSEDED,
-        RAW_STREAM_CLOSED
+        RAW_STREAM_CLOSED,
+        RESOURCE_RECEIVED,
+        RESOURCE_CANCELLED,
+        RESOURCE_RESUME_REQUESTED,
+        WC_UNAPPROVED_RESOURCE
     }
 
     /** Bounded reopen budget for a control service the peer defers. */
@@ -195,6 +199,71 @@ final class IdsModernSessionCoordinator
     int controlTransientRetries;
     /** Locally issued bulletin and bulletin-settings message UUIDs that asked for an AppAck, mapped to their topic. */
     final java.util.LinkedHashMap<String, String> bulletinAppAckTopics = new java.util.LinkedHashMap<>();
+    /** Pair-scoped private root for approved WatchConnectivity 0x16 resource transfers (null until enabled). */
+    java.nio.file.Path watchConnectivityResourceRoot;
+    /** Approved non-com.apple.* WatchConnectivity subServices permitted to store 0x16 resources. */
+    final java.util.Set<String> watchConnectivityAllowlist = new java.util.LinkedHashSet<>();
+    /** Bounded messageUuid -> WC subService fallback map (max 64) for continuation/cancel frames without inline topic. */
+    final java.util.LinkedHashMap<String, String> activeWcResourceTopics = new java.util.LinkedHashMap<>();
+    static final int MAX_ACTIVE_WC_RESOURCE_TOPICS = 64;
+
+    synchronized void enableWatchConnectivity(
+            java.nio.file.Path pairResourceRoot,
+            java.util.Set<String> allowlist) {
+        requireUsable();
+        this.watchConnectivityResourceRoot = pairResourceRoot;
+        updateWatchConnectivityAllowlist(allowlist);
+    }
+
+    synchronized void updateWatchConnectivityAllowlist(java.util.Set<String> allowlist) {
+        requireUsable();
+        watchConnectivityAllowlist.clear();
+        if (allowlist != null) {
+            for (String topic : allowlist) {
+                if (IdsApplicationRoute.isValidWatchConnectivitySubService(topic)
+                        && watchConnectivityAllowlist.size() < WatchConnectivityCodec.MAX_ALLOWLIST) {
+                    watchConnectivityAllowlist.add(topic);
+                }
+            }
+        }
+        activeWcResourceTopics.entrySet().removeIf(e -> !watchConnectivityAllowlist.contains(e.getValue()));
+    }
+
+    boolean isWatchConnectivitySubServiceApproved(String topic) {
+        return topic != null
+                && IdsApplicationRoute.isValidWatchConnectivitySubService(topic)
+                && watchConnectivityAllowlist.contains(topic);
+    }
+
+    void rememberActiveWcResourceTopic(String messageUuid, String topic) {
+        if (messageUuid == null || topic == null) {
+            return;
+        }
+        if (!activeWcResourceTopics.containsKey(messageUuid)
+                && activeWcResourceTopics.size() >= MAX_ACTIVE_WC_RESOURCE_TOPICS) {
+            String oldest = activeWcResourceTopics.keySet().iterator().next();
+            activeWcResourceTopics.remove(oldest);
+        }
+        activeWcResourceTopics.put(messageUuid, topic);
+    }
+
+    synchronized IdsApplicationMessageAllocator.ResourceTransferAllocation allocateResourceTransfer() {
+        requireUsable();
+        return applicationMessages.allocateResourceTransfer();
+    }
+
+    synchronized int watchConnectivityPendingFrameCount() {
+        if (closed || poisoned) {
+            return 0;
+        }
+        int total = 0;
+        for (DataState state : dataByService.values()) {
+            if (!state.stateClosed && !state.isRawStream() && isRelayLaneC(state.service)) {
+                total += state.pendingFrames.size();
+            }
+        }
+        return total;
+    }
 
     void rememberBulletinReceipt(String topic, MessageMetadata metadata) {
         if ((!IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(topic)
@@ -451,6 +520,25 @@ final class IdsModernSessionCoordinator
     synchronized Output sendPairedSync(PairedSyncCodec.UserDefaultsMessage message) { return appSender.sendPairedSync(message); }
     synchronized Output sendPairedSync(MessageMetadata metadata, PairedSyncCodec.UserDefaultsMessage message) { return appSender.sendPairedSync(metadata, message); }
     synchronized Output sendAppAck(String topic, String outgoingResponseIdentifier) { return appSender.sendAppAck(topic, outgoingResponseIdentifier); }
+    synchronized Output sendWatchConnectivityAppAck(String topic, String outgoingResponseIdentifier) {
+        return appSender.sendWatchConnectivityAppAck(topic, outgoingResponseIdentifier);
+    }
+    synchronized Output sendWatchConnectivityProtobuf(
+            String topic,
+            int protobufType,
+            byte[] payload,
+            boolean expectsPeerResponse,
+            boolean wantsAppAck,
+            String peerResponseIdentifier,
+            long timeoutSeconds,
+            long nowWallMs) {
+        return appSender.sendWatchConnectivityProtobuf(
+                topic, protobufType, payload, expectsPeerResponse, wantsAppAck,
+                peerResponseIdentifier, timeoutSeconds, nowWallMs);
+    }
+    synchronized Output sendWatchConnectivityResourceFrame(IdsResourceTransferSender.OutboundFrame frame) {
+        return appSender.sendWatchConnectivityResourceFrame(frame);
+    }
     synchronized Output sendApplicationProtobuf(String topic, int protobufType, byte[] payload) { return appSender.sendApplicationProtobuf(topic, protobufType, payload); }
     synchronized Output sendWatchReboot() { return appSender.sendWatchReboot(); }
     synchronized Output sendWatchStoragePurge(byte[] payload) { return appSender.sendWatchStoragePurge(payload); }
@@ -1323,6 +1411,9 @@ final class IdsModernSessionCoordinator
                 dataByConnection.clear();
                 dataJoins.close();
                 dataTransports.clear();
+                watchConnectivityAllowlist.clear();
+                activeWcResourceTopics.clear();
+                watchConnectivityResourceRoot = null;
                 closePackets(
                         deferredPackets);
                 transport.close();
@@ -1350,6 +1441,9 @@ final class IdsModernSessionCoordinator
     @Override
     public synchronized void close() {
         bulletinAppAckTopics.clear();
+        watchConnectivityAllowlist.clear();
+        activeWcResourceTopics.clear();
+        watchConnectivityResourceRoot = null;
         if (closed) {
             return;
         }
@@ -1888,6 +1982,10 @@ final class IdsModernSessionCoordinator
         final boolean response;
         final String messageUuid;
         final String peerResponseIdentifier;
+        final String resourceSavedName;
+        final String resourceFileName;
+        final long resourceTotalBytes;
+        final long resourceOffset;
         private byte[] payload;
         private boolean closed;
 
@@ -1907,6 +2005,31 @@ final class IdsModernSessionCoordinator
                 String messageUuid,
                 String peerResponseIdentifier,
                 byte[] payload) {
+            this(type, connectionId, service, topic, transportEvent, compatibility,
+                    sequence, streamId, command, flags, protobufType, response,
+                    messageUuid, peerResponseIdentifier, payload, null, null, -1L, -1L);
+        }
+
+        SessionEvent(
+                EventType type,
+                long connectionId,
+                String service,
+                String topic,
+                IdsServiceConnectorCoordinator.EventType transportEvent,
+                IdsControlChannelSession.Compatibility compatibility,
+                long sequence,
+                int streamId,
+                int command,
+                int flags,
+                int protobufType,
+                boolean response,
+                String messageUuid,
+                String peerResponseIdentifier,
+                byte[] payload,
+                String resourceSavedName,
+                String resourceFileName,
+                long resourceTotalBytes,
+                long resourceOffset) {
             this.type = type;
             this.connectionId =
                     connectionId;
@@ -1927,6 +2050,10 @@ final class IdsModernSessionCoordinator
                     messageUuid;
             this.peerResponseIdentifier =
                     peerResponseIdentifier;
+            this.resourceSavedName = resourceSavedName;
+            this.resourceFileName = resourceFileName;
+            this.resourceTotalBytes = resourceTotalBytes;
+            this.resourceOffset = resourceOffset;
             this.payload =
                     payload == null
                             ? new byte[0]
@@ -1984,7 +2111,122 @@ final class IdsModernSessionCoordinator
             if (closed) throw new IllegalStateException("IDS session event is closed");
             return new SessionEvent(type, connectionId, service, topic, transportEvent,
                     compatibility, sequence, streamId, command, flags, protobufType,
-                    response, messageUuid, peerResponseIdentifier, payload);
+                    response, messageUuid, peerResponseIdentifier, payload,
+                    resourceSavedName, resourceFileName, resourceTotalBytes, resourceOffset);
+        }
+
+        static SessionEvent resourceReceived(
+                long connectionId,
+                String service,
+                String topic,
+                IdsSocketPairCodec.DataMessage message,
+                String savedName,
+                String fileName,
+                long totalBytes,
+                byte[] metadataBplist) {
+            return new SessionEvent(
+                    EventType.RESOURCE_RECEIVED,
+                    connectionId,
+                    service,
+                    topic,
+                    null,
+                    null,
+                    message.sequence,
+                    message.streamId,
+                    message.command,
+                    message.flags,
+                    -1,
+                    false,
+                    message.messageUuid,
+                    message.peerResponseIdentifier,
+                    metadataBplist,
+                    savedName,
+                    fileName,
+                    totalBytes,
+                    -1L);
+        }
+
+        static SessionEvent resourceCancelled(
+                long connectionId,
+                String service,
+                String topic,
+                IdsSocketPairCodec.DataMessage message,
+                int cancelReason) {
+            return new SessionEvent(
+                    EventType.RESOURCE_CANCELLED,
+                    connectionId,
+                    service,
+                    topic,
+                    null,
+                    null,
+                    message.sequence,
+                    message.streamId,
+                    message.command,
+                    message.flags,
+                    cancelReason,
+                    false,
+                    message.messageUuid,
+                    message.peerResponseIdentifier,
+                    null,
+                    null,
+                    null,
+                    -1L,
+                    -1L);
+        }
+
+        static SessionEvent resourceResumeRequested(
+                long connectionId,
+                String service,
+                String topic,
+                IdsSocketPairCodec.DataMessage message,
+                long nextByteOffset) {
+            return new SessionEvent(
+                    EventType.RESOURCE_RESUME_REQUESTED,
+                    connectionId,
+                    service,
+                    topic,
+                    null,
+                    null,
+                    message.sequence,
+                    message.streamId,
+                    message.command,
+                    message.flags,
+                    -1,
+                    false,
+                    message.messageUuid,
+                    message.peerResponseIdentifier,
+                    null,
+                    null,
+                    null,
+                    -1L,
+                    nextByteOffset);
+        }
+
+        static SessionEvent wcUnapprovedResource(
+                long connectionId,
+                String service,
+                String topic,
+                IdsSocketPairCodec.DataMessage message) {
+            return new SessionEvent(
+                    EventType.WC_UNAPPROVED_RESOURCE,
+                    connectionId,
+                    service,
+                    topic,
+                    null,
+                    null,
+                    message.sequence,
+                    message.streamId,
+                    message.command,
+                    message.flags,
+                    -1,
+                    false,
+                    message.messageUuid,
+                    message.peerResponseIdentifier,
+                    null,
+                    null,
+                    null,
+                    -1L,
+                    -1L);
         }
 
         static SessionEvent controlMessage(

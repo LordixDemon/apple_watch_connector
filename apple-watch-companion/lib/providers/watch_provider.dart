@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_connectivity.dart';
 import '../models/watch_device.dart';
 import '../models/watch_face.dart';
 import '../models/watch_features.dart';
@@ -153,6 +154,21 @@ class WatchProvider extends ChangeNotifier {
   String? _failedWatchProfilesEpoch;
   bool? _failedWatchProfilesLive;
   Future<WatchProfilesSnapshot?>? _inFlightWatchProfilesFetch;
+  WatchConnectivityState? _watchConnectivityState;
+  bool _watchConnectivityLoading = false;
+  bool _watchConnectivityRequested = false;
+  bool _lastWatchConnectivityConnected = false;
+  int _watchConnectivityGeneration = 0;
+  int _loadedWatchConnectivityRevision = -1;
+  int _loadedWatchConnectivityBindingCount = -1;
+  int _loadedWatchConnectivityPendingCount = -1;
+  String? _loadedWatchConnectivityPair;
+  String? _loadedWatchConnectivityEpoch;
+  bool _loadedWatchConnectivityLive = false;
+  int? _failedWatchConnectivityRevision;
+  String? _failedWatchConnectivityEpoch;
+  bool? _failedWatchConnectivityLive;
+  Future<WatchConnectivityState?>? _inFlightWatchConnectivityFetch;
 
   WatchProvider({
     required SettingsStorage storage,
@@ -214,6 +230,7 @@ class WatchProvider extends ChangeNotifier {
     _syncWatchAppPrefsState();
     _syncWatchAppInstallState();
     _syncWatchProfilesState();
+    _syncWatchConnectivityState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -895,6 +912,133 @@ class WatchProvider extends ChangeNotifier {
     }
   }
 
+  bool get _hasWatchConnectivityFailure => _failedWatchConnectivityLive != null;
+
+  bool _matchesFailedWatchConnectivity(
+    int? revision,
+    String? epoch,
+    bool live,
+  ) =>
+      _hasWatchConnectivityFailure &&
+      _failedWatchConnectivityRevision == revision &&
+      _failedWatchConnectivityEpoch == epoch &&
+      _failedWatchConnectivityLive == live;
+
+  void _recordWatchConnectivityFailure(
+    int? revision,
+    String? epoch,
+    bool live,
+  ) {
+    _failedWatchConnectivityRevision = revision;
+    _failedWatchConnectivityEpoch = epoch;
+    _failedWatchConnectivityLive = live;
+  }
+
+  void _clearWatchConnectivityFailure() {
+    _failedWatchConnectivityRevision = null;
+    _failedWatchConnectivityEpoch = null;
+    _failedWatchConnectivityLive = null;
+  }
+
+  bool _watchConnectivityNeedsRefresh(WatchConnectivityMetadata meta) {
+    if (meta.bindingCount != _loadedWatchConnectivityBindingCount ||
+        meta.pendingApprovalCount != _loadedWatchConnectivityPendingCount) {
+      return true;
+    }
+    if (_observations.device.isConnected) {
+      if (!_loadedWatchConnectivityLive) return true;
+      if (meta.observed &&
+          (meta.revision != _loadedWatchConnectivityRevision ||
+              (meta.epoch != null &&
+                  meta.epoch != _loadedWatchConnectivityEpoch))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _clearWatchConnectivityCache() {
+    _watchConnectivityGeneration++;
+    _watchConnectivityState = null;
+    _watchConnectivityLoading = false;
+    _watchConnectivityRequested = false;
+    _lastWatchConnectivityConnected = false;
+    _loadedWatchConnectivityRevision = -1;
+    _loadedWatchConnectivityBindingCount = -1;
+    _loadedWatchConnectivityPendingCount = -1;
+    _loadedWatchConnectivityPair = null;
+    _loadedWatchConnectivityEpoch = null;
+    _loadedWatchConnectivityLive = false;
+    _clearWatchConnectivityFailure();
+    _inFlightWatchConnectivityFetch = null;
+  }
+
+  void _syncWatchConnectivityState() {
+    if (!features.watchConnectivity ||
+        (!hasPair && !_observations.device.isConnected)) {
+      _lastWatchConnectivityConnected = false;
+      if (_watchConnectivityState != null ||
+          _watchConnectivityLoading ||
+          _watchConnectivityRequested ||
+          _hasWatchConnectivityFailure ||
+          _loadedWatchConnectivityPair != null) {
+        _clearWatchConnectivityCache();
+      }
+      return;
+    }
+    final currentPair = _observations.device.id;
+    if (currentPair.isNotEmpty &&
+        _loadedWatchConnectivityPair != null &&
+        currentPair != _loadedWatchConnectivityPair) {
+      _clearWatchConnectivityCache();
+      _lastWatchConnectivityConnected = _observations.device.isConnected;
+      return;
+    }
+    final connected = _observations.device.isConnected;
+    final reconnected = !_lastWatchConnectivityConnected && connected;
+    _lastWatchConnectivityConnected = connected;
+    final meta = _observations.watchConnectivity;
+    if (!connected) {
+      if (_hasWatchConnectivityFailure &&
+          _failedWatchConnectivityLive == true) {
+        _clearWatchConnectivityFailure();
+      }
+      if (_watchConnectivityState != null && _watchConnectivityState!.live) {
+        _watchConnectivityState = _watchConnectivityState!.asOfflineReadOnly();
+        _loadedWatchConnectivityLive = false;
+      }
+      if ((_watchConnectivityState != null || _watchConnectivityRequested) &&
+          _inFlightWatchConnectivityFetch == null &&
+          (meta.bindingCount != _loadedWatchConnectivityBindingCount ||
+              meta.pendingApprovalCount !=
+                  _loadedWatchConnectivityPendingCount) &&
+          !_matchesFailedWatchConnectivity(null, null, false)) {
+        unawaited(_startWatchConnectivityFetch());
+      }
+      return;
+    }
+    if (reconnected) {
+      _clearWatchConnectivityFailure();
+    } else if (_hasWatchConnectivityFailure &&
+        !_matchesFailedWatchConnectivity(
+          meta.observed ? meta.revision : null,
+          meta.observed ? meta.epoch : null,
+          true,
+        )) {
+      _clearWatchConnectivityFailure();
+    }
+    if ((_watchConnectivityState != null || _watchConnectivityRequested) &&
+        _inFlightWatchConnectivityFetch == null &&
+        _watchConnectivityNeedsRefresh(meta) &&
+        !_matchesFailedWatchConnectivity(
+          meta.observed ? meta.revision : null,
+          meta.observed ? meta.epoch : null,
+          true,
+        )) {
+      unawaited(_startWatchConnectivityFetch());
+    }
+  }
+
   void _changed() {
     if (_disposed) return;
     _syncCachedFaceCollection();
@@ -905,6 +1049,7 @@ class WatchProvider extends ChangeNotifier {
     _syncWatchAppPrefsState();
     _syncWatchAppInstallState();
     _syncWatchProfilesState();
+    _syncWatchConnectivityState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -2436,6 +2581,214 @@ class WatchProvider extends ChangeNotifier {
       epoch: session.epoch,
     );
   }
+
+  WatchConnectivityMetadata get watchConnectivityMetadata =>
+      _observations.watchConnectivity;
+  WatchConnectivityState? get watchConnectivityState => _watchConnectivityState;
+  bool get watchConnectivityLoading => _watchConnectivityLoading;
+  CompanionPlatform get companionPlatform => _bridge.platform;
+
+  String? _activeWatchConnectivityPairId() {
+    final pair =
+        _observations.watchConnectivity.pair ??
+        _bridge.sessionPairId ??
+        (_observations.device.id.isNotEmpty ? _observations.device.id : null) ??
+        _watchConnectivityState?.pair;
+    return pair != null && WatchConnectivityState.isValidUuid(pair)
+        ? pair
+        : null;
+  }
+
+  Future<WatchConnectivityState?> getWatchConnectivityState({
+    bool force = false,
+  }) {
+    if (_disposed) return Future.value(null);
+    _watchConnectivityRequested = true;
+    if (force) {
+      _clearWatchConnectivityFailure();
+    }
+    final meta = _observations.watchConnectivity;
+    if (!force &&
+        _watchConnectivityState != null &&
+        _observations.device.isConnected == _loadedWatchConnectivityLive &&
+        !_watchConnectivityNeedsRefresh(meta)) {
+      return Future.value(_watchConnectivityState);
+    }
+    final existing = _inFlightWatchConnectivityFetch;
+    if (existing != null && !force) return existing;
+    return _startWatchConnectivityFetch();
+  }
+
+  Future<WatchConnectivityState?> _startWatchConnectivityFetch() {
+    final generation = ++_watchConnectivityGeneration;
+    final request = _fetchWatchConnectivityState(generation);
+    if (generation == _watchConnectivityGeneration &&
+        _watchConnectivityLoading) {
+      _inFlightWatchConnectivityFetch = request;
+    }
+    return request;
+  }
+
+  Future<WatchConnectivityState?> _fetchWatchConnectivityState(
+    int generation,
+  ) async {
+    final targetLive = _observations.device.isConnected;
+    final targetMeta = _observations.watchConnectivity;
+    final targetRevision = targetMeta.observed ? targetMeta.revision : null;
+    final targetEpoch = targetMeta.observed ? targetMeta.epoch : null;
+
+    final wasLoading = _watchConnectivityLoading;
+    _watchConnectivityLoading = true;
+    if (!wasLoading && !_disposed) notifyListeners();
+    var succeeded = false;
+    try {
+      if (_disposed || generation != _watchConnectivityGeneration) return null;
+      final state = await _bridge.getWatchConnectivityState();
+      if (_disposed || generation != _watchConnectivityGeneration) return null;
+      final currentPair = _observations.device.id;
+      if (currentPair.isNotEmpty &&
+          state != null &&
+          state.pair != currentPair) {
+        return null;
+      }
+      if (state != null) {
+        final effective = _observations.device.isConnected
+            ? state
+            : state.asOfflineReadOnly();
+        _watchConnectivityState = effective;
+        _loadedWatchConnectivityRevision = effective.revision;
+        _loadedWatchConnectivityBindingCount = effective.bindings.length;
+        _loadedWatchConnectivityPendingCount = effective.pendingCallers.length;
+        _loadedWatchConnectivityPair = effective.pair;
+        _loadedWatchConnectivityEpoch = effective.epoch;
+        _loadedWatchConnectivityLive = effective.live;
+        _clearWatchConnectivityFailure();
+        succeeded = true;
+        return effective;
+      }
+      _recordWatchConnectivityFailure(targetRevision, targetEpoch, targetLive);
+      return _watchConnectivityState;
+    } finally {
+      if (generation == _watchConnectivityGeneration) {
+        if (!succeeded && !_disposed) {
+          _recordWatchConnectivityFailure(
+            targetRevision,
+            targetEpoch,
+            targetLive,
+          );
+        }
+        _inFlightWatchConnectivityFetch = null;
+        _watchConnectivityLoading = false;
+        if (!_disposed) {
+          notifyListeners();
+        }
+      }
+    }
+  }
+
+  /// Approves a plugin binding. Any Desktop one-time `clientToken` is returned
+  /// strictly to the caller and is NEVER persisted inside [WatchProvider].
+  Future<({
+    String status,
+    String? bindingId,
+    String? watchAppBundleId,
+    String? clientToken,
+    String? endpoint,
+    String? errorCode,
+  })> approveWatchConnectivityPlugin({
+    required String watchAppBundleId,
+    String? androidPackage,
+    String? certSha256,
+    String? displayName,
+    String? pluginName,
+  }) async {
+    if (_disposed || !features.watchConnectivity) {
+      return (
+        status: 'UNAVAILABLE',
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: null,
+      );
+    }
+    final pairId = _activeWatchConnectivityPairId();
+    if (pairId == null) {
+      return (
+        status: 'UNAVAILABLE',
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: null,
+      );
+    }
+    final res = await _bridge.approveWatchConnectivityPlugin(
+      pairId: pairId,
+      watchAppBundleId: watchAppBundleId,
+      androidPackage: androidPackage,
+      certSha256: certSha256,
+      displayName: displayName,
+      pluginName: pluginName,
+    );
+    if (!_disposed && res.status == 'APPROVED') {
+      unawaited(getWatchConnectivityState(force: true));
+    }
+    return res;
+  }
+
+  Future<({String status, String? bindingId, String? errorCode})>
+  revokeWatchConnectivityPlugin(String bindingId) async {
+    if (_disposed || !features.watchConnectivity) {
+      return (status: 'UNAVAILABLE', bindingId: null, errorCode: null);
+    }
+    final pairId = _activeWatchConnectivityPairId();
+    if (pairId == null) {
+      return (status: 'UNAVAILABLE', bindingId: null, errorCode: null);
+    }
+    final res = await _bridge.revokeWatchConnectivityPlugin(
+      pairId: pairId,
+      bindingId: bindingId,
+    );
+    if (!_disposed && res.status == 'REVOKED') {
+      unawaited(getWatchConnectivityState(force: true));
+    }
+    return res;
+  }
+
+  /// Desktop-only: rotates a plugin token. One-time `clientToken` is NEVER stored in provider state.
+  Future<({
+    String status,
+    String? bindingId,
+    String? clientToken,
+    String? errorCode,
+  })> rotateWatchConnectivityToken(String bindingId) async {
+    if (_disposed || !features.watchConnectivity) {
+      return (
+        status: 'UNAVAILABLE',
+        bindingId: null,
+        clientToken: null,
+        errorCode: null,
+      );
+    }
+    final pairId = _activeWatchConnectivityPairId();
+    if (pairId == null) {
+      return (
+        status: 'UNAVAILABLE',
+        bindingId: null,
+        clientToken: null,
+        errorCode: null,
+      );
+    }
+    final res = await _bridge.rotateWatchConnectivityToken(
+      pairId: pairId,
+      bindingId: bindingId,
+    );
+    if (!_disposed && res.status == 'ROTATED') {
+      unawaited(getWatchConnectivityState(force: true));
+    }
+    return res;
+  }
   int? get sysdiagnoseObservedAt => _observations.sysdiagnose.observedAt;
   int? get sysdiagnoseEntryCount => _observations.sysdiagnose.entryCount;
   List<String> get sysdiagnoseArchives => _observations.sysdiagnose.archives;
@@ -2766,6 +3119,7 @@ class WatchProvider extends ChangeNotifier {
     _clearWatchAppPrefsCache();
     _clearWatchAppInstallCache();
     _clearWatchProfilesCache();
+    _clearWatchConnectivityCache();
     await _storage.clearCachedFaceCollection();
     await _storage.clearCachedHealthDashboard();
     _observations.disconnectLocally();
@@ -2792,6 +3146,7 @@ class WatchProvider extends ChangeNotifier {
         _clearWatchAppPrefsCache();
         _clearWatchAppInstallCache();
         _clearWatchProfilesCache();
+        _clearWatchConnectivityCache();
         await _storage.clearCachedFaceCollection();
         await _storage.clearCachedHealthDashboard();
         _observations.disconnectLocally();

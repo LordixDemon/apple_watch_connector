@@ -156,6 +156,9 @@ class ProtocolHost {
             new OperationalRequestTracker(256, ProtocolHost::publishCommandStatus);
     static final BlockingQueue<FindMyPhoneIpcCodec.Result> FIND_MY_PHONE_RESULTS =
             new java.util.concurrent.ArrayBlockingQueue<>(16);
+    /** Dedicated bounded queue for raw WatchConnectivity stdin commands, isolated from 32-slot outboundAppMessages. */
+    static final BlockingQueue<String> WC_OUTBOUND_COMMANDS =
+            new LinkedBlockingQueue<>(64);
 
     static void publishCommandStatus(BridgeCommandCodec.Status status) {
         byte[] frame = BridgeCommandCodec.encode(status);
@@ -554,6 +557,7 @@ class ProtocolHost {
         PENDING_STALE_FLOW_SEEDS.clear();
         OPERATIONAL_REQUESTS.disconnect();
         FIND_MY_PHONE_RESULTS.clear();
+        WC_OUTBOUND_COMMANDS.clear();
         PENDING_FORCE_ACTIVATION_CONFIRMED.set(false);
         PENDING_PUBLISH_PAIRED_SYNC.set(false);
         PENDING_CLOSE_IKE_SESSION.set(false);

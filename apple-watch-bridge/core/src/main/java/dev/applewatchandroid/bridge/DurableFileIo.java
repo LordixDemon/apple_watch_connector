@@ -5,13 +5,17 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystem;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.OpenOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -137,6 +141,44 @@ final class DurableFileIo {
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         }
         return Files.createDirectory(directory);
+    }
+
+    /**
+     * Creates {@code directory} and any missing parent directories using owner-only {@code 0700}
+     * permissions on POSIX filesystems, failing closed if the target already exists as a symlink
+     * or non-directory.
+     */
+    static Path createPrivateDirectories(Path directory) throws IOException {
+        if (directory == null) {
+            throw new IllegalArgumentException("Missing directory path");
+        }
+        Path normalized = directory.toAbsolutePath().normalize();
+        if (Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(normalized) || !Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Target path exists and is not a private directory");
+            }
+            return normalized;
+        }
+        List<Path> missing = new ArrayList<>();
+        Path cur = normalized;
+        while (cur != null && !Files.exists(cur, LinkOption.NOFOLLOW_LINKS)) {
+            missing.add(cur);
+            cur = cur.getParent();
+        }
+        if (cur == null || !Files.isDirectory(cur)) {
+            throw new IOException("Existing ancestor is not a directory");
+        }
+        for (int i = missing.size() - 1; i >= 0; i--) {
+            Path toCreate = missing.get(i);
+            try {
+                createPrivateDirectory(toCreate);
+            } catch (FileAlreadyExistsException raced) {
+                if (Files.isSymbolicLink(toCreate) || !Files.isDirectory(toCreate, LinkOption.NOFOLLOW_LINKS)) {
+                    throw raced;
+                }
+            }
+        }
+        return normalized;
     }
 
     static Path createPrivateTempDirectory(Path parent, String prefix) throws IOException {

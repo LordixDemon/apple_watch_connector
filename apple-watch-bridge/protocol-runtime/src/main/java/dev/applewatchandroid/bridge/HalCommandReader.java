@@ -162,6 +162,9 @@ final class HalCommandReader {
                         }
                         continue;
                     }
+                    if (handleWatchConnectivityCommand(line, WC_OUTBOUND_COMMANDS)) {
+                        continue;
+                    }
                     if (handleDesktopCommand(line, outboundAppMessages)) {
                         continue;
                     }
@@ -547,6 +550,39 @@ final class HalCommandReader {
         }, "apple-watch-stop-reader");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /**
+     * Parses and enqueues raw WatchConnectivity stdin commands ({@code WC_SET_ALLOWLIST:},
+     * {@code WC_SEND_STAGED:}, {@code WC_CANCEL_TRANSFER:}) into the isolated bounded
+     * {@link ProtocolHost#WC_OUTBOUND_COMMANDS} queue, bypassing {@code outboundAppMessages}
+     * and {@link ProtocolHost#OPERATIONAL_REQUESTS}.
+     */
+    static boolean handleWatchConnectivityCommand(String line, BlockingQueue<String> wcQueue) {
+        if (!WatchConnectivityCodec.isRawWcCommand(line)) {
+            return false;
+        }
+        try {
+            if (line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0 || line.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException("Control character in WC command");
+            }
+            String trimmed = line.stripTrailing();
+            if (trimmed.startsWith(WatchConnectivityCodec.CMD_SET_ALLOWLIST_PREFIX)) {
+                WatchConnectivityCodec.parseSetAllowlistCommand(trimmed);
+            } else if (trimmed.startsWith(WatchConnectivityCodec.CMD_SEND_STAGED_PREFIX)) {
+                WatchConnectivityCodec.parseSendStagedCommand(trimmed);
+            } else if (trimmed.startsWith(WatchConnectivityCodec.CMD_CANCEL_TRANSFER_PREFIX)) {
+                WatchConnectivityCodec.parseCancelTransferCommand(trimmed);
+            } else {
+                throw new IllegalArgumentException("Unknown WC command");
+            }
+            if (!wcQueue.offer(trimmed)) {
+                log("WC COMMAND DROPPED: dedicated WC queue saturated; values logged=false.");
+            }
+        } catch (IllegalArgumentException invalid) {
+            log("WC COMMAND REJECTED: malformed or disallowed WatchConnectivity command; values logged=false.");
+        }
+        return true;
     }
 
     /**

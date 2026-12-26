@@ -4398,4 +4398,209 @@ class AppLocalizationsRu extends AppLocalizations {
   String watchProfilesErrorCodeWithMis(String code, String misCode) {
     return '$code (ошибка MIS $misCode)';
   }
+
+  @override
+  String get watchConnectivityFeature => 'Плагины WatchConnectivity';
+
+  @override
+  String get watchConnectivityTitle => 'Подключение плагинов';
+
+  @override
+  String get watchConnectivitySectionHeader =>
+      'Мост плагинов (WatchConnectivity)';
+
+  @override
+  String get watchConnectivityStatusHeader => 'Состояние службы';
+
+  @override
+  String get watchConnectivityDaemonReadyLabel => 'Служба часов (wcd)';
+
+  @override
+  String get watchConnectivityDaemonReadyYes => 'Готово';
+
+  @override
+  String get watchConnectivityDaemonReadyNo => 'Не готово';
+
+  @override
+  String get watchConnectivityFirstUnlockLabel => 'Часы разблокированы';
+
+  @override
+  String get watchConnectivityFirstUnlockYes => 'Разблокированы';
+
+  @override
+  String get watchConnectivityFirstUnlockNo => 'Заблокированы';
+
+  @override
+  String get watchConnectivityEndpointLabel => 'Локальная точка подключения';
+
+  @override
+  String get watchConnectivityCopyEndpoint => 'Скопировать адрес';
+
+  @override
+  String get watchConnectivityCopiedNotice => 'Скопировано в буфер обмена.';
+
+  @override
+  String get watchConnectivityOfflineBanner =>
+      'Apple Watch не в сети. Вы всё равно можете разрешать, обновлять токены и отзывать локальные плагины; изменения синхронизируются при подключении.';
+
+  @override
+  String get watchConnectivityPairRequired =>
+      'Создайте пару с Apple Watch для управления плагинами WatchConnectivity.';
+
+  @override
+  String get watchConnectivityReachableHeader =>
+      'Доступные приложения на часах';
+
+  @override
+  String get watchConnectivityReachableBadge => 'Доступно';
+
+  @override
+  String get watchConnectivityDiscoveredHeader =>
+      'Обнаруженные приложения на часах';
+
+  @override
+  String get watchConnectivityDiscoveredFooter =>
+      'Сторонние приложения WatchKit, пытавшиеся связаться с плагином.';
+
+  @override
+  String get watchConnectivityTransfersHeader => 'Активные передачи';
+
+  @override
+  String get watchConnectivityTransferOutgoing => 'Исходящая';
+
+  @override
+  String get watchConnectivityTransferIncoming => 'Входящая';
+
+  @override
+  String get watchConnectivityTransferKindFile => 'Файл';
+
+  @override
+  String get watchConnectivityTransferKindUserInfo => 'Пользовательские данные';
+
+  @override
+  String get watchConnectivityPendingHeader => 'Ожидающие приложения Android';
+
+  @override
+  String get watchConnectivityPendingFooter =>
+      'Приложения Android, пытавшиеся подключиться к WatchConnectivityPluginService. Нажмите «Разрешить», чтобы проверить подпись и привязать приложение Watch.';
+
+  @override
+  String get watchConnectivityBindingsHeader => 'Разрешённые плагины';
+
+  @override
+  String get watchConnectivityBindingsFooter =>
+      'Только явно разрешённые сторонние приложения могут обмениваться сообщениями, контекстом, userInfo и файлами. Системные ID Apple (com.apple.*) строго запрещены.';
+
+  @override
+  String get watchConnectivityBindingsEmpty =>
+      'Для этих Apple Watch ещё нет разрешённых плагинов.';
+
+  @override
+  String watchConnectivityClientsConnected(int count) {
+    return 'Подключено: $count';
+  }
+
+  @override
+  String get watchConnectivityApproveButton => 'Разрешить плагин';
+
+  @override
+  String get watchConnectivityApproveAction => 'Разрешить';
+
+  @override
+  String get watchConnectivityRevokeButton => 'Отозвать';
+
+  @override
+  String get watchConnectivityRotateButton => 'Сменить токен';
+
+  @override
+  String get watchConnectivityRevokeTitle => 'Отозвать доступ плагина?';
+
+  @override
+  String watchConnectivityRevokeMessage(String name, String bundleId) {
+    return 'Отозвать доступ «$name» ($bundleId)? Активные подключения плагина будут немедленно разорваны.';
+  }
+
+  @override
+  String get watchConnectivityDialogTitle => 'Разрешить плагин';
+
+  @override
+  String get watchConnectivityPluginNameLabel => 'Название плагина';
+
+  @override
+  String get watchConnectivityPluginNamePlaceholder => 'Мой плагин';
+
+  @override
+  String get watchConnectivityDisplayNameLabel =>
+      'Отображаемое имя (необязательно)';
+
+  @override
+  String get watchConnectivityAndroidPackageLabel => 'Пакет Android';
+
+  @override
+  String get watchConnectivityAndroidPackagePlaceholder =>
+      'com.example.androidplugin';
+
+  @override
+  String get watchConnectivityCertSha256Label => 'SHA-256 сертификата подписи';
+
+  @override
+  String get watchConnectivityCertSha256Placeholder =>
+      '64 строчных hex-символа';
+
+  @override
+  String get watchConnectivityWatchBundleLabel => 'Bundle ID приложения Watch';
+
+  @override
+  String get watchConnectivityWatchBundlePlaceholder =>
+      'com.example.MyWatchApp';
+
+  @override
+  String get watchConnectivityValidationAppleReserved =>
+      'Системные Bundle ID Apple (com.apple.*) строго запрещены.';
+
+  @override
+  String get watchConnectivityValidationInvalidBundle =>
+      'Введите корректный Bundle ID в формате reverse-DNS (например, com.example.MyApp).';
+
+  @override
+  String get watchConnectivityValidationInvalidName =>
+      'Введите название плагина (до 80 символов).';
+
+  @override
+  String get watchConnectivityValidationInvalidDisplayName =>
+      'Отображаемое имя не должно превышать 120 символов.';
+
+  @override
+  String get watchConnectivityValidationInvalidPackage =>
+      'Введите корректное имя пакета Android.';
+
+  @override
+  String get watchConnectivityValidationInvalidCert =>
+      'Введите 64 строчных hex-символа SHA-256.';
+
+  @override
+  String get watchConnectivityTokenDialogTitle => 'Одноразовый токен плагина';
+
+  @override
+  String get watchConnectivityTokenDialogMessage =>
+      'Скопируйте токен сейчас. Он не хранится в открытом виде и больше не будет показан после закрытия окна.';
+
+  @override
+  String get watchConnectivityCopyToken => 'Скопировать токен';
+
+  @override
+  String get watchConnectivityStatusApproved => 'Плагин разрешён.';
+
+  @override
+  String get watchConnectivityStatusRevoked => 'Доступ плагина отозван.';
+
+  @override
+  String get watchConnectivityStatusRotated => 'Токен плагина обновлён.';
+
+  @override
+  String get watchConnectivityStatusRejected => 'Запрос отклонён.';
+
+  @override
+  String get watchConnectivityStatusUnavailable =>
+      'Управление WatchConnectivity недоступно.';
 }

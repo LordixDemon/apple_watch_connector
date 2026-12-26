@@ -361,11 +361,6 @@ final class IdsSocketPairWireCodec {
                         : decompressPayload(
                         rawPayload,
                         common.flags);
-        if (command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER && payload.length != 4008
-                && !(payload.length > 3 && payload[0] == 1 && payload[1] == 0x1f
-                && (payload[2] & 255) == 0x8b)) {
-            captureResourceWireSample(command, body, common.messageUuid);
-        }
         int flags =
                 (payload != rawPayload)
                         ? (common.flags & ~IdsSocketPairCodec.FLAG_COMPRESSED)
@@ -572,24 +567,6 @@ final class IdsSocketPairWireCodec {
         } finally {
             wipe(compressed);
             if (plain != compressed) wipe(plain);
-        }
-    }
-
-    /** First unusual resource frame only, private diagnostic evidence. */
-    private static void captureResourceWireSample(int command, byte[] body, String uuid) {
-        if (uuid == null || !uuid.matches("[A-Fa-f0-9\\-]{36}") || body.length > 1024 * 1024) return;
-        try {
-            java.nio.file.Path dir = PairedSyncResourceStore.directory.toPath().resolve("wire-samples");
-            java.nio.file.Files.createDirectories(PairedSyncResourceStore.directory.toPath());
-            if (!java.nio.file.Files.exists(dir)) DurableFileIo.createPrivateDirectory(dir);
-            java.nio.file.Path file = dir.resolve(uuid + "-first-unusual.frame");
-            if (java.nio.file.Files.exists(file)) return;
-            DurableFileIo.createPrivateFile(file);
-            byte[] frame = ByteBuffer.allocate(IdsSocketPairCodec.HEADER_LENGTH + body.length)
-                    .put((byte) command).putInt(body.length).put(body).array();
-            try { java.nio.file.Files.write(file, frame); } finally { wipe(frame); }
-        } catch (IOException | RuntimeException ignored) {
-            // Diagnostic capture must not change delivery or acknowledgements.
         }
     }
 

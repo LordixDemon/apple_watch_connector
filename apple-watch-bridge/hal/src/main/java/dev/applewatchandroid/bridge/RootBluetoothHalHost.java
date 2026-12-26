@@ -106,6 +106,7 @@ public final class RootBluetoothHalHost extends ProtocolHost {
             validateInvocation(args);
             NativeFacePackageAccess.installPlatformPreparer(AndroidNativeFacePackageAccess::prepare);
             SoftwareUpdateSession.installTermsFilePreparer(AndroidNativeFacePackageAccess::prepareFile);
+            WatchConnectivityResourceAccess.installPlatformPreparer(AndroidNativeFacePackageAccess::prepareWcResource);
             HalHostArguments invocation = HalHostArguments.parse(args);
             setStrategyPolicy(invocation.strategyPolicy);
             if (invocation.strategyPolicy.includesExperimental()) {

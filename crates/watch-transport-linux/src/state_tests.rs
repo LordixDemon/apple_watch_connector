@@ -2476,3 +2476,278 @@ fn desktop_app_install_and_profiles_accept_signed_and_unsigned_32bit_mis_error_c
         assert_eq!(s.watch_profiles_seq, profiles_seq_before);
     }
 }
+
+#[test]
+fn watch_connectivity_fences_parsing_and_all_seven_lifecycle_resets() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let pair_b = "99999999-9999-4999-8999-999999999999";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let epoch_b = "33333333-3333-4333-8333-333333333333";
+
+    let mut s = State {
+        phase: "OPERATIONAL".into(),
+        ready: true,
+        verified: true,
+        activated: true,
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch.into()),
+        ..State::default()
+    };
+
+    // Defensive fences never log into journal.
+    s.observe("BRIDGE_WC_V1:{\"secret\":\"never\"}");
+    s.observe("BRIDGE_WC_EVENT_V1:{\"secret\":\"never\"}");
+    assert!(s.journal.is_empty());
+    assert!(s.watch_connectivity.is_none());
+
+    // Reject com.apple.* inside DESKTOP_WC_V1 and DESKTOP_WC_EVENT_V1.
+    s.observe(&format!(
+        "DESKTOP_WC_V1:{}",
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": 1,
+            "observedAt": 1_766_720_000_000i64,
+            "daemonReady": true,
+            "firstUnlocked": true,
+            "reachableApps": ["com.apple.NanoClock"],
+            "discoveredApps": [],
+            "activeTransfers": []
+        })
+    ));
+    assert!(s.watch_connectivity.is_none());
+    let bad_ev = s.observe(&format!(
+        "DESKTOP_WC_EVENT_V1:{}",
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "eventId": "44444444-4444-4444-8444-444444444444",
+            "communicationId": "com.apple.NanoClock",
+            "channel": "message",
+            "observedAt": 1_766_720_000_000i64
+        })
+    ));
+    assert!(bad_ev.wc_event.is_none());
+
+    // Accept valid DESKTOP_WC_V1 and DESKTOP_WC_EVENT_V1 without leaking into journal.
+    let valid_wc_line = format!(
+        "DESKTOP_WC_V1:{}",
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "revision": 3,
+            "observedAt": 1_766_720_000_000i64,
+            "daemonReady": true,
+            "firstUnlocked": true,
+            "reachableApps": ["com.example.DemoWatch"],
+            "discoveredApps": ["com.example.Other"],
+            "activeTransfers": [{
+                "transferId": "55555555-5555-4555-8555-555555555555",
+                "communicationId": "com.example.DemoWatch",
+                "direction": "outgoing",
+                "kind": "file",
+                "bytesTransferred": 4000,
+                "totalBytes": 16384
+            }]
+        })
+    );
+    s.observe(&valid_wc_line);
+    assert_eq!(s.watch_connectivity_revision, Some(3));
+    assert_eq!(s.watch_connectivity_reachable_count, 1);
+    assert!(s.watch_connectivity_daemon_ready);
+    assert!(s.journal.is_empty());
+
+    let ev_fx = s.observe(&format!(
+        "DESKTOP_WC_EVENT_V1:{}",
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "eventId": "44444444-4444-4444-8444-444444444444",
+            "communicationId": "com.example.DemoWatch",
+            "channel": "message",
+            "requestId": "66666666-6666-4666-8666-666666666666",
+            "expectsReply": true,
+            "dictionaryMessage": true,
+            "payloadB64": "e30=",
+            "observedAt": 1_766_720_000_000i64
+        })
+    ));
+    assert_eq!(
+        ev_fx.wc_event.as_ref().unwrap()["communicationId"],
+        "com.example.DemoWatch"
+    );
+    assert!(s.journal.is_empty());
+
+    // pending_initial_wc_allowlist_epoch set on READY, OPERATIONAL IDS READY, and EVENT:SETUP_COMPLETE:operational.
+    s.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch_b}"));
+    assert!(s.watch_connectivity.is_none()); // reset #4: epoch change
+    assert_eq!(s.pending_initial_wc_allowlist_epoch.as_deref(), Some(epoch_b));
+
+    // Verify remaining lifecycle resets bump watch_connectivity_seq and clear watch_connectivity:
+    let make_populated = || {
+        let mut st = State {
+            phase: "OPERATIONAL".into(),
+            ready: true,
+            verified: true,
+            activated: true,
+            pair_id: Some(pair.into()),
+            transport_epoch: Some(epoch.into()),
+            pending_initial_wc_allowlist_epoch: Some(epoch.into()),
+            ..State::default()
+        };
+        st.observe(&valid_wc_line);
+        assert!(st.watch_connectivity.is_some());
+        st
+    };
+
+    // #1 fail
+    let mut s1 = make_populated();
+    let seq1 = s1.watch_connectivity_seq;
+    s1.fail("err");
+    assert!(s1.watch_connectivity.is_none());
+    assert!(s1.pending_initial_wc_allowlist_epoch.is_none());
+    assert_ne!(s1.watch_connectivity_seq, seq1);
+
+    // #2 begin_stop
+    let mut s2 = make_populated();
+    let seq2 = s2.watch_connectivity_seq;
+    s2.begin_stop();
+    assert!(s2.watch_connectivity.is_none());
+    assert!(s2.pending_initial_wc_allowlist_epoch.is_none());
+    assert_ne!(s2.watch_connectivity_seq, seq2);
+
+    // #5 LINUX_PAIR_ID_V1 pair change reports revoked_old_pair and resets
+    let mut s5 = make_populated();
+    let seq5 = s5.watch_connectivity_seq;
+    let fx5 = s5.observe(&format!("LINUX_PAIR_ID_V1:{pair_b}"));
+    assert_eq!(fx5.revoked_old_pair.as_deref(), Some(pair));
+    assert_eq!(fx5.new_pair.as_deref(), Some(pair_b));
+    assert!(s5.watch_connectivity.is_none());
+    assert!(s5.pending_initial_wc_allowlist_epoch.is_none());
+    assert_ne!(s5.watch_connectivity_seq, seq5);
+
+    // #6 LE ACL CONNECTED:
+    let mut s6 = make_populated();
+    let seq6 = s6.watch_connectivity_seq;
+    s6.observe("LE ACL CONNECTED: handle=0x0040");
+    assert!(s6.watch_connectivity.is_none());
+    assert!(s6.pending_initial_wc_allowlist_epoch.is_none());
+    assert_ne!(s6.watch_connectivity_seq, seq6);
+
+    // #7 BRIDGE_TRANSPORT_V1:DOWN
+    let mut s7 = make_populated();
+    let seq7 = s7.watch_connectivity_seq;
+    s7.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(s7.watch_connectivity.is_none());
+    assert!(s7.pending_initial_wc_allowlist_epoch.is_none());
+    assert_ne!(s7.watch_connectivity_seq, seq7);
+}
+
+#[test]
+fn watch_connectivity_event_accepts_non_uuid_request_id_and_enforces_wc_error_code_range() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let mut s = State {
+        phase: "OPERATIONAL".into(),
+        ready: true,
+        verified: true,
+        activated: true,
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch.into()),
+        ..State::default()
+    };
+
+    // 1. Non-UUID safe token requestId (1..=128 non-control chars) is accepted.
+    let non_uuid_id = "watch-transfer-id/2026:req_42";
+    let ok_ev = s.observe(&format!(
+        "DESKTOP_WC_EVENT_V1:{}",
+        json!({
+            "version": 1,
+            "pair": pair,
+            "epoch": epoch,
+            "eventId": "44444444-4444-4444-8444-444444444444",
+            "communicationId": "com.example.DemoWatch",
+            "channel": "messageReply",
+            "requestId": non_uuid_id,
+            "errorCode": 7011,
+            "observedAt": 1_766_720_000_000i64
+        })
+    ));
+    let ev = ok_ev.wc_event.expect("non-UUID requestId and valid errorCode must pass");
+    assert_eq!(ev["requestId"], non_uuid_id);
+    assert_eq!(ev["errorCode"], 7011);
+
+    // Boundary error codes 0, 7001, 7019 and max-length 128-char requestId pass.
+    let max_len_id = "r".repeat(128);
+    for code in [0i64, 7001, 7019] {
+        let fx = s.observe(&format!(
+            "DESKTOP_WC_EVENT_V1:{}",
+            json!({
+                "version": 1,
+                "pair": pair,
+                "epoch": epoch,
+                "eventId": "44444444-4444-4444-8444-444444444444",
+                "communicationId": "com.example.DemoWatch",
+                "channel": "messageReply",
+                "requestId": max_len_id,
+                "errorCode": code,
+                "observedAt": 1_766_720_000_000i64
+            })
+        ));
+        assert!(fx.wc_event.is_some(), "expected valid errorCode {code} to pass");
+    }
+
+    // 2. Empty, >128-char, or control-char requestId rejected.
+    let too_long_id = "x".repeat(129);
+    for bad_req in ["", too_long_id.as_str(), "bad\nid", "bad\x7fid"] {
+        let fx = s.observe(&format!(
+            "DESKTOP_WC_EVENT_V1:{}",
+            json!({
+                "version": 1,
+                "pair": pair,
+                "epoch": epoch,
+                "eventId": "44444444-4444-4444-8444-444444444444",
+                "communicationId": "com.example.DemoWatch",
+                "channel": "message",
+                "requestId": bad_req,
+                "observedAt": 1_766_720_000_000i64
+            })
+        ));
+        assert!(fx.wc_event.is_none(), "expected bad requestId to be rejected");
+    }
+
+    // 3. Out-of-range or non-integer errorCode rejected fail-closed.
+    for bad_code in [
+        json!(-1),
+        json!(1),
+        json!(7000),
+        json!(7020),
+        json!(99999),
+        json!("7011"),
+        json!(7011.5),
+        json!(true),
+    ] {
+        let fx = s.observe(&format!(
+            "DESKTOP_WC_EVENT_V1:{}",
+            json!({
+                "version": 1,
+                "pair": pair,
+                "epoch": epoch,
+                "eventId": "44444444-4444-4444-8444-444444444444",
+                "communicationId": "com.example.DemoWatch",
+                "channel": "messageReply",
+                "requestId": non_uuid_id,
+                "errorCode": bad_code,
+                "observedAt": 1_766_720_000_000i64
+            })
+        ));
+        assert!(
+            fx.wc_event.is_none(),
+            "expected invalid errorCode {bad_code} to be rejected"
+        );
+    }
+}

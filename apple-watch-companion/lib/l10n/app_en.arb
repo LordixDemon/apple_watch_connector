@@ -3136,5 +3136,82 @@
         "type": "String"
       }
     }
-  }
+  },
+  "watchConnectivityFeature": "WatchConnectivity Plugins",
+  "watchConnectivityTitle": "Plugin Connectivity",
+  "watchConnectivitySectionHeader": "Plugin Bridge (WatchConnectivity)",
+  "watchConnectivityStatusHeader": "Daemon Status",
+  "watchConnectivityDaemonReadyLabel": "Watch Daemon (wcd)",
+  "watchConnectivityDaemonReadyYes": "Ready",
+  "watchConnectivityDaemonReadyNo": "Not Ready",
+  "watchConnectivityFirstUnlockLabel": "Watch Unlocked",
+  "watchConnectivityFirstUnlockYes": "Unlocked",
+  "watchConnectivityFirstUnlockNo": "Locked",
+  "watchConnectivityEndpointLabel": "Local Plugin Endpoint",
+  "watchConnectivityCopyEndpoint": "Copy Endpoint",
+  "watchConnectivityCopiedNotice": "Copied to clipboard.",
+  "watchConnectivityOfflineBanner": "Apple Watch is offline. You can still authorize, rotate, or revoke local plugins; changes sync automatically on reconnect.",
+  "watchConnectivityPairRequired": "Pair an Apple Watch to manage WatchConnectivity plugins.",
+  "watchConnectivityReachableHeader": "Reachable Watch Apps",
+  "watchConnectivityReachableBadge": "Reachable",
+  "watchConnectivityDiscoveredHeader": "Discovered Watch Apps",
+  "watchConnectivityDiscoveredFooter": "Third-party WatchKit apps that attempted to reach a companion plugin.",
+  "watchConnectivityTransfersHeader": "Active Transfers",
+  "watchConnectivityTransferOutgoing": "Outgoing",
+  "watchConnectivityTransferIncoming": "Incoming",
+  "watchConnectivityTransferKindFile": "File",
+  "watchConnectivityTransferKindUserInfo": "User Info",
+  "watchConnectivityPendingHeader": "Pending Android Callers",
+  "watchConnectivityPendingFooter": "Android apps that attempted to connect to WatchConnectivityPluginService. Tap Approve to verify their signing certificate and assign a Watch app.",
+  "watchConnectivityBindingsHeader": "Authorized Plugins",
+  "watchConnectivityBindingsFooter": "Only explicitly authorized third-party apps can exchange WatchConnectivity messages, contexts, userInfo, or files. Apple system bundle IDs (com.apple.*) are never allowed.",
+  "watchConnectivityBindingsEmpty": "No plugins authorized for this Apple Watch yet.",
+  "watchConnectivityClientsConnected": "{count} connected",
+  "@watchConnectivityClientsConnected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "watchConnectivityApproveButton": "Authorize Plugin",
+  "watchConnectivityApproveAction": "Approve",
+  "watchConnectivityRevokeButton": "Revoke",
+  "watchConnectivityRotateButton": "Rotate Token",
+  "watchConnectivityRevokeTitle": "Revoke Plugin Access?",
+  "watchConnectivityRevokeMessage": "Revoke \"{name}\" ({bundleId})? Active plugin connections will disconnect immediately.",
+  "@watchConnectivityRevokeMessage": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "bundleId": {
+        "type": "String"
+      }
+    }
+  },
+  "watchConnectivityDialogTitle": "Authorize Plugin",
+  "watchConnectivityPluginNameLabel": "Plugin Name",
+  "watchConnectivityPluginNamePlaceholder": "My Desktop Plugin",
+  "watchConnectivityDisplayNameLabel": "Display Name (Optional)",
+  "watchConnectivityAndroidPackageLabel": "Android Package",
+  "watchConnectivityAndroidPackagePlaceholder": "com.example.androidplugin",
+  "watchConnectivityCertSha256Label": "Signing Certificate SHA-256",
+  "watchConnectivityCertSha256Placeholder": "64 lowercase hex characters",
+  "watchConnectivityWatchBundleLabel": "Watch App Bundle ID",
+  "watchConnectivityWatchBundlePlaceholder": "com.example.MyWatchApp",
+  "watchConnectivityValidationAppleReserved": "Apple system bundle IDs (com.apple.*) are strictly forbidden.",
+  "watchConnectivityValidationInvalidBundle": "Enter a valid reverse-DNS bundle ID (for example, com.example.MyApp).",
+  "watchConnectivityValidationInvalidName": "Enter a plugin name (up to 80 characters).",
+  "watchConnectivityValidationInvalidDisplayName": "Display name must be up to 120 characters.",
+  "watchConnectivityValidationInvalidPackage": "Enter a valid Android package name.",
+  "watchConnectivityValidationInvalidCert": "Enter a 64-character lowercase SHA-256 hex digest.",
+  "watchConnectivityTokenDialogTitle": "One-Time Plugin Token",
+  "watchConnectivityTokenDialogMessage": "Copy this client token now. It is never stored in plain text and will not be shown again after you close this dialog.",
+  "watchConnectivityCopyToken": "Copy Token",
+  "watchConnectivityStatusApproved": "Plugin authorized.",
+  "watchConnectivityStatusRevoked": "Plugin access revoked.",
+  "watchConnectivityStatusRotated": "Plugin token rotated.",
+  "watchConnectivityStatusRejected": "Request was rejected.",
+  "watchConnectivityStatusUnavailable": "WatchConnectivity management is unavailable."
 }

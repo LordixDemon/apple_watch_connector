@@ -532,6 +532,57 @@ public final class LinuxProtocolOutputTest {
             }
             assertNotContains(m4Journal, "DESKTOP DEVICE PROPERTIES rejected",
                     "UDID-only delta must not log a device properties rejection error");
+
+            // Verify M5: BRIDGE_WC_V1: -> DESKTOP_WC_V1: and BRIDGE_WC_EVENT_V1: -> DESKTOP_WC_EVENT_V1:
+            // UTF-8 projection on non-UTF-8 PrintStream, malformed/com.apple.* drop, and ZERO protocol.log leakage!
+            ByteArrayOutputStream wcOut = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(wcOut, true, nonUtf8));
+            String wcApp = "com.example.SecretWcApp";
+            String wcEventId = "88888888-7777-4666-8555-444444444444";
+            String wcPayloadB64 = BridgeBase64.encodeToString(
+                    "{\"secret\":\"WC_PAYLOAD_PRIVATE_Таймер\"}".getBytes(StandardCharsets.UTF_8),
+                    BridgeBase64.NO_WRAP);
+            WatchConnectivityCodec.LiveState wcState = new WatchConnectivityCodec.LiveState(
+                    1, facePair, faceEpoch, 7L, 1_750_000_007_000L, true, true,
+                    java.util.List.of(wcApp),
+                    java.util.List.of("org.thirdparty.DiscoveredApp"),
+                    java.util.List.of());
+            WatchConnectivityCodec.Event wcEvent = new WatchConnectivityCodec.Event(
+                    1, facePair, faceEpoch, wcEventId, wcApp, "message",
+                    "req-wc-1", Boolean.TRUE, Boolean.TRUE, wcPayloadB64,
+                    null, null, null, null, null, null, 1_750_000_007_500L);
+            String wcStateJson = WatchConnectivityCodec.encodeStateJson(wcState);
+            String wcEventJson = WatchConnectivityCodec.encodeEventJson(wcEvent);
+            try (var output = new LinuxProtocolOutput(root.resolve("m5-wc-protocol.log"), secrets, bonds, records, stop)) {
+                System.out.println(WatchConnectivityCodec.BRIDGE_STATE_PREFIX + wcStateJson);
+                System.out.println(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX + wcEventJson);
+                // Disallowed com.apple.* and malformed payloads MUST be dropped silently
+                System.out.println(WatchConnectivityCodec.BRIDGE_STATE_PREFIX
+                        + wcStateJson.replace(wcApp, "com.apple.Disallowed"));
+                System.out.println(WatchConnectivityCodec.BRIDGE_EVENT_PREFIX
+                        + "{\"bad\":true,\"secret\":\"WC_LEAK_BAD\"}");
+            }
+            String wcVisible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(wcOut.toByteArray()))
+                    .toString();
+            String wcJournal = Files.readString(root.resolve("m5-wc-protocol.log"), StandardCharsets.UTF_8);
+            assertTrue(wcVisible.contains(WatchConnectivityCodec.DESKTOP_STATE_PREFIX)
+                    && wcVisible.contains(wcApp)
+                    && wcVisible.contains(WatchConnectivityCodec.DESKTOP_EVENT_PREFIX)
+                    && wcVisible.contains(wcPayloadB64),
+                    "Missing projected DESKTOP_WC_V1 or DESKTOP_WC_EVENT_V1: " + wcVisible);
+            assertNotContains(wcVisible, WatchConnectivityCodec.BRIDGE_STATE_PREFIX, "Raw BRIDGE_WC_V1 leaked");
+            assertNotContains(wcVisible, WatchConnectivityCodec.BRIDGE_EVENT_PREFIX, "Raw BRIDGE_WC_EVENT_V1 leaked");
+            assertNotContains(wcVisible, "com.apple.Disallowed", "com.apple.* WC state leaked");
+            assertNotContains(wcVisible, "WC_LEAK_BAD", "Malformed WC event leaked");
+            for (String sensitive : new String[]{
+                    wcApp, "org.thirdparty.DiscoveredApp", wcEventId, wcPayloadB64,
+                    "WC_PAYLOAD_PRIVATE", "com.apple.Disallowed", "WC_LEAK_BAD",
+                    WatchConnectivityCodec.BRIDGE_STATE_PREFIX, WatchConnectivityCodec.BRIDGE_EVENT_PREFIX}) {
+                assertNotContains(wcJournal, sensitive, "Sensitive WC value leaked to protocol.log: " + sensitive);
+            }
         } finally {
             System.setOut(console);
             deleteRecursively(root);

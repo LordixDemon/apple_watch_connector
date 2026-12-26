@@ -12,6 +12,7 @@ import '../models/software_update_state.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_connectivity.dart';
 import '../models/watch_storage.dart';
 import 'native_monogram_text_rules.dart';
 
@@ -57,6 +58,8 @@ mixin BridgeCommands {
   WatchAppInstallMetadata get watchAppInstall =>
       const WatchAppInstallMetadata();
   WatchProfilesMetadata get watchProfiles => const WatchProfilesMetadata();
+  WatchConnectivityMetadata get watchConnectivity =>
+      const WatchConnectivityMetadata();
   String? nativeFaceRequestId;
 
   String? get sessionPairId =>
@@ -66,7 +69,8 @@ mixin BridgeCommands {
       watchStorage.pair ??
       watchAppPreferences.pair ??
       watchAppInstall.pair ??
-      watchProfiles.pair;
+      watchProfiles.pair ??
+      watchConnectivity.pair;
   String? get sessionEpoch =>
       faceCollection.epoch ??
       softwareUpdate.epoch ??
@@ -74,7 +78,8 @@ mixin BridgeCommands {
       watchStorage.epoch ??
       watchAppPreferences.epoch ??
       watchAppInstall.epoch ??
-      watchProfiles.epoch;
+      watchProfiles.epoch ??
+      watchConnectivity.epoch;
 
   bool _sameActiveWatchAppInstallSession(String pair, String epoch) {
     final currentPair = watchAppInstall.pair ?? sessionPairId;
@@ -1210,6 +1215,233 @@ mixin BridgeCommands {
       {'pairId': pair, 'epoch': ep, 'profileUuid': profileUuid},
       isStaleAfterCall: (status) =>
           status == 'QUEUED' && !_sameActiveWatchProfilesSession(pair, ep),
+    );
+  }
+
+  /// Loads the combined live or offline-pair WatchConnectivity (`wcd`) state.
+  Future<WatchConnectivityState?> getWatchConnectivityState() async {
+    try {
+      final response = await invokeBridgeMethod('getWatchConnectivityState');
+      return WatchConnectivityState.fromBridgeResponse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Approves a third-party plugin binding for the active paired Apple Watch.
+  /// On Desktop, returns a one-time `clientToken` that callers must NOT persist in app state.
+  Future<({
+    String status,
+    String? bindingId,
+    String? watchAppBundleId,
+    String? clientToken,
+    String? endpoint,
+    String? errorCode,
+  })> approveWatchConnectivityPlugin({
+    required String pairId,
+    required String watchAppBundleId,
+    String? androidPackage,
+    String? certSha256,
+    String? displayName,
+    String? pluginName,
+  }) async {
+    if (!WatchConnectivityState.isValidUuid(pairId) ||
+        !WatchConnectivityState.isValidBundleId(watchAppBundleId)) {
+      return (
+        status: 'REJECTED',
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: 'INVALID_BUNDLE_ID',
+      );
+    }
+    if (androidPackage != null &&
+        !WatchConnectivityState.isValidAndroidPackage(androidPackage)) {
+      return (
+        status: 'REJECTED',
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: 'INVALID_ANDROID_PACKAGE',
+      );
+    }
+    if (certSha256 != null &&
+        !WatchConnectivityState.isValidSha256Hex(certSha256)) {
+      return (
+        status: 'REJECTED',
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: 'INVALID_CERT_SHA256',
+      );
+    }
+    if (displayName != null &&
+        !WatchConnectivityState.parseOptionalText(displayName, 120).$1) {
+      return (
+        status: 'REJECTED',
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: 'INVALID_DISPLAY_NAME',
+      );
+    }
+    try {
+      final receipt = await invokeBridgeMethod(
+        'approveWatchConnectivityPlugin',
+        {
+          'pairId': pairId,
+          'watchAppBundleId': watchAppBundleId,
+          'androidPackage': ?androidPackage,
+          'certSha256': ?certSha256,
+          'displayName': ?displayName,
+          'pluginName': ?pluginName,
+        },
+      );
+      if (receipt is Map && receipt['status'] is String) {
+        return (
+          status: receipt['status'] as String,
+          bindingId: receipt['bindingId'] is String
+              ? receipt['bindingId'] as String
+              : null,
+          watchAppBundleId: receipt['watchAppBundleId'] is String
+              ? receipt['watchAppBundleId'] as String
+              : null,
+          clientToken: receipt['clientToken'] is String
+              ? receipt['clientToken'] as String
+              : null,
+          endpoint: receipt['endpoint'] is String
+              ? receipt['endpoint'] as String
+              : null,
+          errorCode: receipt['errorCode']?.toString(),
+        );
+      }
+    } on MissingPluginException {
+      return (
+        status: 'UNAVAILABLE',
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: null,
+      );
+    } on PlatformException catch (e) {
+      return (
+        status: _statusFromPlatformException(e),
+        bindingId: null,
+        watchAppBundleId: null,
+        clientToken: null,
+        endpoint: null,
+        errorCode: e.code,
+      );
+    }
+    return (
+      status: 'UNAVAILABLE',
+      bindingId: null,
+      watchAppBundleId: null,
+      clientToken: null,
+      endpoint: null,
+      errorCode: null,
+    );
+  }
+
+  /// Revokes a WatchConnectivity plugin binding and disconnects active clients.
+  Future<({String status, String? bindingId, String? errorCode})>
+  revokeWatchConnectivityPlugin({
+    required String pairId,
+    required String bindingId,
+  }) async {
+    if (!WatchConnectivityState.isValidUuid(pairId) ||
+        !WatchConnectivityState.isValidUuid(bindingId)) {
+      return (status: 'REJECTED', bindingId: null, errorCode: 'INVALID_ARGUMENT');
+    }
+    try {
+      final receipt = await invokeBridgeMethod('revokeWatchConnectivityPlugin', {
+        'pairId': pairId,
+        'bindingId': bindingId,
+      });
+      if (receipt is Map && receipt['status'] is String) {
+        return (
+          status: receipt['status'] as String,
+          bindingId: receipt['bindingId'] is String
+              ? receipt['bindingId'] as String
+              : null,
+          errorCode: receipt['errorCode']?.toString(),
+        );
+      }
+    } on MissingPluginException {
+      return (status: 'UNAVAILABLE', bindingId: null, errorCode: null);
+    } on PlatformException catch (e) {
+      return (
+        status: _statusFromPlatformException(e),
+        bindingId: null,
+        errorCode: e.code,
+      );
+    }
+    return (status: 'UNAVAILABLE', bindingId: null, errorCode: null);
+  }
+
+  /// Desktop-only: rotates a plugin's CSPRNG token and disconnects active clients.
+  Future<({
+    String status,
+    String? bindingId,
+    String? clientToken,
+    String? errorCode,
+  })> rotateWatchConnectivityToken({
+    required String pairId,
+    required String bindingId,
+  }) async {
+    if (!WatchConnectivityState.isValidUuid(pairId) ||
+        !WatchConnectivityState.isValidUuid(bindingId)) {
+      return (
+        status: 'REJECTED',
+        bindingId: null,
+        clientToken: null,
+        errorCode: 'INVALID_ARGUMENT',
+      );
+    }
+    try {
+      final receipt = await invokeBridgeMethod('rotateWatchConnectivityToken', {
+        'pairId': pairId,
+        'bindingId': bindingId,
+      });
+      if (receipt is Map && receipt['status'] is String) {
+        return (
+          status: receipt['status'] as String,
+          bindingId: receipt['bindingId'] is String
+              ? receipt['bindingId'] as String
+              : null,
+          clientToken: receipt['clientToken'] is String
+              ? receipt['clientToken'] as String
+              : null,
+          errorCode: receipt['errorCode']?.toString(),
+        );
+      }
+    } on MissingPluginException {
+      return (
+        status: 'UNAVAILABLE',
+        bindingId: null,
+        clientToken: null,
+        errorCode: null,
+      );
+    } on PlatformException catch (e) {
+      return (
+        status: _statusFromPlatformException(e),
+        bindingId: null,
+        clientToken: null,
+        errorCode: e.code,
+      );
+    }
+    return (
+      status: 'UNAVAILABLE',
+      bindingId: null,
+      clientToken: null,
+      errorCode: null,
     );
   }
 

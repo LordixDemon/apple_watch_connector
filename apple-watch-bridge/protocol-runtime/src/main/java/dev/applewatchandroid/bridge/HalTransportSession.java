@@ -34,6 +34,8 @@ final class HalTransportSession {
     final BlockingQueue<OutboundAppMessage> outboundAppMessages;
     /** Dedicated priority queue for bulletin/settings TYPE_ACK_INITIAL_SEQUENCE handshakes. */
     final BlockingQueue<OutboundAppMessage> priorityOutboundAppMessages = new LinkedBlockingQueue<>(64);
+    /** Dedicated WatchConnectivity outbound queue (package-private overrideable for isolated tests). */
+    BlockingQueue<String> wcOutboundCommands = ProtocolHost.WC_OUTBOUND_COMMANDS;
     final BlockingQueue<Packet> packets = new LinkedBlockingQueue<>(4096);
     final ArrayDeque<Packet> deferredControllerPackets = new ArrayDeque<>();
     final BlockingQueue<byte[]> deferredSmpPdus = new LinkedBlockingQueue<>(16);
@@ -1854,6 +1856,7 @@ final class HalTransportSession {
         legacyNanoRegistryProbeStatus = null;
         legacyWatchPropertiesObserved = false;
         normalLink.clearNormalFrames();
+        wcOutboundCommands.clear();
         watchUnlock.reset();
         normalLink.fixedChannelRouter.setAttClientActive(false);
         normalLink.modernRegistrationDeadlineMs = -1;

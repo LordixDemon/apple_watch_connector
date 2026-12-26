@@ -13,6 +13,7 @@ use crate::{
         parse_watch_apps_json, parse_watch_storage_json, token, valid_bundle_id,
         valid_per_app_bundle_id, valid_profile_uuid, valid_sha256_hex, valid_sting_action_key,
     },
+    watch_connectivity::{WatchConnectivityService, is_valid_wc_bundle_id, parse_plugin_name},
     watch_settings::find_spec,
 };
 use serde_json::{Value, json};
@@ -53,7 +54,8 @@ const DEFAULT_TEST_MESSAGE: &str = "Apple Watch Companion test alert";
 pub struct LinuxBackend {
     state: Arc<Mutex<State>>,
     child: Option<Child>,
-    input: Option<ChildStdin>,
+    input: Arc<Mutex<Option<ChildStdin>>>,
+    wc: Arc<WatchConnectivityService>,
     protocol: PathBuf,
     helper: PathBuf,
     state_dir: PathBuf,
@@ -105,12 +107,68 @@ impl LinuxBackend {
             });
         let mut state = State::default();
         state.restore_public_pair(&state_dir);
+        let initial_pair = state.pair_id.clone();
+        let input = Arc::new(Mutex::new(None));
+        let wc = WatchConnectivityService::start(
+            state_dir.clone(),
+            Arc::clone(&input),
+            initial_pair,
+        );
         Self {
             state: Arc::new(Mutex::new(state)),
             child: None,
-            input: None,
+            input,
+            wc,
             protocol,
             helper,
+            adapters: crate::adapters::AdapterRegistry::new(state_dir.clone()),
+            health: crate::health::HealthSnapshotCache::default(),
+            app_install_staging: AppInstallStaging::default(),
+            state_dir,
+            resume_after_stop: false,
+            stop_deadline: None,
+            active_strategies: vec![4],
+        }
+    }
+    fn clear_input(&self) {
+        if let Ok(mut guard) = self.input.lock() {
+            *guard = None;
+        }
+    }
+    fn set_input(&self, stdin: Option<ChildStdin>) {
+        if let Ok(mut guard) = self.input.lock() {
+            *guard = stdin;
+        }
+    }
+    fn has_input(&self) -> bool {
+        self.input.lock().is_ok_and(|g| g.is_some())
+    }
+    #[cfg(all(test, unix))]
+    fn new_for_test(state_dir: PathBuf, wc_socket: Option<PathBuf>) -> Self {
+        let mut state = State::default();
+        state.restore_public_pair(&state_dir);
+        let initial_pair = state.pair_id.clone();
+        let input = Arc::new(Mutex::new(None));
+        let wc = match wc_socket {
+            Some(sock) => WatchConnectivityService::start_with_unix_path(
+                state_dir.clone(),
+                sock,
+                Arc::clone(&input),
+                initial_pair,
+            ),
+            None => WatchConnectivityService::start(
+                state_dir.clone(),
+                Arc::clone(&input),
+                initial_pair,
+            ),
+        };
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            child: None,
+            input,
+            wc,
+            protocol: state_dir.join("protocol"),
+            helper: state_dir.join("helper"),
             adapters: crate::adapters::AdapterRegistry::new(state_dir.clone()),
             health: crate::health::HealthSnapshotCache::default(),
             app_install_staging: AppInstallStaging::default(),
@@ -207,7 +265,7 @@ impl LinuxBackend {
     }
     fn reap(&mut self) {
         if self.child.is_some() && self.state.lock().unwrap().phase == "FAILED" {
-            self.input = None;
+            self.clear_input();
             self.stop_deadline
                 .get_or_insert_with(|| Instant::now() + Duration::from_secs(5));
         }
@@ -227,7 +285,9 @@ impl LinuxBackend {
                         Err(error) => format!("Protocol worker wait failed: {error}"),
                         _ => "Protocol worker stop timed out".into(),
                     };
-                    self.input = None;
+                    if let Ok(mut guard) = self.input.lock() {
+                        *guard = None;
+                    }
                     let _ = crate::worker::finish_child(child, Duration::ZERO);
                     Some(reason)
                 }
@@ -238,7 +298,7 @@ impl LinuxBackend {
         if let Some(reason) = ended {
             self.adapters.invalidate();
             self.child = None;
-            self.input = None;
+            self.clear_input();
             self.stop_deadline = None;
             let mut state = self.state.lock().unwrap();
             state.ready = false;
@@ -253,9 +313,11 @@ impl LinuxBackend {
             state.clear_watch_app_prefs();
             state.clear_watch_app_install();
             state.clear_watch_profiles();
+            state.clear_watch_connectivity();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.pending_initial_apps_epoch = None;
+            state.pending_initial_wc_allowlist_epoch = None;
             state.adapter = "UNKNOWN".into();
             if state.phase == "DISCONNECTING" {
                 state.phase = "IDLE".into();
@@ -271,6 +333,8 @@ impl LinuxBackend {
             }
             drop(state);
             self.app_install_staging.clear_all(&self.state_dir);
+            // Preserve persisted wc/bindings.json across reconnects; only clear ephemeral staging and notify live IPC clients.
+            self.wc.on_watch_disconnected();
         }
         if resume {
             self.start(true, &[4]);
@@ -332,37 +396,47 @@ impl LinuxBackend {
         result
     }
     fn reset_state_for_start(&self, resume: bool) -> u64 {
-        let mut state = self.state.lock().unwrap();
-        let epoch = state.epoch + 1;
-        let next_face_list_seq = state.face_list_seq.wrapping_add(1);
-        let next_watch_apps_seq = state.watch_apps_seq.wrapping_add(1);
-        let next_watch_storage_seq = state.watch_storage_seq.wrapping_add(1);
-        let next_watch_app_prefs_seq = state.watch_app_prefs_seq.wrapping_add(1);
-        let next_watch_app_install_seq = state.watch_app_install_seq.wrapping_add(1);
-        let next_watch_profiles_seq = state.watch_profiles_seq.wrapping_add(1);
-        let prev_pair_id = state.pair_id.clone();
-        let preserved_settings = if resume && prev_pair_id.is_some() {
-            state.watch_settings.clone()
-        } else {
-            BTreeMap::new()
-        };
-        *state = State {
-            epoch,
-            phase: if resume { "CONNECTING" } else { "DISCOVERING" }.into(),
-            face_list_seq: next_face_list_seq,
-            watch_apps_seq: next_watch_apps_seq,
-            watch_storage_seq: next_watch_storage_seq,
-            watch_app_prefs_seq: next_watch_app_prefs_seq,
-            watch_app_install_seq: next_watch_app_install_seq,
-            watch_profiles_seq: next_watch_profiles_seq,
-            watch_settings: preserved_settings,
-            ..State::default()
-        };
-        if resume {
-            state.restore_public_pair(&self.state_dir);
-            if state.pair_id.is_none() || state.pair_id != prev_pair_id {
-                state.clear_watch_settings();
+        let (epoch, active_pair) = {
+            let mut state = self.state.lock().unwrap();
+            let epoch = state.epoch + 1;
+            let next_face_list_seq = state.face_list_seq.wrapping_add(1);
+            let next_watch_apps_seq = state.watch_apps_seq.wrapping_add(1);
+            let next_watch_storage_seq = state.watch_storage_seq.wrapping_add(1);
+            let next_watch_app_prefs_seq = state.watch_app_prefs_seq.wrapping_add(1);
+            let next_watch_app_install_seq = state.watch_app_install_seq.wrapping_add(1);
+            let next_watch_profiles_seq = state.watch_profiles_seq.wrapping_add(1);
+            let next_watch_connectivity_seq = state.watch_connectivity_seq.wrapping_add(1);
+            let prev_pair_id = state.pair_id.clone();
+            let preserved_settings = if resume && prev_pair_id.is_some() {
+                state.watch_settings.clone()
+            } else {
+                BTreeMap::new()
+            };
+            *state = State {
+                epoch,
+                phase: if resume { "CONNECTING" } else { "DISCOVERING" }.into(),
+                face_list_seq: next_face_list_seq,
+                watch_apps_seq: next_watch_apps_seq,
+                watch_storage_seq: next_watch_storage_seq,
+                watch_app_prefs_seq: next_watch_app_prefs_seq,
+                watch_app_install_seq: next_watch_app_install_seq,
+                watch_profiles_seq: next_watch_profiles_seq,
+                watch_connectivity_seq: next_watch_connectivity_seq,
+                watch_settings: preserved_settings,
+                ..State::default()
+            };
+            if resume {
+                state.restore_public_pair(&self.state_dir);
+                if state.pair_id.is_none() || state.pair_id != prev_pair_id {
+                    state.clear_watch_settings();
+                }
             }
+            (epoch, state.pair_id.clone())
+        };
+        if let Some(pair) = active_pair.as_deref() {
+            self.wc.activate_pair_and_purge_other_pairs(pair);
+        } else {
+            self.wc.set_active_pair(None);
         }
         epoch
     }
@@ -405,12 +479,13 @@ impl LinuxBackend {
             .spawn();
         match result {
             Ok(mut child) => {
-                self.input = child.stdin.take();
+                self.set_input(child.stdin.take());
                 let output = child.stdout.take().expect("piped stdout");
                 let state = Arc::clone(&self.state);
                 let state_dir = self.state_dir.clone();
+                let wc = Arc::clone(&self.wc);
                 std::thread::spawn(move || {
-                    crate::worker::read_events(output, state, epoch, state_dir)
+                    crate::worker::read_events(output, state, epoch, state_dir, Some(wc))
                 });
                 self.child = Some(child);
                 json!({"status":"QUEUED"})
@@ -424,12 +499,19 @@ impl LinuxBackend {
         }
     }
     fn send(&mut self, line: &str) -> Value {
-        match self.input.as_mut().map(|input| {
-            input
-                .write_all(line.as_bytes())
-                .and_then(|()| input.write_all(b"\n"))
-                .and_then(|()| input.flush())
-        }) {
+        let wrote = self
+            .input
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                guard.as_mut().map(|input| {
+                    input
+                        .write_all(line.as_bytes())
+                        .and_then(|()| input.write_all(b"\n"))
+                        .and_then(|()| input.flush())
+                })
+            });
+        match wrote {
             Some(Ok(())) => json!({"status":"QUEUED"}),
             _ => {
                 if self.child.is_some() {
@@ -437,7 +519,7 @@ impl LinuxBackend {
                         .lock()
                         .unwrap()
                         .fail("Protocol command input is unavailable");
-                    self.input = None;
+                    self.clear_input();
                 }
                 json!({"status":"UNAVAILABLE"})
             }
@@ -445,7 +527,7 @@ impl LinuxBackend {
     }
     fn begin_stop(&mut self) {
         self.state.lock().unwrap().begin_stop();
-        self.input = None;
+        self.clear_input();
         self.stop_deadline = Some(Instant::now() + Duration::from_secs(5));
     }
     fn maybe_request_initial_about(&mut self) {
@@ -485,10 +567,50 @@ impl LinuxBackend {
             "DESKTOP_COMMAND_V1:{epoch}:{request_id}:REQUEST_WATCH_APPS"
         ));
     }
+    fn maybe_send_initial_wc_allowlist(&mut self) {
+        if self.child.is_none() {
+            return;
+        }
+        let pair_id = {
+            let mut state = self.state.lock().unwrap();
+            if !state.ready || !state.verified {
+                return;
+            }
+            let pending = state.pending_initial_wc_allowlist_epoch.take();
+            match (
+                pending,
+                state.transport_epoch.as_deref(),
+                state.pair_id.as_deref(),
+            ) {
+                (Some(epoch), Some(current), Some(pair)) if epoch == current => pair.to_owned(),
+                _ => return,
+            }
+        };
+        let csv = self.wc.allowlist_csv(&pair_id);
+        let _ = self.send(&format!("WC_SET_ALLOWLIST:{csv}"));
+    }
+    fn push_wc_allowlist_if_connected(&mut self, pair_id: &str) {
+        if self.child.is_none() {
+            return;
+        }
+        let connected = {
+            let state = self.state.lock().unwrap();
+            state.ready
+                && state.verified
+                && state.pair_id.as_deref() == Some(pair_id)
+                && state.transport_epoch.is_some()
+        };
+        if !connected {
+            return;
+        }
+        let csv = self.wc.allowlist_csv(pair_id);
+        let _ = self.send(&format!("WC_SET_ALLOWLIST:{csv}"));
+    }
     fn snapshot(&mut self) -> Value {
         self.reap();
         self.maybe_request_initial_about();
         self.maybe_request_initial_apps();
+        self.maybe_send_initial_wc_allowlist();
         let adapters = self.adapters.snapshot(self.child.is_some());
         let available = self.available();
         let protocol_fingerprint = self.protocol_fingerprint();
@@ -518,6 +640,7 @@ impl LinuxBackend {
             "appStorage": available,
             "appLayout": available,
             "appInstaller": available,
+            "watchConnectivity": available,
         });
         let capabilities = json!({
             "platform": if cfg!(target_os="windows") {"windows"} else {"linux"},
@@ -564,6 +687,7 @@ impl LinuxBackend {
             "watchAppPrefsSeq": state.watch_app_prefs_seq,
             "watchAppInstallSeq": state.watch_app_install_seq,
             "watchProfilesSeq": state.watch_profiles_seq,
+            "watchConnectivitySeq": state.watch_connectivity_seq,
             "operationStatuses": state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities": capabilities,
         });
@@ -768,6 +892,31 @@ impl LinuxBackend {
                         }
                         obj.insert("watchProfilesCount".into(), json!(state.watch_profiles_count));
                     }
+                    if let Some(wc) = &state.watch_connectivity
+                        && wc["pair"].as_str() == state.pair_id.as_deref()
+                        && wc["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        if let Some(pair) = state.watch_connectivity_pair.as_deref() {
+                            obj.insert("watchConnectivityPair".into(), json!(pair));
+                        }
+                        if let Some(epoch) = state.watch_connectivity_epoch.as_deref() {
+                            obj.insert("watchConnectivityEpoch".into(), json!(epoch));
+                        }
+                        if let Some(rev) = state.watch_connectivity_revision {
+                            obj.insert("watchConnectivityRevision".into(), json!(rev));
+                        }
+                        if let Some(ts) = state.watch_connectivity_observed_at {
+                            obj.insert("watchConnectivityObservedAt".into(), json!(ts));
+                        }
+                        obj.insert(
+                            "watchConnectivityDaemonReady".into(),
+                            json!(state.watch_connectivity_daemon_ready),
+                        );
+                        obj.insert(
+                            "watchConnectivityReachableCount".into(),
+                            json!(state.watch_connectivity_reachable_count),
+                        );
+                    }
                 }
                 state.append_watch_settings_to_snapshot(obj);
             } else {
@@ -775,6 +924,20 @@ impl LinuxBackend {
             }
         }
         drop(state);
+        if let Some(endpoint) = self.wc.endpoint()
+            && let Some(obj) = snapshot.as_object_mut()
+        {
+            obj.insert("watchConnectivityEndpoint".into(), json!(endpoint));
+        }
+        if let Some(pair_id) = pair_id_for_health.as_deref().filter(|p| token(p)) {
+            let binding_count = self.wc.binding_count(pair_id);
+            if let Some(obj) = snapshot.as_object_mut() {
+                obj.entry("watchConnectivityPair".to_owned())
+                    .or_insert_with(|| json!(pair_id));
+                obj.insert("watchConnectivityBindingCount".into(), json!(binding_count));
+                obj.insert("watchConnectivityPendingApprovalCount".into(), json!(0));
+            }
+        }
         if let Some(mut health) =
             self.health
                 .read(&self.state_dir, pair_id_for_health.as_deref(), true)
@@ -1037,7 +1200,7 @@ impl LinuxBackend {
                     state.record_phone_watch_setting(spec, validated.clone(), now_ms);
                     let wire_value = validated.format_wire();
                     let response_value = validated.to_json();
-                    let envelope = if state.ready && self.input.is_some() {
+                    let envelope = if state.ready && self.has_input() {
                         state.transport_epoch.as_deref().map(|epoch| {
                             format!(
                                 "DESKTOP_COMMAND_V1:{epoch}:SET_WATCH_SETTING:{}:{wire_value}",
@@ -2027,6 +2190,238 @@ impl LinuxBackend {
                     result
                 }
             }
+            Some("getWatchConnectivityState") => {
+                let (pair_id, live_wc, transport_epoch, seq) = {
+                    let state = self.state.lock().unwrap();
+                    let seq = state.watch_connectivity_seq;
+                    let pair = state.pair_id.clone();
+                    let live = if self.child.is_some()
+                        && state.ready
+                        && state.verified
+                        && let Some(wc) = &state.watch_connectivity
+                        && wc["pair"].as_str() == state.pair_id.as_deref()
+                        && wc["epoch"].as_str() == state.transport_epoch.as_deref()
+                    {
+                        Some(wc.clone())
+                    } else {
+                        None
+                    };
+                    let epoch = if self.child.is_some() && state.ready && state.verified {
+                        state.transport_epoch.clone()
+                    } else {
+                        None
+                    };
+                    (pair, live, epoch, seq)
+                };
+                let Some(pair) = pair_id.filter(|p| token(p)) else {
+                    return json!({
+                        "status": "OK",
+                        "watchConnectivity": Value::Null,
+                        "watchConnectivityLive": false,
+                        "watchConnectivitySeq": seq,
+                    });
+                };
+                let bindings = self.wc.bindings_json(&pair);
+                let endpoint = self.wc.endpoint();
+                let is_live = live_wc.is_some() || transport_epoch.is_some();
+                let mut combined = serde_json::Map::with_capacity(13);
+                combined.insert("version".into(), json!(1));
+                combined.insert("pair".into(), json!(pair));
+                if let Some(ep) = live_wc
+                    .as_ref()
+                    .and_then(|w| w.get("epoch"))
+                    .and_then(Value::as_str)
+                    .or(transport_epoch.as_deref())
+                {
+                    combined.insert("epoch".into(), json!(ep));
+                }
+                combined.insert(
+                    "revision".into(),
+                    json!(
+                        live_wc
+                            .as_ref()
+                            .and_then(|w| w.get("revision"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0)
+                    ),
+                );
+                combined.insert(
+                    "observedAt".into(),
+                    json!(
+                        live_wc
+                            .as_ref()
+                            .and_then(|w| w.get("observedAt"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0)
+                    ),
+                );
+                combined.insert(
+                    "daemonReady".into(),
+                    json!(
+                        live_wc
+                            .as_ref()
+                            .and_then(|w| w.get("daemonReady"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    ),
+                );
+                combined.insert(
+                    "firstUnlocked".into(),
+                    json!(
+                        live_wc
+                            .as_ref()
+                            .and_then(|w| w.get("firstUnlocked"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    ),
+                );
+                combined.insert(
+                    "reachableApps".into(),
+                    live_wc
+                        .as_ref()
+                        .and_then(|w| w.get("reachableApps"))
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                );
+                combined.insert(
+                    "discoveredApps".into(),
+                    live_wc
+                        .as_ref()
+                        .and_then(|w| w.get("discoveredApps"))
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                );
+                combined.insert(
+                    "activeTransfers".into(),
+                    live_wc
+                        .as_ref()
+                        .and_then(|w| w.get("activeTransfers"))
+                        .cloned()
+                        .unwrap_or_else(|| json!([])),
+                );
+                combined.insert("bindings".into(), Value::Array(bindings));
+                combined.insert("pendingCallers".into(), json!([]));
+                if let Some(ep) = endpoint {
+                    combined.insert("endpoint".into(), json!(ep));
+                }
+                json!({
+                    "status": "OK",
+                    "watchConnectivity": Value::Object(combined),
+                    "watchConnectivityLive": is_live,
+                    "watchConnectivitySeq": seq,
+                })
+            }
+            Some("approveWatchConnectivityPlugin") => {
+                let pair = {
+                    let state = self.state.lock().unwrap();
+                    let Some(actual_pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if let Some(req_pair) = request.get("pairId").and_then(Value::as_str)
+                        && req_pair != actual_pair
+                    {
+                        return json!({"status":"REJECTED"});
+                    }
+                    actual_pair.to_owned()
+                };
+                let Some(plugin_name) = request
+                    .get("pluginName")
+                    .or_else(|| request.get("displayName"))
+                    .and_then(Value::as_str)
+                    .and_then(parse_plugin_name)
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_PLUGIN_NAME"});
+                };
+                let Some(bundle_id) = request
+                    .get("watchAppBundleId")
+                    .and_then(Value::as_str)
+                    .filter(|b| is_valid_wc_bundle_id(b))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_BUNDLE_ID"});
+                };
+                self.wc.set_active_pair(Some(&pair));
+                let (record, client_token) =
+                    match self.wc.approve(&pair, &plugin_name, bundle_id) {
+                        Ok(res) => res,
+                        Err(code) => {
+                            return json!({"status":"REJECTED","errorCode":code});
+                        }
+                    };
+                self.state.lock().unwrap().bump_watch_connectivity_seq();
+                self.push_wc_allowlist_if_connected(&pair);
+                let mut res = json!({
+                    "status": "APPROVED",
+                    "bindingId": record.binding_id,
+                    "watchAppBundleId": record.watch_app_bundle_id,
+                    "clientToken": client_token,
+                });
+                if let Some(ep) = self.wc.endpoint() {
+                    res["endpoint"] = json!(ep);
+                }
+                res
+            }
+            Some("revokeWatchConnectivityPlugin") => {
+                let pair = {
+                    let state = self.state.lock().unwrap();
+                    let Some(actual_pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if let Some(req_pair) = request.get("pairId").and_then(Value::as_str)
+                        && req_pair != actual_pair
+                    {
+                        return json!({"status":"REJECTED"});
+                    }
+                    actual_pair.to_owned()
+                };
+                let Some(binding_id) = request
+                    .get("bindingId")
+                    .and_then(Value::as_str)
+                    .filter(|id| lowercase_token(id))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_BINDING_ID"});
+                };
+                match self.wc.revoke(&pair, binding_id) {
+                    Ok(true) => {
+                        self.state.lock().unwrap().bump_watch_connectivity_seq();
+                        self.push_wc_allowlist_if_connected(&pair);
+                        json!({"status": "REVOKED", "bindingId": binding_id})
+                    }
+                    Ok(false) => json!({"status":"REJECTED","errorCode":"UNKNOWN_BINDING"}),
+                    Err(code) => json!({"status":"REJECTED","errorCode":code}),
+                }
+            }
+            Some("rotateWatchConnectivityToken") => {
+                let pair = {
+                    let state = self.state.lock().unwrap();
+                    let Some(actual_pair) = state.pair_id.as_deref().filter(|p| token(p)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    if let Some(req_pair) = request.get("pairId").and_then(Value::as_str)
+                        && req_pair != actual_pair
+                    {
+                        return json!({"status":"REJECTED"});
+                    }
+                    actual_pair.to_owned()
+                };
+                let Some(binding_id) = request
+                    .get("bindingId")
+                    .and_then(Value::as_str)
+                    .filter(|id| lowercase_token(id))
+                else {
+                    return json!({"status":"REJECTED","errorCode":"INVALID_BINDING_ID"});
+                };
+                match self.wc.rotate_token(&pair, binding_id) {
+                    Ok(client_token) => {
+                        self.state.lock().unwrap().bump_watch_connectivity_seq();
+                        json!({
+                            "status": "ROTATED",
+                            "bindingId": binding_id,
+                            "clientToken": client_token,
+                        })
+                    }
+                    Err(code) => json!({"status":"REJECTED","errorCode":code}),
+                }
+            }
             Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
                 let request_id = generate_uuid_v4();
                 let adding = request["method"] == "addNativeFace";
@@ -2257,7 +2652,7 @@ impl LinuxBackend {
                 {
                     let _ = std::fs::remove_file(&storage_path);
                 }
-                state.pair_id = None;
+                let unpaired_id = state.pair_id.take();
                 state.pairing_strategy = None;
                 state.product = None;
                 state.activated = false;
@@ -2276,10 +2671,14 @@ impl LinuxBackend {
                 state.clear_watch_app_prefs();
                 state.clear_watch_app_install();
                 state.clear_watch_profiles();
+                state.clear_watch_connectivity();
                 state.activation_challenge = None;
                 state.transport_epoch = None;
                 state.pending_initial_about_epoch = None;
                 state.pending_initial_apps_epoch = None;
+                state.pending_initial_wc_allowlist_epoch = None;
+                drop(state);
+                self.wc.revoke_pair_and_purge(unpaired_id.as_deref());
                 json!({"status":"APPLIED"})
             }
             Some("stop") => {
@@ -3169,11 +3568,13 @@ impl Drop for LinuxBackend {
         if self.child.is_some() {
             self.state.lock().unwrap().begin_stop();
         }
-        self.input = None;
+        self.clear_input();
         if let Some(mut child) = self.child.take() {
             let _ = crate::worker::finish_child(&mut child, Duration::from_secs(2));
         }
         self.app_install_staging.clear_all(&self.state_dir);
+        // Stop WC IPC server cleanly and remove ephemeral staging while PRESERVING wc/bindings.json.
+        self.wc.shutdown();
     }
 }
 

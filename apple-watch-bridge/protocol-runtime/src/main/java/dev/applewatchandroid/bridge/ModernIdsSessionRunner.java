@@ -40,6 +40,7 @@ final class ModernIdsSessionRunner {
     AppConduitProfileSession appConduitProfiles;
     volatile String observedWatchUdid;
     WatchStorageSession watchStorageSession;
+    WatchConnectivitySession watchConnectivity;
     UUID clockFaceObservationEpoch;
     ClockFaceSyncReceiver retainedClockFaceReceiver;
     String retainedClockFacePair;
@@ -144,6 +145,10 @@ final class ModernIdsSessionRunner {
         appConduitProfiles = null;
         observedWatchUdid = null;
         watchStorageSession = null;
+        if (watchConnectivity != null) {
+            watchConnectivity.destroy();
+            watchConnectivity = null;
+        }
         if (appPreferencesMirror != null) {
             appPreferencesMirror.destroy();
             appPreferencesMirror = null;
@@ -267,6 +272,10 @@ final class ModernIdsSessionRunner {
         appConduitProfiles = null;
         observedWatchUdid = null;
         watchStorageSession = null;
+        if (watchConnectivity != null) {
+            watchConnectivity.destroy();
+            watchConnectivity = null;
+        }
         if (appPreferencesMirror != null) {
             appPreferencesMirror.destroy();
             appPreferencesMirror = null;
@@ -935,7 +944,9 @@ final class ModernIdsSessionRunner {
             pollInitialWifiSync(remoteCid);
             session.postCommit.pumpStoredTwoWayPreferences(remoteCid);
             drainOutboundAppMessages(remoteCid);
+            appServices.drainWatchConnectivityCommands(remoteCid);
             appServices.pollAppConduitInstall(remoteCid);
+            appServices.pollWatchConnectivity(remoteCid);
             if (activeIdsBridge != null) {
                 flushPendingIdsFrames(remoteCid);
                 List<byte[]> linkDirectorFrames = activeIdsBridge.pollLinkDirectorAnnouncements(
@@ -965,12 +976,15 @@ final class ModernIdsSessionRunner {
             }
             maybeUpdateLeLinkParameters();
             long sliceMs =
-                    (appConduitInstall != null && appConduitInstall.isActivelyStreaming()) ? 15L
+                    ((appConduitInstall != null && appConduitInstall.isActivelyStreaming())
+                            || (watchConnectivity != null && watchConnectivity.hasActiveFileStreaming())) ? 15L
                             : callRelay.audioPending() ? 20L : pendingNanoSetup
                             ? 80L
                             : (activeIdsBridge != null && activeIdsBridge.hasActiveInternetRelayFlows()
                             ? 25L
-                            : (!session.priorityOutboundAppMessages.isEmpty() || !session.outboundAppMessages.isEmpty() ? 50L : 500L));
+                            : (!session.priorityOutboundAppMessages.isEmpty()
+                                    || !session.outboundAppMessages.isEmpty()
+                                    || !session.wcOutboundCommands.isEmpty() ? 50L : 500L));
             long sliceDeadline = Math.min(deadline, BridgeClock.elapsedRealtime() + sliceMs);
             HciCodec.L2capPdu l2cap = null;
             try {
@@ -1151,6 +1165,8 @@ final class ModernIdsSessionRunner {
                         }
                     }
                     drainOutboundAppMessages(remoteCid);
+                    appServices.drainWatchConnectivityCommands(remoteCid);
+                    appServices.pollWatchConnectivity(remoteCid);
                     drainStaleFlowSeeds(remoteCid);
                     continue;
                 }
@@ -1216,7 +1232,9 @@ final class ModernIdsSessionRunner {
         maybeStartPairedClassDSetup(remoteCid);
         flushPendingIdsFrames(remoteCid);
         drainOutboundAppMessages(remoteCid);
+        appServices.drainWatchConnectivityCommands(remoteCid);
         appServices.pollAppConduitInstall(remoteCid);
+        appServices.pollWatchConnectivity(remoteCid);
         drainStaleFlowSeeds(remoteCid);
     }
 
@@ -1418,9 +1436,11 @@ final class ModernIdsSessionRunner {
         WatchLinkPowerPolicy.LeScheduler scheduler = session.leLinkScheduler;
         boolean forceActive = !operationalLink() || !session.priorityOutboundAppMessages.isEmpty()
                 || !session.outboundAppMessages.isEmpty()
+                || !session.wcOutboundCommands.isEmpty()
                 || activeIdsBridge.hasPendingApplicationFrames()
                 || activeIdsBridge.hasActiveInternetRelayFlows()
-                || (appConduitInstall != null && appConduitInstall.isActive());
+                || (appConduitInstall != null && appConduitInstall.isActive())
+                || (watchConnectivity != null && watchConnectivity.hasActiveFileStreaming());
         byte[] update = scheduler.poll(BridgeClock.elapsedRealtime(), session.connectionHandle, forceActive);
         if (update == null) return;
         try {
@@ -1604,6 +1624,26 @@ final class ModernIdsSessionRunner {
             watchStorageSession = new WatchStorageSession(pair, epoch);
         }
         return watchStorageSession;
+    }
+
+    WatchConnectivitySession ensureWatchConnectivitySession(UUID pair, UUID epoch) {
+        if (pair == null || epoch == null) {
+            throw new IllegalArgumentException("Missing WatchConnectivity session context");
+        }
+        if (watchConnectivity == null
+                || !pair.equals(watchConnectivity.pairId())
+                || !epoch.equals(watchConnectivity.epoch())) {
+            if (watchConnectivity != null) {
+                watchConnectivity.destroy();
+            }
+            watchConnectivity = new WatchConnectivitySession(pair, epoch, BridgePaths.files());
+            if (activeIdsBridge != null) {
+                activeIdsBridge.enableWatchConnectivity(
+                        watchConnectivity.resourceDir(),
+                        watchConnectivity.allowlist());
+            }
+        }
+        return watchConnectivity;
     }
     void publishClockFaceObservation(UUID epoch) { appServices.publishClockFaceObservation(epoch); }
     void beginClockFaceDelta(BridgeCommandCodec.Request request, int remoteCid) throws Exception { appServices.beginClockFaceDelta(request, remoteCid); }

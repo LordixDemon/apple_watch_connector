@@ -611,6 +611,11 @@ final class IdsModernDataChannelEngine {
         if ((flags & IdsSocketPairCodec.FLAG_WANTS_APP_ACK) == 0) {
             return;
         }
+        // WatchConnectivity manages its own single AppAck after application handling
+        // (only when FLAG_WANTS_APP_ACK is set on the received frame).
+        if (IdsApplicationRoute.isWatchConnectivityTopic(resolvedTopic)) {
+            return;
+        }
         // Inline topics teach the outgoing map, while topic-less incoming
         // messages use our incoming map. Their numeric IDs can differ. Never
         // reflect the received ID into an outgoing application receipt.
@@ -848,6 +853,85 @@ final class IdsModernDataChannelEngine {
         }
         if (message instanceof IdsSocketPairCodec.DataMessage resource
                 && resource.command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER) {
+            // Resolve topic FIRST so 0x03 Cancel, 0x02 Resume, lane class checks, and
+            // WatchConnectivity vs PairedSync routing all observe the authoritative topic.
+            String resolvedTopic;
+            if (resource.topic == null
+                    && resource.messageUuid != null
+                    && coord.activeWcResourceTopics.containsKey(resource.messageUuid)) {
+                resolvedTopic = coord.activeWcResourceTopics.get(resource.messageUuid);
+            } else {
+                IdsServiceMapState.IncomingRoute mapped = resolveIncomingRoute(state, message, output);
+                resolvedTopic = mapped.serviceName;
+            }
+
+            if (IdsApplicationRoute.isWatchConnectivityTopic(resolvedTopic)) {
+                if (!isValidWatchConnectivityLane(state, resolvedTopic)) {
+                    if (IdsModernSessionCoordinator.diagnosticLogger != null) {
+                        IdsModernSessionCoordinator.diagnosticLogger.accept(
+                                "WC RESOURCE RX REJECTED: cross-class lane mismatch; payload logged=false.");
+                    }
+                    return;
+                }
+                if (resource.payload.length == 2 && resource.payload[0] == IdsResourceTransferSender.TYPE_CANCEL) {
+                    int reason = resource.payload[1] & 0xff;
+                    coord.activeWcResourceTopics.remove(resource.messageUuid);
+                    if (coord.watchConnectivityResourceRoot != null) {
+                        IdsResourceTransferStore.cancel(resource.messageUuid, coord.watchConnectivityResourceRoot);
+                    }
+                    output.events.add(IdsModernSessionCoordinator.SessionEvent.resourceCancelled(
+                            connectionId, state.service, resolvedTopic, resource, reason));
+                    return;
+                }
+                if (resource.payload.length == 8 && resource.payload[0] == IdsResourceTransferSender.TYPE_RESUME) {
+                    long nextOffset = java.nio.ByteBuffer.wrap(resource.payload, 0, 8).getLong()
+                            & 0x00ff_ffff_ffff_ffffL;
+                    output.events.add(IdsModernSessionCoordinator.SessionEvent.resourceResumeRequested(
+                            connectionId, state.service, resolvedTopic, resource, nextOffset));
+                    return;
+                }
+                if (!coord.isWatchConnectivitySubServiceApproved(resolvedTopic)
+                        || coord.watchConnectivityResourceRoot == null) {
+                    // Fail closed: NEVER write unapproved WC 0x16 payloads to disk!
+                    coord.activeWcResourceTopics.remove(resource.messageUuid);
+                    acknowledgeCommonMessage(state, message, output, resolvedTopic);
+                    sendWatchConnectivityResourceCancel(state, resolvedTopic, resource.sequence, resource.messageUuid,
+                            IdsResourceTransferSender.CANCEL_REASON_WRITE_OR_CANCEL, output);
+                    output.events.add(IdsModernSessionCoordinator.SessionEvent.wcUnapprovedResource(
+                            connectionId, state.service, resolvedTopic, resource));
+                    return;
+                }
+                coord.rememberActiveWcResourceTopic(resource.messageUuid, resolvedTopic);
+                try (IdsResourceTransferStore.AppendResult stored = IdsResourceTransferStore.appendResource(
+                        resource, coord.watchConnectivityResourceRoot, WatchConnectivitySession.MAX_FILE_BYTES)) {
+                    if (stored == null) {
+                        return;
+                    }
+                    if (stored.savedName != null) {
+                        coord.activeWcResourceTopics.remove(resource.messageUuid);
+                        acknowledgeCommonMessage(state, message, output, resolvedTopic);
+                        byte[] metaBplist = stored.metadataBplist();
+                        try {
+                            output.events.add(IdsModernSessionCoordinator.SessionEvent.resourceReceived(
+                                    connectionId, state.service, resolvedTopic, resource,
+                                    stored.savedName, stored.fileName, stored.totalBytes, metaBplist));
+                        } finally {
+                            IdsModernSessionCoordinator.wipe(metaBplist);
+                        }
+                    }
+                } catch (java.io.IOException | RuntimeException unavailableResource) {
+                    coord.activeWcResourceTopics.remove(resource.messageUuid);
+                    IdsResourceTransferStore.cancel(resource.messageUuid, coord.watchConnectivityResourceRoot);
+                    if (IdsModernSessionCoordinator.diagnosticLogger != null) {
+                        IdsModernSessionCoordinator.diagnosticLogger.accept(
+                                "WC RESOURCE RX REJECTED: " + unavailableResource.getClass().getSimpleName()
+                                        + "; payload logged=false.");
+                    }
+                }
+                return;
+            }
+
+            // Non-WC 0x16 path (PairedSync / Bulletin).
             // 23S303 sends a resource control payload 03 <reason> when it
             // removes an outgoing sender. This is not a BE64 file offset.
             // Keep the incomplete file for diagnostics; cancellation neither
@@ -859,6 +943,18 @@ final class IdsModernDataChannelEngine {
                                 + " reason=" + (resource.payload[1] & 255)
                                 + "; partial preserved; resource not completed.");
                 return;
+            }
+            if (resource.payload.length == 8 && resource.payload[0] == IdsResourceTransferSender.TYPE_RESUME) {
+                long nextOffset = java.nio.ByteBuffer.wrap(resource.payload, 0, 8).getLong()
+                        & 0x00ff_ffff_ffff_ffffL;
+                output.events.add(IdsModernSessionCoordinator.SessionEvent.resourceResumeRequested(
+                        connectionId, state.service, resolvedTopic, resource, nextOffset));
+                return;
+            }
+            if (resource.payload.length != 4008
+                    && !(resource.payload.length > 3 && resource.payload[0] == 1
+                    && resource.payload[1] == 0x1f && (resource.payload[2] & 255) == 0x8b)) {
+                captureNonWcResourceWireSample(resource);
             }
             PairedSyncResourceStore.Result stored;
             try {
@@ -877,9 +973,8 @@ final class IdsModernDataChannelEngine {
             // after finalizedMessageDictionaryIfDone returns the whole file.
             // An IDS ACK retires the sender's message, not a byte chunk. TCP
             // and ERTM still acknowledge transport receipt independently.
-            IdsServiceMapState.IncomingRoute mapped = resolveIncomingRoute(state, message, output);
             if (stored.savedName != null) {
-                acknowledgeCommonMessage(state, message, output, mapped.serviceName);
+                acknowledgeCommonMessage(state, message, output, resolvedTopic);
             }
             java.util.function.Consumer<String> logger = IdsModernSessionCoordinator.diagnosticLogger;
             if (logger != null) {
@@ -932,9 +1027,34 @@ final class IdsModernDataChannelEngine {
                 && receipt.peerResponseIdentifier != null
                 ? coord.bulletinAppAckTopics.remove(receipt.peerResponseIdentifier)
                 : null;
-        IdsServiceMapState.IncomingRoute mapped = recoveredBulletinTopic != null
-                ? new IdsServiceMapState.IncomingRoute(recoveredBulletinTopic, null)
-                : resolveIncomingRoute(state, message, output);
+        String recoveredWcResourceTopic = null;
+        if (recoveredBulletinTopic == null
+                && message instanceof IdsSocketPairCodec.AppAckMessage receipt
+                && receipt.peerResponseIdentifier != null) {
+            String candidate = coord.activeWcResourceTopics.get(receipt.peerResponseIdentifier);
+            if (candidate != null && isValidWatchConnectivityLane(state, candidate)) {
+                coord.activeWcResourceTopics.remove(receipt.peerResponseIdentifier);
+                if (receipt.topic == null) {
+                    recoveredWcResourceTopic = candidate;
+                }
+            }
+        }
+        IdsServiceMapState.IncomingRoute mapped;
+        if (recoveredBulletinTopic != null) {
+            mapped = new IdsServiceMapState.IncomingRoute(recoveredBulletinTopic, null);
+        } else if (recoveredWcResourceTopic != null) {
+            mapped = new IdsServiceMapState.IncomingRoute(recoveredWcResourceTopic, null);
+        } else {
+            mapped = resolveIncomingRoute(state, message, output);
+        }
+        if (IdsApplicationRoute.isWatchConnectivityTopic(mapped.serviceName)
+                && !isValidWatchConnectivityLane(state, mapped.serviceName)) {
+            if (IdsModernSessionCoordinator.diagnosticLogger != null) {
+                IdsModernSessionCoordinator.diagnosticLogger.accept(
+                        "WC RX REJECTED: cross-class lane mismatch; payload logged=false.");
+            }
+            return;
+        }
         acknowledgeCommonMessage(state, message, output, mapped.serviceName);
         try {
             validateApplicationTopicRoute(
@@ -1067,6 +1187,13 @@ final class IdsModernDataChannelEngine {
     void validateApplicationTopicRoute(
             IdsModernSessionCoordinator.DataState state,
             String topic) {
+        if (IdsApplicationRoute.isWatchConnectivityTopic(topic)) {
+            if (!isValidWatchConnectivityLane(state, topic)) {
+                throw new IllegalArgumentException(
+                        "WatchConnectivity topic arrived on wrong IDS protection-class lane");
+            }
+            return;
+        }
         IdsApplicationRoute route;
         try {
             route = IdsApplicationRoute.forTopic(topic);
@@ -1087,6 +1214,90 @@ final class IdsModernDataChannelEngine {
         if (!matchD && !matchC) {
             throw new IllegalArgumentException(
                     "Application topic arrived on the wrong IDS lane: " + state.service + " vs " + topic);
+        }
+    }
+
+    static boolean isValidWatchConnectivityLane(
+            IdsModernSessionCoordinator.DataState state,
+            String topic) {
+        if (state == null || topic == null) {
+            return false;
+        }
+        if (IdsApplicationRoute.WATCH_CONNECTIVITY_CLASSD_SERVICE.equals(topic)) {
+            return IdsModernSessionCoordinator.isRelayLaneD(state.service);
+        }
+        if (IdsApplicationRoute.WATCH_CONNECTIVITY_SERVICE.equals(topic)
+                || IdsApplicationRoute.isValidWatchConnectivitySubService(topic)) {
+            return IdsModernSessionCoordinator.isRelayLaneC(state.service);
+        }
+        return true;
+    }
+
+    private void sendWatchConnectivityResourceCancel(
+            IdsModernSessionCoordinator.DataState state,
+            String topic,
+            long sequence,
+            String messageUuid,
+            int reason,
+            IdsModernSessionCoordinator.OutputBuilder output) {
+        if (messageUuid == null) {
+            return;
+        }
+        IdsServiceMapState.OutgoingRoute mapped = coord.control.serviceMap().routeOutgoing(topic);
+        byte[] payload = IdsResourceTransferSender.buildCancelPayload(reason);
+        byte[] frame = null;
+        IdsSocketPairCodec.DataMessage cancel = null;
+        try {
+            cancel = new IdsSocketPairCodec.DataMessage(
+                    IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER,
+                    sequence,
+                    mapped.streamId,
+                    mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0,
+                    null,
+                    messageUuid,
+                    mapped.wireTopic(),
+                    payload,
+                    null);
+            frame = IdsSocketPairCodec.encodeData(cancel);
+            sendSocketPairFrame(state, frame, null, output);
+        } catch (RuntimeException ignored) {
+            // Best-effort cancel for unapproved resource transfer.
+        } finally {
+            IdsModernSessionCoordinator.wipe(payload);
+            IdsModernSessionCoordinator.wipe(frame);
+            if (cancel != null) {
+                cancel.destroy();
+            }
+        }
+    }
+
+    /** First unusual non-WC resource frame only, private diagnostic evidence. */
+    private static void captureNonWcResourceWireSample(IdsSocketPairCodec.DataMessage resource) {
+        String uuid = resource.messageUuid;
+        if (uuid == null || !uuid.matches("[A-Fa-f0-9\\-]{36}")) {
+            return;
+        }
+        byte[] frame = null;
+        try {
+            frame = IdsSocketPairCodec.encodeData(resource);
+            if (frame.length > 1024 * 1024) {
+                return;
+            }
+            java.nio.file.Path dir = PairedSyncResourceStore.directory.toPath().resolve("wire-samples");
+            java.nio.file.Files.createDirectories(PairedSyncResourceStore.directory.toPath());
+            if (!java.nio.file.Files.exists(dir)) {
+                DurableFileIo.createPrivateDirectory(dir);
+            }
+            java.nio.file.Path file = dir.resolve(uuid + "-first-unusual.frame");
+            if (java.nio.file.Files.exists(file)) {
+                return;
+            }
+            DurableFileIo.createPrivateFile(file);
+            java.nio.file.Files.write(file, frame);
+        } catch (java.io.IOException | RuntimeException ignored) {
+            // Diagnostic capture must not change delivery or acknowledgements.
+        } finally {
+            IdsModernSessionCoordinator.wipe(frame);
         }
     }
 

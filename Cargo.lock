@@ -1501,12 +1501,15 @@ dependencies = [
 name = "watch-transport-linux"
 version = "0.1.1"
 dependencies = [
+ "getrandom 0.2.17",
  "libc",
  "rusb",
  "serde_json",
  "sha2",
+ "subtle",
  "watch-core",
  "windows",
+ "zeroize",
 ]
 
 [[package]]

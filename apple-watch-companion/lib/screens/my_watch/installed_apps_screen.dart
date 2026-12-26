@@ -17,6 +17,7 @@ import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'notifications_screen.dart';
 import 'provisioning_profiles_screen.dart';
 import 'watch_app_installer_screen.dart';
+import 'watch_connectivity_screen.dart';
 
 typedef _WatchAppsSlice = ({
   WatchAppCatalog? catalog,
@@ -545,6 +546,31 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
                   onTap: () => Navigator.of(context).push(
                     CupertinoPageRoute<void>(
                       builder: (_) => ProvisioningProfilesScreen(
+                        previousPageTitle: s.installedAppsTitle,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          if (connection.features.watchConnectivity && normalizedQuery.isEmpty)
+            IosListSection(
+              header: s.watchConnectivitySectionHeader,
+              children: [
+                IosListTile(
+                  key: const ValueKey('installed_apps_open_watch_connectivity'),
+                  icon: CupertinoIcons.antenna_radiowaves_left_right,
+                  iconBackgroundColor: IosColors.systemTeal,
+                  title: s.watchConnectivityTitle,
+                  trailingText:
+                      connection.watchConnectivity.pendingApprovalCount > 0
+                      ? '${connection.watchConnectivity.pendingApprovalCount}'
+                      : (connection.watchConnectivity.bindingCount > 0
+                            ? '${connection.watchConnectivity.bindingCount}'
+                            : null),
+                  onTap: () => Navigator.of(context).push(
+                    CupertinoPageRoute<void>(
+                      builder: (_) => WatchConnectivityScreen(
                         previousPageTitle: s.installedAppsTitle,
                       ),
                     ),

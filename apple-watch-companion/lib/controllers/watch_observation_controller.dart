@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../models/watch_app_catalog.dart';
 import '../models/watch_app_install.dart';
 import '../models/watch_app_preferences.dart';
+import '../models/watch_connectivity.dart';
 import '../models/watch_device.dart';
 import '../models/watch_features.dart';
 import '../models/watch_storage.dart';
@@ -53,6 +54,8 @@ class WatchObservationController extends ChangeNotifier {
       const WatchAppPreferencesMetadata();
   WatchAppInstallMetadata _watchAppInstall = const WatchAppInstallMetadata();
   WatchProfilesMetadata _watchProfiles = const WatchProfilesMetadata();
+  WatchConnectivityMetadata _watchConnectivity =
+      const WatchConnectivityMetadata();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
   WatchObservationController({required WatchBridgeService bridge})
@@ -81,6 +84,7 @@ class WatchObservationController extends ChangeNotifier {
     _watchAppPrefs = bridge.watchAppPrefs;
     _watchAppInstall = bridge.watchAppInstall;
     _watchProfiles = bridge.watchProfiles;
+    _watchConnectivity = bridge.watchConnectivity;
     _initBridgeListeners();
   }
   WatchDevice get device => _device;
@@ -110,6 +114,7 @@ class WatchObservationController extends ChangeNotifier {
   WatchAppPreferencesMetadata get watchAppPrefs => _watchAppPrefs;
   WatchAppInstallMetadata get watchAppInstall => _watchAppInstall;
   WatchProfilesMetadata get watchProfiles => _watchProfiles;
+  WatchConnectivityMetadata get watchConnectivity => _watchConnectivity;
   void _changed() {
     if (!_disposed) notifyListeners();
   }
@@ -143,6 +148,7 @@ class WatchObservationController extends ChangeNotifier {
     _watchAppPrefs = const WatchAppPreferencesMetadata();
     _watchAppInstall = const WatchAppInstallMetadata();
     _watchProfiles = const WatchProfilesMetadata();
+    _watchConnectivity = const WatchConnectivityMetadata();
     _changed();
   }
 
@@ -178,7 +184,8 @@ class WatchObservationController extends ChangeNotifier {
             _watchStorage != state.watchStorage ||
             _watchAppPrefs != state.watchAppPrefs ||
             _watchAppInstall != state.watchAppInstall ||
-            _watchProfiles != state.watchProfiles;
+            _watchProfiles != state.watchProfiles ||
+            _watchConnectivity != state.watchConnectivity;
         _faceCollection = state.faces;
         if (!changed) return;
         if (clearLegacyHealth) {
@@ -208,6 +215,7 @@ class WatchObservationController extends ChangeNotifier {
         _watchAppPrefs = state.watchAppPrefs;
         _watchAppInstall = state.watchAppInstall;
         _watchProfiles = state.watchProfiles;
+        _watchConnectivity = state.watchConnectivity;
         _changed();
       }),
     );

@@ -17,7 +17,7 @@ fn ota_commands_require_owned_epoch_even_when_legacy_ready_flag_is_true() {
 fn with_child(command: &mut Command) -> LinuxBackend {
     let mut backend = LinuxBackend::new();
     let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
-    backend.input = child.stdin.take();
+    backend.set_input(child.stdin.take());
     backend.child = Some(child);
     let mut state = backend.state.lock().unwrap();
     state.phase = "OPERATIONAL".into();
@@ -102,7 +102,7 @@ fn bulletin_and_health_commands_require_ready_watch_and_valid_base64() {
     let status = backend.child.as_mut().unwrap().wait().expect("child exits");
     assert!(status.success());
     backend.child = None;
-    backend.input = None;
+    backend.clear_input();
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn expired_stop_reaps_unresponsive_worker() {
     backend.begin_stop();
     backend.stop_deadline = Some(Instant::now());
     backend.reap();
-    assert!(backend.child.is_none() && backend.input.is_none());
+    assert!(backend.child.is_none() && !backend.has_input());
     assert_eq!(backend.state.lock().unwrap().phase, "IDLE");
 }
 
@@ -180,7 +180,7 @@ fn desktop_commands_and_activation_response_encode_valid_stdin_lines() {
     );
     assert!(backend.state.lock().unwrap().activation_challenge.is_none());
 
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(&mut backend.child.take().unwrap(), Duration::from_secs(2));
     let recorded = std::fs::read_to_string(&out_file).unwrap();
     let _ = std::fs::remove_file(&out_file);
@@ -444,7 +444,7 @@ fn phase4_health_commands_gate_readiness_and_emit_wire_commands() {
     let status = backend.child.as_mut().unwrap().wait().expect("child exits");
     assert!(status.success());
     backend.child = None;
-    backend.input = None;
+    backend.clear_input();
 
     // Offline snapshot must override stale live-HR & workout telemetry cleanly while retaining cached metrics/dashboard.
     let dir = std::env::temp_dir().join(format!(
@@ -699,7 +699,7 @@ fn send_section_info_and_bulletin_settings_validate_and_dispatch_stdin() {
         );
     }
 
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(
         &mut backend.child.take().unwrap(),
         Duration::from_secs(2),
@@ -838,7 +838,7 @@ fn desktop_watch_notification_settings_test_notification_and_diagnostics_roundtr
     assert_eq!(ops[0]["requestId"], req_id);
     assert_eq!(ops[0]["status"], "APP_ACK_RECEIVED");
 
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(
         &mut backend.child.take().unwrap(),
         Duration::from_secs(2),
@@ -991,7 +991,7 @@ fn typed_set_watch_setting_handles_online_queued_offline_stored_validation_and_u
     let journal = snap["journal"].as_str().unwrap_or("");
     assert!(!journal.contains("UICTContentSizeCategoryAccessibilityXL"));
 
-    online.input = None;
+    online.clear_input();
     let _ = crate::worker::finish_child(
         &mut online.child.take().unwrap(),
         Duration::from_secs(2),
@@ -1453,7 +1453,7 @@ fn reboot_and_sysdiagnose_commands_gate_readiness_emit_wire_format_and_stay_ffi_
     let collect_id = collect["requestId"].as_str().unwrap().to_owned();
     assert!(token(&collect_id) && collect_id == collect_id.to_ascii_lowercase());
 
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(
         &mut backend.child.take().unwrap(),
         Duration::from_secs(2),
@@ -1631,7 +1631,7 @@ fn face_commands_validate_session_archive_and_collection_and_clear_face_list_lif
     assert_eq!(add["faceId"], add_id);
 
     // Close stdin and wait for `cat` to flush all recorded commands deterministically.
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(&mut backend.child.take().unwrap(), Duration::from_secs(2));
     let recorded = std::fs::read_to_string(&out_file).unwrap();
     let _ = std::fs::remove_file(&out_file);
@@ -1914,7 +1914,7 @@ fn watch_apps_commands_offline_cache_fail_closed_gating_and_unpair_cleanup() {
     assert_eq!(install["status"], "QUEUED");
     let install_id = install["requestId"].as_str().unwrap().to_owned();
 
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(
         &mut backend.child.take().unwrap(),
         Duration::from_secs(2),
@@ -2125,7 +2125,7 @@ fn watch_storage_commands_offline_cache_fail_closed_gating_and_unpair_cleanup() 
     assert_eq!(purge["status"], "QUEUED");
     let purge_id = purge["requestId"].as_str().unwrap().to_owned();
 
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(
         &mut backend.child.take().unwrap(),
         Duration::from_secs(2),
@@ -2367,7 +2367,7 @@ fn watch_app_prefs_commands_offline_cache_fail_closed_gating_and_unpair_mirror_c
     assert_eq!(upd["status"], "QUEUED");
     let req_id = upd["requestId"].as_str().unwrap().to_owned();
 
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(
         &mut backend.child.take().unwrap(),
         Duration::from_secs(2),
@@ -2926,7 +2926,7 @@ fn watch_app_installer_and_profiles_commands_staging_and_cleanup() {
     let rem_prof_req_id = rem_prof["requestId"].as_str().unwrap().to_owned();
 
     // Close child pipe and verify every emitted stdin command line.
-    backend.input = None;
+    backend.clear_input();
     let _ = crate::worker::finish_child(
         &mut backend.child.take().unwrap(),
         Duration::from_secs(2),
@@ -3149,5 +3149,397 @@ fn watch_app_staging_hardening_symlink_purge_epoch_eviction_and_drop() {
     assert!(!staged_ipa_path.exists(), "Drop must delete staged .ipa");
     assert!(!staged_prof_path.exists(), "Drop must delete staged .mobileprovision");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn watch_connectivity_offline_online_lifecycle_preserves_bindings_on_reap_and_drop_and_purges_on_unpair() {
+    let dir = std::env::temp_dir().join(format!(
+        "watch-backend-wc-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("run/wc.sock");
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+
+    // 1. Offline pair allows getWatchConnectivityState, approve, rotate, revoke, rejects com.apple.*
+    let (binding_id, token1) = {
+        let mut backend = LinuxBackend::new_for_test(dir.clone(), Some(sock.clone()));
+        {
+            let mut st = backend.state.lock().unwrap();
+            st.pair_id = Some(pair.into());
+        }
+        assert!(sock.exists());
+
+        // Rejects com.apple.*
+        let bad = backend.command(json!({
+            "method": "approveWatchConnectivityPlugin",
+            "pairId": pair,
+            "pluginName": "Spoof",
+            "watchAppBundleId": "com.apple.NanoClock",
+        }));
+        assert_eq!(bad["status"], "REJECTED");
+
+        // Approve offline
+        let approved = backend.command(json!({
+            "method": "approveWatchConnectivityPlugin",
+            "pairId": pair,
+            "pluginName": "Demo Plugin",
+            "watchAppBundleId": "com.example.DemoWatch",
+        }));
+        assert_eq!(approved["status"], "APPROVED");
+        let bid = approved["bindingId"].as_str().unwrap().to_owned();
+        let tok = approved["clientToken"].as_str().unwrap().to_owned();
+        assert_eq!(tok.len(), 64);
+        assert_eq!(approved["endpoint"], sock.to_string_lossy().as_ref());
+
+        // Snapshot exposes offline-visible metadata & endpoint
+        let snap = backend.command(json!({"method": "snapshot"}));
+        assert_eq!(snap["watchConnectivityPair"], pair);
+        assert_eq!(snap["watchConnectivityBindingCount"], 1);
+        assert_eq!(snap["watchConnectivityPendingApprovalCount"], 0);
+        assert_eq!(snap["watchConnectivityEndpoint"], sock.to_string_lossy().as_ref());
+
+        // getWatchConnectivityState matches frozen schema (no plaintext token!)
+        let wc_state = backend.command(json!({"method": "getWatchConnectivityState"}));
+        assert_eq!(wc_state["status"], "OK");
+        assert_eq!(wc_state["watchConnectivityLive"], false);
+        assert_eq!(wc_state["watchConnectivity"]["version"], 1);
+        assert_eq!(wc_state["watchConnectivity"]["pair"], pair);
+        assert!(wc_state["watchConnectivity"].get("epoch").is_none());
+        assert_eq!(wc_state["watchConnectivity"]["bindings"].as_array().unwrap().len(), 1);
+        assert_eq!(wc_state["watchConnectivity"]["bindings"][0]["bindingId"], bid);
+        assert!(wc_state["watchConnectivity"]["bindings"][0].get("clientToken").is_none());
+
+        // Create ephemeral staging file to verify Drop cleans wc-staging/ but preserves wc/bindings.json
+        std::fs::create_dir_all(dir.join("wc-staging")).unwrap();
+        std::fs::write(dir.join("wc-staging/ephemeral.wc.json"), b"{}").unwrap();
+        (bid, tok)
+    };
+    // After Drop: wc.sock removed, wc-staging cleared, wc/bindings.json PRESERVED!
+    assert!(!sock.exists(), "Drop must remove wc.sock");
+    assert!(!dir.join("wc-staging/ephemeral.wc.json").exists(), "Drop must clear wc-staging");
+    assert!(dir.join("wc/bindings.json").is_file(), "Drop must preserve wc/bindings.json");
+
+    // 2. Reconnect: bindings still persisted; pending_initial_wc_allowlist_epoch pushes WC_SET_ALLOWLIST on snapshot();
+    //    reap() clears live WC state & wc-staging while preserving wc/bindings.json!
+    let hal_out = dir.join("hal-out.txt");
+    let mut backend = LinuxBackend::new_for_test(dir.clone(), Some(sock.clone()));
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", &format!("cat > \"{}\"", hal_out.display())])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    backend.set_input(child.stdin.take());
+    backend.child = Some(child);
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.pair_id = Some(pair.into());
+        st.verified = true;
+        st.activated = true;
+        st.ready = true;
+        st.phase = "OPERATIONAL".into();
+        st.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+        st.observe(&format!(
+            "DESKTOP_WC_V1:{}",
+            json!({
+                "version": 1,
+                "pair": pair,
+                "epoch": epoch,
+                "revision": 2,
+                "observedAt": 1_766_720_000_000i64,
+                "daemonReady": true,
+                "firstUnlocked": true,
+                "reachableApps": ["com.example.DemoWatch"],
+                "discoveredApps": ["com.other.WatchApp"],
+                "activeTransfers": []
+            })
+        ));
+    }
+    let live_snap = backend.command(json!({"method": "snapshot"}));
+    assert_eq!(live_snap["watchConnectivityEpoch"], epoch);
+    assert_eq!(live_snap["watchConnectivityRevision"], 2);
+    assert_eq!(live_snap["watchConnectivityDaemonReady"], true);
+    assert_eq!(live_snap["watchConnectivityReachableCount"], 1);
+    assert_eq!(live_snap["watchConnectivityBindingCount"], 1);
+
+    let live_wc = backend.command(json!({"method": "getWatchConnectivityState"}));
+    assert_eq!(live_wc["watchConnectivityLive"], true);
+    assert_eq!(live_wc["watchConnectivity"]["epoch"], epoch);
+    assert_eq!(live_wc["watchConnectivity"]["daemonReady"], true);
+    assert_eq!(live_wc["watchConnectivity"]["reachableApps"][0], "com.example.DemoWatch");
+
+    // Rotate token works and returns a distinct 64-hex token.
+    let rotated = backend.command(json!({
+        "method": "rotateWatchConnectivityToken",
+        "pairId": pair,
+        "bindingId": binding_id,
+    }));
+    assert_eq!(rotated["status"], "ROTATED");
+    assert_ne!(rotated["clientToken"].as_str().unwrap(), token1);
+
+    // Trigger reap() after child exits: live state & wc-staging cleared, wc/bindings.json preserved!
+    std::fs::create_dir_all(dir.join("wc-staging")).unwrap();
+    std::fs::write(dir.join("wc-staging/transient.wc.json"), b"{}").unwrap();
+    backend.clear_input();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while backend.child.is_some() && Instant::now() < deadline {
+        backend.reap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(backend.child.is_none());
+    assert!(backend.state.lock().unwrap().watch_connectivity.is_none());
+    assert!(!dir.join("wc-staging/transient.wc.json").exists(), "reap must clear wc-staging");
+    assert!(dir.join("wc/bindings.json").is_file(), "reap must preserve wc/bindings.json");
+    let recorded_hal = std::fs::read_to_string(&hal_out).unwrap();
+    assert!(
+        recorded_hal.contains("WC_SET_ALLOWLIST:com.example.DemoWatch"),
+        "expected WC_SET_ALLOWLIST flush on snapshot, got: {recorded_hal}"
+    );
+
+    // 3. unpairWatch revokes bindings and deletes wc/, wc-staging/, wc-resources/.
+    std::fs::create_dir_all(dir.join("wc-resources/pair")).unwrap();
+    std::fs::write(dir.join("wc-resources/pair/file.bin"), b"payload").unwrap();
+    assert_eq!(
+        backend.command(json!({"method": "unpairWatch", "pairId": pair}))["status"],
+        "APPLIED"
+    );
+    assert!(!dir.join("wc/bindings.json").exists(), "unpair must delete wc/bindings.json");
+    assert!(!dir.join("wc-resources/pair/file.bin").exists(), "unpair must delete wc-resources");
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_connectivity_reply_validation_cross_pair_isolation_and_staged_file_verification() {
+    use std::io::{BufRead, BufReader, Cursor, Write};
+    use std::os::unix::net::UnixStream;
+
+    let dir = std::env::temp_dir().join(format!(
+        "wc-sec-{}-{:x}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("run/wc.sock");
+    let hal_out = dir.join("hal-out.txt");
+    let pair_a = "11111111-1111-4111-8111-111111111111";
+    let pair_b = "99999999-9999-4999-8999-999999999999";
+    let epoch_a = "22222222-2222-4222-8222-222222222222";
+
+    let mut backend = LinuxBackend::new_for_test(dir.clone(), Some(sock.clone()));
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", &format!("cat > \"{}\"", hal_out.display())])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    backend.set_input(child.stdin.take());
+    backend.child = Some(child);
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.pair_id = Some(pair_a.into());
+        st.verified = true;
+        st.activated = true;
+        st.ready = true;
+        st.phase = "OPERATIONAL".into();
+        st.transport_epoch = Some(epoch_a.into());
+    }
+    backend.wc.set_active_pair(Some(pair_a));
+
+    let approved = backend.command(json!({
+        "method": "approveWatchConnectivityPlugin",
+        "pairId": pair_a,
+        "pluginName": "Sec Plugin",
+        "watchAppBundleId": "com.example.SecWatch",
+    }));
+    assert_eq!(approved["status"], "APPROVED");
+    let tok_a = approved["clientToken"].as_str().unwrap().to_owned();
+
+    // Connect and authenticate Pair A client; verify auth ack exposes canonical resourcesDir.
+    let mut client_a = UnixStream::connect(&sock).unwrap();
+    client_a.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    writeln!(client_a, r#"{{"op":"auth","token":"{tok_a}"}}"#).unwrap();
+    let mut reader_a = BufReader::new(client_a.try_clone().unwrap());
+    let mut line = String::new();
+    reader_a.read_line(&mut line).unwrap();
+    let ack: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ack["ok"], true);
+    let expected_res_dir = std::fs::canonicalize(&dir)
+        .unwrap()
+        .join("wc-resources")
+        .join(pair_a);
+    assert_eq!(
+        ack["resourcesDir"].as_str(),
+        Some(expected_res_dir.to_string_lossy().as_ref())
+    );
+
+    // 1. replyMessage accepts non-UUID safe requestId (1..=128 chars) + valid errorCode (0 | 7001..=7019)
+    //    and strictly rejects invalid/non-integer errorCodes (NEVER silently turning into 0!).
+    let non_uuid_req = "watch-transfer-req/77:alpha";
+    writeln!(
+        client_a,
+        "{}",
+        json!({
+            "op": "replyMessage",
+            "requestId": non_uuid_req,
+            "errorCode": 7011
+        })
+    )
+    .unwrap();
+    line.clear();
+    reader_a.read_line(&mut line).unwrap();
+    let ok_reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ok_reply["ok"], true);
+    let staged_token = ok_reply["token"].as_str().unwrap();
+    let staged_json: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("wc-staging").join(format!("{staged_token}.wc.json")))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(staged_json["requestId"], non_uuid_req);
+    assert_eq!(staged_json["errorCode"], 7011);
+
+    for bad_err in [json!(-1), json!(1), json!(7000), json!(7020), json!("7011"), json!(7011.5)] {
+        writeln!(
+            client_a,
+            "{}",
+            json!({
+                "op": "replyMessage",
+                "requestId": non_uuid_req,
+                "errorCode": bad_err
+            })
+        )
+        .unwrap();
+        line.clear();
+        reader_a.read_line(&mut line).unwrap();
+        let bad_resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(bad_resp["ok"], false, "expected reject for errorCode={bad_err}");
+        assert_eq!(bad_resp["error"], "INVALID_ERROR_CODE");
+    }
+
+    // 2. Inbound stagedFilePath verification:
+    //    (a) Valid regular file delivers stagedAbsolutePath;
+    //    (b) Missing file or symlinked file is dropped fail-closed!
+    let pair_a_res_dir = dir.join("wc-resources").join(pair_a).join("incoming");
+    std::fs::create_dir_all(&pair_a_res_dir).unwrap();
+    let good_file = pair_a_res_dir.join("note.txt");
+    std::fs::write(&good_file, b"hello from watch").unwrap();
+    let outside_secret = dir.join("outside-secret.txt");
+    std::fs::write(&outside_secret, b"TOP_SECRET").unwrap();
+    let symlink_file = pair_a_res_dir.join("escape.txt");
+    std::os::unix::fs::symlink(&outside_secret, &symlink_file).unwrap();
+
+    backend.wc.dispatch_event(&json!({
+        "version": 1,
+        "pair": pair_a,
+        "epoch": epoch_a,
+        "eventId": "33333333-3333-4333-8333-333333333333",
+        "communicationId": "com.example.SecWatch",
+        "channel": "file",
+        "stagedFilePath": "incoming/note.txt",
+        "fileName": "note.txt",
+        "observedAt": 1_766_720_000_000i64
+    }));
+    line.clear();
+    reader_a.read_line(&mut line).unwrap();
+    let file_ev: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(file_ev["stagedFilePath"], "incoming/note.txt");
+    assert_eq!(
+        file_ev["stagedAbsolutePath"].as_str(),
+        Some(std::fs::canonicalize(&good_file).unwrap().to_string_lossy().as_ref())
+    );
+
+    // Missing file and symlinked file MUST be dropped fail-closed before our next ping reply.
+    backend.wc.dispatch_event(&json!({
+        "version": 1,
+        "pair": pair_a,
+        "epoch": epoch_a,
+        "eventId": "44444444-4444-4444-8444-444444444444",
+        "communicationId": "com.example.SecWatch",
+        "channel": "file",
+        "stagedFilePath": "incoming/missing.txt",
+        "fileName": "missing.txt",
+        "observedAt": 1_766_720_000_001i64
+    }));
+    backend.wc.dispatch_event(&json!({
+        "version": 1,
+        "pair": pair_a,
+        "epoch": epoch_a,
+        "eventId": "55555555-5555-4555-8555-555555555555",
+        "communicationId": "com.example.SecWatch",
+        "channel": "file",
+        "stagedFilePath": "incoming/escape.txt",
+        "fileName": "escape.txt",
+        "observedAt": 1_766_720_000_002i64
+    }));
+    writeln!(client_a, r#"{{"op":"ping"}}"#).unwrap();
+    line.clear();
+    reader_a.read_line(&mut line).unwrap();
+    let pong: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(pong["op"], "ping", "missing/symlinked file events must be dropped");
+
+    // 3. Cross-pair isolation & stale old-pair cleanup across fresh replacement pairing:
+    //    (a) reset_state_for_start(false) disconnects Pair A client immediately so it cannot send to Pair B;
+    //    (b) subsequent LINUX_PAIR_ID_V1:<pairB> purges Pair A bindings & wc-resources/<pairA> even though
+    //        state.pair_id was cleared to None by reset_state_for_start(false)!
+    assert!(dir.join("wc/bindings.json").is_file());
+    assert!(good_file.is_file());
+
+    let new_epoch = backend.reset_state_for_start(false);
+    assert!(backend.state.lock().unwrap().pair_id.is_none());
+
+    // Pair A client MUST be disconnected immediately (EOF) and cannot re-authenticate.
+    line.clear();
+    let eof_after_reset = reader_a.read_line(&mut line).unwrap_or(0);
+    assert_eq!(eof_after_reset, 0, "Pair A client must disconnect on reset_state_for_start(false)");
+
+    {
+        let mut stale_retry = UnixStream::connect(&sock).unwrap();
+        stale_retry.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        writeln!(stale_retry, r#"{{"op":"auth","token":"{tok_a}"}}"#).unwrap();
+        let mut r = BufReader::new(&stale_retry);
+        let mut resp_line = String::new();
+        r.read_line(&mut resp_line).unwrap();
+        let resp: Value = serde_json::from_str(&resp_line).unwrap();
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"], "UNAUTHORIZED");
+    }
+
+    // Now simulate HAL emitting LINUX_PAIR_ID_V1:<pairB> after fresh start.
+    crate::worker::read_events(
+        Cursor::new(format!("LINUX_PAIR_ID_V1:{pair_b}\n").into_bytes()),
+        Arc::clone(&backend.state),
+        new_epoch,
+        dir.clone(),
+        Some(Arc::clone(&backend.wc)),
+    );
+    assert!(
+        !dir.join("wc/bindings.json").exists(),
+        "LINUX_PAIR_ID_V1:<pairB> after reset_state_for_start(false) must purge old Pair A bindings"
+    );
+    assert!(
+        !dir.join("wc-resources").join(pair_a).exists(),
+        "LINUX_PAIR_ID_V1:<pairB> after reset_state_for_start(false) must purge old Pair A wc-resources"
+    );
+    // Outside symlink target MUST remain untouched!
+    assert_eq!(std::fs::read(&outside_secret).unwrap(), b"TOP_SECRET");
+
+    backend.clear_input();
+    if let Some(mut c) = backend.child.take() {
+        let _ = crate::worker::finish_child(&mut c, Duration::from_secs(2));
+    }
+    drop(backend);
     let _ = std::fs::remove_dir_all(&dir);
 }

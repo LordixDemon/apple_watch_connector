@@ -4,6 +4,7 @@ import 'pairing_strategy.dart';
 import 'watch_app_catalog.dart';
 import 'watch_app_install.dart';
 import 'watch_app_preferences.dart';
+import 'watch_connectivity.dart';
 import 'watch_features.dart';
 import 'watch_model_catalog.dart';
 import 'watch_storage.dart';
@@ -127,6 +128,7 @@ final class WatchConnectionState {
   final WatchAppPreferencesMetadata watchAppPrefs;
   final WatchAppInstallMetadata watchAppInstall;
   final WatchProfilesMetadata watchProfiles;
+  final WatchConnectivityMetadata watchConnectivity;
   final bool bridgeAvailable,
       identityKnown,
       hasPair,
@@ -171,6 +173,7 @@ final class WatchConnectionState {
     this.watchAppPrefs = const WatchAppPreferencesMetadata(),
     this.watchAppInstall = const WatchAppInstallMetadata(),
     this.watchProfiles = const WatchProfilesMetadata(),
+    this.watchConnectivity = const WatchConnectivityMetadata(),
     this.bridgeAvailable = false,
     this.identityKnown = false,
     this.hasPair = false,
@@ -248,6 +251,7 @@ final class WatchConnectionState {
     watchAppPrefs: WatchAppPreferencesMetadata.fromBridge(data),
     watchAppInstall: WatchAppInstallMetadata.fromBridge(data),
     watchProfiles: WatchProfilesMetadata.fromBridge(data),
+    watchConnectivity: WatchConnectivityMetadata.fromBridge(data),
     bridgeAvailable: data['bridgeAvailable'] == true,
     identityKnown: data['identityKnown'] == true,
     hasPair: data['hasPair'] == true,
@@ -410,6 +414,7 @@ final class WatchConnectionState {
           watchAppPrefs == other.watchAppPrefs &&
           watchAppInstall == other.watchAppInstall &&
           watchProfiles == other.watchProfiles &&
+          watchConnectivity == other.watchConnectivity &&
           bridgeAvailable == other.bridgeAvailable &&
           identityKnown == other.identityKnown &&
           hasPair == other.hasPair &&

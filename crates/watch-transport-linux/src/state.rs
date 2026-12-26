@@ -1,4 +1,7 @@
 //! Observed Linux session facts; no child process or controller ownership.
+use crate::watch_connectivity::{
+    is_safe_wc_request_id, is_valid_wc_bundle_id, is_valid_wc_error_code, sanitize_file_name,
+};
 use crate::watch_settings::{
     LEGACY_NOTIFICATION_SETTINGS, MAX_EPOCH_MS, StoredWatchSetting, WATCH_SETTINGS_JSON_MAX_BYTES,
     WatchSettingOrigin, WatchSettingSpec, WatchSettingValue, find_spec,
@@ -49,6 +52,20 @@ const WATCH_APP_PREFS_MAX_RETURN_TIMEOUT: i64 = 86_400;
 pub(crate) const WATCH_APP_INSTALL_MAX_JSON_BYTES: usize = 16 * 1024;
 pub(crate) const WATCH_PROFILES_MAX_JSON_BYTES: usize = 128 * 1024;
 pub(crate) const WATCH_PROFILES_MAX_ITEMS: usize = 256;
+pub(crate) const WATCH_CONNECTIVITY_MAX_STATE_JSON_BYTES: usize = 32 * 1024;
+pub(crate) const WATCH_CONNECTIVITY_MAX_EVENT_JSON_BYTES: usize = 128 * 1024;
+pub(crate) const WATCH_CONNECTIVITY_MAX_APPS: usize = 64;
+pub(crate) const WATCH_CONNECTIVITY_MAX_TRANSFERS: usize = 64;
+const WATCH_CONNECTIVITY_CHANNELS: [&str; 8] = [
+    "message",
+    "messageReply",
+    "applicationContext",
+    "userInfo",
+    "complicationUserInfo",
+    "file",
+    "reachability",
+    "transferFinished",
+];
 const WATCH_APP_INSTALL_STATES: [&str; 8] = [
     "OPENING_CHANNEL",
     "STAGE1_PLACEHOLDER",
@@ -141,6 +158,12 @@ pub(crate) struct ActivationChallenge {
     pub(crate) message: String,
     pub(crate) fields: Vec<String>,
 }
+#[derive(Default, Debug)]
+pub(crate) struct ObserveSideEffects {
+    pub(crate) wc_event: Option<Value>,
+    pub(crate) revoked_old_pair: Option<String>,
+    pub(crate) new_pair: Option<String>,
+}
 pub(crate) struct State {
     pub(crate) epoch: u64,
     pub(crate) phase: String,
@@ -197,6 +220,15 @@ pub(crate) struct State {
     pub(crate) watch_profiles_revision: Option<i64>,
     pub(crate) watch_profiles_observed_at: Option<i64>,
     pub(crate) watch_profiles_count: usize,
+    pub(crate) watch_connectivity: Option<Value>,
+    pub(crate) watch_connectivity_seq: u64,
+    pub(crate) watch_connectivity_pair: Option<String>,
+    pub(crate) watch_connectivity_epoch: Option<String>,
+    pub(crate) watch_connectivity_revision: Option<i64>,
+    pub(crate) watch_connectivity_observed_at: Option<i64>,
+    pub(crate) watch_connectivity_daemon_ready: bool,
+    pub(crate) watch_connectivity_first_unlocked: bool,
+    pub(crate) watch_connectivity_reachable_count: usize,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -216,6 +248,7 @@ pub(crate) struct State {
     pub(crate) activation_challenge: Option<ActivationChallenge>,
     pub(crate) pending_initial_about_epoch: Option<String>,
     pub(crate) pending_initial_apps_epoch: Option<String>,
+    pub(crate) pending_initial_wc_allowlist_epoch: Option<String>,
     pub(crate) le_link_summary: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) journal: VecDeque<String>,
@@ -278,6 +311,15 @@ impl Default for State {
             watch_profiles_revision: None,
             watch_profiles_observed_at: None,
             watch_profiles_count: 0,
+            watch_connectivity: None,
+            watch_connectivity_seq: 0,
+            watch_connectivity_pair: None,
+            watch_connectivity_epoch: None,
+            watch_connectivity_revision: None,
+            watch_connectivity_observed_at: None,
+            watch_connectivity_daemon_ready: false,
+            watch_connectivity_first_unlocked: false,
+            watch_connectivity_reachable_count: 0,
             update: None,
             about: None,
             serial_number: None,
@@ -297,6 +339,7 @@ impl Default for State {
             activation_challenge: None,
             pending_initial_about_epoch: None,
             pending_initial_apps_epoch: None,
+            pending_initial_wc_allowlist_epoch: None,
             le_link_summary: None,
             error: None,
             journal: VecDeque::new(),
@@ -711,6 +754,46 @@ impl State {
         self.watch_profiles_seq = self.watch_profiles_seq.wrapping_add(1);
     }
 
+    pub(crate) fn set_watch_connectivity(&mut self, value: Value) {
+        self.watch_connectivity_pair = value.get("pair").and_then(Value::as_str).map(str::to_owned);
+        self.watch_connectivity_epoch = value
+            .get("epoch")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.watch_connectivity_revision = value.get("revision").and_then(Value::as_i64);
+        self.watch_connectivity_observed_at = value.get("observedAt").and_then(Value::as_i64);
+        self.watch_connectivity_daemon_ready = value
+            .get("daemonReady")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.watch_connectivity_first_unlocked = value
+            .get("firstUnlocked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.watch_connectivity_reachable_count = value
+            .get("reachableApps")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        self.watch_connectivity = Some(value);
+        self.watch_connectivity_seq = self.watch_connectivity_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn clear_watch_connectivity(&mut self) {
+        self.watch_connectivity = None;
+        self.watch_connectivity_pair = None;
+        self.watch_connectivity_epoch = None;
+        self.watch_connectivity_revision = None;
+        self.watch_connectivity_observed_at = None;
+        self.watch_connectivity_daemon_ready = false;
+        self.watch_connectivity_first_unlocked = false;
+        self.watch_connectivity_reachable_count = 0;
+        self.watch_connectivity_seq = self.watch_connectivity_seq.wrapping_add(1);
+    }
+
+    pub(crate) fn bump_watch_connectivity_seq(&mut self) {
+        self.watch_connectivity_seq = self.watch_connectivity_seq.wrapping_add(1);
+    }
+
     pub(crate) fn clear_notification_state(&mut self) {
         self.notification_diagnostics.clear();
         self.last_lights_observed_ms = None;
@@ -798,9 +881,11 @@ impl State {
         self.clear_watch_app_prefs();
         self.clear_watch_app_install();
         self.clear_watch_profiles();
+        self.clear_watch_connectivity();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
+        self.pending_initial_wc_allowlist_epoch = None;
     }
 
     pub(crate) fn begin_stop(&mut self) {
@@ -817,9 +902,11 @@ impl State {
         self.clear_watch_app_prefs();
         self.clear_watch_app_install();
         self.clear_watch_profiles();
+        self.clear_watch_connectivity();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
+        self.pending_initial_wc_allowlist_epoch = None;
     }
 
     fn push_journal(&mut self, line: &str) {
@@ -856,7 +943,9 @@ impl State {
             self.clear_watch_app_prefs();
             self.clear_watch_app_install();
             self.clear_watch_profiles();
+            self.clear_watch_connectivity();
             self.pending_initial_apps_epoch = None;
+            self.pending_initial_wc_allowlist_epoch = None;
         }
         self.pair_id = Some(id.into());
         self.pairing_strategy = match value.get("pairingStrategy") {
@@ -880,7 +969,13 @@ impl State {
         self.verified = self.activated
             && (value["protocolVerified"] == true || value["ownerConfirmed"] == true);
     }
-    pub(crate) fn observe(&mut self, line: &str) {
+    pub(crate) fn observe(&mut self, line: &str) -> ObserveSideEffects {
+        let mut side_effects = ObserveSideEffects::default();
+        self.observe_into(line, &mut side_effects);
+        side_effects
+    }
+
+    fn observe_into(&mut self, line: &str, side_effects: &mut ObserveSideEffects) {
         // Defensive fence in addition to the worker's private IPC interception.
         if line.starts_with("BOND_SECRET_")
             || line.starts_with("PAIRING_SESSION_")
@@ -906,7 +1001,9 @@ impl State {
                 self.clear_watch_app_prefs();
                 self.clear_watch_app_install();
                 self.clear_watch_profiles();
+                self.clear_watch_connectivity();
                 self.pending_initial_apps_epoch = None;
+                self.pending_initial_wc_allowlist_epoch = None;
             }
             self.transport_epoch = Some(epoch.to_owned());
             if self.ready && self.about.is_none() {
@@ -914,6 +1011,9 @@ impl State {
             }
             if self.ready && self.verified && self.watch_apps.is_none() {
                 self.pending_initial_apps_epoch = Some(epoch.to_owned());
+            }
+            if self.ready && self.verified {
+                self.pending_initial_wc_allowlist_epoch = Some(epoch.to_owned());
             }
         }
         if let Some(rest) = line.strip_prefix("ACTIVATION-CHALLENGE-V1:") {
@@ -1310,6 +1410,42 @@ impl State {
             }
             return;
         }
+        if line.starts_with("BRIDGE_WC_V1:") || line.starts_with("BRIDGE_WC_EVENT_V1:") {
+            return; // Defensive fence: raw WatchConnectivity envelopes are never logged.
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_WC_V1:") {
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+                && let Some(projected) =
+                    parse_watch_connectivity_state_json(raw, expected_pair, Some(expected_epoch))
+            {
+                let next_rev = projected
+                    .get("revision")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if self
+                    .watch_connectivity_revision
+                    .is_none_or(|prev| next_rev >= prev)
+                {
+                    self.set_watch_connectivity(projected);
+                }
+            }
+            return; // WatchConnectivity snapshots are never logged to the journal.
+        }
+        if let Some(raw) = line.strip_prefix("DESKTOP_WC_EVENT_V1:") {
+            if self.ready
+                && self.verified
+                && let (Some(expected_pair), Some(expected_epoch)) =
+                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+                && let Some(projected) =
+                    parse_watch_connectivity_event_json(raw, expected_pair, expected_epoch)
+            {
+                side_effects.wc_event = Some(projected);
+            }
+            return; // WatchConnectivity plugin events are never logged or stored in journal.
+        }
         if line.starts_with("BRIDGE_APP_INSTALL_V1:") {
             return; // Defensive fence: raw app install progress envelopes are never logged.
         }
@@ -1500,7 +1636,8 @@ impl State {
             }
         }
         if let Some(pair) = line.strip_prefix("LINUX_PAIR_ID_V1:").filter(|p| token(p)) {
-            if self.pair_id.as_deref().is_some_and(|prev| prev != pair) {
+            if let Some(prev) = self.pair_id.as_deref().filter(|prev| *prev != pair) {
+                side_effects.revoked_old_pair = Some(prev.to_owned());
                 self.clear_watch_settings();
                 self.clear_device_properties();
                 self.clear_sysdiagnose_inventory();
@@ -1510,8 +1647,11 @@ impl State {
                 self.clear_watch_app_prefs();
                 self.clear_watch_app_install();
                 self.clear_watch_profiles();
+                self.clear_watch_connectivity();
                 self.pending_initial_apps_epoch = None;
+                self.pending_initial_wc_allowlist_epoch = None;
             }
+            side_effects.new_pair = Some(pair.to_owned());
             self.pair_id = Some(pair.into());
         }
         if let Some(raw) = find_prefixed_marker(line, "PAIRING_STRATEGY_V1:")
@@ -1572,8 +1712,10 @@ impl State {
             self.clear_watch_app_prefs();
             self.clear_watch_app_install();
             self.clear_watch_profiles();
+            self.clear_watch_connectivity();
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
+            self.pending_initial_wc_allowlist_epoch = None;
             self.le_link_summary = None;
             self.phase = "PAIRING_SECURITY".into();
         }
@@ -1593,6 +1735,7 @@ impl State {
             self.clear_watch_app_prefs();
             self.clear_watch_app_install();
             self.clear_watch_profiles();
+            self.clear_watch_connectivity();
             self.update = None;
             self.about = None;
             self.clear_device_properties();
@@ -1601,6 +1744,7 @@ impl State {
             self.activation_challenge = None;
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
+            self.pending_initial_wc_allowlist_epoch = None;
             self.le_link_summary = None;
             self.ready = false;
             self.ids_ready = false;
@@ -1656,6 +1800,9 @@ impl State {
                 {
                     self.pending_initial_apps_epoch = Some(epoch.clone());
                 }
+                if let Some(epoch) = &self.transport_epoch {
+                    self.pending_initial_wc_allowlist_epoch = Some(epoch.clone());
+                }
             }
         }
         // A transport ACK or an activation response never satisfies this barrier.
@@ -1675,6 +1822,9 @@ impl State {
                 && let Some(epoch) = &self.transport_epoch
             {
                 self.pending_initial_apps_epoch = Some(epoch.clone());
+            }
+            if let Some(epoch) = &self.transport_epoch {
+                self.pending_initial_wc_allowlist_epoch = Some(epoch.clone());
             }
         }
         if line.contains("LINUX SESSION FAILED:")
@@ -2861,6 +3011,225 @@ pub(crate) fn parse_watch_profiles_json(
     projected.insert("profiles".into(), Value::Array(clean_profiles));
     if let Some(err) = clean_last_error {
         projected.insert("lastError".into(), err);
+    }
+    Some(Value::Object(projected))
+}
+
+pub(crate) fn is_safe_wc_relative_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.len() > 256
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.contains('\\')
+        || path.contains("..")
+    {
+        return false;
+    }
+    path.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    })
+}
+
+pub(crate) fn parse_watch_connectivity_state_json(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: Option<&str>,
+) -> Option<Value> {
+    if raw.is_empty()
+        || raw.len() > WATCH_CONNECTIVITY_MAX_STATE_JSON_BYTES
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    if map.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_pair)?;
+    let epoch = map.get("epoch").and_then(Value::as_str).filter(|s| {
+        token(s) && expected_epoch.is_none_or(|expected| *s == expected)
+    })?;
+    let revision = parse_safe_non_negative_int(map.get("revision"))?;
+    let observed_at = map
+        .get("observedAt")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let daemon_ready = map.get("daemonReady").and_then(Value::as_bool)?;
+    let first_unlocked = map.get("firstUnlocked").and_then(Value::as_bool)?;
+
+    let raw_reachable = map.get("reachableApps").and_then(Value::as_array)?;
+    if raw_reachable.len() > WATCH_CONNECTIVITY_MAX_APPS {
+        return None;
+    }
+    let mut seen_reachable = HashSet::with_capacity(raw_reachable.len());
+    let mut clean_reachable = Vec::with_capacity(raw_reachable.len());
+    for entry in raw_reachable {
+        let bundle_id = entry.as_str().filter(|b| is_valid_wc_bundle_id(b))?;
+        if seen_reachable.insert(bundle_id.to_owned()) {
+            clean_reachable.push(Value::String(bundle_id.to_owned()));
+        }
+    }
+
+    let raw_discovered = map.get("discoveredApps").and_then(Value::as_array)?;
+    if raw_discovered.len() > WATCH_CONNECTIVITY_MAX_APPS {
+        return None;
+    }
+    let mut seen_discovered = HashSet::with_capacity(raw_discovered.len());
+    let mut clean_discovered = Vec::with_capacity(raw_discovered.len());
+    for entry in raw_discovered {
+        let bundle_id = entry.as_str().filter(|b| is_valid_wc_bundle_id(b))?;
+        if seen_discovered.insert(bundle_id.to_owned()) {
+            clean_discovered.push(Value::String(bundle_id.to_owned()));
+        }
+    }
+
+    let raw_transfers = map.get("activeTransfers").and_then(Value::as_array)?;
+    if raw_transfers.len() > WATCH_CONNECTIVITY_MAX_TRANSFERS {
+        return None;
+    }
+    let mut clean_transfers = Vec::with_capacity(raw_transfers.len());
+    for entry in raw_transfers {
+        let Value::Object(row) = entry else {
+            return None;
+        };
+        let transfer_id = row
+            .get("transferId")
+            .and_then(Value::as_str)
+            .filter(|s| token(s))?;
+        let comm_id = row
+            .get("communicationId")
+            .and_then(Value::as_str)
+            .filter(|b| is_valid_wc_bundle_id(b))?;
+        let direction = row
+            .get("direction")
+            .and_then(Value::as_str)
+            .filter(|d| matches!(*d, "outgoing" | "incoming"))?;
+        let kind = row
+            .get("kind")
+            .and_then(Value::as_str)
+            .filter(|k| matches!(*k, "file" | "userInfo"))?;
+        let bytes_transferred = parse_safe_non_negative_int(row.get("bytesTransferred"))?;
+        let total_bytes = parse_safe_non_negative_int(row.get("totalBytes"))?;
+        clean_transfers.push(json!({
+            "transferId": transfer_id,
+            "communicationId": comm_id,
+            "direction": direction,
+            "kind": kind,
+            "bytesTransferred": bytes_transferred,
+            "totalBytes": total_bytes,
+        }));
+    }
+
+    Some(json!({
+        "version": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": revision,
+        "observedAt": observed_at,
+        "daemonReady": daemon_ready,
+        "firstUnlocked": first_unlocked,
+        "reachableApps": clean_reachable,
+        "discoveredApps": clean_discovered,
+        "activeTransfers": clean_transfers,
+    }))
+}
+
+pub(crate) fn parse_watch_connectivity_event_json(
+    raw: &str,
+    expected_pair: &str,
+    expected_epoch: &str,
+) -> Option<Value> {
+    if raw.is_empty()
+        || raw.len() > WATCH_CONNECTIVITY_MAX_EVENT_JSON_BYTES
+        || raw.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
+        return None;
+    };
+    if map.get("version").and_then(Value::as_u64) != Some(1) {
+        return None;
+    }
+    let pair = map
+        .get("pair")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_pair)?;
+    let epoch = map
+        .get("epoch")
+        .and_then(Value::as_str)
+        .filter(|s| token(s) && *s == expected_epoch)?;
+    let event_id = map
+        .get("eventId")
+        .and_then(Value::as_str)
+        .filter(|s| token(s))?;
+    let comm_id = map
+        .get("communicationId")
+        .and_then(Value::as_str)
+        .filter(|b| is_valid_wc_bundle_id(b))?;
+    let channel = map
+        .get("channel")
+        .and_then(Value::as_str)
+        .filter(|c| WATCH_CONNECTIVITY_CHANNELS.contains(c))?;
+    let observed_at = map
+        .get("observedAt")
+        .and_then(Value::as_i64)
+        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+
+    let mut projected = serde_json::Map::with_capacity(16);
+    projected.insert("version".into(), json!(1));
+    projected.insert("pair".into(), json!(pair));
+    projected.insert("epoch".into(), json!(epoch));
+    projected.insert("eventId".into(), json!(event_id));
+    projected.insert("communicationId".into(), json!(comm_id));
+    projected.insert("channel".into(), json!(channel));
+    projected.insert("observedAt".into(), json!(observed_at));
+
+    if let Some(req_id) = map.get("requestId").filter(|v| !v.is_null()) {
+        let s = req_id.as_str().filter(|id| is_safe_wc_request_id(id))?;
+        projected.insert("requestId".into(), json!(s));
+    }
+    if let Some(expects) = map.get("expectsReply").filter(|v| !v.is_null()) {
+        projected.insert("expectsReply".into(), json!(expects.as_bool()?));
+    }
+    if let Some(dict_msg) = map.get("dictionaryMessage").filter(|v| !v.is_null()) {
+        projected.insert("dictionaryMessage".into(), json!(dict_msg.as_bool()?));
+    }
+    if let Some(payload) = map.get("payloadB64").filter(|v| !v.is_null()) {
+        let s = payload.as_str().filter(|p| p.len() <= 90_112)?;
+        projected.insert("payloadB64".into(), json!(s));
+    }
+    if let Some(staged_path) = map.get("stagedFilePath").filter(|v| !v.is_null()) {
+        let s = staged_path.as_str().filter(|p| is_safe_wc_relative_path(p))?;
+        projected.insert("stagedFilePath".into(), json!(s));
+    }
+    if let Some(staged_sha) = map.get("stagedSha256").filter(|v| !v.is_null()) {
+        let s = staged_sha.as_str().filter(|h| valid_sha256_hex(h))?;
+        projected.insert("stagedSha256".into(), json!(s));
+    }
+    if let Some(file_name) = map.get("fileName").filter(|v| !v.is_null()) {
+        let s = file_name.as_str().and_then(sanitize_file_name)?;
+        projected.insert("fileName".into(), json!(s));
+    }
+    if let Some(meta_b64) = map.get("metadataB64").filter(|v| !v.is_null()) {
+        let s = meta_b64.as_str().filter(|m| m.len() <= 45_056)?;
+        projected.insert("metadataB64".into(), json!(s));
+    }
+    if let Some(reachable) = map.get("reachable").filter(|v| !v.is_null()) {
+        projected.insert("reachable".into(), json!(reachable.as_bool()?));
+    }
+    if let Some(code) = map.get("errorCode").filter(|v| !v.is_null()) {
+        let n = code.as_i64().filter(|&c| is_valid_wc_error_code(c))?;
+        projected.insert("errorCode".into(), json!(n));
     }
     Some(Value::Object(projected))
 }

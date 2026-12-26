@@ -129,7 +129,10 @@ final class BridgeIdentityStore {
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
+            WatchConnectivityAllowlistStore.clearAll(filesDir.toPath());
         }
+        WatchConnectivityPluginService.disconnectAllForPair(unlockPair);
+        BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
         HealthObservationDatabase.clearMemoryCacheAndKeys();
         if (!removed) return false;
         AndroidWatchUnlockAgent.enabled(context, false);
@@ -537,7 +540,10 @@ final class BridgeIdentityStore {
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
+            WatchConnectivityAllowlistStore.clearAll(filesDir.toPath());
         }
+        WatchConnectivityPluginService.disconnectAllForPair(null);
+        BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
     }
 
     private static boolean sameGeneration(

@@ -130,6 +130,9 @@ final class ModernIdsOutputProcessor {
                     continue;
                 }
                 runner.callRelay.receive(event, remoteCid);
+                if (handleWatchConnectivityInboundEvent(event, remoteCid)) {
+                    continue;
+                }
                 if (runner.operationalSnapshotPublished
                         && event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
                         && NativeAddressBookSyncCodec.TOPIC.equals(event.topic)
@@ -1261,6 +1264,49 @@ final class ModernIdsOutputProcessor {
                     slash + 1);
         }
         return "other";
+    }
+
+    boolean handleWatchConnectivityInboundEvent(
+            IdsModernSessionCoordinator.SessionEvent event,
+            int remoteCid) throws Exception {
+        if (event == null || !IdsApplicationRoute.isWatchConnectivityTopic(event.topic)) {
+            return false;
+        }
+        if (event.type != IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED
+                && event.type != IdsModernSessionCoordinator.EventType.RESOURCE_RECEIVED
+                && event.type != IdsModernSessionCoordinator.EventType.RESOURCE_CANCELLED
+                && event.type != IdsModernSessionCoordinator.EventType.RESOURCE_RESUME_REQUESTED
+                && event.type != IdsModernSessionCoordinator.EventType.WC_UNAPPROVED_RESOURCE
+                && event.type != IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED) {
+            return false;
+        }
+        if (!runner.operationalSnapshotPublished
+                || session.operationalPairingId == null
+                || runner.clockFaceObservationEpoch == null
+                || runner.activeIdsBridge == null) {
+            return true;
+        }
+        UUID pair = UUID.fromString(session.operationalPairingId);
+        UUID epoch = runner.clockFaceObservationEpoch;
+        WatchConnectivitySession wc = runner.ensureWatchConnectivitySession(pair, epoch);
+        long nowMono = BridgeClock.elapsedRealtime();
+        long nowWall = System.currentTimeMillis();
+        try {
+            WatchConnectivitySession.StepOutput step = switch (event.type) {
+                case PROTOBUF_RECEIVED -> wc.onProtobufReceived(event, nowMono, nowWall);
+                case RESOURCE_RECEIVED -> wc.onResourceReceived(event, nowWall);
+                case RESOURCE_CANCELLED -> wc.onResourceCancelled(event.messageUuid, event.protobufType, nowWall);
+                case RESOURCE_RESUME_REQUESTED -> wc.onResourceResumeRequested(
+                        event.messageUuid, event.resourceOffset, nowWall);
+                case WC_UNAPPROVED_RESOURCE -> wc.onUnapprovedResource(event.topic, nowWall);
+                case APP_ACK_RECEIVED -> wc.onAppAckReceived(event.topic, event.peerResponseIdentifier, nowWall);
+                default -> null;
+            };
+            runner.appServices.applyWatchConnectivityStep(step, remoteCid);
+        } catch (IllegalArgumentException invalid) {
+            log("WC INBOUND REJECTED: " + invalid.getClass().getSimpleName() + "; payload logged=false.");
+        }
+        return true;
     }
 
     private void maybeFetchModernSoftwareUpdateTerms(SoftwareUpdateSession su) {

@@ -154,6 +154,46 @@ final class IdsApplicationMessageAllocator
                 outgoingResponseIdentifier);
     }
 
+    /**
+     * Single-allocation {@code (sequence, messageUuid)} handle reused across
+     * all frames ({@code 0x01}, {@code 0x00} chunks, {@code 0x03} cancel) of one
+     * {@code COMMAND_RESOURCE_TRANSFER (0x16)} transfer.
+     */
+    static final class ResourceTransferAllocation {
+        final long sequence;
+        final String messageUuid;
+
+        private ResourceTransferAllocation(long sequence, String messageUuid) {
+            this.sequence = sequence;
+            this.messageUuid = messageUuid;
+        }
+    }
+
+    synchronized ResourceTransferAllocation allocateResourceTransfer() {
+        IdsModernSessionCoordinator.MessageMetadata metadata = allocate(0, null);
+        return new ResourceTransferAllocation(metadata.sequence, metadata.messageUuid);
+    }
+
+    synchronized IdsModernSessionCoordinator.MessageMetadata nextWatchConnectivityMetadata(
+            int flagsWithoutTopic,
+            String peerResponseIdentifier,
+            Long expirySeconds) {
+        if ((flagsWithoutTopic & IdsSocketPairCodec.FLAG_HAS_TOPIC) != 0
+                || (flagsWithoutTopic & ~IdsSocketPairCodec.KNOWN_DATA_FLAGS) != 0) {
+            throw new IllegalArgumentException("Invalid WatchConnectivity IDS flags");
+        }
+        if (peerResponseIdentifier != null) {
+            requireCanonicalUuid(peerResponseIdentifier, "WatchConnectivity peerResponseIdentifier");
+        }
+        int effectiveFlags = flagsWithoutTopic;
+        if (expirySeconds != null) {
+            effectiveFlags |= IdsSocketPairCodec.FLAG_HAS_EXPIRY;
+        } else {
+            effectiveFlags &= ~IdsSocketPairCodec.FLAG_HAS_EXPIRY;
+        }
+        return allocate(effectiveFlags, peerResponseIdentifier, null, expirySeconds);
+    }
+
     synchronized Snapshot snapshot() {
         requireOpen();
         return new Snapshot(
